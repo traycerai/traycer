@@ -168,6 +168,7 @@ import {
 } from "./host/cgroup-relocation";
 import { buildHostStampRuntimeCommand } from "./commands/host-stamp-runtime";
 import { runHostCapabilities } from "./host/capabilities";
+import { hostRemovalCheckCommand } from "./commands/host-removal-check";
 import { hostStatusCommand } from "./commands/host-status";
 import {
   buildHostActivationDeferCommand,
@@ -255,10 +256,7 @@ function expectRequiredPositional(
 }
 
 /**
- * `--attempt-adoption <nonce>` - the child half of Ticket 05's adoption
- * protocol (Ruling 1).
- *
- * Hidden, because no human runs it: the only thing that passes it is a
+ * Hide `--attempt-adoption`. Its caller is a
  * packaged-macOS executor that already holds `update-attempt.lock` and is
  * spawning this command as one step INSIDE its own segment. Without it the
  * child would contend for a lock its own parent holds, wait out the timeout,
@@ -319,8 +317,7 @@ const COMMAND_LINE_HOST_START_ORIGINS: readonly HostStartOrigin[] =
  * to append `--lifecycle-origin desktop`. Commander rejects an unknown option,
  * so a listed command without the flag would fail every Desktop call to it,
  * and a flagged command off the list would record Desktop's starts as
- * `terminal`. Checked on every program build - every CLI test builds one - so
- * a drift on either side fails the first test that runs, never a user's start.
+ * `terminal`. Check both directions at program build time so CI catches drift.
  */
 function assertLifecycleOriginCommands(program: Command): void {
   const expected = new Set(
@@ -838,11 +835,8 @@ function installHostUpdateVersionParser(program: Command): void {
  * Where the COMMAND tokens start, per Commander's own `from` contract rather
  * than a guess.
  *
- * Comparing `argv[0]`/`argv[1]` against `process.argv` was the guess, and it is
- * wrong for any caller that supplies its own Node-style prefix: the offset came
- * out 0, the command path then read as [<exec>, <script>, "host", …], the
- * `host update` check failed, and `--version` fell through to root - printing
- * the CLI version instead of selecting a host version.
+ * A caller's Node prefix can differ from `process.argv`. Guessing from it can
+ * route `host update --version` to the root version printer.
  */
 function commandOffsetFor(options: ParseOptions | null): number {
   switch (options?.from ?? "node") {
@@ -895,10 +889,7 @@ function isParseOptions(value: unknown): value is ParseOptions {
   return from === "node" || from === "user" || from === "electron";
 }
 
-// Thin orchestrator: each child registrar owns one logical command
-// group and returns void after wiring its commands onto `program`. Keep
-// this split when adding new commands - the body of `registerCommands`
-// stays a single page of declarative registrations.
+// Keep command details in the group registrars so this list stays short.
 function registerCommands(program: Command): void {
   registerAuthCommands(program);
   registerHostCommands(program);
@@ -937,13 +928,8 @@ function registerAuthCommands(program: Command): void {
       }),
   );
 
-  // `logout` and `whoami` both do more than their verbs suggest, and the
-  // one-line description is the wrong place to say so - it is also the root
-  // help's command list, where a paragraph per command destroys the scan. The
-  // description names the full outcome in one line; the detail (what is
-  // deleted, what is spent, what a partial result means) goes in the leaf's
-  // `--help` body, which is where someone asking "what will this do to my
-  // machine" is already looking.
+  // Root help lists descriptions. Keep them to one line and explain side
+  // effects and partial results in each command's own help.
   withRunner(
     program
       .command("logout")
@@ -1037,10 +1023,6 @@ function registerAuthCommands(program: Command): void {
         "--no-qr",
         "Print only the typeable code (for terminals that mangle block glyphs)",
       )
-      // The command's whole middle is a wait, and the one-line description
-      // read like a fire-and-forget print. Approval - not the scan - is what
-      // signs the phone in, so the terminal is part of the flow until it
-      // answers.
       .addHelpText(
         "after",
         [
@@ -1066,9 +1048,7 @@ function registerAuthCommands(program: Command): void {
 }
 
 function registerHostCommands(program: Command): void {
-  // Names what the group actually spans, because the children differ enormously
-  // in consequence: reads (status, logs, available) sit beside commands that
-  // download and swap bytes, register an OS service, or kill a running host.
+  // Mention both diagnostics and disruptive operations in the summary.
   const host = program
     .command("host")
     .description(
@@ -1103,10 +1083,6 @@ function registerHostCommands(program: Command): void {
   // see host/capabilities.ts.
   host
     .command("capabilities")
-    // Says out loud that `--json` means something different here. Every other
-    // command's `--json` is the runner's NDJSON event stream; this one prints a
-    // single JSON document, because its readers are a /bin/sh script and a
-    // VBScript launcher rather than an event consumer.
     .description(
       "Print the capability tokens this CLI supports. Raw output for scripts: plain text or a single JSON document plus an exit code, not the NDJSON event stream other commands emit with --json.",
     )
@@ -1217,8 +1193,10 @@ function registerHostCommands(program: Command): void {
       .command("status")
       .description(
         "Show host status (pid, websocket URL, recent activity). Read-only: never installs, registers, or starts the host - use 'host ensure' for that",
-      ),
-    () => hostStatusCommand,
+      )
+      .addOption(new Option("--removal-check").hideHelp()),
+    (opts) =>
+      opts.removalCheck === true ? hostRemovalCheckCommand : hostStatusCommand,
   );
 
   withRunner(
@@ -1235,18 +1213,8 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("restart")
-      // The CLI-upgrade clause is not padding: a restart is where a pending
-      // self-upgrade is finalised (`upgrade/finalize-helper.ts`), so this host
-      // command can replace the `traycer` binary itself. Someone restarting the
-      // host to clear a hang deserves to know that before their CLI version
-      // changes under them.
-      //
-      // "attempts"/"may" rather than "completes", because the finalize is
-      // explicitly non-fatal: a missing staged binary, a still-locked binary on
-      // a read-only install, or a Windows helper that only gets SCHEDULED all
-      // return exit 0 with the pending upgrade retained. Promising completion
-      // would be the same false-status defect this PR removes elsewhere; the
-      // human result already reports which of those actually happened.
+      // Warn that restart can replace the CLI. Finalization is nonfatal, so
+      // even exit 0 can leave an upgrade pending or scheduled on Windows.
       .description(
         "Restart the host service when it has no work in progress. This also tries to apply a waiting CLI upgrade.",
       )
@@ -1330,11 +1298,8 @@ function registerHostCommands(program: Command): void {
       .description(
         "Install a host version from the registry (defaults to latest), or a local archive with --from, then register the OS service and start the host. Prompts for browser sign-in first when you are signed out and the terminal can ask, and provisions the started host's credential (best effort). Use --no-service-register for bytes only.",
       )
-      // Keep the published installer spelling stable. `host update` registers
-      // the same `--release` option and additionally accepts `--version` as a
-      // compatibility alias, because the host's cloud/RPC spawners already use
-      // that exact contract; the entrypoint rewrites only that command path
-      // before Commander handles the argv.
+      // Keep the published `--release` spelling. Only `host update` rewrites
+      // `--version` for the host's cloud and RPC callers.
       .option(
         "--release <version>",
         "Registry version to install (defaults to 'latest'). Mutually exclusive with --from and --bundled.",
@@ -1404,11 +1369,7 @@ function registerHostCommands(program: Command): void {
       const fromPath = typeof opts.from === "string" ? opts.from : null;
       const bundledPath =
         typeof opts.bundled === "string" ? opts.bundled : null;
-      // The source mutual-exclusion check must run INSIDE the
-      // returned CommandFn so the runner catches it (CliError → NDJSON
-      // error envelope). Throwing in this build callback escapes
-      // runCommand's try/catch and dumps a raw stack trace with no
-      // envelope under --json.
+      // Use the runner’s error envelope for source conflicts under `--json`.
       return async (ctx) => {
         if (explicitVersion !== null && fromPath !== null) {
           throw cliError({
@@ -1443,11 +1404,8 @@ function registerHostCommands(program: Command): void {
           versionRequest: explicitVersion ?? "latest",
           fromPath,
           bundledPath,
-          // commander's `--no-linger` materialises as `linger: false`.
           enableLinger: opts.linger !== false,
           allowSelfInvocation: opts.allowSelfInvocation === true,
-          // commander's `--no-service-register` materialises as
-          // `serviceRegister: false`.
           noServiceRegister: opts.serviceRegister === false,
           ifIdle: opts.ifIdle === true,
           force: opts.force === true,
@@ -1506,6 +1464,8 @@ function registerHostCommands(program: Command): void {
         "--keep-installed",
         "Liveness only: keep whatever non-yanked host is installed, whatever its version, instead of converging to this build's default. Ignored when --release names a version. The default when nothing is installed still installs the packaged/pinned host.",
       )
+      .addOption(new Option("--desktop-preserve-installed").hideHelp())
+      .addOption(new Option("--desktop-retry-repair").hideHelp())
       .addOption(attemptAdoptionOption())
       .addOption(lifecycleOriginOption()),
     (opts) => {
@@ -1516,8 +1476,6 @@ function registerHostCommands(program: Command): void {
       const fromPath = typeof opts.from === "string" ? opts.from : null;
       const bundledPath =
         typeof opts.bundled === "string" ? opts.bundled : null;
-      // See `host install` above - the mutual-exclusion check runs inside
-      // the CommandFn so the runner emits a proper NDJSON error envelope.
       return async (ctx) => {
         if (
           [explicitVersion, fromPath, bundledPath].filter(
@@ -1541,12 +1499,16 @@ function registerHostCommands(program: Command): void {
           bundledPath,
           enableLinger: opts.linger !== false,
           allowSelfInvocation: opts.allowSelfInvocation === true,
-          // commander's `--no-service-register` materialises as
-          // `serviceRegister: false`.
           noServiceRegister: opts.serviceRegister === false,
           force: opts.force === true,
           acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-          keepInstalled: opts.keepInstalled === true,
+          keepInstalled:
+            opts.keepInstalled === true &&
+            opts.desktopPreserveInstalled === true &&
+            explicitVersion === null
+              ? "preserve"
+              : opts.keepInstalled === true,
+          retryRepair: opts.desktopRetryRepair === true,
         })(ctx);
       };
     },
@@ -1564,8 +1526,18 @@ function registerHostCommands(program: Command): void {
     host
       .command("claim")
       .description("Claim this team computer as your own.")
+      .addOption(
+        new Option(
+          "--to <destination>",
+          "Choose Personal or Local. Defaults to Personal when supported.",
+        ).choices(["personal", "local"]),
+      )
       .option("--yes", "Skips the question, for scripts."),
-    (opts) => buildHostClaimCommand({ yes: opts.yes === true }),
+    (opts) =>
+      buildHostClaimCommand({
+        yes: opts.yes === true,
+        to: opts.to === "personal" || opts.to === "local" ? opts.to : undefined,
+      }),
   );
 
   withRunner(
@@ -1596,13 +1568,18 @@ function registerHostCommands(program: Command): void {
           "Internal: apply this exact Desktop-selected stage and leave an update attempt if busy",
         ).hideHelp(),
       )
-      // Hidden: the desktop-owned packaged-macOS path, which drives its own
-      // locked SMAppService activation cycle after this non-disruptive
-      // bytes-only apply - see commands/host-apply.ts.
+      // The packaged Mac app owns registration. The command may still
+      // restart an idle host around the swap. See commands/host-apply.ts.
       .addOption(
         new Option(
           "--no-service",
-          "Internal: skip the busy check and service stop/start; rejected on Windows",
+          "Internal: leave service registration to the app. Unavailable on Windows",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--resume-manual-attempt <id>",
+          "Internal: only resume this explicit staged update at launch",
         ).hideHelp(),
       )
       .addOption(
@@ -1638,7 +1615,6 @@ function registerHostCommands(program: Command): void {
       buildHostApplyCommand({
         force: opts.force === true,
         acceptStoreFormatLoss: opts.acceptStoreFormatLoss === true,
-        // commander materialises `--no-service` as `service: false`.
         noService: opts.service === false,
         expectedStageFingerprint:
           typeof opts.expectedStageFingerprint === "string"
@@ -1648,6 +1624,9 @@ function registerHostCommands(program: Command): void {
           ? { desktopStagedTarget: opts.desktopStagedTarget }
           : {}),
         respectHold: opts.respectHold === true,
+        ...(typeof opts.resumeManualAttempt === "string"
+          ? { resumeManualAttempt: opts.resumeManualAttempt }
+          : {}),
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       }),
@@ -1672,9 +1651,6 @@ function registerHostCommands(program: Command): void {
       .requiredOption("--generation <n>", "Expected attempt generation")
       .requiredOption("--sequence <n>", "Expected attempt sequence")
       .requiredOption("--target-version <version>", "Expected target version"),
-    // Validation lives INSIDE the returned command so the refusal flows
-    // through the runner's CliError handling (typed code + exit path) instead
-    // of escaping the factory and reaching the entrypoint as UNEXPECTED.
     (opts) => (ctx) => {
       const generation = parsePositiveIntegerArg(String(opts.generation));
       const sequence = parsePositiveIntegerArg(String(opts.sequence));
@@ -1729,6 +1705,7 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("activation-defer", { hidden: true })
+      .addOption(new Option("--automatic-apply").hideHelp())
       .requiredOption("--attempt <id>")
       .requiredOption("--generation <generation>")
       .requiredOption("--sequence <sequence>")
@@ -1747,6 +1724,7 @@ function registerHostCommands(program: Command): void {
       return buildHostActivationDeferCommand(
         { attemptId: String(opts.attempt), generation, sequence },
         String(opts.expectedInstallGeneration),
+        opts.automaticApply === true ? "automatic-apply" : "activate",
       )(ctx);
     },
   );
@@ -1815,15 +1793,9 @@ function registerHostCommands(program: Command): void {
       .description(
         "Update the installed host to a registry version (defaults to latest); when an update is applied it also checks that a host is answering afterwards",
       )
-      // A REAL registered option, spelled like `host install` / `host ensure`.
-      // The version target used to exist only as free-form help text backed by
-      // a hidden parse flag, so it was invisible to schema introspection and
-      // produced errors naming an internal spelling. `--version <version>`
-      // stays supported as the published compatibility syntax: the entrypoint
-      // rewrites that one token, on this one command path, to `--release`
-      // before Commander parses - see `rewriteHostUpdateVersion`. It cannot be
-      // registered directly, because Commander resolves the root's built-in
-      // `--version` before any child option.
+      // Register `--release` for schema discovery and error messages.
+      // Commander resolves the root `--version` first, so we rewrite the
+      // published alias before parsing this command.
       .option(
         "--release <version>",
         "Registry version to update to (defaults to the latest compatible release)",
@@ -1846,16 +1818,14 @@ function registerHostCommands(program: Command): void {
           "Internal: require ML-DSA verification for host updates",
         ).hideHelp(),
       )
-      // Hidden: the host resolver's dispatch-ACK correlation nonce (Ticket 07
-      // §5.2.8). A nonce and never a token - it grants nothing, which is why
-      // argv is a legitimate carrier. Not a user-facing switch.
+      // The ACK nonce is safe on argv because it grants no authority.
       .addOption(
         new Option(
           "--ack-nonce <nonce>",
           "Internal: correlation nonce for the dispatching host's ACK wait",
         ).hideHelp(),
       )
-      // Hidden: the BOUND INTENT contract (Plan D16). These are argv options
+      // Bound intent and attempt identity travel as argv options
       // and not environment variables on purpose. The trigger is provenance
       // and must keep working on every CLI, so it rides the env an old CLI
       // ignores; an intent is AUTHORITY and must fail closed on every CLI that
@@ -1880,10 +1850,8 @@ function registerHostCommands(program: Command): void {
           "Internal: the attempt id the bound intent is bound to",
         ).hideHelp(),
       )
-      // The other two thirds of the identity the dispatcher observed (P1
-      // window B). TWO options rather than one packed `id:gen:seq`, so a
-      // malformed component is reported as the wrong component rather than
-      // silently splitting into a field that happens to parse.
+      // Separate the attempt ID, generation and sequence so a malformed
+      // component can't shift into another field and can be diagnosed by name.
       .addOption(
         new Option(
           "--expect-generation <generation>",
@@ -1964,11 +1932,8 @@ function registerHostCommands(program: Command): void {
           intent: typeof opts.intent === "string" ? opts.intent : null,
           expectAttempt:
             typeof opts.expectAttempt === "string" ? opts.expectAttempt : null,
-          // RAW like their sibling above, and for the SAME reason: Commander
-          // accepts any string here, so a malformed value must be refused
-          // inside the run - after the dispatch-ACK settlement exists - not
-          // thrown out here where a host that passed `--ack-nonce` would wait
-          // to its deadline for a refusal the CLI knew instantly.
+          // Validate these raw fields after ACK setup so the host gets a
+          // prompt refusal even for malformed input.
           expectGeneration:
             typeof opts.expectGeneration === "string"
               ? opts.expectGeneration
@@ -1998,6 +1963,7 @@ function registerHostCommands(program: Command): void {
       .description(
         "Stage a host version without touching the running host (defaults to latest); promotes only when strictly newer, or replaces any stage for an explicit version",
       )
+      .addOption(new Option("--desktop-check-replacement").hideHelp())
       .argument("[version]", "Registry version to stage (defaults to 'latest')")
       // Hidden: this is the controller's contract (desktop main's
       // `stageLatest`), not a user-facing switch - see
@@ -2018,6 +1984,9 @@ function registerHostCommands(program: Command): void {
       return buildHostDownloadCommand({
         versionRequest: requestedLatest ? null : versionArg,
         automatic: opts.automatic === true,
+        ...(opts.desktopCheckReplacement === true
+          ? { checkReplacement: true }
+          : {}),
       });
     },
   );
@@ -2030,7 +1999,7 @@ function registerHostCommands(program: Command): void {
       )
       .option(
         "--all",
-        "Deregister the OS service first, then ask the running host to stop, then remove the bytes - so nothing is left registered. On macOS and Linux the stop is cooperative: if the host does not stop, its install is kept and the command fails, naming --force. On Windows the stop ends the host's process tree, so running terminal sessions and in-flight agent work are lost.",
+        "Wait for a safe stop before removing the service and install. Finish work and close terminals first.",
       )
       .option(
         "--force",
@@ -2042,38 +2011,26 @@ function registerHostCommands(program: Command): void {
           "",
           "What is left behind:",
           "  default  Installed + staged host bytes and the install record are removed.",
-          "           On Windows a RUNNING host locks its own install directory, so the",
-          "           removal of the bytes can fail there while the record is still deleted -",
-          "           check `removedInstallDir` in the result, and stop the host first if you",
-          "           need the directory gone.",
-          "           A running host is asked to stop first; a host that does not stop keeps",
-          "           its install and the command fails, naming --force. The OS service stays",
-          "           REGISTERED with no install to launch. Recover with 'traycer host install',",
-          "           or clean up with 'traycer host service uninstall'.",
-          "  --all    Deregistration REQUESTED, the host asked to stand down, and the bytes",
-          "           removed. No platform can verify a registration is actually GONE, so",
-          "           this reports the request plus what the readback saw: a positive",
-          "           `serviceRegistrationRetained` means it is definitely still there, and",
-          "           null means nothing could confirm either way.",
-          "           WINDOWS: deregistration force-kills the host process tree",
-          "           first - there is no busy check, so running terminal sessions and",
-          "           in-flight agent work are lost. macOS/Linux: the stop is cooperative, so",
-          "           a host that denies the claim or outlives it keeps serving - and then",
-          "           its install is KEPT and the command fails, because removing it would",
-          "           leave that host running from deleted bytes with nothing able to",
-          "           replace it. Re-run with --force to stop it anyway and remove the",
-          "           install. `hostStillRunning` in the result (and the summary line)",
-          "           reports what the probe could establish; it is null when nothing",
-          "           could be. Runtime state is never purged here - removing it is",
-          "           only safe once the supervisor is confirmed stopped, which needs a",
-          "           backend completion contract that does not exist yet.",
+          "           The service stays registered. Run 'traycer host install' to reinstall.",
+          "  --all    After the host stops, request service deregistration and remove the install.",
+          "           serviceRegistrationRetained is true if the service is still registered,",
+          "           false if it is gone and null if its status could not be confirmed.",
+          "Close all terminals and finish work first. Run from outside Traycer.",
+          "Save your changes and tell other people using the host before stopping it.",
+          "Both 'traycer host stop' and --force can end work and lose unsaved changes.",
+          "If files are in use, removal can be incomplete. Close the programs using them and try again.",
+          "Runtime state is preserved.",
           "Neither mode touches your data or credentials.",
           "",
         ].join("\n"),
       )
+      .addOption(new Option("--prepare-removal").hideHelp())
+      .addOption(new Option("--require-stopped").hideHelp())
       .addOption(lifecycleOriginOption()),
     (opts) =>
       buildHostUninstallCommand({
+        prepareRemoval: opts.prepareRemoval === true,
+        requireStopped: opts.requireStopped === true,
         all: opts.all === true,
         force: opts.force === true,
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
@@ -2146,10 +2103,7 @@ function registerHostCommands(program: Command): void {
 
   withRunner(
     host
-      // Public, unlike its kill-only sibling below: `host doctor` prints this
-      // exact command line - PID and port filled in - as the fix for a port
-      // conflict, so a user is asked to type it. A command the CLI tells
-      // people to run has to be in the CLI's own help.
+      // Keep this in help because `host doctor` asks users to run it.
       .command("free-port-and-restart")
       .description(
         "Kill the process holding the host's port, then restart the host - the fix 'traycer host doctor' prints for a port conflict. Pass --pid and --port together; the PID is re-checked against the port and nothing is killed if it no longer owns it. With neither flag this only restarts the host.",
@@ -2194,18 +2148,8 @@ function registerHostCommands(program: Command): void {
           exitCode: 1,
         });
       }
-      // The both-or-neither rule lives in the HANDLER
-      // (`buildHostFreePortAndRestartCommand`), not here. #1505 and #1506
-      // fixed the same `--port`-without-`--pid` hole independently and agreed
-      // to keep one: the handler's, because it also covers direct callers of
-      // `buildHostFreePortAndRestartCommand` rather than only the Commander
-      // path, and because it sits next to the `--pid`-alone guard that was
-      // always there. The registration-level copy is deleted here rather than
-      // left as harmless duplication - two guards for one rule drift, and the
-      // messages had already diverged.
-      //
-      // The `--pid <pid>` / `--port <port>` help above still states the rule,
-      // which is where a reader looks for it.
+      // Enforce the PID and port pairing in the handler so direct callers
+      // get the same validation and error messages.
       return buildHostFreePortAndRestartCommand({
         pid,
         port,
@@ -2255,15 +2199,12 @@ function registerHostCommands(program: Command): void {
 }
 
 function registerServiceCommands(host: Command): void {
-  // "status" belongs in the summary because it is a third of this group, and
-  // "starts/stops it" because registering or deregistering is never only a
-  // bookkeeping edit - the OS starts the host on install and stops it on
-  // uninstall.
-  const service = host.command("service").description(
-    // Keeps CLI-005's user-goal phrasing from main and adds the `start`
-    // action this branch introduces, which main's copy predates.
-    "Set up, start, check, or remove the background registration that keeps the host running (registering starts it; deregistering stops it)",
-  );
+  // Keep the start and stop side effects visible in the group summary.
+  const service = host
+    .command("service")
+    .description(
+      "Set up, start, check, or remove the background registration that keeps the host running (registering starts it; deregistering stops it)",
+    );
 
   withRunner(
     service
@@ -2423,10 +2364,7 @@ A host you started manually in a terminal keeps running when you quit Traycer De
 
 function registerCliCommands(program: Command): void {
   const cli = program.command("cli").description(
-    // CLI-005 (#1505) rewrote this parent in user language; CLI-016 needs
-    // the ownership boundary stated here too, since `cli upgrade` refuses
-    // package-manager installs outright. Keep both: their sentence leads,
-    // in their register, and the refusal follows it.
+    // Mention that `cli upgrade` refuses package-managed installs.
     "Update the 'traycer' command itself, or point it at a binary you installed by hand. " +
       "Installs from Homebrew, npm, winget, Scoop, apt or rpm are updated with that package manager instead.",
   );
@@ -2463,9 +2401,7 @@ function registerCliCommands(program: Command): void {
           "refused with their manager's upgrade command, so package ownership stays intact. " +
           "Requires a recorded install - if none exists (for example after moving the binary by hand), run " +
           "'traycer cli re-anchor --binary-path <path> --installed-version <version>' first. " +
-          // Says "the running host is using it" rather than naming the
-          // supervisor: #1505's CLI-005 pass bans implementation vocabulary
-          // from rendered help, and its full-help test enforces that.
+          // Full-help tests prohibit internal terms like “supervisor”.
           "When the file is in use - usually because the host is running from it - the new binary is staged and " +
           "finalized on a later 'traycer host restart'; a restart retries the swap rather than guaranteeing it, and any staged " +
           "upgrade that is still outstanding is reported by 'traycer host doctor'. " +
@@ -2505,10 +2441,8 @@ function registerCliCommands(program: Command): void {
         "--binary-path <path>",
         "Absolute path to the installed CLI binary",
       )
-      // Package-manager hooks retain their published `--installed-version`
-      // spelling; `host update` is the one compatibility path which takes a
-      // direct `--version` pin. Package-manager hooks must pass
-      // `--installed-version` (see scripts/native-packaging/publish-cli-package-managers.cjs).
+      // Package hooks depend on `--installed-version`. Only `host update`
+      // accepts a version pin via `--version`.
       .requiredOption(
         "--installed-version <version>",
         "Version reported by the installer",
@@ -2586,8 +2520,7 @@ function registerCliCommands(program: Command): void {
         "--binary-path <path>",
         "Absolute path to the manually installed CLI binary",
       )
-      // `--installed-version`, not `--version`: avoids the program-level
-      // `--version` collision (see `cli mark-source`).
+      // Avoid a collision with the root `--version`.
       .requiredOption(
         "--installed-version <version>",
         "Version this binary reports; recorded as given and never verified by running it",
@@ -2788,10 +2721,6 @@ function registerConfigCommands(program: Command): void {
   );
 }
 
-// Inter-agent communication surface. Every Traycer-launched session
-// carries `TRAYCER_AGENT_ID` / `TRAYCER_EPIC_ID` in its environment, so an
-// agent typically runs these with no flags; the host bearer comes from
-// the stored credentials (`traycer login`).
 function collectRepeatedOption(
   value: string,
   previous: readonly string[],
@@ -2867,7 +2796,10 @@ function registerProfileCommands(program: Command): void {
       .description(
         "List provider profiles with their account, state and cached limit status",
       )
-      .argument("[provider]", `${providerArgument}. Omit to list every one.`),
+      .argument(
+        "[provider]",
+        `${providerArgument}. For traycer: who can pay. Omit to list every one.`,
+      ),
     (_opts, args) => buildProfileListCommand({ provider: args[0] ?? null }),
   );
 
@@ -3183,7 +3115,7 @@ function registerTaskCommands(program: Command): void {
       )
       .option(
         "--profile <ambient|id>",
-        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'.",
+        "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer profile list'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or a 'traycer:team:<id>' from 'traycer profile list traycer'. Omit to use Personal, or the team on a team's computer. With --sandbox and no --team, that account pays for the sandbox too.",
       )
       .option(
         "--idempotency-key <key>",
@@ -3341,11 +3273,11 @@ function registerAgentCommands(program: Command): void {
     : "";
   const harnessHelp = `Harness id: ${AGENT_FACING_HARNESS_ID_LIST}`;
   const profileHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. Omit to use 'ambient'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'. Omit to use the same one as the agent that creates it.";
   // Rate-limit reads and configuration resolve no last-used fallback - they
   // act on the one profile the caller names - so `--profile` is required there.
   const profileRequiredHelp =
-    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'.";
+    "Provider profile: 'ambient' for the provider's local sign-in, or a managed profile id from 'traycer agent list-profiles <harness>'. For traycer: who pays, 'traycer:personal' or 'traycer:team:<id>'.";
   // Fork inherits the source profile, so it cannot reuse create's
   // ambient-default wording.
   const forkProfileHelp =

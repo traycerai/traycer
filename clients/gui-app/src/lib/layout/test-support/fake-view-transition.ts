@@ -1,5 +1,5 @@
 /**
- * A `document.startViewTransition` the test drives (5.2).
+ * A test-controlled document.startViewTransition.
  *
  * jsdom implements none of the View Transition API, so a suite that installs
  * nothing exercises `runLayoutEditorMotion`'s FALLBACK branch only - and on
@@ -8,9 +8,8 @@
  * update callback, and the bugs that live there (an exit whose teardown lands
  * after a re-open has already begun) are invisible without one of these.
  *
- * Shared rather than restated per suite: `editor-motion.test.ts` and
- * `editor-session.test.ts` need the same driveable transition, and two copies
- * are two chances for one to stop matching what the browser does.
+ * Motion and session tests share one fake so their simulations of browser
+ * timing stay in sync.
  */
 export class FakeViewTransition {
   private settle: (() => void) | null = null;

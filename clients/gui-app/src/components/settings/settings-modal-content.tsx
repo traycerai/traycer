@@ -3,8 +3,10 @@ import {
   useOpenSettingsHost,
 } from "@/components/settings/settings-default-host";
 import { use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { ArtifactProofRoute } from "@/routes/settings-dev-artifact-proof-route-components";
-import { CanvasProofRoute } from "@/routes/settings-dev-canvas-proof-route-components";
+import {
+  ArtifactProofPanel,
+  CanvasProofPanel,
+} from "@/components/settings/panels/developer-proof-panels";
 import { GettingStartedSettingsPanel } from "./panels/getting-started-settings-panel";
 import { SettingsDensityContext } from "@/providers/settings-density-context";
 import { SettingsPaneContext } from "@/components/settings/settings-pane-context";
@@ -72,14 +74,8 @@ export interface SettingsModalContentProps {
 }
 
 /**
- * Renders the settings UI inside the modal: sidebar (modal mode) +
- * the panel for the active section. Falls back to the General panel
- * when `section` is null (e.g., on the very first open).
- *
- * The section is REMEMBERED across launches, so it can also name a section
- * this build does not offer - and the rail beside it would then have no row
- * for the panel on screen. That falls back to General too, keyed off the
- * offered list rather than off the reason a section is missing from it.
+ * A remembered section can be unavailable in this build. Resolve retired
+ * sections first and fall back to General for missing or hidden choices.
  */
 export function SettingsModalContent(
   props: SettingsModalContentProps,
@@ -154,9 +150,7 @@ export function SettingsModalContent(
           }}
           variant={narrow ? "mobile-list" : "rail"}
         />
-        {/* The pane a page result scrolls to the top: see
-              `useSettingsAnchorReveal`. Marked here, by the surface, rather
-              than by each panel, so a bespoke panel cannot opt out of it. */}
+        {/* Mark the pane here so search can scroll any panel to the top. */}
         {listFrom === null ? (
           <div
             ref={paneRef}
@@ -178,14 +172,10 @@ export function SettingsModalContent(
   return <SettingsDefaultHost value={held}>{content}</SettingsDefaultHost>;
 }
 
-/**
- * The panel each section renders. A `Record` keyed by the union rather than a
- * `switch`: `satisfies` keeps it exhaustive (a new section id is a compile
- * error here) without a `case` per entry.
- */
+/** Keep the section map exhaustive with `satisfies`. */
 const SETTINGS_PANELS = {
-  "dev-artifact-proof": ArtifactProofRoute,
-  "dev-canvas-proof": CanvasProofRoute,
+  "dev-artifact-proof": ArtifactProofPanel,
+  "dev-canvas-proof": CanvasProofPanel,
   "getting-started": GettingStartedSettingsPanel,
   general: GeneralSettingsPanel,
   browser: BrowserSettingsPanel,
@@ -234,10 +224,8 @@ export function SettingsPanelForSection(props: {
   // Resolved before anything reads it: a tab can remember a retired section's
   // path without its route's redirect ever running.
   const section = shownSettingsSection(props.section);
-  // The one mount point for the settings-search reveal watcher, and the reason
-  // it sits here rather than in either surface: both the modal and the routed
-  // tab render their panel THROUGH this function, so one watcher covers both
-  // and there is no arrangement of surfaces that gets two of them.
+  // Both surfaces mount their panel here, so one reveal watcher covers the
+  // modal and the routed tab.
   useSettingsAnchorReveal(section, use(SettingsPaneContext));
   const retiredSetup = props.section === "machine-setup";
   // Before paint, so the page never shows its list first.

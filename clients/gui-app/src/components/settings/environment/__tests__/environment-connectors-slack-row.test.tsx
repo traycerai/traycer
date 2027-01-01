@@ -1,4 +1,5 @@
 import { emptyConnectorUsage } from "@/__tests__/empty-connector-usage";
+import { botConnectorQueryKeys } from "@/lib/query-keys";
 import { ALL_METHODS, handlers } from "./environment-mcp-servers-test-support";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -34,6 +35,7 @@ import {
   SLACK_INSTALL_KEY,
   SLACK_OWNERSHIP_GENERATION,
   disconnectRoute,
+  holdNext,
   press,
   settled,
 } from "./environment-connectors-plain-row-support";
@@ -346,6 +348,17 @@ describe("Slack's row when whoever connected it has left", () => {
 });
 
 describe("bots that Slack has kept", () => {
+  it("says to remove it when Slack kept one bot", async () => {
+    const read = { ...QUIET, stillInSlack: ["QA Foxglove"] };
+    await mountPage({ slack: SLACK_OFF, read }, "editor", {});
+
+    expect(
+      await screen.findByText(
+        "Still in Slack: QA Foxglove. Remove it in Slack.",
+      ),
+    ).toBeTruthy();
+  });
+
   it("are named in a row with Connect while Slack is disconnected", async () => {
     await mountPage({ slack: SLACK_OFF, read: LEFT }, "editor", {});
 
@@ -420,6 +433,37 @@ describe("Slack's row for a person who cannot change connectors", () => {
 });
 
 describe("after Disconnect", () => {
+  it("shows Disconnecting without a count warning when usage drops Slack first", async () => {
+    const { harness } = await mountPage(
+      { slack: slackOn(), read: QUIET },
+      "editor",
+      {},
+    );
+    await rowSaying("Connected · Acme");
+    const held = holdNext(harness, disconnectRoute("slack"));
+    await press("Slack", "Disconnect for Acme");
+    confirmDisconnect();
+    try {
+      await held.asked();
+      const row = await rowSaying("Disconnecting");
+      expect(within(row).getByText("1 bot")).toBeTruthy();
+      act(() => {
+        harness.queryClient.setQueriesData<ConnectorUsageResponse>(
+          { queryKey: botConnectorQueryKeys.usagePrefix },
+          { environmentId: "env-a", installs: [] },
+        );
+      });
+      await waitFor(() =>
+        expect(within(slack()).queryByText("1 bot")).toBeNull(),
+      );
+      expect(standingOf(slack())).toBe("Disconnecting");
+      expect(within(slack()).queryByText("Bot count unavailable")).toBeNull();
+    } finally {
+      held.release(null);
+    }
+    expect(await keptRow()).toBeTruthy();
+  });
+
   it("reads Slack again, so the bots it kept show", async () => {
     await mountPage({ slack: slackOn(), read: QUIET }, "editor", {});
     await rowSaying("Connected · Acme");

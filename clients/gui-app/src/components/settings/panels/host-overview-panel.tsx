@@ -1,3 +1,4 @@
+import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
 import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
 import {
@@ -83,6 +84,7 @@ import { PreviousAccountRemoval } from "@/components/host/previous-account";
 import { useHostPreviousAccount } from "@/hooks/host/use-host-previous-account";
 import { sandboxWakeIdentity } from "@/hooks/sandboxes/use-sandbox-session-report";
 import { HostOverviewUpdateRow } from "@/components/settings/panels/host-overview-update-row";
+import { HostUpdateStatusSlotContext } from "@/components/host/host-update-status-slot-context";
 import { HostOverviewNotices } from "@/components/settings/panels/host-overview-notices";
 import {
   describeHostOfflineNotice,
@@ -378,6 +380,8 @@ export function HostOverviewPanel(props: {
     !props.shownFromRow;
 
   const [doctorOpen, setDoctorOpen] = useState(false);
+  const [updateStatusSlot, setUpdateStatusSlot] =
+    useState<HTMLDivElement | null>(null);
   // A sheet opened before the page turned into a computer's account-row view
   // closes, with any repair it had open: its logs and fixes reach the host.
   // Adjust-during-render, like the restart confirm's closes below.
@@ -1112,7 +1116,7 @@ export function HostOverviewPanel(props: {
   }, [scope.hostId, dispatchedAt, dispatchSeen]);
 
   // The update story lives at PAGE level because it renders in two places: the
-  // update in flight in the notices strip above the tab bar, on every tab, and
+  // update in flight in the notices strip under the tab bar, on every tab, and
   // the answer and the decisions behind it on Updates. One instance of each
   // hook, so the two cannot disagree about what the last check returned or
   // which write is in flight.
@@ -1813,11 +1817,17 @@ export function HostOverviewPanel(props: {
   //    other direction. `offersForceRestart` is half the test because it is
   //    what decides the button RENDERS: at a zero count it does not, which is
   //    the observed hardware case and must still substitute.
+  //
+  // Only the CLI's floor: an attempt that waits for work continues without
+  // asking the release list, so an old app does not hold it back. A stage
+  // without an attempt is refused at the next update. The Updates tab names
+  // the app then, this card does not.
   const cliFloorBlocked =
     operationView !== null &&
     remedyRowRendered &&
     !(parkForceControl !== null && offersForceRestart(operationView)) &&
-    updates.cliFloorForVersion(operationView.targetVersion) !== null;
+    updates.cliFloorForVersion(operationView.targetVersion)?.needsNewerApp ===
+      false;
 
   // The header is one cluster for every host. The verbs that need a live host
   // to answer are left out while it can't be reached rather than disabled:
@@ -1970,7 +1980,10 @@ export function HostOverviewPanel(props: {
   // A placed local computer can still answer while refusing this account.
   const membershipRefused = localDoor?.kind === "not-a-member";
   let offlineNotice = null;
-  if (previousAccount === null && (offline || membershipRefused)) {
+  if (
+    previousAccount === null &&
+    ((host.movingFrom === undefined && offline) || membershipRefused)
+  ) {
     if (membershipRefused) {
       offlineNotice = {
         message: TEAM_MEMBERSHIP_REQUIRED_MESSAGE,
@@ -2209,6 +2222,7 @@ export function HostOverviewPanel(props: {
       environmentName={effectiveEnvironmentName}
       isTeamEnvironment={isTeamEnvironment}
       isLocalSettingsHost={isLocalSettingsHost}
+      onOpenOwnSettings={pageCtx?.onOpenStillLocalSettings ?? null}
       retryInventory={retryInventory}
       sandbox={host.sandbox}
       overrides={pageCtx?.overrides ?? null}
@@ -2309,26 +2323,9 @@ export function HostOverviewPanel(props: {
       binding={inventoryBinding}
     />
   );
-  const stillLocalHeaderExtra =
-    pageCtx?.isStillLocalViewedFromPersonal === true ? (
-      <>
-        <HostTag label="Local" tone="muted" />
-        {pageCtx.onOpenStillLocalSettings === null ? null : (
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            data-testid="host-identity-open-local-settings"
-            onClick={pageCtx.onOpenStillLocalSettings}
-          >
-            {`Open ${displayName}'s settings`}
-          </Button>
-        )}
-      </>
-    ) : null;
 
   return (
-    <>
+    <MoveBackdrop>
       <HostIdentityCard
         host={
           previousAccount === null
@@ -2345,7 +2342,11 @@ export function HostOverviewPanel(props: {
         }
         displayName={displayName}
         duplicateShortId={pageCtx?.duplicateShortId ?? null}
-        nameExtra={stillLocalHeaderExtra}
+        nameExtra={
+          pageCtx?.isStillLocalViewedFromPersonal === true ? (
+            <HostTag label="Local" tone="muted" />
+          ) : null
+        }
         version={view.hostVersion ?? host.version}
         // What the HOST says about its own work, which is the fact that decides
         // whether Restart is safe to press. `null` until it answers, and where
@@ -2401,10 +2402,13 @@ export function HostOverviewPanel(props: {
           )
         }
         actions={headerActions}
-        healthAction={<HostUpdateRequiredSlot host={host} />}
+        healthAction={
+          <HostUpdateStatusSlotContext value={updateStatusSlot}>
+            <HostUpdateRequiredSlot host={host} />
+          </HostUpdateStatusSlotContext>
+        }
         embedded={embedded}
       >
-        {notices}
         {removalKind === null ? null : (
           <HostRemoval
             kind={removalKind}
@@ -2414,13 +2418,6 @@ export function HostOverviewPanel(props: {
             open={removalHostId === host.hostId}
             onOpenChange={setRemovalOpen}
             onRemoved={scope.returnToActive}
-          />
-        )}
-        {host.sandbox === null ? null : (
-          <SandboxHeaderNotices
-            sandbox={host.sandbox}
-            teamName={hostOptionTeamOwner(host)?.teamName ?? null}
-            onDestroyed={sandboxDestroyed}
           />
         )}
         {/* The tab bar and the one body showing, pinned under the header. */}
@@ -2452,6 +2449,22 @@ export function HostOverviewPanel(props: {
               />
             ) : null,
           }}
+          notices={
+            <>
+              <div
+                ref={setUpdateStatusSlot}
+                className="flex shrink-0 flex-col gap-2 px-5 pt-3 empty:hidden"
+              />
+              {notices}
+              {host.sandbox === null ? null : (
+                <SandboxHeaderNotices
+                  sandbox={host.sandbox}
+                  teamName={hostOptionTeamOwner(host)?.teamName ?? null}
+                  onDestroyed={sandboxDestroyed}
+                />
+              )}
+            </>
+          }
           bodies={{
             overview: overviewTab,
             running: runningTab,
@@ -2779,7 +2792,7 @@ export function HostOverviewPanel(props: {
               }
         }
       />
-    </>
+    </MoveBackdrop>
   );
 }
 

@@ -56,6 +56,18 @@ test("a reply shows plain code before a cold grammar replaces unselected fences"
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe(
     first.text,
   );
+  // Drag backwards from inside the code to before the fence.
+  const kept = await code.evaluate((node) => {
+    const text = node.firstChild;
+    const block = node.closest("[data-quote-code-block]");
+    const selection = document.getSelection();
+    if (!(text instanceof Text) || !block || !selection)
+      throw new Error("Missing plain code");
+    selection.setBaseAndExtent(text, 6, block, 0);
+    document.dispatchEvent(new Event("selectionchange"));
+    return text.isConnected && selection.anchorNode === text;
+  });
+  expect(kept).toBe(true);
   // Start a new selection as soon as the first one releases the highlight.
   // A queued replacement must not discard that second selection.
   await code.evaluate((node) => {

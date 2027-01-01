@@ -34,3 +34,14 @@ b441f9cca25a693983b028781a4079b12846f607:clients/gui-app/src/components/task-bot
 34cab5f7f0737c6249985c9edecfc7c7e6c4c804:clients/gui-app/src/components/task-bots/bot-triggers/__tests__/trigger-list.test.tsx:generic-api-key:282
 5fd16212c41e6511942ab3abf81f7d70fcf8bbdb:clients/gui-app/src/components/task-bots/bot-triggers/__tests__/trigger-list.test.tsx:generic-api-key:282
 a8024f2e3fff88756106dae3a7763a55fdac5327:clients/gui-app/src/components/task-bots/bot-triggers/__tests__/trigger-list.test.tsx:generic-api-key:282
+40680c6626b60a1d945c6d835c1e12a971f49c85:clients/gui-app/src/components/settings/move/__tests__/stop-cleanup.test.ts:generic-api-key:12
+40680c6626b60a1d945c6d835c1e12a971f49c85:clients/gui-app/src/components/settings/move/__tests__/stop-sharing-sheet.test.tsx:generic-api-key:98
+40680c6626b60a1d945c6d835c1e12a971f49c85:clients/gui-app/src/components/settings/move/__tests__/stop-sharing-sheet.test.tsx:generic-api-key:187
+40680c6626b60a1d945c6d835c1e12a971f49c85:clients/gui-app/src/components/settings/move/one-plan/__tests__/one-plan-move-dialog-routes.test.tsx:generic-api-key:759
+40680c6626b60a1d945c6d835c1e12a971f49c85:clients/gui-app/src/components/settings/move/one-plan/__tests__/one-plan-move-dialog-routes.test.tsx:generic-api-key:761
+78709527a46992d5323803fa04ef75a92d46a121:clients/gui-app/src/components/settings/move/__tests__/stop-cleanup.test.ts:generic-api-key:12
+78709527a46992d5323803fa04ef75a92d46a121:clients/gui-app/src/components/settings/move/__tests__/stop-sharing-sheet.test.tsx:generic-api-key:98
+78709527a46992d5323803fa04ef75a92d46a121:clients/gui-app/src/components/settings/move/__tests__/stop-sharing-sheet.test.tsx:generic-api-key:187
+78709527a46992d5323803fa04ef75a92d46a121:clients/gui-app/src/components/settings/move/one-plan/__tests__/one-plan-move-dialog-routes.test.tsx:generic-api-key:759
+78709527a46992d5323803fa04ef75a92d46a121:clients/gui-app/src/components/settings/move/one-plan/__tests__/one-plan-move-dialog-routes.test.tsx:generic-api-key:761
+dce33219b24309d531d3ff239825b4fa5f298fb3:protocol/src/host/__tests__/sandbox-booking.test.ts:generic-api-key:36

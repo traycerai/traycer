@@ -1,12 +1,8 @@
-import { rename, unlink, writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   readHostInstallRecordAtPath,
-  type HostInstallArch,
-  type HostInstallPlatform,
   type HostInstallRecord,
-  type HostInstallSource,
-  type HostInstallSourceKind,
 } from "@traycer/protocol/config/installation";
 import { ZodError } from "zod";
 import type { Environment } from "../runner/environment";
@@ -134,26 +130,4 @@ export async function writeHostInstallRecord(
     environment,
     version: record.version,
   });
-}
-
-export async function deleteHostInstallRecord(
-  environment: Environment,
-): Promise<boolean> {
-  const logger = createCliLogger(environment);
-  try {
-    await unlink(hostInstallRecordPath(environment));
-    logger.info("Host install record deleted", {
-      environment,
-      deleted: true,
-    });
-    return true;
-  } catch (err) {
-    logger.debug("Host install record delete skipped or failed", {
-      environment,
-      deleted: false,
-      errorName: errorFromUnknown(err).name,
-      errorMessage: errorFromUnknown(err).message,
-    });
-    return false;
-  }
 }

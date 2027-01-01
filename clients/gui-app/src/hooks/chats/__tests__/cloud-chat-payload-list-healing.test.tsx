@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   focusManager,
   QueryClientProvider,
-  type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import {
@@ -32,24 +31,14 @@ import { useCloudChatPayloadList } from "@/hooks/chats/use-cloud-chat-queries";
  * What actually heals a SHORT payload list, pinned as request counts.
  *
  * The publisher commits a chat's head first and uploads its heavy content
- * afterwards, so a reader who opens a chat inside that window is answered
- * truthfully and short. `useCloudChatPayloadList`'s doc comment records the
- * decision NOT to close that window with a client-side poll, and states four
- * facts about what the surface does today instead. Those facts are the whole
- * basis of the decision, and none of them is asserted anywhere else - a poll
- * added by accident (or `staleTime` drifting off zero, which is what makes the
- * reopen refetch) would change the surface's behavior with nothing going red.
- * The fourth - one refetch per record-head EDGE, and no refetch when the head
- * is unchanged - is the head-keyed read's own heal, pinned below. The fifth -
- * a head edge that arrives while the FIRST request is still in flight cancels
- * that request and issues a fresh one, so the reader converges on the new
- * answer instead of being stuck behind whatever the stale in-flight request
- * eventually returns - is pinned below too.
+ * afterwards, so a reader who opens a chat inside that window gets
+ * a short list. Reopening refetches with zero stale time and no poll.
+ * An enabled reader refetches once per head change, cancelling an in-flight
+ * first request. An unchanged digest must not trigger another read.
  *
- * The QueryClient here is `createAppQueryClient()` rather than a bare
- * `new QueryClient()` on purpose: two of the four facts are properties of the
+ * Use `createAppQueryClient()` so the tests exercise the
  * app's own defaults (`refetchOnWindowFocus: false`,
- * `refetchOnReconnect: false`), and a test-local client would quietly assert
+ * `refetchOnReconnect: false`). A test-local client would quietly assert
  * something the app does not do.
  */
 
@@ -77,7 +66,6 @@ const PLAN_CONTENT_SHA256 = "b".repeat(64);
 
 type Fixture = {
   readonly client: HostClient<HostRpcRegistry>;
-  readonly queryClient: QueryClient;
   readonly Wrapper: (props: { readonly children: ReactNode }) => ReactNode;
   /** Every `epic.listCloudChatPayloads` that reached the messenger. */
   readonly requests: { value: number };
@@ -123,7 +111,7 @@ function createFixture(): Fixture {
   const client = spine.createRequester(mockLocalHostEntry);
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode =>
     createElement(QueryClientProvider, { client: queryClient }, props.children);
-  return { client, queryClient, Wrapper, requests };
+  return { client, Wrapper, requests };
 }
 
 type DeferredFirstResponseFixture = Fixture & {
@@ -180,7 +168,6 @@ function createDeferredFirstResponseFixture(): DeferredFirstResponseFixture {
     createElement(QueryClientProvider, { client: queryClient }, props.children);
   return {
     client,
-    queryClient,
     Wrapper,
     requests,
     resolveFirst: releaseFirst,
@@ -337,9 +324,7 @@ describe("useCloudChatPayloadList healing", () => {
     });
     expect(fixture.requests.value).toBe(1);
 
-    // Leaving the window and coming back is the heal the ticket assumed this
-    // surface already had. The app's QueryClient turns it off globally and
-    // this query does not opt back in, so the markers survive the round trip.
+    // The app disables focus refetch globally and this query inherits it.
     await act(async () => {
       focusManager.setFocused(false);
       focusManager.setFocused(true);
@@ -354,7 +339,7 @@ describe("useCloudChatPayloadList healing", () => {
   });
 
   it("refetches exactly once per head edge, and not otherwise", async () => {
-    // The fourth fact: the record row's head digest changing under a mounted
+    // The record row's head digest changing under a mounted
     // reader is the one explicit invalidation, distinct from the remount heal
     // above. A same-value rerender - the common case, since the digest is
     // read off the store on every render - must not re-trigger it.
@@ -394,14 +379,13 @@ describe("useCloudChatPayloadList healing", () => {
       });
     });
 
-    // The same digest again is not an edge - no further request.
     rendered.rerender({ recordHeadSha256: "b".repeat(64) });
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(fixture.requests.value).toBe(2);
   });
 
   it("refetches when the head changes while the FIRST request is still in flight", async () => {
-    // The fifth fact: a head edge is not swallowed just because it lands
+    // A head edge is not swallowed just because it lands
     // before the mount's own first answer settles. The effect's CANCEL is
     // what makes this different from the case above - without it, TanStack
     // would dedupe the invalidation onto the request already in flight and

@@ -2,30 +2,11 @@ import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initLogger, log } from "../../app/logger";
 
-// Native-packaging follow-up bug: previously the Desktop CLI bridge
-// passed `runTraycerCliJson`'s parsed-JSON return straight to the
-// host-management projector functions, but the shared runner in
-// `traycer-cli/src/runner/output.ts` wraps every terminal payload in a
-// `{ type: "result", status: "ok", data: ... }` envelope (with an
-// `{ type: "result", status: "error", error: { code, message, details } }`
-// shape on failure). The renderer's Doctor card therefore read
-// envelope keys instead of the issue list, and the Doctor
-// `CLI_UPGRADE_PENDING` issue was unreachable from the Pending CLI
-// Upgrade IPC projector.
-//
-// These tests pin the unwrap contract:
-//   - successful envelopes resolve to the inner `data` payload
-//   - the `CLI_UPGRADE_PENDING` issue code survives projection
-//   - error envelopes reject with `TraycerCliError` carrying the
-//     stable CLI error code, message, details, and stderr tail
-//   - long-running streaming commands fan progress events and still
-//     get JSON mode injected when the caller forgot `--json`
+// The CLI runner wraps successful results in `data`, where the Doctor
+// projector expects to find the issues list after unwrapping.
+// TraycerCliError carries the error code, message, details and stderr tail.
+// Streaming calls must request JSON and forward progress events.
 
-// `resolveTraycerCliInvocation` always runs through `discoverCli` +
-// `resolveBundledCliPath`, regardless of packaging state. We satisfy
-// the discovery chain by setting `TRAYCER_CLI_BUNDLED_BIN` to a known
-// path - the actual binary isn't executed in this test (spawn is
-// stubbed), so the path just needs to be on disk and executable.
 vi.mock("electron", () => ({
   app: {
     getAppPath: (): string => "/tmp/traycer-test/desktop",
@@ -359,14 +340,8 @@ describe("runTraycerCliJson unwraps result envelopes", () => {
   });
 
   it("extracts the error envelope even when execFile rejects with an Error that lacks .stdout/.stderr (Electron/Node decoration gap)", async () => {
-    // Regression: the dev-wrapper / dev-mode invocation path was surfacing
-    // "Command failed: <cmd>" toasts because the Error reaching
-    // runTraycerCliJson's catch had no .stdout / .stderr attached, so
-    // envelope extraction read empty strings and fell through to the
-    // bare-error branch. The CLI's real `E_HOST_VERIFY_FAILED` message
-    // never made it to the user. `runTraycerCli` now (re-)attaches both
-    // buffers from the callback args before rejecting; this test pins
-    // that contract by simulating a callback Error that arrives bare.
+    // Electron can supply stdout and stderr only as callback arguments.
+    // Preserve them on rejection so callers can read the CLI error envelope.
     const envelope = {
       type: "result",
       status: "error",
@@ -402,13 +377,7 @@ describe("runTraycerCliJson unwraps result envelopes", () => {
   });
 
   it("ignores progress events before the terminal result line", async () => {
-    // Fixup D2: a progress line trails the result line here, deliberately -
-    // if the loop just took whatever line came last (rather than genuinely
-    // skipping progress-typed events), it would wrongly select this
-    // trailing progress event instead of the result. Positioning every
-    // progress line before the result (the old fixture) made this
-    // indistinguishable from "last line wins", since both implementations
-    // would land on the same line.
+    // Trailing progress exposes parsers that just take the last line.
     const lines = [
       JSON.stringify({
         type: "progress",
@@ -581,16 +550,9 @@ describe("streamTraycerCliJson resolves data, fans progress, and converts error 
   });
 });
 
-// int#4840. The win32 SEA aborted in libuv teardown AFTER completing its work
-// (`src\win\async.c:76`), so the child emitted a full terminal `ok` line and
-// then exited non-zero. The streaming wrapper tested the exit code BEFORE
-// `sawTerminalOk`, so it threw away a payload it had already parsed - turning
-// a finished `host install` / `host ensure` into a reported failure.
-//
-// `runTraycerCliJson*` has always made the opposite call on the non-streaming
-// path (`host doctor` deliberately pairs an ok envelope with exitCode 1);
-// these pin the streaming path to the same contract, and pin the boundary so
-// the fix cannot widen into "ignore exit codes".
+// A Windows SEA can abort in libuv teardown after reporting success.
+// As with `host doctor`, trust a completed result over a nonzero exit,
+// but reject a nonzero exit without a result.
 describe("streamTraycerCliJson trusts a completed terminal result over the exit code", () => {
   it("resolves with the payload when a successful envelope is followed by a non-zero exit", async () => {
     const terminalLine = JSON.stringify({
@@ -650,14 +612,9 @@ describe("streamTraycerCliJson trusts a completed terminal result over the exit 
   });
 });
 
-// `host install` / `host ensure` now exit 1
-// whenever the post-swap service start itself failed, even though their
-// JSON payload is a fully-formed `ok` envelope carrying
-// `serviceLifecycle.postSwapError` (or, for `host ensure`, the top-level
-// `postSwapError`). This is exactly the "trusts a completed terminal result
-// over the exit code" contract pinned generically above, with the real
-// install-shaped payload and the WARN log line this desktop-facing case
-// depends on to be diagnosable from a support bundle.
+// A failed service start can pair exit 1 with an ok result containing
+// postSwapError under serviceLifecycle (install) or at top level (ensure).
+// Warn about the mismatch so it appears in support bundles.
 describe("streamTraycerCliJson resolves the real install/ensure payload under exit 1 and logs the tolerated mismatch", () => {
   it("resolves with the exact serviceLifecycle.postSwapError payload, and warns once", async () => {
     const installPayload = {
@@ -702,12 +659,7 @@ describe("streamTraycerCliJson resolves the real install/ensure payload under ex
   });
 });
 
-// Fixup C4: `streamBundledTraycerCliJson`'s only cancellable caller
-// (`runDownloadLane`'s `AbortController`) used to abort a signal nothing
-// downstream ever read - the spawned subprocess ran to completion
-// regardless, so `removeTraycer`'s "abort the in-flight download" claim was
-// cosmetic. The subprocess must actually be killed the moment the signal
-// fires, and the awaited call must reject rather than hang.
+// Abort must kill the download immediately and reject once the child ends.
 describe("streamTraycerCliJson kills the subprocess when its signal aborts", () => {
   it("kills the still-running child but waits for close before rejecting", async () => {
     const child = new HangingFakeChild();
@@ -779,11 +731,8 @@ describe("streamTraycerCliJson kills the subprocess when its signal aborts", () 
   });
 });
 
-// A kill this process never asked for - systemd stopping the unit, the OOM
-// killer, an operator's `kill` - leaves `code` null on `close`. That used to
-// fall through to the "emitted no terminal result" branch, which reads as a
-// CLI that ran fine and stayed silent, and is why flaky `host install`
-// failures could not be told apart from a genuinely silent CLI.
+// An external kill (e.g. by the OOM killer) gives `close` a null exit
+// code. The signal distinguishes it from a silent CLI.
 describe("streamTraycerCliJson reports an external kill by its signal", () => {
   it("names the signal instead of reporting a missing terminal result", async () => {
     const child = new HangingFakeChild();
@@ -1070,13 +1019,8 @@ describe("runTraycerCliJson preserves successful envelopes on non-zero exit", ()
     expect(pending?.terminalCommand).toBe("traycer host restart");
   });
 
-  // The same tolerance, with the real
-  // `host install` payload shape - `serviceLifecycle.postSwapError` set,
-  // exitCode 1 from the CLI's own "a post-swap start failure fails the
-  // command" rule. `runTraycerCliJsonWithInvocation`'s `extractTerminalEnvelope`
-  // branch (reached via execFile's non-zero-exit rejection, not a thrown
-  // TraycerCliError) is the seam - it existed before this finding, pinned
-  // generically by the Doctor case above; this is the install-shaped case.
+  // On a nonzero exit, recover a successful envelope from execFile's
+  // rejection so the caller still receives the service start failure.
   it("resolves with the exact serviceLifecycle.postSwapError payload under exit 1 (host install case)", async () => {
     const installPayload = {
       version: "2.0.0",
@@ -1167,6 +1111,28 @@ describe("runTraycerCliJson preserves successful envelopes on non-zero exit", ()
 });
 
 describe("runTraycerCliJson timeout must exceed the CLI's own lock wait (fixup A8)", () => {
+  it("allows both 30 second lock waits when withdrawing an automatic apply", async () => {
+    let timeout = 0;
+    execFileImpl = (_cmd, _args, opts, callback) => {
+      timeout = (opts as { readonly timeout: number }).timeout;
+      callback(
+        null,
+        JSON.stringify({
+          type: "result",
+          status: "ok",
+          data: { outcome: "cancelled" },
+        }) + "\n",
+        "",
+      );
+    };
+    const { runBundledTraycerCliJson } = await import("../traycer-cli");
+    await runBundledTraycerCliJson([
+      "host",
+      "activation-defer",
+      "--automatic-apply",
+    ]);
+    expect(timeout).toBeGreaterThan(60_000);
+  });
   it("passes execFile a timeout that exceeds the CLI's 30s cli-lock wait, not merely matches or falls short of it", async () => {
     // Every lock-taking CLI command this helper backs (`host service
     // install/uninstall`, `host stamp-runtime`, `host free-port`, `host
@@ -1189,22 +1155,12 @@ describe("runTraycerCliJson timeout must exceed the CLI's own lock wait (fixup A
     };
     const { runTraycerCliJson } = await import("../traycer-cli");
     await runTraycerCliJson(["host", "service", "uninstall"]);
-    if (capturedTimeout === null) {
-      throw new Error("execFile was never invoked");
-    }
     expect(capturedTimeout).toBeGreaterThan(30_000);
   });
 });
 
 describe("CLI_UPGRADE_PENDING preservation through Desktop projection", () => {
   it("survives projectDoctorReport after envelope unwrapping", async () => {
-    // The bug we're guarding against: before this fix, the Doctor IPC
-    // handler called `projectDoctorReport(raw)` where `raw` was the
-    // envelope `{type:"result", status:"ok", data:{issues:[...]}}`,
-    // so `raw.issues` was `undefined` and the issue list - including
-    // the CLI_UPGRADE_PENDING card the Pending CLI Upgrade flow
-    // depends on - was silently lost. The fix routes raw through
-    // `runTraycerCliJson` which unwraps `data` first.
     const pendingIssue = {
       code: "CLI_UPGRADE_PENDING",
       severity: "warning" as const,
@@ -1229,11 +1185,7 @@ describe("CLI_UPGRADE_PENDING preservation through Desktop projection", () => {
     const data = await runTraycerCliJson<{
       issues: ReadonlyArray<typeof pendingIssue>;
     }>(["host", "doctor"]);
-    // Fixup D2: call the real projector instead of re-implementing its
-    // field reads inline - the earlier version manually mirrored the
-    // mapping logic, so a regression inside `projectDoctorReport` itself
-    // (e.g. silently dropping `fixAction`/`terminalCommand`) would not
-    // have been caught here.
+    // Use the real projector to catch lost CLI_UPGRADE_PENDING actions.
     const { projectDoctorReport } =
       await import("../../ipc/host-management-ipc");
     const report = projectDoctorReport(data);
@@ -1244,12 +1196,8 @@ describe("CLI_UPGRADE_PENDING preservation through Desktop projection", () => {
   });
 });
 
-// Fixup A: `killError` (renamed from `timeoutError`) is only ever set when
-// NEITHER a terminal ok nor a terminal error envelope has been parsed yet.
-// A child that already delivered its outcome and then wedges in teardown
-// must settle on THAT outcome when the idle timer kills it - never the
-// generic "produced no output" message, which would degrade a preserved
-// `E_CLI_LOCK_BUSY` (or a completed ok!) into a contentless timeout.
+// If teardown stalls, the idle kill must preserve a parsed success or
+// CLI error such as E_CLI_LOCK_BUSY.
 describe("idle-kill salvages a terminal envelope already parsed (fixup A)", () => {
   it("resolves with the parsed data when the idle timer kills a child that already emitted a terminal ok line", async () => {
     vi.useFakeTimers();
@@ -1371,13 +1319,8 @@ describe("idle-kill salvages a terminal envelope already parsed (fixup A)", () =
   });
 });
 
-// Fixup B: `sawTerminalOk` is now checked BEFORE the `signal !== null`
-// branch in the `close` handler - a terminal ok followed by the process
-// dying to ANY signal (this wrapper's own kill or an external one) resolves
-// with the parsed data instead of rejecting as "killed by <signal>". The
-// no-envelope case (a signal with nothing parsed) is already pinned by
-// "streamTraycerCliJson reports an external kill by its signal" above; this
-// covers the salvage arm the reorder exists for.
+// A parsed success also survives an external signal, even when the
+// wrapper never requested a kill.
 describe("close-handler ordering: a completed terminal ok wins over ANY signal (fixup B)", () => {
   it("resolves with the parsed data when an external signal (not this wrapper's own kill) arrives after a terminal ok line", async () => {
     const child = new HangingFakeChild();
@@ -1402,9 +1345,6 @@ describe("close-handler ordering: a completed terminal ok wins over ANY signal (
     });
     child.stdout.emit("data", `${terminalLine}\n`);
 
-    // Nothing in this process killed it - systemd/an operator did, same as
-    // the pre-existing "reports an external kill by its signal" test above,
-    // but here a terminal ok was already parsed.
     expect(child.killed).toBe(false);
     child.close(null, "SIGTERM");
 
@@ -1477,12 +1417,8 @@ describe("unterminated-line cap kills a runaway child (fixup C)", () => {
   });
 });
 
-// Fixup D: the rejections for (i) a non-zero exit without an envelope, (ii)
-// an external-signal kill without an envelope, (iii) exit 0 with no
-// terminal line, and (iv) the idle-kill message now append the LAST
-// non-empty stderr line via `appendStderrSummary`, so the message carries
-// the child's actual failure (e.g. "dyld: missing library") instead of
-// just the args.
+// Without a terminal result, include the last nonempty stderr line in
+// exit, external signal and idle timeout errors to show the cause.
 describe("stderr excerpt appended to every no-envelope rejection (fixup D)", () => {
   it("appends the last non-empty stderr line to the non-zero-exit rejection", async () => {
     spawnImpl = () =>

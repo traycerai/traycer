@@ -16,6 +16,7 @@ import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query
 import { readHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useHostBinding } from "@/lib/host";
 import { resolveNamedHostClient } from "@/lib/host/binding-host-client";
+import { displayPersonName } from "@/lib/identity/person-name";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import type {
   SourceComputer,
@@ -165,9 +166,11 @@ export function useTaskMoveTargetComputers(
   });
   return hosts.map((host, index): TargetComputer => {
     const sandbox = host.kind === "sandbox";
+    const name = displayPersonName(host.hostLabel);
+    const fallback = sandbox ? "Sandbox" : "Computer";
     return {
       hostId: host.hostId,
-      label: host.hostLabel ?? (sandbox ? "Sandbox" : "Computer"),
+      label: name && name !== host.hostId ? name : fallback,
       sandbox,
       off: !host.reachable,
       sandboxState: sandbox

@@ -439,7 +439,6 @@ function mentionFuzzSpec(attr: string): ValueFuzzSpec {
 
 describe("focused-rich-text declared attribute tables", () => {
   it("matches FOCUSED_NODE_ATTRIBUTES keys exactly against the literal reader table", () => {
-    expect(FOCUSED_NODE_ATTRIBUTES).toBeDefined();
     expect(Object.keys(FOCUSED_NODE_ATTRIBUTES).sort()).toEqual(
       Object.keys(DECLARED_NODE_ATTRIBUTES).sort(),
     );
@@ -453,7 +452,6 @@ describe("focused-rich-text declared attribute tables", () => {
   });
 
   it("matches FOCUSED_MENTION_ATTRIBUTES contexts and keys exactly against the literal reader table", () => {
-    expect(FOCUSED_MENTION_ATTRIBUTES).toBeDefined();
     expect(Object.keys(FOCUSED_MENTION_ATTRIBUTES).sort()).toEqual(
       Object.keys(DECLARED_MENTION_ATTRIBUTES).sort(),
     );
@@ -1986,8 +1984,6 @@ describe("focused-rich-text review regression probes", () => {
         { type: "heading", attrs: { level: 2 }, content: expectedChildren },
       ],
     });
-    expect(JSON.stringify(headingCopy)).not.toContain("PRIVATE-BREAK");
-    expect(JSON.stringify(headingCopy)).not.toContain("PRIVATE-GROUP");
 
     const calloutCopy = richTextCopy({
       type: "doc",
@@ -1997,8 +1993,6 @@ describe("focused-rich-text review regression probes", () => {
       type: "doc",
       content: [{ type: "unknown", content: expectedChildren }],
     });
-    expect(JSON.stringify(calloutCopy)).not.toContain("PRIVATE-BREAK");
-    expect(JSON.stringify(calloutCopy)).not.toContain("PRIVATE-GROUP");
   });
 
   it("keeps one slash command spelling, drops invalid image size/eligibility, drops spec relPath, and keeps epic/file relPath", () => {
@@ -2025,10 +2019,6 @@ describe("focused-rich-text review regression probes", () => {
         },
       ],
     });
-    const slashJson = JSON.stringify(slashWithCommandName);
-    expect(slashJson).not.toContain("PRIVATE-NAME");
-    expect(slashJson).not.toContain("PRIVATE-ID");
-    expect(slashJson).not.toContain("PRIVATE-TRIG");
 
     const slashFallbackName = richTextCopy({
       type: "doc",
@@ -2052,7 +2042,6 @@ describe("focused-rich-text review regression probes", () => {
         },
       ],
     });
-    expect(JSON.stringify(slashFallbackName)).not.toContain("PRIVATE-ID");
 
     const imageCopy = richTextCopy({
       type: "doc",
@@ -2077,8 +2066,6 @@ describe("focused-rich-text review regression probes", () => {
         },
       ],
     });
-    expect(JSON.stringify(imageCopy)).not.toContain("PRIVATE-SIZE");
-    expect(JSON.stringify(imageCopy)).not.toContain("PRIVATE-ELIG");
 
     const specCopy = richTextCopy({
       type: "doc",

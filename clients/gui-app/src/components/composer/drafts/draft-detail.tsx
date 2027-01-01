@@ -12,8 +12,20 @@ import {
   useSavePoolDraft,
   type PoolDraftSavePress,
 } from "@/hooks/drafts/use-pool-drafts";
+import {
+  coveredDraftState,
+  type CoveredDraftState,
+} from "@/lib/drafts/covered-drafts";
 import { DRAFT_UPSERT_DEBOUNCE_MS } from "@/lib/drafts/draft-mirror-timing";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { runSettingsFromDraftEcho } from "@/lib/drafts/draft-write-codec";
+import { allocateLandingDraftId } from "@/lib/persist/landing-sends-port";
+import {
+  emptyLandingDraftWorkspaceSnapshot,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import type {
+  PoolDraft,
   PoolDraftRow,
   PoolDraftSaveResult,
 } from "@/lib/drafts/pool-drafts";
@@ -40,11 +52,15 @@ export function DraftDetail(props: {
   const [pickerStore] = useState(createComposerPickerStore);
   const editableHere = usePoolDraftEditableHere(row);
   const [refused, setRefused] = useState(false);
-  const editable = editableHere && !refused;
+  const [openedOn] = useState(() => coveredDraftState(row.id, row.ownerHostId));
+  const editable =
+    editableHere && !refused && (openedOn === null || openedOn === "answered");
   const content = useRef(row.content);
   const viewer = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const [openedBy] = useState(viewer);
-  const autosave = usePoolDraftAutosave(row, openedBy, () => setRefused(true));
+  const autosave = usePoolDraftAutosave({ row, openedOn }, openedBy, () =>
+    setRefused(true),
+  );
   // What one account started never finishes as the next: its draft closes.
   useEffect(() => {
     if (viewer !== openedBy) onBack();
@@ -90,7 +106,6 @@ export function DraftDetail(props: {
             if (editable) autosave(next);
           }}
           onSelectionChange={NOOP}
-          // There is no Send here.
           onSubmit={NOOP}
           // Images and files are not taken; the editor already refuses to
           // insert a file-like paste or drop as text.
@@ -130,7 +145,13 @@ export function DraftDetail(props: {
  * more will be sent, the list is refreshed.
  */
 function usePoolDraftAutosave(
-  row: PoolDraftRow,
+  {
+    row,
+    openedOn,
+  }: {
+    readonly row: PoolDraftRow;
+    readonly openedOn: CoveredDraftState | null;
+  },
   viewer: string | null,
   onRefused: () => void,
 ): (content: JsonContent) => void {
@@ -158,10 +179,12 @@ function usePoolDraftAutosave(
       save: (content, press) =>
         latest.current.mutateAsync({
           draft: latest.current.draft,
+          openedOn,
           content,
           press,
         }),
       refuse: () => latest.current.onRefused(),
+      keep: (content) => keepAsOwnDraft(latest.current.draft, content),
       refresh: () => latest.current.refresh(),
     });
     autosave.current = instance;
@@ -169,12 +192,38 @@ function usePoolDraftAutosave(
       autosave.current = null;
       instance.close();
     };
-  }, [viewer]);
+  }, [viewer, openedOn]);
   return useCallback(
     (content: JsonContent) =>
       autosave.current?.change(content, latest.current.capture()),
     [],
   );
+}
+
+/**
+ * Text typed here becomes a new draft of this device, which replaces none.
+ * `false` when it could not be saved.
+ */
+function keepAsOwnDraft(draft: PoolDraft, content: JsonContent): boolean {
+  try {
+    return useLandingDraftStore.getState().installLandingDraft({
+      id: allocateLandingDraftId(),
+      content,
+      selection: null,
+      settings: runSettingsFromDraftEcho(draft.portable.runSettings, null),
+      lastTouchedAt: Date.now(),
+      workspace: emptyLandingDraftWorkspaceSnapshot(),
+      closed: true,
+      returnedSandbox: null,
+      namedHostId: null,
+      durability: "saved",
+    });
+  } catch (error) {
+    appLogger.warn("[drafts] typed text was not kept as a draft yet", {
+      error: describeLogError(error),
+    });
+    return false;
+  }
 }
 
 interface PendingSave {
@@ -194,6 +243,8 @@ function createAutosave(port: {
     press: PoolDraftSavePress,
   ) => Promise<PoolDraftSaveResult>;
   readonly refuse: () => void;
+  /** Takes text that must not be saved under the draft's id, if it can. */
+  readonly keep: (content: JsonContent) => boolean;
   readonly refresh: () => void;
 }): Autosave {
   let pending: PendingSave | null = null;
@@ -247,6 +298,13 @@ function createAutosave(port: {
     releaseWhenIdle();
   }
 
+  function sendLater(next: PendingSave): void {
+    pending ??= next;
+    const delayMs = SAVE_RETRY_DELAYS_MS.at(failures);
+    failures += 1;
+    if (delayMs !== undefined) schedule(delayMs);
+  }
+
   function send(next: PendingSave): void {
     pending = null;
     saving = true;
@@ -259,19 +317,18 @@ function createAutosave(port: {
           return;
         }
         if (!stopped) {
-          stop();
-          port.refuse();
+          if (result === "covered" && !port.keep((pending ?? next).content))
+            sendLater(next);
+          else {
+            stop();
+            port.refuse();
+          }
         }
         releaseWhenIdle();
       },
       () => {
         saving = false;
-        if (!stopped) {
-          pending ??= next;
-          const delayMs = SAVE_RETRY_DELAYS_MS.at(failures);
-          failures += 1;
-          if (delayMs !== undefined) schedule(delayMs);
-        }
+        if (!stopped) sendLater(next);
         releaseWhenIdle();
       },
     );

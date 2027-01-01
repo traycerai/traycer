@@ -90,7 +90,6 @@ function scriptAnswers(
   return spy;
 }
 
-/** The window loses focus and gets it back. */
 function returnToWindow(): void {
   act(() => {
     focusManager.setFocused(false);

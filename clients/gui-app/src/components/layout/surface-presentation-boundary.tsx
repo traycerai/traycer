@@ -52,8 +52,6 @@ export function SurfacePresentationBoundary(props: {
     [props.visible, props.focused],
   );
 
-  // The concealment and the blur that goes with it, in one place: the expanded
-  // artifact's comment host takes the same ones.
   const hostProps = usePanePortalHostPresentation(container, activity);
 
   return (

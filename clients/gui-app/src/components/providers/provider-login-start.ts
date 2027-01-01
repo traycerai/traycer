@@ -234,7 +234,8 @@ export interface StartProviderLoginInput {
     progress: ProviderLoginStartProgress,
     answer: ProviderStartLoginAnswer,
   ) => void;
-  /** True once nobody wants the answer: cancelled, superseded, unmounted. */
+  /** True once the host must not be asked again: nobody wants the answer
+   *  (cancelled, superseded, unmounted), or the start is held back. */
   readonly shouldStop: () => boolean;
   readonly wait: (ms: number) => Promise<void>;
 }
@@ -243,24 +244,23 @@ export interface StartProviderLoginInput {
  * Asks the host to start a sign-in and keeps asking until the answer is
  * final.
  *
- * One call is no longer always enough. A host that is still fetching the
- * provider's pack, or whose login child needs longer to come up than a call
- * may take, answers `pending` and means it: the same question, asked again,
- * attaches to the work already under way. A caller that stopped at the first
- * answer showed "Sign-in did not start" for a sign-in that was starting.
+ * While a pack downloads or the login child starts, the host can answer
+ * `pending`. Repeating the request attaches to the work in progress.
  *
  * Resolves with the first answer that carries no `pending`, or with the
- * latest answer once `shouldStop` reports nobody is waiting or the host has
- * said "still starting" too many times. The caller reads that answer exactly
+ * latest answer once `shouldStop` ends the asking or the host has said
+ * "still starting" too many times. The caller reads that answer exactly
  * as it read a single call's: a non-null `pending` on it means this side gave
  * up, and is rendered as not started. A `starting` one also leaves a login
  * child for the caller to release (`providerLoginAnswerStillStarting`).
+ * Null when `shouldStop` turned true during `ensurePack`, before any question.
  */
 export async function startProviderLoginUntilSettled(
   input: StartProviderLoginInput,
-): Promise<ProviderStartLoginAnswer> {
+): Promise<ProviderStartLoginAnswer | null> {
   if (input.retryPackFirst) {
     await input.ensurePack().catch(() => undefined);
+    if (input.shouldStop()) return null;
   }
   let stillStarting = 0;
   for (;;) {

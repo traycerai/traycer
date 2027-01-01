@@ -1,9 +1,5 @@
-// The ruling for the Overview's notices-strip drain gate (`HostUpdateDrainGateRow`
-// -> `ApplyNowControl`, `host-scope/host-registry-updates.tsx`). During a LOCAL
-// foreground run the Apply now trigger is withheld and `hostForegroundUpdateLine`
-// shows in `host-apply-now-foreground-<hostId>`; a dialog already open keeps its
-// place but is blocked with the same line. A remote host is unaffected.
-// Harness mirrors `host-overview-version-rows-foreground.test.tsx`.
+// A local foreground run hides Apply now and blocks an open dialog
+// in place with the same explanation. Remote hosts are unaffected.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -230,8 +226,8 @@ function renderOverview(options: {
 }
 
 async function findGate(hostId: string): Promise<HTMLElement> {
-  // The drain gate now lives in the notices strip between the header and the
-  // tab bar, visible on every tab, so no tab selection is needed to reach it.
+  // The drain gate now lives in the notices strip under the tab bar,
+  // visible on every tab, so no tab selection is needed to reach it.
   return screen.findByTestId(`host-update-drain-gate-${hostId}`);
 }
 

@@ -1,3 +1,4 @@
+import { isConnectorCard } from "@/stores/chats/hidden-transcript-notices";
 import { useTranscriptJump } from "@/components/chat/use-open-chat-requests";
 import { readHeldActivity } from "./held-activity";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
@@ -81,7 +82,6 @@ import {
 } from "@/components/chat/chat-timeline";
 import {
   CHAT_TIMELINE_SCROLLER_MOVED_EVENT,
-  CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX,
   type ChatTimelineFollowLatch,
   type ChatTimelineReaderGesture,
   type ChatTimelineReaderGestureIntent,
@@ -184,6 +184,7 @@ import type {
   OrdinalRange,
   TranscriptWindow,
 } from "@/stores/chats/transcript-window";
+import { useVisibleRangeReports } from "@/hooks/chats/use-visible-range-reports";
 import { ChatListHandoff } from "./chat-list-handoff";
 import { needsFreshChatList } from "./chat-pane-transition";
 import type { ChatHistoryFact } from "@traycer/protocol/host/epic/chat-records";
@@ -391,6 +392,7 @@ import {
   type CourierUnreadReport,
 } from "@/components/courier/courier-thread-provider";
 import {
+  CourierTeammateChatContext,
   DetailedUnreadRowContext,
   RevealUnreadReplyContext,
 } from "@/components/courier/courier-thread-context";
@@ -649,17 +651,19 @@ interface LayoutWaiter {
  */
 type RenderedWindow = "unmeasured" | "measured" | "empty";
 
-function isSilentRow(message: ChatMessageModel): boolean {
+function isSilentRow(message: ChatMessageModel, courierSkin: boolean): boolean {
   return (
     message.role === "assistant" &&
     message.segments.length > 0 &&
     message.segments.every(
       (segment) =>
-        isCourierLine(segment) ||
-        (segment.kind === "text" &&
-          (!isReplyBubble(segment) ||
-            (segment.connectorPost !== undefined &&
-              segment.connectorPost.status !== "posted"))),
+        isConnectorCard(segment) ||
+        (courierSkin &&
+          (isCourierLine(segment) ||
+            (segment.kind === "text" &&
+              (!isReplyBubble(segment) ||
+                (segment.connectorPost !== undefined &&
+                  segment.connectorPost.status !== "posted"))))),
     )
   );
 }
@@ -680,15 +684,16 @@ function activityTail(
  */
 function replyRows(
   rows: readonly ChatMessageModel[],
+  courierSkin: boolean,
 ): readonly ChatMessageModel[] {
+  const silent = (row: ChatMessageModel) => isSilentRow(row, courierSkin);
+  if (!rows.some(silent)) return rows;
   const turnOf = (row: ChatMessageModel): string =>
     assistantRowTurnKey(row.id) ?? row.id;
   const replied = new Set(
-    rows
-      .filter((row) => row.role === "assistant" && !isSilentRow(row))
-      .map(turnOf),
+    rows.filter((row) => row.role === "assistant" && !silent(row)).map(turnOf),
   );
-  return rows.filter((row) => !isSilentRow(row) || replied.has(turnOf(row)));
+  return rows.filter((row) => !silent(row) || replied.has(turnOf(row)));
 }
 
 /**
@@ -912,9 +917,9 @@ interface PendingScrollRequestLanding {
   readonly viewOffset?: number | undefined;
   /**
    * Who is owed the outcome: the `owner` that passed the request, or no one
-   * for a local jump requested by New or the minimap.
+   * for a local jump requested by New.
    */
-  readonly source: "owner" | "new-line" | "minimap";
+  readonly source: "owner" | "new-line";
   readonly holdAt?: (ordinal: number | null) => void;
   readonly requestId: number;
   readonly messageId: string;
@@ -1229,30 +1234,13 @@ function estimatedTranscriptRowHeight(
     ? whole / row.part.count
     : whole;
 }
-/** `awaitScrollSettle`'s fallback timeout when `scrollend` never fires
- *  (jsdom, some browsers) - exported so tests can wait past it rather than
- *  hardcoding a copy of this number. Used only by the DOM-event-based
- *  `scrollToEnd`/`navigateToMessage` settle paths - the anchor engine's
- *  Promise-based settle uses its own, longer, `CHAT_TIMELINE_ANCHOR_SCROLL_
- *  PROMISE_TIMEOUT_MS` below (this shorter window is unsafe
- *  as a validate-and-settle deadline for an animated anchor scroll). */
+/** DOM fallback when jsdom or a browser omits `scrollend`. Tests can wait
+ *  past this value. Animated anchor promises need the longer deadline below. */
 export const CHAT_ANCHOR_SETTLE_FALLBACK_MS = 750;
-/** The full library contract this must clear is TWO
- *  sequential windows, not one - `IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS` =
- *  800ms (vendored `react.js:6624`, the readiness poll BEFORE the library
- *  even issues the underlying scroll - a data/measurement transition can
- *  occupy this whole window) THEN `SCROLL_END_MAX_MS` = 1500ms (vendored
- *  `react.js:1486`, the animated-scroll ownership ceiling AFTER issue) -
- *  worst case 2300ms before the library's own promise resolves. 800 + 1500
- *  + ~300ms scheduling margin = 2600ms. NOTE: correctness no longer
- *  depends on this exact number - `awaitChatTimelineScrollPromiseSettle`'s
- *  fallback now ALWAYS routes into the validate-failure path on expiry
- *  (never a blind settle), so a future LegendList bump past this value
- *  degrades to an extra reissue cycle, not a false-settled anchor. Kept
- *  contract-accurate anyway so an expiry remains the rare, truly-abnormal
- *  case rather than routinely consuming a retry against a scroll that was
- *  always going to finish on its own - if either cited constant changes,
- *  this comment (not just the number) needs updating. */
+/** Allow LegendList 800ms for readiness (IMPERATIVE_SCROLL_SETTLE_MAX_WAIT_MS),
+ *  then 1500ms for animated scrolling (SCROLL_END_MAX_MS), plus 300ms for
+ *  scheduling. Update both figures here if the vendor changes them. A short
+ *  timeout wastes a retry on a scroll that could still finish. */
 export const CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS = 2_600;
 /** Pixel tolerance for the settle/re-issue validation below - a
  *  navigation whose landing is off by more than this is treated as a real
@@ -1363,7 +1351,6 @@ function sideOf(offset: number): 1 | -1 {
   return offset >= 0 ? 1 : -1;
 }
 
-/** Whether a scroll request is a reply quote's (`ChatMessageScrollRequest`). */
 function isQuoteGlide(request: ChatMessageScrollRequest): boolean {
   return request.kind === "message" && request.glide !== undefined;
 }
@@ -1448,29 +1435,12 @@ function awaitSteadyValue(
     requestAnimationFrame(tick);
   });
 }
-/** How far the saved row's own position may differ between two consecutive
- *  settles and still count as having HELD STILL, for the restore's
- *  still-settling check below. A tolerance, never a cap: it is not a budget
- *  and nothing is refused for exceeding it.
- *
- *  A tolerance rather than equality because the rows above the saved row are
- *  re-measured repeatedly while a transcript settles, and every one of those
- *  re-measurements nudges the saved row's position. The regression covering
- *  this drives that directly, stepping a row's padding in 12px increments for
- *  as long as it runs, with the list's size cache trailing each step by one
- *  ResizeObserver delivery - so two consecutive settles can read positions a
- *  few pixels apart with nothing wrong. Strict equality would hold only when
- *  two settles happened to catch the same step: a coin flip rather than
- *  convergence, and it would equally accept a premature landing whenever two
- *  settles matched inside the half-measured window.
- *
- *  The error it has to catch is three orders larger: a restore that accepted
- *  while the transcript was half measured put the saved row at 4430 where a
- *  settled one puts it at ~10250, a 5,820px miss. So this sits far above a few
- *  pixels of re-measurement and far below that gap. Acceptance itself still
- *  uses `CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX`; this only decides
- *  whether the position is still moving. If the measurement above changes,
- *  this comment needs updating with the number. */
+/** Remeasuring rows above the saved row can shift it a few pixels between
+ *  settles. Equality can miss convergence or accept a half-measured list
+ *  between updates. Allow 64px for motion, well below the observed 5,820px
+ *  gap. Update these figures if the measurements change. The motion
+ *  tolerance never caps retries or relaxes the landing tolerance in
+ *  `CHAT_TIMELINE_NAVIGATION_LANDING_EPSILON_PX`. */
 const CHAT_TIMELINE_RESTORE_POSITION_HELD_EPSILON_PX = 64;
 
 /** The controller's own follow-vs-free scroll state - a pure mirror of
@@ -1636,12 +1606,6 @@ interface FreeRestoreGeometry {
   readonly rowPosition: number | null | undefined;
 }
 
-/**
- * The store half of follow-reattach suppression: the window was voided and its
- * replacement index has not finished streaming back. Each commit of that
- * recovery reshapes the list under the reader, so a strict-bottom landing
- * during it is the list's, not the reader's.
- */
 function parkedRestoreHasCurrentAbsence(
   window: TranscriptWindow,
   row: { readonly key: string; readonly ordinal: number },
@@ -1669,6 +1633,8 @@ function parkedRestoreWaitsForAuthority(
   );
 }
 
+/** Suppress follow while the replacement index streams in. Each commit can
+ *  move the list to strict bottom without reader input. */
 function isTranscriptWindowRecovering(
   window: TranscriptWindow | null,
 ): boolean {
@@ -1897,14 +1863,8 @@ interface IssuedFreeRestoreTarget {
  * identity/order, scroll height, viewport height, and the target row's own
  * position to still match what was issued before trusting the raw scrollTop
  * comparison.
- *
- *  The issued position is narrowed to a number rather than tested against
- *  `null`, as `isStillSettling` narrows the same withheld reading: the list
- *  gives no position for a row it has not laid out, and two withheld
- *  readings are equal to each other, so comparing them would report the
- *  position as unmoved on no evidence at all. The live position needs no
- *  test of its own - it is compared for equality against a number, which a
- *  withheld reading cannot satisfy. */
+ * Require a finite issued position. Two equal missing readings from a row
+ * that has yet to be laid out cannot establish that it stayed still. */
 function isDemonstrablyPastIssuedFreeRestoreTarget(
   issued: IssuedFreeRestoreTarget,
   liveRows: ReadonlyArray<TranscriptListRow>,
@@ -1939,9 +1899,7 @@ type ChatKeyboardScrollAction =
   | "top"
   | "bottom";
 
-/** Space's step, as a share of the viewport: the browser's own (Chromium
- *  steps a page by 87.5% of it, measured here at 400, 700 and 1000 px tall),
- *  so the last lines of one screen stay on the next. */
+/** Leave one eighth of the current screen in view for context. */
 const CHAT_SPACE_SCROLL_PAGE_FRACTION = 0.875;
 
 /** What Space acts on rather than scrolls past: a control it presses or
@@ -2134,10 +2092,7 @@ function homeEndBoundaryScrollAction(
   return event.key === "Home" ? "top" : "bottom";
 }
 
-/** Space and Shift+Space page the transcript as the browser would, except on
- *  anything Space presses, toggles or types into. Taken here rather than left
- *  to the browser so the transcript knows the reader moved it before it
- *  moves. */
+/** Page the transcript unless Space presses, toggles or types into the target. */
 function spaceScrollAction(
   event: globalThis.KeyboardEvent,
 ): ChatKeyboardScrollAction | null {
@@ -2177,11 +2132,9 @@ function chatKeyboardScrollAction(
 
 function chatKeyboardScrollDelta(
   scroller: HTMLElement,
-  action: ChatKeyboardScrollAction,
+  action: Exclude<ChatKeyboardScrollAction, "bottom">,
 ): number {
   if (action === "top") return -scroller.scrollTop;
-  if (action === "bottom")
-    return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
   if (action === "page-up") return -scroller.clientHeight;
   if (action === "page-down") return scroller.clientHeight;
   if (action === "space-up" || action === "space-down") {
@@ -2195,12 +2148,6 @@ function chatKeyboardScrollDelta(
     : CHAT_ARROW_SCROLL_STEP_PX;
 }
 
-/** Space moves the view as the browser's own Space does, smoothly; every
- *  other key steps it at once. */
-function isSmoothKeyboardScroll(action: ChatKeyboardScrollAction): boolean {
-  return action === "space-up" || action === "space-down";
-}
-
 function applyChatKeyboardScroll(
   scroller: HTMLElement,
   action: ChatKeyboardScrollAction,
@@ -2212,13 +2159,6 @@ function applyChatKeyboardScroll(
   }
   if (action === "bottom") {
     scroller.scrollTop = maxScrollTop;
-    return;
-  }
-  if (isSmoothKeyboardScroll(action)) {
-    scroller.scrollBy({
-      top: chatKeyboardScrollDelta(scroller, action),
-      behavior: "smooth",
-    });
     return;
   }
   scroller.scrollTop = Math.min(
@@ -2354,34 +2294,14 @@ function scheduleChatTimelineDoubleRaf(callback: () => void): () => void {
 }
 
 /**
- * Waits for LegendList's OWN `scrollToIndex`/`scrollToOffset`
- * Promise to resolve - its target-aware finish (`finishScrollTo` in the
- * vendored source only resolves once the library itself considers that
- * specific scroll done), not any `scrollend` DOM event/timeout race
- * (`awaitScrollSettle`, still used by the pill's end navigation below).
- * Then a further double-rAF quiet window, since rows can still be mid-
- * measurement the instant the library considers itself finished.
- * `getPendingScroll` is re-invoked on every wait (never captured once) - a
- * reissue creates a NEW promise each attempt, and this must await THAT one,
- * not a stale earlier one.
+ * Await the current LegendList scroll promise on each attempt. A reissue
+ * creates a new promise and DOM scrollend cannot identify its target. Rows may
+ * still be measuring, so wait two frames unless a successful scroll qualifies
+ * for immediate settlement.
  *
- * The watchdog must never become a false early settle, so the fallback
- * timer routes through the SAME `settleAfterQuietWindow` the promise path
- * uses - never settles "raw".
- *
- * No finite `timeoutMs` can be
- * PROVEN to exceed the library's full contract window with certainty - see
- * `CHAT_TIMELINE_ANCHOR_SCROLL_PROMISE_TIMEOUT_MS`'s own doc comment for the
- * two sequential library windows this is trying to clear. `onSettle` now
- * receives `timedOut` - `false` when the library's own promise genuinely
- * resolved (or - defensively, it never actually rejects today - if it somehow
- * rejected), `true` only when the local fallback timer fired first. The
- * caller's `validate` MUST treat `timedOut === true` as an unconditional
- * validation failure (never inspect DOM geometry in that case) so a timeout
- * can only ever drive the SAME reissue/fail-safe path an ordinary failed
- * validation already does - never a blind settle. This makes correctness
- * independent of the exact timeout value: it only trades a slower legitimate
- * scroll for an extra (still-bounded, still-safe) reissue cycle.
+ * Timeout and rejection also wait two frames. Both must fail validation
+ * without inspecting DOM geometry so a watchdog can trigger a retry or
+ * fail-safe but never a false settlement.
  */
 function awaitChatTimelineScrollPromiseSettle(
   getPendingScroll: () => Promise<void>,
@@ -2422,46 +2342,18 @@ function awaitChatTimelineScrollPromiseSettle(
 }
 
 /**
- * A generic settle/re-issue pattern for validated explicit
- * navigation (`navigateToMessage`/find/deep-link, `scrollToEnd`, restoration
- * convergence). An ANIMATED intent targets ESTIMATED geometry; the installed
- * LegendList 3.2.0 has no mid-flight retargeting as real measurements replace
- * estimates during the animation, so a long jump can settle short
- * (root-cause: rootcause-nav-landing / rootcause-send-undershoot reports).
- * After `awaitSettle` calls back, `shouldYieldToReader` (a real gesture -
- * e.g. an OS scrollbar drag that fires no wheel/touch/pointerdown of its own -
- * must still win over a still-in-flight correction, never yanking the reader
- * back) takes priority over `validate`; if it yields, `onSettledInvalid` runs
- * directly, same remedy as exhausting retries. Otherwise `validate` checks
- * the landing against fresh geometry; if off, `reissue` re-issues the SAME
- * semantic target non-animated (which resolves synchronously - `scrollTo`'s
- * `!animated` branch calls `updateScroll` directly) and this re-settles, up
- * to `maxRetries` times. `isAborted` (checked before every check) is the
- * caller's own ownership check - a generation bump or a real gesture
- * supersedes a still-in-flight operation; it must stop correcting a position
- * nobody wants anymore - a fired `isAborted` abandons without correcting
- * (someone else is already driving the UI) and only runs `onAborted`.
- * `onSettledValid` runs once the landing validates; `onSettledInvalid` runs
- * once every retry is exhausted and the landing is still off, or
- * `shouldYieldToReader` fires (neither ever called if `isAborted` fires
- * first).
+ * LegendList 3.2.0 cannot retarget an animation as measurements replace
+ * estimates. Check fresh geometry and retry missed landings at the same target
+ * without animation so the list can update synchronously once ready.
  *
- * `isStillSettling` separates "the target is not where it will end up yet"
- * from "this landing missed". A caller whose target can MOVE under it while
- * the list measures - the rows above a saved row resolving from estimates to
- * real heights - would otherwise spend its whole budget on placements aimed at
- * a coordinate that no longer existed, and then report the last one as the
- * reader's arrival. When it answers true the same semantic target is re-issued
- * and the loop re-settles WITHOUT consuming a retry, because those placements
- * were not aimed badly. The budget still covers real undershoots, and the
- * reader checks above still end the loop, so a caller that answers true
- * forever is bounded by the reader rather than by the count: its own predicate
- * has to be one that goes false once the target stops moving.
+ * Abort takes precedence and calls only onAborted because another operation
+ * owns the UI. Then yield to reader gestures (even scrollbar drags without
+ * pointer events) as for exhausted retries. Never pull the reader back.
  *
- * A caller that passes `false` keeps exactly the behavior it had before this
- * check existed: its landing is judged on the first settle. That says nothing
- * about whether its own target can move - only that it does not defer
- * acceptance when it does.
+ * Reissue moving targets without charging a retry because measurements can
+ * invalidate every placement. isStillSettling must become false when motion
+ * stops or only reader takeover or cancellation can end the loop. Returning
+ * false skips deferral even if the target can move.
  */
 function settleChatTimelineNavigation(input: {
   readonly awaitSettle: (onSettle: () => void) => () => void;
@@ -2637,37 +2529,16 @@ export function ChatMessages(props: ChatMessagesProps) {
           },
     [props.hostId, props.payerHostId, props.taskId],
   );
-  // Opening a chat clears its own tombstone (a
-  // prior deletion is over; this is the SAME chatId only if the host has
-  // genuinely recreated it, which mints a fresh chatId in practice - this
-  // clear is a no-op then, but cheap and correct either way). An effect,
-  // not inline in the identity's own useState initializer above - no store
-  // writes during render (render-phase purity).
-  //
-  // Also clears the EPIC-level tombstone: `handleEpicAccessLoss` tombstones
-  // by epic PREFIX (not an exact chat key - see chat-tab-persistence-
-  // tombstone.ts), and unlike a chat delete, access loss is not necessarily
-  // terminal (access can be regained). This tile mounting under `epicId` is
-  // the signal that the epic is open/accessible again.
+  // Clear the chat key and epic prefix on mount so a past access loss
+  // does not block saves after access returns. Keep writes out of render.
   useLayoutEffect(() => {
     clearChatKeyTombstone(chatTabPersistenceChatKey(identity));
     clearEpicPrefixTombstone(identity.epicId);
     clearReadingPositionTombstones(readingPositionIdentityForChat(identity));
   }, [identity]);
-  // Registry-backed, keyed by tile instance id, so expanded A2A
-  // cards survive a remount of this SAME instance - retention-cap or top-level
-  // eviction, or a hosted-eligibility flip; no longer an inner tab switch
-  // (pane chat retention) - and are evicted when
-  // the tab permanently closes (canvas store's tile-removal subscriber), never
-  // on a mere remount. A reopen is a new instance, not a revival of this one.
-  //
-  // No longer commits
-  // to durable on its OWN unmount - the canvas close sweep's promotion
-  // choke point (store.ts) now owns that, reading this store directly
-  // before eviction. That single point covers both an active view's close
-  // AND an inactive (never-mounted) view's close, which a component-owned
-  // commit structurally cannot (nothing here ever runs for a view that
-  // never rendered).
+  // Keep expanded A2A cards across remounts of this tile view. On close,
+  // the canvas promotes state before eviction if it can resolve the chat
+  // identity, even for a view that never mounted.
   const a2aOpenStore = useMemo(
     () => getOrCreateA2AOpenStore(identity),
     [identity],
@@ -2864,67 +2735,27 @@ interface ManualFallbackAnnouncementObservation {
 }
 
 /**
- * The shared identity pair, plus the one question only a CONSUMING surface has
- * any use for.
- *
- * One bundle rather than a fifth positional argument, and not merely to satisfy
- * the parameter count: these three are read together on every call, and a
- * resolver arriving separately from the question "is this resolver ready" is
- * exactly the pairing that let the defect below exist in the first place.
+ * Pair the label resolvers with their readiness check so a one-shot
+ * announcement can wait for a pending catalogue before using a slug.
  */
 interface ManualAnnouncementResolvers extends FallbackIdentityResolvers {
   /**
-   * Whether the destination's model catalogue has settled.
-   *
-   * This observation CONSUMES its event - returning a sequence advances
-   * `lastManualSequence`, and the action is never looked at again - so unlike
-   * every rendered surface it cannot correct a name afterwards. The subjects
-   * are read off live store state inside an effect event, but the resolver
-   * beside them is built from the LAST render's subscription list: a manual
-   * switch that introduces a harness this chat had not named before is seen by
-   * the store callback one render BEFORE that harness's catalogue is even
-   * requested. Consuming there spoke the raw slug permanently.
+   * Consuming advances lastManualSequence. The store callback can see
+   * a new harness one render before the resolver can subscribe to its
+   * catalogue, so consuming immediately can announce the raw slug for good.
    */
   readonly modelCatalogueSettledFor: (harnessId: string) => boolean;
 }
 
 /**
- * How long the manual-switch sentence waits for a real model label before going
- * out with whatever has resolved.
+ * Hold a manual switch label for up to 10s in total. That allows for a
+ * harness poll (800ms to 5s on pending and error lanes) and a model lookup.
+ * A stalled probe or repeated poll failures could otherwise silence the
+ * announcement indefinitely. Use the slug if no label is ready when
+ * the wait ends.
  *
- * It exists because neither "failed" nor "frozen" covers every stall: a host
- * row that keeps advertising an endpoint while every request fails leaves the
- * poll retrying forever, and a wedged probe never clears `availabilityPending`
- * at all. Both are an unbounded wait for a label, and this is the only bound
- * that does not depend on guessing which query field means "terminal".
- *
- * Note what it is NOT a bound on: reaching the user. Delivery is gated on
- * `canSpeak`, which has no clock at all - a hold kept because the surface
- * cannot announce is not even holding a timer, so a tab left hidden for an
- * hour announces when it comes back. That is intended. The event is known to
- * be news by then (it was established as such on first sight), and the
- * alternative is dropping a switch the user asked for.
- *
- * The figure is a TRADE, not a proof, and it is worth being exact about which.
- *
- * What is measurable from here is the GUI's own share, and only for the lane
- * this wait actually sits in. `agent.gui.listHarnesses` has several
- * condition-poll lanes and they are nothing like each other:
- * `harnesses.all-available` is 15 minutes flat, `harnesses.unavailable` climbs
- * to 5. What bounds THIS wait is `harnesses.pending` (800ms to a 5s ceiling)
- * and its two error spreads - and it is that lane precisely because the hold
- * is waiting on a probe, which is the condition putting the row there. So
- * noticing a settle costs at most one 5s tick, and the catalogue fetch after
- * it is a single un-polled round trip (`listModels` is `poll: null`). 10s is
- * two of those ticks: one for the notice, the second left for the fetch.
- *
- * What is NOT measurable from here is how long the host takes to probe a
- * provider in the first place - that is a CLI or SDK call on the far side, and
- * nothing in this client bounds it. So this cannot be a figure that only a
- * broken read reaches; a genuinely slow probe will reach it too, and then the
- * sentence goes out with the slug. That is the trade the deadline makes, and it
- * is made in the direction the rest of this hold already argues for: a clumsy
- * announcement beats silence about a switch that happened.
+ * Delivery itself has no deadline. Once the label wait ends, keep news without
+ * a timer while unready so a hidden tab can announce on return.
  */
 const MANUAL_LABEL_HOLD_MS = 10_000;
 
@@ -2934,12 +2765,8 @@ interface ManualHoldRecord {
 }
 
 /**
- * Clears the pending hold wake and schedules the next one, returning its id.
- *
- * Extracted from the observation so the deadline's arithmetic is readable on
- * its own, and because a wait that is going to time out is the one case where
- * nothing else re-renders: this is the only thing that brings the observer
- * back.
+ * A stalled catalogue may never trigger another render. Wake the observer at
+ * the deadline.
  */
 function rescheduleManualHoldWake(input: {
   readonly held: ManualHoldRecord | null;
@@ -2955,73 +2782,36 @@ function rescheduleManualHoldWake(input: {
   const held = input.held;
   if (held === null) return null;
   if (input.deliverable) {
-    // The wait ended on its own terms and the event was kept only because the
-    // observation would have absorbed it. Whether that is worth another wake
-    // is a question about READINESS, not about the clock - which is exactly
-    // why the observer reports this rather than letting the arithmetic below
-    // guess: a settle arriving early is ripe with 9 seconds still unspent.
-    //
-    // Not ready, stay quiet. Re-arming would spin at 0ms until readiness
-    // moved, and nothing is lost by waiting: readiness moving re-observes
-    // through the store subscription or the effect's dependencies.
-    //
-    // Ready yet absorbed, wake once more, because the `observe` in that same
-    // pass is what clears the `wasReady` which caused it. The next observation
-    // will speak, and no other trigger is guaranteed to arrive. It converges
-    // rather than loops - every `observe` moves the observer's own state
-    // towards not absorbing.
+    // Catalogue settlement can precede the deadline. While unready, rearming
+    // would spin at 0ms, and readiness changes trigger observation anyway. The
+    // first ready pass can still absorb the event but updates wasReady, so
+    // wake once more to speak. No other trigger is guaranteed.
     return input.ready ? window.setTimeout(input.wake, 0) : null;
   }
-  // Still genuinely waiting, so bring the observer back when the deadline
-  // lands. Measured from the ORIGINAL start, so repeated observations during a
-  // hold cannot push it away.
-  //
-  // Necessarily positive: the observer only leaves a hold undeliverable while
-  // it reads the elapsed as within the window, off this same `now` and
-  // `startedAt`. That is the whole reason the clock is read once per
-  // observation and handed to both halves.
+  // Keep the original deadline across observations. Sharing the observer's
+  // clock sample ensures the remainder is positive while still waiting.
   const remainingMs = MANUAL_LABEL_HOLD_MS - (input.now - held.startedAt);
   return window.setTimeout(input.wake, remainingMs);
 }
 
 /**
- * Everything the hold needs that is not the event itself, passed in rather than
- * kept in a module singleton so each surface holds its own and tests can drive
- * it. Two fields in, two out.
- *
- * In: {@link now}, one clock reading for the whole observation, and
- * {@link canSpeak}, what the `observe` after this one will do with an
- * announcement.
- *
- * Out, both written by the observer: {@link held}, set when a hold begins and
- * cleared when the sentence is finally consumed, and {@link deliverable}, which
- * the wake scheduler reads.
+ * Each surface owns its hold so tests can drive it independently. The observer
+ * and scheduler share one clock reading per observation.
  */
 interface ManualHoldClock {
   /** `Date.now()` for this observation. */
   readonly now: number;
   /**
-   * Whether an announcement made in THIS observation would actually reach the
-   * user, i.e. whether the observer would push it rather than absorb it.
-   *
-   * Read at both ends of the hold, and it means something different at each,
-   * because absorption is both the delivery gate and the history filter. On
-   * first sight false means "this is history" - consume it and drop it, which
-   * is what every unheld slot does. Once deferred, false means "speaking now
-   * would be speaking into the void" - keep waiting, because the event was
-   * already established as news.
+   * Whether observe would push the announcement. On first sight, consume
+   * absorbed events as history. Once deferred, the event is news and must wait
+   * until delivery is possible.
    */
   readonly canSpeak: boolean;
   held: ManualHoldRecord | null;
   /**
-   * Written by the observer: the held event's wait is over - the catalogue
-   * answered or the deadline passed - and only {@link canSpeak} is keeping it.
-   *
-   * An output rather than something the scheduler derives, because the two
-   * would disagree. "Ripe" is not "the deadline elapsed": the ordinary case is
-   * an answer arriving with most of the window unspent, and a scheduler
-   * reading the clock would arm for the full remainder and leave the event
-   * waiting on a re-observation nothing is obliged to produce.
+   * The catalogue settled or the deadline passed and only canSpeak blocks
+   * delivery. Tell the scheduler explicitly because a catalogue may settle
+   * early with no further observation due.
    */
   deliverable: boolean;
 }
@@ -3045,10 +2835,8 @@ function observeManualFallbackAction({
   chatKind,
 }: ManualObservation): ManualFallbackAnnouncementObservation {
   const { modelCatalogueSettledFor } = resolvers;
-  // Every exit that is not a hold clears the hold. A held record outliving the
-  // event it names is not merely stale: the deadline below is woken by a timer
-  // armed from this field, so a record with nothing left to announce would
-  // re-arm that timer on every expiry and spin.
+  // Clear stale holds on every exit that consumes or discards an event, or the
+  // timer can rearm on every expiry and spin.
   if (
     manual === null ||
     manual.hostId !== scope.hostId ||
@@ -3067,18 +2855,10 @@ function observeManualFallbackAction({
     hold.held = null;
     return { sequence, announcement: null };
   }
-  // Bound once, because `manual` is a destructured PARAMETER: the guard above
-  // narrows it here, but that narrowing does not follow the field into the
-  // closure below, where TypeScript assumes a parameter may have been
-  // reassigned. A local const carries it, and reads better at the three sites
-  // that need the harness id anyway.
+  // Capture the target here so the closure uses the same non-null value.
   const target = manual.target;
-  // Announcing this switch and giving up the right to announce it again, in
-  // one step. Every exit that speaks goes through here, and there are three of
-  // them - two that decline to hold and one that stops holding - so the pairing
-  // of "clear the hold" with "return the NEW sequence" is written once. Split
-  // apart, a consume that advanced the sequence while leaving the record set
-  // would re-arm the deadline for an event nothing is waiting on.
+  // Clear the hold as the sequence advances to stop the deadline rearming for
+  // a consumed event.
   const consume = (): ManualFallbackAnnouncementObservation => {
     hold.held = null;
     return {
@@ -3104,33 +2884,13 @@ function observeManualFallbackAction({
   const deferred = held !== null && held.sequence === manual.sequence;
 
   if (!deferred) {
-    // FIRST sight of this event, and the one decision only takeable here: is
-    // it news at all?
-    //
-    // An observation that would absorb IS this system's history filter. Every
-    // other outcome slot hands its event straight to `observe`, which records
-    // the key and pushes nothing, and that is what keeps a warm store quiet:
-    // `confirmedManualFallbackAction` is never cleared, and a remount resets
-    // the sequence high-water mark to 0, so an hour-old switch reads as new
-    // again and is silenced only by being handed over while absorbing.
-    //
-    // Deferring instead would carry it PAST that window - the hold survives
-    // every absorbing observation and the deadline then keeps waking until one
-    // would speak, which is precisely the frame the filter is no longer up.
-    // The old switch is then told as live news. So absorbing here means
-    // consume-and-drop, exactly as the pre-hold code did.
+    // The warm store keeps confirmedManualFallbackAction across remounts, but
+    // lastManualSequence resets to zero. Consume history on the first
+    // absorbing observation or a hold will replay an old switch as news.
     if (!hold.canSpeak) return consume();
-    // Hold the event rather than consume it, and return the OLD sequence so
-    // the next observation sees it as new again. The layout effect below lists
-    // the catalogues among its dependencies, so the render that subscribes
-    // this harness - and then the frame its catalogue lands on - each
-    // re-observe, and the switch is announced once, by its real name.
-    //
-    // Bounded by `settled`, never by `loaded`: a catalogue read that cannot
-    // run reports settled and the sentence goes out with the slug. Waiting for
-    // a label that is not coming would trade a clumsy announcement for silence
-    // about a switch that actually happened, which is the worse of the two for
-    // someone driving this by ear.
+    // Keep the old sequence to announce the switch on a later observation.
+    // Wait for settlement or timeout. The slug lets the user hear the
+    // switch even if the catalogue cannot supply a label.
     if (!modelCatalogueSettledFor(target.harnessId)) {
       hold.held = { sequence: manual.sequence, startedAt: hold.now };
       return { sequence: lastSequence, announcement: null };
@@ -3138,27 +2898,10 @@ function observeManualFallbackAction({
     return consume();
   }
 
-  // Deferred, so this event was news AND deliverable when it was taken. From
-  // here it may only be consumed into an observation that will actually speak.
-  // Consuming into an absorbing one records the key and pushes nothing, and
-  // the sequence has already moved - the switch is then lost outright, which
-  // is the failure the hold exists to prevent, reached from the third side.
-  //
-  // This governs BOTH exits. The deadline is the rarer one; the catalogue
-  // simply settling is the common one, and it was the gap: a hold taken while
-  // ready, whose `listModels` answer lands during a reconnect, used to consume
-  // straight into an absorbing observe.
-  //
-  // So the wait's own terms are settled FIRST, and delivery second. Deciding
-  // them in that order is what lets the scheduler below be told that a held
-  // event is ripe, rather than re-deriving it from the clock and getting a
-  // different answer.
-  //
-  // The clock is the second bound, and it is here because `settled` can only
-  // speak for the reads it can SEE. A poll that keeps failing against a host
-  // still advertising an endpoint, or a probe wedged with `availabilityPending`
-  // set, are both "an answer is still coming" forever. The wait therefore ends
-  // either when the answer arrives or when this deadline does.
+  // A deferred switch is news. Check catalogue settlement or timeout before
+  // delivery so the scheduler knows even about early settlement. Either can
+  // happen during reconnect, when observe would record the key without
+  // speaking and lose the switch. Keep the event until it can be delivered.
   const elapsedMs = hold.now - held.startedAt;
   // A backwards system-clock jump reads as a negative elapsed. Treat that as
   // expired rather than as "keep waiting": this deadline exists to bound
@@ -3168,11 +2911,8 @@ function observeManualFallbackAction({
     return { sequence: lastSequence, announcement: null };
   }
   if (!hold.canSpeak) {
-    // Ripe, and held back only by this observation being an absorbing one.
-    // Nothing about the wait will change again, so no further catalogue answer
-    // or deadline is coming to bring the observer back - the scheduler has to,
-    // and it cannot see this from the clock: the common case gets here with
-    // most of the deadline still unspent.
+    // An early answer can leave most of the deadline unspent with no further
+    // catalogue update due. Tell the scheduler to retry on readiness.
     hold.deliverable = true;
     return { sequence: lastSequence, announcement: null };
   }
@@ -3229,29 +2969,11 @@ function observeUnattendedFallbackOutcome(
 }
 
 /**
- * `fallbackNoticeAnnouncements(messages)`, held at its PREVIOUS reference for
- * as long as the notices it produces have not changed.
- *
- * `messages` is rebuilt wholesale on every store update - which is every
- * streamed token; `useStableChatTimelineRows` in `chat-timeline.tsx` exists for
- * that same fact and says so. So a plain `useMemo` on `messages` handed out a
- * fresh array per token even for a transcript whose notices had not moved, and
- * the observation effect below lists this among its dependencies: an otherwise
- * idle chat re-ran `observer.observe` and the whole announcement pipeline once
- * per token, over the whole transcript, to recompute exactly what it had the
- * token before.
- *
- * Reuse is taken only on a field-for-field match of everything the observer
- * reads, so a reused reference always agrees with the transcript on screen.
- *
- * **The carry is `useState`, not `useRef`, and that is not a style choice.**
- * A ref read and written during render is what the React Compiler's
- * `Cannot access refs during render` rejects, and the reason it rejects it is
- * exactly the case this cache lives in: React may discard a render, and a ref
- * written by a discarded render is NOT rolled back, so the next attempt starts
- * from a "previous" value that never reached the screen. `setState` during
- * render is the sanctioned form of the same carry - React re-runs this
- * component with the new state and commits nothing from the discarded pass.
+ * Streaming can rebuild messages frequently. Reuse the notice array while
+ * every observed field matches so the effect skips identical announcements.
+ * React can discard renders without rolling back ref writes, so the compiler
+ * rejects render-time ref access. State lets React retry without publishing a
+ * discarded pass.
  */
 function useStableFallbackNotices(
   messages: ReadonlyArray<ChatMessageModel>,
@@ -3289,18 +3011,9 @@ function fallbackNoticeListsEqual(
 }
 
 /**
- * The resident message-id set, on the same hot path and the same terms as
- * {@link useStableFallbackNotices} - with one extra thing at stake.
- *
- * The observer RETAINS this set and compares the next observation against it
- * (`priorResidentMessageIds`, which decides whether a hydrated notice is news
- * or history). What that comparison needs is the SET, not the object: a reused
- * reference carries exactly the same ids, and the only observation this skips
- * is one where the ids did not move - in which case the prior set and the
- * current set are the same set either way.
- *
- * Carried in state rather than a ref for the reason given on
- * {@link useStableFallbackNotices}.
+ * As in {@link useStableFallbackNotices}, keep a stable reference in state
+ * during streaming. The observer retains this set to distinguish hydrated
+ * history from news, so reuse it only when membership matches.
  */
 function useStableResidentMessageIds(
   messages: ReadonlyArray<ChatMessageModel>,
@@ -3317,10 +3030,6 @@ function useStableResidentMessageIds(
   return stable;
 }
 
-/**
- * Size plus membership IS set equality here, because both sides are sets of
- * transcript message ids and a `Set` already collapsed any duplicate.
- */
 function residentMessageIdsEqual(
   left: ReadonlySet<string>,
   right: ReadonlySet<string>,
@@ -3333,16 +3042,8 @@ function residentMessageIdsEqual(
 }
 
 /**
- * Every harness the announcer may have to name, read off live store state.
- *
- * Module level rather than inline in the `useShallow` below, so the selector is
- * one stable function instead of a fresh closure per render - and so the
- * component itself is not carrying this list's branching.
- *
- * FIXED length, including the three-`null` arm: `useShallow` compares
- * element-wise, and a list whose LENGTH moves with the state it describes makes
- * "did my subjects change" depend on two things at once. Padding keeps each
- * slot meaning one subject for the life of the chat.
+ * Keep the selector stable across renders. useShallow compares slots by
+ * position, so reserve three pending fallback slots even when empty.
  */
 function announcedHarnessIdsOf(
   state: ChatSessionState,
@@ -3361,14 +3062,9 @@ function announcedHarnessIdsOf(
 }
 
 /**
- * The render a deferred store event waits for, and the harnesses it waits on.
- *
- * `subjects` is state rather than read off the queued frames because the queue
- * is a ref, and the catalogue request is made at render: a frame that names a
- * harness the burst has already moved past (A → B → cleared, before React
- * renders) still has to be spoken by a resolver asked about B. Reading only the
- * latest state asked about nobody, so a catalogue warm in the cache was never
- * read and the slug was spoken.
+ * Store queued harness IDs in state because catalogue requests run at render
+ * and the queue is a ref. A burst can clear a harness before render, making
+ * even a cached label unavailable if we subscribe only to live IDs.
  */
 interface DeferredAnnouncementWake {
   readonly tick: number;
@@ -3413,15 +3109,9 @@ function ChatFallbackAnnouncementSource(
     client,
     props.visible && announcing,
   );
-  // The harnesses this announcer may have to name, subscribed rather than
-  // assembled from props: its subjects are read inside an effect event off live
-  // store state, so there is no tuple in hand at render. `useShallow` is what
-  // keeps the array from being a new reference every frame.
-  //
-  // It resolves the same labels the cards do BY CONSTRUCTION - one resolver,
-  // one catalogue - which is the rule this file already states for the sentence
-  // itself: an announcement naming a destination differently from the row the
-  // user is looking at would be a second voice describing one event.
+  // Subscribe to live subjects because the effect event reads them from the
+  // store without a tuple in props. useShallow stabilizes the array. Share the
+  // cards' resolver and catalogue so announcements match the visible row.
   const announcedHarnessIds = useStore(
     handle.store,
     useShallow(announcedHarnessIdsOf),
@@ -3447,11 +3137,8 @@ function ChatFallbackAnnouncementSource(
   const lastUnattendedSequence = useRef(0);
   const manualHold = useRef<ManualHoldRecord | null>(null);
   const manualHoldTimer = useRef<number | null>(null);
-  // Bumped by the hold's wake timer, and listed by the observing effect below.
-  // A counter rather than a direct re-entry, because the wake is created INSIDE
-  // `observeState` and a const cannot name itself from its own body - and going
-  // back through the effect is the better shape anyway: the re-observation then
-  // reads every dependency afresh instead of one captured store snapshot.
+  // Wake through the effect to read fresh dependencies instead of capturing a
+  // store snapshot or recursively calling observeState.
   const [manualHoldTick, setManualHoldTick] = useState(0);
   const notices = useStableFallbackNotices(props.messages);
   const residentMessageIds = useStableResidentMessageIds(props.messages);
@@ -3498,22 +3185,10 @@ function ChatFallbackAnnouncementSource(
       props.baselineEpoch === state.transcriptBaselineEpoch;
     const holdClock: ManualHoldClock = {
       now: Date.now(),
-      // Whether the `observe` below this will push or absorb - the one fact
-      // the hold needs at both of its ends, for two different reasons.
-      //
-      // Consuming the event into an absorbing observe records the key and
-      // pushes nothing, while the sequence counter advances regardless. On the
-      // way out that loses the switch outright, which is the failure this hold
-      // exists to prevent reached from the other side. On the way IN it is the
-      // intended behaviour, because absorption is also how every other slot
-      // filters a warm store's history.
-      //
-      // `ready` alone is not enough, and this is the trap: absorption also
-      // covers the FIRST ready observation after a not-ready one, because the
-      // observer sets `wasReady` at the end of `observe`. So readiness
-      // returning does not by itself mean the next sentence lands - it means
-      // the one after it does. Ask the observer rather than inferring, and ask
-      // with the inputs the following `observe` will get.
+      // Use the same inputs as observe. Even the first ready observation after
+      // a disconnect absorbs events while updating wasReady. Absorption
+      // filters history on first sight but would lose an already deferred
+      // switch.
       canSpeak: !observer.willAbsorb({
         ready,
         baselineEpoch: props.baselineEpoch,
@@ -3531,12 +3206,7 @@ function ChatFallbackAnnouncementSource(
     });
     lastManualSequence.current = manual.sequence;
     manualHold.current = holdClock.held;
-    // The deadline needs its own wake. Every other re-observation here is
-    // driven by something CHANGING - a store write, or a catalogue landing in
-    // this effect's dependencies - and a wait that is going to time out is
-    // precisely the case where nothing changes. Without this timer the bound
-    // would only be honoured if some unrelated render happened to arrive after
-    // it elapsed.
+    // A stalled catalogue may never trigger another render to check expiry.
     manualHoldTimer.current = rescheduleManualHoldWake({
       held: manualHold.current,
       deliverable: holdClock.deliverable,
@@ -3587,18 +3257,10 @@ function ChatFallbackAnnouncementSource(
     enqueue(next.map((entry) => entry.text));
   });
 
-  // The label resolvers are built at render, for the harnesses the RENDERED
-  // state names, and the store subscription below runs before React renders
-  // the state it reports. A countdown whose first frame already names its
-  // destination was therefore observed against resolvers asked about no
-  // harness, spoke the raw slug ("sonnet · low on Surya"), and the render a
-  // moment later said it again by name: two plans in one live region on every
-  // such fallback (seen live). An event naming a harness the resolvers were
-  // not built for waits for that render instead, and so does everything
-  // behind it, so the batching this subscription exists to keep is replayed
-  // in order rather than lost. Its harnesses ride the wake into that render's
-  // catalogue request, because the state that render reads may no longer
-  // name them.
+  // Store callbacks precede render. Wait for resolvers to include a new
+  // harness or the countdown can announce both slug and label. Queue
+  // subsequent events in order and subscribe to all queued IDs even if the
+  // live state has moved on by render time.
   const observeFromStore = useEffectEvent((state: ChatSessionState) => {
     const named = announcedHarnessIdsOf(state).flatMap((id) =>
       id === null ? [] : [id],
@@ -3659,13 +3321,9 @@ function ChatFallbackAnnouncementSource(
   useLayoutEffect(() => {
     const deferred = deferredStates.current;
     deferredStates.current = [];
-    // Spoken with whatever this render's resolvers hold. A catalogue this
-    // render is the first to ask about is not waited for: a countdown
-    // announcement is time-critical and a live region is not held for a
-    // network read, so a cold catalogue names the slug - as the first frame
-    // of a live traversal does before its catalogue lands. What a live frame
-    // gets and a drained one does not is the correction when the label
-    // arrives, because the state that would re-announce it has moved on.
+    // Countdowns cannot wait for a network read. Use cached labels or the
+    // slug. A live frame can correct the slug later, but a drained frame whose
+    // state has moved on cannot.
     for (const state of deferred) observeState(state);
     observeState(handle.store.getState());
     // Every queued frame is spoken, so their harnesses stop being asked
@@ -3690,25 +3348,15 @@ function ChatFallbackAnnouncementSource(
     props.coldRewrittenMessageIds,
     props.visible,
     labelFor,
-    // Beside `labelFor`, and for the same reason: both resolvers start
-    // unresolved and land asynchronously. Omitting this one meant a catalogue
-    // that resolved after the first observation never reached the announcer,
-    // so a cold session announced the raw model slug and never corrected it.
-    // The resolver is referentially stable (see the `combine` in
-    // `useFallbackModelCatalogues`), so this dependency does not re-run the
+    // Re-observe when a cold catalogue resolves so new announcements can
+    // use its labels. Memoizing the catalogue resolvers avoids triggering this
     // effect on every render.
     modelLabelFor,
     effortLabelFor,
-    // The other half of the same subscription, and it is what actually
-    // releases a HELD manual switch: `observeManualFallbackAction` declines to
-    // consume one whose catalogue has not settled, and this dependency is the
-    // thing that brings the observation back once it has.
+    // Recheck held manual switches on settlement even without a label.
     modelCatalogueSettledFor,
-    // And the case where the catalogue never settles. The hold's deadline is
-    // woken by a timer, and a timer cannot call back into `observeState` - it
-    // is a `const` whose own body would have to name it. So the wake bumps
-    // this counter instead and the re-observation arrives the ordinary way,
-    // through this effect, with every other dependency freshly read.
+    // If the catalogue stalls, the timer triggers this effect to read fresh
+    // dependencies at the deadline.
     manualHoldTick,
     // The render a deferred store event was waiting for; see
     // `observeFromStore`.
@@ -3849,15 +3497,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     if (cutKind === "whole") return { kind: "whole" };
     return cutBefore === null ? null : { kind: "fold", before: cutBefore };
   }, [cutBefore, cutKind]);
-  // Registry-backed, keyed by tile instance id, so expanded
-  // activity groups survive a remount of this SAME instance - retention-cap or
-  // top-level eviction, or a hosted-eligibility flip; no longer an inner tab
-  // switch (pane chat retention) - and are evicted
-  // when the tab permanently closes (canvas store's tile-removal subscriber),
-  // never on a mere remount. A reopen is a new instance, not a revival.
-  //
-  // No longer commits to durable on its own
-  // unmount - see the matching comment on `a2aOpenStore` above.
+  // Like a2aOpenStore, expanded activity groups survive remounts of this
+  // tile view. On close the canvas promotes state before eviction if it
+  // can resolve the chat identity.
   const activityGroupOpenStore = useMemo(
     () => getOrCreateActivityGroupOpenStore(identity),
     [identity],
@@ -3888,7 +3530,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     }, OLD_HISTORY_FOLD_EASE_MS);
     return () => clearTimeout(eased);
   }, [foldArrivals, foldEasingIn]);
-  // Whether a closed fold holds this row, so it is not on screen.
   const hiddenByFold = useCallback(
     (message: ChatMessageModel): boolean =>
       oldHistoryCutNow?.kind === "fold" &&
@@ -4090,6 +3731,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const dependentOmittedRowIds = joinedRowIds;
   const screenOwner =
     transcriptWindow?.screenScope ?? onVisibleOrdinalRangeChange;
+  const { report: reportVisibleRange, reportHeld: reportHeldRange } =
+    useVisibleRangeReports(screenOwner, onVisibleOrdinalRangeChange);
   useLayoutEffect(() => {
     if (visible) return showDrawnScreen(screenOwner, identity.tileInstanceId);
   }, [visible, screenOwner, identity.tileInstanceId]);
@@ -4320,10 +3963,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Per mounted transcript, exactly like the row-stability caches: row ids are
   // chat-scoped, and a memory that outlived its tile would hold heights
   // measured at a width this one may not share.
-  // `useState` with a lazy initializer, not a ref: render READS this to hand it
-  // to the timeline, and a ref read during render is exactly what
-  // `react-hooks/refs` forbids. Same shape as `restoredTabState` above - a
-  // value computed once for the mount and never set again.
+  // Initialize once in state because react-hooks/refs forbids reading a ref
+  // during render to pass it to the timeline.
   const [rowHeightMemory] = useState<ChatTranscriptRowHeightMemory>(() =>
     createChatTranscriptRowHeightMemory(),
   );
@@ -4499,12 +4140,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     (pendingHydrationRestoreAnchorId !== null &&
       (pendingHydrationRestoreAnchorId === restoredTabState.anchorMessageId ||
         (phoneRestore && restoredTabState.anchorMessageId === null)));
-  // Non-null only when the mount-time restore above had to clamp away from
-  // the true saved anchor, or landed in the saved row's placeholder - the
-  // hydration-retry effect below (declared after `navigateToMessage`, which
-  // it needs) resolves this against `messages` as it grows, then nulls it out
-  // permanently, so an ordinary NEW live message arriving later can never
-  // re-trigger a jump back here.
+  // The hydration retry tracks a clamped or placeholder anchor until resolved.
+  // Clear the pending ID on success so later live messages cannot pull the
+  // reader back.
   const [openingIdentity] = useState(identity);
   const committedIdentity = useRef(identity);
   useInsertionEffect(() => {
@@ -4557,16 +4195,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       rememberPendingHydrationRestore(openingIdentity, rawSavedTabState);
     }
   }, [openingIdentity, pendingHydrationRestoreAnchorId, rawSavedTabState]);
-  // A pending coordinate that was replaced must not outlive this mount in the
-  // registry: a same-instance remount prefers that entry over the position
-  // this mount goes on to save, and would replay the pre-steer anchor over it.
-  //
-  // The cache is rewritten to the resolved coordinate in the same commit. The
-  // persistence gate keeps the entry this mount read until the restore
-  // validates, so a close before then saves nothing new; without this write
-  // that entry would still name the retired row. Both dependencies are fixed
-  // for the mount, so this never re-runs over a position the reader has since
-  // scrolled to.
+  // Retire the replaced pending entry and save the resolved coordinate in the
+  // same commit. Remounts prefer pending entries and a close before validation
+  // cannot update the cache. Fixed mount dependencies prevent overwriting
+  // later reader movement.
   useLayoutEffect(() => {
     if (!mountRestore.settled) return;
     forgetPendingHydrationRestore(openingIdentity);
@@ -4732,23 +4364,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // Whether the turn minimap's rail draws turns, which it reports itself: the
   // transcript keeps the rail's room beside its column only then.
   const [railDrawsTurns, setRailDrawsTurns] = useState(false);
-  // Width AND typography invalidate every remembered height at once - see
-  // `observeLayoutBasis`. A ResizeObserver on the container rather than React
-  // state, for the reason the memory itself is not state: a resize must not
-  // re-render a mounted transcript, and the basis is only wanted as a hint for
-  // the placeholders that mount next. A layout effect for the same ordering as
-  // the skeleton pass above - LegendList measures in its own, which runs first,
-  // so the opening commit's heights are already recorded when the baseline is
-  // adopted (and `observeLayoutBasis` deliberately keeps them).
-  //
-  // `uiFontSize` is a DEPENDENCY, not just a read: changing it re-flows every
-  // row without necessarily changing the container's width, so the
-  // ResizeObserver may never fire and this effect re-running is the only thing
-  // that reports the new basis.
-  //
-  // The minimap's rail takes room beside the column without resizing the
-  // container (`CHAT_TRANSCRIPT_RAIL_ROOM_CLASS`), so the width reported is
-  // what the rows have left, and the rail coming or going is a new basis.
+  // Width and typography changes make remembered heights old. Observe the
+  // container without rerendering the transcript because only future
+  // placeholders need the hint. LegendList measures in its child layout effect
+  // first, so observeLayoutBasis keeps those initial measurements. Depend on
+  // uiFontSize and subtract the minimap rail because either can change row
+  // layout without a container resize.
   useLayoutEffect(() => {
     const container = transcriptContainerRef.current;
     if (container === null) return;
@@ -5632,49 +5253,28 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     },
     [],
   );
-  // Mirror the last measurable position on scroll and when the reading
-  // row finishes loading without another scroll event. A
-  // top-level pane hide zeroes this tile's scroll container's measured
-  // geometry in the SAME commit as the `visible` prop flipping false - a
-  // hide-time read would already observe zeroed geometry, so the
-  // visibility-handoff effect publishes THIS ref's last-good value instead
-  // of reading live DOM at that moment. See
-  // `hooks/scroll/use-scroll-restoration.ts`'s doc comment for the same
-  // hazard already solved this way for other tile kinds.
+  // Capture the last measurable position on scroll and when the reading row
+  // loads. A top-level hide can zero geometry in the same commit that flips
+  // visible, too early for a live read.
   const lastVisibleScrollSnapshotRef = useRef<Omit<
     SaveChatTabStateInput,
     "identity"
   > | null>(null);
   const lastVisibleCourierBodyInsetRef =
     useRef<SavedCourierAnchorBodyInset | null>(null);
-  // The raw `scrollTop` the last `scroll` event reported while this surface
-  // was visible and measurable. A collapse (`display:none`, a zeroed hosted
-  // rect) resets `scrollTop` WITHOUT a scroll event, so a hide-time read that
-  // disagrees with this is the collapse itself, already applied in the hide
-  // commit - the hazard above, read from the other side. Consumed by the
-  // visibility handoff through `readIntactConcealedGeometry`.
+  // Collapse can reset scrollTop without a scroll event. Compare with the last
+  // visible event in readIntactConcealedGeometry to detect that reset.
   const lastVisibleScrollTopRef = useRef<number | null>(null);
   const wasSurfaceVisibleRef = useRef(visible);
-  // The scroll node's raw geometry at the moment it was concealed, or `null`
-  // when the hide had already collapsed it (a `display:none` top-level tab;
-  // `readIntactConcealedGeometry` says how that is read). A retained in-pane
-  // chat's hosted record keeps its rect while it is hidden and is laid out
-  // after every change (`stable-tile-surface-host.tsx`), so the list
-  // never stops measuring and `scrollTop` survives. Replaying the saved anchor
-  // over that intact list is not a no-op: LegendList's `scrollToOffset` /
-  // `scrollToEnd` re-resolve unmeasured rows from an average-size snapshot
-  // while a scroll is in flight, so the viewport visibly jumps through an
-  // estimated layout and converges back over several frames (rows from the
-  // mis-landed window painted over the rows the reader was looking at). The
-  // show branch below compares the live node against this record and leaves
-  // an undisturbed list alone; a collapsed or moved one still takes the replay.
+  // A retained in-pane chat can keep measuring while hidden. Record its
+  // geometry at concealment (null on collapse). If the list is unchanged
+  // and no restore is pending, skip replay on show. Reestimating rows
+  // during replay can make the viewport jump.
   const concealedScrollGeometryRef = useRef<ConcealedScrollGeometry | null>(
     null,
   );
-  // Mirrors `timelineScrollModeRef.current` into render - the pill formula
-  // and `data-scroll-mode` derive from this single value. The ref above
-  // stays the authoritative value every imperative callback reads/writes
-  // synchronously; this is purely a render-time mirror of it.
+  // Render data-scroll-mode from this mirror. Imperative callbacks read
+  // and write timelineScrollModeRef synchronously.
   const [scrollMode, setScrollMode] =
     useState<ChatTimelineScrollMode>(initialScrollMode);
   useLayoutEffect(() => {
@@ -5716,11 +5316,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   const unreadChipHeldRef = useRef(false);
   // An end the owner sent the reader to retires the chip for the showing.
   const unreadChipRetiredRef = useRef(false);
-  // Ref-only (no React state): the minimap derives in-view highlighting from
-  // list state, not a stored active id, so nothing renders off this value
-  // anymore - only the unmount-save effect reads it imperatively. A
-  // state setter here would just re-render the whole component on every
-  // scroll tick for no observable effect.
+  // The minimap derives highlights from list state. Keep the reading row in a
+  // ref for snapshot capture to avoid rerendering on every scroll.
   const setScrolledActiveUserMessageIdIfChanged = useCallback(
     (next: string | null): void => {
       scrolledActiveUserMessageIdRef.current = next;
@@ -5761,18 +5358,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [],
   );
 
-  // Geometry-only mode reconciliation - the sole caller is the latch's
-  // strict-end intent report. Must NOT clear `pendingHydrationRestoreAnchorIdRef`:
-  // a temporary hydration-clamp restore landing at the current (still
-  // partial) end reports the same `isAtEnd=true` as a genuine reader
-  // reaching the tail, but is not reader intent and must not discard an
-  // unresolved saved coordinate. That ref is cleared only by an actual
-  // reader gesture or explicit navigation (`cancelTimelineLiveFollowForUser
-  // Navigation`'s `publishesReaderPosition` branch, `navigateToMessage`,
-  // `releaseForExplicitNavigation`) or once the hydration-retry effect
-  // itself resolves the coordinate. Same reasoning gates the persistence
-  // release below: a passive geometry report must not publish the temporary
-  // tail as durably authoritative while that coordinate is still pending.
+  // A temporary hydration clamp can report the same strict end as reader
+  // motion. Preserve the pending coordinate and persistence gate until the
+  // restore resolves or reader movement or explicit navigation supersedes it.
+  // Otherwise a passive report could save the temporary tail.
   const setFollowingEndFromTimelinePosition = useCallback((): void => {
     if (pendingHydrationRestoreAnchorIdRef.current !== null) {
       resolveSuppressedEndLanding();
@@ -5893,13 +5482,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           direction,
         );
         cancelUnissuedScrollRequest();
-        // Only a gesture the viewport could answer moved the reader. One it
-        // could not - a wheel up while a fresh mount still sits at offset 0 -
-        // left them exactly where they already were, which is nowhere they
-        // chose: a restore that has not placed them yet still owns the
-        // landing they asked for by reopening, and its measured loop is the
-        // only thing that converges on it, `initialScrollIndex` being an
-        // estimate-driven bootstrap that clamps to an estimated end.
+        // A wheel up at offset zero cannot move the reader. Keep the measured
+        // restore running at a clamped edge because initialScrollIndex can
+        // only seed an estimated landing.
         if (viewportCanAnswer) {
           readerPositionGenerationRef.current += 1;
           if (direction !== "indeterminate")
@@ -5915,16 +5500,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           forgetPendingHydrationRestore(identity);
           restorePersistencePendingRef.current = false;
         }
-        // The restore or navigation this ends may have a command the list
-        // still holds until its layout settles; it would land after the
-        // reader's own scroll and undo it. A gesture the viewport could not
-        // answer ends one too: a command held past a loop that has given up
-        // is re-issued by nothing and lands whenever the layout settles,
-        // while a loop still converging issues its own next command and
-        // loses nothing to this. It stays after the retirement above, whose
-        // generation bump must land before the cancel settles the command's
-        // promise - reversed, that settle would re-issue into a loop the bump
-        // is about to abort.
+        // Cancel held commands even at a clamped edge so they cannot land
+        // after the loop ends. An active loop can issue its next command.
+        // When retiring the restore, bump its generation before cancellation
+        // settles the promise and triggers another attempt.
         if (
           !listCommandAlreadyCancelled &&
           inFlightNavigationSettleRef.current !== null
@@ -5932,17 +5511,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           chatTimelineRef.current?.cancelPendingScroll();
         }
       }
-      // A preflight is not a departure. The latch remains authoritative and
-      // publishes a mode change only after the gesture/navigation produces a
-      // measurable scroll, so a disclosure click cannot detach a reader and
-      // an owned under-landing cannot be mistaken for reader motion.
-      // A real gesture (or a fresh navigation, which calls this first) wins
-      // immediately over a still-in-flight programmatic-scroll operation,
-      // regardless of what that operation was in the middle of doing.
-      // `freezeInFlightScroll` additionally cancels the browser's native
-      // smooth-scroll animation in place. Every real reader gesture passes
-      // `true`; only programmatic navigation that immediately replaces the
-      // operation with its own scroll passes `false`.
+      // Pointer preflight alone cannot detach follow. The latch waits for
+      // measurable motion so clicks and owned undershoots do not count as
+      // reader movement. Reader gestures take over immediately and freeze
+      // owned smooth motion in place. An immediate replacement navigation can
+      // skip the freeze.
       if (freezeInFlightScroll && hadActiveAnimatedImperativeScroll) {
         const list = chatTimelineRef.current;
         const currentScroll = list?.getScrollableNode().scrollTop;
@@ -6023,13 +5596,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     [epicId, taskId],
   );
 
-  // scrollToEnd reset (pill click / any future explicit "go live" action).
-  // This is an explicit user action - the `setTimelineMode`
-  // call below is decision-sanctioned and unconditional, same as before;
-  // the settle/re-issue only corrects the LANDING it produces, never
-  // re-decides whether the click counts as "following". Pill action is an
-  // explicit supersession, so the pending
-  // hydration id is cleared above and the gate always releases.
+  // Going to the end supersedes pending hydration and releases the gate. A
+  // retry corrects the landing without reconsidering the choice to follow.
   const scrollListToEnd = useCallback(
     (animated: boolean, cause: ChatEndNavigationCause): void => {
       logEndNavigation(cause);
@@ -6252,7 +5820,6 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       endGlideForReaderRef.current?.();
       event.preventDefault();
       event.stopPropagation();
-      // The reader asked for the newest message, as with its arrow.
       if (scrollAction === "bottom") {
         const newest = conversationViewportRef.current?.requestNewest;
         if (newest) {
@@ -6283,28 +5850,26 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         // then apply this key's deterministic step as the replacement
         // movement. A step that moves the view decides follow at its native
         // `scroll` event, via the latch's geometry observer.
+        const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
+        const keyEndScrollTop = towardEnd ? endScrollTop : undefined;
         cancelTimelineLiveFollowForUserNavigation({
           direction: towardEnd ? "toward-end" : "away-from-end",
-          stepPx: chatKeyboardScrollDelta(scroller, scrollAction),
+          stepPx:
+            scrollAction === "bottom"
+              ? endScrollTop - scroller.scrollTop
+              : chatKeyboardScrollDelta(scroller, scrollAction),
+          keyEndScrollTop,
           freezeInFlightScroll: true,
           publishesReaderPosition: true,
         });
         const scrollTopBefore = scroller.scrollTop;
-        const endScrollTop = chatTimelineEndScrollTop(timeline, scroller);
         applyChatKeyboardScroll(scroller, scrollAction, endScrollTop);
-        const atIntendedEdge = towardEnd
-          ? scrollTopBefore >=
-            endScrollTop - CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX
-          : scrollTopBefore <= CHAT_TIMELINE_STRICT_BOTTOM_EPSILON_PX;
-        const movedNothing = isSmoothKeyboardScroll(scrollAction)
-          ? atIntendedEdge
-          : scroller.scrollTop === scrollTopBefore;
         // A step that moved nothing sends no scroll event. At the end, as a
         // wheel down there, it is the reader asking for the end; at an edge
         // of the slice it is the reader asking for the rows beyond it.
-        if (movedNothing) {
+        if (scroller.scrollTop === scrollTopBefore) {
           if (towardEnd && resolvedRowSliceRef.current.touchesTail)
-            followLatchRef.current?.noteReaderKeyAtEnd();
+            followLatchRef.current?.noteReaderKeyAtEnd(keyEndScrollTop);
           checkRowSlice(true);
         }
       };
@@ -6526,11 +6091,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // proactive flush, React would mount the replacement fiber's
   // `restoreChatTabState` render-time state initializer BEFORE this
   // component's own unmount cleanup ever runs - render happens before ANY
-  // commit-phase effect, including a removed fiber's layout-effect cleanup
-  // (a disposable probe recorded
-  // `initialize:stale` then `cleanup:fresh`). One function backs both call
-  // sites so the coherent-snapshot invariant below can never drift into two
-  // independently maintained copies.
+  // commit-phase effect, including layout-effect cleanup for a removed fiber.
+  // Share the calculation to keep both paths consistent.
   const captureLiveChatTabScrollSnapshot = useCallback((): Omit<
     SaveChatTabStateInput,
     "identity"
@@ -6561,32 +6123,12 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       timelineScrollModeRef.current,
       conversation,
     );
-    // Confirmed regression:
-    // `scrolledActiveUserMessageIdRef` is an rAF-throttled mirror
-    // (`scheduleActiveViewportUpdate`) of "which row is at the reading
-    // line" - it can lag a scroll that happened in the same tick as this
-    // capture (rAF never runs for a backgrounded/closing tab, but the race
-    // exists in a visible renderer too: scroll then close/move before the
-    // pending frame). The offset captured below reads the CURRENT live
-    // `scroll` unconditionally - pairing that with a STALE anchor row
-    // produces an internally-inconsistent {anchorMessageId, anchorIndex,
-    // offset} triple (a huge/negative offset relative to the wrong row),
-    // which restore then clamps to nonsense. Recompute the anchor row
-    // SYNCHRONOUSLY from the SAME live list snapshot the offset capture
-    // below reads, so both halves of the pair are drawn from one
-    // coherent, never-mixed-time snapshot - restoring the invariant the
-    // pre-LegendList `chat-scroll-state-cache.ts` `saveChatScrollState`
-    // documented ("captures any reading position the last animation-frame
-    // update had not yet committed"). The rAF mirror is only a fallback
-    // when a laid-out list cannot resolve a reading row yet.
-    //
-    // `list.getState().scroll` is ITSELF a candidate for the same class
-    // of lag (its own doc comment two blocks below: "LegendList's tracked
-    // scroll can lag the DOM while an animated navigation is still
-    // settling") - overridden here with `getScrollableNode().scrollTop`
-    // (the RAW, always-current DOM value, same source the offset capture
-    // below uses) so the anchor computation cannot reintroduce a mismatch
-    // through LegendList's own internal state lagging instead of React's.
+    // Use the same live DOM scrollTop for the anchor and offset. A scroll
+    // followed by a same-tick close or move can beat the next animation frame,
+    // which may never run in a background tab. LegendList's tracked scroll can
+    // also lag during animation. A stale row paired with a live offset can
+    // restore to the wrong place after clamping. Fall back to the frame mirror
+    // only if the laid-out list cannot resolve a reading row.
     const liveViewportAnchorMessageId = viewportAnchorRowKey(
       {
         ...list.getState(),
@@ -6680,15 +6222,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // `isEpicCanvasTileInstanceLive` already reads false by the time we get
   // here. Writing the tab-key unconditionally would resurrect the entry
   // that sweep just cleared (mirrors `use-scroll-restoration.ts`'s
-  // `commitIfTileLive` guard) - but skipping the save ENTIRELY on a
-  // non-live unmount was the bug: it is the field symptom's actual trigger,
-  // since a genuine direct close (no prior switch-away) then wrote NOTHING
-  // anywhere, and a reopen either got no saved state or - worse - a STALE
-  // durable entry from some earlier session. Live -> `saveChatTabState`
-  // (both keys, tab-key legitimately restores a same-instanceId remount).
-  // Not live -> `commitChatTabStateToDurable` (durable only - this is the
-  // one and only chance this closing view's position reaches durable
-  // storage at all).
+  // commitIfTileLive guard). Save both keys for live instances so remounts can
+  // restore. A direct close may have no prior save, so commit to durable
+  // storage alone to avoid reopening at a stale position.
   useLayoutEffect(() => {
     const persistCurrentScroll = (): void => {
       if (!canSaveReadingPosition()) return;
@@ -6877,6 +6413,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // (L-14). It is a pure view over rows the transcript already has, so
   // drawing one costs nothing the chat was not already paying.
   const minimapShown = useRegionShown("minimap") || minimapGhost;
+  const teammateChat = use(CourierTeammateChatContext);
   const quoteAreaActive = visible && !systemOverlayActive;
 
   // Dual-keys the global tool/subagent open
@@ -7087,16 +6624,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   }, [captureLiveChatTabScrollSnapshot, recordVisibleScrollSnapshot]);
 
   const handleScroll = useCallback((): void => {
-    // Listener consolidation: drives the minimap's in-view highlighting
-    // off THIS existing LegendList scroll callback instead of a second
-    // scroll-listener lifecycle the minimap used to attach itself
-    // (rAF-polling attach + native listener + detach). Called unconditionally,
-    // ahead of the `visible` early-return below - the minimap's own previous
-    // native listener never gated on this component's `visible` prop either,
-    // and there is no reason a background/not-yet-selected tile's scroll
-    // (e.g. a restore still settling on a tile never selected yet - a tile
-    // hidden AFTER being visible has no settling restore, since the hide ends
-    // it) should leave its in-view dots stale.
+    // Drive minimap highlights from this listener before the visibility check.
+    // A restore can still be settling on a never-selected tile, so skipping
+    // hidden scrolls could leave dots stale. Hiding a visible tile ends its
+    // restore on collapse.
     minimapInViewRefreshRef.current();
     if (!visible) {
       const kept = keptConcealmentRef.current;
@@ -9123,18 +8654,10 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   });
 
   const rememberConcealedReadingPosition = useEffectEvent((): void => {
-    // Publish the continuously-mirrored snapshot (kept fresh,
-    // synchronously, by `captureLastVisibleScrollSnapshot` above - no
-    // app-level rAF throttle sits between a scroll event and this ref
-    // anymore). Deliberately NOT a live read here: LegendList's OWN
-    // internal scroll/position bookkeeping (`getState().scroll`,
-    // `positionAtIndex`, and the rendered-window bounds
-    // `viewportAnchorMessageId` searches) can still be internally
-    // INCONSISTENT for a handful of milliseconds after a raw `scrollTop`
-    // write, even while `clientHeight` already reads non-zero - a guarded
-    // live read in that window does not fail safely (return null); it can
-    // silently resolve to the WRONG row (verified empirically: row 0, not
-    // the target). Keep the last coherent capture from the visible list.
+    // Use the snapshot captured synchronously on scroll. For milliseconds
+    // after a scrollTop write, LegendList's tracked scroll, positions and
+    // rendered window can disagree even with nonzero clientHeight. A live read
+    // can silently pick row zero instead of failing.
     const snapshot = lastVisibleScrollSnapshotRef.current;
     if (snapshot !== null) {
       if (canSaveReadingPosition()) saveChatTabState({ identity, ...snapshot });
@@ -9877,7 +9400,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
           row.ordinal === null ? [] : [row.ordinal],
         );
         if (ordinals.length > 0) {
-          onVisibleOrdinalRangeChange({
+          reportVisibleRange({
             fromOrdinal: Math.min(...ordinals),
             toOrdinal: Math.max(...ordinals) + 1,
           });
@@ -9958,8 +9481,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // reconnect resends a fuller snapshot; backfill can trail the flag - see
   // chat-session-store.ts's reconnect/rehydrate comments), so a mount that
   // races that growth silently clamps to whatever short prefix had arrived,
-  // landing near the wrong end of a still-growing transcript - and nothing
-  // ever revisited that decision even once the real transcript caught up.
+  // landing near the wrong end of a still-growing transcript.
   //
   // Re-attempts the ORIGINAL saved-anchor lookup as `messages` grows, same
   // "hold until the target resolves, not merely until the snapshot loaded"
@@ -9967,12 +9489,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // routinely learns about content before its own stream delivers it) -
   // and, like that precedent, UNBOUNDED: an anchor-absent `messages`
   // transition is free to observe (an O(1) map lookup) and costs nothing,
-  // so there is no budget to exhaust. An earlier version bounded this by
-  // counting every anchor-absent
-  // transition as an "attempt" - a live reopen can replay dozens of
-  // incremental `messages` reference changes before the anchor's own
-  // commit lands, exhausting a small counter and disarming the retry
-  // before it ever got the chance to see the anchor arrive. A whole-row anchor
+  // so there is no budget to exhaust. A reopen can replay dozens of changes
+  // before the anchor arrives, exhausting a fixed counter too early.
+  // A whole-row anchor
   // that landed on a nearby row keeps it for a genuinely branch-deleted anchor,
   // which simply never disarms, the same tradeoff the transcript-jump precedent
   // accepts; anything else follows the latest once the transcript proves the
@@ -10291,7 +9810,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       rowIndex: number,
     ): void => {
       if (parkColdRow(row)) return;
-      onVisibleOrdinalRangeChange({
+      reportVisibleRange({
         fromOrdinal: row.ordinal,
         toOrdinal: row.ordinal + 1,
       });
@@ -10376,7 +9895,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     landOnFold,
     listRows,
     placeColdRestore,
-    onVisibleOrdinalRangeChange,
+    reportVisibleRange,
     rawSavedTabState,
     restoreSavedPosition,
     revealRowInSlice,
@@ -10402,35 +9921,9 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
 
   const onMinimapItemSelect = useCallback(
     (messageId: string): void => {
-      if (!activityTargetsRef.current.has(messageId)) {
-        navigateToMessage(messageId, false, true, null);
-        return;
-      }
-      onReaderMovedRef.current?.();
-      const superseded = pendingScrollRequestLandingRef.current;
-      if (superseded) settleScrollRequest(superseded.requestId, "cancelled");
-      releaseForExplicitNavigation();
-      const landing: PendingScrollRequestLanding = {
-        kind: "message",
-        source: "minimap",
-        requestId: nextLocalLandingIdRef.current--,
-        messageId,
-        blockId: null,
-        glide: false,
-        state: "pending",
-        holdAt: holdActivityTarget(messageId),
-      };
-      pendingScrollRequestLandingRef.current = landing;
-      if (landScrollRequestRow(landing))
-        scrollRequestLandingIssuedRef.current = landing.requestId;
+      navigateToMessage(messageId, false, true, null);
     },
-    [
-      navigateToMessage,
-      holdActivityTarget,
-      landScrollRequestRow,
-      releaseForExplicitNavigation,
-      settleScrollRequest,
-    ],
+    [navigateToMessage],
   );
 
   const takeFindNavigation = useCallback(() => {
@@ -10704,7 +10197,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
               : { token: picture.token, key },
           );
         }
-        onVisibleOrdinalRangeChange(picture.demand);
+        reportVisibleRange(picture.demand);
         return;
       }
       rememberScreenRef.current();
@@ -10736,7 +10229,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
         published: effectiveRange,
         extended: !sameOrdinalRange(baseRange, effectiveRange),
       };
-      onVisibleOrdinalRangeChange(effectiveRange);
+      reportVisibleRange(effectiveRange);
       const top = currentRows.at(topIndex);
       onTopMessageChangeRef.current?.(
         top?.kind === "hydrated" ? top.model.id : null,
@@ -10751,7 +10244,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       }
       checkRowSlice(false);
     },
-    [checkRowSlice, onVisibleOrdinalRangeChange, setMovedReader, visibleDemand],
+    [checkRowSlice, reportVisibleRange, setMovedReader, visibleDemand],
   );
 
   const usedDrawnScreen = useRef(false);
@@ -10779,7 +10272,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       else scheduleUnreadChipSync(undefined);
     }
     if (heldScreen) {
-      onVisibleOrdinalRangeChange(heldScreen.demand);
+      reportHeldRange(heldScreen.demand, transcriptWindow);
       return;
     }
     if (last === null) return;
@@ -10842,7 +10335,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
       published: effectiveRange,
       extended,
     };
-    onVisibleOrdinalRangeChange(effectiveRange);
+    reportVisibleRange(effectiveRange);
   }, [
     mayExtendRange,
     visibleDemand,
@@ -10859,7 +10352,8 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     lineEnds,
     listIndex,
     listRows,
-    onVisibleOrdinalRangeChange,
+    reportHeldRange,
+    reportVisibleRange,
     resolvedRowSlice.start,
     transcriptWindow,
   ]);
@@ -11317,10 +10811,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
   // A turn with only quiet lines, shortcuts or unconfirmed posts has no reply to
   // announce, mark as new or read aloud.
   const replyMessages = useMemo(
-    () =>
-      courierSkin && rowsInView.some(isSilentRow)
-        ? replyRows(rowsInView)
-        : rowsInView,
+    () => replyRows(rowsInView, courierSkin),
     [courierSkin, rowsInView],
   );
   const announcement = useChatAnnouncements({
@@ -11427,6 +10918,7 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
     <PlaceholderPaintLogContext value={placeholderPaintLog}>
       <BlankPlaceholdersContext value={blankPlaceholders}>
         <ChatTimeline
+          aboveDock={props.canSwitchView !== undefined}
           firstMessageHeader={
             includesFirstMessage ? props.firstMessageHeader : null
           }
@@ -11590,19 +11082,11 @@ function ChatMessagesInner(props: ChatMessagesInnerProps) {
                     <div className="contents max-md:hidden">
                       <ChatTurnMinimap
                         ref={minimapHotspotRef}
-                        rows={chatRows}
-                        activity={
-                          activityTargets.size && !heldScreen
-                            ? {
-                                source: unfoldedChatRows,
-                                opened: openedActivity,
-                                targets: activityTargets,
-                              }
-                            : undefined
-                        }
+                        rows={projectedRows}
+                        picture={heldScreen?.rows ?? null}
                         listStartRef={listStartRef}
                         transcriptWindow={transcriptWindow}
-                        senderFirst={false}
+                        teammateChat={teammateChat}
                         inViewRefreshRef={minimapInViewRefreshRef}
                         listRef={chatTimelineRef}
                         atEndRef={isAtEndRef}

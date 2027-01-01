@@ -37,7 +37,7 @@ import type { FileTransferDragOverlayVariant } from "@/lib/files/file-transfer-p
 import { chordFromEventCtrlAware } from "@/lib/keybindings/chord";
 import { isMac } from "@/lib/keybindings/platform";
 import { useReadingWidthStyle } from "@/lib/layout-overrides";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 
 /**
@@ -74,8 +74,7 @@ export function ComposerDropOverlay({
 /**
  * Upward travel that opens the sheet on release. Long enough that a scroll
  * of the chat which starts on the card's top edge, or a thumb settling onto
- * it, does not open the sheet; that was how an empty composer kept opening
- * by accident.
+ * it, does not open the sheet.
  */
 const OPEN_PULL_PX = 48;
 /** Downward travel that closes the sheet on release. */
@@ -358,6 +357,12 @@ function shouldCollapseOnShellEscapeCapture(
   ) {
     return false;
   }
+  if (
+    event.target instanceof Element &&
+    event.target.closest("[data-attachment-list]") !== null
+  ) {
+    return false;
+  }
   return !pickerStore.getState().open && !hasOpenFloatingLayer();
 }
 
@@ -559,7 +564,7 @@ function ComposerEditorFrame(props: {
       <div
         data-composer-attachment-rail=""
         className={cn(
-          "peer flex min-w-0 items-start gap-2 pb-2 empty:hidden",
+          "peer flex min-w-0 flex-wrap items-start gap-2 pb-2 empty:hidden",
           focusRow && "pt-2",
         )}
       >
@@ -605,10 +610,11 @@ export interface ComposerAreaProps {
 }
 
 /**
- * Where the open phone sheet sits. A BROWSER's keyboard (iOS Safari overlays it
+ * Where the open phone sheet sits. A dev browser tab's keyboard (iOS Safari overlays it
  * and leaves `--keyboard-inset` at 0, so the surface still runs under it) lifts
- * the sheet's bottom by the measured cover. The installed app measures the same
- * cover but its shell already subtracts it, so there this stays out of the way.
+ * the sheet's bottom by the measured cover. In the installed app and on the
+ * website the shell already subtracts the keyboard, so there this stays out of
+ * the way.
  * Mounted only while the phone sheet is open: measuring the cover lays the
  * document out, and a closed or desktop composer has no use for it.
  */
@@ -623,7 +629,7 @@ function PhoneComposerSheetSlot({
       ref={slotRef}
       data-composer-sheet-slot=""
       style={
-        !isMobileApp() && browserKeyboardInset > 0
+        !isMobileApp() && !isWebApp() && browserKeyboardInset > 0
           ? { bottom: `calc(${browserKeyboardInset}px + 1rem)` }
           : undefined
       }
@@ -744,7 +750,7 @@ function composerShellClassName(
     !expanded && topJoin === "tab" && "rounded-se-none",
     focusRow && "flex items-center",
     // The sheet fills the SURFACE the card sits on, by taking the box of the
-    // slot above (`useComposerSheetPin`). The slot is `fixed`, so it does not
+    // slot (`useComposerSheetPin`). The backdrop is `fixed`, so it does not
     // depend on the positioned wrappers between it and that surface, and both
     // surfaces that mount it are layout roots - the canvas tile host transforms
     // its tile, the landing surface is `contain-layout` - so "fixed" resolves

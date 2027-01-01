@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { openQueue } from "./support/message-queue.ts";
 
 const CHIP_ROW = '[data-testid="chat-dock-chip-row"]';
 const PILL = '[data-testid="chat-dock-compact-strip"]';
@@ -117,7 +118,7 @@ test.describe("joined chat dock pill at 1280px", () => {
     expect(radii.topLeft).not.toBe("0px");
   });
 
-  test("the pill joins the top-right corner of the dock frame when the queue is shown", async ({
+  test("the pill joins the top-right corner of the dock frame when the queue is open", async ({
     page,
   }) => {
     await openDock(page, {
@@ -127,6 +128,7 @@ test.describe("joined chat dock pill at 1280px", () => {
       view: "bots",
       queue: "1",
     });
+    await openQueue(page);
 
     await expect(page.locator(PILL)).toHaveAttribute("data-dock-pill", "frame");
     const pill = await boxOf(page.locator(PILL));
@@ -536,6 +538,7 @@ test("the joined pill follows the writing direction", async ({ page }) => {
     working: "none",
     queue: "1",
   });
+  await openQueue(page);
   await page.evaluate(() => {
     document.documentElement.dir = "rtl";
   });

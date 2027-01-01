@@ -11,12 +11,9 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-// A transient bootstrap entry (an admission entry, a lock file, an atomic-write
-// temp) can disappear between `readdir` listing it and `lstat` / `chmod`
-// reaching it. A real filesystem cannot be made to do that on demand, so the
-// two calls are intercepted by NAME: the file still exists and is still
-// listed, but the named call answers ENOENT. This file holds only that
-// interception, so it cannot affect `data-root-target.test.ts`.
+// A real file cannot reliably vanish between `readdir` and `lstat` or
+// `chmod`. Return ENOENT for its basename while it remains listed.
+// Keep the mock here so it cannot affect `data-root-target.test.ts`.
 const vanishing = vi.hoisted(() => ({
   lstat: new Set<string>(),
   chmod: new Set<string>(),

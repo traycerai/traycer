@@ -330,6 +330,13 @@ import { PARK_HIDDEN_EPIC_AFTER_MS } from "@/stores/replica-memory/retention-pro
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import { setCourierDetailedView } from "@/stores/courier/courier-detailed-view-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { scopedPersistKey } from "@/lib/persist/keys";
+import {
+  beginMove,
+  updateMove,
+  useMoveActivityBridge,
+  type MoveActivity,
+} from "@/stores/settings/move-activity";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import {
   applyEpicCanvasDesktopProjection,
@@ -824,16 +831,7 @@ describe("useChatSessionHandle owner identity (R-1)", () => {
 });
 
 /**
- * The actual user-visible failure, composed end to end.
- *
- * The isolated tests all passed while this was broken, which is the point of
- * putting it here: the mapper collapsed `unknown` into a non-dialable entry,
- * `hostTransportKey` refused anything non-dialable, THIS registry released the
- * handle on the changed key, and `chat-tile` rendered its loading state
- * forever — while `useHostReachability` one layer up had just decided the same
- * host was reachable. Every layer was individually defensible.
- *
- * So the entry is built by the REAL mapper from a REAL registry row, and the
+ * Use the real mapper on a registry row so the
  * only thing that changes between the two renders is the cloud's connectivity
  * verdict. A synthetic literal would not do: it carries no `remoteStatus`, so
  * `hostUnavailability` falls to "offline" and the case under test cannot be
@@ -954,12 +952,8 @@ describe("a live chat session survives a degraded liveness read", () => {
   });
 
   it("keeps the handle when the cloud CONFIRMS the host is offline but a ready session is open", async () => {
-    // The single transport-survival rule, from the registry's side: a ready
-    // live session keeps the transport alive under ANY verdict, including a
-    // confirmed `offline` refusal - confirmed refusals gate NEW dials only.
-    // Without this the registry released the very handle the session was
-    // still using (`use-host-reachability.test.tsx` pins the hook's side of
-    // the same rule).
+    // The cloud's offline verdict gates new dials. A ready session
+    // keeps its transport.
     useAuthStore.setState({
       status: "signed-in",
       profile: {
@@ -1089,9 +1083,7 @@ describe("a live chat session survives a degraded liveness read", () => {
  * A local host restart keeps the chat's store. The scope is the chat's
  * identity (host id, kind and owner identity), so neither the websocket URL
  * nor the host version is part of it, and the handle is held while the host is
- * coming back. Before this, every restart disposed the store and its
- * transcript: the scope moved with the port, and the booting entry's null URL
- * released the handle outright.
+ * coming back.
  */
 describe("useChatSessionHandle through a local host restart (G1)", () => {
   afterEach(() => {
@@ -1415,6 +1407,7 @@ const PROBE_NAMES = [
   "interviewSettlementActionsProtocolSupported",
   "autoPermissionModeProtocolSupported",
   "ultracodeProtocolSupported",
+  "editCommentsProtocolSupported",
   "deferredTriggerProtocolSupported",
   "requestsProtocolSupported",
   "queuePauseReasonProtocolSupported",
@@ -1452,6 +1445,8 @@ const STORE_READS: Record<
     h.store.getState().autoPermissionModeProtocolSupported,
   ultracodeProtocolSupported: (h) =>
     h.store.getState().ultracodeProtocolSupported,
+  editCommentsProtocolSupported: (h) =>
+    h.store.getState().editCommentsProtocolSupported,
   deferredTriggerProtocolSupported: (h) =>
     h.store.getState().deferredTriggerProtocolSupported,
   requestsProtocolSupported: (h) =>
@@ -3042,6 +3037,70 @@ describe("a tile holding an open expectation follows the line of the peer servin
     expect(notifications()).toBe(1);
   });
 
+  it.each([
+    ["after dispatch in another window", "sibling", "host_claimed", 0],
+    ["after commit here", "committed", "host_claimed", 0],
+    ["while the chat is open", "open", "host_claimed", 1],
+    ["outside a move", "none", "host_claimed", 1],
+    ["when the session was revoked", "committed", "session_revoked", 1],
+    ["when another computer moves", "other", "host_claimed", 1],
+  ] as const)(
+    "reports only unexpected closes %s",
+    async (_when, stage, reason, count) => {
+      const notifications = watchNotifications();
+      const opened = serveFromAMachine();
+      const { result, unmount } = renderHook(useShownChat, { wrapper });
+      await waitFor(() => expect(opened).toHaveLength(1));
+      loadChat(opened[0]);
+      const handle = result.current;
+      expect(handle?.store.getState().snapshotLoaded).toBe(true);
+      if (stage !== "open") {
+        unmount();
+        await settle();
+      }
+      const move: MoveActivity = {
+        userId: CHAT_PROFILE_USER_ID,
+        hostId: stage === "other" ? "other" : OWNER_HOST_ID,
+        hostName: "Atlas",
+        attemptId: crypto.randomUUID(),
+        direction: "team_to_personal",
+        sourceEnvironmentId: "team",
+        targetEnvironmentId: "personal",
+        destinationKind: "personal",
+        commitGeneration: 2,
+        acceptanceId: crypto.randomUUID(),
+        committed: stage !== "sibling",
+        stopped: false,
+        lastAnswer: Date.now(),
+      };
+      const key = scopedPersistKey(
+        "moving",
+        move.userId,
+        encodeURIComponent(move.hostId),
+      );
+      try {
+        if (stage === "sibling") {
+          renderHook(() => useMoveActivityBridge(move.userId));
+          const newValue = JSON.stringify(move);
+          window.localStorage.setItem(key, newValue);
+          act(() => {
+            window.dispatchEvent(
+              new StorageEvent("storage", { key, newValue }),
+            );
+          });
+        } else if (stage !== "none") act(() => beginMove(move));
+        expect(opened[0].session.closed).toBe(false);
+        act(() => opened[0].session.emitClosed(unauthorizedClose(reason)));
+        await settle();
+        expect(handle?.store.getState().fatalClose?.doorReason).toBe(reason);
+        expect(notifications()).toBe(count);
+      } finally {
+        act(() => updateMove(move.attemptId, null));
+        window.localStorage.removeItem(key);
+      }
+    },
+  );
+
   it("notifies for a left chat on the person's other computer, and keeps it for the return", async () => {
     const notifications = watchNotifications();
     const opened = serveFromAMachine();
@@ -3194,6 +3253,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     act(() => {
       left?.store.getState().editUserMessage({
         targetMessageId: "sent-message",
+        keptAnnotationIds: null,
         content: sendable(CONTENT),
         sender: { type: "user", userId: CHAT_PROFILE_USER_ID },
         settings: SETTINGS,

@@ -1,5 +1,6 @@
 import {
   CONTEXT_USAGE_REGION,
+  MESSAGE_BUTTONS_REGION,
   MINIMAP_REGION,
   THINKING_REGION,
   TIMESTAMPS_REGION,
@@ -11,6 +12,7 @@ import {
   BACKGROUND_REGION,
   CALL_REGION,
   CHANGED_FILES_REGION,
+  MESSAGE_QUEUE_REGION,
   MIC_REGION,
   MODEL_REGION,
   RUNNING_AGENTS_REGION,
@@ -39,20 +41,9 @@ import { TRACY_TAB_REGION } from "@/components/layout-editor/regions/top-bar-reg
 import type { RegionId } from "@/lib/layout/region-id";
 
 /**
- * Every region the editor can address, said once (resolves O-2).
- *
- * This is the one declarative registry (L-03), and it feeds five callers: the
- * docked inspector's section renderer, the full-width Layout tab in Settings,
- * the index grouped by surface, the filter, and the quick verbs and search
- * entries.
- *
- * An index rather than a table: each surface states its own regions in its own
- * file, and this map is where the twenty-nine are joined so a caller holding
- * an id can look one up. A region missing from here is a compile error, which is
- * what keeps the five per-surface files from drifting into a partial registry.
- *
- * The copy in those files is final (L-33, L-52) and matches the prototype
- * (L-45).
+ * The inspector, Settings, search and quick actions share this index of
+ * per-surface definitions. Key it by RegionId so missing regions fail
+ * to compile.
  */
 export const LAYOUT_REGIONS: {
   readonly [K in RegionId]: LayoutRegion<K>;
@@ -60,13 +51,15 @@ export const LAYOUT_REGIONS: {
   tracyTab: TRACY_TAB_REGION,
   usageLimits: USAGE_LIMITS_REGION,
   resourceMonitor: RESOURCE_MONITOR_REGION,
-  // The transcript's own three in the order a turn draws them, then the
+  // The transcript's regions in the order a turn draws them, then the
   // two readings at its edges; the Chat area lists them in this order.
   toolActivity: TOOL_ACTIVITY_REGION,
   thinking: THINKING_REGION,
   timestamps: TIMESTAMPS_REGION,
+  messageButtons: MESSAGE_BUTTONS_REGION,
   minimap: MINIMAP_REGION,
   contextUsage: CONTEXT_USAGE_REGION,
+  messageQueue: MESSAGE_QUEUE_REGION,
   runningAgents: RUNNING_AGENTS_REGION,
   changedFiles: CHANGED_FILES_REGION,
   background: BACKGROUND_REGION,

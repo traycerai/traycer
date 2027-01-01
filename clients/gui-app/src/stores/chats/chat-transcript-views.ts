@@ -11,14 +11,9 @@ import {
 } from "@/stores/chats/transcript-window";
 
 /**
- * The two transcript windows of one chat: the session's own, and the one opened
- * beside it for the view the session's stream does not serve. The Focused view
- * and the Detailed view then each count in their own index, hold their own
- * bodies and keep their own reading place, and a switch between them draws rows
- * that are already here.
- *
- * Everything but the transcript belongs to the session, whichever view is on
- * screen: the queue, the approvals, the run, the sends.
+ * Focused and Detailed can have separate transcript windows, each with its
+ * own index, bodies and reading position so switching can reuse loaded rows.
+ * Both share the session's queue, approvals, run and sends.
  */
 export interface ChatTranscriptViews {
   /**
@@ -26,11 +21,7 @@ export interface ChatTranscriptViews {
    * session's store while one window serves both views.
    */
   storeOf(index: TranscriptIndex): StoreApi<ChatSessionState>;
-  /**
-   * Starts the stream of a view that has no window of its own yet, or one that
-   * closed for good. Calling it again while the stream lives does nothing. For
-   * a view the person asked for.
-   */
+  /** Open the requested view, reusing a live stream or starting one. */
   open(index: TranscriptIndex): void;
   /**
    * The same for a view whose answer is overdue: the rows its window still lacks
@@ -38,26 +29,23 @@ export interface ChatTranscriptViews {
    */
   openAgain(index: TranscriptIndex): void;
   /**
-   * The same for the view nobody asked for yet. Returns what ends that stream
-   * again: its answers on the way are dropped, and it stays ended until either
-   * of the two is called. It does nothing while that is the view the person
-   * last asked for.
+   * Open a background view. The disposer ends its extra stream and drops
+   * pending answers until reopened. The last view the person requested
+   * stays open, and holds defer closure.
    */
   openBehind(index: TranscriptIndex): () => void;
   /**
-   * The same for rows that are needed of a view whether or not it is on screen.
-   * Until the returned release nothing ends its stream and it does not rest.
-   * After the last release it does what was asked of it meanwhile, or what it
-   * did before: a view nobody else opened has its stream ended.
+   * Keep the stream reading even off screen. After the last release,
+   * honor pending rest or close requests. Close a stream opened only
+   * for the hold unless the person has selected it.
    */
   openHeld(index: TranscriptIndex): () => void;
   /**
-   * That view has the screen it opens on, so from here on it asks for no rows
-   * until it is opened again. It follows the chat for as long as that takes no
-   * read. Its stream ends when a new row comes without its body, which in a
-   * long turn is the whole turn. It does nothing for the view the person last
-   * asked for, nor for the session's own window: the chat's queue and its run
-   * wait there for the newest row.
+   * Once the opening screen is loaded, stop requesting rows until reopened.
+   * Follow updates until the newest row lacks its body (possibly a whole
+   * turn). Then close the extra stream. Holds defer rest and the selected
+   * view ignores it. The session's own window must keep reading for the
+   * queue and run.
    */
   rest(index: TranscriptIndex): void;
   /** Whether `rest` holds for that view, also once its stream has ended. */
@@ -326,11 +314,9 @@ export function createChatTranscriptViews(input: {
   let triedOn: number | null = null;
   // The same for a stream that closed for good beside a session that is open.
   let restartedOn: number | null = null;
-  // Whether that reopening is still to come.
   let restartDue = false;
   // The view the person last asked for, which no background load may end.
   let askedByPerson: TranscriptIndex | null = null;
-  // The releases of the holds that keep a view's stream open.
   const holds: Record<TranscriptIndex, Set<() => void>> = {
     detailed: new Set(),
     focused: new Set(),
@@ -493,7 +479,6 @@ export function createChatTranscriptViews(input: {
     tell();
   };
 
-  /** Opens the window's stream again under the rows it holds. */
   const restartStream = (): void => {
     if (
       opened === null ||

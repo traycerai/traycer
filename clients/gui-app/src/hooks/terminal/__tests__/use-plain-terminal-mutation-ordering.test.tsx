@@ -111,9 +111,7 @@ function setup(
     requestId: () => "request-ordering",
     handlers,
   });
-  // `bind()` was removed with the runtime slot (redesign P4.2); a requester
-  // for a named host is now built from a spine with `findHostById` plus
-  // `createRequesterForHostId`, so the context is set on the spine first.
+  // Set the client context before creating the named host requester.
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     invalidator: createHostQueryInvalidator(queryClient),

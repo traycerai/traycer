@@ -45,8 +45,6 @@ vi.mock("@/hooks/providers/use-landing-provider-terminal-login", () => ({
   }),
 }));
 
-// Mirrors the fixture shape in `harness-model-picker-empty-report-issue.test.tsx`
-// (kept local rather than imported since that file does not export it).
 function harnessEntry(
   overrides: Partial<GuiHarnessCatalogEntry>,
 ): GuiHarnessCatalogEntry {

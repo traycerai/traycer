@@ -539,7 +539,7 @@ function AppFrameAccount(props: { readonly collapsed: boolean }): ReactNode {
  *
  * One stack rather than three parts, because the tuck only exists while the
  * frame touches the composer: anything a caller could put between them would
- * break it, and one of the two callers used to.
+ * break it.
  */
 export function AppFrameComposerStack({
   values,
@@ -553,6 +553,8 @@ export function AppFrameComposerStack({
   );
 }
 
+const MESSAGE_QUEUE = "messageQueue" as const;
+
 /**
  * The dock, split the way the canvas splits it.
  *
@@ -565,9 +567,16 @@ function AppFrameDock({ values, arrangement }: AppFrame): ReactNode {
   const shown = arrangement.dock.filter(
     (regionId) => values[regionId].shown === "shown",
   );
-  const rows = shown.filter((regionId) => values[regionId].size === "full");
-  const chips = shown.filter((regionId) => values[regionId].size === "chip");
-  if (rows.length === 0 && chips.length === 0) return null;
+  const queueFolded = values.messageQueue.size === "chip";
+  const memberRows = shown.filter(
+    (regionId) => values[regionId].size === "full",
+  );
+  const memberChips = shown.filter(
+    (regionId) => values[regionId].size === "chip",
+  );
+  // The Message queue's fixed place: the last row, or the first chip.
+  const rows = queueFolded ? memberRows : [...memberRows, MESSAGE_QUEUE];
+  const chips = queueFolded ? [MESSAGE_QUEUE, ...memberChips] : memberChips;
   return (
     <div
       data-testid="app-frame-dock"
@@ -749,10 +758,7 @@ export function AppFrameRailEntries({
     "spacing",
   ).map((entry) => {
     if (entry.kind === "divider") {
-      // The space a divider is at rest, and nothing else (L-11, L-140): a
-      // preset card is a picture of the app AT REST, and there a divider draws
-      // the column's own gap again rather than a line. The hairline this used
-      // to draw was a picture of something the sidebar never shows.
+      // At rest, a divider repeats the column gap without drawing a line.
       return <span key={entry.id} className="h-full w-1 shrink-0" />;
     }
     if (entry.kind === "stack") {
@@ -786,16 +792,8 @@ function depictRailRegion(
 /**
  * One region, drawn only where the surface really draws it.
  *
- * There are exactly TWO askers of "is this drawn", and they ask different
- * questions: this one, whose regions have a two-state `shown`, and
- * `AppFrameRailEntries` above, because `RailValues.shown` is
- * `auto | shown | hidden` and `auto` is the shipped default for all nine
- * panels (L-93) - so `!== "shown"` would hide every panel nobody has touched.
- *
- * The parameter excludes `RailRegionId` for that reason: the signature
- * used to invite a caller to draw a rail panel through here, and every
- * untouched panel would have vanished from that picture with nothing red
- * anywhere.
+ * Route rail panels through AppFrameRailEntries to respect stacks,
+ * divider spacing and automatic visibility.
  */
 export function AppFrameRegion<
   K extends Exclude<RegionId, RailRegionId>,

@@ -76,8 +76,7 @@ export interface LandingTerminalTabStripProps {
  * Layout follows the header `TabStrip`: the scroller and the "+" share a
  * `flex-[0_1_auto]` wrapper, so "+" trails the last tab directly and only
  * parks against the right edge once the tabs fill the strip. The leftover
- * strip space is empty background - double-clicking it opens a terminal, the
- * same gesture the header strip uses for a new tab.
+ * strip background opens the new-tab chooser on double-click.
  */
 export function LandingTerminalTabStrip(
   props: LandingTerminalTabStripProps,

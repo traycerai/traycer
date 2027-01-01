@@ -16,10 +16,18 @@ import { removeResultUserMessage } from "@/components/settings/panels/provider-p
 import type { VersionManagerPanelToken } from "@/components/settings/panels/provider-pack-version-manager-presence";
 import { versionManagerPanelIsMounted } from "@/components/settings/panels/provider-pack-version-manager-presence";
 
+type RemoveRequest = RequestOfMethod<
+  HostRpcRegistry,
+  "providers.removePackVersion"
+>;
+type RemoveVariables =
+  | RemoveRequest
+  | (RemoveRequest & { readonly dispatchSignal: AbortSignal });
+
 type RemovePackVersionMutationResult = UseMutationResult<
   ResponseOfMethod<HostRpcRegistry, "providers.removePackVersion">,
   HostRpcError,
-  RequestOfMethod<HostRpcRegistry, "providers.removePackVersion">,
+  RemoveVariables,
   RemovePackVersionMutationContext
 >;
 
@@ -59,23 +67,28 @@ export function useProvidersRemovePackVersionForClient(
   return useHostMutation<
     HostRpcRegistry,
     "providers.removePackVersion",
-    RemovePackVersionMutationContext
+    RemovePackVersionMutationContext,
+    RemoveVariables
   >({
     client,
     method: "providers.removePackVersion",
-    mapVariables: (variables) => variables,
+    mapVariables: ({ packId, version }) => ({ packId, version }),
+    dispatchSignalFor: (variables) =>
+      "dispatchSignal" in variables ? variables.dispatchSignal : undefined,
     options: {
       mutationKey: providersMutationKeys.removePackVersion(),
       onMutate: () => ({ hostId: client?.getActiveHostId() ?? null, panel }),
-      onSuccess: (response, _variables, context) => {
-        if (context.hostId !== null) {
+      // A lost batch reply may still have changed the installed list.
+      onSettled: (_response, error, variables, context) => {
+        if (error !== null && !("dispatchSignal" in variables)) return;
+        const hostId = context?.hostId ?? null;
+        if (hostId !== null) {
           void queryClient.invalidateQueries({
-            queryKey: hostQueryKeys.methodScope(
-              context.hostId,
-              "providers.list",
-            ),
+            queryKey: hostQueryKeys.methodScope(hostId, "providers.list"),
           });
         }
+      },
+      onSuccess: (response, _variables, context) => {
         if (response.result.ok) return;
         // Typed refusals ride the success path, so `onError` cannot see them.
         // Only cover the case the panel cannot: the panel that asked unmounted

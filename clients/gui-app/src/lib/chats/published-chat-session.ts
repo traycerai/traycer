@@ -59,11 +59,9 @@ import type {
  * kept, and a block it does not is replaced by a visible placeholder rather
  * than taking its siblings down with it.
  *
- * What still refuses at record granularity is a message whose ENVELOPE this
- * build cannot represent - an unknown role, or a sender naming a harness
- * outside the closed live enum. Those are counted, not silently swallowed,
- * because a dropped message is indistinguishable from a chat that never had
- * one. See the note on `UNREPRESENTABLE_ENVELOPE` below.
+ * An unfamiliar sender harness id is valid. If the envelope still fails
+ * `openMessageSchema` after rebuilding the blocks, `convertPublishedChat`
+ * counts the null result from `rebuildMessage` so the gap is visible.
  *
  * ## Everything live is empty, and empty is the honest value
  *
@@ -290,17 +288,12 @@ export function publishedChatSessionState(
     fatalClose: null,
     poolCopyRefusal: null,
     poolStreamHandshake: null,
-    // The whole point - the transcript is here, so the surface renders it
-    // rather than a loading gate.
+    // Show the converted transcript without waiting for a stream.
     snapshotLoaded: true,
     poolSnapshotSubscriptionId: null,
     poolChatIdentityMismatch: false,
-    // No stream, so no attempt ever failed. Same statement as
-    // `connectionStatus: "closed"` above, in the vocabulary of the bounded
-    // loading gate: there is nothing here that is still trying.
+    // A copy has no stream to retry or reload.
     preSnapshotRetries: null,
-    // And nothing will: `retry()` is what stamps this, and a frozen copy has
-    // no stream to re-subscribe.
     preSnapshotReloadStartedAt: null,
     // A published copy is complete and frozen: this stands in for the
     // snapshot that established it, so the transcript is absorbed as
@@ -312,13 +305,9 @@ export function publishedChatSessionState(
     // therefore reads READY here rather than stalling forever on a reconnect
     // that can never arrive.
     connectionEpoch: 0,
-    // Never acted, so nothing was ever confirmed. Distinct from "an action
-    // happened and we lost the record": there is no action path here at all.
+    // A copy cannot act, so there is no confirmation or unattended reply.
     confirmedManualFallbackAction: null,
-    // Same reason, one step further: no action was sent, so no answer to one
-    // can have arrived with nowhere to land.
     unattendedFallbackOutcome: null,
-    // Frozen, so nothing hydrates and this never moves.
     transcriptHydrationSequence: 0,
     transcriptRowContext: {},
     chat: {
@@ -337,11 +326,8 @@ export function publishedChatSessionState(
       pinnedUserProviderHandle: null,
       activeSessionChain: null,
       claudePendingWakes: [],
-      // No `messages`/`events` here: the record is a `ChatSessionRecord`, and
-      // the transcript is carried once, on the state's own fields below. A
-      // published copy is the case that made the duplicate most expensive -
-      // the whole transcript arrives materialized, so a second copy doubled
-      // the peak of an already-large read.
+      // Keep the materialized transcript on the state to avoid a second copy
+      // in the chat record.
       archivedAt: null,
     },
     access: {
@@ -386,6 +372,7 @@ export function publishedChatSessionState(
     // and nothing here offers a permission mode to gate in the first place.
     autoPermissionModeProtocolSupported: null,
     ultracodeProtocolSupported: false,
+    editCommentsProtocolSupported: false,
     deferredTriggerProtocolSupported: false,
     requestsProtocolSupported: false,
     queuedWorktreeIntentProtocolSupported: null,
@@ -395,6 +382,7 @@ export function publishedChatSessionState(
     queuePauseReasonProtocolSupported: false,
     managedCommandsOpenOnly: null,
     historyFactProtocolSupported: null,
+    spokenSendProtocolSupported: null,
     draftBlobBridgeSupported: false,
     interviewDeliveryRetryProtocolSupported: false,
     turnInProgress: false,
@@ -452,7 +440,6 @@ export function publishedChatSessionState(
     // no incident at all. A consumer that must speak an outcome exactly once
     // therefore says nothing here, which is correct.
     lastFallbackOutcome: undefined,
-    // A copy runs no turn, so nothing holds it on a line.
     opencodeLineHeld: undefined,
     retirementHold: null,
     // Live-only state the host never publishes: a frozen copy has no turn to
@@ -463,7 +450,6 @@ export function publishedChatSessionState(
     pendingBackgroundStopAll: null,
     pendingBackgroundSessionStop: null,
     restore: null,
-    // No frames reach a published copy, so no completion is ever owed here.
     settledRestoreCompletions: [],
     pendingActions: {},
     acceptedActions: {},
@@ -473,16 +459,11 @@ export function publishedChatSessionState(
     deliveredNoticeActionIds: new Set<string>(),
     deliveredLastCopyActionIds: new Set<string>(),
     lastCopyPrompts: {},
-    // Nothing streams into a published copy, so no card is ever opened here -
-    // but the field is part of the state shape and a second construction site
-    // that forgets one is how these two drift.
+    // Keep the live state shape even though no stream can open a card.
     openedSubagentCardBlockIds: new Set<string>(),
-    // Nothing to hold: this surface has no wire, so it dispatches no
-    // `queueCancel` and never has a cancel's ack to answer.
+    // Without a wire there are no queue cancellations, edits or sends to track.
     pendingCancelRestorations: {},
     failedSendRestoration: null,
-    // No wire here either: no queue edit is ever submitted, and no send can
-    // go unanswered.
     queueEditRecords: {},
     steerRestartRefusals: [],
     unconfirmedSendActionIds: new Set<string>(),
@@ -528,15 +509,13 @@ export function publishedChatSessionState(
     deleteMessageSuffix: () => null,
     editUserMessage: () => null,
     revertFileChanges: () => null,
+    adoptOpeningStop: () => undefined,
     stopTurn: () => null,
     fallbackHoldForChoice: () => null,
     fallbackReleaseChoice: () => null,
-    // A no-op for the same reason as its neighbours: a published copy cannot
-    // run a manual rung, so nothing can ever confirm one. The announcer reads
-    // `confirmedManualFallbackAction` (null below) and stays silent.
+    // No fallback action can run. The null confirmation keeps announcements
+    // silent and no unattended outcome can arrive.
     publishConfirmedManualFallbackAction: () => undefined,
-    // Likewise. A published copy sends no fallback verb, so there is no
-    // outcome to deliver and no surface that could have gone missing.
     publishUnattendedFallbackOutcome: () => undefined,
     stopBackgroundItem: () => null,
     stopAllBackgroundItems: () => null,

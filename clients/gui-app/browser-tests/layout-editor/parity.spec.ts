@@ -16,14 +16,9 @@ import { waitUntil } from "../support/layout-editor/waits.ts";
 //      compared with its picture, under the same host frame: the icon's
 //      painted box and colour where the region draws one, its own resolved
 //      `font-size` / `line-height` / `color` where it does not. Live versus
-//      picture, never picture versus picture - the two picture entry points
-//      became one function in L-77, so comparing them with each other could
-//      not fail for any input (L-85). Three live surfaces answer for
-//      fifteen of the twenty regions: the sample rail (nine), the composer
-//      toolbar in presentation mode (five, since L-136 retired the harness
-//      label), and the dock's compact strip at Chip size (four, since L-98
-//      put the sample workspace on the real dock and L-139 added Todo to it;
-//      the Message queue is not a region since G1-G2).
+//      picture matters because both picture paths call the same function.
+//      Compare the sample rail, presentation-mode composer toolbar and
+//      compact dock strip at Chip size, including the Message queue.
 //   3. The clipped Usage limits picture measures `data-clipped` and turns on
 //      the mask that measurement asked for (LV2-14).
 //   4. The attached dock panels, one one-line row each, are the same height

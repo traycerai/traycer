@@ -37,6 +37,7 @@ import {
 } from "@/lib/providers/model-provider-error-copy";
 import { redactLogText } from "@/lib/logger";
 import { cn } from "@/lib/utils";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import type { ProviderPackPreparing } from "@/components/providers/provider-pack-readiness";
 import { providerPackPreparingLabel } from "@/components/providers/provider-pack-readiness";
 import type { ModelProviderPendingAuthEntry } from "@/stores/settings/model-provider-pending-auth-store";
@@ -116,9 +117,8 @@ type RowError = {
 
 /**
  * Adopts a stored OAuth attempt as the open connect target, during RENDER and
- * guarded by the entry map's identity - the same shape as the MCP tab's
- * `useResumeOauthPolling`, and for the same reason: the store is already
- * reactive, so an effect would only add a commit.
+ * guarded by the entry map's identity. The store is already reactive,
+ * so an effect would only add a commit.
  *
  * The guard is what makes the panel both resumable AND dismissible: re-opening
  * is tied to the store CHANGING, so closing a resumed dialog does not
@@ -189,13 +189,8 @@ function customSubmitError(result: ModelProviderAuthResult): string | null {
 }
 
 /**
- * What Disconnect actually does to THIS row, which is two different things.
- *
- * For a config-declared custom provider it is upstream's disable: the block the
- * user wrote stays in the config file and the provider stops being offered. For
- * everything else it removes the stored credential - and that is all it can
- * promise, because an environment variable or config file underneath can take
- * over the moment the stored one is gone.
+ * Disabling a declared provider preserves its config. Removing a stored
+ * credential can expose a fallback from the environment or config.
  */
 function disconnectDescription(
   entry: ModelProviderEntry,
@@ -211,9 +206,7 @@ function disconnectDescription(
  * Every row that should be showing a spinner.
  *
  * A LIST, not one id: a plain disconnect does not take the config lock, so it
- * can legitimately be in flight beside a config write on another row. A single
- * id migrated the spinner from the first row to the second instead of showing
- * both.
+ * can run beside a config write on another row. Show both spinners.
  */
 function busyRowIds(args: {
   readonly disconnectingId: string | null;
@@ -289,8 +282,7 @@ function disabledCustomIds(
  * `configDeclaredCustom`. A plain config row - one whose key lives in
  * `provider.x.options.apiKey` rather than the auth store - has nothing for
  * `auth.remove` to remove, so the host suppresses it through
- * `disabled_providers` exactly as it does for a declared custom. Both edit one
- * file; only one of them used to take the lock.
+ * `disabled_providers` too. Serialize these writes in this tab.
  *
  * `api` and `custom` rows stay OUT. Those are auth-store removals that touch no
  * file, and serializing them against the form would be over-serializing two
@@ -300,7 +292,6 @@ function disconnectWritesConfig(entry: ModelProviderEntry): boolean {
   return entry.source === "config";
 }
 
-/** The catalog a list result carries, sorted, or nothing at all. */
 function entriesOf(
   result: ModelProvidersListResult | undefined,
 ): readonly ModelProviderEntry[] {
@@ -342,10 +333,6 @@ function attemptForTarget(args: {
  * the host's guarded writes stop a silent loss, but the loser fails on drift,
  * which is an error the user did nothing to cause.
  *
- * PLAIN disconnect is deliberately NOT here. That one is `auth.remove` through
- * the server - it does not touch the config file, so locking it would serialize
- * actions that never contend.
- *
  * The token is what a completion proves itself with, and it is a monotonic
  * counter rather than a clock or a random id: those are unavailable in some of
  * the environments this runs in, and all this needs is "later than the one
@@ -353,7 +340,6 @@ function attemptForTarget(args: {
  * owner from inside a callback that closed over an older render.
  */
 type ConfigWriteOwner = {
-  /** The row a config write is in flight for, or null. */
   readonly activeModelProviderId: string | null;
   /** Takes ownership, or answers null when someone else already holds it. */
   readonly claim: (modelProviderId: string) => number | null;
@@ -397,18 +383,25 @@ function useConfigWriteOwner(): ConfigWriteOwner {
   };
 }
 
-/**
- * The custom-provider form's own state and submit path.
- *
- * Its own hook rather than four more `useState`s in the tab: the tab already
- * carries the list, the search, the filter, the connect target and the
- * disconnect target, and the form shares nothing with any of them except the
- * one mutation it borrows.
- */
+// The host reads models and headers back from objects, which can reorder numeric keys.
+function customDeclaration(values: CustomProviderValues) {
+  return {
+    name: values.name,
+    baseUrl: values.baseUrl,
+    models: Object.fromEntries(values.models.map(({ id, name }) => [id, name])),
+    headers: Object.fromEntries(
+      values.headers.map(({ key, value }) => [key, value]),
+    ),
+    env: values.env ?? [],
+  };
+}
+
+/** Keep form state separate from the tab's list, search and dialogs. */
 function useCustomProviderForm(
   providerId: ProviderId,
   configWrite: ConfigWriteOwner,
   canEdit: boolean,
+  confirmDeclaration: (values: CustomProviderValues) => Promise<boolean>,
 ): {
   /** The open form, or null. `initial` is what separates edit from declare. */
   readonly state: { readonly initial: CustomProviderValues | null } | null;
@@ -449,10 +442,8 @@ function useCustomProviderForm(
   const send = useCallback(
     (values: CustomProviderValues, declaring: boolean) => {
       if (!canEdit) return;
-      // One config write at a time. Bare re-enable is a button on a row with no
-      // form in front of it, so without this a second click - or a click on
-      // another row, or a declared row's Disconnect - starts a competing write
-      // against the same file while the first is still in the air.
+      // A bare re-enable has no form to block repeated clicks, so it
+      // shares the lock with config disconnects and form submissions.
       const token = configWrite.claim(values.modelProviderId);
       if (token === null) return;
       setError(null);
@@ -475,7 +466,27 @@ function useCustomProviderForm(
         // than an empty list it happens to be holding.
         env: values.env === null ? null : [...values.env],
       });
-      submittedValues.set(values);
+      // Only the auth action needs the key. A catalog refresh can outlive the dialog.
+      submittedValues.set({ ...values, key: null });
+      const settle = async (result: ModelProviderAuthResult | undefined) => {
+        if (result === undefined) return;
+        const failure = customSubmitError(result);
+        if (failure === null) {
+          setState(null);
+          return;
+        }
+        const submitted = submittedValues.read();
+        // A failed credential step can leave a declaration on disk.
+        // Only that case turns a failed create into an edit.
+        const editing = !declaring || (await confirmDeclaration(submitted));
+        if (!configWrite.isCurrent(token)) return;
+        setError(failure);
+        setState((current) =>
+          declaring && current === null
+            ? null
+            : { initial: editing ? submitted : null },
+        );
+      };
       auth.mutate(
         {
           providerId,
@@ -485,30 +496,25 @@ function useCustomProviderForm(
           },
         },
         {
-          onSuccess: (data) => {
-            // Guarded by identity, not by "is something pending": a completion
-            // that is no longer the current write must not touch the surface.
-            // The concrete case is a late REJECTION opening an error form over
-            // whatever the user did next, reporting a failure for a write that
-            // has already been superseded.
+          onSettled: (data) => {
             if (!configWrite.isCurrent(token)) return;
-            const submitted = submittedValues.read();
-            const failure = customSubmitError(data.result);
-            setError(failure);
-            // A failure lands the user in the form for THESE values, whether or
-            // not they came from one. A bare re-enable that the host refused
-            // otherwise reports itself on a row with no way to act on it, and
-            // the form is the surface that can.
-            setState(failure === null ? null : { initial: submitted });
-          },
-          onSettled: () => {
-            submittedValues.clear();
-            configWrite.release(token);
+            void settle(data?.result).finally(() => {
+              submittedValues.clear();
+              configWrite.release(token);
+            });
           },
         },
       );
     },
-    [auth, canEdit, configWrite, providerId, submittedAction, submittedValues],
+    [
+      auth,
+      canEdit,
+      configWrite,
+      confirmDeclaration,
+      providerId,
+      submittedAction,
+      submittedValues,
+    ],
   );
 
   const submit = useCallback(
@@ -532,7 +538,7 @@ function useCustomProviderForm(
   return {
     state,
     error,
-    isPending: auth.isPending,
+    isPending: configWrite.activeModelProviderId !== null,
     open,
     close,
     submit,
@@ -589,7 +595,34 @@ export function ProviderModelProvidersTab(props: {
   });
   const auth = useProvidersModelProviderAuth(null, null);
   const configWrite = useConfigWriteOwner();
-  const customForm = useCustomProviderForm(providerId, configWrite, canEdit);
+  const customForm = useCustomProviderForm(
+    providerId,
+    configWrite,
+    canEdit,
+    async (submitted) => {
+      const refreshed = await listQuery.refetch({ cancelRefetch: false });
+      if (
+        !refreshed.isSuccess ||
+        refreshed.fetchStatus !== "idle" ||
+        !refreshed.data.result.ok
+      )
+        return false;
+      return refreshed.data.result.providers.some((entry) => {
+        if (
+          !entry.configDeclaredCustom ||
+          entry.id !== submitted.modelProviderId
+        )
+          return false;
+        const stored = customProviderValuesOf(entry);
+        if (stored === null) return false;
+        // A submitted `env` of null keeps whatever is stored.
+        return jsonValuesEqual(
+          customDeclaration({ ...submitted, env: submitted.env ?? stored.env }),
+          customDeclaration(stored),
+        );
+      });
+    },
+  );
   const pendingAuthEntries = useModelProviderPendingAuthStore((s) => s.entries);
 
   const result: ModelProvidersListResult | undefined = listQuery.data?.result;
@@ -642,11 +675,6 @@ export function ProviderModelProvidersTab(props: {
     if (!canEdit) return;
     const target = disconnectTarget;
     if (target === null) return;
-    // Disconnecting a DECLARED custom row is a config write - upstream disables
-    // the block by appending to `disabled_providers` rather than removing a
-    // credential - so it takes the same lock the form paths do. A plain
-    // disconnect is `auth.remove` through the server and touches no file, so it
-    // runs unlocked; locking it would serialize two actions that never contend.
     const writesConfig = disconnectWritesConfig(target);
     const token = writesConfig ? configWrite.claim(target.id) : null;
     if (writesConfig && token === null) return;
@@ -682,9 +710,7 @@ export function ProviderModelProvidersTab(props: {
   // logical `&&` inside a JSX attribute into `cond ? value : null`, which makes
   // this `boolean | null` and fails the dialog's `isPending: boolean` prop.
   const disconnectPending = auth.isPending && disconnectTarget !== null;
-  // Hoisted out of JSX for the same reason `disconnectPending` is: `eslint
-  // --fix` rewrites a logical `&&` in an attribute into `cond ? value : null`,
-  // which makes it `boolean | null` and fails the prop.
+  // Keep listRefreshing outside JSX for the same ESLint rewrite.
   const listRefreshing = listQuery.isFetching && !listQuery.isPending;
   const busyModelProviderIds = busyRowIds({
     disconnectingId: disconnectPending ? disconnectTarget.id : null,
@@ -708,18 +734,8 @@ export function ProviderModelProvidersTab(props: {
       </p>
 
       <ModelProvidersBody
-        // An ORDINARY control in the header area, scrolling with the tab - the
-        // Plugins tab's shape, where `ProviderListSearch` is a plain sibling
-        // above its list.
-        //
-        // Sticky was tried and retired. It needs a fill, because the rows scroll
-        // under it, and this pane is `bg-card/40` composited over the settings
-        // background - so the sticky child had to repaint both layers to look
-        // like the surface it covers. It never did, exactly: the fill stopped
-        // at the padded container's edges and left a visible band beside the
-        // input. The trade accepted instead is scrolling back up to search a
-        // long catalog, which costs a gesture rather than showing an artifact
-        // on every frame.
+        // Scroll controls with the tab. A sticky fill over two background
+        // layers can leave visible bands at the container's padded edges.
         controls={
           entries.length > 0 ? (
             <ModelProviderListControls
@@ -739,13 +755,9 @@ export function ProviderModelProvidersTab(props: {
         // a cold `opencode serve` boot, which is seconds rather than the
         // fraction of a second a warm one costs.
         // The rows on screen are the PRE-mutation answer for that whole window,
-        // and with nothing saying so they read as the final state. The user
-        // reported exactly that, twice, before anyone measured it.
+        // and without a refresh indicator they look final.
         refreshing={listRefreshing}
-        // Redacted like every other host string this tab renders. A transport
-        // error message is host-authored text on a credential surface, and the
-        // one place it was passed through raw is the one place nobody thought
-        // of it as such.
+        // Redact host-authored transport errors on this credential surface.
         listError={
           listQuery.isError ? redactLogText(listQuery.error.message) : null
         }
@@ -776,10 +788,6 @@ export function ProviderModelProvidersTab(props: {
         onReenableCustom={customForm.reenable}
         connectable={connectable}
         rowError={rowError}
-        // BOTH can be true at once: a plain disconnect does not take the config
-        // lock, so it can legitimately run beside a config write on another row.
-        // One id would have migrated the spinner from the first row to the
-        // second instead of showing both.
         busyModelProviderIds={busyModelProviderIds}
         configWriteInFlight={configWrite.activeModelProviderId !== null}
         onConnect={(entry) => {
@@ -872,7 +880,6 @@ type ModelProvidersBodyProps = {
   readonly canCreateCustom: boolean;
   readonly onAddCustom: () => void;
   readonly canUpdateCustom: boolean;
-  /** A config-file write is in flight somewhere on this surface. */
   readonly configWriteInFlight: boolean;
   readonly onEditCustom: (values: CustomProviderValues) => void;
   readonly onReenableCustom: (values: CustomProviderValues) => void;
@@ -1212,22 +1219,12 @@ function ModelProviderSection(props: {
 }
 
 /**
- * The list itself: the search row with "Add custom provider" beside it, the
- * refreshing line, then whatever cards or empty state the body handed over.
- *
- * ONE scroll context. This used to cap itself against the viewport and scroll
- * internally, which nested a second scrollbar inside the panel's own - two
- * tracks for one list, the outer moving the tab while the inner moved the rows.
- * The panel scrolls; this just gets long.
+ * ONE scroll context. Let the panel scroll so the list cannot add a
+ * second scrollbar.
  *
  * INVARIANT: **the Add affordance must survive every list state where creation
- * is possible.** This hazard has now arrived three different ways - the button
- * sitting above the search where a query could not reach it, an empty state
- * returned INSTEAD of the list, and a successful zero-provider catalog taking
- * the same early exit - and each time the loss was worst in the state that
- * needed it most: a fruitless search, and an empty catalog, are exactly when a
- * user wants to declare their own provider. A shell that owns every non-error
- * branch is what makes the property structural instead of remembered.
+ * is possible.** Keep Add beside search in the shared list shell so
+ * neither an empty catalog nor a search with no matches can hide it.
  *
  * Loading and failure stay standalone: nothing can be created against a
  * catalog that has not answered or could not be read.
@@ -1252,11 +1249,6 @@ function ModelProviderListShell(props: {
         <div className="flex w-full items-start gap-1">
           <div className="min-w-0 flex-1">{props.controls}</div>
           {props.canCreateCustom ? (
-            // Beside the search, scrolling with the content. It stays rendered
-            // whatever the search says, because it is an affordance rather than
-            // a result - a query that hid it would remove the one control whose
-            // purpose is "what you want isn't in this list", exactly when
-            // someone is typing.
             <Button
               type="button"
               size="sm"
@@ -1321,13 +1313,6 @@ function customRowActions(
   };
 }
 
-/**
- * Says a refetch is happening, because the alternative is a row that looks
- * settled and is not. The host rotates its managed server on every write, so
- * this window is a cold `opencode serve` boot - seconds, against a fraction
- * warm - and a user who reads a stale row as final concludes the button did
- * nothing. Which is what happened, twice.
- */
 function RefreshingNotice(props: { readonly refreshing: boolean }): ReactNode {
   if (!props.refreshing) return null;
   return (
@@ -1393,8 +1378,7 @@ function ModelProviderRow(props: {
   // connected row the host will NOT let us disconnect (an env-sourced one) must
   // still offer a way in, or it is a dead end that neither explains itself nor
   // lets the user put a credential in place for when the variable is gone.
-  // Everywhere else, connected means Disconnect and nothing beside it - which
-  // is what "the same buttons under the same conditions" asks for.
+  // When Disconnect is available, omit Connect.
   // A declared custom row that is off re-enables from its own values; asking it
   // to Connect would demand a key for a provider whose credential is not the
   // thing that was turned off.
@@ -1459,21 +1443,14 @@ function ModelProviderRow(props: {
           </Button>
         ) : null}
         {showDisconnect ? (
-          // Text, not an icon, and upstream's word for it. The icon-only
-          // version was the single thing the user could not read off this
-          // list - an unplug glyph in a row of quiet text says neither what
-          // it removes nor that it is the destructive one. Destructive INTENT
-          // still arrives on hover rather than as permanent red, matching the
-          // rest of Settings.
+          // Label the destructive action explicitly. An unplug icon is
+          // ambiguous. Keep the destructive color for hover.
           <Button
             type="button"
             size="sm"
             variant="muted-destructive"
-            // A CONFIG-sourced row's Disconnect is a config write (it appends
-            // to `disabled_providers`), so it closes with the rest while one
-            // is in flight - declared custom or not, since both reach the file
-            // the same way. An auth-store row's Disconnect contends with
-            // nothing and stays live.
+            // Config rows share one write lock. Auth-store disconnects
+            // need only the row's own busy state.
             disabled={disconnectWritesConfig(entry) ? configBusy : props.busy}
             onClick={props.onDisconnect}
             aria-label={`Disconnect ${entry.name}`}

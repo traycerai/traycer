@@ -274,7 +274,7 @@ describe("useStartupDraftProtection", () => {
 
     showTask(router, "epic-second", second);
 
-    expect(router.state.location.pathname).toBe(`/epics/epic-second/${second}`);
+    expect(router.state.location.pathname).toBe(`/task/epic-second/${second}`);
     expect(view.draws()).toBe(before);
     expect(view.shown()).toBeNull();
   });

@@ -2,10 +2,10 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { CHAT_TRANSCRIPT_COLUMN_CLASS } from "@/components/chat/chat-transcript-column";
 import {
   courierActionRoom,
-  CourierButtonsFitContext,
+  CourierActionPlacementContext,
 } from "@/components/courier/use-courier-action-room";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
-import { useReadingWidthStyle } from "@/lib/layout-overrides";
+import { useReadingWidthStyle, useRegionValues } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 
 /** How much further in the person's messages end (`COURIER_DOTS_INSET`). */
@@ -27,16 +27,21 @@ export function CourierActionRoom(props: {
 }): ReactNode {
   const { marksAtRight } = props;
   const touch = useCourierTouchLine();
-  const measured = props.enabled && !touch;
+  const { position } = useRegionValues("messageButtons");
+  const measured = props.enabled && !touch && position === "beside";
   const readingWidth = useReadingWidthStyle();
   const listRef = useRef<HTMLDivElement>(null);
   const columnRef = useRef<HTMLDivElement>(null);
   const [buttonsFit, setButtonsFit] = useState(true);
+  // The pane can grow while the measuring node is gone. Reusing an old
+  // narrow result would unmount a focused button even when it still fits.
+  if (!measured && !buttonsFit) setButtonsFit(true);
   useLayoutEffect(() => {
     const list = listRef.current;
     const column = columnRef.current;
     if (list === null || column === null) return;
     const transcript = list.closest<HTMLElement>("[data-chat-transcript]");
+    transcript?.style.setProperty("--courier-action-clip", "9rem");
     const measure = (): void => {
       // A conversation that is not laid out keeps its last answer.
       if (list.clientWidth === 0) return;
@@ -57,10 +62,13 @@ export function CourierActionRoom(props: {
     return () => {
       observer.disconnect();
       transcript?.style.removeProperty(DOTS_INSET);
+      transcript?.style.removeProperty("--courier-action-clip");
     };
   }, [marksAtRight, measured]);
   return (
-    <CourierButtonsFitContext value={!measured || buttonsFit}>
+    <CourierActionPlacementContext
+      value={measured && !buttonsFit ? "dots" : position}
+    >
       {props.children}
       {measured ? (
         <div
@@ -78,6 +86,6 @@ export function CourierActionRoom(props: {
           </div>
         </div>
       ) : null}
-    </CourierButtonsFitContext>
+    </CourierActionPlacementContext>
   );
 }

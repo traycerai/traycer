@@ -5,6 +5,7 @@
  * real HostClient with its own coordinator.
  */
 import "@vitest/web-worker";
+import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -18,7 +19,25 @@ import {
   RetryableTransportError,
   type IHostMessenger,
 } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  createRetryingMessenger,
+  DEFAULT_TRANSPORT_RETRY_POLICY,
+} from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { resetNegotiatedStreamVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
+import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
+import { RemoteSession } from "@traycer-clients/shared/host-transport/remote/remote-session";
+import { RemoteHostMessenger } from "@traycer-clients/shared/host-transport/remote/remote-host-messenger";
+import {
+  emptyStreamRegistry,
+  FakeRelayHost,
+} from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
+import { NoiseChannel } from "@traycer/protocol/host-transport/remote/noise-channel";
+import {
+  MuxFrameType,
+  SESSION_CAPABILITY_RESUME,
+} from "@traycer/protocol/host-transport/mux";
 import { retireAllRemoteSessions } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import {
   POOL_HOST_ID,
@@ -41,6 +60,11 @@ import {
 } from "@traycer-clients/shared/replica-runtime";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
+import {
+  SERVES_EVERY_INSTALLED_MAJOR,
+  splitConnectionManifest,
+} from "@traycer/protocol/framework/capability-manifest";
+import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { UNARY_CAPABILITY_IDEMPOTENCY_KEY } from "@traycer/protocol/framework/ws-protocol";
 import { hostDispatchIsCurrent } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
@@ -145,11 +169,13 @@ interface HeldHost {
 function openMessenger(): HeldHost {
   const blocked: { release: () => void } = { release: () => undefined };
   let first = true;
-  const answer = (): Promise<{ updated: true }> | { updated: true } => {
-    if (!first) return { updated: true };
+  const answer = ():
+    | Promise<{ updated: true; committedSeq: null }>
+    | { updated: true; committedSeq: null } => {
+    if (!first) return { updated: true, committedSeq: null };
     first = false;
     return new Promise((resolve) => {
-      blocked.release = () => resolve({ updated: true });
+      blocked.release = () => resolve({ updated: true, committedSeq: null });
     });
   };
   let requests = 0;
@@ -397,6 +423,114 @@ function keysOf(
 
 const HELD = { kind: "queued", boundedRetry: false, retryAfterMs: 500 };
 const ABANDONED = { kind: "rejected", resolution: { kind: "abandoned" } };
+
+describe("a lane write sealing on a remote relay", () => {
+  it.each([
+    ["rename", RENAME, "epic.renameArtifact"],
+    ["status change", STATUS_CHANGE, "epic.updateArtifactStatus"],
+    ["move", MOVE, "epic.reparentArtifact"],
+  ] as const)(
+    "holds a %s until index confirmation returns",
+    async (_, intent, method) => {
+      const relay = new FakeRelayHost();
+      const contracts = splitConnectionManifest(
+        hostRpcRegistry,
+        RELEASED_FLOOR_METHOD_NAMES,
+        SERVES_EVERY_INSTALLED_MAJOR,
+      );
+      relay.floorRpcManifest = contracts.manifest;
+      relay.optionalRpcManifest = contracts.optionalManifest;
+      relay.openAckCapabilities = [
+        SESSION_CAPABILITY_RESUME,
+        UNARY_CAPABILITY_IDEMPOTENCY_KEY,
+      ];
+      relay.unaryResult = { updated: true, committedSeq: null };
+      let nextId = 0;
+      const session = new RemoteSession({
+        hostId: HOST_ID,
+        attachBaseUrl: "wss://relay.test/attach",
+        hostStaticPublicKey: relay.hostStaticPublicKey,
+        hostStaticPqPublicKey: null,
+        grantProvider: () =>
+          Promise.resolve({
+            kind: "ok",
+            grant: { grant: "test-grant", expiresInSeconds: 300 },
+          }),
+        releasedSignOn: null,
+        hostToken: () => "lane-write-token",
+        auth: null,
+        door: null,
+        showsNobodySignedIn: false,
+        clock: null,
+        rpcRegistry: hostRpcRegistry,
+        streamRegistry: emptyStreamRegistry,
+        webSocketFactory: relay.factory,
+        requestId: () => `lane-request-${++nextId}`,
+        evidence: NO_TRANSPORT_EVIDENCE,
+        clientIdentity: TEST_CLIENT_IDENTITY,
+        livenessProbe: null,
+      });
+      disposals.push(() => {
+        session.close();
+        resetNegotiatedManifests();
+        resetNegotiatedStreamVersions();
+      });
+      const ready = Promise.withResolvers<void>();
+      const stop = session.subscribeHostAttached(ready.resolve);
+      try {
+        session.start();
+        await ready.promise;
+      } finally {
+        stop();
+      }
+
+      const records = openRecords(entriesFor(intent));
+      const write = openOverlay(records).admit(intent);
+      const requester = openRequester(
+        new RemoteHostMessenger<
+          typeof hostRpcRegistry,
+          typeof emptyStreamRegistry
+        >(session),
+      );
+      const gate = Promise.withResolvers<void>();
+      const sealing = Promise.withResolvers<void>();
+      const encrypt = Object.getOwnPropertyDescriptor(
+        NoiseChannel.prototype,
+        "encrypt",
+      )?.value as NoiseChannel["encrypt"] | undefined;
+      assertTestFixture(encrypt, "expected the original seal");
+      const seal = vi.spyOn(NoiseChannel.prototype, "encrypt");
+      let holdFirstRequest = true;
+      seal.mockImplementation(async function (this: NoiseChannel, frame) {
+        if (holdFirstRequest && frame[1] === MuxFrameType.REQUEST) {
+          holdFirstRequest = false;
+          sealing.resolve();
+          await gate.promise;
+        }
+        return encrypt.call(this, frame);
+      });
+      const first = dispatch(requester, write);
+      try {
+        await sealing.promise;
+        records.lane.setIndexConfirmed(false);
+        records.settle();
+        expect(write.standing()).toBe("hold");
+      } finally {
+        gate.resolve();
+      }
+      expect(await first).toMatchObject(HELD);
+      expect(relay.unaryRequests).toHaveLength(0);
+
+      records.lane.setIndexConfirmed(true);
+      records.settle();
+      expect(write.standing()).toBe("send");
+      expect(await dispatch(requester, write)).toBeNull();
+      expect(relay.unaryRequests).toEqual([
+        expect.objectContaining({ method, idempotencyKey: COMMAND }),
+      ]);
+    },
+  );
+});
 
 describe("a lane write waiting in the host coordinator", () => {
   it.each([
@@ -1036,7 +1170,7 @@ function openPoolWire(
     socket.sendResponse(streamId, {
       requestId: json.requestId,
       method: json.method,
-      result: { updated: true },
+      result: { updated: true, committedSeq: null },
       error: null,
     });
   };
@@ -1433,7 +1567,6 @@ async function queueSessionBehindBlocker() {
     commandId,
     marks,
     calls: host.messenger.calls,
-    /** Answers the blocker. */
     release: async () => {
       host.release();
       await blocker;
@@ -1766,19 +1899,22 @@ describe("a session's own write path", () => {
  * Answers the first write it is given with `first`, a failure or an answer the
  * case still owes, and each one after it as done.
  */
-function answeringFirst(first: HostRpcError | Promise<{ updated: true }>) {
+function answeringFirst(
+  first: HostRpcError | Promise<{ updated: true; committedSeq: null }>,
+) {
   let given = false;
-  return (): Promise<{ updated: true }> | { updated: true } => {
-    if (given) return { updated: true };
+  return ():
+    | Promise<{ updated: true; committedSeq: null }>
+    | { updated: true; committedSeq: null } => {
+    if (given) return { updated: true, committedSeq: null };
     given = true;
     if (first instanceof Promise) return first;
     throw first;
   };
 }
 
-/** A host whose first write is answered as {@link answeringFirst} says. */
 function openFailingMessenger(
-  first: HostRpcError | Promise<{ updated: true }>,
+  first: HostRpcError | Promise<{ updated: true; committedSeq: null }>,
 ) {
   let requests = 0;
   return new MockHostMessenger<typeof hostRpcRegistry>({
@@ -1808,13 +1944,15 @@ function failingFirstDial(
  * `host` behind a second dial that stays open until `open`, which takes the
  * request as a transport does, only while it may still be dispatched.
  */
-function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
+function holdingSecondDial(host: IHostMessenger<typeof hostRpcRegistry>) {
   const gate = Promise.withResolvers<void>();
+  const secondDial = Promise.withResolvers<void>();
   let dials = 0;
   const messenger: IHostMessenger<typeof hostRpcRegistry> = {
     request: (method, params, options) => {
       dials += 1;
       if (dials !== 2) return host.request(method, params, options);
+      secondDial.resolve();
       return gate.promise.then(() => {
         const { abortSignal } = options.authority;
         if (abortSignal.aborted || !hostDispatchIsCurrent(abortSignal)) {
@@ -1833,7 +1971,7 @@ function holdingSecondDial(host: MockHostMessenger<typeof hostRpcRegistry>) {
   };
   return {
     messenger,
-    dials: (): number => dials,
+    secondDial: secondDial.promise,
     open: (): void => gate.resolve(),
   };
 }
@@ -1913,6 +2051,105 @@ function droppedSend(replaySafetyFromKey: boolean): HostRpcError {
   return new RetryableTransportError({ ...FAILED_SEND, replaySafetyFromKey });
 }
 
+describe("computer artifact Delete transport replay", () => {
+  it.each([
+    { change: "the original view is current", outcome: "replayed" },
+    { change: "the wall clock jumps past expiry", outcome: "unknown" },
+    { change: "the wall clock rolls back a minute", outcome: "unknown" },
+    {
+      change: "a small clock correction hides elapsed time past expiry",
+      outcome: "unknown",
+    },
+    { change: "the selection view is replaced", outcome: "unknown" },
+    { change: "the first dial fails before handoff", outcome: "sent once" },
+  ] as const)("$outcome when $change", async ({ change, outcome }) => {
+    const time = { now: Date.now(), monotonic: performance.now() };
+    vi.spyOn(Date, "now").mockImplementation(() => time.now);
+    vi.spyOn(performance, "now").mockImplementation(() => time.monotonic);
+    let viewId = "press-view";
+    const pressedViewId = viewId;
+    const failsBeforeHandoff = outcome === "sent once";
+    let received = 0;
+    const host = new MockHostMessenger({
+      registry: hostRpcRegistry,
+      requestId: () => "request-delete",
+      handlers: {
+        "epic.deleteArtifact": () => {
+          received += 1;
+          if (received === 1 && !failsBeforeHandoff) throw droppedSend(true);
+          return { deleted: true, committedSeq: null };
+        },
+      },
+    });
+    const dial = holdingSecondDial(
+      failsBeforeHandoff ? failingFirstDial(host) : host,
+    );
+    const client = openRequester(
+      createRetryingMessenger(dial.messenger, {
+        ...DEFAULT_TRANSPORT_RETRY_POLICY,
+        sleep: () => Promise.resolve(),
+      }),
+    );
+    const result = outcomeOf(
+      dispatchEpicWriteCommand(
+        {
+          epicId: EPIC,
+          requester: () => client,
+          owner: AUTHENTICATED_USER_FIXTURE_ID,
+          canDispatchDelete: () => viewId === pressedViewId,
+        },
+        COMMAND,
+        {
+          kind: "delete-artifact",
+          artifactId: ARTIFACT,
+          ...(change === "the selection view is replaced"
+            ? { fromSelection: true }
+            : {}),
+        },
+      ),
+    );
+
+    await dial.secondDial;
+    expect(keysOf(host.calls)).toEqual(failsBeforeHandoff ? [] : [COMMAND]);
+    const expiry = ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
+    switch (change) {
+      case "the selection view is replaced":
+        viewId = "replacement-view";
+        break;
+      case "the wall clock rolls back a minute":
+        time.now -= 60_000;
+        time.monotonic += 1;
+        break;
+      case "a small clock correction hides elapsed time past expiry":
+        time.now += expiry - 1;
+        time.monotonic += expiry + 1;
+        break;
+      case "the original view is current":
+        time.now += expiry - 1;
+        time.monotonic += expiry - 1;
+        break;
+      case "the first dial fails before handoff":
+        time.monotonic += expiry + 1;
+        time.now += expiry + 1;
+        break;
+      case "the wall clock jumps past expiry":
+        time.now += expiry + 1;
+        break;
+    }
+    dial.open();
+
+    if (outcome === "unknown") {
+      expect(await result).toMatchObject({ kind: "unknown-outcome" });
+      expect(keysOf(host.calls)).toEqual([COMMAND]);
+    } else {
+      expect(await result).toBeNull();
+      expect(keysOf(host.calls)).toEqual(
+        failsBeforeHandoff ? [COMMAND] : [COMMAND, COMMAND],
+      );
+    }
+  });
+});
+
 /** A rename whose first attempt failed with `failure`, left as `delivery`. */
 function failFirstAttempt(
   failure: HostRpcError,
@@ -1990,7 +2227,8 @@ function openApplyingMessenger() {
       handlers: {
         "epic.renameArtifact": () => {
           const key = messenger.calls.at(-1)?.idempotencyKey ?? null;
-          if (applied.includes(key)) return { updated: true };
+          if (applied.includes(key))
+            return { updated: true, committedSeq: null };
           applied.push(key);
           throw lostReply();
         },
@@ -2018,7 +2256,7 @@ async function takeRetryNearDeadline() {
   /** Moves the clock to `ms` after the first reply was lost. */
   const advanceTo = (ms: number) =>
     vi.advanceTimersByTimeAsync(lostAt + ms - Date.now());
-  const answer = Promise.withResolvers<{ updated: true }>();
+  const answer = Promise.withResolvers<{ updated: true; committedSeq: null }>();
   write.messenger.setHandlers({
     "epic.renameArtifact": answeringFirst(answer.promise),
   });
@@ -2094,7 +2332,10 @@ describe("a write an attempt of which may have run", () => {
     "stays in doubt, its retry never sent, when %s while that retry waits behind another request",
     async (_, change, later) => {
       const write = await failFirstAttempt(lostReply(), "unknown-outcome");
-      const held = Promise.withResolvers<{ updated: true }>();
+      const held = Promise.withResolvers<{
+        updated: true;
+        committedSeq: null;
+      }>();
       write.messenger.setHandlers({
         "epic.renameArtifact": () => held.promise,
       });
@@ -2113,7 +2354,7 @@ describe("a write an attempt of which may have run", () => {
       });
       later?.(write.records);
       write.records.settle();
-      held.resolve({ updated: true });
+      held.resolve({ updated: true, committedSeq: null });
       await blocker;
 
       await vi.waitFor(() =>
@@ -2225,7 +2466,7 @@ describe("a write an attempt of which may have run", () => {
   it("reads Outcome unknown while it waits for its keyed replay and while that is under way, and then commits", async () => {
     installFakeClock();
     const write = await failFirstAttempt(droppedSend(true), "queued");
-    const held = Promise.withResolvers<{ updated: true }>();
+    const held = Promise.withResolvers<{ updated: true; committedSeq: null }>();
     write.messenger.setHandlers({ "epic.renameArtifact": () => held.promise });
     expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
 
@@ -2235,7 +2476,7 @@ describe("a write an attempt of which may have run", () => {
       attempts: 2,
     });
     expect(shownFor(write.command())).toEqual(UNKNOWN_WHILE_RETRYING);
-    held.resolve({ updated: true });
+    held.resolve({ updated: true, committedSeq: null });
 
     await vi.waitFor(() =>
       expect(write.command()).toMatchObject({ state: "committed" }),
@@ -2362,7 +2603,7 @@ describe("a write an attempt of which may have run", () => {
 
     await vi.advanceTimersByTimeAsync(lostAt + 25_000 - Date.now());
     write.retry();
-    await vi.waitFor(() => expect(dial.dials()).toBe(2));
+    await dial.secondDial;
     await vi.advanceTimersByTimeAsync(lostAt + 40_000 - Date.now());
     expect(write.command()).toMatchObject({
       state: "pending",
@@ -2424,7 +2665,7 @@ describe("a write an attempt of which may have run", () => {
     const { write, behind, answer, advanceTo } = await takeRetryNearDeadline();
 
     await advanceTo(31_000);
-    answer.resolve({ updated: true });
+    answer.resolve({ updated: true, committedSeq: null });
 
     await expect(
       write.store.getState().waitForWriteCommand(write.commandId),
@@ -2491,7 +2732,7 @@ describe("a write an attempt of which may have run", () => {
         "epic.renameArtifact": () => {
           const isFirst = host.calls.at(-1)?.idempotencyKey === first;
           if (isFirst && !failsDials && !outage.over) throw cacheSaturated();
-          return { updated: true };
+          return { updated: true, committedSeq: null };
         },
       });
       const behind = await write.store
@@ -2631,7 +2872,10 @@ describe("a write the host took and answered it did not run", () => {
     async (_, refusal) => {
       installFakeClock();
       const records = openRecords([entryOf(ARTIFACT, { title: "base" })]);
-      const answer = Promise.withResolvers<{ updated: true }>();
+      const answer = Promise.withResolvers<{
+        updated: true;
+        committedSeq: null;
+      }>();
       const host = openFailingMessenger(answer.promise);
       const handle = await openSessionHandle(
         records,

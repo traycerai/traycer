@@ -30,13 +30,9 @@ export interface AttributableDurableStreamTransport extends DurableStreamTranspo
   /** A dialable local endpoint or its reported version changed. */
   readonly subscribeHostRedial?: (listener: () => void) => () => void;
   /**
-   * Same teardown, with a caller-authored diagnostic reason.
-   *
-   * Kept on the transport rather than achieved by closing `wsStreamClient`
-   * directly: wake, endpoint-change and availability wiring must be disposed
-   * BEFORE the socket closes, or a close notification can race live reconnect
-   * wiring. `close()` is the historical default for owners with no narrower
-   * attribution.
+   * Close through the transport so wake, endpoint and recovery listeners
+   * are removed before socket notifications can race reconnects. Use
+   * close() when no specific diagnostic reason applies.
    */
   readonly closeWithReason: (reason: string) => void;
 }
@@ -50,35 +46,13 @@ interface DurableEndpointSource {
 }
 
 /**
- * Builds a LONG-LIVED host stream transport for a SESSION STORE to own across
- * its warm lifetime (not a React tile). This is the ONE place "durable stream =
- * transport + auth + wake + endpoint-change re-dial + availability recovery"
- * lives: the chat, terminal, and epic session stores all build their transport
- * here, and the app-wide stream uses the same `buildHostStreamClient` +
- * reconnect primitives - so a new durable consumer cannot wire a subset (auth
- * without wake, or a socket without the endpoint-change re-dial) and silently
- * reintroduce the freeze / slow-wake / stuck-after-restart bugs this replaced.
- *
- *  - `endpoint` is read LIVE on every (re)dial, so a host that respawns on a
- *    new `websocketUrl` while the session is warm (no tile mounted to recompute
- *    a memo) reconnects to the new address instead of retrying the dead one.
- *  - `bearer` + `auth` provide UNAUTHORIZED revalidate+reconnect.
- *  - bearer-rotation forwarding pushes `credentialUpdate` frames to already-open
- *    sessions after same-user token refresh, so long-lived streams do not keep
- *    stale host-side request contexts.
- *  - wake re-dial (`window 'online'` + OS resume) is wired here.
- *  - endpoint-change re-dial: when the bound host moves to a NEW dialable
- *    endpoint while the app is awake (a Settings-page restart / re-provision -
- *    no OS sleep, no network transition), this re-dials IMMEDIATELY instead of
- *    waiting for the dropped socket to be noticed (up to the pong timeout on a
- *    half-open socket). It is the session-transport sibling of the app-wide
- *    `useReconnectStreamOnEndpointChange` nudge, keeping both scopes symmetric.
- *
- * All wiring is torn down by `close()`. If any subscription throws while wiring,
- * every already-registered subscription is disposed and the half-built socket is
- * closed before the error propagates, so a failed build never leaks a socket or
- * listeners. Callers that build a typed stream client (chat/terminal/epic) on
- * top must likewise `close()` this transport if THAT construction throws.
+ * Session stores own this transport across tile unmounts. Keep auth, wake,
+ * endpoint and availability recovery together so every durable stream can
+ * revalidate on UNAUTHORIZED and reconnect on resume or coming online.
+ * Read the live endpoint on each dial because a host can move while no tile
+ * is mounted. Watch for changes even while awake to skip the pong timeout.
+ * Wiring failures dispose subscriptions before closing the socket. Callers
+ * must also close the transport if building a typed client on top throws.
  */
 export function openDurableStreamTransport(
   params: DurableEndpointSource & {
@@ -88,19 +62,12 @@ export function openDurableStreamTransport(
     readonly bearer: BearerSourceProvider;
     readonly auth: StreamAuthRevalidator;
     readonly runnerHost: IRunnerHost;
-    /**
-     * Subscribes to same-user bearer rotations. The durable transport forwards the
-     * event to its owned stream client so open host connections rotate credentials
-     * in place via `credentialUpdate`.
-     */
+    /** Same-user credentialUpdate keeps open host contexts current. */
     readonly subscribeBearerRotation: (onRotation: () => void) => () => void;
     /**
-     * Subscribes to in-place CLOUD-VERDICT changes on the live request context.
-     *
-     * Separate from `subscribeBearerRotation` because the events are separate:
-     * a demotion rotates and withdraws at once, but the promotion back asserts a
-     * verdict on a bearer that never moved, so a transport wired only to rotation
-     * would stay refused by the host until something unrelated forced a redial.
+     * On a retained context, demotion withdraws the verdict before rotating
+     * the bearer. Promotion can reuse it, so listening only for rotations
+     * could leave requests refused until redial.
      */
     readonly subscribeCloudVerdictChange: (onChange: () => void) => () => void;
     /**
@@ -130,11 +97,8 @@ export function openDurableStreamTransport(
     watchHostTokens: true,
   });
   if (wsStreamClient === null) {
-    // Two causes, both refused before any dial: a target of any kind below
-    // the app's minimum host version, or a remote target whose
-    // registry-published public key does not decode (a corrupt row). Unlike
-    // the ordinary "no target yet" case callers already gate on before
-    // opening.
+    // Callers gate missing targets. A supplied target can still fail before
+    // dialing on minimum version or a malformed remote registry key.
     throw new Error(
       `Host ${params.target.hostId} is below the minimum host version or has an invalid public key; cannot open a durable stream`,
     );
@@ -170,8 +134,6 @@ export function openDurableStreamTransport(
     );
   } catch (cause) {
     appLogger.error("[stream] durable transport wiring failed", {}, cause);
-    // Roll back every subscription wired so far, then close the socket, so a
-    // throw mid-wiring leaves nothing dangling.
     disposers.forEach((dispose) => dispose());
     wsStreamClient.close("durable-transport-wiring-failed");
     throw cause;
@@ -209,22 +171,10 @@ export function openDurableStreamTransport(
 }
 
 /**
- * Re-dials the durable transport the instant its bound host gains a NEW dialable
- * endpoint - a host restart / re-provision that moved to a new `websocketUrl`,
- * or a host that just came back `available` - instead of waiting for the dropped
- * socket to notice (up to the pong timeout on a half-open socket). The dropped
- * socket would re-dial the live `endpoint()` on its own eventually; nudging
- * skips that wait so recovery is instant, matching the app-wide stream.
- *
- * Only fires when the dialable `websocketUrl` actually MOVES to a new non-null
- * value, so the high-frequency benign directory re-emits (every
- * `onLocalHostChange` rebuilds the entry, and on desktop it crosses the IPC
- * bridge as a fresh object) do NOT churn the socket. A move to `null` (host went
- * away) is recorded but not nudged - the next non-null move fires it.
- *
- * Another version at the same address means the host was probably just
- * restarted there, which hurries a socket waiting out a backoff and leaves an
- * open one alone.
+ * Compare URLs because directory updates can recreate unchanged entries.
+ * Record null without dialing so a return to the same URL reconnects.
+ * A version change at a stable address suggests a restart. Hasten backoff
+ * without dropping an open socket.
  */
 function subscribeEndpointRedial(
   client: IHostStreamClient<HostStreamRpcRegistry>,

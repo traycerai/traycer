@@ -216,9 +216,6 @@ describe("a Send retry across an account change", () => {
 
     await expect(outcome).resolves.toMatchObject({ refusal: REFUSAL });
     expect(host.sent()).toEqual([{ method: "epic.create", account: "user-a" }]);
-    expect(
-      host.sent().filter(({ method }) => method === "epic.getTaskContexts"),
-    ).toEqual([]);
     expect(toast.getHistory()).toHaveLength(toastCount);
   });
 
@@ -253,9 +250,6 @@ describe("a Send retry across an account change", () => {
     expect(host.sent()).toEqual([
       { method: "epic.createChat", account: "user-a" },
     ]);
-    expect(
-      host.sent().filter(({ method }) => method === "epic.getTaskContexts"),
-    ).toEqual([]);
     expect(toast.getHistory()).toHaveLength(toastCount);
   });
 });

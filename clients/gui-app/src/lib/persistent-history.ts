@@ -4,6 +4,7 @@ import {
   type HistoryState,
   type RouterHistory,
 } from "@tanstack/react-router";
+import { updateTaskAddress } from "@traycer-clients/shared/task-address";
 import { appLogger, describeLogError } from "@/lib/logger";
 import { clearHistorySearchParams, isHistoryPath } from "@/lib/history-search";
 import {
@@ -26,33 +27,18 @@ type ParsedHistoryState = HistoryState & {
 };
 
 /**
- * Branded controller attached to the Electron renderer's persistent history.
- *
- * It owns the persisted stack and exposes a **load-free** read/maintenance
- * surface for in-app back/forward navigation:
- *
- * - `getEntries` / `getIndex` snapshot the current stack.
- * - `canGoBack` / `canGoForward` derive navigability from `index` over the live
- *   stack.
- * - `prune` drops unreachable (non-current) entries WITHOUT touching the router.
- * - `subscribe` is a tiny store that recomputes navigability after a prune AND
- *   after every real navigation, without ever forcing `router.load()`.
- *
- * Real navigation still goes through `history.go/back/forward` (which notify the
- * router); the controller never calls `history.notify()`.
+ * A prune that changes the stack updates controller subscribers without
+ * notifying the router. Navigate via history methods so the router sees
+ * actual moves.
  */
 export interface PersistentHistoryController {
   getEntries(): ReadonlyArray<string>;
   /**
    * The stable identity of each entry, positionally parallel to `getEntries`.
    *
-   * An entry's KEY survives what its INDEX does not: `restampIndices` renumbers
-   * `__TSR_index` after every structural mutation (prune, cap, collapse), and a
-   * push after a back reuses the truncated position for a different entry - so
-   * state a caller files against an index can silently start naming a
-   * different screen. State filed against the key cannot. `null` for an entry
-   * whose state carries no readable key, which a caller must treat as
-   * unaddressable rather than inventing an identity for it.
+   * Use the key for stored state. Pruning, capping or collapsing renumbers
+   * indices, and pushing after going back can reuse one for another screen.
+   * A null key means the entry is unaddressable.
    */
   getEntryKeys(): ReadonlyArray<string | null>;
   getIndex(): number;
@@ -75,10 +61,8 @@ export interface PersistentHistoryController {
 }
 
 /**
- * Unique-symbol brand. Only `createPersistentMemoryHistory` stamps it, so a
- * history that carries it is provably the Electron persistent history.
- * `createBrowserHistory` / `createMemoryHistory` never carry it, which is the
- * single signal that gates the in-app navigation feature.
+ * Only createPersistentMemoryHistory stamps this brand. It enables in-app
+ * navigation for app-owned histories.
  */
 export const PERSISTENT_HISTORY_CONTROLLER: unique symbol = Symbol(
   "traycer.persistentHistoryController",
@@ -106,9 +90,8 @@ function isPersistentHistoryController(
 
 /**
  * Reads the controller back from the CURRENT router's history via the brand.
- * Returns `null` for the browser/memory histories (no brand), keeping the in-app
- * navigation feature inert outside Electron. Uses a runtime type guard so no
- * unsafe cast is needed.
+ * Returns `null` for unbranded histories, keeping in-app navigation inert
+ * there. A runtime type guard avoids an unsafe cast.
  */
 export function getHistoryController(
   history: RouterHistory,
@@ -121,24 +104,10 @@ export function getHistoryController(
 /**
  * URL persistence for the Electron renderer.
  *
- * The browser web app uses TanStack's default `createBrowserHistory`, which
- * picks up the current URL from `window.location` on every load and survives
- * reloads naturally (the URL bar is the source of truth, and shared deep
- * links work out of the box).
- *
- * Electron renderers boot under the `app://` or `file://` scheme with no
- * visible URL bar and no path carried across launches, so a window's previous
- * route would otherwise be lost when no explicit shell route is provided. This
- * module owns a small per-window history stack, mirrors it into `localStorage`
- * on every push/replace/back/forward, and seeds the stack from `localStorage`
- * at module init. The read is synchronous, so the router boots with zero
- * render flash - no async hydration gate required.
- *
- * Pattern mirrors superset's `persistent-hash-history.ts` (we verified the
- * shape against that implementation): use TanStack's `createHistory`
- * primitive, drive entries[] + index explicitly, persist inside each
- * navigation method. Relying on `createMemoryHistory().subscribe()` was
- * unreliable in practice.
+ * Electron launches can lose the route unless the shell supplies one. Read
+ * per-window localStorage synchronously to avoid a flash at boot. Persist in
+ * navigation methods because createMemoryHistory().subscribe() can miss
+ * changes.
  */
 
 const STORAGE_KEY_PREFIX = "traycer-gui-app:last-route";
@@ -195,14 +164,17 @@ function loadPersistedState(windowId: string | null): PersistedState | null {
       Math.max(parsed.index, 0),
       parsed.entries.length - 1,
     );
+    // Both lists get the update: where they differ, the entry held a History
+    // filter that waits for its account (`seedEntryOwnership`).
+    const saved = parsed.entries.map(updateTaskAddress);
     return {
-      entries: parsed.entries.map(sharedHistoryHref),
+      entries: saved.map(sharedHistoryHref),
       index: safeIndex,
       account:
         "account" in parsed && typeof parsed.account === "string"
           ? parsed.account
           : null,
-      saved: parsed.entries,
+      saved,
     };
   } catch (error) {
     appLogger.warn("[history] persisted route state load failed", {
@@ -255,7 +227,7 @@ function isPersistedState(
   return true;
 }
 
-// Window history outlives its account. Only the live stack may retain filters.
+// Strip shared or unowned History filters as windows outlive accounts.
 function sharedHistoryHref(href: string): string {
   const query = href.indexOf("?");
   if (query < 0 || !isHistoryPath(href.slice(0, query))) return href;
@@ -274,23 +246,16 @@ function persistState(
 ): void {
   if (typeof window === "undefined") return;
   if (windowId === null) return;
-  // Skip persisting when the current location is the bare landing `/`.
-  // The landing is a transient state - fresh-launch seed AND the target of
-  // auth-fallback redirects (`requireSignedIn` → `redirect({ to: "/" })`).
-  // If we persisted `/` writes, those mid-session redirects would clobber
-  // the user's real last-visited route and the next launch would restore
-  // to `/` instead of where the user actually was.
+  // Fresh starts and auth redirects land on `/`. Saving it would erase
+  // the user's last real route.
   if (entries[index] === "/") return;
   // Nor the signed-out quit surface. It is reached only by the desktop's
   // "Settings…" while signed out; restoring it would open the next launch on
   // that card, which nobody asked for.
   if (entries[index] === "/when-you-quit") return;
   try {
-    // The in-memory stack is already bounded to MAX_ENTRIES by `capStackInPlace`
-    // (applied at every push and at seed), so persistence keeps its positions.
-    // Capping HERE instead would re-introduce a cursor/window mismatch: slicing
-    // from the tail while clamping the index independently can drop the current
-    // entry when the cursor sits outside the retained window.
+    // Seed and push already cap the stack. Slicing the tail here could drop
+    // the current entry while the cursor is deep in back history.
     window.localStorage.setItem(
       buildStorageKey(windowId),
       JSON.stringify(
@@ -410,12 +375,8 @@ function restampIndices(states: LocationState[]): void {
  * window that always contains the current entry, and re-stamps `__TSR_index` to
  * match the new array positions. Returns the remapped index.
  *
- * This is the single place the stack is bounded. Capping at the point of growth
- * (every `push`, where the cursor is always the tail) means the front-drop never
- * removes the current entry. The window is anchored on `index` rather than on
- * the tail, so seeding a legacy/oversized persisted stack while the cursor sits
- * deep in the back history still retains the current entry instead of dropping
- * it and restoring the wrong route on next launch.
+ * A push places the cursor at the tail. On an oversized restore it may
+ * be deep in back history, so anchor the window on the cursor.
  */
 function capStackInPlace(
   entries: string[],
@@ -471,27 +432,6 @@ function collapseAdjacentDuplicates(
   }, []);
 }
 
-/**
- * Resolves the seed stack (entries + cursor) from the remembered stack and the
- * shell override. The override is MERGED into the remembered stack rather than
- * replacing it, so a cold restore keeps the window's back/forward history:
- *
- * - No override → restore the remembered stack verbatim (or the bare landing
- *   when nothing is stored).
- * - Bare-`/` override → landing seed; the caller has already cleared any
- *   remembered stack (see `createPersistentMemoryHistory`).
- * - Override with nothing stored → seed the override alone (fresh window).
- * - Override equals the remembered current entry → keep the full remembered
- *   stack + cursor unchanged. This is the restored-launch common case: main
- *   derives the initial route FROM the same snapshot the stack was persisted
- *   under, so the two agree and the deep back-history survives. (Bug fix: the
- *   old code reset to `[override], index 0`, collapsing the stack on every cold
- *   restore because the sessionStorage consumed-marker never survives a quit.)
- * - Override differs from the remembered current entry → treat it like a fresh
- *   navigation: drop forward entries beyond the cursor, append the override,
- *   and point the cursor at it. Back history up to the previous current entry
- *   survives.
- */
 function stateEntryKey(entryState: LocationState): string | null {
   if (typeof entryState.__TSR_key === "string") {
     return entryState.__TSR_key;
@@ -512,6 +452,10 @@ function applyCollapsedInPlace(
   return nextIndex;
 }
 
+/**
+ * Preserve back and forward history on a matching shell route. Treat a new
+ * route like a push that drops forward entries. A bare `/` starts fresh.
+ */
 function computeSeededStack(
   persisted: PersistedState | null,
   shellOverride: string | null,
@@ -546,29 +490,6 @@ function computeSeededStack(
   };
 }
 
-/**
- * Creates a router history the app OWNS - entries, index, and the controller
- * brand that lets `goBack` / `goForward` step it semantically - for the two
- * shells that have no browser to own one for them.
- *
- * `windowId` selects between them, and it is the only switch:
- *
- * - **A window id (Electron renderer)** - seeded from the explicit
- *   `initialRoute` override merged into that window's `localStorage` history,
- *   or from that history alone when the shell provides no route, and written
- *   back on every navigation. The renderer's scheme drops the path on relaunch,
- *   so this is what boots it at the last visited route with no async gate.
- * - **`null` (the installed mobile app)** - in-memory and SESSION-scoped.
- *   `loadPersistedState` and `persistState` both refuse a null window, so
- *   nothing is read at boot and nothing is written. That is deliberate, not an
- *   oversight to tidy up: a phone's process outlives every navigation in one
- *   sitting, so the stack already survives a resume, while a stack restored
- *   across a COLD launch would hand the first back swipe a surface from
- *   yesterday.
- *
- * The browser web app uses neither - it has a URL bar and its own back button,
- * so TanStack's default browser history is correct there.
- */
 function seedEntryOwnership(
   persisted: PersistedState | null,
   persistedCount: number,
@@ -594,6 +515,11 @@ function seedEntryOwnership(
   return { heldByKey, ownedKeys };
 }
 
+/**
+ * Electron persists per window. A null window id keeps mobile history in
+ * memory so a resume keeps the stack but a cold launch cannot navigate
+ * back into yesterday's session. Web uses the browser's own history.
+ */
 export function createPersistentMemoryHistory(
   initialRoute: string | null,
   windowId: string | null,
@@ -601,13 +527,8 @@ export function createPersistentMemoryHistory(
   let persisted = loadPersistedState(windowId);
   const shellOverride = consumeShellOverride(initialRoute, windowId);
   if (shellOverride === "/") {
-    // A bare-`/` shell override is the deliberate "start at the landing" signal:
-    // the zero-restorable-windows cold start and the auth-fallback redirect both
-    // funnel through it. Discard the remembered stack rather than merging - the
-    // landing is meant to be a clean start, not the tail of a deep back-history
-    // to routes the snapshot no longer references. `persistState` already refuses
-    // to write a `/` current entry, so the immediate persist below leaves
-    // localStorage cleared.
+    // A shell override of / requests a clean stack. Clear the old one
+    // here because persistState skips the landing page.
     clearPersistedState(windowId);
     persisted = null;
   }
@@ -668,12 +589,8 @@ export function createPersistentMemoryHistory(
         entries.splice(index + 1);
         states.splice(index + 1);
       }
-      // The pushed href can land byte-identical to the entry the cursor now
-      // sits on (e.g. a pane close's prepared fallback-focus push re-deriving
-      // the tab it came from). Two adjacent identical hrefs are always a dead
-      // back step, so treat this as landing on the existing entry instead of
-      // manufacturing a duplicate - general adjacent-duplicate guard, mirrors
-      // the collapse in `replaceState`.
+      // A fallback focus after closing a pane can push the same tab again.
+      // Keep the new state without adding an empty back step.
       if (entries[index] === path) {
         states[index] = state;
         restampIndices(states);
@@ -699,24 +616,9 @@ export function createPersistentMemoryHistory(
       noteOwnedState(state);
       entries[index] = path;
       states[index] = state;
-      // Collapse an adjacent byte-identical entry created by an in-place
-      // replace, on EITHER side of the current entry. Two identical adjacent
-      // entries are always a dead back/forward step (`go(-1)`/`go(1)` moves
-      // the cursor but not the rendered href), so dropping the redundant
-      // neighbour is correct for ANY replace - this is a general
-      // adjacent-duplicate guard, not overlay-specific. The BEHIND case's
-      // common producer is the settings/history overlay, whose entry is
-      // pushed onto the same path and differs only by a search-param flag
-      // that this `replace` then clears. The AHEAD case's producer is a
-      // cold-load redirect replacing a current overlay entry when the route
-      // it redirects to already sits one step ahead in a restored stack
-      // (`use-system-tab-modal.ts`'s focus-tab-first branches) - left
-      // uncollapsed, `canGoForward()` would stay true over a byte-identical
-      // dead forward step.
-      // Either collapse drops the NEIGHBOUR and keeps the just-replaced entry,
-      // so the state passed to THIS replace survives - the stack stays in
-      // agreement with the location TanStack caches after a replace, instead
-      // of diverging until the next real navigation.
+      // Closing an overlay can match the previous entry. A cold redirect
+      // can match the next. Drop either duplicate to avoid an empty step
+      // and keep the replaced state TanStack caches.
       if (index > 0 && entries[index - 1] === path) {
         entries.splice(index - 1, 1);
         states.splice(index - 1, 1);
@@ -726,12 +628,8 @@ export function createPersistentMemoryHistory(
         entries.splice(index + 1, 1);
         states.splice(index + 1, 1);
       }
-      // Unconditionally, not only after a collapse: the replaced state arrives
-      // carrying TanStack's CACHED `__TSR_index`, which a prior load-free
-      // `prune` (it never calls `history.notify()`) may have left stale - the
-      // same reason the push path re-stamps unconditionally. Without this, a
-      // non-collapsing replace stores the stale index and an array position
-      // diverges from its stamp until the next structural mutation.
+      // Restamp even without a collapse. A load-free prune can leave the
+      // router's cached __TSR_index stale, just as on push.
       restampIndices(states);
       save();
       notifyController();
@@ -825,9 +723,6 @@ export function createPersistentMemoryHistory(
     canGoBack: () => index > 0,
     canGoForward: () => index < entries.length - 1,
     prune: (isDead) => {
-      // Keep the current entry unconditionally; drop any other entry the caller
-      // proves dead. `survivors` carries the original state + a current marker
-      // so the index can be remapped after filtering.
       const survivors = entries
         .map((href, i) => ({ href, state: states[i], wasCurrent: i === index }))
         .filter((entry) => {
@@ -837,12 +732,8 @@ export function createPersistentMemoryHistory(
           return !isDead(entry.href);
         });
 
-      // Collapse any adjacent byte-identical entries the dead-entry removal
-      // left behind (or that were already present), so the stack never ends
-      // up with two neighbouring entries that render the same location - a
-      // dead back/forward step. While filters are still held for an account
-      // that has not resolved yet, compare each entry's held href so two
-      // distinct filtered History entries do not collapse onto `/epics`.
+      // Until the account resolves, compare held hrefs. Distinct filters
+      // can otherwise collapse into a single `/epics` entry.
       const effectivePruneHref = (entry: PruneSurvivor): string => {
         if (heldByKey.size === 0) return entry.href;
         const key = stateEntryKey(entry.state);

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import type {
   CanvasBoardFrame,
   CanvasLayoutSnapshot,
@@ -21,9 +22,7 @@ const ZERO_FRAME: CanvasBoardFrame = { x: 0, y: 0, w: 0, h: 0 };
 /**
  * `selectLiveBoards` takes one options object; this fills in the parts a
  * test does not care about so each case only states what it is exercising.
- * A point used to be the selector's whole notion of "near"; a
- * zero-size frame at that point reproduces it here, since nothing can
- * intersect a frame with no area.
+ * A zero-size viewport measures distance from a point before stage sizing.
  */
 function liveBoards(
   snapshot: CanvasLayoutSnapshot,
@@ -46,10 +45,11 @@ function liveBoards(
     viewport: ZERO_FRAME,
     fullscreenBoard: null,
     playingBoard: null,
+    revealingBoard: null,
     recentBoards: [],
     slotBudget: 8,
     ...overrides,
-  });
+  }).desired;
 }
 
 const NEAR = "boards/near.html";
@@ -417,6 +417,22 @@ describe("liveBoardSlotBudget", () => {
         canvasDevice(coarsePointer, screen),
       ),
     );
+
+  it.each<[string, boolean, { width: number; height: number }, number]>([
+    ["a computer", false, computerScreen, 48],
+    ["a tablet", true, tabletScreen, 12],
+    ["a phone", true, phoneScreen, 8],
+  ])(
+    "lets %s decide first in the web app, where every canvas is one site",
+    (_label, coarsePointer, screen, boards) => {
+      setWebApp(true);
+      try {
+        expect(live(desktop, "canvas-art", coarsePointer, screen)).toBe(boards);
+      } finally {
+        setWebApp(false);
+      }
+    },
+  );
 
   it.each<[string, boolean, { width: number; height: number }]>([
     ["a computer", false, computerScreen],

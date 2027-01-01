@@ -1,5 +1,6 @@
 package com.traycer.app;
 
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.content.Context;
 import android.content.Intent;
@@ -42,6 +43,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @CapacitorPlugin(name = "HostPageView")
 public class HostPageViewPlugin extends Plugin {
     private static final String TAG = HostPageProxy.TAG;
+    static final String EXTRA_HOST_CLOSE = "hostClose";
     static final String EXTRA_CLOSE_REASON = "closeReason";
     /** The failure an open's caller shows. */
     private static final String OPEN_FAILED = "The page could not be opened";
@@ -77,6 +79,7 @@ public class HostPageViewPlugin extends Plugin {
         final String id;
         final HostPageProxy proxy;
         final PluginCall call;
+        final HostPageResult result;
         ActivityResultLauncher<Intent> launcher;
         volatile boolean closing;
 
@@ -84,6 +87,7 @@ public class HostPageViewPlugin extends Plugin {
             this.owner = owner;
             this.id = id;
             this.proxy = proxy;
+            this.result = new HostPageResult(id, reason -> owner.finishView(this, reason));
             this.call = call;
         }
     }
@@ -114,7 +118,7 @@ public class HostPageViewPlugin extends Plugin {
             if (pending != null) resolveUnopened(pending.call);
             pending = new PendingOpen(this, call);
             if (current == null) prepareLaunch();
-            else current.owner.closeCurrent();
+            else current.owner.closeCurrent(false);
         });
     }
 
@@ -156,7 +160,8 @@ public class HostPageViewPlugin extends Plugin {
             viewId, new ActivityResultContracts.StartActivityForResult(), result -> {
                 Intent data = result.getData();
                 String reason = data == null ? null : data.getStringExtra(EXTRA_CLOSE_REASON);
-                finishView(view, reason == null ? "failed" : reason);
+                String returnedId = data == null ? null : data.getStringExtra(HostPageActivity.EXTRA_VIEW_ID);
+                view.result.onActivityResult(result.getResultCode() == Activity.RESULT_OK, returnedId, reason);
             });
         current = view;
         String url = loadedUrl(call.getString("url"));
@@ -207,16 +212,24 @@ public class HostPageViewPlugin extends Plugin {
         return uri.buildUpon().encodedAuthority(authority).build().toString();
     }
 
-    /** Settles a view once, for either its activity result or the close timeout. Main thread. */
+    /** Settles a view once on launch failure, activity result or close timeout. Main thread. */
     private void finishView(OpenView view, String reason) {
         if (current != view) return;
-        String closeReason = view.closing ? "closed" : reason;
         current = null;
         view.launcher.unregister();
         view.proxy.close();
         JSObject closed = new JSObject();
         closed.put("viewId", view.id);
-        closed.put("reason", closeReason);
+        // Keep the original reasons for earlier web bundles.
+        if ("first-load-failed".equals(reason)) {
+            closed.put("reason", "failed");
+            closed.put("firstLoadFailed", true);
+        } else if ("host-closed".equals(reason)) {
+            closed.put("reason", "closed");
+            closed.put("closedByRequest", true);
+        } else {
+            closed.put("reason", reason);
+        }
         notifyListeners("viewClosed", closed);
         view.call.resolve(closed);
         prepareLaunch();
@@ -320,8 +333,13 @@ public class HostPageViewPlugin extends Plugin {
     @PluginMethod
     public void close(PluginCall call) {
         getActivity().runOnUiThread(() -> {
-            cancelPending();
-            closeCurrent();
+            String target = call.getString("viewId");
+            if (target == null) {
+                cancelPending();
+                closeCurrent(false);
+            } else if (current != null && current.id.equals(target)) {
+                closeCurrent(true);
+            }
             call.resolve();
         });
     }
@@ -330,7 +348,7 @@ public class HostPageViewPlugin extends Plugin {
     protected void handleOnDestroy() {
         destroyed = true;
         cancelPending();
-        closeCurrent();
+        closeCurrent(false);
         super.handleOnDestroy();
     }
 
@@ -345,17 +363,25 @@ public class HostPageViewPlugin extends Plugin {
         pending = null;
     }
 
-    /** Stops the proxy and asks the activity to finish. Cleanup also runs if its result never arrives. */
-    private void closeCurrent() {
+    /** A host refusal targets one view. Sign-out and replacement also stop the proxy immediately. */
+    private void closeCurrent(boolean hostClose) {
         OpenView view = current;
-        if (view == null || view.owner != this || view.closing) return;
+        if (view == null || view.owner != this) return;
+        if (view.closing) {
+            // Sign-out can overtake a pending host close.
+            if (!hostClose) view.proxy.close();
+            return;
+        }
         view.closing = true;
-        view.proxy.close();
+        // A reset before the activity receives the broadcast can turn the close
+        // into a load error. finishView releases the proxy even on timeout.
+        if (!hostClose) view.proxy.close();
         Intent finish = new Intent(HostPageActivity.ACTION_FINISH)
             .setPackage(getContext().getPackageName())
-            .putExtra(HostPageActivity.EXTRA_VIEW_ID, view.id);
+            .putExtra(HostPageActivity.EXTRA_VIEW_ID, view.id)
+            .putExtra(EXTRA_HOST_CLOSE, hostClose);
         getContext().sendBroadcast(finish);
-        main.postDelayed(() -> finishView(view, "closed"), CLOSE_TIMEOUT_MS);
+        main.postDelayed(view.result::onTimeout, CLOSE_TIMEOUT_MS);
     }
 
     private Integer hostPageProcessId() {

@@ -16,6 +16,7 @@ import {
   ChatSlashCommandNode,
   createSlashSuggestionExtension,
 } from "./extensions/slash-command-extension";
+import { AttachedPrQuoteExtension } from "./extensions/attached-pr-quote-extension";
 import { AttachmentGroupNode } from "./extensions/attachment-group-extension";
 import { ComposerSourcedQuote } from "./extensions/sourced-quote-extension";
 import { ImageAttachmentNode } from "./extensions/image-attachment-extension";
@@ -100,12 +101,7 @@ export function buildComposerExtensions(
     ComposerBlockquote,
     ComposerSourcedQuote,
     ComposerRuleAsText,
-    // One private `marked` per editor. Without it the extension registers
-    // this editor's tokenizers into the module-level `marked` singleton and
-    // never removes them, which pinned every composer ever mounted (and the
-    // chat-messages render scope behind its callbacks) for the life of the
-    // window - see `createIsolatedMarked`. This function runs once per editor,
-    // so the instance is per editor.
+    // Start each composer without other renderers' tokenizers.
     Markdown.configure({ marked: createIsolatedMarked() }),
     Link.configure({
       openOnClick: false,
@@ -123,9 +119,13 @@ export function buildComposerExtensions(
     }),
     createMentionExtension({ pickerStore: args.pickerStore }),
     ChatSlashCommandNode,
+    // A box with no commands takes no attachments, so no card shows a quote.
     ...(args.slashProviderId === null
       ? []
-      : [createSlashSuggestionExtension({ pickerStore: args.pickerStore })]),
+      : [
+          AttachedPrQuoteExtension,
+          createSlashSuggestionExtension({ pickerStore: args.pickerStore }),
+        ]),
     AttachmentGroupNode,
     ImageAttachmentNode,
     FileAttachmentNode,
@@ -142,8 +142,6 @@ export function buildComposerExtensions(
       getHasPastedImageBytes: args.getHasPastedImageBytes,
       getIngestPastedComposerImages: args.getIngestPastedComposerImages,
     }),
-    // Cmd+C / Cmd+X -> structured plain text (list markers, mentions, slash
-    // commands) instead of ProseMirror's default blank-line-joined textContent.
     ChatCopySerializer,
     ChipPointerExtension,
     createTextOnlyGuardExtension({ pickerStore: args.pickerStore }),

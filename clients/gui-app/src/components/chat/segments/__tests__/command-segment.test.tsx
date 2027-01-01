@@ -34,10 +34,7 @@ describe("<CommandSegment /> elapsed placement", () => {
     vi.useRealTimers();
   });
 
-  // The counter used to live in the streaming footer, pinned to the right of a
-  // second line under the header. A command reports no progress, so that line
-  // held nothing but the number - one activity rendered as two rows, with the
-  // duration detached from the command it belonged to.
+  // Without progress, a footer would add a row just for time.
   it("keeps the running counter on the header row, not a line of its own", () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
@@ -46,8 +43,6 @@ describe("<CommandSegment /> elapsed placement", () => {
     const trigger = screen.getByRole("button", { name: /git status --short/ });
     const elapsed = screen.getAllByText("37s");
 
-    // EVERY occurrence is inside the header trigger. This is the assertion that
-    // fails when the counter moves back to the footer, which sits outside it.
     expect(elapsed).toHaveLength(1);
     expect(elapsed[0].closest("button")).toBe(trigger);
   });
@@ -79,10 +74,8 @@ describe("<CommandSegment /> elapsed placement", () => {
     ).toBeNull();
   });
 
-  // Unchanged, not newly dropped: the counter only ever existed while the
-  // command ran. A density call for a list of finished rows - NOT a deferral to
-  // the group header, whose summary counts commands and files and carries a
-  // duration for thinking alone.
+  // Omit elapsed time to keep finished rows compact. The settled group
+  // summary includes duration only for thinking.
   it("shows no counter once the command has exited", () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);

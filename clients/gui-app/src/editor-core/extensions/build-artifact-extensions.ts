@@ -199,33 +199,16 @@ export interface BuildArtifactExtensionsParams {
   readonly fragment: Y.XmlFragment;
   readonly awareness: Awareness;
   readonly user: CollabUser;
-  /**
-   * Wired by tiles whose artifact type supports comments (spec / ticket /
-   * story / review). `null` for unsupported tiles (chat) - the shortcut
-   * extension still mounts but no-ops on the keystroke.
-   */
+  /** A null callback leaves the mounted shortcut inactive. */
   readonly onCommentShortcut: ((editor: Editor) => boolean) | null;
   /**
-   * Empty-document hint rendered by the `Placeholder` extension. Shown only
-   * while the doc is empty AND the editor is editable (Tiptap default), so
-   * viewers and streamed agent docs never see it. The visual comes from the
-   * `.tc-editor-prose .is-editor-empty::before` rule in `styles/editor.css`.
+   * Empty editable document hint styled by .is-editor-empty in editor.css.
    */
   readonly placeholderText: string | (() => string);
-  /**
-   * Hint rendered inside an empty leading level-1 heading - the Notion-style
-   * "title line" a hand-created artifact opens on (see
-   * `seedArtifactTitleHeading`). Distinct from `placeholderText` (the body
-   * hint) so the title line prompts for a title, not a description.
-   */
+  /** A distinct title hint for an empty leading level-1 heading. */
   readonly titlePlaceholderText: string | (() => string);
 }
 
-/**
- * Placeholder text for a given empty node: the title hint for the doc's
- * leading level-1 heading (the "title line"), else the body hint. Exported for
- * unit tests; the live wiring passes this to `Placeholder`'s function form.
- */
 export function resolveArtifactPlaceholderText(params: {
   readonly nodeTypeName: string;
   readonly headingLevel: number | null;
@@ -243,15 +226,8 @@ export function resolveArtifactPlaceholderText(params: {
 }
 
 /**
- * Opinionated Tiptap extension bundle for Traycer artifact editors
- * (specs, ticket reviews, stories). Opinionated means: collaboration is
- * required - there is no non-collab variant; the Yjs undo manager replaces
- * Tiptap's history; markdown is the canonical serialization; and the node
- * vocabulary is fixed (headings, lists, task lists, tables, code blocks
- * with syntax highlighting, horizontal rules, blockquotes, inline code).
- *
- * Consumers pass in the doc + fragment + awareness + user; the returned
- * array can be handed straight to `useEditor({ extensions })`.
+ * Artifact editors require collaboration. Yjs owns undo history and Markdown
+ * is the canonical serialization for the shared node vocabulary.
  */
 export function buildArtifactExtensions(
   params: BuildArtifactExtensionsParams,
@@ -300,10 +276,8 @@ export function buildArtifactExtensions(
     EditorPresence,
     // Finish pasted diagrams before their text can become shared.
     FencePromotionExtension,
-    // Inline-decoration plugin painting active / hover / resolved / draft
-    // visual state over `threadAnchor` ranges. Driven by the React layer via
-    // `applyCommentDecorationSnapshot(editor, ...)` so the persisted doc
-    // never carries UI-only attrs.
+    // Paint threadAnchor state with decorations to keep UI attributes out
+    // of the persisted document.
     CommentDecorationsExtension,
     // Tile-local find paints search matches and tracks the active match in
     // ProseMirror document positions rather than mounted DOM text.
@@ -331,10 +305,8 @@ export function buildArtifactExtensions(
     }),
   ];
 
-  // The template's bare `Markdown` is replaced by one configured with a
-  // private `marked`: this function runs once per editor, so each editor's
-  // tokenizer registrations live and die with it instead of accumulating on
-  // the module singleton (see `createArtifactMarkdownExtension`).
+  // Give every editor a fresh marked instance so tokenizer registrations
+  // cannot accumulate on the singleton.
   return artifactDocumentBundle.extensions.flatMap((extension) => {
     if (extension.name === "markdown") {
       return [createArtifactMarkdownExtension(), ...editorOnlyExtensions];

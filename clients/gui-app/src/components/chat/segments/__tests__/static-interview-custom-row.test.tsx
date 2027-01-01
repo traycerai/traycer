@@ -68,18 +68,6 @@ describe("StaticInterviewOptions and the withdrawn custom-answer channel", () =>
     expect(screen.queryByText("Other")).toBeNull();
   });
 
-  it("CONTROL: keeps it when the channel was never withdrawn", () => {
-    // `null` is UNSTATED, and every transcript persisted before the field
-    // existed reads that way. Without this arm the first one would pass
-    // against a gate that hides the row for everyone.
-    renderOptions({
-      question: question(null, ["Alpha", "Beta"]),
-      customText: null,
-    });
-
-    expect(screen.getByText("Other")).toBeTruthy();
-  });
-
   it("keeps a custom answer that was actually given, even once withdrawn", () => {
     // Withdrawal governs what is OFFERED, not what was already said: a row
     // answered under the old contract still carries the user's own words, and
@@ -97,6 +85,8 @@ describe("StaticInterviewOptions and the withdrawn custom-answer channel", () =>
   });
 
   it("renders radio glyphs on listed single-choice rows, not on Other", () => {
+    // Legacy transcripts leave the channel unstated (null). They must
+    // still show Other, or hiding it unconditionally would go unnoticed.
     renderOptions({
       question: question(null, ["Alpha", "Beta"]),
       customText: null,

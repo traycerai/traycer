@@ -78,7 +78,6 @@ export function discordRefusedSenderWord(
   return lower.includes("clyde") ? "Clyde" : null;
 }
 
-/** A bot in one server. */
 export const discordBotSchema = lazySchema(() =>
   connectorBotKeySchema.extend({
     id: discordBotIdSchema,
@@ -106,7 +105,6 @@ export const discordServerSchema = lazySchema(() =>
     state: z.enum(["connected", "removed"]),
     /** What a new pass of Discord's install page for this server is started with. */
     install: connectorActionInstallSchema,
-    /** Opens the server in Discord. */
     openUrl: discordUrl,
     /** Traycer has had no connection to Discord since then. */
     reconnectingSince: time.nullable(),

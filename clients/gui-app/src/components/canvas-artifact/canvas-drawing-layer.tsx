@@ -3,6 +3,9 @@ import type { CanvasNote } from "@traycer/protocol/persistence/epic/canvas-layou
 import type { Viewport } from "@xyflow/react";
 import type { CanvasPoint, CanvasTool } from "./canvas-model";
 import { noteFromStroke, type CanvasStroke } from "./canvas-geometry";
+
+type ActiveStroke = CanvasStroke & { readonly pointerId: number };
+
 export function CanvasDrawingLayer({
   tool,
   inkColor,
@@ -16,11 +19,14 @@ export function CanvasDrawingLayer({
   readonly toCanvas: (point: CanvasPoint) => CanvasPoint;
   readonly onCreate: (note: CanvasNote) => void;
 }) {
-  const active = useRef<CanvasStroke | null>(null);
+  const active = useRef<ActiveStroke | null>(null);
   const [preview, setPreview] = useState<CanvasStroke | null>(null);
-  const update = (stroke: CanvasStroke | null): void => {
+  const update = (stroke: ActiveStroke | null): void => {
     active.current = stroke;
     setPreview(stroke);
+  };
+  const cancel = (event: { readonly pointerId: number }): void => {
+    if (active.current?.pointerId === event.pointerId) update(null);
   };
   return (
     <div
@@ -28,10 +34,11 @@ export function CanvasDrawingLayer({
       className="pointer-events-auto absolute inset-0 cursor-crosshair touch-none"
       aria-label={`Draw ${tool}`}
       onPointerDown={(event) => {
-        if (event.button !== 0) return;
+        if (event.button !== 0 || active.current !== null) return;
         const start = toCanvas({ x: event.clientX, y: event.clientY });
         event.currentTarget.setPointerCapture(event.pointerId);
         update({
+          pointerId: event.pointerId,
           start,
           end: start,
           points: [[start.x, start.y, event.pressure || 0.5]],
@@ -39,7 +46,7 @@ export function CanvasDrawingLayer({
       }}
       onPointerMove={(event) => {
         const stroke = active.current;
-        if (stroke === null) return;
+        if (stroke === null || stroke.pointerId !== event.pointerId) return;
         const end = toCanvas({ x: event.clientX, y: event.clientY });
         update({
           ...stroke,
@@ -50,10 +57,11 @@ export function CanvasDrawingLayer({
               : stroke.points,
         });
       }}
-      onPointerCancel={() => update(null)}
+      onPointerCancel={cancel}
+      onLostPointerCapture={cancel}
       onPointerUp={(event) => {
         const stroke = active.current;
-        if (stroke === null) return;
+        if (stroke === null || stroke.pointerId !== event.pointerId) return;
         update(null);
         const end = toCanvas({ x: event.clientX, y: event.clientY });
         if (tool === "select" || tool === "hand" || tool === "comment") return;

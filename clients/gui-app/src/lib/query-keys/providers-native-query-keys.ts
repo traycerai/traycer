@@ -35,19 +35,20 @@ export const CLASSIC_PROVIDERS_LIST_PARAMS: ProvidersListWireParams = {
   native: null,
 };
 
+type McpListScopeParams = Omit<NativeListScopeParams, "account"> & {
+  readonly account?: NativeListScopeParams["account"] | "environment";
+};
+
 export function nativeMcpListParams(
-  args: NativeListScopeParams,
+  args: McpListScopeParams,
 ): ProvidersListWireParams {
+  const { account, providerId, scope, workspaceRoot } = args;
+  const base = { kind: "mcp" as const, providerId, scope, workspaceRoot };
   return {
-    native: withOptionalAccount(
-      {
-        kind: "mcp" as const,
-        providerId: args.providerId,
-        scope: args.scope,
-        workspaceRoot: args.workspaceRoot,
-      },
-      args.account,
-    ),
+    native:
+      account === "environment"
+        ? { ...base, account: null }
+        : withOptionalAccount(base, account),
   };
 }
 
@@ -105,23 +106,32 @@ export function nativePluginIconParams(
 }
 
 export function nativeMcpDiscoverParams(
-  args: NativeListScopeParams & {
+  args: McpListScopeParams & {
     readonly serverName: string;
     readonly forceRefresh: boolean;
   },
 ): ProvidersListWireParams {
+  const {
+    account,
+    providerId,
+    scope,
+    workspaceRoot,
+    serverName,
+    forceRefresh,
+  } = args;
+  const base = {
+    kind: "mcpDiscover" as const,
+    providerId,
+    scope,
+    workspaceRoot,
+    serverName,
+    forceRefresh,
+  };
   return {
-    native: withOptionalAccount(
-      {
-        kind: "mcpDiscover" as const,
-        providerId: args.providerId,
-        scope: args.scope,
-        workspaceRoot: args.workspaceRoot,
-        serverName: args.serverName,
-        forceRefresh: args.forceRefresh,
-      },
-      args.account,
-    ),
+    native:
+      account === "environment"
+        ? { ...base, account: null }
+        : withOptionalAccount(base, account),
   };
 }
 
@@ -130,8 +140,7 @@ export function nativeMcpDiscoverParams(
  *
  * Keys ride the real wire method (`providers.list`) with a `native` query so
  * they never collide with classic catalog reads (`native: null`). The
- * `["providers","native",kind]` segment makes invalidation discoverable and
- * independent of the deleted `providers.mcpList`-style method names.
+ * `["providers","native",kind]` suffix identifies the kind for invalidation.
  *
  * Full shape:
  * `["host", hostId, "providers.list", wireParams, "providers", "native", kind]`
@@ -149,7 +158,7 @@ export const providersNativeQueryKeys = {
     { native: { providerId } },
   ],
 
-  mcpList: (hostId: string | null, params: NativeListScopeParams): QueryKey => [
+  mcpList: (hostId: string | null, params: McpListScopeParams): QueryKey => [
     ...hostQueryKeys.method<HostRpcRegistry, "providers.list">(
       hostId,
       "providers.list",

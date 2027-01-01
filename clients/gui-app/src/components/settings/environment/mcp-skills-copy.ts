@@ -5,8 +5,7 @@ import type {
 } from "@traycer/protocol/host/provider-native-schemas";
 
 /**
- * The words of the MCP servers and Skills pages and of each provider's MCP
- * tab. `name` is the configuration's: "Personal" or the team's.
+ * On the Connectors and Skills pages, `name` is "Personal" or the team's name.
  */
 
 /** A failed send of the Enabled switch. */
@@ -26,40 +25,6 @@ export function skillsReadFailed(name: string): string {
 
 export function skillRepositoriesReadFailed(name: string): string {
   return `Couldn't read ${name}'s repositories.`;
-}
-
-export function serversCardHeading(name: string, provider: string): string {
-  return `${name}'s servers · for ${provider}`;
-}
-
-export function onHostOnlyHeading(host: string): string {
-  return `On ${host} only · not shared`;
-}
-
-/** Under an empty MCP servers page: the servers a provider kept on this computer. */
-export function onHostOnlyServersLine(count: number, name: string): string {
-  return count === 1
-    ? `1 server on this computer only, not in ${name}`
-    : `${count} servers on this computer only, not in ${name}`;
-}
-
-export function onHostOnlyServersLink(count: number, provider: string): string {
-  return count === 1
-    ? `See it on ${provider} ▸ MCP`
-    : `See them on ${provider} ▸ MCP`;
-}
-
-/**
- * Where an on-host entry lives: "all projects" for the provider's global
- * settings, or the project's or worktree's folder with its branch.
- */
-export function onHostScopePhrase(
-  target: { readonly name: string; readonly branch: string | null } | null,
-): string {
-  if (target === null) return "all projects";
-  return target.branch === null
-    ? target.name
-    : `${target.name} · ${target.branch}`;
 }
 
 export function addToConfigurationLabel(name: string): string {
@@ -104,10 +69,6 @@ export function promoteRefusalText(
 ): string {
   if (isPromoteRefusalCode(code)) return PROMOTE_REFUSALS[code](name);
   return detail ?? addToConfigurationFailure(name);
-}
-
-export function emptyServersTabLine(name: string): string {
-  return `${name} has no servers.`;
 }
 
 export function removeTitle(entry: string): string {

@@ -210,10 +210,7 @@ export interface DesktopTrayControllerOptions {
 }
 
 /**
- * Subset of `BrowserWindow` the tray controller depends on. Declaring the
- * minimum surface keeps the controller testable without constructing a
- * real Electron window - callers still pass a full `BrowserWindow` at
- * runtime because that shape structurally satisfies this interface.
+ * Minimal window interface for the MRU proxy and tests without Electron.
  */
 export interface TrayManagedWindow {
   isDestroyed(): boolean;
@@ -308,12 +305,8 @@ export class DesktopTrayController {
   private onQuitAndStopHost: (() => void) | null = null;
   /** A quit is stopping the host: the mode line reads "Stopping host…". */
   private quitStopping = false;
-  // Display-only - `registerAccelerator: false` on the "Open Traycer" item's
-  // `accelerator` below means the OS never binds this key combo from the
-  // menu; the real registration lives solely in the global-shortcuts
-  // registry (`electron-main/app/shortcuts.ts`). `null` when the summon
-  // shortcut is disabled or the OS refused it, so the item shows no
-  // accelerator rather than one that wouldn't actually fire.
+  // Null when the shortcut is disabled or the OS refused registration.
+  // Hide it in either case so the menu never advertises an unusable chord.
   private summonAccelerator: string | null = null;
 
   constructor(

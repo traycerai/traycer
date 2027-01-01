@@ -48,14 +48,7 @@ import { useSettingsStore } from "@/stores/settings/settings-store";
 /**
  * EVERY LAYOUT SETTING CHANGES THE APP COLUMN, in jsdom.
  *
- * This used to be the slow half of the retired CDP driver for Settings >
- * Layout ("every setting does something"). That driver clicked each control of the
- * real Settings page in Chrome, one at a time from the shipped layout, and
- * failed when the app column rendered the same afterwards, on the reasoning
- * that a setting nothing reads is exactly a setting whose operation leaves the
- * product unchanged.
- *
- * This file keeps the claim and drops the browser. It mounts the app column
+ * To catch settings nothing reads, this suite mounts the app column
  * ONCE per window - the sample workspace and a task's window, composed from the
  * production components (`layout-sweep-harness.tsx`) - and then, per setting
  * value: puts the stores back to the shipped layout, takes a baseline signature
@@ -83,6 +76,7 @@ const AVAILABILITY: SettingsAvailabilityContext = {
   runnerHost: null,
   featureSettings: null,
   mobileApp: isMobileApp(),
+  webApp: false,
   // Both windows are composed at a desktop width: the phone layout is not
   // drawn, so the rows only it draws (the small-screen footer) have no control.
   phoneLayout: false,
@@ -102,11 +96,8 @@ const WINDOWS: ReadonlyArray<SweepWindow> = ["sample", "epic"];
  * so does an entry listed here that DOES change something: a stale exemption
  * is a setting that started working with nobody noticing the list.
  *
- * Ported from the driver's `EXPECTED_SILENT`, entry by entry: what still holds
- * in jsdom is kept, what no longer holds is gone (the Pull requests and
- * Comments rule finds no pull requests in either window, but a Shown pin draws
- * the rail icon in the task window, so those are not silent here), and what
- * jsdom adds is new (the parked-readings memory, which nothing draws from).
+ * In jsdom a Shown pin can draw a rail icon even with no pull requests.
+ * Parked readings, by contrast, have no visible effect.
  */
 interface SilentExemption {
   readonly id: string;
@@ -125,6 +116,12 @@ const EXPECTED_SILENT: ReadonlyArray<SilentExemption> = [
       entry.source === "provider-display" &&
       !CONFIGURED_PREFIXES.some((prefix) => entry.id.startsWith(prefix)),
     why: "the watched host has signed in Codex and Claude Code only, so every other provider draws no reading to hide",
+  },
+  {
+    id: "message-buttons-position",
+    matches: (entry) =>
+      entry.id.startsWith("region-style:messageButtons:position:"),
+    why: "The sample transcript has no Focused view hover actions and the task window mounts a placeholder chat body.",
   },
   {
     id: "model-reasoning-control",
@@ -528,6 +525,8 @@ const DEFINITION_SWEEP: Record<
   sidebar: heading("the Sidebar card; its rows are swept as themselves"),
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
+  showWorkers: SWEPT,
+  botsOrdering: SWEPT,
   taskTitleActions: SWEPT,
   resourceReadings: SWEPT,
   chat: heading("the Chat card; its rows are swept as themselves"),
@@ -579,6 +578,8 @@ const ARRANGEMENT_SWEEP: Record<keyof LayoutArrangement, Sweep | NotSwept> = {
   tabStripPlacement: SWEPT,
   sidebarSide: SWEPT,
   sidebarStartCollapsed: SWEPT,
+  showWorkers: SWEPT,
+  botsOrdering: SWEPT,
   taskTitleActions: SWEPT,
   sideTabView: SWEPT,
   taskTabLayout: SWEPT,
@@ -617,6 +618,10 @@ const NO_DISPLAY_CONTROL: ReadonlyArray<{
   readonly region: string;
   readonly why: string;
 }> = [
+  {
+    region: "messageButtons",
+    why: "Only the position changes. The actions cannot be hidden or resized.",
+  },
   {
     region: "model",
     why: "the model picker always draws (it also owns the picker shortcut): it has a Style and a Reasoning control and no Shown or size (G6)",
@@ -746,16 +751,14 @@ const RAIL_VERBS =
 const EYE_VERBS = /^(Hide|Show) (?!all providers|other providers)/;
 
 /**
- * Every control a person can operate on the mounted Layout tab of Appearance,
- * named as the plan names them: the driver's own inventory - each unchecked
- * option of each radio group, each switch, each checkbox, and the first movable
- * row of each ordered list moved down one and the second moved up one - plus
- * the rail's own buttons, which the driver's `[data-stack-slot]` selector (a
- * marker no production element carries any more) never found.
+ * Match plan names for unchecked radios, switches, checkboxes and buttons,
+ * including rail controls. For ordered lists, move the first movable row
+ * down one and the second up one.
  */
 function pageControls(root: HTMLElement): ReadonlyMap<string, PageControl> {
   const controls = new Map<string, PageControl>();
   addRadioControls(root, controls);
+  addOrderingMenuControls(root, controls);
   addSwitchControls(root, controls);
   addCheckboxControls(root, controls);
   addButtonControls(root, controls);
@@ -790,6 +793,29 @@ function addRadioControls(
         { node: option, live: !checked && operable(option), checked },
       );
     }
+  }
+}
+
+function addOrderingMenuControls(
+  root: HTMLElement,
+  controls: Map<string, PageControl>,
+): void {
+  const label = LAYOUT_MEMBERS.botsOrdering.label;
+  const id = root
+    .querySelector('button[aria-label="' + label + '"]')
+    ?.getAttribute("aria-controls");
+  const menu = id ? document.getElementById(id) : null;
+  if (!menu) return;
+  for (const item of menu.querySelectorAll<HTMLElement>(
+    '[role="menuitemradio"]',
+  )) {
+    const key = radioControl(NO_ROW, label, nameOf(item));
+    const checked = item.getAttribute("aria-checked") === "true";
+    controls.set(key, {
+      node: item,
+      live: !checked && operable(item),
+      checked,
+    });
   }
 }
 
@@ -907,6 +933,23 @@ async function pageAfter(
     });
   }
   await openEveryDisclosure(panel);
+  const trigger = panel
+    .root()
+    .querySelector<HTMLElement>(
+      'button[aria-label="' + LAYOUT_MEMBERS.botsOrdering.label + '"]',
+    );
+  if (trigger && trigger.getAttribute("aria-expanded") !== "true") {
+    await panel.apply(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "ArrowDown",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+  }
   return pageControls(panel.root());
 }
 

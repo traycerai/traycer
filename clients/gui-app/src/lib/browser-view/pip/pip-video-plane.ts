@@ -10,8 +10,7 @@ import {
  * PiP's half of the video plane: a PASSIVE attach to whatever track the tile's
  * negotiation already produced for this `(hostId, sessionId, tabId)`.
  *
- * PiP is the registry's second consumer, and deliberately the mute one (spec
- * decision 13 - surfaces within one client share the client's track):
+ * PiP shares the client's track and remains a passive consumer.
  *
  * - It never calls `acceptOffer`, so it starts no negotiation round of its own
  *   and cannot renumber the `negotiationId` the tile's round runs on.
@@ -20,7 +19,7 @@ import {
  *   screencast subscriber is never the one that reported `live` - the host
  *   disables the JPEG pump per SUBSCRIBER, so PiP's frames keep flowing.
  * - The host does not even offer to a `role: "pip"` viewer (see
- *   `browser-screencast-plane.ts`, video-plane hook 1/3).
+ *   `browser-screencast-plane.ts`).
  *
  * So the shape is: render the shared track if one exists, fall back to the
  * JPEG path if it does not. Tile closed, PiP still up: the refcount keeps the

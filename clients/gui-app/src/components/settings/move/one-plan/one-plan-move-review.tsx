@@ -1,3 +1,4 @@
+import { MODEL_KEY_ROW_PREFIX } from "@traycer/protocol/environment/move-plan";
 import {
   useId,
   useRef,
@@ -26,6 +27,7 @@ import {
 } from "@/components/ui/dialog";
 
 export function OnePlanMoveDialogFrame(props: {
+  readonly moving: boolean;
   readonly children: ReactNode;
   readonly onClose: () => void;
 }): ReactNode {
@@ -37,6 +39,7 @@ export function OnePlanMoveDialogFrame(props: {
       }}
     >
       <DialogContent
+        showCloseButton={!props.moving}
         layout="banded"
         className="flex max-h-[min(85dvh,44rem)] w-[min(92vw,42rem,var(--safe-area-width))] flex-col overflow-hidden sm:max-w-[min(92vw,42rem,var(--safe-area-width))] has-data-move-review:max-h-[min(92dvh,var(--spacing-safe-dvh))] has-data-move-review:w-full has-data-move-review:sm:max-w-[min(37.5rem,var(--safe-area-width))] max-[28rem]:has-data-move-review:top-auto max-[28rem]:has-data-move-review:bottom-0 max-[28rem]:has-data-move-review:overflow-visible max-[28rem]:has-data-move-review:max-w-[var(--safe-area-width)] max-[28rem]:has-data-move-review:translate-y-0"
         data-testid="one-plan-move-dialog"
@@ -231,7 +234,7 @@ function ReviewSectionCard(props: {
       );
     case "choices":
       return (
-        <Card kind={section.kind} title="Different in Personal">
+        <Card kind={section.kind} title={"Different in " + section.destination}>
           {section.rows.map((row) => (
             <VariableChoice
               key={row.id}
@@ -332,10 +335,14 @@ function VariableChoice(props: {
 }): ReactNode {
   const { row, computer, choices, disabled } = props;
   const labelId = useId();
+  const modelKey = row.id.startsWith(MODEL_KEY_ROW_PREFIX);
   const selected = choices.ids.has(row.id) ? "keep" : "personal";
   return (
     <div className="flex flex-col gap-2 px-3.5 py-3">
-      <span id={labelId} className="font-mono font-semibold">
+      <span
+        id={labelId}
+        className={cn("font-semibold", !modelKey && "font-mono")}
+      >
         {row.label}
       </span>
       <div
@@ -344,8 +351,16 @@ function VariableChoice(props: {
         className="grid gap-2 sm:grid-cols-2"
       >
         {[
-          { value: "personal", label: "Use Personal's", text: row.after },
-          { value: "keep", label: `Keep ${computer}'s`, text: row.before },
+          {
+            value: "personal",
+            label: modelKey ? "Use " + row.after : "Use Personal's",
+            text: modelKey ? "Replaces " + computer + "'s key" : row.after,
+          },
+          {
+            value: "keep",
+            label: `Keep ${computer}'s`,
+            text: modelKey ? "Only on " + computer : row.before,
+          },
         ].map((option) => (
           <label
             key={option.value}
@@ -365,7 +380,12 @@ function VariableChoice(props: {
             />
             <span className="min-w-0">
               {option.label}
-              <span className="block font-mono text-ui-xs whitespace-pre-wrap text-muted-foreground">
+              <span
+                className={cn(
+                  "block text-ui-xs whitespace-pre-wrap text-muted-foreground",
+                  !modelKey && "font-mono",
+                )}
+              >
                 {option.text}
               </span>
             </span>

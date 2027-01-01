@@ -9,7 +9,6 @@ const REPLY_STATUS_LABEL: Record<ExternalReplyStamp["status"], string | null> =
     unknown: null,
   };
 
-/** The existing send tag: a tinted destructive fill, not `bg-muted`. */
 export function NotDeliveredBadge(props: {
   readonly label: string;
 }): ReactNode {

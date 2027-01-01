@@ -1,12 +1,3 @@
-/**
- * `traycer agent send` command function.
- *
- * Pins: the `--workspace` path validation (absolute in a posix OR win32 form,
- * sent as written - neither trimmed nor resolved against this machine), the
- * dispatch choice (plain without a workspace, `agent.sendMessage@1.1`
- * required with one), and the hint appended to the host's
- * `WORKSPACE_BINDING_REQUIRED` refusal.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RpcErrorCode } from "@traycer/protocol/framework/index";
 import { buildAgentSendCommand } from "../agent-send";

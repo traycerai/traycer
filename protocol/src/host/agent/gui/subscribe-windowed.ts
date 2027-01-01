@@ -104,20 +104,14 @@ import {
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
- * The pinned todo stack's state, as the host folds it.
- *
- * Mirrors the renderer's `PinnedTodoSnapshot` / `SegmentTodoItem`. It is
- * modelled here rather than imported from the GUI because the fold moves
- * host-side: the host is the only party that can see the whole transcript once
- * the client holds a window, and the published index section stores the same
- * shape so a published copy shows the todos a live one does.
+ * The pinned todo stack's state, as the host folds it. Modelled here rather
+ * than in the GUI because only the host sees the whole transcript once the
+ * client holds a window, and the published index stores the same shape.
  */
 export const pinnedTodoItemSchema = lazySchema(() =>
   z.object({
     id: z.string(),
-    // The runtime's own status enum, not a restatement of it: a hand-copied
-    // union here would be a second list to keep in step with the harness
-    // adapters that produce these.
+    // Reuse the runtime enum so changes in harness adapters stay in sync.
     status: runtimeTodoStatusSchema,
     text: z.string(),
     priority: z.string().nullable(),
@@ -137,21 +131,16 @@ export type PinnedTodoSnapshot = z.infer<typeof pinnedTodoSnapshotSchema>;
 /**
  * # The windowed `chat.subscribe` line
  *
- * Frames for a transcript the host serves in PIECES rather than whole.
- *
- * Today's snapshot embeds the entire persisted chat - 20-40 MB on a long one -
- * and every history mutation re-sends it. These schemas replace that with a
- * bounded snapshot, a row skeleton the client holds for the whole session, and
- * ranges of bodies fetched on demand.
+ * Frames for a transcript served as a bounded snapshot, a session-long row
+ * skeleton, and on-demand body ranges.
  *
  * ## Version implies behaviour; there is no `windowed` flag
  *
- * A peer that negotiates this line gets windowed frames, full stop. There is
- * deliberately no per-connection opt-in and no full-snapshot mode on the same
- * line: two behaviours behind one version is the arrangement where a host and
- * a client can each believe the other is in the mode it is not. A peer too old
- * for this negotiates an older minor and the host serves it whole snapshots
- * from its own fallback path.
+ * A peer that negotiates this line gets windowed frames, with no per-connection
+ * opt-in or full-snapshot mode on the same line. A peer too old for this
+ * negotiates an older minor and the host serves it whole snapshots from its own
+ * fallback path. One mode per version keeps peers from disagreeing about
+ * which kind of snapshot to expect.
  *
  * ## The 1 MiB frame invariant
  *
@@ -196,12 +185,8 @@ export const RANGE_REQUEST_ID_MAX_CHARS = 128;
  * The reserve is measured in bytes; `z.string().max(128)` counts UTF-16 code
  * units. `"\u0000".repeat(128)` satisfies that bound and JSON-encodes to 770
  * bytes - it escapes to six characters each - against 130 for 128 ASCII
- * characters. That single field can exceed the whole 512-byte reserve on its
- * own, which is exactly the class of hole the reserve was added to close.
- *
- * Restricting the alphabet is better than inflating the reserve: it makes the
- * worst case EQUAL the bound rather than six times it, and every id generator
- * anyone would reach for (uuid, nanoid, a counter) already lives inside it.
+ * characters, exceeding a 512-byte reserve on its own. Each allowed character
+ * costs one byte without JSON escaping, plus two quotes for the whole id.
  */
 export const RANGE_REQUEST_ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
@@ -224,17 +209,9 @@ export const rangeRequestIdSchema = lazySchema(() =>
 export const ACCUMULATED_CHANGE_DIGEST_MAX_CHARS = 128;
 
 /**
- * The chat record WITHOUT its transcript.
- *
- * The snapshot's `chat` field used to be the whole persisted record, arrays
- * and all - which is most of what made the snapshot unbounded. Here it carries
- * only the scalars a renderer reads from the record itself (title, settings,
- * archive state, and the identity fields); the transcript arrives as skeleton
- * plus ranges.
- *
- * Derived from `chatSchema` by omission rather than restated, so a field added
- * to the persisted record appears here automatically and only the two
- * transcript arrays are excluded by hand.
+ * The chat record includes the title, settings, archive state and identity.
+ * Omit only messages and events from `chatSchema` so new fields appear
+ * automatically. The transcript arrives as a skeleton and body ranges.
  */
 export const chatRecordSchema = lazySchema(() =>
   chatSchema.omit({
@@ -245,15 +222,10 @@ export const chatRecordSchema = lazySchema(() =>
 export type ChatRecord = z.infer<typeof chatRecordSchema>;
 
 /**
- * An accumulated file change with its before/after CONTENTS removed.
- *
- * The panel above the composer lists every file the chat has touched. Full
- * contents for all of them is one of the larger byte offenders in today's
- * snapshot and almost none of it is read: the contents matter only for the one
- * file whose diff the user opens. So the snapshot carries the summaries and
- * the contents come from `chat.readAccumulatedFileChange` on demand - a unary
- * call, where a body over 1 MiB riding the BULK lane is correct rather than a
- * hazard, because nothing about it is ordered against the delta stream.
+ * The snapshot carries `accumulatedFileChangeCount`. The `accumulatedChanges`
+ * stream carries summaries without before or after contents. The unary
+ * `chat.readAccumulatedFileChange` call fetches contents on demand over the
+ * BULK lane, independently of the delta stream.
  */
 export const chatAccumulatedFileChangeSummarySchema = lazySchema(() =>
   z.object({
@@ -284,14 +256,8 @@ export const chatAccumulatedFileChangeSummarySchema = lazySchema(() =>
      */
     digest: z.string().max(ACCUMULATED_CHANGE_DIGEST_MAX_CHARS),
     /**
-     * The `+`/`-` the panel shows BEFORE anyone opens a diff.
-     *
-     * Host-computed, because on this line the client has no contents to count
-     * from. The panel derives every row's magnitude and its collapsed header
-     * total from `beforeContent`/`afterContent` today
-     * (`chat-accumulated-changes-panel.tsx`), so a summary without these renders
-     * every file as `+0 / -0` and the header as nothing - a plain regression a
-     * cold review caught, and exactly the kind the zero-regression bar is about.
+     * The `+`/`-` the panel shows BEFORE anyone opens a diff, host-computed
+     * because the client holds no contents to count from.
      *
      * `null` when there is nothing to count: a change whose `diffSource` is
      * `none` has no before/after at all, which the panel must render as a bare
@@ -317,21 +283,15 @@ export type ChatAccumulatedFileChangeSummary = z.infer<
 >;
 
 /**
- * The unary fetch behind a summary - `chat.readAccumulatedFileChange`.
- *
- * Off-floor (`degrade: {kind: "unsupported"}`), which is what lets the GUI fall
- * back to its legacy full-contents-in-snapshot path against an older host.
- *
- * A body over 1 MiB riding the BULK lane is correct here rather than a hazard:
- * this is a unary call, ordered against nothing on the delta stream.
+ * Request for `chat.readAccumulatedFileChange`. Its unary response can
+ * travel on BULK above 1 MiB because this read needs no ordering against
+ * stream deltas.
  */
 export const chatReadAccumulatedFileChangeRequestSchema = lazySchema(() =>
   z.object({
     /**
-     * Present because a chat id alone does not address a chat on this host: live
-     * sessions are keyed by `(epicId, chatId)`, exactly as every chat-scoped
-     * stream frame is (`chatReferenceFields`). An earlier draft of this schema
-     * carried only `chatId` and there was no way to resolve it.
+     * Live sessions are keyed by `(epicId, chatId)`, matching
+     * `chatReferenceFields`.
      */
     epicId: z.string(),
     chatId: z.string(),
@@ -381,6 +341,49 @@ export const chatReadAccumulatedFileChangeV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: chatReadAccumulatedFileChangeRequestSchema,
   responseSchema: chatReadAccumulatedFileChangeResponseSchema,
+});
+
+/** Paths select from this chat's checkpoints. They are never read directly. */
+export const undoScopeSchema = lazySchema(() =>
+  z.object({
+    checkpointId: z.string().nullable(),
+    fromMessageId: z.string().nullable(),
+    filePaths: z.array(z.string()).nullable(),
+    revertArtifacts: z.boolean(),
+  }),
+);
+export type UndoScope = z.infer<typeof undoScopeSchema>;
+
+const chatPreviewUndoRequestSchema = lazySchema(() =>
+  z.object({
+    epicId: z.string(),
+    chatId: z.string(),
+    scope: undoScopeSchema,
+  }),
+);
+export type ChatPreviewUndoRequest = z.infer<
+  typeof chatPreviewUndoRequestSchema
+>;
+
+const chatPreviewUndoResponseSchema = lazySchema(() =>
+  z.object({
+    changes: z.array(
+      z.object({
+        filePath: z.string(),
+        artifact: checkpointArtifactTagSchema.nullable(),
+      }),
+    ),
+  }),
+);
+export type ChatPreviewUndoResponse = z.infer<
+  typeof chatPreviewUndoResponseSchema
+>;
+
+export const chatPreviewUndoV10 = defineRpcContract({
+  method: "chat.previewUndo",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: chatPreviewUndoRequestSchema,
+  responseSchema: chatPreviewUndoResponseSchema,
 });
 
 /**
@@ -464,11 +467,7 @@ export {
  */
 export const chatLocateRowRequestSchemaV10 = lazySchema(() =>
   z.object({
-    /**
-     * Present for the same reason it is on
-     * {@link chatReadAccumulatedFileChangeRequestSchema}: a chat id alone does not
-     * address a chat on this host - sessions are keyed by `(epicId, chatId)`.
-     */
+    /** Live sessions on this host are keyed by `(epicId, chatId)`. */
     epicId: z.string(),
     chatId: z.string(),
     target: transcriptRowLocatorSchema,
@@ -523,17 +522,11 @@ export type ChatLocateRowRequest = z.infer<typeof chatLocateRowRequestSchema>;
  * wrong row. So the space rides with the coordinate and the client refuses an
  * answer stamped with an epoch it is not in.
  *
- * The EPOCH and not the located row's id, and the distinction is worth stating
- * because an earlier draft of this doc argued against a second identifier
- * outright. That argument was about ANCHOR RESOLUTION - once the row is
- * hydrated the client resolves the anchor through its own rendered models
- * exactly as it does for a warm target, so a row id would ride the wire with no
- * reader. It was never about staleness, which is a different question and needs
- * an answer. The epoch is the one that answers it completely: within an epoch
- * an existing ordinal keeps naming the same row (an `appended` change only adds
- * beyond it, an `updated` moves no ordinal), and anything that MOVES a row is a
- * `reindexed`, which advances the epoch by the same predicate. A row id would
- * be a second, weaker check on top of a complete one.
+ * The EPOCH suffices without a row id here: once hydrated, the client resolves
+ * the anchor through its rendered models, and within an epoch an existing
+ * ordinal keeps naming the same row (`appended` adds beyond it, `updated` moves
+ * no ordinal, and anything that moves a row emits `reindexed` and advances the
+ * epoch).
  */
 export const chatLocateRowResponseSchemaV10 = lazySchema(() =>
   z.discriminatedUnion("found", [
@@ -541,12 +534,8 @@ export const chatLocateRowResponseSchemaV10 = lazySchema(() =>
       found: z.literal(true),
       ordinal: z.number().int().nonnegative(),
       /**
-       * The transcript epoch the ordinal is numbered in.
-       *
-       * The client compares it against the epoch its own window is holding and
-       * discards the answer on a mismatch, exactly as it does for a `loadRange`
-       * response - same coordinate, same rule, so the two cannot disagree about
-       * what makes an ordinal usable.
+       * Transcript epoch the ordinal is numbered in; discard on mismatch, as in
+       * `loadRange`.
        */
       epoch: z.number().int().nonnegative(),
     }),
@@ -561,10 +550,9 @@ export const chatLocateRowResponseSchemaV10 = lazySchema(() =>
  * - The row is in the Focused index: `found: true` with `ordinal` and `epoch`
  *   in the Focused index's own numbering and epoch, the row's `rowId`, and
  *   `blockId`. `rowId` is present ONLY on an answer in Focused positions, so
- *   an answer without it is never read as one. The 1.0 doc above argues
- *   against a row id beside the epoch; here it has a reader: a Focused
- *   numbering belongs to one host session, and a client refuses an answer when
- *   it already holds an entry at that ordinal with another row id.
+ *   an answer without it is never read as one. A Focused numbering belongs to
+ *   one host session, so a client refuses an answer when it already holds an
+ *   entry at that ordinal with another row id.
  * - The row exists and Focused does not list it: `found: false` with
  *   `hiddenInFocused`. Find drops such a hit without a load; a jump does
  *   nothing, as before. `lastListedOrdinal` is the last listed row that
@@ -639,23 +627,12 @@ export const chatLocateRowUpgradeV10ToV11 = defineUpgradePath<
 });
 
 /**
- * Values the host derives from the WHOLE transcript and the client therefore
- * cannot compute once it only holds a window.
- *
- * Each of these is a full-history scan today, done client-side on every token.
- * Moving them here is not only a correctness requirement of windowing - it
- * also deletes per-token O(history) work from the renderer.
- */
-/**
- * A setup failure or cancellation the composer can put a draft back from.
- *
- * The shape AND its selection rule live in
- * `persistence/chat-transcript/setup-interruption.ts`, and both are re-exported
- * here so this module stays the one place a producer reads the windowed line's
- * payloads from. The fields are exactly what the composer-restore driver reads
- * - not the whole event - because a wire shape that carried the event would
- * invite a second consumer to start reading something else off it, and then
- * this would be a transcript record again.
+ * The host selects a setup failure or cancellation for draft restoration
+ * from the whole transcript, which a windowed client cannot scan. Both the
+ * shape and selection rule live in
+ * `persistence/chat-transcript/setup-interruption.ts` and are re-exported here
+ * with just the fields needed to restore a draft. Sending the whole event
+ * would let consumers depend on unrelated transcript fields.
  */
 export {
   restorableSetupInterruptionSchema,
@@ -721,14 +698,12 @@ export const setupCardWindowIdentitySchema = lazySchema(() =>
      * that stamp at partition time and the client holds nothing that implies it.
      *
      * What it settles: whether a live setup event stamped after the last known
-     * window belongs to that window or opens a new lifecycle. Both look identical
-     * from timestamps and window contents alone, and the client had been
-     * inferring it - a guess with a counterexample either way.
+     * window belongs to that window or opens a new lifecycle, which cannot be
+     * told from timestamps and window contents alone.
      *
-     * OPTIONAL, so a host that predates this field simply omits it and the client
-     * degrades to that inference, with the ambiguity documented as a skew
-     * limitation. Additive and optional, and the `1.8` line is unreleased, so no
-     * version bump is owed.
+     * Older hosts may omit this field. The client then looks for an observed
+     * boundary and, if none is found, checks whether the preceding bucket
+     * is empty.
      */
     closedAt: z.number().nullable().optional(),
     /**
@@ -798,28 +773,14 @@ export const chatTranscriptDerivedSchemaPreCostEstimated = lazySchema(() =>
      */
     latestForkableAssistantMessageId: z.string().nullable(),
     /**
-     * The setup interruption the composer would restore a draft from.
+     * Setup interruption for restoring a draft, or `null` if none.
      *
-     * Here rather than derived client-side because the event it comes from
-     * OCCUPIES NO ORDINAL. `partitionSetupCardWindows` skips a path-less
-     * `setup.failed` deliberately - it can neither name a workspace nor drive a
-     * retry, so it forms no card - and the host and the renderer agree about that
-     * by sharing the same partition. What neither noticed is that
-     * `selectRestorableSetupInterruption` reads the SAME event straight off the
-     * full array, for a purpose that has nothing to do with rows.
-     *
-     * A row-less event is in no row's record set, so `sliceTranscriptTail` never
-     * includes it and `loadRange` - addressed by ordinal - can never ask for it.
-     * It is not "evicted and refetchable"; on the windowed line it is unreachable
-     * outright, and the composer would silently stop restoring drafts after a
-     * setup failure.
-     *
-     * So it ships as what it always was: chat-level aux state. `null` when there
-     * is no restorable interruption, which is the ordinary case.
-     *
-     * The general rule this settles: **an event the client reads but no row
-     * renders must ride the snapshot.** Ordinals address rows; anything outside
-     * that space needs its own carriage.
+     * `partitionSetupCardWindows` skips a `setup.failed` without a path.
+     * It cannot name a workspace or drive a retry, so it has no card.
+     * The host can still select it with `selectRestorableSetupInterruption`.
+     * Without a row ordinal, neither `sliceTranscriptTail` nor `loadRange`
+     * can reach it. Events the client needs but no row renders must travel
+     * with the snapshot.
      */
     restorableSetupInterruption: restorableSetupInterruptionSchema.nullable(),
     /**
@@ -965,37 +926,13 @@ export const chatTranscriptWindowSchemaPreMessageDelivery = lazySchema(() =>
 export const chatTranscriptWindowSchemaPreProviderSelection = lazySchema(() =>
   z.object({
     fromOrdinal: z.number().int().nonnegative(),
-    /**
-     * One ROW id per row in the tail, in order - the same identity echo a
-     * `range` carries, and read the same way.
-     *
-     * The tail is emitted BEFORE the skeleton streams, so the client cannot check
-     * these against an index it does not have yet. That is not what they are for
-     * here: without them the client has to take the tail's extent positionally
-     * (`fromOrdinal` to `rowCount`) and leave every id blank until a skeleton
-     * chunk supplies one, which also leaves {@link rowContext} with nothing to
-     * key on.
-     *
-     * Optional rather than defaulted, for the reason `row-context.ts` gives:
-     * absent is a producer that has nothing to say, not an empty answer. A host
-     * that predates the field leaves the client on the positional read it used
-     * before; an empty ARRAY would be indistinguishable from "this tail served no
-     * rows", which is a real and different state.
-     */
+    /** See {@link chatTranscriptWindowSchemaPreMessageDelivery}'s `rowIds`. */
     rowIds: z.array(z.string()).optional(),
     /** Rows whose required record set is incomplete in this tail. */
     incompleteRowIds: z.array(z.string()).optional(),
     messages: z.array(messageSchemaPreFeedbackOrigin),
     events: z.array(chatEventSchemaPreProviderSelection),
-    /**
-     * What the tail's rows render WITH, by row id - see
-     * {@link chatRangeResponseSchemaPreProviderSelection}'s field of the same name.
-     *
-     * The tail needs this for the same reason a range does and with less chance
-     * of repair: the planner counts these rows hydrated, so no range is ever
-     * asked for them and a wrong elapsed time or profile label persists until the
-     * rows are evicted. Most tails have nothing to say and omit it.
-     */
+    /** See {@link chatTranscriptWindowSchemaPreMessageDelivery} for usage. */
     rowContext: z.record(z.string(), transcriptRowContextSchema).optional(),
   }),
 );
@@ -1199,12 +1136,9 @@ export const openChatTranscriptWindowSchemaPreSlack = lazySchema(() =>
  * is not cosmetic: these two lines are frozen against DIFFERENT byte shapes,
  * and the checkpoint digests are per minor.
  *
- * The windowed line is the reason round-4 finding F1 exists: a notice kind is
- * carried by MESSAGE BODIES, and on this line bodies arrive on three channels,
- * not one - the snapshot's tail (here), a `range` response
- * ({@link chatRangeResponseSchemaPreFallback}) and the live `blockDelta`
- * upsert. Freezing only the upsert would leave a `1.8` peer strict-rejecting a
- * historical row it scrolled back to.
+ * Freeze provider notices in the snapshot tail, the range response
+ * ({@link chatRangeResponseSchemaPreFallback}) and the live blockDelta
+ * upsert so older peers can also decode historical notices.
  *
  * Hand-frozen field-for-field, NOT `.extend()` off the live shape.
  */
@@ -1663,42 +1597,19 @@ export const chatRangeResponseSchemaPreProviderSelection = lazySchema(() =>
     requestId: rangeRequestIdSchema,
     epoch: z.number().int().nonnegative(),
     fromOrdinal: z.number().int().nonnegative(),
-    /**
-     * One ROW id per served row, in order.
-     *
-     * Not `(kind, messageId | eventId)`: a row can be several records (a folded
-     * assistant turn), several rows can share one record set (that turn's slices
-     * and the steer bubbles between them), and a setup card or a synthesized
-     * stopped row has no single record to name. Record identity cannot address a
-     * row - see `row-projection.ts`.
-     */
+    /** One row ID per served row in order. Records can span rows. */
     rowIds: z.array(z.string()),
     /** Rows whose required record set is incomplete in this response. */
     incompleteRowIds: z.array(z.string()).optional(),
     /**
-     * The DEDUPLICATED union of records the served rows render from - not a
-     * parallel array to `rowIds`. A turn's records appear once however many of
-     * its slices are in the span.
+     * Deduplicated records for the served rows; see
+     * {@link chatRangeResponseSchemaPreMessageDelivery}.
      */
     messages: z.array(messageSchemaPreFeedbackOrigin),
     events: z.array(chatEventSchemaPreProviderSelection),
     /**
-     * What the served rows render WITH, by row id.
-     *
-     * The host projects a row against whole history; this response serves that
-     * row's records alone. Anything the renderer derives by looking at rows
-     * AROUND the one it is drawing therefore gets a different answer from an
-     * isolated span - and in two cases the re-derived row id then disagrees with
-     * the skeleton, so the ordinal is suppressed and the row draws unplaced at
-     * the tail. Those derivations read this instead.
-     *
-     * A map holding only rows with something to say, not a parallel array to
-     * `rowIds`: most rows need none, and `{}` per row is real bytes on a frame
-     * that has already overshot its budget once.
-     *
-     * Absent for a row means "the projection has nothing to add", NOT a default -
-     * a consumer falls back to its own derivation, which is what keeps a host
-     * predating a field from silently asserting one.
+     * Whole-history context by row id (absent means fall back); see
+     * {@link chatRangeResponseSchemaPreMessageDelivery}.
      */
     rowContext: z.record(z.string(), transcriptRowContextSchema).default({}),
     reachedStart: z.boolean(),
@@ -2120,81 +2031,24 @@ export const chatRangeResponseSchemaPreBrowser = lazySchema(() =>
 );
 
 /**
- * A request for a span of bodies.
- *
- * Stateless and idempotent on the host: it holds no per-subscriber cursor, so
- * a repeat of the same request is the same answer and a lost response costs a
- * retry rather than a desync.
- *
- * `epoch` is carried so the host can REJECT a request framed against a
- * superseded index instead of serving the wrong span - the client may not have
- * processed the `indexChanged` that raced its request.
- *
- * `fromOrdinal` and `toOrdinal` are INCLUSIVE at both ends. The response's
- * `truncatedAtOrdinal` is the other convention on purpose - it names the first
- * ordinal that did NOT fit, so a client resumes at exactly that number without
- * an off-by-one at the seam.
- *
- * `maxBytes` is the client's budget for the response. It is a ceiling that
- * yields to progress: the first row is always served. At full budget a turn
- * over 1 MiB can also carry up to 32 KiB of contiguous sibling rows reusing
- * those messages (see `planTranscriptRange`).
- *
- * That is also the one sanctioned exception to the 1 MiB frame invariant, and
- * it is safe for a reason that does not generalize: the invariant exists
- * because the relay reclassifies an oversized body to the BULK lane, where it
- * can be reordered against INTERACTIVE deltas. A `range` response is ordered
- * against nothing - it is matched by `requestId`, validated by `epoch`, and
- * applied by row identity - so arriving late costs it nothing. A `snapshot` or
- * an `indexChanged` has no such protection and must stay under the ceiling.
- */
-/**
  * # Keeping the invariant real
  *
- * `range` responses are budgeted by `sliceTranscriptRange`, and the snapshot's
- * tail by `sliceTranscriptTail`. The two frames below were left to their
- * producers' discretion, which is the same mistake `maxBytes` made before it
- * became a frame ceiling: an invariant every doc comment asserts and no code
- * enforces holds until the first chat large enough to break it.
- *
- * Both budgets are deliberately well under 1 MiB. These frames share the wire
- * with nothing else, but the relay's threshold is on the ENCODED body, and
- * leaving headroom is cheaper than discovering the encoder's overhead in
- * production.
+ * Encoded-byte budgets for skeleton chunks and index deltas, kept well under
+ * the relay's 1 MiB encoded-body BULK threshold to leave envelope headroom.
  */
 export const SKELETON_CHUNK_MAX_BYTES = 256 * 1024;
 export const INDEX_CHANGE_MAX_BYTES = 256 * 1024;
 
-/**
- * The ceiling on a bounded snapshot's ENCODED size.
- *
- * Named and enforced rather than assumed. Every other frame on this line is
- * budgeted - the tail by `sliceTranscriptTail`, the skeleton by
- * {@link chunkRowSkeleton}, the delta by {@link indexChangeFits} - and the
- * snapshot was the one left measuring nothing, which is precisely the shape
- * `maxBytes` had before it became a real frame ceiling.
- */
+/** Hard ceiling on a bounded snapshot's encoded size. */
 export const WINDOWED_SNAPSHOT_MAX_BYTES = 1024 * 1024;
 
 /**
- * What the frame costs on top of the snapshot payload itself.
+ * Envelope reserve on top of the snapshot payload.
  *
- * {@link windowedSnapshotFitsFrame} takes the snapshot's size, but the relay
- * classifies the encoded BODY: the frame's own `kind`, `epicId` and `chatId`
- * around it, plus the five-byte body header `encodeMuxMessageBody` prepends
- * before `BULK_QOS_BODY_THRESHOLD_BYTES` is applied. That threshold is 1 MiB -
- * the SAME value as the ceiling above - so without a reserve a snapshot
- * measuring just under the ceiling encodes to just over the threshold and is
- * put on the BULK lane, where it can reorder against the interactive deltas
- * this bound exists to stay ordered with. The check would pass and the
- * invariant it enforces would be the thing that broke.
- *
- * A RESERVE, not a measurement: the exact envelope is a few hundred bytes
- * (two uuids, a discriminator, the mux header), and this is rounded far above
- * it so that adding an envelope field later cannot silently consume the
- * margin. The cost of over-reserving is one more tail row shed on a snapshot
- * within 4 KiB of a 1 MiB ceiling; the cost of under-reserving is a
- * reordered transcript.
+ * {@link windowedSnapshotFitsFrame} takes the snapshot's size. The mux
+ * classifies the entire encoded body, including the envelope and 5-byte
+ * header. Leave room for envelope growth below the 1 MiB BULK threshold
+ * so snapshots can stay interactive without waiting for bulk credits.
  */
 export const WINDOWED_SNAPSHOT_FRAME_OVERHEAD_BYTES = 4 * 1024;
 
@@ -2254,24 +2108,11 @@ export interface RowSkeletonChunkPlan {
 }
 
 /**
- * Splits a skeleton into frame-sized chunks.
- *
- * Shared rather than left to each producer, for the reason the whole design
- * rests on: the live host and the publisher must agree about ordinals, and a
- * chunker that disagreed about boundaries would be two producers disagreeing
- * about where `fromOrdinal` lands.
- *
- * An entry too large for a whole chunk still ships ALONE rather than being
- * dropped - a skeleton with a hole in it is a transcript that cannot be
- * navigated, and every entry is bounded by construction anyway
- * (`ROW_SKELETON_PREVIEW_MAX_CHARS` caps the only free-text field). This is the
- * opposite call from {@link sliceTranscriptTail}'s, and for the opposite
- * reason: a tail row the client can refetch is recoverable, a skeleton entry it
- * can never learn about is not.
- *
- * An EMPTY skeleton yields one empty final chunk, not zero chunks. A client
- * that receives no chunk at all cannot tell "this chat has no rows" from
- * "chunks were lost".
+ * The live host and at-rest reader split skeletons by encoded size so
+ * `fromOrdinal` tracks each slice. Unlike `sliceTranscriptTail`, an
+ * oversized entry (`ROW_SKELETON_PREVIEW_MAX_CHARS` caps free text) ships alone
+ * because a dropped skeleton entry cannot be refetched, and an empty skeleton
+ * yields one empty final chunk so "no rows" is distinct from lost chunks.
  */
 export function chunkRowSkeleton(
   entries: readonly RowSkeletonEntry[],
@@ -2391,28 +2232,12 @@ export type ChatAccumulatedChangeChunk = z.infer<
 >;
 
 /**
- * Whether a bounded snapshot actually fits the frame it claims to.
- *
- * The point is that it MEASURES. Every other frame on this line is budgeted by
- * code; the snapshot was budgeted by assertion, which is exactly what `maxBytes`
- * was before a cold review measured 4,378 small rows producing a 1,196,401-byte
- * frame. The history-scaled list is chunked out (see
- * {@link ACCUMULATED_CHANGE_CHUNK_MAX_BYTES}), so what remains is state-scaled -
- * bounded by what a user and an agent can hold open at once, which is a real
- * bound but not a provable one. This is how a producer checks rather than hopes.
- *
- * A producer that gets `false` cannot simply truncate: every field left inline
- * is something a renderer reads unconditionally. It must shed a `tail` row and
- * re-measure - the tail is the one inline field with a refetch path
- * (`loadRange`), which is why it is the one that yields.
- *
- * What is measured is the snapshot; what has to FIT is the encoded frame around
- * it, so the envelope is reserved rather than assumed away - see
- * {@link WINDOWED_SNAPSHOT_FRAME_OVERHEAD_BYTES}.
- *
- * Takes the snapshot's EXACT encoded size, from
- * {@link windowedSnapshotEncodedBytes}: the ceiling is a hard one, so the
- * number it is compared with is never an estimate.
+ * Whether a bounded snapshot fits the frame ceiling after reserving
+ * {@link WINDOWED_SNAPSHOT_FRAME_OVERHEAD_BYTES}, given its exact encoded size
+ * from {@link windowedSnapshotEncodedBytes}. Accumulated changes travel in
+ * chunks ({@link ACCUMULATED_CHANGE_CHUNK_MAX_BYTES}). If the snapshot is
+ * too large, trim and remeasure the tail while rows remain. Only tail rows
+ * can be fetched again with loadRange.
  */
 export function windowedSnapshotFitsFrame(
   encodedBytes: number,
@@ -2505,17 +2330,24 @@ function arrayMemberBytes<Item extends OpenMessage | OpenChatEvent>(
   return bytes;
 }
 
-/** The `loadRange` request `chat.subscribe@1.0` through `@1.58` ship. */
+/**
+ * The `loadRange` request for `chat.subscribe@1.8` through `@1.59`.
+ *
+ * Retrying is safe. The host can reject a stale epoch. Both endpoints
+ * are inclusive and `truncatedAtOrdinal` names the first row that did not fit.
+ *
+ * Serve the first row of a nonempty span even over budget. At full budget,
+ * if that row alone exceeds 1 MiB and has complete records including a
+ * message, `planTranscriptRange` allows up to 32 KiB more for contiguous
+ * rows of the same turn with complete records and no new messages. Match
+ * by `requestId` and check epoch and row ids to tolerate BULK reordering.
+ */
 export const chatLoadRangeRequestSchemaPreHeldRecords = lazySchema(() =>
   z.object({
     /**
-     * Bounded, because it is the one envelope field a CLIENT chooses and the
-     * host reserves a fixed number of bytes for the envelope when it budgets the
-     * response (`TRANSCRIPT_RANGE_ENVELOPE_RESERVE_BYTES`). An unbounded
-     * `requestId` would make that reserve a guess about a value the client
-     * controls - i.e. a way for a client to push the frame past the relay
-     * threshold from the outside. Bounded in BYTES via the charset, not merely
-     * in code units - see {@link RANGE_REQUEST_ID_PATTERN}.
+     * Client-chosen id bounded in UTF-8 bytes within
+     * `TRANSCRIPT_RANGE_ENVELOPE_RESERVE_BYTES`; see
+     * {@link RANGE_REQUEST_ID_PATTERN}.
      */
     requestId: rangeRequestIdSchema,
     epoch: z.number().int().nonnegative(),

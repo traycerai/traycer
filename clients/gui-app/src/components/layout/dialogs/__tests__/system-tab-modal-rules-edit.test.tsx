@@ -129,6 +129,7 @@ const policy = vi.hoisted(
 );
 vi.mock("@/hooks/auto-mode/use-auto-policy-query", () => ({
   useAutoPolicyQuery: () => ({
+    isEnabled: true,
     data: policy.current,
     isError: false,
     refetch: (): Promise<{ readonly isError: boolean }> =>

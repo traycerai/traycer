@@ -1,6 +1,7 @@
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { userEvent, type UserEvent } from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { CONNECTOR_APPS, setConnectorApp } from "@/__tests__/connector-user";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   recordNegotiatedHostMethods,
@@ -43,10 +44,8 @@ import { GITLAB_EVENTS } from "./gitlab-test-support";
 
 /** Whether the bot's computer has said which environment it is in. */
 const computer = vi.hoisted(() => ({ placed: true }));
-/** Whether the environments can be read. */
 const environmentList = { fails: false };
 
-// No computer runs here, so what it says is each test's to choose.
 vi.mock("@/hooks/environment/use-host-own-environment", () => ({
   useHostOwnEnvironment: () => ({
     environmentId: computer.placed ? "env-a" : null,
@@ -147,12 +146,10 @@ async function setup({ startsForBot, role, onConnect, afterApproval }: Setup) {
     },
   });
 
-  /** Opens one bot's settings; answers how to close them. */
   function open(bot: ConnectorBotKey) {
     return openOn(bot, EDITABLE.hostId);
   }
 
-  /** The same for a bot whose computer is `hostId`. */
   function openOn(bot: ConnectorBotKey, hostId: string) {
     const view = render(
       <HarnessTree
@@ -166,7 +163,6 @@ async function setup({ startsForBot, role, onConnect, afterApproval }: Setup) {
     return () => view.unmount();
   }
 
-  /** The browser comes back from the approval it was opened for. */
   function approve(): void {
     const attemptId = wire.prepares()[0]?.attemptId;
     if (typeof attemptId !== "string") throw new Error("no attempt prepared");
@@ -191,26 +187,38 @@ function addOf(bot: ConnectorBotKey) {
 }
 
 describe("connecting GitLab from a bot's settings", () => {
-  it("starts the approval for this bot when the server can put it on by itself", async () => {
-    const { wire, runtime, open } = await setup({
-      startsForBot: true,
-      role: "editor",
-    });
-    const user = userEvent.setup();
-    open(BOT);
+  it.each(CONNECTOR_APPS)(
+    "starts approval for this bot when the server can add it in %s",
+    async (app) => {
+      setConnectorApp(app);
+      const { wire, runtime, open } = await setup({
+        startsForBot: true,
+        role: "editor",
+      });
+      const user = userEvent.setup();
+      open(BOT);
 
-    await pressAdd(user);
+      await pressAdd(user);
 
-    await waitFor(() => expect(runtime.opened).toHaveLength(1));
-    expect(wire.starts().map(({ body }) => body.forBot)).toEqual([BOT]);
-    expect(
-      await screen.findByText("Finish connecting in your browser"),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: "Having trouble?" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
-  });
+      await waitFor(() => expect(runtime.opened).toHaveLength(1));
+      expect(wire.starts().map(({ body }) => body.forBot)).toEqual([BOT]);
+      expect(
+        await screen.findByText(
+          // The website names the service; the apps say where to finish.
+          app === "website"
+            ? "Waiting for GitLab"
+            : "Finish connecting in your browser",
+        ),
+      ).toBeTruthy();
+      expect(
+        screen.queryAllByRole("textbox", { name: "Return code" }),
+      ).toHaveLength(app === "website" ? 1 : 0);
+      expect(
+        screen.getByRole("button", { name: "Having trouble?" }),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    },
+  );
 
   it("names no bot to a server that doesn't say it can", async () => {
     const { wire, runtime, open } = await setup({

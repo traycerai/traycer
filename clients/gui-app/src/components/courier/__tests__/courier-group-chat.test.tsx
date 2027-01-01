@@ -66,7 +66,6 @@ import {
   type RenderedMessagesInput,
 } from "@/stores/chats/rendered-messages";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
 import {
   readCourierReply,
   clearCourierReply,
@@ -129,7 +128,6 @@ afterEach(() => {
   cleanup();
   cleanUpOldHistoryEnvironment();
   useAuthStore.setState({ status: "signed-out", profile: null });
-  useCourierGroupChatStore.setState({ chatIds: {} });
   clearCourierReply({ hostId: HOST, chatId: BOT });
 });
 
@@ -164,7 +162,7 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     expect(within(mine).queryByTestId("person-avatar")).toBeNull();
   });
 
-  it("shows no mascot or avatar in a chat only the viewer writes in", async () => {
+  it("draws the bot's mascot in a team's chat only the viewer has written in", async () => {
     mount(
       teamScene([
         userRow(0, "Is the deploy green?", 100),
@@ -173,8 +171,10 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     );
     await settle();
 
-    expect(document.querySelector("[data-courier-author]")).toBeNull();
-    expect(document.querySelector(MASCOT)).toBeNull();
+    expect(rowOfMessage("message-1").querySelector(MASCOT)).not.toBeNull();
+    expect(
+      rowOfMessage("message-0").querySelector("[data-courier-author]"),
+    ).toBeNull();
     expect(screen.queryByTestId("person-avatar")).toBeNull();
   });
 
@@ -189,7 +189,6 @@ describe("a bot's chat bubbles when another person writes in it", () => {
     expect(document.querySelector("[data-courier-author]")).toBeNull();
     expect(document.querySelector(MASCOT)).toBeNull();
     expect(screen.queryByTestId("person-avatar")).toBeNull();
-    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
   });
 
   it("shows the faces once the chat is known to be a team environment's", async () => {
@@ -201,20 +200,6 @@ describe("a bot's chat bubbles when another person writes in it", () => {
 
     expect(document.querySelectorAll(MASCOT)).toHaveLength(2);
     expect(screen.getAllByTestId("person-avatar")).toHaveLength(1);
-  });
-
-  it("stays a group chat after the teammate's rows are gone from the list", async () => {
-    const mounted = mount(teamScene(GROUP_ROWS));
-    await settle();
-    expect(useCourierGroupChatStore.getState().chatIds).toHaveProperty(BOT);
-
-    mounted.update({
-      messages: GROUP_ROWS.filter((row) => row.senderUserId === undefined),
-    });
-    await settle();
-
-    expect(screen.queryByTestId("person-avatar")).toBeNull();
-    expect(document.querySelectorAll(MASCOT).length).toBeGreaterThan(0);
   });
 
   it("names the teammate as the author when the viewer replies to their bubble", async () => {
@@ -345,6 +330,7 @@ function realMessageActions() {
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
+    getEditCommentsSupported: () => false,
   };
   return renderHook(() => useChatMessageActions(input), { wrapper }).result
     .current.messageActionsFor;
@@ -396,7 +382,7 @@ describe("a bot's chat becoming a group chat", () => {
       userRow(0, "Is the deploy green?", 100),
       bubbleRow(1, "Yes, it is green.", 110, false),
     ];
-    const mounted = mount(teamScene(before));
+    const mounted = mount(scene(null, before));
     await settle();
     const botBubble = rowOfMessage("message-1").querySelector(
       "[data-courier-bubble]",
@@ -416,6 +402,7 @@ describe("a bot's chat becoming a group chat", () => {
     expect(document.querySelector(MASCOT)).toBeNull();
 
     mounted.update({
+      teamChat: true,
       messages: [...before, teammateRow(2, "Can you also check staging?", 120)],
     });
     await settle();
@@ -981,7 +968,6 @@ describe("messages from outside, in a bot's thread", () => {
     await settle();
 
     expect(document.querySelector(MASCOT)).toBeNull();
-    expect(useCourierGroupChatStore.getState().chatIds).not.toHaveProperty(BOT);
     expect(
       buildReplyQuoteIndex(
         [{ ...webhookRows[0], senderLabel: null }],
@@ -1197,9 +1183,6 @@ describe("messages from outside, read by somebody other than the bot's owner", (
     await read([sentToWebhook(OWNER.userId, 1)]);
 
     expect(document.querySelector("[data-courier-author]")).toBeNull();
-    expect(Object.keys(useCourierGroupChatStore.getState().chatIds)).toEqual(
-      [],
-    );
   });
 
   it("names the writer in another service, never the owner", async () => {

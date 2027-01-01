@@ -135,10 +135,8 @@ describe("useLayoutStore", () => {
   afterEach(reset);
 
   /**
-   * The delta is what a person PICKED, and "changed" is measured against
-   * whichever base is current (L-133). The two were the same thing while the
-   * store re-minimized on every write - and keeping them the same cost a
-   * preset click every pick the incoming preset happened to agree with.
+   * Keep explicit picks even when a new preset happens to match them.
+   * Measure changes against the current base.
    */
   describe("the delta is the user's picks", () => {
     it("writes only the key the caller named", () => {
@@ -377,6 +375,17 @@ describe("useLayoutStore", () => {
   });
 
   describe("rehydration", () => {
+    it("keeps message buttons below the message on the next launch", async () => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+
+      const { basePreset, overrides } = (await relaunchStore()).state();
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("below");
+    });
+
     it("drops a value this build has no case for and a region it does not know, and keeps a pick the base already makes", async () => {
       await rehydrateFrom({
         basePreset: "compact",
@@ -385,14 +394,19 @@ describe("useLayoutStore", () => {
           // and it costs nothing, since nothing measures presence (L-133).
           model: { style: "bars" },
           mic: { shown: "sideways" },
+          messageButtons: { position: "floating" },
           nowhere: { shown: "hidden" },
           timestamps: { shown: "hidden" },
         },
         arrangement: DEFAULT_ARRANGEMENT,
       });
 
-      expect(getLayoutSnapshot().basePreset).toBe("compact");
-      expect(getLayoutSnapshot().overrides).toEqual({
+      const { basePreset, overrides } = getLayoutSnapshot();
+      expect(basePreset).toBe("compact");
+      expect(
+        effectiveLayoutValues(basePreset, overrides).messageButtons.position,
+      ).toBe("above");
+      expect(overrides).toEqual({
         model: { style: "bars" },
         timestamps: { shown: "hidden" },
       });
@@ -423,23 +437,19 @@ describe("useLayoutStore", () => {
     });
 
     /**
-     * The whole of L-142's durability story, end to end through the real
-     * persist path: a record written before Todo was a dock member carries a
-     * three-entry dock and no value bag for it, and this build has to reach
-     * four members with Todo leading the frame - where `ChatLowerDock`
-     * already draws it - on its preset's own defaults. No migration, no
-     * version bump, nothing to revert.
+     * The saved dock order omits Todo but the overrides keep its hidden
+     * chip size. Restore Todo first with those values, without a migration
+     * or version bump.
      *
      * The Hidden-with-a-size half is the part a `shown`-only read would lose:
      * a member switched off keeps the size it would come back at, so turning
      * it on again returns the layout the user left rather than a full row
      * they never asked for.
      *
-     * G1-G2 rides the same record: the Message queue was a dock region for a
-     * while and stopped being one, so a record from that window carries a
-     * `queue` value bag and a `queue` dock entry. This build reads neither
-     * back - `resolvePersistedOverrides` has no `queue` key to fill, and
-     * `mergeOrder` drops an id the canonical dock order does not name.
+     * The same record can carry a `queue` value bag and a `queue` dock
+     * entry, from builds that had the Message queue as a dock region. Neither
+     * is read back: its size is `messageQueue` here, and `mergeOrder` drops an
+     * id the canonical dock order does not name.
      */
     it("materialises the new dock members a stored record predates, sizes intact, and drops a stale queue", async () => {
       await rehydrateFrom({
@@ -737,6 +747,34 @@ describe("useLayoutStore", () => {
       expect(getLayoutSnapshot().basePreset).toBe("detailed");
       expect(getLayoutSnapshot().overrides.timestamps?.shown).toBe("hidden");
     });
+  });
+});
+
+describe("retired task title action pins", () => {
+  beforeEach(reset);
+  afterEach(reset);
+
+  it("drops Workers and Office pins on read while keeping surviving pins and other arrangement picks", async () => {
+    await rehydrateFrom({
+      basePreset: "compact",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        sidebarSide: "left",
+        taskTitleActions: [
+          "botsDepth",
+          "dashboard",
+          "workerOffice",
+          "cleanUpWorktrees",
+        ],
+      },
+    });
+
+    expect(getLayoutSnapshot().arrangement.taskTitleActions).toEqual([
+      "dashboard",
+      "cleanUpWorktrees",
+    ]);
+    expect(getLayoutSnapshot().arrangement.sidebarSide).toBe("left");
   });
 });
 
@@ -1212,9 +1250,7 @@ describe("migrating a version-1 launch (the shipped desktop-v1.4.0-rc.1 record)"
     writeSettingsRecord({});
 
     const second = await relaunchStore();
-    // Version 11 now equals the current version, so zustand's `persist` skips
-    // `migrate` entirely and the legacy records are never consulted again -
-    // proving the carry is one-shot and its result is what persists.
+    // Version 11 skips migration, so legacy records cannot apply twice.
     expect(second.state()).toEqual(first.state());
     expect(storedLayoutVersion()).toBe(11);
   });
@@ -1884,7 +1920,11 @@ describe("the defaults that changed for a new install only", () => {
   };
 
   function expectEarlierInstall(state: LayoutSnapshot): void {
-    expect(state.arrangement).toMatchObject(EARLIER_INSTALL_FIELDS);
+    expect(state.arrangement).toMatchObject({
+      ...EARLIER_INSTALL_FIELDS,
+      showWorkers: false,
+      botsOrdering: null,
+    });
     expect(state.arrangement.rail).toEqual(DEFAULT_RAIL);
     expect(fileTreeShown(state)).toBe("shown");
   }
@@ -1905,6 +1945,8 @@ describe("the defaults that changed for a new install only", () => {
       ...patch,
     };
     delete arrangement.sidebarStartCollapsed;
+    delete arrangement.showWorkers;
+    delete arrangement.botsOrdering;
     return arrangement;
   }
 
@@ -2149,6 +2191,38 @@ describe("the defaults that changed for a new install only", () => {
     });
 
     expect(getLayoutSnapshot().arrangement.sidebarStartCollapsed).toBe(true);
+  });
+
+  it("reads an invalid stored Bots ordering as Custom", async () => {
+    await rehydrateFrom({
+      basePreset: "default",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        botsOrdering: { field: "priority", direction: "sideways" },
+      },
+    });
+
+    expect(getLayoutSnapshot().arrangement.botsOrdering).toBeNull();
+  });
+
+  it("keeps the worker setting across presets", async () => {
+    await rehydrateFrom({
+      basePreset: "default",
+      overrides: {},
+      arrangement: {
+        ...DEFAULT_ARRANGEMENT,
+        showWorkers: true,
+        botsOrdering: { field: "name", direction: "asc" },
+      },
+    });
+
+    useLayoutStore.getState().applyPreset("compact");
+    expect(getLayoutSnapshot().arrangement.showWorkers).toBe(true);
+    expect(getLayoutSnapshot().arrangement.botsOrdering).toEqual({
+      field: "name",
+      direction: "asc",
+    });
   });
 
   it("reads the stored title buttons in the menu's order, without one this build does not know", async () => {

@@ -63,11 +63,15 @@ import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { epicMutationKeys } from "@/lib/query-keys/epic-mutation-keys";
 import { poolDraftListOptions } from "@/hooks/drafts/use-pool-drafts";
 import { readPendingDeleteEpicIds } from "@/hooks/epic/use-epic-batch-delete-mutation";
+import { searchTaskHolder } from "@/lib/epics/search-task-holder";
 import {
   getEpicSessionHandleHostId,
   getOpenEpicRegistry,
+  type EpicSessionPresentationState,
+  type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
 import { sessionKeyOf } from "@traycer-clients/shared/replica-runtime";
+import { taskMoveFor } from "@/stores/epics/open-epic/task-move";
 import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { processReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
 import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
@@ -82,7 +86,6 @@ import {
   useAuthStore,
 } from "@/stores/auth/auth-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
-import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { useAppLocalNotificationsStore } from "@/stores/notifications/app-local-notifications-store";
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
@@ -94,20 +97,21 @@ import type {
 } from "@/stores/epics/open-epic/store";
 
 /**
- * App-level coordinator that force-closes an epic tab when the user loses
- * access to it, and redirects to the landing page when the closed tab was the
- * one being viewed. It is the single reactor to three "this epic is gone"
- * signals:
+ * Mount inside the router. Watch live sessions in the registry's MRU
+ * window, including background tabs. Evicted sessions are checked on open.
+ * Announce lost access for background tabs too. Navigate to landing only
+ * for an active task. A downgrade to viewer keeps the tab open read-only.
  *
- *  - **Revoke** - `permissionChanged(null)` → `accessLost` on the session. A
- *    team computer also says so of a task its team cannot open, so there the
- *    toast first asks whether the person can.
- *  - **Delete** - a remote `epicDeleted` frame → `epicDeleted` on the session.
- *  - **Unavailable on open** - a `snapshotFetchError` with the `NOT_FOUND`
- *    protocol code (deleted/removed room discovered when the
- *    session reconnects or is opened offline). Because that signal cannot tell
- *    a delete apart from a revoke, it gets a neutral "no longer available"
- *    toast rather than asserting either cause.
+ * deadEpicReason checks epicDeleted, accessLost and opening verdicts
+ * from aheadTakenBack. A team computer's refusal can require checking
+ * the person's own access. Keep NOT_FOUND snapshot errors neutral
+ * because they cannot distinguish deletion from revocation.
+ *
+ * A task that has not loaded since its tab was opened and is the one on screen
+ * is not closed when it is refused: the server in use is only one of those that
+ * could have it. Traycer cloud and the person's other computers are asked first
+ * (`searchTaskHolder`). It opens where one of them has it, and otherwise its
+ * tab and address stay and the page says why.
  *
  * It also undoes one: a session whose stream the host closed `FORBIDDEN`
  * re-opens once that epic's chat-records read succeeds again after failing,
@@ -140,8 +144,10 @@ export function EpicAccessCoordinator() {
     select: (state) => readActiveEpicIdFromPath(state.location.pathname),
   });
   const activeEpicIdRef = useRef<string | null>(activeEpicId);
+  const syncSearchesRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     activeEpicIdRef.current = activeEpicId;
+    syncSearchesRef.current();
   }, [activeEpicId]);
 
   useEffect(() => {
@@ -153,7 +159,27 @@ export function EpicAccessCoordinator() {
       string,
       { readonly handle: OpenEpicStoreHandle; readonly unsubscribe: () => void }
     >();
+    const moveOwnsAccess = (epicId: string) => {
+      const handle = registry.peek(epicId);
+      if (!handle) return false;
+      const task = taskMoveFor(handle);
+      const move = task.read();
+      if (!move) return false;
+      if (move.answer === "waiting" && task.ownsAccess()) return true;
+      // The old accessLost flag remains set until the host grants a role.
+      // Silence leaves Retry, not a second verdict on that old refusal.
+      return (
+        (move.answer === "refused" ||
+          (move.answer === "waiting" && move.returningFromRefusal)) &&
+        deadEpicReason(handle.store.getState())?.kind === "revoked"
+      );
+    };
     const handled = new Set<string>();
+    // Epics that have loaded under the tabs open now. Kept here because a
+    // session starts a fresh load by resetting its own flag, and forgotten
+    // with the last tab: the controller drops the host the epic was opened on
+    // then, so a reopened epic is looked for again.
+    const loaded = new Set<string>();
     // Set by the effect's cleanup. `evaluate` defers its verdict to a
     // microtask, so a signal that lands just before unmount can fire that
     // microtask AFTER teardown - where acting would navigate/mutate stores
@@ -175,13 +201,9 @@ export function EpicAccessCoordinator() {
       window.clearTimeout(timer);
       createGraceTimers.delete(epicId);
     };
-    // An epic whose stream the host closed `FORBIDDEN` (access lost while it
-    // was open). The client never reopens that stream on its own, so a
-    // re-granted epic would hold the removal-time error until Retry. Its
-    // chat-records read keeps polling the same host, and the host answering
-    // it again after a failure is the proof access is back: on that first
-    // failure-to-success switch the session re-opens once. A real revoke never
-    // answers, and nothing new polls.
+    // The client does not reopen FORBIDDEN streams on its own. Watch the
+    // existing chat-records poll for a failure followed by success on the
+    // same query before trying once, without adding another poll.
     const forbiddenWatches = new Map<string, () => void>();
     const disarmForbiddenRecovery = (epicId: string): void => {
       const unsubscribe = forbiddenWatches.get(epicId);
@@ -190,7 +212,12 @@ export function EpicAccessCoordinator() {
       forbiddenWatches.delete(epicId);
     };
     const armForbiddenRecovery = (epicId: string): void => {
-      if (queryClient === undefined || forbiddenWatches.has(epicId)) return;
+      if (
+        queryClient === undefined ||
+        forbiddenWatches.has(epicId) ||
+        moveOwnsAccess(epicId)
+      )
+        return;
       const cache = queryClient.getQueryCache();
       // Per query, whether it has failed since the error landed: a success
       // already in flight when access went away proves nothing.
@@ -220,7 +247,7 @@ export function EpicAccessCoordinator() {
         queueMicrotask(() => {
           if (disposed) return;
           const live = registry.peek(epicId);
-          if (live === null) return;
+          if (live === null || moveOwnsAccess(epicId)) return;
           const liveState = live.store.getState();
           if (liveState.snapshotFetchError?.code !== "FORBIDDEN") return;
           // `requestFreshSnapshot` replaces the replica; local work the person
@@ -302,7 +329,7 @@ export function EpicAccessCoordinator() {
           pendingPoolChecks.delete(epicId);
           continue;
         }
-        batch.push([epicId, entry]);
+        if (!moveOwnsAccess(epicId)) batch.push([epicId, entry]);
       }
       if (pendingPoolChecks.size === 0) stopPoolWake();
       // What the memory held of the account is gone; its device copy is not.
@@ -316,7 +343,8 @@ export function EpicAccessCoordinator() {
     ): void => {
       const currentGeneration = registry.getDisposalGeneration();
       for (const [epicId, entry] of batch) {
-        if (pendingPoolChecks.get(epicId) !== entry) continue;
+        if (pendingPoolChecks.get(epicId) !== entry || moveOwnsAccess(epicId))
+          continue;
         // No longer about what this window holds: the next flush asks anew.
         if (entry.disposalGeneration !== currentGeneration) {
           poolFlushQueued = true;
@@ -452,7 +480,12 @@ export function EpicAccessCoordinator() {
       entry: PendingPoolCheck,
       tasks: Readonly<Record<string, TaskContextResult | undefined>> | null,
     ): void => {
-      if (disposed || currentPoolChecks.get(epicId) !== entry) return;
+      if (
+        disposed ||
+        currentPoolChecks.get(epicId) !== entry ||
+        moveOwnsAccess(epicId)
+      )
+        return;
       if (registry.getDisposalGeneration() !== entry.disposalGeneration) return;
       if ((useAuthStore.getState().profile?.userId ?? null) !== entry.userId) {
         return;
@@ -484,13 +517,8 @@ export function EpicAccessCoordinator() {
 
     // Toast only - no layout/source mutation, and no settings: each caller
     // clears a deleted epic's composer settings in its deletion's scope.
-    // Kept separate from the mutation so a genuine multi-epic batch (see
-    // `applyDeletedEpicNotification`) can announce each epic individually
-    // while still routing the mutation through ONE coordinated
-    // `handleEpicAccessLoss` call. Two sequential single-epic calls would
-    // placeholder each side of a shared split independently, leaving BOTH
-    // sides stuck as `unavailable` instead of collapsing the group - only a
-    // single call carrying every lost epicId resolves both sides at once.
+    // Announce each task separately but close the batch together. Closing
+    // each half of a split alone leaves two unavailable placeholders.
     const announceEpicLoss = (
       epicId: string,
       reason: DeadEpicReason,
@@ -628,9 +656,16 @@ export function EpicAccessCoordinator() {
         }
       }
       if (deleted) {
-        useComposerRunSettingsStore.getState().clearEpicRunSettings([epicId]);
         // Another computer can hold a task of its own with the same id.
-        const { cloudHome, hostId } = deletedSessionHome(lost.handle);
+        const { cloudHome, localHome, hostId } = deletedSessionHome(
+          lost.handle,
+        );
+        const hostScoped = localHome && !cloudHome;
+        clearDeletedEpicRunSettings({
+          accountWideIds: hostScoped ? [] : [epicId],
+          hostScopedIds: hostScoped ? [epicId] : [],
+          deletingHostId: hostId,
+        });
         notifyDraftTargetsGone({
           hostId: cloudHome ? null : hostId,
           includes: (target, computer) =>
@@ -739,18 +774,140 @@ export function EpicAccessCoordinator() {
           false,
         );
       }
-      // One coordinated call over the WHOLE notification batch - not a loop
-      // of single-epic calls - so a pair of Epics that are both sides of the
-      // same split (or that duplicate a ref across groups) collapse in one
-      // coordinator transaction instead of firing a separate transaction
-      // (and a separate persistence flush) per epic for what is semantically
-      // one event.
+      // Pass the whole batch so the coordinator can collapse shared splits
+      // and duplicate references in one layout transaction.
       for (const epicId of lostIds) dropPendingPoolCheck(epicId);
       tabCommandCoordinator.handleEpicAccessLoss(lostIds, notification.userId);
       if (anyWasActive) {
         useEpicCanvasStore.setState({ activeTabId: null });
         void navigate({ ...LANDING_ROUTE, replace: true });
       }
+    };
+
+    const controller = getEpicSessionController();
+    const searches = new Map<string, HolderSearch>();
+    const dropSearch = (epicId: string): void => {
+      searches.get(epicId)?.abort.abort();
+      searches.delete(epicId);
+    };
+    const searchAfterRefusal = (
+      epicId: string,
+      refusedBy: string | null,
+      reason: "revoked" | "unavailable" | "computer",
+    ): void => {
+      if (queryClient === undefined) return;
+      const heldByComputer = reason === "computer";
+      // Kept across the opens one search leads to, so a server that says it
+      // has the task and then refuses it is not tried again and again.
+      const refusedHostIds = new Set(searches.get(epicId)?.refusedHostIds);
+      dropSearch(epicId);
+      if (refusedBy !== null) refusedHostIds.add(refusedBy);
+      const userId = signedInViewer();
+      const search: HolderSearch = {
+        refusedHostIds,
+        abort: new AbortController(),
+        opening: false,
+      };
+      searches.set(epicId, search);
+      controller.presentRefusal(epicId, { unserved: "looking", computers: [] });
+      void searchTaskHolder(
+        { queryClient, taskId: epicId, refusedHostIds, heldByComputer },
+        search.abort.signal,
+      ).then((outcome) => {
+        if (search.abort.signal.aborted || signedInViewer() !== userId) return;
+        if (outcome.kind === "open") {
+          search.opening = true;
+          controller.openOnHost(epicId, outcome.hostId);
+          return;
+        }
+        // A refusal can belong to just one computer. Once the lookup rules
+        // out another holder, a confirmed loss of role ends the tab.
+        if (
+          outcome.kind === "no-access" &&
+          (reason === "revoked" || outcome.denied) &&
+          !heldByComputer
+        ) {
+          if (
+            unservedOf(controller.readPresentation(epicId)) !== "looking" ||
+            !collectOpenEpicIds().includes(epicId)
+          )
+            return;
+          dropSearch(epicId);
+          runClose(epicId, { kind: "revoked" }, undefined);
+          return;
+        }
+        controller.presentRefusal(epicId, {
+          unserved: heldByComputer ? "computer" : outcome.kind,
+          computers: outcome.kind === "not-found" ? outcome.computers : [],
+        });
+      });
+    };
+    /**
+     * Ends the searches whose page is gone (a Retry, a closed tab, another
+     * account) and starts one for the task on screen that Traycer cloud knows
+     * and leaves to its computer.
+     */
+    const syncSearches = (): void => {
+      for (const [epicId, search] of Array.from(searches)) {
+        const presentation = controller.readPresentation(epicId);
+        if (
+          presentation === null ||
+          (!search.opening && unservedOf(presentation) === undefined)
+        )
+          dropSearch(epicId);
+      }
+      const epicId = activeEpicIdRef.current;
+      if (epicId === null || loaded.has(epicId)) return;
+      if (searches.get(epicId)?.opening === false) return;
+      if (unservedOf(controller.readPresentation(epicId)) !== "computer")
+        return;
+      searchAfterRefusal(epicId, POOL_HOST_ID, "computer");
+    };
+    let syncQueued = false;
+    const queueSyncSearches = (): void => {
+      if (syncQueued) return;
+      syncQueued = true;
+      queueMicrotask(() => {
+        syncQueued = false;
+        if (!disposed) syncSearches();
+      });
+    };
+    syncSearchesRef.current = queueSyncSearches;
+    const unsubscribeController = controller.subscribe(queueSyncSearches);
+
+    /** Refused on its first open here, on screen. */
+    const isFirstOpen = (epicId: string): boolean =>
+      queryClient !== undefined &&
+      activeEpicIdRef.current === epicId &&
+      !loaded.has(epicId);
+    const goneReason = (
+      epicId: string,
+      state: OpenEpicState,
+    ): DeadEpicReason | null =>
+      deadEpicReason(state) ??
+      (state.snapshotFetchError?.code === "FORBIDDEN" && isFirstOpen(epicId)
+        ? { kind: "revoked" }
+        : null);
+
+    /** Starts the search that answers a first open's refusal, if this is one. */
+    const searchesInstead = (
+      epicId: string,
+      handle: OpenEpicStoreHandle | null,
+      reason: DeadEpicReason,
+    ): boolean => {
+      if (
+        handle === null ||
+        reason.kind === "deleted" ||
+        !isFirstOpen(epicId) ||
+        holdsUnsyncedWork(handle.store.getState())
+      )
+        return false;
+      searchAfterRefusal(
+        epicId,
+        getEpicSessionHandleHostId(handle),
+        reason.kind,
+      );
+      return true;
     };
 
     // Only the viewer-scoped pool can distinguish a team refusal from a
@@ -768,7 +925,6 @@ export function EpicAccessCoordinator() {
         handle.hostId === POOL_HOST_ID
       )
         return false;
-      const controller = getEpicSessionController();
       const retry = () => {
         if (!current() || timer === undefined) return;
         window.clearTimeout(timer);
@@ -794,6 +950,7 @@ export function EpicAccessCoordinator() {
         return (
           !disposed &&
           checks.get(epicId) === stop &&
+          !moveOwnsAccess(epicId) &&
           active?.userId === userId &&
           registry.peek(epicId) === active &&
           useAuthStore.getState().profile?.userId === userId &&
@@ -849,26 +1006,47 @@ export function EpicAccessCoordinator() {
       return true;
     };
 
+    const deferClose = (
+      epicId: string,
+      current: OpenEpicStoreHandle | null,
+      currentState: OpenEpicState | null,
+      reason: DeadEpicReason,
+    ): boolean => {
+      // A team revocation needs a viewer-scoped verdict before any reroute.
+      if (
+        currentState &&
+        deadEpicReason(currentState)?.kind === "revoked" &&
+        checkTeamRefusal(current, reason)
+      )
+        return true;
+      if (searchesInstead(epicId, current, reason)) {
+        handled.delete(epicId);
+        return true;
+      }
+      return false;
+    };
+
+    const ownDeletePending = (epicId: string) =>
+      queryClient !== undefined &&
+      readPendingDeleteEpicIds(queryClient).has(epicId);
     const evaluate = (epicId: string): void => {
-      if (handled.has(epicId)) return;
+      if (moveOwnsAccess(epicId) || handled.has(epicId)) return;
       const handle = registry.peek(epicId);
       if (handle === null) return;
-      if (deadEpicReason(handle.store.getState()) === null) return;
+      if (goneReason(epicId, handle.store.getState()) === null) return;
       handled.add(epicId);
       // Defer out of the firing store-subscription callback: `runClose` mutates
       // the canvas store and disposes the session, which must not run
       // re-entrantly inside the emit that triggered it.
       queueMicrotask(() => {
-        if (disposed) return;
-        // Re-derive at fire time: the tab may have been closed by the user, the
-        // session released, or a TRANSIENT `unavailable` error cleared on a
-        // successful reconnect between scheduling and now. Acting on the stale
-        // captured reason would force-close a tab that recovered (or toast for
-        // one already gone). Drop the latch so a fresh signal re-evaluates.
+        if (disposed || moveOwnsAccess(epicId)) return;
+        // Recheck after deferral. The tab may have closed, the session
+        // departed or a reconnect cleared the error. Release the latch so
+        // a later signal can still trigger evaluation.
         const current = registry.peek(epicId);
         const currentState = current === null ? null : current.store.getState();
         const reason =
-          currentState === null ? null : deadEpicReason(currentState);
+          currentState === null ? null : goneReason(epicId, currentState);
         const stillOpen = collectOpenEpicIds().includes(epicId);
         if (reason === null || !stillOpen) {
           handled.delete(epicId);
@@ -880,29 +1058,17 @@ export function EpicAccessCoordinator() {
         // the task, this one included, so acting here would close it twice. The
         // delete settling re-evaluates, so a deletion it did not close (its
         // answer lost) still closes here.
-        if (
-          reason.kind === "deleted" &&
-          queryClient !== undefined &&
-          readPendingDeleteEpicIds(queryClient).has(epicId)
-        ) {
+        if (reason.kind === "deleted" && ownDeletePending(epicId)) {
           handled.delete(epicId);
           return;
         }
-        // Create-race grace: an `unavailable` (cloud NOT_FOUND) on an epic
-        // this renderer created SECONDS AGO is far more likely the create
-        // host's background cloud connect still in flight than a real
-        // delete, so spend the bounded retry schedule re-subscribing before
-        // believing it. The latch is dropped so the retry's own failure (a
-        // fresh `snapshotFetchError`) re-enters this evaluation and takes
-        // the next slot; past the last slot, the eject below runs as usual.
+        // A recent create can return NOT_FOUND until its host connects to
+        // the cloud. Drop the latch between bounded retries so each fresh
+        // failure can spend the next slot, then close as usual.
         //
-        // Scoped to the race window, not the session: `requestFreshSnapshot`
-        // is DESTRUCTIVE (it clears the unsynced queue and replaces the
-        // replica), and an epic created hours ago has had every chance to
-        // accumulate work a transient NOT_FOUND must not silently erase.
-        // `holdsUnsyncedWork` is the second half of that guarantee - inside
-        // the window there is nothing to lose yet, and if there somehow is,
-        // the ordinary announced close runs instead of a silent discard.
+        // Limit retries to the create race and check for local work because
+        // requestFreshSnapshot replaces the replica and clears its queue.
+        // Otherwise use the announced close instead of silently losing edits.
         if (
           reason.kind === "unavailable" &&
           wasEpicCreatedRecentlyThisSession(epicId) &&
@@ -923,7 +1089,7 @@ export function EpicAccessCoordinator() {
             const timer = window.setTimeout(() => {
               createGraceTimers.delete(epicId);
               const live = registry.peek(epicId);
-              if (live === null) return;
+              if (live === null || moveOwnsAccess(epicId)) return;
               // Re-derive at fire time, exactly like the eject path above: a
               // session that recovered (or died for a DIFFERENT, first-hand
               // reason) must not be torn down and re-dialed by a stale grace.
@@ -951,7 +1117,7 @@ export function EpicAccessCoordinator() {
             return;
           }
         }
-        if (checkTeamRefusal(current, reason)) return;
+        if (deferClose(epicId, current, currentState, reason)) return;
         runClose(epicId, reason, undefined);
       });
     };
@@ -971,6 +1137,48 @@ export function EpicAccessCoordinator() {
       )
         return;
       checks.get(epicId)?.();
+    };
+
+    const stopWatchingClosedTasks = (openSet: ReadonlySet<string>): void => {
+      for (const epicId of loaded) {
+        if (!openSet.has(epicId)) loaded.delete(epicId);
+      }
+      for (const [epicId, watched] of [...watchedSessions.entries()]) {
+        if (openSet.has(epicId) && registry.peek(epicId) !== null) continue;
+        watched.unsubscribe();
+        useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
+        watchedSessions.delete(epicId);
+        checks.get(epicId)?.();
+        // Allow a reopened (e.g. re-granted) epic to be evaluated afresh.
+        handled.delete(epicId);
+        // A departed tab's pending grace retry must not re-dial a session the
+        // user already left; the spent-attempts record goes with it so a
+        // reopen starts the schedule over.
+        clearCreateGraceTimer(epicId);
+        createGraceAttempts.delete(epicId);
+        disarmForbiddenRecovery(epicId);
+      }
+    };
+
+    const observeMove = (handle: OpenEpicStoreHandle) => {
+      const { epicId } = handle;
+      return taskMoveFor(handle).watchAccess((held) => {
+        handled.delete(epicId);
+        if (held) {
+          dropSearch(epicId);
+          disarmForbiddenRecovery(epicId);
+          clearCreateGraceTimer(epicId);
+          dropPendingPoolCheck(epicId);
+          if (checks.has(epicId)) {
+            checks.get(epicId)?.();
+            getEpicSessionController().redirectTeamRefusal(handle, null);
+          }
+          return;
+        }
+        if (disposed || registry.peek(epicId) !== handle) return;
+        syncForbiddenRecovery(epicId, handle.store.getState());
+        evaluate(epicId);
+      });
     };
 
     const reconcile = (): void => {
@@ -1019,7 +1227,16 @@ export function EpicAccessCoordinator() {
           if (handle.userId !== null) endAccessQuestion(handle.userId, epicId);
         };
         noteAccess(initialState);
-        const unsubscribe = handle.store.subscribe((state, prev) => {
+        const noteLoaded = (state: OpenEpicState): void => {
+          if (state.snapshotLoaded && !loaded.has(epicId)) {
+            loaded.add(epicId);
+            dropSearch(epicId);
+          }
+        };
+        noteLoaded(initialState);
+        const stopMove = observeMove(handle);
+        const stopStore = handle.store.subscribe((state, prev) => {
+          noteLoaded(state);
           if (prev.permissionRole === null || prev.accessLost)
             noteAccess(state);
           // Only the four "epic is gone" signals matter; skip the per-edit
@@ -1042,27 +1259,19 @@ export function EpicAccessCoordinator() {
           syncForbiddenRecovery(epicId, state);
           evaluate(epicId);
         });
-        watchedSessions.set(epicId, { handle, unsubscribe });
+        watchedSessions.set(epicId, {
+          handle,
+          unsubscribe: () => {
+            stopStore();
+            stopMove();
+          },
+        });
         // Catch a session already dead at subscribe time (signal landed before
         // this coordinator observed the session).
         syncForbiddenRecovery(epicId, initialState);
         evaluate(epicId);
       }
-      for (const [epicId, watched] of [...watchedSessions.entries()]) {
-        if (openSet.has(epicId) && registry.peek(epicId) !== null) continue;
-        watched.unsubscribe();
-        useAppLocalNotificationsStore.getState().stopWatchingEpicAccess(epicId);
-        watchedSessions.delete(epicId);
-        checks.get(epicId)?.();
-        // Allow a reopened (e.g. re-granted) epic to be evaluated afresh.
-        handled.delete(epicId);
-        // A departed tab's pending grace retry must not re-dial a session the
-        // user already left; the spent-attempts record goes with it so a
-        // reopen starts the schedule over.
-        clearCreateGraceTimer(epicId);
-        createGraceAttempts.delete(epicId);
-        disarmForbiddenRecovery(epicId);
-      }
+      stopWatchingClosedTasks(openSet);
     };
 
     const signedInUserId = useAuthStore.getState().profile?.userId ?? null;
@@ -1109,6 +1318,9 @@ export function EpicAccessCoordinator() {
 
     return () => {
       disposed = true;
+      syncSearchesRef.current = () => undefined;
+      unsubscribeController();
+      for (const epicId of Array.from(searches.keys())) dropSearch(epicId);
       unsubscribeAccount();
       unsubscribeRegistry();
       unsubscribeCanvas();
@@ -1325,6 +1537,24 @@ function deleterOfOwnNotification(
     deletedByTraycerUserId: notification.userId,
     deletedByDisplayName: unnamed ? null : name,
   };
+}
+
+/** One task being looked for after the server in use refused its first open. */
+interface HolderSearch {
+  readonly refusedHostIds: ReadonlySet<string>;
+  readonly abort: AbortController;
+  /** It was found, and is opening where it was. */
+  opening: boolean;
+}
+
+function unservedOf(
+  presentation: EpicSessionPresentationState | null,
+): EpicSessionUnserved | undefined {
+  return presentation?.kind === "failed" ? presentation.unserved : undefined;
+}
+
+function signedInViewer(): string | null {
+  return useAuthStore.getState().profile?.userId ?? null;
 }
 
 type DeadEpicReason =

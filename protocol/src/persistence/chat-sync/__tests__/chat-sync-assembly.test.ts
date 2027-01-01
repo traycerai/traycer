@@ -467,16 +467,8 @@ describe("chat assembly fails closed", () => {
   });
 
   it("refuses an empty graduated section - the impossible graduation", async () => {
-    // The exact shape the review reproduced: a head whose events have
-    // graduated, a non-empty `eventShards` list, and a correctly hashed
-    // `section: "events"` shard whose `events` array is empty. Every integrity
-    // check passes - the bytes really are the ones the head named - so nothing
-    // but the shard schema can catch it, and before the fixup it assembled as
-    // `{status: "ok"}` with an empty event log.
-    //
-    // Forged through `publishRawShard`: the registered schema now refuses to
-    // build one, which is the fix, but a buggy writer can still upload the
-    // bytes.
+    // An empty events shard can have a valid digest. Use publishRawShard
+    // to simulate a faulty writer bypassing the schema that must reject it.
     const empty = publishRawShard({
       schemaVersion: { major: 1, minor: 0 },
       chatId: CHAT_ID,

@@ -137,15 +137,9 @@ export function hashOnlyImageHashes(
  * Whether this document holds an inline image node that a REWRITE WILL CLAIM -
  * a job still in flight, not merely bytes in the document.
  *
- * The distinction is the whole point and it was missing at first. A
- * rich-clipboard paste inserts bytes in place and a background job flips the
- * node to a hash, so such a node means "withhold the draft write; the small
- * document is seconds away". But a node whose declared format the host's writer
- * REFUSES is left inline deliberately and permanently - no job will ever claim
- * it. Treating that one as pending withheld the entire draft forever, text and
- * settings included, for the life of the composer, with removing the image the
- * only way out. It also silently broke the settled "a BMP keeps today's
- * behaviour" decision, since today's behaviour is that the draft mirrors.
+ * Withhold the draft while a rich paste is being rewritten to a hash.
+ * Formats the host refuses stay inline permanently, so waiting for them
+ * would also prevent the text and settings from syncing.
  *
  * So this asks the same format question the ingest asks, defaulting a missing
  * `mimeType` exactly as `collectImageAtoms` does. The two must agree: if the
@@ -240,6 +234,28 @@ export function omitImageAtomsByHash(
   }
   if (!changed) return content;
   return { ...content, content: next };
+}
+
+/**
+ * The pictures a send put at the end of the message for its comments, one for
+ * each hash. Taken from the end, so an attached image with the same bytes stays
+ * the person's own.
+ */
+export function commentPictureNodes(
+  content: JsonContent,
+  hashes: ReadonlyArray<string>,
+): ReadonlyArray<JsonContent> {
+  const unclaimed = [...hashes];
+  return (content.content ?? []).reduceRight<ReadonlyArray<JsonContent>>(
+    (nodes, node) => {
+      if (node.type !== "imageAttachment") return nodes;
+      const index = unclaimed.indexOf(stringValue(node.attrs?.hash) ?? "");
+      if (index === -1) return nodes;
+      unclaimed.splice(index, 1);
+      return [node, ...nodes];
+    },
+    [],
+  );
 }
 
 function walk(

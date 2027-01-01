@@ -22,6 +22,7 @@ import {
 } from "vitest";
 import {
   AppUpdater,
+  type DownloadExecutorResult,
   type DownloadUpdateOptions,
 } from "electron-updater/out/AppUpdater";
 
@@ -138,10 +139,10 @@ class RecordingUpdater extends AppUpdater {
 
   protected override doDownloadUpdate(
     options: DownloadUpdateOptions,
-  ): Promise<string[]> {
+  ): Promise<DownloadExecutorResult> {
     this.downloaded.push(options.updateInfoAndProvider.info.version);
     this.downloadStarted.resolve();
-    return Promise.resolve([]);
+    return Promise.resolve({ updateFile: join(root, INSTALLERS[0]) });
   }
 
   override quitAndInstall(): void {

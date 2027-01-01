@@ -28,6 +28,7 @@ import {
   DISCLOSURE_HIDDEN_OPTIONS,
   DISCLOSURE_OPTIONS,
   DOCK_DISPLAY_OPTIONS,
+  MESSAGE_QUEUE_DISPLAY_OPTIONS,
   EDGE_SIDE_OPTIONS,
   LOCATION_ROW_ID,
   HIGHLIGHT_UNREAD_OPTIONS,
@@ -101,6 +102,7 @@ import {
 } from "@/lib/layout/rail";
 import type { RegionId } from "@/lib/layout/region-id";
 import { providerDisplayName } from "@/lib/provider-ordering";
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
@@ -114,11 +116,9 @@ import {
  * order the page lists them, each as a write through the SAME function the
  * product's own control calls.
  *
- * A plan entry is one operation the old Chrome driver performed with a click:
- * an unchecked option of a radio group, a switch, a checkbox, an ordered list's
- * first movable row moved down one and its second moved up one - plus the
- * controls the driver's selectors could not reach (the rail's stack and
- * divider buttons, a provider's Hidden, the two presets, Reset). It is built
+ * The sweep covers controls such as radios, switches, checkboxes, list
+ * moves, rail edits, provider visibility, presets and Reset. Some entries
+ * write arrangement fields directly. The plan comes
  * from the same registries the page draws from (`LAYOUT_REGIONS`, the settings
  * definitions, the arrangement), never a list of names typed out beside them.
  */
@@ -328,6 +328,7 @@ function sizeOptions(
   if (region === "thinking" || region === "toolActivity") {
     return hides ? DISCLOSURE_HIDDEN_OPTIONS : DISCLOSURE_OPTIONS;
   }
+  if (region === "messageQueue") return MESSAGE_QUEUE_DISPLAY_OPTIONS;
   return hides ? DOCK_DISPLAY_OPTIONS : ACCESS_DISPLAY_OPTIONS;
 }
 
@@ -641,29 +642,27 @@ function displayEntries(
 ): ReadonlyArray<SweepEntry> {
   const display = displayControl(region, values);
   if (display === null) return [];
-  return (
-    display.options
-      // Bots always stays shown: its Hidden is disabled, so no write reaches it.
-      .filter(
-        (option) =>
-          option.value !== display.current &&
-          !(region === "railBots" && option.value === "hidden"),
-      )
-      .map((option) => ({
-        id: `region-display:${region}:${option.value}`,
-        source: "region-display",
-        mirrors: display.mirrors(option.value),
-        given: NO_GIVEN,
-        write: {
-          label: `${display.ariaLabel}: ${option.label}`,
-          run: () => {
-            display.write(option.value);
-          },
+  return display.options
+    // Bots always stays shown: its Hidden is disabled, so no write reaches it.
+    .filter(
+      (option) =>
+        option.value !== display.current &&
+        !(region === "railBots" && option.value === "hidden"),
+    )
+    .map((option) => ({
+      id: `region-display:${region}:${option.value}`,
+      source: "region-display",
+      mirrors: display.mirrors(option.value),
+      given: NO_GIVEN,
+      write: {
+        label: `${display.ariaLabel}: ${option.label}`,
+        run: () => {
+          display.write(option.value);
         },
-        covers: [`display:${region}`],
-        controls: [radioControl(region, display.ariaLabel, option.label)],
-      }))
-  );
+      },
+      covers: [`display:${region}`],
+      controls: [radioControl(region, display.ariaLabel, option.label)],
+    }));
 }
 
 function positionHostEntries(
@@ -1221,10 +1220,8 @@ function orderedLists(input: SweepPlanInput): ReadonlyArray<OrderedList> {
 }
 
 /**
- * The old driver's rule for every ordered list: the first movable row moved
- * down one and the second moved up one, so the two drawn rows trade places
- * whatever the list's length and one of them can meet a boundary the list
- * refuses without hiding the setting.
+ * Try moving the first movable row down and the second up past fixed
+ * rows. Skip a move if it has no destination.
  */
 function orderEntries(input: SweepPlanInput): ReadonlyArray<SweepEntry> {
   const entries: SweepEntry[] = [];
@@ -1529,6 +1526,77 @@ function sidebarStartCollapsedEntries(
   ];
 }
 
+/** The default worker visibility switch in the Sidebar settings. */
+function showWorkersEntries(
+  context: LayoutFormContext,
+  given: ReadonlyArray<SweepStep>,
+): ReadonlyArray<SweepEntry> {
+  const label = LAYOUT_MEMBERS.showWorkers.label;
+  return [
+    {
+      id: "surface-row:showWorkers",
+      source: "surface-row",
+      mirrors: null,
+      given,
+      write: arrangementFieldStep(
+        `${label}: ${context.arrangement.showWorkers ? "off" : "on"}`,
+        "showWorkers",
+        !context.arrangement.showWorkers,
+      ),
+      covers: ["definition:showWorkers", "arrangement:showWorkers"],
+      controls: [switchControl(NO_ROW, label)],
+    },
+  ];
+}
+
+/** The Sidebar default ordering, selected through its ordering menu. */
+function botsOrderingEntries(
+  given: ReadonlyArray<SweepStep>,
+): ReadonlyArray<SweepEntry> {
+  const label = LAYOUT_MEMBERS.botsOrdering.label;
+  const chooseName = arrangementFieldStep(label + ": Name", "botsOrdering", {
+    field: "name",
+    direction: "asc",
+  });
+  const choice = (
+    id: string,
+    name: string,
+    ordering: BotsOrdering,
+    fromName: boolean,
+  ): SweepEntry => ({
+    id: "surface-row:botsOrdering:" + id,
+    source: "surface-row",
+    mirrors: "BotsOrderingDetail choose",
+    given: fromName ? [...given, chooseName] : given,
+    write: arrangementFieldStep(label + ": " + name, "botsOrdering", ordering),
+    covers: ["definition:botsOrdering", "arrangement:botsOrdering"],
+    controls: [radioControl(NO_ROW, label, name)],
+  });
+  return [
+    choice("name", "Name", { field: "name", direction: "asc" }, false),
+    choice(
+      "created",
+      "Date created",
+      { field: "created", direction: "desc" },
+      false,
+    ),
+    // The sample is already most recently updated first. Switching from
+    // Name keeps its ascending direction, so the rows visibly move.
+    choice(
+      "updated",
+      "Last updated",
+      { field: "updated", direction: "asc" },
+      true,
+    ),
+    choice(
+      "descending",
+      "Descending",
+      { field: "name", direction: "desc" },
+      true,
+    ),
+  ];
+}
+
 /** The buttons by the task title: each of the menu's actions ticked on its own. */
 function taskTitleActionEntries(
   arrangement: LayoutArrangement,
@@ -1637,6 +1705,10 @@ function areaRowEntries(
       return sidebarSideEntries(arrangement, given);
     case "sidebarStartCollapsed":
       return sidebarStartCollapsedEntries(context, given);
+    case "showWorkers":
+      return showWorkersEntries(context, given);
+    case "botsOrdering":
+      return botsOrderingEntries(given);
     case "taskTitleActions":
       return taskTitleActionEntries(arrangement, given);
     case "resourceReadings":

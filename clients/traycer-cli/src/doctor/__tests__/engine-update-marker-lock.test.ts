@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,41 +8,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // Each test still evaluates its own copy after `vi.resetModules()`.
 import "../engine";
 
-// Wiring pin: `probeUpdateMarkerLock` existing is not the same thing as
-// runDoctor consulting it. This mocks the probe module and asserts its
-// issue reaches the issue list, and that the engine hands it the marker
-// lock path of the environment it was asked about.
-
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-marker-lock-wiring-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../update-marker-lock");

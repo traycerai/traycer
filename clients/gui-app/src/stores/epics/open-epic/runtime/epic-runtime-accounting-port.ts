@@ -1,26 +1,7 @@
 /**
- * The runtime's own accounting contract — 4e's inversion.
- *
- * Before this, `epic-replica-runtime.ts` reached
- * `ensureProcessMemoryRuntime(environment)` directly: a module-scoped
- * `let processRuntime` whose app-wideness is guaranteed by MODULE IDENTITY. A
- * worker importing that module gets a second COPY of the accountant rather than
- * a second reference to one, and nothing in-process can observe the difference
- * because in-process there is only ever one copy.
- *
- * **This is not a mirror of the process-wide accountant.** A mirror restates someone else's contract and
- * rots against it. These members are named for what the RUNTIME does — settle
- * the root, settle a cold room, settle the command overlay, settle/charge/
- * release a hot doc — and the books are one implementation of them, living on
- * main. That is why the identity vocabulary is absent here: `bookKey`,
- * `runtimeToken` and the four holder-id families are how the ACCOUNTANT names
- * holders, so they belong to the implementation, not to the caller.
- *
- * A consequence worth stating, because it is stronger than the constraint it
- * satisfies: the runtime token never crosses the worker boundary at all. It was
- * to be a bootstrap input; with holder-id composition main-side there is
- * nothing to pass, so the one process-wide minter keeps its monopoly by
- * construction rather than by discipline.
+ * A worker import would create a second accountant. Keep the process-wide
+ * books, holder IDs and runtime token on main. The runtime reports what it
+ * holds without naming holders or sending the token across threads.
  */
 import type {
   EvictionOutcome,
@@ -31,18 +12,10 @@ import type { EpicReplicaProjectionCounts } from "@/stores/replica-memory/epic-r
 /**
  * An {@link EvictionOutcome} that can also say "accepted, not yet performed".
  *
- * `reclaimedBytes: 0` is ambiguous across the worker boundary: it is what a
- * fully-pinned tier answers AND what the proxy answers for a demotion it has
- * dispatched but cannot yet report on. The accountant tells the two apart with
- * a side-channel flag the evicting tier raises for itself
- * (`noteHotDocEvictionDeferred`), but the BOOK that loops over several epics'
- * tiers never saw that flag - it reads this outcome and nothing else - so it
- * subtracted zero and handed the same full overage to the next epic in turn.
- *
- * Carried in the outcome so the loop can bound what it asks for in total.
- * Scoped to this port rather than added to the shared `EvictionOutcome`: the
- * deferral is a property of the worker-proxied hot-doc tier, and the other
- * planes' 40-odd producers would have to state a field that is always zero.
+ * Zero reclaimed bytes can mean that everything is pinned or that the worker
+ * has yet to demote a document. Report deferred bytes here so the book does
+ * not request the same overage from the next epic. Other tiers need no
+ * deferral field.
  */
 export interface HotDocEvictionOutcome extends EvictionOutcome {
   /**
@@ -59,19 +32,9 @@ export interface HotDocEvictionOutcome extends EvictionOutcome {
 }
 
 /**
- * What the accounting books need to ask the runtime, in the runtime's terms.
- *
- * **This is the direction that makes 4e hard.** The outbound members below are
- * all `void` and push cleanly across a thread; these five are called
- * SYNCHRONOUSLY by the accountant during a reconcile, and after the flip the
- * accountant is on main while the tier is in the worker — so a synchronous
- * main→worker call is exactly what cannot exist.
- *
- * Four of the five are pure reads and are answerable from a main-side cache
- * the worker refreshes on every settle push. {@link demoteColdestUnpinned} is
- * not: it performs the eviction, and its return decrements a running total.
- * At the flip it becomes a request — the proxy answers `reclaimedBytes: 0`,
- * dispatches, and the worker's settles reconcile on arrival.
+ * Reconciliation is synchronous, so the main-thread proxy reads cached
+ * worker reports. It requests demotion in the worker and reports zero bytes
+ * reclaimed. Later settlements update the accounting books.
  */
 export interface EpicRuntimeAccountingSource {
   /** Rooms currently resident as live `Y.Doc`s. */
@@ -100,16 +63,11 @@ export interface EpicRuntimeAccountingSource {
 /**
  * Where the runtime reports its bytes.
  *
- * Every member is `void` and none may answer a question, so the whole surface
- * survives becoming a fire-and-forget push across a worker boundary without
- * changing shape. That property is the point of the interface; adding a member
- * that returns anything but `void` un-does it.
- *
- * Reconciliation is deliberately NOT a member. The runtime says what settled;
- * WHEN a plane is reconciled is the book's decision, and today's split
- * (reconcile after a root, cold-room or hot-doc settle; not after a
- * provisional charge, a release, or a command-overlay settle) is preserved
- * inside the implementation where it can be read in one place.
+ * Keep reports void so workers can push them without waiting for a reply. The
+ * books reconcile after root, replica data, projection, cold room and hot
+ * document settlements. Hot document releases also trigger reconciliation
+ * because they report eviction progress. Provisional charges and command
+ * overlay updates skip that work.
  */
 export interface EpicRuntimeAccountingPort {
   /**
@@ -121,9 +79,7 @@ export interface EpicRuntimeAccountingPort {
   /**
    * Deregister and release every holder this runtime owns.
    *
-   * One member rather than three (`detach` hot, `detach` replicas, `release`
-   * the book) because a caller that can do two of the three is a leak with a
-   * seam to leak through.
+   * Detach both tiers and release the book together to prevent leaks.
    */
   unregisterBooks(): void;
 
@@ -141,10 +97,7 @@ export interface EpicRuntimeAccountingPort {
    * This tier is about to DISPATCH an eviction rather than perform one, so the
    * zero it is about to return means "later", not "refused".
    *
-   * A `void` member for the reason stated above: the accountant it ultimately
-   * reaches is process-wide and reachable from exactly one module, and a
-   * question-shaped member here would not survive the worker boundary. The
-   * caller is the main-thread accounting bridge, and it must call this from
+   * The main-thread accounting bridge must call this from
    * INSIDE its `evict` closure - `reconcile` clears the flag immediately before
    * invoking `evict`, so anything set earlier is erased.
    */

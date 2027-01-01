@@ -38,6 +38,7 @@ export interface WaitingTaskMoveRequest {
 
 /** A move the overview started; the moving dialog shows it. */
 export interface StartedTaskMove {
+  readonly viewerId: string;
   readonly taskId: string;
   readonly moveId: string;
   readonly teamName: string;
@@ -108,10 +109,17 @@ export function chatMoveSwapKey(
   return `${epicId}\n${moveId}\n${chatId}`;
 }
 
-interface TaskMoveDialogState {
+interface RequestDraft {
+  readonly moveId: string;
+  readonly recipientUserId: string;
+}
+
+interface TaskMoveDialogData {
   readonly target: TaskMoveDialogTarget | null;
   readonly requestTarget: TaskMoveDialogTarget | null;
   readonly acceptTarget: TaskMoveAcceptTarget | null;
+  /** Retry ids survive closing the menu and expiry of the failed mutation. */
+  readonly requestDrafts: ReadonlyMap<string, RequestDraft>;
   /** Preserved review choices keyed by `moveDraftKey`, surviving Settings link-out. */
   readonly draftsByKey: ReadonlyMap<string, MoveChoices>;
   /** Suspended dialog resumed automatically on return from Settings › Connectors. */
@@ -130,12 +138,16 @@ interface TaskMoveDialogState {
   /** Tasks whose move this window asks for, whatever role it knows. */
   readonly askedTasks: ReadonlySet<string>;
   readonly completedMoves: ReadonlyMap<string, CompletedTaskMove>;
+}
+
+interface TaskMoveDialogState extends TaskMoveDialogData {
   readonly openOverview: (target: TaskMoveDialogTarget) => void;
-  readonly closeOverview: () => void;
+  readonly closeOverview: (target: TaskMoveDialogTarget) => void;
   readonly openRequest: (target: TaskMoveDialogTarget) => void;
   readonly closeRequest: () => void;
+  readonly setRequestDraft: (key: string, draft: RequestDraft | null) => void;
   readonly openAccept: (target: TaskMoveAcceptTarget) => void;
-  readonly closeAccept: () => void;
+  readonly closeAccept: (target: TaskMoveAcceptTarget) => void;
   readonly setDraftChoices: (key: string, choices: MoveChoices) => void;
   readonly suspendForConnectors: (
     suspended: SuspendedMoveForConnectors,
@@ -183,26 +195,11 @@ function samePlace(left: TaskMove["to"], right: TaskMove["to"]): boolean {
   return true;
 }
 
-function emptyDialogFields(): Pick<
-  TaskMoveDialogState,
-  | "target"
-  | "requestTarget"
-  | "acceptTarget"
-  | "draftsByKey"
-  | "suspendedForConnectors"
-  | "resumeOnDetails"
-  | "requests"
-  | "started"
-  | "hiddenMoveIds"
-  | "moveEnds"
-  | "chatMoveSwaps"
-  | "frozenTasks"
-  | "askedTasks"
-  | "completedMoves"
-> {
+function emptyDialogFields(): TaskMoveDialogData {
   return {
     target: null,
     requestTarget: null,
+    requestDrafts: new Map(),
     acceptTarget: null,
     draftsByKey: new Map(),
     suspendedForConnectors: null,
@@ -232,10 +229,7 @@ function sameStringSet(
 function advanceVerifiedSwap(
   current: ChatMoveSwapRecord | undefined,
   update: ChatMoveSwapRecord,
-): {
-  readonly verifiedHostId: string | null;
-  readonly verifiedEpoch: number | null;
-} {
+): Pick<ChatMoveSwapRecord, "verifiedHostId" | "verifiedEpoch"> {
   const heldHostId = current?.verifiedHostId ?? null;
   const heldEpoch = current?.verifiedEpoch ?? null;
   if (update.verifiedHostId === null) {
@@ -334,10 +328,10 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       suspendedForConnectors: null,
       resumeOnDetails: false,
     })),
-  closeOverview: () =>
+  closeOverview: (target) =>
     set((state) => {
-      if (state.target === null) return state;
-      const key = moveDraftKey(state.target.taskId, state.target.environmentId);
+      if (state.target !== target) return state;
+      const key = moveDraftKey(target.taskId, target.environmentId);
       const nextDrafts = new Map(state.draftsByKey);
       nextDrafts.delete(key);
       return {
@@ -348,6 +342,13 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     }),
   openRequest: (requestTarget) => set({ requestTarget }),
   closeRequest: () => set({ requestTarget: null }),
+  setRequestDraft: (key, draft) =>
+    set((state) => {
+      const requestDrafts = new Map(state.requestDrafts);
+      if (draft === null) requestDrafts.delete(key);
+      else requestDrafts.set(key, draft);
+      return { requestDrafts };
+    }),
   openAccept: (acceptTarget) =>
     set((state) => ({
       acceptTarget,
@@ -360,12 +361,12 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
       suspendedForConnectors: null,
       resumeOnDetails: false,
     })),
-  closeAccept: () =>
+  closeAccept: (target) =>
     set((state) => {
-      if (state.acceptTarget === null) return state;
+      if (state.acceptTarget !== target) return state;
       const nextDrafts = new Map(state.draftsByKey);
       for (const key of nextDrafts.keys()) {
-        if (key.startsWith(`${state.acceptTarget.taskId}\n`)) {
+        if (key.startsWith(`${target.taskId}\n`)) {
           nextDrafts.delete(key);
         }
       }
@@ -436,15 +437,27 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     }),
   showStarted: (started) =>
     set((state) => {
+      // A new review may have opened while this start was in flight.
+      const target =
+        state.target?.taskId === started.taskId ? null : state.target;
+      const acceptTarget =
+        state.acceptTarget?.taskId === started.taskId &&
+        state.acceptTarget.moveId === started.moveId
+          ? null
+          : state.acceptTarget;
       const nextDrafts = new Map(state.draftsByKey);
       for (const key of nextDrafts.keys()) {
         if (key.startsWith(`${started.taskId}\n`)) nextDrafts.delete(key);
       }
       return {
-        target: null,
-        acceptTarget: null,
-        suspendedForConnectors: null,
-        resumeOnDetails: false,
+        target,
+        acceptTarget,
+        suspendedForConnectors:
+          state.suspendedForConnectors?.target.taskId === started.taskId
+            ? null
+            : state.suspendedForConnectors,
+        resumeOnDetails:
+          state.resumeOnDetails && (target !== null || acceptTarget !== null),
         draftsByKey: nextDrafts,
         started,
       };

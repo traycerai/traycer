@@ -34,13 +34,17 @@ import {
   type TabActivationIntent,
   type TabNavigationIntent,
 } from "@/lib/tab-navigation/intents";
-import { parseNestedFocusTargetFromSearch } from "@/lib/epic-nested-focus-route";
+import {
+  buildNestedFocusSearchPatch,
+  parseNestedFocusTargetFromSearch,
+} from "@/lib/epic-nested-focus-route";
 import {
   commitWithoutNavigation,
   MANUAL_TILE_OPEN,
   openTileReportingPlacement,
 } from "@/lib/canvas/tile-open/open-tile";
 import { hasRestoredTabs } from "@/lib/has-restored-tabs";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   resolveTabIdForEpic,
   useEpicCanvasStore,
@@ -704,11 +708,6 @@ export function systemTabHeldAsTab(kind: SystemModalKind): boolean {
   return useTabsStore.getState().systemTabs[kind]?.openedAsTab === true;
 }
 
-/**
- * Whether opening `kind` shows its modal: modals show
- * (`systemModalsShowAsModals`) and the person has not opened `kind` as a tab
- * (`systemTabHeldAsTab`).
- */
 export function systemShowsAsModal(kind: SystemModalKind): boolean {
   return systemModalsShowAsModals() && !systemTabHeldAsTab(kind);
 }
@@ -1057,11 +1056,6 @@ export class TabNavigationController {
 
     if (isHistoryStepAction(action)) {
       this.establishExternalAuthority();
-      // The one caller that is a STEP: the user moved through their own
-      // history. Every other path into the resolver is the app arriving
-      // somewhere (a launch, a synchronization, an external commit), and the
-      // difference decides what the landing means - see the resolver's landing
-      // branch.
       this.resolveExternalLocation(location, false, true, navigate);
       return;
     }
@@ -1199,6 +1193,7 @@ export class TabNavigationController {
       };
       return;
     }
+    if (this.takeFrontTabAddress(location, navigate)) return;
     const envelope = envelopeFromState(location.state);
     if (
       synchronizationOnly &&
@@ -1208,6 +1203,27 @@ export class TabNavigationController {
       return;
     }
     this.classifySynchronizedLocation(location, preserveStartupFocus, navigate);
+  }
+
+  /**
+   * The website arriving at its bare address, by opening there or by a sign-in
+   * there, shows its saved tabs: the address bar takes the address of the one
+   * in front. With none, the route itself moves on. The desktop app replays its
+   * own route, and the phone app draws no address.
+   */
+  private takeFrontTabAddress(
+    location: TabNavigationLocation,
+    navigate: NavigateFn,
+  ): boolean {
+    if (
+      !isWebApp() ||
+      location.pathname !== "/" ||
+      backingRefOfLayout(currentLayout()) === null
+    ) {
+      return false;
+    }
+    this.issueLandingCorrection(location, navigate);
+    return true;
   }
 
   setHydrationReady(
@@ -1221,7 +1237,12 @@ export class TabNavigationController {
     const current = this.readCurrentLocation();
     const queuedExternal = this.queuedExternal;
     this.queuedExternal = null;
-    if (current !== null && queuedExternal !== null && !deferCurrentLocation) {
+    if (
+      current !== null &&
+      queuedExternal !== null &&
+      !deferCurrentLocation &&
+      !this.takeFrontTabAddress(current, navigate)
+    ) {
       if (sameQueuedLocation(queuedExternal, current)) {
         this.resolveExternalLocation(
           current,
@@ -2153,11 +2174,8 @@ export class TabNavigationController {
    * external fast path, so it is delegated verbatim. But the replace is
    * issued fire-and-forget from an effect, so it can commit LATE - after the
    * user activated another tab - and then it is stale by construction, never
-   * user intent. Treating it as external is what silently swallowed a draft
-   * activation (staging 2026-08-31): the external authority superseded the
-   * pending activation, the epic tab was re-activated, and the activation's
-   * own commit then read as stale and was repaired away - a dead click with
-   * nothing on screen or in diagnostics to show for it.
+   * user intent. Treating it as external can supersede a pending activation
+   * and cause its commit to be discarded as stale.
    */
   private resolveBookkeepingLocation(
     location: TabNavigationLocation,
@@ -2168,15 +2186,10 @@ export class TabNavigationController {
       routed !== null &&
       refsEqual(focusedRefOfLayout(currentLayout()), routed.ref)
     ) {
-      // Seizing authority is for commits that REPLACE what the app is doing,
-      // and bookkeeping never is - so it is taken only when nothing is in
-      // flight. A pending navigation to this same tab (re-activating the
-      // active tab issues a `focus-replace`) would otherwise be superseded
-      // here, and its own commit would then arrive with a lower serial, read
-      // as stale, and be repaired away - losing the search / nested-focus
-      // state it was carrying. The delegate below needs no authority of its
-      // own: for the focused ref it is the #1474 fast path, which only
-      // remembers the route.
+      // Bookkeeping for the focused tab only remembers the route. Take
+      // authority only when nothing is pending. Otherwise a same-tab
+      // focus-replace would arrive with a lower serial and be repaired away,
+      // losing the search or nested focus it carried.
       if (this.pending.size === 0) {
         this.supersedeAll(
           intentForRef(routed.ref, location.pathname, location.search),
@@ -2255,7 +2268,12 @@ export class TabNavigationController {
       this.issueLandingCorrection(location, navigate);
       return;
     }
-    const search = normalizeEpicFocusSearch(location.search ?? {});
+    // The address names a tab of another window, whose panes are not here.
+    const routeSearch = {
+      ...location.search,
+      ...buildNestedFocusSearchPatch(null),
+    };
+    const search = normalizeEpicFocusSearch(routeSearch);
     const intent = existingEpicTabIntent({
       epicId: routed.epicId,
       tabId: activation.ref.id,
@@ -2268,7 +2286,7 @@ export class TabNavigationController {
       },
     });
     if (activation.ref.id === ref.id) {
-      this.rememberRoute(activation.ref, intent, location.search, {
+      this.rememberRoute(activation.ref, intent, routeSearch, {
         state: location.state,
       });
       return;
@@ -2280,7 +2298,7 @@ export class TabNavigationController {
         ref: activation.ref,
         options: {
           ...tabRouteOptions(intent),
-          search: location.search,
+          search: routeSearch,
           replace: true,
         },
       },

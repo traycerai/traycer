@@ -204,6 +204,8 @@ function ReplyEditNameHarness({
     currentEpicId: "epic-1",
     currentChatId: "chat-1",
     clearsLaterMessages: false,
+    comments: null,
+    onCommentsChange: () => undefined,
     onSnapshot: () => undefined,
     onSubmit: () => undefined,
     onCancel: () => undefined,
@@ -268,7 +270,11 @@ function queueInput(
     activeEditingQueueItemId: null,
     dispatchUi: () => undefined,
     setEpicRunSettings: () => undefined,
-    persistChatRunSettings: () => undefined,
+    settingsWrites: {
+      persist: () => Promise.resolve(),
+      changeAccount: () => Promise.resolve(true),
+      accountChangeRefusal: () => null,
+    },
     onEditedRowLeftQueue: () => undefined,
     personWriteRefusal: () => null,
     sendWaitsRefusal: () => null,
@@ -310,6 +316,7 @@ function inlineState(overrides: Partial<InlineEditState>): InlineEditState {
     originalMessage,
     initialContent: replyContent,
     currentContent: replyContent,
+    comments: null,
     revision: 0,
     dirty: true,
     pendingClientActionId: null,
@@ -362,6 +369,7 @@ function actionInput(
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => false,
+    getEditCommentsSupported: () => false,
     ...overrides,
   };
 }
@@ -530,8 +538,11 @@ describe("reply quote edit lifecycle", () => {
       draftAddress: null,
       hostId: null,
       onCancelQueueEdit: null,
+      editedComments: null,
       queueEditNote: null,
       onRemoveImage: () => undefined,
+      onReplaceContent: () => undefined,
+      locked: false,
     };
     render(
       <QueueEditReplyQuoteContext value={held.quote}>

@@ -1,3 +1,4 @@
+import { withStaticSpan } from "@sentry/core";
 import { app, BrowserWindow, crashReporter } from "electron";
 import * as SentryElectron from "@sentry/electron/main";
 import { config } from "../../config";
@@ -7,6 +8,7 @@ import { desktopSentryBeforeSend } from "./crash-reporter-guest-scope";
 import { reduceConsoleBreadcrumbInPlace } from "@traycer-clients/shared/platform/console-breadcrumb";
 import {
   scrubSentryBreadcrumbInPlace,
+  clientSentryPrivacy,
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
@@ -82,8 +84,6 @@ function installSupportReportSizeGuard(): void {
  */
 export function initCrashReporter(): void {
   const dsn = config.sentryDsn;
-  // Sentry environment label = the build's environment (dev / staging /
-  // production).
   const environment = config.environment;
   const hasDsn = typeof dsn === "string" && dsn.length > 0;
 
@@ -111,14 +111,9 @@ export function initCrashReporter(): void {
     environment,
     release: app.getVersion(),
     tracesSampleRate: sampleRate,
-    profilesSampleRate: sampleRate,
-    // ERROR sample rate, distinct from the trace/profile rates above, which
-    // never applied to events. It was absent - i.e. 100% - and one machine
-    // in an error storm can spend the whole org's DSN quota, which is how a
-    // user's bug report earns a 429 it had nothing to do with (the RCA's
-    // four `sentry rejected the report { statusCode: 429 }` lines). Kept at
-    // 1.0 outside production, where volume is a handful of events and every
-    // one of them is being looked at deliberately.
+    // Sample errors separately from traces so a storm is less likely to exhaust
+    // the shared DSN quota for user reports. Outside production, sample at 100%
+    // to review low-volume errors.
     //
     // It cannot drop a bug report, which is the thing to check before
     // believing this is safe: core gates sampling on `isErrorEvent`, i.e.
@@ -144,9 +139,7 @@ export function initCrashReporter(): void {
       queuePath: sentryOfflineQueuePath(app.getPath("userData")),
     },
     attachStacktrace: true,
-    // Stated, not inherited: the SDK default is already false, but "no PII
-    // off this machine" is the policy every Traycer Sentry init writes down.
-    sendDefaultPii: false,
+    ...clientSentryPrivacy,
     // No renderer minidump uploads at all. `sentryMinidumpIntegration` loads
     // every pending dump in the crashpad directory and captures each one
     // under the identity of whichever renderer crashed just now, so a browser
@@ -170,14 +163,16 @@ export function initCrashReporter(): void {
       scrubSentryTransactionInPlace(event);
       return event;
     },
-    beforeSendSpan: (span) => {
+    beforeSendSpan: withStaticSpan((span) => {
       scrubSentrySpanInPlace(span);
       return span;
-    },
+    }),
   });
   installSupportReportSizeGuard();
   installSentryRateLimitObserver();
-  markSentryEnabled();
+  markSentryEnabled((message, context) => {
+    SentryElectron.captureMessage(message, context);
+  });
   log.info("[crash-reporter] sentry initialized", { environment });
 }
 
@@ -219,7 +214,8 @@ export function installProcessGoneListeners(): void {
     log.error("[crash-reporter] render-process-gone", {
       reason: details.reason,
       exitCode: details.exitCode,
-      url: webContents.getURL(),
+      // A destroyed WebContents throws on every native read, its address included.
+      ...(webContents.isDestroyed() ? {} : { url: webContents.getURL() }),
     });
     recoverCrashedRenderer(webContents, details);
   });
@@ -258,7 +254,8 @@ function recoverCrashedRenderer(
   // Never resurrect a renderer during app shutdown: a normal `app.quit()`
   // tears renderers down with reasons like "killed"/"abnormal-exit", and a
   // reload here would spawn a fresh renderer mid-quit.
-  if (appIsQuitting) return;
+  // fromWebContents calls getOwnerBrowserWindow on the native contents.
+  if (appIsQuitting || webContents.isDestroyed()) return;
   const window = BrowserWindow.fromWebContents(webContents);
   if (window === null || window.isDestroyed()) return;
   // Only a window's own renderer - the app shell - is reloaded here.

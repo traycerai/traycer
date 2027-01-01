@@ -30,15 +30,7 @@ vi.mock("@/hooks/auth/use-update-host-version-mutation", () => ({
 import { HostUpdateDrainGateRow } from "@/components/settings/host-scope/host-registry-updates";
 import { useHostRegistryUpdateMutation } from "@/components/settings/host-scope/use-host-registry-update-mutation";
 
-/**
- * The drain gate as the Overview actually mounts it.
- *
- * `HostRegistryUpdates` used to own both the policy switch and the drain gate
- * and to create the mutation itself. Those are now two components — the switch
- * lives on the Updates tab, the gate on Status — and the caller
- * owns the mutation. This stands in for that caller so every assertion below
- * still runs against the mocked mutation, unchanged.
- */
+/** The parent supplies the drain gate's mutation, as in HostOverviewPanel. */
 function MountedDrainGate(props: {
   readonly item: HostListItem;
   readonly writable?: boolean;

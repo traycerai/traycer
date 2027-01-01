@@ -161,10 +161,6 @@ describe("withRunner - cgroup relocation hook", () => {
     expect(ackSpy.mock.invocationCallOrder[0]).toBeLessThan(
       hostStopSpy.mock.invocationCallOrder[0] ?? Number.MAX_SAFE_INTEGER,
     );
-
-    // Ablation: in `withRunner`, move `acknowledgeRelocationEntry();` below the
-    // relocation block → this test fails on the ordering assertion, and a
-    // relocated CLI would only say hello after the work that can fail first.
   });
 
   it("relocated (completed, non-zero exit): forwards the child's exact exit code", async () => {
@@ -210,6 +206,7 @@ describe("withRunner - cgroup relocation hook", () => {
     await parseHostStop(["host", "stop", "--json"]);
 
     expect(hostStopSpy).not.toHaveBeenCalled();
+    // Throwing directly from the action bypasses runCommand entirely.
     // The failure keeps its code instead of decaying to E_UNEXPECTED: it is
     // rendered through the runner's normal error path (`runCommand`), which
     // writes a `result`/`error` NDJSON envelope carrying `cliErr.code`
@@ -230,14 +227,6 @@ describe("withRunner - cgroup relocation hook", () => {
       error: { code: "E_SERVICE_CONTROL_FAILED" },
     });
     expect(exitMocks.calls).toEqual([1]);
-
-    // Ablation: in `withRunner`, change the relocation try/catch so the
-    // caught error is re-thrown directly (e.g. `throw error;`) instead of
-    // routed through `await runCommand(() => Promise.reject(error), flags);`
-    // → this test fails: an error thrown straight out of a Commander action
-    // is not caught by `runCommand`'s try/catch, so no `result`/`error`
-    // NDJSON line is ever written and `toContain("E_SERVICE_CONTROL_FAILED")`
-    // finds nothing.
   });
 
   it("relocated path: the parent takes nothing command-owned (withCliLock / withCliUpdateContender never called)", async () => {
@@ -256,12 +245,6 @@ describe("withRunner - cgroup relocation hook", () => {
     expect(cliLockSpy).not.toHaveBeenCalled();
     expect(updateContenderSpy).not.toHaveBeenCalled();
   });
-
-  // Ablation (ordering): in `withRunner`, move the
-  // `relocation = await relocateOutOfHostCgroupIfNeeded(commandPath)` block
-  // to after `await runCommand(guarded, flags)` → the "never builds the
-  // command body" tests above fail: `hostStopSpy` would be called once
-  // before the (too-late) relocation check ever ran.
 });
 
 // `host maintenance-lease` is the one host-stopping route registered OUTSIDE
@@ -319,9 +302,5 @@ describe("host maintenance-lease (outside withRunner) - deliberately not relocat
     expect(relocationSpy).not.toHaveBeenCalled();
     expect(leaseSpy).toHaveBeenCalledTimes(1);
     expect(exitMocks.calls).toEqual([]);
-
-    // Ablation: route the lease through `withRunner` (or call
-    // `relocateOutOfHostCgroupIfNeeded` in its action) → `relocationSpy` is
-    // called once and this test fails.
   });
 });

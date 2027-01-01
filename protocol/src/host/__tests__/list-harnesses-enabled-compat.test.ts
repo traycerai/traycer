@@ -12,13 +12,9 @@ import {
 } from "@traycer/protocol/host/agent/gui/unary-schemas";
 
 /**
- * `agent.gui.listHarnesses` released-line coverage: `enabled` (#178) and
- * `availabilityPending` (#147) landed mid-line on the released 1.0/2.0
- * shapes via zod tolerances - the same class as the providers.list #258
- * incident. The 1.0/2.0 shapes are frozen pre-feature here; the fields
- * formally enter major 2 with the 2.1 minor, whose upgrade fills the
- * "old host never had this feature" defaults. This suite pins both
- * directions: upgrades fill, frozen parses strip.
+ * `agent.gui.listHarnesses` 1.0 strips `availabilityPending` and `enabled`.
+ * Version 2.0 keeps `availabilityPending` and 2.1 adds `enabled`.
+ * Upgrades supply defaults for features older hosts could not report.
  */
 
 // `supportedPermissionModes` is stated rather than defaulted: the live default
@@ -155,9 +151,6 @@ describe("frozen agent.gui.listHarnesses lines predate enabled/availabilityPendi
   });
 
   it("the 2.1 row still tolerates an old wire payload directly", () => {
-    // Defense in depth for paths that parse a released host's 2.0 payload
-    // with the 2.1 schema (no upgrade chain): the live tolerances fill the
-    // same defaults the upgrade would.
     const parsed = listGuiHarnessesResponseSchemaV21.parse({
       harnesses: [released20WireRow("claude")],
     });

@@ -1,10 +1,14 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
+import {
+  chooseQueueSize,
+  openQueue,
+  QUEUE_CHIP,
+} from "./support/message-queue.ts";
 
 /** One animation frame of the sent message's bubble, from the first frame the page knows its id. */
 interface SentBubbleFrame {
-  /** Whether the bubble was in the page on this frame. */
   readonly present: boolean;
   readonly width: number;
   readonly height: number;
@@ -30,8 +34,11 @@ declare global {
 // it. No status is written on the bubble in any state; the row's hidden live
 // region is the one place the words are read, which `statusText` leaves out.
 
+/** A bot's chat in the Focused view, to the transcript and the composer. */
+const COURIER_BOT = `?courier&bot=${encodeURIComponent("Deploy bot")}`;
+
 async function openCourier(page: Page): Promise<void> {
-  await page.goto(`${fixture("chat-send-follow")}?courier`);
+  await page.goto(`${fixture("chat-send-follow")}${COURIER_BOT}`);
   await page.waitForFunction(() => window.__followDriver?.ready === true);
   await page.evaluate(() => {
     window.__followDriver?.open("idle");
@@ -68,31 +75,74 @@ test("a message parked for a chat whose host dropped its records is drawn as sen
   await expect(statusText(page)).toHaveCount(0);
 });
 
-// A message sent into a bot's chat while a turn runs is steered into it. Until
-// the host lists it as waiting it is announced as "Sending"; then it is the
-// one sent message announced as "Sent · waiting for" the bot, and the queue
-// panel lists no row for it. The bubble draws the same bar throughout.
-test("a message sent while a turn runs reads sent and waiting for the bot once the host has it, and is not listed as a queued row", async ({
+// A message sent into a bot's chat while a turn runs goes into that turn: it
+// is a bubble from the press of Enter, and never a queue row.
+test("a message sent while a turn runs is a bubble at once, with no queue chip, and stays one bubble through to stored", async ({
   page,
 }) => {
-  const messageId = await sendWhileRunning(page, "?courier", "while it works");
+  await openCourier(page);
+  await page.evaluate(() => {
+    window.__followDriver?.open("running");
+  });
+  await countQueueMounts(page, QUEUE_CHIP);
 
-  await expect(page.getByText("while it works")).toHaveCount(1);
-  await expect(sendingBar(page)).toHaveCount(1);
-  await expect(liveRegionOf(page, "while it works")).toHaveText("Sending");
-  await queueOnHost(page, messageId);
+  const messageId = await typeAndSend(page, "while it works");
+  const expectOneBubble = async (step: string): Promise<void> => {
+    await nextFrames(page, 2);
+    await expect(rowOf(page, messageId), step).toHaveCount(1);
+    await expect(page.getByText("while it works"), step).toHaveCount(1);
+    await expect(page.locator(QUEUE_CHIP), step).toHaveCount(0);
+  };
 
-  await expect(page.getByText("while it works")).toHaveCount(1);
-  await expect(liveRegionOf(page, "while it works")).toHaveText(
-    "Sent · waiting for the bot",
+  await expectOneBubble("pressed");
+  await acknowledgeOnHost(page);
+  await expectOneBubble("accepted");
+  for (const status of ["steer_requested", "steering"] as const) {
+    await page.evaluate(
+      ([id, next]) => {
+        window.__followDriver?.host.queueStatus(id, next, "same_turn");
+      },
+      [messageId, status] as const,
+    );
+    await expectOneBubble(status);
+  }
+  await dropFromHostQueue(page);
+  await expectOneBubble("taken off the queue");
+  await storeOnHost(page, messageId);
+  await expectOneBubble("stored");
+  await expect(stampOf(page, messageId).locator("time")).toHaveCount(1);
+  await expect(sendingBar(page)).toHaveCount(0);
+  expect(await queueMounts(page)).toBe(0);
+});
+
+test("a message the host holds for the next turn is one queue row in the chip until it is stored, then one bubble", async ({
+  page,
+}) => {
+  const messageId = await sendMessage(
+    page,
+    "running",
+    COURIER_BOT,
+    "after this one",
   );
-  await expect(sendingBar(page)).toHaveCount(1);
-  await expect(statusText(page)).toHaveCount(0);
-  await expect(stampOf(page, messageId).locator("time")).toHaveCount(0);
+  const queueRow = page.getByTestId("queued-message-row");
+
+  await page.evaluate((id) => {
+    window.__followDriver?.host.queueStatus(id, "pending", "next_turn");
+  }, messageId);
+  await openQueue(page);
+  await expect(queueRow).toHaveCount(1);
+  await expect(queueRow).toContainText("after this one");
   await expect(
-    rowOf(page, messageId).getByTestId("courier-waiting-bar"),
+    queueRow.getByRole("button", { name: "Edit queued message" }),
   ).toBeVisible();
-  await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
+  await expect(rowOf(page, messageId)).toHaveCount(0);
+  await expect(sendingBar(page)).toHaveCount(0);
+
+  await dropFromHostQueue(page);
+  await storeOnHost(page, messageId);
+  await expect(queueRow).toHaveCount(0);
+  await expect(rowOf(page, messageId)).toHaveCount(1);
+  await expect(stampOf(page, messageId).locator("time")).toHaveCount(1);
 });
 
 const SHORT_BOT = "Deploy bot";
@@ -125,8 +175,9 @@ for (const { name, shot, use } of VIEWPORTS) {
     test("a short bot name: the corner reads the time throughout, the bar goes once the turn takes the message", async ({
       page,
     }, testInfo) => {
-      const id = await sendWhileRunning(
+      const id = await sendMessage(
         page,
+        "idle",
         `?courier&bot=${encodeURIComponent(SHORT_BOT)}`,
         "take this next",
       );
@@ -135,11 +186,11 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBeLessThan(1);
 
-      await queueOnHost(page, id);
+      await acknowledgeOnHost(page);
       await expect(liveRegionOf(page, "take this next")).toHaveText(
         `Sent · waiting for ${SHORT_BOT}`,
       );
-      // While the host holds the message, the waiting bar sits in place of the clock.
+      // Once the host has the message, the waiting bar sits in place of the clock.
       await expect(stampOf(page, id).locator("time")).toHaveCount(0);
       await expect(
         rowOf(page, id).getByTestId("courier-waiting-bar"),
@@ -147,14 +198,11 @@ for (const { name, shot, use } of VIEWPORTS) {
       await expect(statusText(page)).toHaveCount(0);
       await expect(sendingBar(page)).toHaveCount(1);
       expect(await contentOpacity(page, id)).toBe(1);
-      await expect(page.getByTestId("queued-message-row")).toHaveCount(0);
       await nextFrames(page, 3);
       await page.screenshot({
         path: testInfo.outputPath(`v2-${shot}-waiting.png`),
       });
 
-      // The host's order: its queue lets go first.
-      await dropFromHostQueue(page);
       await expect(rowOf(page, id)).toHaveCount(1);
       await expect(sendingBar(page)).toHaveCount(1);
       await expect(statusText(page)).toHaveCount(0);
@@ -177,12 +225,13 @@ for (const { name, shot, use } of VIEWPORTS) {
     test("a long bot name is not written on the bubble, which stays within its cap", async ({
       page,
     }, testInfo) => {
-      const id = await sendWhileRunning(
+      const id = await sendMessage(
         page,
+        "idle",
         `?courier&bot=${encodeURIComponent(LONG_BOT)}`,
         "a message to a bot with a long name",
       );
-      await queueOnHost(page, id);
+      await acknowledgeOnHost(page);
       await expect(
         liveRegionOf(page, "a message to a bot with a long name"),
       ).toContainText("Sent · waiting for Quarterly");
@@ -236,20 +285,21 @@ for (const { name, shot, use } of VIEWPORTS) {
       expect(shape.pageOverflow).toBe(false);
     });
 
-    // With message times hidden only a held row shows "Waiting" in the corner,
+    // With message times hidden only an acknowledged row shows "Waiting" in the corner,
     // no clock is drawn in any state, and the bar shows while on its way.
-    test("with times hidden only a held row shows Waiting in the corner, and the bar shows until the turn takes it", async ({
+    test("with times hidden only an acknowledged row shows Waiting in the corner, and the bar shows until the turn takes it", async ({
       page,
     }) => {
-      const id = await sendWhileRunning(
+      const id = await sendMessage(
         page,
+        "idle",
         `?courier&timestamps=hidden&bot=${encodeURIComponent(SHORT_BOT)}`,
         "times are hidden",
       );
       await expect(sendingBar(page)).toHaveCount(1);
       await expect(stampOf(page, id)).toHaveCount(0);
       await expect(rowOf(page, id).locator("time")).toHaveCount(0);
-      await queueOnHost(page, id);
+      await acknowledgeOnHost(page);
       await expect(liveRegionOf(page, "times are hidden")).toHaveText(
         `Sent · waiting for ${SHORT_BOT}`,
       );
@@ -261,7 +311,6 @@ for (const { name, shot, use } of VIEWPORTS) {
       ).toBeVisible();
       await expect(statusText(page)).toHaveCount(0);
 
-      await dropFromHostQueue(page);
       await storeOnHost(page, id);
       await expect(rowOf(page, id)).toHaveCount(1);
       await expect(sendingBar(page)).toHaveCount(0);
@@ -292,7 +341,7 @@ for (const { name, shot, use } of VIEWPORTS) {
           );
           await page.evaluate(() => {
             document.documentElement.classList.add("dark");
-            window.__followDriver?.open("running");
+            window.__followDriver?.open("idle");
           });
           // Every frame from the first one on which the page knows the sent
           // message's id: whether its bubble is there, and its box.
@@ -382,14 +431,13 @@ for (const { name, shot, use } of VIEWPORTS) {
           await seq();
           await nextFrames(page, 20);
           await seq();
-          await queueOnHost(page, id);
+          await acknowledgeOnHost(page);
           await expect(liveRegionOf(page, text)).toContainText(
             "Sent · waiting",
           );
           await seq();
           await nextFrames(page, 10);
           await seq();
-          await dropFromHostQueue(page);
           await nextFrames(page, 3);
           await seq();
           await storeOnHost(page, id);
@@ -445,16 +493,16 @@ for (const { name, shot, use } of VIEWPORTS) {
     test("a reader scrolled up keeps the first visible row where it was when the turn takes the message", async ({
       page,
     }) => {
-      const id = await sendWhileRunning(
+      const id = await sendMessage(
         page,
+        "idle",
         `?courier&bot=${encodeURIComponent(SHORT_BOT)}`,
         "scroll check",
       );
-      await queueOnHost(page, id);
+      await acknowledgeOnHost(page);
       await expect(liveRegionOf(page, "scroll check")).toContainText(
         "Sent · waiting for",
       );
-      // The reader scrolls up with the wheel, as a person does.
       const scroller = page.getByTestId("chat-messages-scroll");
       await scroller.hover();
       await wheelsDelivered(page, [{ deltaX: 0, deltaY: -250 }], 0);
@@ -486,7 +534,6 @@ for (const { name, shot, use } of VIEWPORTS) {
       const unchanged = await firstVisible();
       expect(unchanged.id).toBe(before.id);
       expect(Math.abs(unchanged.top - before.top)).toBeLessThanOrEqual(1);
-      await dropFromHostQueue(page);
       await storeOnHost(page, id);
       await expect(stampOf(page, id).locator("time")).toHaveCount(1);
       await scrollSettled(page);
@@ -495,20 +542,19 @@ for (const { name, shot, use } of VIEWPORTS) {
       expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
     });
 
-    // A reader at the end stays at the end, with the bubble fully in view.
     test("a reader at the end stays at the end, with the bubble in view, when the turn takes the message", async ({
       page,
     }) => {
-      const id = await sendWhileRunning(
+      const id = await sendMessage(
         page,
+        "idle",
         `?courier&bot=${encodeURIComponent(SHORT_BOT)}`,
         "end check",
       );
-      await queueOnHost(page, id);
+      await acknowledgeOnHost(page);
       await expect(liveRegionOf(page, "end check")).toContainText(
         "Sent · waiting for",
       );
-      await dropFromHostQueue(page);
       await storeOnHost(page, id);
       await expect(stampOf(page, id).locator("time")).toHaveCount(1);
       await nextFrames(page, 10);
@@ -545,6 +591,29 @@ for (const { name, shot, use } of VIEWPORTS) {
   });
 }
 
+/** From now on, counts every time a match of `selector` is put in the page, however briefly it stays. */
+async function countQueueMounts(page: Page, selector: string): Promise<void> {
+  await page.evaluate((matched) => {
+    window.__queueMounts = 0;
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (
+            node instanceof Element &&
+            (node.matches(matched) || node.querySelector(matched) !== null)
+          ) {
+            window.__queueMounts = (window.__queueMounts ?? 0) + 1;
+          }
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  }, selector);
+}
+
+function queueMounts(page: Page): Promise<number> {
+  return page.evaluate(() => window.__queueMounts ?? -1);
+}
+
 /** Waits until the list's scroll position has not changed for 10 frames. */
 function scrollSettled(page: Page): Promise<void> {
   return page.evaluate(async () => {
@@ -566,7 +635,6 @@ function scrollSettled(page: Page): Promise<void> {
   });
 }
 
-/** The row for a message, by its id. */
 function rowOf(page: Page, messageId: string): Locator {
   return page.locator(
     `[data-testid="chat-messages-scroll"] [data-message-id="${messageId}"]`,
@@ -608,17 +676,23 @@ function contentOpacity(page: Page, messageId: string): Promise<number> {
     .evaluate((body) => parseFloat(getComputedStyle(body).opacity));
 }
 
-/** Opens a bot's chat mid-turn and sends `text`; returns its message id. */
-async function sendWhileRunning(
+/** Opens a bot's chat, idle or mid-turn, and sends `text`; returns its message id. */
+async function sendMessage(
   page: Page,
+  kind: "idle" | "running",
   query: string,
   text: string,
 ): Promise<string> {
   await page.goto(`${fixture("chat-send-follow")}${query}`);
   await page.waitForFunction(() => window.__followDriver?.ready === true);
-  await page.evaluate(() => {
-    window.__followDriver?.open("running");
-  });
+  await page.evaluate((scenario) => {
+    window.__followDriver?.open(scenario);
+  }, kind);
+  return typeAndSend(page, text);
+}
+
+/** Types `text` into the composer, presses Enter and returns its message id. */
+async function typeAndSend(page: Page, text: string): Promise<string> {
   await page.getByRole("textbox").click();
   await page.keyboard.type(text);
   await page.keyboard.press("Enter");
@@ -632,11 +706,11 @@ async function sendWhileRunning(
   return messageId ?? "";
 }
 
-/** The host lists the message as waiting in its queue. */
-async function queueOnHost(page: Page, messageId: string): Promise<void> {
-  await page.evaluate((id) => {
-    window.__followDriver?.host.queueAdded(id);
-  }, messageId);
+/** The host answers the send, before it stores the message. */
+async function acknowledgeOnHost(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    window.__followDriver?.host.sendAcknowledged();
+  });
 }
 
 /** The host's queue lets go of the message, as a next turn takes it. */
@@ -653,98 +727,100 @@ async function storeOnHost(page: Page, messageId: string): Promise<void> {
   }, messageId);
 }
 
-// Observe every mount, including a queue block removed before the next frame.
-test("Focused view keeps the queue hidden even when the host holds a saved message", async ({
+// Observe every mount, including one removed before the next frame.
+test("Focused view draws a person's message once, in the conversation while it goes into the running turn and in the queue while it waits, and never lists shell output", async ({
   page,
 }) => {
-  await page.goto(
-    `${fixture("chat-send-follow")}?courier&bot=${encodeURIComponent("Deploy bot")}`,
-  );
+  await chooseQueueSize(page, "full");
+  await page.goto(`${fixture("chat-send-follow")}${COURIER_BOT}`);
   await page.waitForFunction("window.__followDriver?.ready === true");
   await page.evaluate(() => {
     window.__followDriver?.open("running");
-    window.__queueBlockAppearances = 0;
-    const blockSelector =
-      '[data-testid="queued-message-rows"], [data-testid="queued-message-row"]';
-    new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.addedNodes) {
-          if (
-            node instanceof Element &&
-            (node.matches(blockSelector) ||
-              node.querySelector(blockSelector) !== null)
-          ) {
-            window.__queueBlockAppearances =
-              (window.__queueBlockAppearances ?? 0) + 1;
-          }
-        }
-      }
-    }).observe(document.body, { childList: true, subtree: true });
   });
+  await countQueueMounts(page, '[data-testid="queued-message-rows"]');
 
-  await page.getByRole("textbox").click();
-  await page.keyboard.type("ship it");
-  await page.keyboard.press("Enter");
-  await page.waitForFunction(
-    () => window.__followDriver?.lastMessageId() !== null,
-  );
-  const id =
-    (await page.evaluate(() => window.__followDriver?.lastMessageId())) ?? "";
-  expect(id).not.toBe("");
+  const id = await typeAndSend(page, "ship it");
+  const queueRow = page.getByTestId("queued-message-row");
   await nextFrames(page, 2);
+  await expect(rowOf(page, id)).toHaveCount(1);
+  await expect(queueRow).toHaveCount(0);
 
-  const steps: ReadonlyArray<() => Promise<void>> = [
-    () =>
-      page.evaluate((messageId) => {
-        window.__followDriver?.host.queueAdded(messageId);
-      }, id),
-    () =>
-      page.evaluate(() => {
-        window.__followDriver?.host.shellOutputAdded("shell-1");
-      }),
-    () =>
-      page.evaluate((messageId) => {
-        window.__followDriver?.host.queueStatus(
-          messageId,
-          "steer_requested",
-          "same_turn",
-        );
-      }, id),
-    () =>
-      page.evaluate((messageId) => {
-        window.__followDriver?.host.queueStatus(
-          messageId,
-          "steering",
-          "same_turn",
-        );
-      }, id),
-    () =>
-      page.evaluate((messageId) => {
-        window.__followDriver?.host.queueStatus(
-          messageId,
-          "injected",
-          "same_turn",
-        );
-      }, id),
-    () =>
-      page.evaluate((messageId) => {
-        window.__followDriver?.host.queueStatus(
-          messageId,
-          "fallback",
-          "next_turn",
-        );
-      }, id),
-    () => dropFromHostQueue(page),
-    () => storeOnHost(page, id),
+  // Each step with the queue rows it draws; otherwise the one copy is a bubble.
+  const steps: ReadonlyArray<readonly [() => Promise<void>, number]> = [
+    [
+      () =>
+        page.evaluate((messageId) => {
+          window.__followDriver?.host.queueAdded(messageId);
+        }, id),
+      1,
+    ],
+    [
+      () =>
+        page.evaluate(() => {
+          window.__followDriver?.host.shellOutputAdded("shell-1");
+        }),
+      1,
+    ],
+    [
+      () =>
+        page.evaluate((messageId) => {
+          window.__followDriver?.host.queueStatus(
+            messageId,
+            "steer_requested",
+            "same_turn",
+          );
+        }, id),
+      0,
+    ],
+    [
+      () =>
+        page.evaluate((messageId) => {
+          window.__followDriver?.host.queueStatus(
+            messageId,
+            "steering",
+            "same_turn",
+          );
+        }, id),
+      0,
+    ],
+    [
+      () =>
+        page.evaluate((messageId) => {
+          window.__followDriver?.host.queueStatus(
+            messageId,
+            "injected",
+            "same_turn",
+          );
+        }, id),
+      0,
+    ],
+    [
+      () =>
+        page.evaluate((messageId) => {
+          window.__followDriver?.host.queueStatus(
+            messageId,
+            "fallback",
+            "next_turn",
+          );
+        }, id),
+      1,
+    ],
+    [() => dropFromHostQueue(page), 1],
+    [() => storeOnHost(page, id), 0],
   ];
-  for (const step of steps) {
+  for (const [index, [step, queueRows]] of steps.entries()) {
     await step();
     await nextFrames(page, 2);
+    await expect(queueRow, `step ${String(index)}`).toHaveCount(queueRows);
+    await expect(
+      page.getByText("ship it"),
+      `step ${String(index)}`,
+    ).toHaveCount(1);
   }
 
   await expect(stampOf(page, id).locator("time")).toHaveCount(1);
-  await expect(page.getByText("ship it")).toBeVisible();
-  expect(await page.evaluate(() => window.__queueBlockAppearances)).toBe(0);
+  // Once when the host first holds it, and once when it is turned down.
+  expect(await queueMounts(page)).toBe(2);
 
   await page.evaluate((messageId) => {
     window.__followDriver?.host.queueStatus(messageId, "paused", "next_turn");
@@ -754,10 +830,11 @@ test("Focused view keeps the queue hidden even when the host holds a saved messa
     "paused",
   );
   await expect(rowOf(page, id).getByText("ship it")).toBeVisible();
+  // A paused message stays cancellable even where its bubble is saved.
+  await expect(queueRow).toHaveCount(1);
   await expect(
     page.getByRole("button", {
       name: /^(Pause|Resume(?: queue)?|Keep paused)$/,
     }),
   ).toHaveCount(0);
-  expect(await page.evaluate(() => window.__queueBlockAppearances)).toBe(0);
 });

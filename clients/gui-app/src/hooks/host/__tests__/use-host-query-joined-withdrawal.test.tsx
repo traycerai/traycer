@@ -60,14 +60,12 @@ type Requester = HostClient<HostRpcRegistry>;
 /** One caller's own guard: whether its answer still allows the request. */
 interface Party {
   live: boolean;
-  /** Runs the first time this party's check is asked, before it answers. */
-  onFirstCheck: (() => void) | null;
   /** Runs as this party makes its nth request, before the host sees it. */
   onCall: ((nth: number) => void) | null;
 }
 
 function partyOf(): Party {
-  return { live: true, onFirstCheck: null, onCall: null };
+  return { live: true, onCall: null };
 }
 
 function dispatchSignalOf(options: unknown): object | null {
@@ -152,12 +150,7 @@ function createRig(
     flags: { readonly resend: boolean },
   ) => {
     const client = clientOf(label, party);
-    const dispatchIsCurrent = (): boolean => {
-      const first = party.onFirstCheck;
-      party.onFirstCheck = null;
-      first?.();
-      return party.live;
-    };
+    const dispatchIsCurrent = (): boolean => party.live;
     return renderHook(
       () =>
         useHostQueryWithResponseMap({

@@ -1,9 +1,8 @@
 "use strict";
 // Builds the shell's first-party native addons and drops them beside the main
-// bundle (`dist/main/native/`). Today that is one macOS-only addon, the
-// trackpad scroll-phase monitor; every other platform has nothing to build.
+// bundle (`dist/main/native/`). Both addons are macOS-only.
 //
-// The addon is pure Node-API, so the binary built against this Node's headers
+// Each addon uses Node-API, so the binary built against this Node's headers
 // loads unchanged inside Electron (Node-API is ABI-stable across both); no
 // Electron-header download or `@electron/rebuild` step is needed. The two
 // arches are built separately and lipo'd into one universal file so the same
@@ -14,8 +13,6 @@ const os = require("node:os");
 const path = require("node:path");
 
 const desktopRoot = path.resolve(__dirname, "..");
-const addonDir = path.join(desktopRoot, "native", "trackpad-scroll-phase");
-const addonName = "trackpad_scroll_phase";
 const outputDir = path.join(desktopRoot, "dist", "main", "native");
 
 function main() {
@@ -37,6 +34,17 @@ function main() {
   )
     ? [`--nodedir=${nodePrefix}`]
     : [];
+  buildAddon(
+    "trackpad-scroll-phase",
+    "trackpad_scroll_phase",
+    nodeGypEntry,
+    headerArgs,
+  );
+  buildAddon("exit-deadline", "exit_deadline", nodeGypEntry, headerArgs);
+}
+
+function buildAddon(directory, addonName, nodeGypEntry, headerArgs) {
+  const addonDir = path.join(desktopRoot, "native", directory);
   // `rebuild` wipes the addon's build/ each time, so per-arch slices are
   // parked outside it until lipo has both.
   const sliceDir = fs.mkdtempSync(path.join(os.tmpdir(), "traycer-native-"));

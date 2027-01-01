@@ -232,11 +232,7 @@ try {
   process.exitCode = 1;
 } finally {
   client?.close();
-  // `terminateProcessTree` replaces the old `chrome.kill("SIGKILL")` plus a
-  // 300ms sleep: it takes down the whole process GROUP and verifies it is
-  // gone, so the profile below is removed from under a browser that is
-  // provably finished writing rather than one that has probably stopped -
-  // which is what the `rm` up here used to need its own `catch` for.
+  // Wait for the whole browser group to exit before removing its profile.
   if (chrome !== undefined) {
     await terminateProcessTree(chrome);
   }

@@ -130,7 +130,6 @@ function WorkItemHistoryBody(props: {
   );
 }
 
-/** A time, a dot on the line down the history, and what happened. */
 function TimelineRow(props: {
   readonly time: ReactNode;
   readonly dot: "change" | "defect" | "now";

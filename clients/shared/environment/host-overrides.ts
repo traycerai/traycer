@@ -325,19 +325,19 @@ export async function listMcpServerNames(
 ): Promise<readonly McpServerName[]> {
   const answer = await readSettings(
     cloud,
-    `${environmentPath(environmentId)}/mcp-servers`,
+    `${environmentPath(environmentId)}/mcp-servers?include=delivery`,
     [GITHUB_CONNECT_CAPABILITY],
     null,
   );
   throwIfNotReadable(answer);
-  return parseSettings(answer, authnMcpServersResponseSchema).servers.map(
-    (server) => ({
+  return parseSettings(answer, authnMcpServersResponseSchema)
+    .servers.filter((server) => !server.omittedFromComputers)
+    .map((server) => ({
       id: server.id,
       name: server.name,
       oauthDisconnected:
         server.authType === "OAUTH" &&
         !isMcpServerOAuthConnected(server) &&
         !hasMcpServerOwnCredential(server),
-    }),
-  );
+    }));
 }

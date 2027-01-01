@@ -5,14 +5,9 @@ import {
 } from "@/stores/layout/layout-editor-store";
 
 /**
- * One window at a time holds the layout editor open (L-32).
- *
- * Carried over from the editor this replaces - a 6s lease renewed on a 2s
- * heartbeat, watched through the `storage` event AND, while another window
- * holds the lease, a 2s poll, because expiry itself emits no storage event and
- * a crashed window would otherwise hold the editor shut forever. What changed is only where it is written: the
- * leaf is registered in `PERSIST_STORES`, so it is inside the module-load
- * uniqueness assertion rather than beside it.
+ * One window holds a 6s lease renewed every 2s. Watch storage events and
+ * poll every 2s while another window holds the lease, because expiry after
+ * a crash emits no event. PERSIST_STORES checks key uniqueness at load.
  */
 export const LAYOUT_EDITOR_LEASE_KEY = persistKey(STORE_KEYS.layoutEditorLease);
 
@@ -21,15 +16,10 @@ export interface LayoutEditorLease {
   readonly expiresAt: number;
 }
 
-/**
- * What every door that names the editor says while another window holds it
- * (L-32, T6): the palette's row, the chrome's menu item, the Settings button,
- * and the door's own refusal.
- */
+/** Shared by the palette, menu, Settings button and refusal on entry. */
 export const LAYOUT_EDITOR_HELD_ELSEWHERE_REASON =
   "Open in another window. Your layout is saved there.";
 
-/** How long a lease stands without a heartbeat, and how often one is sent. */
 const LEASE_TTL_MS = 6000;
 const HEARTBEAT_MS = 2000;
 
@@ -62,7 +52,6 @@ export function readLayoutEditorLease(): LayoutEditorLease | null {
   return null;
 }
 
-/** Whether ANOTHER window holds a live lease, recorded on the editor store. */
 export function refreshLayoutEditorLock(): boolean {
   const lease = readLayoutEditorLease();
   const other =

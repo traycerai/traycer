@@ -1,5 +1,10 @@
+import {
+  githubConnectorLabel,
+  githubKeyInPlan,
+} from "@/components/settings/move/connector-labels";
 import { classifyCredential } from "@traycer/protocol/environment/credential-rule";
 import {
+  MODEL_KEY_ROW_PREFIX,
   MOVE_UNSET_TEXT,
   moveNotInDestinationText,
   type MoveRow,
@@ -71,6 +76,7 @@ export type MoveReviewSection =
     }
   | {
       readonly kind: "choices";
+      readonly destination: string;
       readonly computer: string;
       readonly rows: readonly MoveReviewReplacedRow[];
     }
@@ -106,14 +112,16 @@ function isVariable(row: MoveRow): boolean {
 
 // Only authn can distinguish a missing value from a literal "Unset".
 export function choosableRows(plan: OnePlanMovePlan): MoveRow[] {
-  if (
-    plan.direction !== "local_to_personal" &&
-    plan.direction !== "team_to_personal"
-  )
-    return [];
+  const personal =
+    plan.direction === "local_to_personal" ||
+    plan.direction === "team_to_personal";
   const ids = new Set(plan.choosableRowIds);
   return plan.rows.filter(
-    (row) => row.category === "replaced" && isVariable(row) && ids.has(row.id),
+    (row) =>
+      row.category === "replaced" &&
+      (row.id.startsWith(MODEL_KEY_ROW_PREFIX) ||
+        (personal && isVariable(row))) &&
+      ids.has(row.id),
   );
 }
 
@@ -295,9 +303,36 @@ function accountAndStatus(
   rows: readonly MoveRow[],
   context: ReviewContext,
 ): string[] {
-  const lines = rows
-    .filter((row) => row.settingKind === "provider_account")
-    .map((row) => `Account: ${row.after ?? row.before ?? row.label}`);
+  const accounts = rows.filter((row) => row.settingKind === "provider_account");
+  const lines: string[] = [];
+  if (accounts.length > 0) {
+    const names = accounts.flatMap((row) => {
+      const name = row.after ?? row.before ?? row.label;
+      // Move has one joined row per provider. The source still has the
+      // individual profiles, including multiple folders with the same name.
+      if (row.category === "move") {
+        const profiles = context.snapshot?.declarative.providerAccounts?.filter(
+          (account) => account.harnessId === id,
+        );
+        if (profiles?.length) return profiles.map((account) => account.label);
+      }
+      return [name];
+    });
+    const counts = new Map<string, number>();
+    for (const name of names) counts.set(name, (counts.get(name) ?? 0) + 1);
+    const labels = [...counts]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([name, count]) => (count === 1 ? name : `${name} (${count})`));
+    // The destination supplies a single, already sorted list for gain and same.
+    const plural =
+      names.length > 1 ||
+      accounts.some(
+        (row) =>
+          (row.category === "gain" || row.category === "same") &&
+          row.after?.includes(", "),
+      );
+    lines.push(`${plural ? "Accounts" : "Account"}: ${labels.join(", ")}`);
+  }
   const enabled = rows.find((row) => row.settingKind === "provider_enabled");
   if (enabled)
     lines.push(
@@ -496,13 +531,25 @@ export function buildMoveReview(input: {
   readonly destination: MoveReviewDestination;
   readonly snapshot?: HostEffectiveSettingsSnapshot | null;
   readonly keptRowIds?: ReadonlySet<string>;
+  readonly githubLogins?: ReadonlyMap<string, string>;
 }): MoveReview {
   const { plan, hostName, sourceLabel, destination, snapshot = null } = input;
   const dn = destinationLabel(destination);
   const computer = snapshot?.hostOs === "macos" ? "this Mac" : "this computer";
   const sections: MoveReviewSection[] = [];
+  const displayRows = plan.rows.map((row) => {
+    const key = githubKeyInPlan(row);
+    return key === undefined
+      ? row
+      : {
+          ...row,
+          label: row.label.replace(key, () =>
+            githubConnectorLabel(key, input.githubLogins),
+          ),
+        };
+  });
   const rowsIn = (category: MoveRow["category"]) =>
-    plan.rows.filter((row) => row.category === category);
+    displayRows.filter((row) => row.category === category);
   for (const remote of rowsIn("remote_access")) {
     if (remote.before === remote.after && plan.direction !== "team_to_team")
       continue;
@@ -518,6 +565,7 @@ export function buildMoveReview(input: {
   if (choices.length)
     sections.push({
       kind: "choices",
+      destination: dn,
       computer,
       rows: choices.map((row) => comparison(row, snapshot)),
     });
@@ -597,7 +645,7 @@ export function buildMoveReview(input: {
   list(
     "stay",
     `Stays the same on ${computer}`,
-    plan.rows.filter(
+    displayRows.filter(
       (row) => row.category === "stay" || row.category === "same",
     ),
   );

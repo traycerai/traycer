@@ -1,5 +1,6 @@
 import {
   NEW_CONVERSATION_DRAFTS_KEY as NEW_CONVERSATION_RECORD_KEY,
+  parseStampedDraftKey,
   stampDraftKey,
   stateHasUnstampedDrafts,
   stateOwnerlessClaim,
@@ -54,6 +55,18 @@ import {
   parseBrowserAnnotationRecords,
   type BrowserAnnotationRecord,
 } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
+import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
+import {
+  phoneDraftRowKey,
+  withPhoneComposerWrite,
+} from "@/lib/persist/phone-draft-journal";
+import {
+  recordMapStorageKey,
+  recordMapStoragePrefix,
+} from "@/lib/persist/keys";
 import { registerExtraImageRootSource } from "@/lib/composer/landing-image-budget";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -61,6 +74,14 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { isJsonContent } from "@/lib/editor/prosemirror-json";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import { basePersistOptions, persistKey, STORE_KEYS } from "@/lib/persist";
+import {
+  cloudCopyVersion,
+  finishCloudDraftCopiesOf,
+  isUntouchedCloudText,
+  moveCloudDraftCopies,
+  readCloudDraftCopies,
+  type SavedNewChatDraft,
+} from "@/lib/drafts/cloud-draft-copies";
 import { mintSendableComposerDraftId } from "@/lib/drafts/draft-ids";
 import {
   continuesDraftNumbering,
@@ -343,8 +364,6 @@ function retireNewChatDraftId(draftId: string): void {
   }
 }
 
-// Merge a partial patch onto the epic's current draft (seeded from
-// EMPTY_DRAFT_PATCH on first touch). Single writer behind every `set*` reducer.
 const mergePatch = (
   prior: NewConversationModalDraftPatch,
   partial: Partial<NewConversationModalDraftPatch>,
@@ -581,7 +600,11 @@ export const useNewConversationModalStore = create<NewConversationModalStore>()(
       clearDraft: (epicId, press) => {
         const removed = get().draftPatchesByEpicId[epicId];
         const id = removed?.draftId ?? null;
-        if (id !== null) retireNewChatDraftId(id);
+        if (id !== null) {
+          retireNewChatDraftId(id);
+          const owner = isWebApp() ? currentDraftOwner() : null;
+          if (owner !== null) finishCloudDraftCopiesOf(owner, id);
+        }
         set((state) => {
           const { [epicId]: _removed, ...draftPatchesByEpicId } =
             state.draftPatchesByEpicId;
@@ -938,6 +961,236 @@ export function recordNewChatAuthoredEdit(epicId: string): void {
 }
 
 /**
+ * The account's drafts in "new agent" boxes, as the website saved them: what
+ * every tab agrees on. `null` while this tab does not hold `userId`'s.
+ */
+export function savedNewChatDrafts(
+  userId: string,
+): ReadonlyArray<SavedNewChatDraft> | null {
+  if (
+    !isWebApp() ||
+    currentDraftOwner() !== userId ||
+    !useNewConversationModalStore.persist.hasHydrated()
+  )
+    return null;
+  const prefix = recordMapStoragePrefix(
+    recordMapStorageKey(NEW_CONVERSATION_DRAFTS_KEY, userId),
+  );
+  const drafts: SavedNewChatDraft[] = [];
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index);
+    if (key?.startsWith(prefix) !== true) continue;
+    for (const [stamped, raw] of savedNewChatEntries(key)) {
+      const epicId = parseStampedDraftKey(stamped)?.key;
+      const saved =
+        epicId === undefined ? null : savedNewChatDraft(epicId, raw);
+      if (saved !== null) drafts.push(saved);
+    }
+  }
+  return drafts;
+}
+
+/** The boxes in one storage row. A row of the save queue has none. */
+function savedNewChatEntries(key: string): ReadonlyArray<[string, unknown]> {
+  try {
+    const row: unknown = JSON.parse(window.localStorage.getItem(key) ?? "null");
+    const state = isRecord(row) ? row.state : null;
+    const patches = isRecord(state) ? state.draftPatchesByEpicId : null;
+    return isRecord(patches) ? Object.entries(patches) : [];
+  } catch (error) {
+    appLogger.warn("[new-chat-draft] a stored draft could not be read", {
+      error: describeLogError(error),
+    });
+    return [];
+  }
+}
+
+function savedNewChatDraft(
+  epicId: string,
+  raw: unknown,
+): SavedNewChatDraft | null {
+  const patch = parsePersistedNewChatPatch(raw);
+  if (patch === null || patch.draftId === null || patch.content === null)
+    return null;
+  return { epicId, draftId: patch.draftId, content: patch.content, patch };
+}
+
+export function newChatBoxHasWork(
+  patch: NewConversationModalDraftPatch,
+): boolean {
+  return (
+    (patch.content !== null && !isEmptyLandingDraftContent(patch.content)) ||
+    (patch.captures?.records.length ?? 0) > 0
+  );
+}
+
+/**
+ * Whether this tab knows the saved row of task `epicId`. Nothing tells a tab
+ * that another one wrote it, and a write over a row it does not know is put
+ * aside as a second draft. `justRead`: a row without text is read, but not kept.
+ */
+function knowsNewChatRow(epicId: string, justRead: boolean): boolean {
+  const owner = currentDraftOwner();
+  if (owner === null) return false;
+  const rows = savedNewChatEntries(
+    phoneDraftRowKey(
+      NEW_CONVERSATION_DRAFTS_KEY,
+      owner,
+      "draftPatchesByEpicId",
+      stampDraftKey(owner, epicId),
+    ),
+  );
+  const held =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  const saved = parsePersistedNewChatPatch(rows.at(0)?.[1]);
+  const shown =
+    held === undefined
+      ? null
+      : parsePersistedNewChatPatch(persistedPatch(held));
+  return (
+    JSON.stringify(saved) === JSON.stringify(shown) &&
+    (justRead || (rows.length === 0) === (held === undefined))
+  );
+}
+
+/**
+ * Makes this tab show what is saved for the "new agent" box of task `epicId`.
+ * False while it cannot: a box is open, or something here is not saved yet.
+ */
+export function catchUpNewChatBox(epicId: string): boolean {
+  if (knowsNewChatRow(epicId, false)) return true;
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  if (
+    useNewConversationModalOpenStore.getState().request !== null ||
+    Object.values(draftPatchesByEpicId).some(
+      (patch) =>
+        patch !== undefined &&
+        ((patch.draftId !== null &&
+          pendingPhoneDraftWrite(patch.draftId) !== null) ||
+          (patch.content !== null &&
+            containsPendingInlineImageNode(patch.content))),
+    )
+  )
+    return false;
+  projectDraftRecord(NEW_CONVERSATION_DRAFTS_KEY, () => {
+    void useNewConversationModalStore.persist.rehydrate();
+  });
+  return knowsNewChatRow(epicId, true);
+}
+
+/** The box holds a draft from the cloud that nobody has edited since. */
+function newChatBoxShowsCopy(
+  epicId: string,
+  patch: NewConversationModalDraftPatch | undefined,
+): boolean {
+  const owner = isWebApp() ? currentDraftOwner() : null;
+  if (owner === null || patch?.generation !== 1) return false;
+  const saved = savedForm(epicId, patch);
+  return (
+    saved !== null &&
+    readCloudDraftCopies(owner).some(
+      (copy) =>
+        copy.draftId === saved.draftId &&
+        copy.savedVersion ===
+          cloudCopyVersion({
+            content: saved.content,
+            settings: saved.patch.settings,
+          }),
+    )
+  );
+}
+
+/**
+ * Takes an unedited draft from the cloud out of the box again. Its copy then
+ * waits for the box as before.
+ */
+export function putBackNewChatCopy(epicId: string): boolean {
+  const { draftPatchesByEpicId } = useNewConversationModalStore.getState();
+  if (!newChatBoxShowsCopy(epicId, draftPatchesByEpicId[epicId])) return false;
+  useNewConversationModalStore.setState((state) => {
+    const { [epicId]: _removed, ...rest } = state.draftPatchesByEpicId;
+    return { draftPatchesByEpicId: rest };
+  });
+  return true;
+}
+
+/**
+ * Whether the "new agent" box of task `epicId` can take another draft. Not
+ * while it is open and the person has just erased what was in it.
+ */
+export function newChatBoxIsFree(epicId: string): boolean {
+  const held =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  return (
+    held === undefined ||
+    (!newChatBoxHasWork(held) &&
+      (held.content === null ||
+        useNewConversationModalOpenStore.getState().request?.epicId !== epicId))
+  );
+}
+
+/**
+ * Puts a draft from the cloud in the "new agent" box of task `epicId`: an empty
+ * one, or one that still shows exactly `over`. `draftId` is a new one, so a tab
+ * that still shows the text before cannot write over it. Answers what is saved,
+ * or `null` when the box holds something else.
+ */
+export function fillNewChatBox(
+  epicId: string,
+  over: SavedNewChatDraft | null,
+  draftId: string,
+  cloud: Pick<
+    NewConversationModalDraftPatch,
+    "content" | "selection" | "settings"
+  >,
+): SavedNewChatDraft | null {
+  const held =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  const free =
+    over === null
+      ? newChatBoxIsFree(epicId)
+      : held !== undefined &&
+        held.draftId === over.draftId &&
+        pendingPhoneDraftWrite(over.draftId) === null &&
+        JSON.stringify(savedForm(epicId, held)?.content) ===
+          JSON.stringify(over.content);
+  if (!free) return null;
+  // The person erased the text of the draft that this one replaces.
+  const owner = currentDraftOwner();
+  if (over === null && owner !== null && typeof held?.draftId === "string")
+    finishCloudDraftCopiesOf(owner, held.draftId);
+  // As a projection, so that an open box shows it.
+  projectDraftRecord(NEW_CONVERSATION_DRAFTS_KEY, () => {
+    applyNewChatLocalPatch(
+      epicId,
+      {
+        draftId,
+        content: cloud.content,
+        selection: cloud.selection,
+        settings:
+          over === null
+            ? (held?.settings ?? cloud.settings)
+            : (cloud.settings ?? over.patch.settings),
+        workspace: held?.workspace ?? null,
+        captures: held?.captures,
+      },
+      true,
+    );
+  });
+  notifyDraftLocalEdit(draftId);
+  const filled =
+    useNewConversationModalStore.getState().draftPatchesByEpicId[epicId];
+  return filled === undefined ? null : savedForm(epicId, filled);
+}
+
+function savedForm(
+  epicId: string,
+  patch: NewConversationModalDraftPatch,
+): SavedNewChatDraft | null {
+  return savedNewChatDraft(epicId, persistedPatch(patch));
+}
+
+/**
  * Call it before main is asked to put a message back: main decides by the
  * draft it holds, and the last keys and picks here may not be in it. This
  * window can still show the draft the message left in, `sentDraftId`, which
@@ -968,7 +1221,6 @@ function persistedPatch(
       patch.settings === null
         ? null
         : chatRunSettingsSchemaPreUltracode.parse(patch.settings),
-    // Fourth seam of the same class: the caret travels with the strip.
     // `selection` is persisted here so a focus round-trip can restore it, and
     // a removed pending image node shifts every position after it.
     ...(patch.content === null
@@ -1457,21 +1709,25 @@ function applyNewChatHostDocumentChecked(
   const current =
     useNewConversationModalStore.getState().draftPatchesByEpicId[epicId] ??
     EMPTY_DRAFT_PATCH;
+  // The website's unedited draft from the cloud also gives way: its copy waits
+  // in the cloud for the box, so no text is lost.
   if (
     current.draftId !== null &&
-    !givesWayToDraft({ ...current, draftId: current.draftId }, document)
+    !givesWayToDraft({ ...current, draftId: current.draftId }, document) &&
+    !newChatBoxShowsCopy(epicId, current)
   )
     return false;
   if (isOlderNewChatHostRevision(current, document)) return false;
   if (isEmptyBesideText(current, document)) return false;
   // A dirty row keeps its text, so the incoming document's image hashes
   // stay unrooted. Report that only its identity was applied.
-  const contentLands = current.generation <= current.syncedGeneration;
+  const contentLands = newChatDocumentLands(epicId, current, document.draftId);
   const identity = newChatHostIdentity(current, document);
   const sameIdentity = sameNewChatHostIdentity(current, identity);
   if (!contentLands) {
     if (!sameIdentity) {
-      useNewConversationModalStore.setState((state) => ({
+      moveWebsiteCloudCopy(current.draftId, document.draftId, epicId);
+      setFromComputer((state) => ({
         draftPatchesByEpicId: {
           ...state.draftPatchesByEpicId,
           [epicId]: { ...current, ...identity },
@@ -1495,7 +1751,7 @@ function applyNewChatHostDocumentChecked(
     unchangedNewChatHostCopy(current, base, sameIdentity, document)
   )
     return true;
-  useNewConversationModalStore.setState((state) => ({
+  setFromComputer((state) => ({
     draftPatchesByEpicId: {
       ...state.draftPatchesByEpicId,
       [epicId]: {
@@ -1516,6 +1772,41 @@ function applyNewChatHostDocumentChecked(
     },
   }));
   return true;
+}
+
+/** Saved as the computer's, so it never counts as what the person typed here. */
+function setFromComputer(
+  update: (
+    state: NewConversationModalStore,
+  ) => Partial<NewConversationModalStore>,
+): void {
+  withPhoneComposerWrite("host", () =>
+    useNewConversationModalStore.setState(update),
+  );
+}
+
+/** The website's cloud copy follows its draft to the computer's id. */
+function moveWebsiteCloudCopy(
+  from: string | null,
+  to: string,
+  taskId: string,
+): void {
+  const owner = isWebApp() ? currentDraftOwner() : null;
+  if (owner !== null && from !== null)
+    moveCloudDraftCopies(owner, from, { draftId: to, taskId });
+}
+
+/** Not over text that is only here. */
+function newChatDocumentLands(
+  epicId: string,
+  current: NewConversationModalDraftPatch,
+  draftId: string,
+): boolean {
+  return (
+    current.generation <= current.syncedGeneration ||
+    // An unedited draft from the cloud makes way for the computer's own.
+    (current.draftId !== draftId && newChatBoxShowsCopy(epicId, current))
+  );
 }
 
 type NewChatHostDocument = Extract<DraftDocument, { kind: "new-chat" }> &
@@ -1660,6 +1951,20 @@ export function applyNewChatHostDelete(draftId: string): void {
   sendDraftRemoval(found.epicId);
 }
 
+function boxHoldsUntouchedCloudText({
+  draftId,
+  content,
+  settings,
+}: NewConversationModalDraftPatch): boolean {
+  const owner = isWebApp() ? currentDraftOwner() : null;
+  return (
+    owner !== null &&
+    draftId !== null &&
+    content !== null &&
+    isUntouchedCloudText(owner, { id: draftId, content, settings })
+  );
+}
+
 export function collectNewChatDirtyWrites(): ReadonlyArray<{
   readonly epicId: string;
   readonly patch: NewConversationModalDraftPatch;
@@ -1683,6 +1988,7 @@ export function collectNewChatDirtyWrites(): ReadonlyArray<{
     ) {
       continue;
     }
+    if (boxHoldsUntouchedCloudText(patch)) continue;
     out.push({ epicId, patch });
   }
   return out;

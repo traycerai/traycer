@@ -1,4 +1,8 @@
 import { type ReactNode } from "react";
+import {
+  type ClientCompatibilityRequirement,
+  hostReleaseChannelAllowsRcRecovery,
+} from "@traycer/protocol/framework/index";
 import { isValidHostVersion } from "@traycer/protocol/host/version-order";
 import { MINIMUM_HOST_VERSION } from "@traycer-clients/shared/host-client/minimum-host-version";
 import {
@@ -20,6 +24,7 @@ import {
 } from "@/components/host/client-update-required-action";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { getClientAppVersion } from "@/lib/app-version";
+import { isWebApp } from "@/lib/mobile-app";
 import { cn } from "@/lib/utils";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 import { usePressStartActivation } from "@/lib/host/press-start-activation";
@@ -31,6 +36,7 @@ import {
   type WindowNarrationVariant,
 } from "@/lib/host/window-narration";
 import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import {
   hostIsNotBehindClient,
@@ -38,16 +44,10 @@ import {
 } from "@/lib/host/version-skew-copy";
 
 /**
- * THE window narrator (M5): one global surface for the two facts that
- * belong to the window scope - nothing can serve it, or nothing has served it
- * yet.
- *
- * It replaces a layered set of full-screen cards that each owned a slice of
- * the same story. What must not come back: this surface never narrates a
- * switch, a degraded probe, or a single host's outage while another works.
- * Those belong to the surface chip, the tile banner and the toast
- * respectively, and a window-wide modal saying them is the noise this epic
- * deletes.
+ * The window narrator covers startup, an unavailable fleet and blocking
+ * states that need a person's attention. Switches, degraded probes and a
+ * single outage while another host works belong to the surface chip,
+ * tile banner and toast respectively.
  *
  * TWO PRESENTATIONS, one narrator. A start in progress draws neither. A state
  * that needs an answer before the window has ever had a ready host, and the ∅
@@ -102,6 +102,19 @@ export interface WindowHostModalProps {
   readonly settingsEmphasis: "button" | "link";
 }
 
+function windowTitleClass(
+  variant: WindowNarrationVariant,
+  copy: WindowHostModalCopy,
+): string {
+  return cn(
+    "font-heading text-lg leading-none font-medium",
+    variant.kind === "update-host" &&
+      variant.detail.code === "older-host" &&
+      copy.stopped === undefined &&
+      "wrap-anywhere",
+  );
+}
+
 export function WindowHostModal(props: WindowHostModalProps): ReactNode {
   const copy = useWindowHostCopy(props);
   const surfaceRef = useDialogSurfaceRef<HTMLDivElement>(null);
@@ -115,7 +128,7 @@ export function WindowHostModal(props: WindowHostModalProps): ReactNode {
       <DialogPrimitive.Title
         data-slot="dialog-title"
         data-testid="window-host-modal-title"
-        className="font-heading text-lg leading-none font-medium"
+        className={windowTitleClass(props.variant, copy)}
       >
         {copy.title}
       </DialogPrimitive.Title>
@@ -207,7 +220,7 @@ export function WindowHostStartupCard(props: WindowHostModalProps): ReactNode {
             <div className="flex flex-col gap-2">
               <h2
                 data-testid="window-host-startup-card-title"
-                className="font-heading text-lg leading-none font-medium"
+                className={windowTitleClass(props.variant, copy)}
               >
                 {copy.title}
               </h2>
@@ -256,8 +269,7 @@ function NarrationActions(
      * `center` for the startup card, whose whole column is centred; `end` for
      * the dialog, which keeps the conventional right-aligned footer under its
      * left-aligned title and description. The row must follow the surface it
-     * sits in - a right-aligned row inside a centred card is the mismatch the
-     * user reported as "this alignment is bad".
+     * sits in.
      */
     readonly align: "center" | "end";
   },
@@ -446,6 +458,13 @@ function IncompatibleDetail(props: {
   >;
 }): ReactNode {
   const { detail } = props.variant;
+  const showReason = detail.code !== "older-host";
+  if (
+    !showReason &&
+    detail.hostVersion === null &&
+    detail.minSupportedVersion === null
+  )
+    return null;
   return (
     <div
       // align-ok: a labelled version list inside its own fill - the labels
@@ -461,7 +480,9 @@ function IncompatibleDetail(props: {
       {detail.minSupportedVersion === null ? null : (
         <span>Minimum supported: {detail.minSupportedVersion}</span>
       )}
-      <span className="break-words">Reason: {detail.code}</span>
+      {showReason ? (
+        <span className="break-words">Reason: {detail.code}</span>
+      ) : null}
     </div>
   );
 }
@@ -532,6 +553,11 @@ function useWindowHostCopy({
   cause,
 }: WindowHostModalProps): WindowHostModalCopy {
   const localHostId = useReactiveLocalHostId();
+  const olderHost = useHostDirectoryEntry(
+    variant.kind === "update-host" && variant.detail.code === "older-host"
+      ? variant.hostId
+      : null,
+  );
   const failure = useHostStartFailure();
   if (
     variant.kind === "update-host" &&
@@ -561,7 +587,12 @@ function useWindowHostCopy({
       },
     };
   }
-  return modalCopy(variant, cause, localHostId);
+  return modalCopy(
+    variant,
+    cause,
+    localHostId,
+    olderHost?.label.trim() ?? null,
+  );
 }
 
 interface WindowHostModalCopy {
@@ -583,36 +614,23 @@ interface WindowHostModalCopy {
  * any host" and "the versions disagree" into one title is what sends triage
  * after a network outage that is not happening.
  *
- * CODE LINEAGE, for anyone grepping an old report: `HOST_NONE_USABLE` and
- * `HOST_COLD_START_FAILED` are the successors to the retired
- * `HOST_NONE_DIALABLE` / `HOST_SELECTED_UNREACHABLE` pair. The distinction is
- * KEPT but re-cut — the old pair branched on `anyHostDialable`, a directory
- * fact this redesign retires, and the new pair branches on CAUSE, which is the
- * lease vocabulary every status surface now derives from. Two codes before,
- * two codes after: "nothing can serve this window" versus "nothing has served
- * it yet". `HOST_INCOMPATIBLE` is unchanged in meaning and simply reached from
- * here now.
+ * Older reports split HOST_NONE_DIALABLE and HOST_SELECTED_UNREACHABLE by
+ * dialability. HOST_NONE_USABLE and HOST_COLD_START_FAILED distinguish the
+ * cause instead. HOST_INCOMPATIBLE retains its meaning.
  */
 function modalCopy(
   variant: WindowNarrationVariant,
   cause: WindowNarrationCause,
   localHostId: string | null,
+  olderHostLabel: string | null,
 ): WindowHostModalCopy {
   if (isDoorStateCoverVariant(variant)) {
     return { ...doorCoverCopy(variant), report: null };
   }
   if (variant.kind === "update-client") {
-    const { requirement } = variant;
     return {
       title: "Update Traycer to continue",
-      // Two bodies, split on whether the host could identify what this app is
-      // running. Naming the observed version is what makes the instruction
-      // checkable ("am I on 1.1.10?"); when the host could not read it, saying
-      // so is more honest than a sentence with a blank in it.
-      description:
-        requirement.observedClientAppVersion === null
-          ? "This Traycer installation is too old to identify a compatible generation. Install the latest Traycer app."
-          : `This host needs a newer Traycer generation. You are running ${requirement.observedClientAppVersion}; install the latest version.`,
+      description: clientUpdateDescription(variant.requirement),
       report: {
         title: "Traycer app update required",
         message:
@@ -629,12 +647,29 @@ function modalCopy(
     };
   }
   if (variant.kind === "update-host") {
+    const skew = hostUpdateSkew(variant.detail, getClientAppVersion());
+    if (skew.direction === "client-outdated") {
+      return {
+        title: skew.title,
+        description: `${skew.action} to continue. Your agents and history are untouched.`,
+        report: {
+          title: "Traycer app update required",
+          message: "The Traycer app requires an update.",
+          code: "HOST_INCOMPATIBLE",
+        },
+      };
+    }
+    const olderHost = variant.detail.code === "older-host";
+    const remoteComputer =
+      olderHostLabel && olderHostLabel !== variant.hostId
+        ? olderHostLabel
+        : "that computer";
+    const olderHostTitle =
+      variant.hostId === localHostId
+        ? "Update Traycer on this computer"
+        : `Update Traycer on ${remoteComputer}`;
     return {
-      // Direction-aware, from the same helper the compat card used, so the two
-      // cannot drift while both exist: above the support floor an
-      // incompatibility is a bug rather than routine drift, and the copy names
-      // the leg the handshake says is behind rather than a generic fatal.
-      title: hostUpdateSkew(variant.detail, getClientAppVersion()).title,
+      title: olderHost ? olderHostTitle : skew.title,
       description:
         variant.hostId === localHostId
           ? "Traycer Host is running a version this app can't talk to. Update the host to continue - your agents and history are untouched."
@@ -679,4 +714,18 @@ function modalCopy(
       code: "HOST_NONE_USABLE",
     },
   };
+}
+
+function clientUpdateDescription(
+  requirement: ClientCompatibilityRequirement,
+): string {
+  if (isWebApp()) {
+    return hostReleaseChannelAllowsRcRecovery(requirement.hostReleaseChannel)
+      ? "This computer needs a newer preview of Traycer."
+      : "This computer needs a newer version of Traycer. Reload the page to get it.";
+  }
+  const observedVersion = requirement.observedClientAppVersion;
+  return observedVersion === null
+    ? "This Traycer installation is too old to identify a compatible generation. Install the latest Traycer app."
+    : `This host needs a newer Traycer generation. You are running ${observedVersion}; install the latest version.`;
 }

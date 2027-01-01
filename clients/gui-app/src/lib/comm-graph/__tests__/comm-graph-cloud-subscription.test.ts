@@ -90,11 +90,8 @@ const KNOWN_RELAYS = {
 };
 
 /**
- * Every pre-existing case in this file was written against a manager that
- * published synchronously on every applied row - a zero data-commit window
- * keeps that shape, so these cases stay a proof about the merge and the relay
- * bookkeeping, not about the coalescing window, which gets its own describe
- * block below with a real window and fake timers.
+ * A zero commit window isolates merge and relay bookkeeping. The coalescing
+ * tests use a real window with fake timers.
  */
 function synchronousManager(
   epicId: string,
@@ -581,10 +578,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
 
     handlers.onStatus("reconnecting");
 
-    // The manager holds no local plane to fall back to, and never has since
-    // `selectCommGraphAuthoritativeSnapshot` was removed - the retained cloud
-    // rows are the only history there is, and a transient relay status must
-    // not touch them.
+    // Cloud rows are the only history, so retain them across relay outages.
     expect(manager.getSnapshot().events.map((event) => event.eventId)).toEqual([
       "cloud-only",
     ]);
@@ -1071,10 +1065,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
           feeds: KNOWN_RELAYS.feeds,
         });
 
-        // Falsification: delete the
-        // `!nextHostIds.includes(incumbentHostId) || changedHostIds.has(incumbentHostId)`
-        // condition guarding `closeCurrent()` in `reconcileRelays` (e.g.
-        // always close) and this reddens.
         expect(tracked.closeSpyFor("relay-a")).not.toHaveBeenCalled();
         expect(tracked.opens).toHaveLength(1);
         expect(vi.getTimerCount()).toBe(0);
@@ -1122,7 +1112,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
         "relay-a",
       ]);
 
-      // relay-b's own readiness key changes; relay-a's is untouched.
       manager.reconcileRelays({
         hostIds: ["relay-b", "relay-a"],
         readinessKeys: new Map([
@@ -1144,11 +1133,8 @@ describe("CommGraphCloudSubscriptionManager", () => {
       rejectRelayB = false;
       opens[1].handlers.onStatus("unreachable");
 
-      // Falsification: delete the per-changed-host
-      // `rejectedRelayHostIds.delete(hostId)` / `unsupportedRelayHostIds.delete(hostId)`
-      // loop in `reconcileRelays` and this reddens - relay-b stays rejected
-      // forever, so `openNextRelay` finds no candidate and no third request is
-      // ever issued.
+      // Clear rejection and unsupported verdicts on readiness changes so
+      // relay-b is eligible when relay-a fails in this dial cycle.
       expect(closeSpies.get("relay-a")).toHaveBeenCalledTimes(1);
       expect(opens.map((request) => request.hostId)).toEqual([
         "relay-b",
@@ -1183,10 +1169,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
         feeds: KNOWN_RELAYS.feeds,
       });
 
-      // Falsification: drop the `changedHostIds.has(incumbentHostId)`
-      // disjunct from the incumbent close condition in `reconcileRelays` and
-      // this reddens - the reopen never happens, so the new head of the list
-      // (relay-ahead) is never dialed.
+      // The changed incumbent must close before relay-ahead can take over.
       expect(tracked.opens.map((request) => request.hostId)).toEqual([
         "relay-incumbent",
         "relay-ahead",
@@ -1278,12 +1261,8 @@ describe("CommGraphCloudSubscriptionManager", () => {
       // unsupported inside THIS reconcile - is never retried.
       opens[2].handlers.onStatus("unreachable");
 
-      // Falsification: move the per-changed-host verdict-clearing loop in
-      // `reconcileRelays` to run AFTER `this.openNextRelay()` instead of
-      // before, and this reddens - relay-new's synchronous `unsupported`
-      // verdict (set during that same `openNextRelay()` call) would then be
-      // wiped by the same reconcile's own clearing pass, so relay-new
-      // becomes a candidate again and gets redialed here.
+      // Clear stale verdicts before openNextRelay. Clearing afterwards would
+      // erase relay-new's synchronous rejection and allow another dial.
       expect(opens).toHaveLength(3);
     });
 
@@ -1352,13 +1331,8 @@ describe("CommGraphCloudSubscriptionManager", () => {
         // ORIGINAL deadline. Nothing has fired.
         expect(tracked.opens).toHaveLength(1);
 
-        // Falsification: remove the `this.reconnectingFailoverTimer !== null`
-        // early-return guard in `scheduleReconnectingFailover` and this
-        // reddens at the FIRST `getTimerCount()` after the reorder, with 2
-        // rather than 1. The guard's absence does not restart the existing
-        // deadline - nothing clears it - it ADDS a second timer beside it, so
-        // each later reconcile leaves another one armed and the host is
-        // failed over from a deadline the budget never accounted for.
+        // Without the existing-timer guard, reconciling a reorder with an
+        // eligible alternative can add a deadline alongside the first.
         vi.advanceTimersByTime(1);
         expect(tracked.opens.map((request) => request.hostId)).toEqual([
           "relay-a",
@@ -1417,8 +1391,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
         // retryable alternative: no deadline armed.
         expect(vi.getTimerCount()).toBe(0);
 
-        // relay-b's own readiness key changes; relay-a's incumbent key does
-        // not, so it stays put.
         manager.reconcileRelays({
           hostIds: ["relay-b", "relay-a"],
           readinessKeys: new Map([
@@ -1428,10 +1400,8 @@ describe("CommGraphCloudSubscriptionManager", () => {
           feeds: KNOWN_RELAYS.feeds,
         });
 
-        // Falsification: drop the trailing `scheduleReconnectingFailover`
-        // call in `reconcileRelays` and this reddens - clearing relay-b's
-        // verdict would make it a valid alternative, but nothing would ever
-        // arm the deadline to fail over to it.
+        // Clearing relay-b's verdict makes it eligible. Reconciliation still
+        // needs to schedule failover.
         expect(vi.getTimerCount()).toBe(1);
         expect(closeSpies.get("relay-a")).not.toHaveBeenCalled();
         expect(opens).toHaveLength(2);
@@ -1657,9 +1627,6 @@ describe("CommGraphCloudSubscriptionManager", () => {
   });
 
   describe("coalesced data commits", () => {
-    // Constructed DIRECTLY with a real window - everything else in this file
-    // goes through `synchronousManager` so its cases stay a proof about the
-    // merge and the relay bookkeeping, never about coalescing timing.
     const WINDOW_MS = 80;
 
     beforeEach(() => {
@@ -1920,10 +1887,7 @@ describe("CommGraphCloudSubscriptionManager", () => {
     });
 
     it("a frame that prunes rows publishes at once, inside an open window", async () => {
-      // `setUp()` wires the manager with `() => undefined` as `onRowsPruned`,
-      // so this case builds the manager the same way `setUp()` does but with
-      // a recording callback instead - the smaller diff, since no other case
-      // in this block needs the pruned keys back.
+      // Build the manager here because setUp discards the pruned keys.
       const recorded = recordedOpener();
       const prunedRowKeyBatches: ReadonlySet<string>[] = [];
       const manager = new CommGraphCloudSubscriptionManager(

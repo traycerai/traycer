@@ -4,9 +4,7 @@
  *
  * The same shape as `isProviderSignedOutCatalogError`, and for the same
  * reason: the host raises this as the generic RPC error, so the MESSAGE is
- * the only discriminator. A dedicated `RPC_ERROR_CODES` member would be a
- * `@traycer/protocol` export, which would make this renderer's fix wait on an
- * OSS merge and a submodule pin bump for one sentence.
+ * the only discriminator.
  *
  * Unlike that helper, the contract cannot be a shared protocol function -
  * the producer is host-local (`traycer-host/src/domain/providers/
@@ -21,7 +19,6 @@
 export const PROVIDER_SETTINGS_UNREADABLE_MESSAGE_PREFIX =
   "Provider settings could not be read";
 
-/** What the panel shows instead of the generic load-failure card - the host is fine, the file is not. */
 /** The Providers list could not be read, for any other reason. */
 export const PROVIDER_STATE_UNREADABLE_COPY = "Couldn't load provider state.";
 

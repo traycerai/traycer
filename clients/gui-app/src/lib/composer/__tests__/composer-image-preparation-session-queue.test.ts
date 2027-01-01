@@ -1,15 +1,7 @@
-/**
- * `createComposerImagePreparationSession`'s queue: the session-level
- * mechanism behind the structured-paste concurrency fix. Every call site
- * (structured paste's per-node background jobs, remount re-entry, a chat
- * composer's rapid double-paste) launches `prepare` calls synchronously and
- * without awaiting one another - the queue is what turns that into "one
- * decoded bitmap alive at a time" for a given session. Higher-level proof
- * that call sites actually route through it lives in
- * `landing-paste-lifecycle.test.tsx` (structured paste + remount) and
- * `composer-paste-preparation.test.tsx` (chat composer double-paste); this
- * file pins the mechanism itself, directly against the session.
- */
+// Callers start preparations without waiting for prior calls to finish.
+// The queue must keep at most one decoded bitmap alive per
+// session. See landing-paste-lifecycle.test.tsx for structured paste and
+// remounts, and composer-paste-preparation.test.tsx for chat double-paste.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createComposerImagePreparationSession } from "@/lib/composer/composer-image-preparation";
@@ -230,9 +222,7 @@ describe("createComposerImagePreparationSession - the queue", () => {
     });
 
     await expect(promiseA).rejects.toThrow(/could not be decoded/);
-    // B is NOT rejected by A's failure - the tail tracks settlement only, so
-    // one caller's rejection releases the queue without propagating into the
-    // next caller's own promise.
+    // The queue tail tracks settlement so B cannot inherit A's rejection.
     const preparedB = await promiseB;
     expect(preparedB.fileName).toBe("succeeds.png");
     expect(preparedB.step).toBe("verbatim");

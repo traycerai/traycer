@@ -1,14 +1,9 @@
-/**
- * The peer-task stand-in node: drawn on the canvas for a cross-task message's
- * foreign endpoint (see `commGraphPeerTaskStubs`), and its own rendering as a
- * `CommGraphAgentNodeView` variant.
- *
- * Split from `comm-graph-viewport.test.tsx` because the node-level cases need
- * a different mock set (`@tanstack/react-router`, `@/lib/epic-selectors`,
- * `@/lib/tab-navigation`) than the canvas-level ones need.
- */
+// Peer-task tests use different selector mocks from the canvas tests
+// and also need router and tab navigation mocks.
 const reactFlowMock = vi.hoisted(() => vi.fn((_props: unknown) => null));
-const registerFindAdapterMock = vi.hoisted(() => vi.fn());
+const registerFindAdapterMock = vi.hoisted(() =>
+  vi.fn<(adapter: TileFindAdapter) => void>(),
+);
 const navigateMock = vi.hoisted(() => vi.fn());
 const navigateToTabIntentMock = vi.hoisted(() => vi.fn());
 const openOrFocusEpicIntentMock = vi.hoisted(() =>
@@ -37,7 +32,8 @@ vi.mock("@/components/epic-canvas/tile-find/tile-find-adapter-context", () => ({
   useRegisterTileFindAdapter: registerFindAdapterMock,
 }));
 
-vi.mock("@/lib/epic-selectors", () => ({
+vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/epic-selectors")>()),
   useEpicAgentActivityTiers: () => new Map(),
   useRegisteredEpicTitle: useRegisteredEpicTitleMock,
   useEpicNodeHostId: () => null,
@@ -83,6 +79,9 @@ import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import type { CommGraphTimeCursor } from "@/lib/comm-graph/comm-graph-timeline";
 import { DEFAULT_COMM_GRAPH_VIEW } from "@/stores/epics/canvas/tile-schema/comm-graph-tile";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { TileFindAdapter } from "@/stores/tile-find";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import { newEmptyEpicSession } from "@/stores/epics/open-epic/test-support/empty-epic-session";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
 const AGENT: CommGraphAgentNode = {
@@ -238,6 +237,29 @@ afterEach(() => {
 });
 
 describe("CommGraphCanvas peer-task stand-in", () => {
+  it("finds a registered peer by its title and drops the id fallback", async () => {
+    const { handle } = newEmptyEpicSession(PEER_EPIC_ID, "host-1");
+    try {
+      useRegisteredEpicTitleMock.mockReturnValue(
+        handle.store.getState().epic.title,
+      );
+      renderCanvas([CROSS_TASK_EVENT]);
+      const adapter = registerFindAdapterMock.mock.lastCall?.[0];
+      if (adapter === undefined)
+        throw new Error("Find adapter was not registered");
+      await act(() =>
+        adapter.search({ requestId: 1, query: "Epic test", matchCase: false }),
+      );
+      expect(adapter.getSnapshot().activeUnitId).toBe(STAND_IN_ID);
+      await act(() =>
+        adapter.search({ requestId: 2, query: "epic-pee", matchCase: false }),
+      );
+      expect(adapter.getSnapshot().total).toBe(0);
+    } finally {
+      getOpenEpicRegistry().releaseMounted(PEER_EPIC_ID);
+    }
+  });
+
   it("draws a stand-in node and an edge for a cross-task row's foreign endpoint", () => {
     renderCanvas([CROSS_TASK_EVENT, SAME_TASK_EVENT]);
 

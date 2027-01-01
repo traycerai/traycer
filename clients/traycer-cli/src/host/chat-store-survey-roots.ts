@@ -14,12 +14,6 @@
  *
  * ## The rule, and why it is the repo's existing doctrine
  *
- * `store/paths.ts` already settled this shape for a sibling probe, in
- * `hostDevIdentityPoolRoot`'s docblock: *"Read for EXISTENCE only. What it can
- * establish is narrow and negative: with no pool on this machine, no host here
- * can have an overridden identity home, so the default one is the only one and
- * silence is honest."* This applies the same reading:
- *
  * - **production** is exactly one root. The pool lives under `host/dev`, so it
  *   cannot hold production stores, and the shipped path stays a single-root
  *   walk that behaves byte-for-byte as it did before this existed.
@@ -136,12 +130,8 @@ export async function resolveChatStoreSurveyRoots(
       enumerationFailed = true;
       continue;
     }
-    // A LINK is not silently skipped, and this is the one entry class where
-    // skipping would be wrong in both directions: followed, it could point the
-    // survey at a tree that is not an identity home; ignored, it could hide
-    // one that is. The survey cannot say which, and "cannot say" is exactly
-    // what `enumerationFailed` means. Same rule as a linked epic directory,
-    // for the same reason.
+    // Following a symlink could include an unrelated tree. Skipping it could
+    // hide an identity home, just as a linked epic directory can hide stores.
     if (entry.isSymbolicLink()) {
       enumerationFailed = true;
       continue;

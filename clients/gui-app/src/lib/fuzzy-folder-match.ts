@@ -45,7 +45,7 @@ export function fuzzyMatchNames<T>(
       tier: FUZZY_TIER_PREFIX,
     }));
   }
-  const folded = query.toLowerCase();
+  const folded = foldAligned(query);
   const scored: Array<{
     readonly match: FuzzyMatch<T>;
     readonly span: number;
@@ -96,7 +96,8 @@ function foldAligned(name: string): string {
       folded += lower + character.slice(lower.length);
     }
   }
-  return folded;
+  // Final sigma and medial sigma are the same letter for matching.
+  return folded.replaceAll("ς", "σ");
 }
 
 function matchName(name: string, foldedQuery: string): NameMatch | null {
@@ -134,9 +135,6 @@ function matchSubsequence(
   folded: string,
   foldedQuery: string,
 ): NameMatch | null {
-  // The caller answers an empty query before ranking, so this is a guard on
-  // the type rather than a reachable state.
-  if (foldedQuery.length === 0) return null;
   const firstCharacter = foldedQuery[0];
   let best: NameMatch | null = null;
   for (let start = 0; start < folded.length; start += 1) {
@@ -169,7 +167,6 @@ function matchSubsequenceFrom(
     }
     cursor = found + 1;
   }
-  if (ranges.length === 0) return null;
   const first = ranges[0];
   const final = ranges[ranges.length - 1];
   return {

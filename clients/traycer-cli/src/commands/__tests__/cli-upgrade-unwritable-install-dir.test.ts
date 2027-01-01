@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -15,13 +16,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CliVersionsManifest } from "../../registry/cli-versions";
 import type { HostPlatformKey } from "../../registry/types";
 
-// `buildCliUpgradeCommand` used to fall back to staging in
-// `mktemp(tmpdir())` when the install directory wasn't writable, then
-// download a full binary before discovering publication couldn't
-// possibly succeed (atomic publish means creating a file NEXT TO the
-// live binary) - leaking a downloaded executable and a temp dir on
-// every retry. The fix refuses immediately after resolving the asset,
-// BEFORE any download, with `E_CLI_UPGRADE_REPLACE_FAILED`.
+// Atomic publication must create a file beside the live binary.
+// Refuse before downloading so retries cannot leak staged executables.
 //
 // `fetchCliVersions` and `downloadToFile` are mocked to avoid the
 // network (and so the test can assert `downloadToFile` was never
@@ -32,6 +28,11 @@ const mocks = vi.hoisted(() => ({
   versionsManifest: null as CliVersionsManifest | null,
   downloadCalls: [] as Array<{ url: string; destPath: string }>,
   downloadContent: "staged-cli-bytes",
+}));
+
+vi.mock("node:crypto", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("node:crypto")>()),
+  randomUUID: () => "probe-id",
 }));
 
 vi.mock("../../registry/cli-versions", async (importOriginal) => {
@@ -88,8 +89,7 @@ vi.mock("node:os", async (importOriginal) => {
 
 import type { CommandContext } from "../../runner/runner";
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function fakeCtx(): CommandContext {
@@ -181,8 +181,7 @@ describe("buildCliUpgradeCommand refuses an unwritable install dir before downlo
       join(tmpdir(), "traycer-cli-upgrade-unwritable-test-"),
     );
     osHome.current = workHome;
-    process.env.HOME = workHome;
-    process.env.USERPROFILE = workHome;
+    restoreHome = useHome(workHome);
     vi.resetModules();
     mocks.versionsManifest = null;
     mocks.downloadCalls = [];
@@ -190,16 +189,7 @@ describe("buildCliUpgradeCommand refuses an unwritable install dir before downlo
   });
 
   afterEach(() => {
-    if (ORIGINAL_HOME === undefined) {
-      delete process.env.HOME;
-    } else {
-      process.env.HOME = ORIGINAL_HOME;
-    }
-    if (ORIGINAL_USERPROFILE === undefined) {
-      delete process.env.USERPROFILE;
-    } else {
-      process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-    }
+    restoreHome?.();
     rmSync(workHome, { recursive: true, force: true });
     vi.restoreAllMocks();
   });
@@ -268,7 +258,7 @@ describe("buildCliUpgradeCommand refuses an unwritable install dir before downlo
     },
   );
 
-  it("positive control: a writable install dir still upgrades", async () => {
+  async function prepareWritableInstall() {
     const installDir = join(workHome, "bin");
     mkdirSync(installDir, { recursive: true });
     const liveBinaryPath = join(installDir, "traycer");
@@ -285,6 +275,34 @@ describe("buildCliUpgradeCommand refuses an unwritable install dir before downlo
     mocks.versionsManifest = await makeVersionsManifest(platformKey);
 
     const { buildCliUpgradeCommand } = await import("../cli-upgrade");
+    return { installDir, liveBinaryPath, buildCliUpgradeCommand };
+  }
+
+  it("leaves an existing file at the probe path intact", async () => {
+    const { installDir, buildCliUpgradeCommand } =
+      await prepareWritableInstall();
+    const probe = join(installDir, `.traycer-upgrade-probe-${process.pid}`);
+    const occupied = [probe, `${probe}-probe-id`];
+    for (const path of occupied) writeFileSync(path, "keep me");
+
+    const upgrade = buildCliUpgradeCommand({
+      dryRun: false,
+      targetVersion: null,
+      allowDowngrade: false,
+    });
+    const { CLI_ERROR_CODES } = await import("../../runner/errors");
+    await expect.soft(upgrade(fakeCtx())).rejects.toMatchObject({
+      code: CLI_ERROR_CODES.CLI_UPGRADE_REPLACE_FAILED,
+    });
+    for (const path of occupied) {
+      expect(readFileSync(path, "utf8")).toBe("keep me");
+    }
+    expect(mocks.downloadCalls).toEqual([]);
+  });
+
+  it("positive control: a writable install dir still upgrades", async () => {
+    const { liveBinaryPath, buildCliUpgradeCommand } =
+      await prepareWritableInstall();
     const result = await buildCliUpgradeCommand({
       dryRun: false,
       targetVersion: null,

@@ -1,12 +1,8 @@
 /**
- * Pre-flight round-trip test for the V200 epic on-disk record.
- *
- * Seeds a representative live V200 epic Yjs root map in its post-artifact-room
- * cutover shape - a single `artifacts` map (plus matching
- * `deletedArtifacts`) where every entry is metadata-only and references
- * its body artifactRoom via `artifactRoomId`. Body content lives in separate artifact-rooms
- * keyed off `artifact-body:{artifactId}` and is intentionally not part of
- * this round-trip.
+ * Round-trip a unified Yjs root against the latest epic record. Seed the
+ * `artifacts` and `deletedArtifacts` maps with metadata. The seeded live
+ * entries point via `artifactRoomId` to separate rooms, so their
+ * `artifact-body:{artifactId}` fragments stay outside this round-trip.
  *
  * Materializes the seeded root via the same plain-JS walk that cloud sync
  * uses (`toObject(rootMap)`) and asserts the result parses against
@@ -49,7 +45,7 @@ function toPlainObject(map: Y.Map<unknown>): Record<string, unknown> {
 }
 
 // ---- Fixture builder -------------------------------------------------- //
-// Seeds the unified V200 shape: one `artifacts` Y.Map keyed by id, with
+// Seed one unified `artifacts` Y.Map keyed by id, with
 // every entry carrying a `kind` discriminator and a `artifactRoomId` pointing
 // at the body artifactRoom (the body fragment itself lives outside the root doc).
 
@@ -197,14 +193,7 @@ describe("epic V200 Yjs → JSON → protocol round-trip (metadata-only artifact
     const { rootMap } = makeSeededEpicDoc();
     const materialized = toPlainObject(rootMap);
 
-    const parsed = epicSchema.safeParse(materialized);
-    if (!parsed.success) {
-      // Surface the Zod error in the test output for quick diagnosis.
-      throw new Error(
-        `epicSchema rejected materialized empty epic: ${parsed.error.message}`,
-      );
-    }
-    expect(parsed.success).toBe(true);
+    expect(() => epicSchema.parse(materialized)).not.toThrow();
   });
 
   it("epic with all four artifact kinds + deleted mirrors parses against epicSchema", () => {
@@ -219,18 +208,7 @@ describe("epic V200 Yjs → JSON → protocol round-trip (metadata-only artifact
 
     const materialized = toPlainObject(rootMap);
 
-    const parsed = epicSchema.safeParse(materialized);
-    if (!parsed.success) {
-      throw new Error(
-        `epicSchema rejected materialized epic: ${parsed.error.message}`,
-      );
-    }
-    expect(parsed.success).toBe(true);
-
-    // Pin the unified shape: every seeded artifact lives in the single
-    // `artifacts` map with the right discriminator, parent wiring, and
-    // artifact-room reference.
-    const epic = parsed.data;
+    const epic = epicSchema.parse(materialized);
     // Markdown, HTML and canvas artifacts expose `artifactRoomId`; file
     // artifacts carry no artifact room.
     const artifactRoomIdOf = (
@@ -254,7 +232,6 @@ describe("epic V200 Yjs → JSON → protocol round-trip (metadata-only artifact
     expect(epic.deletedArtifacts["ticket-2"].kind).toBe("ticket");
     expect(Object.keys(epic.chats)).toEqual(["chat-1"]);
 
-    // Body content stays out of the root materialization - assert it.
     for (const entry of Object.values(epic.artifacts)) {
       expect("content" in entry).toBe(false);
     }

@@ -1,25 +1,20 @@
 /**
  * What each plane of the epic runtime PUBLISHES.
  *
- * Plain serializable objects, every one - no `Y.Doc`, no `Awareness`, no store
- * handle, nothing that cannot survive a structured clone. That is the property
- * the worker relocation rests on, and the reason the live-Y escape hatches
- * (`getArtifactFragment`, `getArtifactBodyAwareness`) are runtime METHODS
- * rather than projected fields: a fragment reference is exactly what a
- * projection may not carry.
+ * The worker must be able to structured-clone every projection. Keep live
+ * Yjs references and store handles out of it. `getArtifactFragment` and
+ * `getArtifactBodyAwareness` expose live objects through runtime methods.
  *
- * Field names match `OpenEpicState` one-for-one so the zustand adapter can
- * deliver a projection with `setState(projection)` and nothing in between has
- * to translate. That is a deliberate coupling in ONE direction: the runtime
- * names these fields, and the store shape follows. Nothing here imports the
- * store, which is what finally breaks the projector's circular import.
+ * The store follows the runtime's field names where possible and maps
+ * fields such as `bindingEpoch` before calling Zustand's `setState`.
+ * Keep the dependency one-way to avoid a circular import.
  */
 import {
   EMPTY_OCCUPIED_WRITE_FIELDS,
   type OccupiedWriteFields,
 } from "../write-field-key";
 import type { EpicAdapterArm } from "./epic-adapter-selection";
-import type { EpicArtifactsChanged } from "@traycer/protocol/host/epic/index-read";
+import type { EpicArtifactIndexNotice } from "@traycer/protocol/host/epic/index-read";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import {
   EMPTY_CHAT_MIGRATION_SLICE,
@@ -105,6 +100,8 @@ export interface SnapshotFetchError {
   readonly localStoreRemedy?: string;
   /** The relay withdrew this host's access. This alone does not imply a destroyed sandbox. */
   readonly hostAccessRevoked?: true;
+  /** A non-retryable rejection on a stream that had already opened, without a sign-in verdict. */
+  readonly rejectedAfterAdmission?: true;
 }
 
 /**
@@ -168,12 +165,8 @@ export const NOT_ALLOWED_MIGRATION_SLICE: EpicMigrationSlice = {
 /**
  * The record plane's read model.
  *
- * Extends {@link EpicProjectedSlices} rather than sitting beside it because the
- * projected slices ARE this plane's projection - the record tables, the
- * snapshot metadata and the divergence triple are the same plane's answer about
- * the same rows, and splitting them across two sinks would let a consumer
- * observe a projection built from record rows the mirrored copy does not show
- * yet.
+ * Publish the tables, snapshot metadata and divergence together so a
+ * consumer cannot see a projection ahead of its mirrored rows.
  */
 export interface EpicRecordsProjection extends EpicProjectedSlices {
   /**
@@ -196,15 +189,9 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   /**
    * The record table's ingest counter, projected.
    *
-   * A caller captures one of these before issuing a list RPC and compares it
-   * after, to tell "my response is still the newest thing that happened" from
-   * "a delta landed while I was in flight". That is a READ of replica state,
-   * so it belongs in the projection rather than in a synchronous call into the
-   * replica - which is what it was.
-   *
-   * Published from the ONE `publish` helper rather than from each ingest path:
-   * the counter moves inside the record table, and a patch that had to name it
-   * at every call site would go stale the first time somebody added a path.
+   * Compare this counter before and after a list RPC to detect intervening
+   * ingests without calling into the replica. Include it in the common
+   * `publish` helper so new ingest paths cannot omit it.
    */
   readonly chatIngestSeq: number;
   /**
@@ -243,11 +230,9 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   /**
    * Comment threads as the RECORDS LANE serves them, grouped by artifact.
    *
-   * Empty on every legacy connection, and that is this arm's true value rather
-   * than a placeholder: `epic.subscribe@1` carries no comment records at all,
-   * so `epic.listCommentThreads` is the only source there. The lane path fills
-   * it, the poll remains the cold-read path on BOTH, and a consumer prefers
-   * whichever source has said something about the artifact in hand.
+   * The state lane supplies comment records. For cold reads, use
+   * `epic.listCommentThreads`. Prefer a source that has reported on the
+   * requested artifact.
    *
    * Absence of an artifact key is NOT emptiness - see `CommentThreadsSlice`.
    */
@@ -270,9 +255,16 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
+  /** The whole-list snapshot that the current delete gestures refer to. */
+  readonly artifactDeleteView: ArtifactDeleteView | null;
   /** Pending and terminal-unacknowledged write commands, in issue order. */
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
   readonly occupiedWriteFields: OccupiedWriteFields;
+}
+
+export interface ArtifactDeleteView {
+  readonly id: string;
+  readonly pendingCommandIds: readonly string[];
 }
 
 export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
@@ -296,6 +288,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   dirtyWatermarkStateVectorBase64: null,
   latestHostStateVectorBase64: null,
   unsyncedQueueSize: 0,
+  artifactDeleteView: null,
   writeCommands: Object.freeze([]),
   occupiedWriteFields: EMPTY_OCCUPIED_WRITE_FIELDS,
 });
@@ -312,12 +305,9 @@ export interface EpicRoomsProjection {
   /**
    * Monotonic invalidation counter for LIVE-Y BINDINGS.
    *
-   * The runtime's half of what the store publishes as `bindingVersion`. It says
-   * one thing only: the `Y.Doc` / `XmlFragment` / `Awareness` identity behind
-   * some artifact body has been replaced, so anything holding one by reference
-   * must re-read it. Turning that into a React remount token is the UI's job
-   * and stays on the UI's side of the seam - the runtime cannot know what a
-   * remount is, and will not be able to even ask once it lives in a worker.
+   * When a body binding changes, holders of its `Y.Doc`, `XmlFragment` or
+   * `Awareness` must re-read the reference. The store publishes this epoch
+   * as `bindingVersion`.
    *
    * Bumped on: a room materialising under a new lease, a snapshot seeding a
    * room that had no prior replica, a room leaving `ready`, a viewer downgrade
@@ -395,20 +385,15 @@ export interface EpicControlProjection {
   /**
    * Whether this session has local (WAL) protection - `@1.6`.
    *
-   * `null` means the host did not say, which is `unknown`: an unarmed session
-   * used to be indistinguishable from an armed one, so the ONLY reading that
-   * closes that hole is that silence is not protection.
+   * `null` means unknown. Never assume the session is protected.
    */
   readonly localProtection: EpicLocalProtection | null;
   /**
    * How the served document stands relative to the cloud - `@1.6`,
    * `s5-mirror-first-serving`.
    *
-   * `null` means the host did not say, and the rule that already governs
-   * `durabilityStatus` and `localProtection` governs this too: silence is
-   * UNKNOWN, and unknown is not `current`. Mirror-first serving makes an epic
-   * usable before it is up to date, so "the document rendered" stopped being
-   * evidence that it is the cloud's document.
+   * `null` means unknown. Rendering cannot establish freshness because a
+   * mirror can serve the document before it catches up with the cloud.
    */
   readonly cloudFreshness: EpicCloudFreshness | null;
   /**
@@ -462,12 +447,9 @@ export interface EpicControlProjection {
    * The last durability the host actually STATED, kept across subscription
    * cycles - unlike {@link durabilityStatus}, which a reconnect clears.
    *
-   * The two answer different questions. `durabilityStatus` is "what has THIS
-   * cycle's peer told us", and clearing it is right: last cycle's answer is no
-   * evidence about this one. But where an epic is durable is a property of the
-   * EPIC - a local-homed epic does not acquire a cloud room by reconnecting -
-   * and a gate that fails dangerous on silence needs the retained fact rather
-   * than the cycle's.
+   * A previous answer cannot speak for this cycle. Gates that would be
+   * unsafe on silence need the retained fact because reconnecting cannot
+   * give a local epic a cloud room.
    *
    * Written only by a positive statement, so it never manufactures an answer
    * the host has not given, and cleared by `requestFreshSnapshot`, which
@@ -614,7 +596,7 @@ export interface EpicRuntimeProjection
   /** An ordered state-lane notice, consumed before committing the projection. */
   readonly artifactIndexNotice?: {
     readonly cycle: number;
-    readonly frame: EpicArtifactsChanged;
+    readonly frame: EpicArtifactIndexNotice;
   };
   /** A resume acknowledges the old cursor before replay sends its last delta. */
   readonly artifactMembershipNeedsSnapshot: boolean;
@@ -637,16 +619,10 @@ export interface EpicRuntimeProjection
   /**
    * Which adapter arm is installed, projected.
    *
-   * `null` before the first selection. A READ of runtime state that the store
-   * needs synchronously - `getArtifactBodyDocKey` answers the artifact id on
-   * the lanes arm and the artifact's ROOM id on `@1` - so it belongs in the
-   * projection rather than in a call into the replica.
-   *
-   * Top-level, and deliberately NOT on the control slice: the runtime publishes
-   * this through `delivery.publish`, and a key belongs on the slice whose sink
-   * owns its publishes. A copy on the control slice would keep its initial
-   * `null`, and every whole-slice control delivery would republish that over
-   * the real arm.
+   * `null` before selection. `getArtifactBodyDocKey` reads this synchronously
+   * to use the artifact id on lanes and fall back to a nonempty room id
+   * otherwise. Keep it at the top level where `delivery.publish` writes it.
+   * A control slice copy would reset it to `null` on each delivery.
    */
   readonly installedArm: EpicAdapterArm | null;
 }

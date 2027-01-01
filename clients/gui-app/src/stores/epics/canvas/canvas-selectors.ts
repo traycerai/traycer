@@ -122,16 +122,10 @@ export function useEpicArtifactRecords(
  * still within the optimistic-create window (`pendingCreateArtifactIds`,
  * before a just-created record has projected), or `hasLiveRecord` finds it.
  *
- * `hasLiveRecord` is a caller-supplied presence check rather than a fixed
- * records array, because the two consumers reach live record data through
- * genuinely different paths: `useEpicRouteSynchronization`'s cleanup effect
- * (closes an OPEN tile whose record disappeared) has a React-context-bound
- * live records array in hand, while the back/forward preview-reopen path
- * (must not resurrect a CLOSED tile whose record disappeared while it was
- * closed) has only an epicId and looks the session up imperatively via the
- * open-Epic session registry. Sharing this predicate keeps the "record-
- * backed + pending-create-exempt" decision itself from drifting between the
- * two - only the presence lookup differs.
+ * Share the pending-create exemption across open-tile cleanup and preview
+ * reopen. Inject `hasLiveRecord` because cleanup has live React data while
+ * reopen looks up the session by epic ID. A missing local row cannot
+ * establish that a chat bound to a different host was deleted.
  *
  * `isCloudKnown` is the same shape, added for the SAME-host counterpart of
  * the cross-host exemption above: a chat can be
@@ -180,15 +174,8 @@ export function isTileRefRecordLive(
   // With no projection host yet, a disabled record query cannot classify a
   // ref as same-host or cross-host and therefore cannot prove it disappeared.
   if (isHostAuthoritativeRef(ref) && projectionHostId === null) return true;
-  // A ref bound to ANOTHER host is not policed by this device's projection.
-  // Its record is HOST-AUTHORITATIVE - it lives in the owner host's own
-  // registry - so a cross-host live tab legitimately has no local record, and
-  // reaping it here is what turned those clicks into silent no-ops.
-  // Artifacts are doc-shared and excluded.
-  //
-  // Mirrors `isRemotelyDeleted` in `tab-group-view.tsx`: the two
-  // record-liveness gates must agree, or a click opens a tile the surface
-  // then refuses to mount.
+  // A remote chat can lack a local record. Match tab-group-view.tsx so
+  // the renderer can mount it even when the local projection omits it.
   if (
     isHostAuthoritativeRef(ref) &&
     projectionHostId !== null &&
@@ -232,10 +219,7 @@ export function useActiveEpicArtifactId(
 }
 
 /**
- * The tile showing in `tabId`'s ACTIVE pane, or `null`. The one place the
- * active-pane walk lives, shared by every selector below it - the rules for
- * "which tile is the user looking at" must not be able to drift between the
- * record-backed and renderer-only answers.
+ * Share the active-pane lookup across record-backed and renderer-only tiles.
  */
 function activeTileRef(
   state: EpicCanvasStore,
@@ -300,12 +284,8 @@ export function useActiveEpicArtifactRef(
 }
 
 /**
- * Whether `nodeId` is the active artifact in `tabId`, as a boolean. Sidebar tree
- * nodes subscribe per-node via this instead of receiving the tab-wide
- * `activeArtifactId` as a prop: with the id threaded to every node, selecting an
- * artifact gave all ~20 nodes a new prop and re-rendered the whole tree (+ each
- * node's dropdown/context menus). Selecting on a per-node BOOLEAN means Zustand
- * re-renders only the two nodes whose active state actually flips.
+ * Select a boolean per node so only nodes whose active state changes
+ * need to rerender when the active ID changes.
  */
 export function makeSelectIsActiveEpicArtifact(
   tabId: string | undefined,
@@ -342,9 +322,8 @@ export function useIsActiveEpicArtifact(
  * active. When `hostId` is provided, the active ref must match both id and
  * owner host so two fleet terminals that share a terminalId do not highlight
  * together. `hostId: null` preserves id-only matching for PR/published-chat
- * rows. Selects a per-row BOOLEAN for the same reason the artifact variant
- * does: threading the active id to every row re-renders the whole list on
- * every selection change.
+ * rows. Select a boolean per row so an active ID change need not
+ * rerender the whole list.
  */
 export function makeSelectIsActiveTile(
   tabId: string | undefined,
@@ -377,15 +356,6 @@ export function useIsActiveTile(
   return useEpicCanvasStore(selector);
 }
 
-/**
- * Whether `paneId` is the globally-active pane in `tabId`, as a boolean. Every
- * pane view subscribes per-pane via this instead of reading the raw
- * `activePaneId`: with the raw id, opening/switching the active pane changed
- * the selector output for EVERY pane and re-rendered all of them (each one's
- * tab strip, context menus, and framer-motion layout) even though only two
- * panes' active state actually flipped. The per-pane boolean re-renders only
- * those two. Mirrors `makeSelectIsActiveEpicArtifact`.
- */
 export function makeSelectIsActivePane(
   tabId: string | undefined,
   paneId: string,
@@ -420,16 +390,9 @@ const TAB_ACTIVATION_NONE: TabActivation = {
 };
 
 /**
- * Per-tab activation flags for one tile tab, as a shallow-compared bag. Each
- * `TabItem` subscribes via this instead of receiving `isActive`/`isPreview`/
- * `isGloballyActive` as props derived from the pane's `activeTabId` inside the
- * strip's `tabs.map(...)`: those pane-level scalars were map-closure deps, so
- * React Compiler re-ran the whole map on any active/preview change and
- * re-rendered every tab (+ its context menu, tooltip, and layout frame) even
- * for a pure active-switch where the pane's tabs identity is unchanged. Reading
- * the flags per tab means the map only re-runs on real structural change
- * (add/remove/reorder) and an active-switch re-renders just the two tabs whose
- * flags flip. Use through `useTabActivation` (wrapped in `useShallow`).
+ * Use `useTabActivation` for shallow comparison. Keep flags out of the
+ * strip's map dependencies so activation changes don't rebuild every tab
+ * and its menu while the tab list is structurally unchanged.
  */
 export function makeSelectTabActivation(
   tabId: string | undefined,
@@ -559,9 +522,6 @@ const EMPTY_CHAT_KEYS: ReadonlySet<string> = new Set();
  * drafts list reads it to mark a row `Open`, which is a question about the
  * whole window rather than the tab the popover happens to be in. The task is
  * part of the key because two tasks can each hold a chat with the same id.
- *
- * Content ids, not instance ids: the same chat can be open in two tiles and
- * the caller wants one answer.
  */
 export function selectOpenChatDraftKeys(
   state: EpicCanvasStore,

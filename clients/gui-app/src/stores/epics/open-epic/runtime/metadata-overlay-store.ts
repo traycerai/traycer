@@ -2,12 +2,6 @@
  * The optimistic metadata overlay's retained state: what this client has
  * stamped, which plane each chain rides, and when a landed entry stops winning.
  *
- * Re-homed from the open-epic closure - three collections and eight closures.
- * The pure applier (`pending-metadata-overlay.ts`) never moved; it was already
- * a projector INPUT with no store coupling. What moved is the mutable half that
- * lived beside a websocket, together with the timer that bounds it, which now
- * arrives through the injected environment instead of `window`.
- *
  * The map is the projector's INPUT, folded into the published slices at
  * projection time. Keeping it out of the published projection is what stops
  * every mutation costing two publishes - one for the pending map and one for
@@ -217,8 +211,7 @@ export interface MetadataOverlayStore {
   markUnknownOutcome(requestId: string): boolean;
   /**
    * Turn an ambiguous entry back into an ordinary pending overlay before the
-   * user's explicit retry. Its existing timer may remain armed: while this
-   * entry is unlanded the chain rule re-arms instead of expiring it.
+   * user's explicit retry, cancelling its expiry timer.
    */
   markUnknownOutcomeRetrying(requestId: string): boolean;
   retire(requestId: string, outcome: "landed" | "failed"): boolean;
@@ -948,18 +941,9 @@ export function createMetadataOverlayStore(
         registryBackedRequestIds.delete(requestId);
       } else {
         pending.set(requestId, { ...entry, landed: true });
-        // The bounded half of the landed contract. The ack proves the host HELD
-        // this value, but value equality is the only reconciliation the sweep
-        // has, and it cannot tell "the slice has not caught up to our write
-        // yet" from "a peer moved the row BACK to the baseline value after our
-        // write" - both read as authoritative === baseline. Unbounded, the
-        // wrong guess hides the peer's write for the rest of the session. So a
-        // landed entry outranks a baseline-valued row only while our own echo
-        // could still plausibly be in flight - one full record-poll interval
-        // (20s) plus refetch slack - and past that the row wins. If the slice
-        // was merely stale (a run of failed polls), the brief regression is
-        // honest and the next successful poll re-serves our value anyway.
-        // Expiry is CHAIN-SCOPED (see `scheduleLandedExpiry`).
+        // A baseline value can mean a slow echo or a peer reverting the
+        // write. Expire the landed chain so the peer's value can surface,
+        // even if failed polls leave a stale row visible until a refresh.
         scheduleLandedExpiry(requestId);
       }
       republish();

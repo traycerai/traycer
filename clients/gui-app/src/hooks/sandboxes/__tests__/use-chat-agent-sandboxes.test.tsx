@@ -10,10 +10,20 @@ import {
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { useChatAgentSandboxes } from "@/hooks/sandboxes/use-chat-agent-sandboxes";
 import { useSandboxVerb } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
-import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
+import {
+  useSandboxList,
+  useSandboxRows,
+} from "@/hooks/sandboxes/use-sandbox-list-query";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { setDesktopWindowOnScreen } from "@/lib/dom/document-visibility";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
+import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
+import type { AuthService } from "@/lib/auth/auth-service";
+import { createAppQueryClient } from "@/lib/query-client";
+import { useHostPickerRefresh } from "@/hooks/host/use-host-status-refresh";
+import { useRefreshHostDirectoryOnOpen } from "@/hooks/host/use-refresh-host-directory-on-open";
+import { useRegisteredHosts } from "@/hooks/auth/use-registered-hosts-query";
 
 const boundary = vi.hoisted(() => ({
   binding: { current: null as FakeSandboxBinding | null },
@@ -70,6 +80,178 @@ function serve(own: string, other: string): void {
 }
 
 describe("useChatAgentSandboxes", () => {
+  it("keeps picker and open reasons scoped after the real dock timer", async () => {
+    vi.useFakeTimers();
+    try {
+      const queryClient = createAppQueryClient();
+      const binding = boundary.binding.current;
+      if (binding === null) throw new Error("binding not ready");
+      const list = { sandboxes: [row({ id: "mine", state: "awake" })] };
+      binding.auth.listSandboxes.mockResolvedValue({
+        kind: "ok",
+        response: list,
+      });
+      const fetchRegisteredHosts = vi
+        .fn<AuthService["fetchRegisteredHosts"]>()
+        .mockResolvedValue({ hosts: [] });
+      Object.assign(binding.auth, {
+        fetchRegisteredHosts,
+        currentAuthEra: () => ({ identity: "u1", credentialGeneration: 1 }),
+      });
+      const queryKey = sandboxQueryKeys.list(binding.auth, "u1");
+      queryClient.setQueryData(queryKey, list);
+      const { result, rerender } = renderHook(
+        ({ open }: { readonly open: boolean }) => {
+          useSandboxRows();
+          useRegisteredHosts();
+          useChatAgentSandboxes("epic-1", "chat-1", true, true);
+          useRefreshHostDirectoryOnOpen(open);
+          return useHostPickerRefresh();
+        },
+        {
+          initialProps: { open: false },
+          wrapper: ({ children }: { readonly children: ReactNode }) => (
+            <QueryClientProvider client={queryClient}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      const picker = result.current;
+      if (!picker) throw new Error("picker not ready");
+      await act(() => picker.onRefresh());
+      rerender({ open: true });
+      await act(async () => {
+        await queryClient.getQueryCache().find({ queryKey })?.promise;
+      });
+      await act(() => vi.advanceTimersByTimeAsync(5_000));
+      expect(binding.auth.listSandboxes.mock.calls).toEqual([
+        ["chat-dock:timer"],
+        ["sandbox-query:user-action"],
+        ["sandbox-query:mount"],
+        ["chat-dock:timer"],
+      ]);
+      expect(fetchRegisteredHosts.mock.calls.map(([, read]) => read)).toEqual([
+        "registry-query:cold-start",
+        "registry-query:user-action",
+        "registry-query:mount",
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("retries a failed cached dock read on session verification with polling off", async ({
+    onTestFinished,
+  }) => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { auth, move } = signalSource("u1");
+    onTestFinished(subscribeSignInReadsReask({ auth, queryClient }));
+    const binding = boundary.binding.current;
+    if (!binding) throw new Error("binding not ready");
+    const queryKey = sandboxQueryKeys.list(binding.auth, "u1");
+    const list = { sandboxes: [row({ id: "mine", state: "awake" })] };
+    queryClient.setQueryData(queryKey, list);
+    binding.auth.listSandboxes
+      .mockRejectedValueOnce(new Error("temporary list failure"))
+      .mockResolvedValue({ kind: "ok", response: list });
+    renderHook(() => useChatAgentSandboxes("epic-1", "chat-1", false, false), {
+      wrapper: ({ children }: { readonly children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      ),
+    });
+    const query = queryClient.getQueryCache().find({ queryKey });
+    if (!query) throw new Error("missing sandbox query");
+    await act(async () => {
+      await expect(query.promise).rejects.toThrow("temporary list failure");
+    });
+    expect(query.state.status).toBe("error");
+    await act(async () => {
+      move("verified");
+      await query.promise;
+    });
+    expect(query.state.status).toBe("success");
+    expect(binding.auth.listSandboxes.mock.calls).toEqual([
+      ["chat-dock:mount"],
+      ["account-refresh:retry"],
+    ]);
+  });
+
+  it.each(
+    [0, 1].flatMap((retry) => [
+      { retry, polling: true, failed: "timer", recovered: "timer" },
+      { retry, polling: false, failed: "mutation", recovered: "mutation" },
+      { retry, polling: true, failed: "mutation", recovered: "mutation" },
+      { retry, polling: true, failed: "mutation", recovered: "timer" },
+    ]),
+  )(
+    "labels $failed failure → $recovered recovery (polling=$polling, retries=$retry)",
+    async ({ retry, polling, failed, recovered }) => {
+      vi.useFakeTimers();
+      try {
+        const queryClient = new QueryClient({
+          defaultOptions: {
+            queries: { retry, retryDelay: 100, gcTime: 0, staleTime: 60_000 },
+          },
+        });
+        const wrapper = (props: { readonly children: ReactNode }) => (
+          <QueryClientProvider client={queryClient}>
+            {props.children}
+          </QueryClientProvider>
+        );
+        const binding = boundary.binding.current;
+        if (binding === null) throw new Error("binding not ready");
+        const list = { sandboxes: [row({ id: "mine", state: "awake" })] };
+        binding.auth.listSandboxes.mockResolvedValue({
+          kind: "ok",
+          response: list,
+        });
+        const queryKey = sandboxQueryKeys.list(binding.auth, "u1");
+        queryClient.setQueryData(queryKey, list, {
+          updatedAt: Date.now() - 61_000,
+        });
+        const { result } = renderHook(
+          () => {
+            useChatAgentSandboxes("epic-1", "chat-1", polling, polling);
+            return useSandboxVerb("mine");
+          },
+          { wrapper },
+        );
+        const trigger = (reason: string) =>
+          act(async () => {
+            if (reason === "timer") await vi.advanceTimersByTimeAsync(5_000);
+            else await result.current.mutateAsync("stop");
+          });
+        await act(async () => {
+          await queryClient.getQueryCache().find({ queryKey })?.promise;
+        });
+
+        for (let attempt = 0; attempt <= retry; attempt++)
+          binding.auth.listSandboxes.mockRejectedValueOnce(
+            new Error("temporary list failure"),
+          );
+        await trigger(failed);
+        if (retry) await act(() => vi.advanceTimersByTimeAsync(100));
+        expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
+        await trigger(recovered);
+        expect(queryClient.getQueryState(queryKey)?.status).toBe("success");
+        expect(binding.auth.listSandboxes.mock.calls).toEqual([
+          ["chat-dock:mount"],
+          [`chat-dock:${failed}`],
+          ...(retry ? [["chat-dock:retry"]] : []),
+          [`chat-dock:${recovered}`],
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("stops polling when the desktop window goes off screen", async () => {
     vi.useFakeTimers();
     try {

@@ -20,16 +20,6 @@ import {
  *     compatibility check, then re-declares the same streaming method with
  *     its current parameters on every reconnect so the consumer never
  *     re-subscribes by hand.
- *   - Inbound text envelopes are delivered through `onServerFrame` paired
- *     with a binary payload iff `envelope.hasBinaryPayload === true`
- *     (per the `/stream` wire protocol - a binary WS frame is the payload
- *     of the immediately preceding text envelope).
- *   - Outbound frames are sent through `sendClientFrame`. When the caller
- *     supplies a non-null binary payload the transport emits the text
- *     envelope immediately followed by a binary frame.
- *   - Status changes flow through `onStatusChange` so callers can surface a
- *     connection indicator without owning the reconnect loop themselves.
- *   - `close()` is idempotent and stops further reconnect attempts.
  */
 export type StreamConnectionStatus =
   | "connecting"
@@ -74,16 +64,10 @@ export interface StreamSignInVerdict {
  * incompatibility would pin a permanent "this host is too old" verdict on a
  * failure the next dial clears - and worse, on hosts that are perfectly capable.
  *
- * `INCOMPATIBLE` is the whole list, because it is the whole set that is
- * actually emitted here: `checkStreamMethodCompatibility` (both the local
- * mirror check and `RemoteSession.openSubscription`) is the only producer of a
- * capability fatal on a stream. `DOWNGRADE_UNSUPPORTED` reads like a member and
- * is NOT one - it is a `DowngradeResult` error on a unary RPC result, never a
- * `FatalErrorDetails.code` - so adding it would widen this to a code that
- * cannot arrive, which no test could ever hold honest. `FatalErrorDetails.code`
- * is an open `string` by design (older hosts must be able to send codes we do
- * not know), so this cannot be a total switch; it is a membership test, and it
- * must only name codes with a real emitter.
+ * checkStreamMethodCompatibility emits INCOMPATIBLE on a stream.
+ * DOWNGRADE_UNSUPPORTED belongs to unary results. FatalErrorDetails.code
+ * is an open string so older hosts can send unknown codes. Include only
+ * codes with a stream capability emitter.
  */
 export function isMethodIncompatibleClose(
   reason: StreamCloseReason | null,
@@ -214,6 +198,8 @@ export interface StreamDialCapture {
 }
 
 export interface IStreamSession {
+  /** Local hint for reopening chat.subscribe after a relay session is lost. */
+  setChatVisibilityReader?(read: (() => boolean) | undefined): void;
   captureFirstSubscribeDial?(capture: StreamDialCapture): void;
   /** Method support from this session's current handshake, if exposed. */
   getHandshakeMethodSupport?(method: string): boolean | null;

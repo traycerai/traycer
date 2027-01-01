@@ -11,21 +11,16 @@ import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 export interface HistoryPruneProviderProps {
   /**
-   * The LIVE app router (the one `TraycerApp` builds with the real desktop
-   * `windowId` and hands to `<RouterProvider>`), NOT the module-level
-   * `@/router` type-registration singleton. The scheduler reads its `history`
-   * (for the branded persistent-history controller) and its `state` (for the
-   * in-flight gate) at execution time, so multi-window routers each prune their
-   * own stack and the feature stays inert under browser/memory history.
+   * Pass the live window router. The registration singleton cannot supply
+   * this window's history and pending navigation state. Browser and memory
+   * histories have no persistent controller to prune.
    */
   readonly router: AppRouter;
 }
 
 /**
- * Mounts the load-free prune scheduler that keeps the persisted back/forward
- * stack free of dead entries.
- * This is the renderer's single mount point for
- * `installPruneScheduler`.
+ * Wait for canvas and draft hydration and the per-window snapshot.
+ * Empty stores would mark live back/forward entries as dead.
  *
  * Why an effect: this is genuine external-store synchronization (a Zustand +
  * controller subscription installed for the component's lifetime), which is the
@@ -36,7 +31,7 @@ export interface HistoryPruneProviderProps {
  * - **Install gate**: only after the canvas + landing-draft stores have hydrated
  *   AND the desktop per-window snapshot has been applied at least once. Pruning
  *   before the stores carry their real contents would read every persisted
- *   `/epics/$epicId/$tabId` and `/draft/$draftId` entry as dead and destroy live
+ *   `/task/$epicId/$tabId` and `/draft/$draftId` entry as dead and destroy live
  *   back/forward targets.
  * - **Reactive, not eager**: the scheduler prunes in response to canvas/draft
  *   mutations (the same stores `isHistoryEntryDead` consults). A boot stack that
@@ -72,7 +67,8 @@ export function HistoryPruneProvider(
           (href, index) =>
             index !== controller.getIndex() && isHistoryEntryDead(href),
         );
-    const loading = isRouterLoadInFlight(router);
+    // Pending covers the load through React's commit of the route.
+    const loading = router.state.status === "pending";
     if (hasInitialDeadEntry && !loading) {
       controller.prune(isHistoryEntryDead);
     }
@@ -86,7 +82,7 @@ export function HistoryPruneProvider(
           unsubscribeDrafts();
         };
       },
-      isLoadInFlight: () => isRouterLoadInFlight(router),
+      isLoadInFlight: () => router.state.status === "pending",
       // When router hydration is still loading, the eager pass above must not
       // prune mid-navigation. Seed the scheduler instead; it already retries
       // frame-by-frame until idle, then performs this same first sanitation.
@@ -97,23 +93,6 @@ export function HistoryPruneProvider(
   return null;
 }
 
-/**
- * `true` while the router is mid-navigation — loading a match, committing a React
- * transition, or otherwise pending. Reading all three flags (rather than just
- * `status`) keeps the scheduler conservative: over-reporting in-flight only
- * defers a prune by a frame, while under-reporting would let a prune interleave
- * with an in-flight navigation.
- */
-function isRouterLoadInFlight(router: AppRouter): boolean {
-  const state = router.state;
-  return state.isLoading || state.isTransitioning || state.status === "pending";
-}
-
-/**
- * `true` once BOTH backing stores have finished hydrating from persistence. The
- * snapshot is a primitive boolean, so `useSyncExternalStore` sees a stable value
- * and the gate flips exactly once.
- */
 function useStoresHydrated(): boolean {
   return useSyncExternalStore(
     subscribeStoreHydration,

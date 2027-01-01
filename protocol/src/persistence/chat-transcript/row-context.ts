@@ -16,8 +16,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * span - silently, and differently depending on where the reader happened to
  * have scrolled.
  *
- * A cold review found seven of these at once. They split by what is missing,
- * and the split is the whole design:
+ * Handle each missing dependency at its source.
  *
  * - the row under-reports the RECORDS it needs -> `rowRecordIds` serves more
  *   records, and nothing here changes;
@@ -46,10 +45,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * ## This schema is the source of truth
  *
- * `row-projection.ts` builds these and takes its TYPE from here rather than
- * declaring a matching interface beside it. A hand-written type that agrees
- * with its wire schema by inspection is exactly the drift this whole area of
- * the codebase keeps paying for.
+ * `row-projection.ts` derives its type here to stay in sync with the wire.
  */
 export const transcriptRowContextSchema = lazySchema(() =>
   z.object({
@@ -192,8 +188,7 @@ export const transcriptRowContextSchemaPreCommandCode = lazySchema(() =>
  * flag existed.
  *
  * The byte-stability of those lines is pinned by
- * `host/agent/gui/__tests__/chat-schema-checkpoints.test.ts`, which is what
- * caught the field reaching them through the live schema.
+ * `host/agent/gui/__tests__/chat-schema-checkpoints.test.ts`.
  */
 export const transcriptRowContextSchemaPreFallback = lazySchema(() =>
   transcriptRowContextSchemaPreCommandCode.omit({

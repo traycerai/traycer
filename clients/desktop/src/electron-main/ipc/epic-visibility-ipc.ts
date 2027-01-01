@@ -92,11 +92,9 @@ export function registerEpicVisibilityIpc(bridge: RunnerIpcBridge): void {
  * A malformed report is REJECTED whole, and the reporting window's previous row
  * stands.
  *
- * This used to drop the bad ids and keep the rest, on the reasoning that
- * failing toward "less is visible" was the direction that still let parking
- * happen. That had the danger backwards. Under-reporting is exactly what makes
- * some OTHER window park an Epic this one is showing, which is the bug this
- * whole channel exists to fix; a row that over-reports only defers a park.
+ * Filtering out bad ids can under-report visibility and make
+ * another window park an Epic this window shows. Over-reporting only
+ * defers a park.
  * Filtering to empty is worse still, because {@link EpicWindowVisibility.report}
  * reads an empty set as the ABSENCE of a row.
  *

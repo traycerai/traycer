@@ -59,17 +59,6 @@ export interface TraycerReferenceOpenState {
   readonly withheld: boolean;
 }
 
-/**
- * What a click on the reference should do, resolved once in render:
- *
- * - `none` - not openable (missing ids, a same-epic node that does not resolve
- *   / has no active host). The handler is `null` and the chip renders plain
- *   text.
- * - `same-epic-node` - open the resolved node as a replaceable preview tile in
- *   the open epic's current tab.
- * - `navigate` - navigate to the target epic and focus it, reusing
- *   `focusArtifactId` for a node; `traycer-epic` carries `undefined`.
- */
 type OpenTarget =
   | { readonly kind: "none" }
   | {
@@ -85,15 +74,12 @@ type OpenTarget =
 
 /**
  * Builds the open/navigate handler shared by every legacy `<traycer-*>`
- * reference component. The tags embed the real ids, so opening is render-time
- * only - there is no migration and no new route params.
+ * reference component. The tags embed the IDs. An epic-only reference
+ * focuses the epic without a node.
  *
- * - `nodeId` is the embedded spec / ticket / chat id; pass `null` for
- *   `<traycer-epic>`, which focuses the epic without an artifact.
- * - SAME epic (`epicId` === the currently-open epic): resolve `nodeId` against
- *   the open-epic projection via `epicNodeRefForNodeId` and open it as a
- *   replaceable preview tile. A `null` ref (not yet projected / not openable)
- *   yields a `null` handler so the chip stays plain text.
+ * - Resolve same-epic artifacts from their pins when an index display
+ *   session exists. Resolve other same-epic nodes from the projection.
+ *   A missing host or unresolved node yields a null handler.
  * - CROSS epic: navigate to the target epic and reuse `focusArtifactId =
  *   nodeId` (the auto-open path already opens chat tiles, so chats reuse
  *   `focusArtifactId`; no `focusChatId`) with a fresh `focusedAt` so a
@@ -198,9 +184,6 @@ export function useTraycerReferenceOpenHandler(input: {
           return;
         }
         case "navigate":
-          // `focusArtifactId` opens chat tiles too; `traycer-epic` passes
-          // `undefined`. A fresh `focusedAt` re-opens a closed tab on
-          // re-click.
           navigateToTabIntent(
             navigate,
             openOrFocusEpicIntent({

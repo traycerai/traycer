@@ -13,6 +13,8 @@ import {
   composerRunSettingsKey,
   deliveryRestoreAckKey,
   epicCanvasKey,
+  epicCanvasWindowKey,
+  tabsWindowKey,
   lastLocalHostIdKey,
   heldComposerDraftKeyPrefix,
   interviewDraftKey,
@@ -32,16 +34,15 @@ import {
   worktreeListingCacheKey,
 } from "@/lib/persist/keys";
 
-// CRITICAL: every literal below is HAND-TRANSCRIBED from the current store
-// source (its `name:` / `*PersistKey` builder), NOT derived from the builders
-// or a sibling constant. A wrong leaf must fail HERE, before any store adopts
-// the builder. Do not "simplify" these to `persistKey(STORE_KEYS.x)` — that
-// would make the test circular and unable to catch a divergence.
+// Keep literals independent of builders and constants to catch key drift.
 
 describe("persist key builders — output-preserving against current source", () => {
   it("emits the current localStorage key for each static store", () => {
     // Source: src/stores/onboarding/onboarding-store.ts
     expect(persistKey("onboarding")).toBe("traycer-gui-app:onboarding");
+    expect(persistKey("account-settings-sync")).toBe(
+      "traycer-gui-app:account-settings-sync",
+    );
     // Source: src/stores/settings/one-plan-move-store.ts
     expect(persistKey("one-plan-kept-local")).toBe(
       "traycer-gui-app:one-plan-kept-local",
@@ -197,6 +198,10 @@ describe("persist key builders — output-preserving against current source", ()
     // by userId).
     expect(epicCanvasKey(null)).toBe("traycer-gui-app:epic-canvas:anon");
     expect(epicCanvasKey("u1")).toBe("traycer-gui-app:epic-canvas:u1");
+    expect(epicCanvasWindowKey("u:1", "w1")).toBe(
+      "traycer-gui-app:epic-canvas:u%3A1:w1",
+    );
+    expect(tabsWindowKey("u:1", "w1")).toBe("traycer-gui-app:tabs:u%3A1:w1");
     // Source: src/stores/home/landing-panel-store.ts.
     expect(landingTerminalsKey(null)).toBe(
       "traycer-gui-app:landing-terminals:anon",

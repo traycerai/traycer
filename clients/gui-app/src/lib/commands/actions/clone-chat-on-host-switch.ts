@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import type { IHostDirectoryService } from "@traycer-clients/shared/host-client/host-runtime";
 import type { QueryClient } from "@tanstack/react-query";
 import type { ModelCatalogViewer } from "@/lib/query/model-catalog-evidence";
@@ -27,6 +28,12 @@ import {
 } from "@/lib/commands/actions/resolve-cloned-chat-settings";
 import type { NavigateNestedFocus } from "@/lib/epic-nested-focus-navigation";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { knownHarnessId } from "@/lib/chat/sender-display";
+import {
+  ACCOUNT_OF_CHAT_UNKNOWN,
+  OLDER_COMPUTER_ACCOUNT_HINT,
+} from "@/lib/traycer-accounts/traycer-account-hint";
+import { readNamesTraycerAccounts } from "@/lib/traycer-accounts/traycer-accounts";
 import { readHostOwnLastProfile } from "@/stores/composer/composer-harness-memory-store";
 import type {
   CloneReadDeadline,
@@ -67,7 +74,7 @@ export interface ClonePublishedFields {
  * rather than failing the whole create. There is a SECOND, client-side-only
  * way the same request cannot be served: `epic.createChat@1.1`'s
  * `boundary: "latest"` variant has no `assistantMessageId` at all, so a
- * target host still on `@1.0` (every released host at the time) can
+ * target host still on `@1.0` can
  * never receive it - the transport's same-major minor-downgrade re-parses
  * the canonical request against the host's older schema before a frame is
  * even sent, that re-parse has nothing to put in the required
@@ -96,6 +103,9 @@ export interface ClonePublishedFields {
  * drops it is a target catalog that answers without its harness, since a
  * tuple the target cannot run is not sent. With no tuple the retry can use
  * the listed harness and a model already known on the target.
+ *
+ * Who pays for a Traycer chat is never left to a default: a retry that cannot
+ * read it, or that the target cannot charge to it, creates nothing.
  */
 export interface CloneChatOnHostSwitchArgs {
   readonly epicId: string;
@@ -175,7 +185,7 @@ export interface CloneChatOnHostSwitchArgs {
    *  copy differs: `"no-checkpoint"` names the SOURCE (it has not replied
    *  yet); `"host-too-old"` names the TARGET (it predates
    *  `epic.createChat@1.1` and cannot receive a checkpoint-less fork
-   *  request at all - every released host today). */
+   *  request). */
   readonly onHistoryUnavailable: (
     reason: "no-checkpoint" | "host-too-old",
   ) => void;
@@ -254,12 +264,8 @@ export function cloneChatOnHostSwitch(
             isCurrent: args.publishedListingCurrent,
           }
         : null;
-    // No app-wide-selection guard any more (redesign P1.2): the clone
-    // does not move the app, and `createChat` is the TARGET host's mutation,
-    // which validates the client it is about to send on against the
-    // `hostId` this request names. A failover mid-resolution can no longer
-    // land the clone on the wrong machine, because nothing about where it
-    // lands is read from the app-wide selection.
+    // The target mutation checks its client against the requested host ID,
+    // so a change in the app's active host cannot redirect the clone.
     innerCancel = openNewChatInActiveTile({
       epicId: args.epicId,
       tabId: args.tabId,
@@ -298,11 +304,7 @@ export function cloneChatOnHostSwitch(
       },
       onCreateError:
         forkSource === null
-          ? // No `forkSource` on this attempt ⇒ no checkpoint to be
-            // unavailable and no minor to be downgrade-unsupported on ⇒
-            // nothing left for this handler to retry on. Structurally
-            // single-shot, not merely by convention - whatever failed here
-            // is terminal.
+          ? // A settings-only failure has no fork to retry.
             () => {
               if (cancelled) return;
               args.onCloneFailed();
@@ -354,31 +356,28 @@ export function cloneChatOnHostSwitch(
       .readRetryTuple()
       .catch((): CloneRetryTuple | null => null)
       .then(async (tuple) => {
-        const listed =
+        const retry =
           tuple === null
             ? await resolveRetryListing(args, targetClient, targetReads)
-            : null;
-        const resolution =
-          tuple === null
-            ? null
-            : await resolveRetryTuple(args, tuple, targetReads, abort.signal);
+            : retryOfTuple(
+                args,
+                await resolveRetryTuple(args, tuple, targetReads, abort.signal),
+              );
         if (cancelled) return;
         if (!args.signInUnchanged()) {
           args.onCloneFailed();
           return;
         }
-        if (resolution?.status === "permission-mode-unsupported") {
-          args.onPermissionModeUnsupported(resolution);
+        if (retry.status !== "ready") {
+          refuseRetry(args, retry);
           return;
         }
         args.onHistoryUnavailable(reason);
         openWithForkSource(
-          resolution?.settings ?? listed?.settings ?? null,
+          retry.settings,
           null,
-          resolution?.fallenBackToAmbient === true
-            ? args.onProfileFallbackToAmbient
-            : listed?.onDefaults,
-          listed?.settingsFromPublished === true,
+          retry.onCreated,
+          retry.settingsFromPublished,
         );
       });
   };
@@ -388,13 +387,9 @@ export function cloneChatOnHostSwitch(
     {
       boundary: "latest",
       sourceChatId: args.sourceChatId,
-      // Whatever owner this surface was ACTUALLY rendering, so the
-      // host's cloud tier has an expectation to check when it holds no local
-      // registry facts of its own (a post-restart swept chat, a fresh
-      // identity) - without it the clone silently degrades to settings-only
-      // and loses the history. Passed straight through from the caller and
-      // `null` when that caller genuinely does not know: a fabricated guess
-      // is worse than none, because the host would trust it.
+      // Pass the displayed owner or null. Without local owner evidence,
+      // the host needs this hint to verify the source of cloud history.
+      // A conflicting hint fails the owner check.
       sourceOwnerUserId: args.sourceOwnerUserId,
     },
     undefined,
@@ -412,22 +407,78 @@ export function cloneChatOnHostSwitch(
   };
 }
 
-interface ListedCloneRetry {
+/** What the settings-only retry creates with. */
+interface ReadyCloneRetry {
+  readonly status: "ready";
+  /** `null` takes the target's defaults. */
   readonly settings: ChatRunSettings | null;
-  readonly onDefaults: (() => void) | undefined;
+  readonly onCreated: (() => void) | undefined;
   readonly settingsFromPublished: boolean;
 }
+
+type CloneRetryRefusal =
+  | Exclude<ClonedChatSettingsResolution, { readonly status: "ready" }>
+  /** A Traycer chat whose settings nothing could read: it may name who pays. */
+  | { readonly status: "account-unknown" };
+
+function refuseRetry(
+  args: CloneChatOnHostSwitchArgs,
+  refusal: CloneRetryRefusal,
+): void {
+  if (refusal.status === "permission-mode-unsupported") {
+    args.onPermissionModeUnsupported(refusal);
+    return;
+  }
+  toast.error(
+    refusal.status === "account-unknown"
+      ? ACCOUNT_OF_CHAT_UNKNOWN
+      : OLDER_COMPUTER_ACCOUNT_HINT,
+  );
+  args.onCloneFailed();
+}
+
+function retryOfTuple(
+  args: CloneChatOnHostSwitchArgs,
+  resolution: ClonedChatSettingsResolution,
+): ReadyCloneRetry | CloneRetryRefusal {
+  return resolution.status === "ready"
+    ? {
+        status: "ready",
+        settings: resolution.settings,
+        onCreated: resolution.fallenBackToAmbient
+          ? args.onProfileFallbackToAmbient
+          : undefined,
+        settingsFromPublished: false,
+      }
+    : resolution;
+}
+
+const DEFAULTS_RETRY: ReadyCloneRetry = {
+  status: "ready",
+  settings: null,
+  onCreated: undefined,
+  settingsFromPublished: false,
+};
 
 async function resolveRetryListing(
   args: CloneChatOnHostSwitchArgs,
   targetClient: HostClient<HostRpcRegistry> | null,
   targetReads: CloneTargetReads,
-): Promise<ListedCloneRetry | null> {
+): Promise<ReadyCloneRetry | CloneRetryRefusal> {
   const listing = args.listedFallback;
-  if (listing === undefined) return null;
+  if (listing === undefined) return DEFAULTS_RETRY;
   const isAllowed = () =>
     listing.published !== true || args.publishedListingCurrent?.() === true;
-  if (!isAllowed()) return null;
+  if (!isAllowed()) return DEFAULTS_RETRY;
+  // Who pays for another person's chat is theirs, never this clone's.
+  const { sourceOwnerUserId } = args;
+  if (
+    knownHarnessId(listing.harnessSummary) === "traycer" &&
+    (sourceOwnerUserId === null ||
+      sourceOwnerUserId === listing.viewer.userId) &&
+    readNamesTraycerAccounts(args.sourceHostId) !== false
+  )
+    return { status: "account-unknown" };
   const settings = await resolveListedCloneSettings({
     harnessSummary: listing.harnessSummary,
     queryClient: listing.queryClient,
@@ -436,10 +487,11 @@ async function resolveRetryListing(
     targetClient,
     targetReads,
   });
-  if (!isAllowed()) return null;
+  if (!isAllowed()) return DEFAULTS_RETRY;
   return {
+    status: "ready",
     settings,
-    onDefaults: settings === null ? listing.onDefaults : undefined,
+    onCreated: settings === null ? listing.onDefaults : undefined,
     settingsFromPublished: settings !== null && listing.published === true,
   };
 }

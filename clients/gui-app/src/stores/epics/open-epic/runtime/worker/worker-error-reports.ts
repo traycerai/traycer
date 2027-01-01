@@ -3,7 +3,7 @@
  * asks.
  *
  * A shell asks by installing the SDK's `webWorkerIntegration` - the phone's
- * installed app does; the desktop and the dev browser tab do not - and its
+ * installed app and the website do; the desktop does not - and its
  * presence on the current client is the whole switch. Without it nothing here
  * runs: no worker is opted in, so a worker adds no listener, posts nothing
  * extra and copies no rejection.
@@ -180,12 +180,9 @@ export function enrollWorkerForErrorReports(
 }
 
 /**
- * Page side: reports the runtime's bridge `fatal` - a throw the worker caught
- * - with its stack when it had one and its message alone when it did not.
- *
- * Only the bridge's own `fatal` comes here: a worker that failed to load or
- * let a throw escape fires the Worker's `error` event instead, which already
- * reaches the page's `onerror` and so Sentry.
+ * Report bridge failures and projection table decode failures when worker
+ * reporting is enabled. Include the stack if available. Worker errors go
+ * through the browser's error event path.
  *
  * Captured in place, unlike a rejection: the caller has already torn the
  * runtime down, so nothing waits on this report. That teardown has queued the

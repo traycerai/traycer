@@ -6,22 +6,26 @@ import {
   realpath,
   rm,
   unlink,
+  writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import type { MockInstance } from "vitest";
+import { supervisorRecordPath } from "@traycer/protocol/config/supervisor-record";
 
 const loginItemMocks = vi.hoisted(() => ({
   register: vi.fn(),
   unregister: vi.fn(),
   retire: vi.fn(),
+  readLegacy: vi.fn(async () => ({ kind: "absent" })),
 }));
 
 vi.mock("../../app/host-login-item", () => ({
   registerHostLoginItem: loginItemMocks.register,
   unregisterHostLoginItemGuarded: loginItemMocks.unregister,
   retireCompetingCliRegistrationAtLaunchGuarded: loginItemMocks.retire,
+  readLegacyHostLaunchdJobTarget: loginItemMocks.readLegacy,
 }));
 
 // Seam for the tombstone-flush findings (2 + 6): only `open()`/`rm()` calls
@@ -108,6 +112,7 @@ import {
   type UpdateMutationCapability,
 } from "@traycer-clients/shared/host-update";
 import { hostStopIntentPath } from "@traycer/protocol/config/host-stop-intent";
+import type { RestartTargetPublished } from "@traycer-clients/shared/host-lock/restart-target";
 import {
   DesktopAttemptCapabilityError,
   publishRestartTombstoneWithAttempt,
@@ -151,6 +156,8 @@ afterEach(async () => {
   loginItemMocks.register.mockReset();
   loginItemMocks.unregister.mockReset();
   loginItemMocks.retire.mockReset();
+  loginItemMocks.readLegacy.mockReset();
+  loginItemMocks.readLegacy.mockResolvedValue({ kind: "absent" });
   tombstoneHook.behavior = null;
   tombstoneHook.log = [];
   tombstoneHook.lastClosePromise = null;
@@ -245,6 +252,269 @@ describe("Desktop guarded final actuators", () => {
       verdict: { kind: "lost" },
     });
   });
+
+  it.each(["live", "unreadable", "stale"])(
+    "rechecks a %s data writer at native deregistration",
+    async (state) => {
+      const layout = await freshLayout();
+      const holder = join(layout.rootDir, "holder.json");
+      loginItemMocks.readLegacy.mockResolvedValue({ kind: "absent" });
+      let guardedAnswer: boolean | null = null;
+      loginItemMocks.unregister.mockImplementation(
+        async (revalidate: () => Promise<boolean>) => {
+          await writeFile(
+            holder,
+            state === "unreadable"
+              ? "{"
+              : JSON.stringify({
+                  pid: state === "live" ? process.pid : 2147483647,
+                  processStartIdentity: null,
+                }),
+          );
+          guardedAnswer = await revalidate();
+          return guardedAnswer;
+        },
+      );
+      const onBootout = vi.fn();
+
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: layout.rootDir,
+          reason: "desktop-removal-holder-test",
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "uninstall-maintenance",
+        },
+        async (capability) =>
+          unregisterHostLoginItemWithAttempt(
+            capability,
+            layout.rootDir,
+            {
+              kind: "pid-file",
+              path: layout.pidMetadataFile,
+              removal: {
+                readJob: async () => ({ kind: "absent" }),
+                onBootout,
+              },
+            },
+            "production",
+          ),
+      );
+
+      expect(outcome).toEqual({
+        kind: "ran",
+        result: state === "stale" ? "unregistered" : "removal-run-unconfirmed",
+      });
+      expect(guardedAnswer).toBe(state === "stale");
+      expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+      expect(onBootout).toHaveBeenCalledTimes(state === "stale" ? 1 : 0);
+    },
+  );
+
+  it("reaches the guarded callback and refuses a legacy-only running job without a pid file", async () => {
+    const layout = await freshLayout();
+    const legacyTarget: RestartTargetPublished = {
+      kind: "published",
+      pid: 4242,
+      startIdentity: "linux:fixture-boot 44",
+    };
+    loginItemMocks.readLegacy.mockResolvedValue(legacyTarget);
+    let guardedAnswer: boolean | null = null;
+    loginItemMocks.unregister.mockImplementation(
+      async (revalidate: () => Promise<boolean>) => {
+        guardedAnswer = await revalidate();
+        return guardedAnswer;
+      },
+    );
+    const onBootout = vi.fn();
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: layout.rootDir,
+        reason: "desktop-removal-legacy-cli-job-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "uninstall-maintenance",
+      },
+      async (capability) =>
+        unregisterHostLoginItemWithAttempt(
+          capability,
+          layout.rootDir,
+          {
+            kind: "pid-file",
+            path: layout.pidMetadataFile,
+            removal: {
+              readJob: async () => ({ kind: "absent" }),
+              onBootout,
+            },
+          },
+          "production",
+        ),
+    );
+
+    expect(outcome).toEqual({
+      kind: "ran",
+      result: "removal-run-unconfirmed",
+    });
+    expect(guardedAnswer).toBe(false);
+    expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+    expect(onBootout).not.toHaveBeenCalled();
+  });
+
+  it("distinguishes an unreadable native removal target from missing exit evidence", async () => {
+    const layout = await freshLayout();
+    let guardedAnswer: boolean | null = null;
+    loginItemMocks.unregister.mockImplementation(
+      async (revalidate: () => Promise<boolean>) => {
+        guardedAnswer = await revalidate();
+        return guardedAnswer;
+      },
+    );
+    const onBootout = vi.fn();
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: layout.rootDir,
+        reason: "desktop-removal-unreadable-native-target-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "uninstall-maintenance",
+      },
+      async (capability) =>
+        unregisterHostLoginItemWithAttempt(
+          capability,
+          layout.rootDir,
+          {
+            kind: "pid-file",
+            path: layout.pidMetadataFile,
+            removal: {
+              readJob: async () => ({ kind: "unreadable" }),
+              onBootout,
+            },
+          },
+          "production",
+        ),
+    );
+
+    expect(outcome).toEqual({
+      kind: "ran",
+      result: "removal-run-unconfirmed",
+    });
+    expect(guardedAnswer).toBe(false);
+    expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+    expect(onBootout).not.toHaveBeenCalled();
+  });
+
+  it("rechecks both removal jobs after the first bootout before allowing the next one", async () => {
+    const layout = await freshLayout();
+    const onBootout = vi.fn(() => {
+      const successorTarget: RestartTargetPublished = {
+        kind: "published",
+        pid: 4243,
+        startIdentity: "linux:fixture-boot 45",
+      };
+      loginItemMocks.readLegacy.mockResolvedValue(successorTarget);
+    });
+    let jobReads = 0;
+    let firstAnswer: boolean | null = null;
+    let secondAnswer: boolean | null = null;
+    loginItemMocks.unregister.mockImplementation(
+      async (revalidate: () => Promise<boolean>) => {
+        firstAnswer = await revalidate();
+        secondAnswer = await revalidate();
+        return secondAnswer;
+      },
+    );
+
+    const outcome = await withUpdateContender(
+      {
+        hostHomeDir: layout.rootDir,
+        reason: "desktop-removal-second-job-fresh-check-test",
+        waitMs: 0,
+        pollIntervalMs: 10,
+        admission: "uninstall-maintenance",
+      },
+      async (capability) =>
+        unregisterHostLoginItemWithAttempt(
+          capability,
+          layout.rootDir,
+          {
+            kind: "pid-file",
+            path: layout.pidMetadataFile,
+            removal: {
+              readJob: async () => {
+                jobReads += 1;
+                return { kind: "absent" };
+              },
+              onBootout,
+            },
+          },
+          "production",
+        ),
+    );
+
+    expect(outcome).toEqual({
+      kind: "ran",
+      result: "host-not-confirmed-stopped",
+    });
+    expect(firstAnswer).toBe(true);
+    expect(secondAnswer).toBe(false);
+    expect(jobReads).toBe(2);
+    expect(loginItemMocks.readLegacy).toHaveBeenCalledTimes(2);
+    expect(onBootout).toHaveBeenCalledOnce();
+  });
+
+  it.each(["supervisor.json", "supervisor-run.json"] as const)(
+    "reaches the guarded callback and refuses when %s is unreadable",
+    async (name) => {
+      const layout = await freshLayout();
+      const recordPath =
+        name === "supervisor.json"
+          ? supervisorRecordPath(layout.rootDir)
+          : join(layout.rootDir, name);
+      await writeFile(recordPath, "{");
+      let guardedAnswer: boolean | null = null;
+      loginItemMocks.unregister.mockImplementation(
+        async (revalidate: () => Promise<boolean>) => {
+          guardedAnswer = await revalidate();
+          return guardedAnswer;
+        },
+      );
+      const onBootout = vi.fn();
+
+      const outcome = await withUpdateContender(
+        {
+          hostHomeDir: layout.rootDir,
+          reason: `desktop-removal-${name}-unreadable-test`,
+          waitMs: 0,
+          pollIntervalMs: 10,
+          admission: "uninstall-maintenance",
+        },
+        async (capability) =>
+          unregisterHostLoginItemWithAttempt(
+            capability,
+            layout.rootDir,
+            {
+              kind: "pid-file",
+              path: layout.pidMetadataFile,
+              removal: {
+                readJob: async () => ({ kind: "absent" }),
+                onBootout,
+              },
+            },
+            "production",
+          ),
+      );
+
+      expect(outcome).toEqual({
+        kind: "ran",
+        result: "removal-run-unconfirmed",
+      });
+      expect(guardedAnswer).toBe(false);
+      expect(loginItemMocks.unregister).toHaveBeenCalledOnce();
+      expect(onBootout).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not accept a forged capability for a guarded Desktop actuator", async () => {
     const hostHomeDir = await freshHome();
@@ -456,19 +726,9 @@ describe("withMintedAdoption", () => {
   });
 });
 
-// Findings 2 + 6 (revalidation round): `publishRestartTombstoneWithAttempt`'s
-// flush deadline raced `handle.sync()` against a timer, but the enclosing
-// `finally` then did `await handle.close()` on every arm - and
-// `FileHandle.close()` waits for pending operations on that handle, so a
-// stuck `fsync` was still transitively awaited inside `close()`. The
-// deadline changed WHICH promise was awaited, not how long the segment was
-// held: exactly the stuck-updating class this epic exists to remove,
-// rebuilt inside the removal. The same arm also returned past the outer
-// `catch` that cleans up `temp`, leaking a `.stop-intent.<pid>.<time>.tmp`
-// on every flush failure.
-//
-// The deadline test exercises both defects together because they share one
-// root cause and one fix (detach the close, do the arm's own cleanup).
+// FileHandle.close() waits for pending fsync. On timeout, detach close so it
+// cannot extend the deadline, and clean up the temp file because this return
+// bypasses the outer catch.
 describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)", () => {
   async function runWithCapability<T>(
     layout: HostFsLayout,
@@ -494,12 +754,8 @@ describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)",
     return captured as T;
   }
 
-  // Real timers, not faked: the deadline races real `open`/`mkdir`/`writeFile`
-  // I/O against a real 5s `setTimeout`, and `vi.advanceTimersByTimeAsync`
-  // cannot be trusted to interleave correctly against that real I/O (a first
-  // attempt using fake timers here raced ahead of the deadline's own
-  // `setTimeout` being armed and hung for the full Vitest test timeout
-  // instead). A slightly extended per-test timeout absorbs the real 5s wait.
+  // Use real timers because fake time can advance past the 5s deadline before
+  // real file I/O lets the test arm it. Extend the test timeout for that wait.
   it(
     "bounds the flush wait, reports the timeout and unlinks the temp before the detached close settles",
     { timeout: 8_000 },
@@ -551,27 +807,10 @@ describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)",
     } finally {
       tombstoneHook.behavior = null;
     }
-
-    // Ablated (verification-only, reverted, production untouched): removed
-    // the `await rm(temp, { force: true }).catch(() => undefined);` line
-    // from the deadline-loss arm. Re-ran this exact test: it went red on
-    // `stopIntentTempFiles(...)` returning a length of 1 instead of 0 - a
-    // real leaked `.stop-intent.<pid>.<time>.tmp`, reproducing exactly what
-    // the reviewer reported. Reverted immediately, diff-confirmed clean.
   });
 
-  // Finding 3 (round-2 revalidation): a boolean `withFlushDeadline` result
-  // collapsed "the disk rejected the write" into the same `false` as "the
-  // deadline expired", so an immediate `EIO`/`ENOSPC` was durably reported to
-  // the terminal attempt record as `restart tombstone flush exceeded 5000ms`
-  // - a fabricated cause pointing an operator at latency/lock contention
-  // instead of the actual disk fault. The fix is `FlushOutcome`, a
-  // discriminated `flushed | rejected{cause} | expired`. The expiry and
-  // rejection tests belong together. Looking only for the real error text would
-  // still pass if the string were `EIO ... exceeded 5000ms` (both true at
-  // once), so the rejection case also asserts the ABSENCE of the timeout
-  // vocabulary, and the expiry case is re-proven with the same shape so the
-  // two can't be satisfied by one shared constant string.
+  // A rejected fsync must record the disk error without timeout text. Check
+  // expiry separately so one message mentioning both cannot pass both tests.
   it("a fsync that rejects immediately reports the real disk error, not a fabricated timeout", async () => {
     const layout = await freshLayout();
     tombstoneHook.behavior = () =>
@@ -598,16 +837,6 @@ describe("publishRestartTombstoneWithAttempt - flush deadline (findings 2 + 6)",
     } finally {
       tombstoneHook.behavior = null;
     }
-
-    // Ablated (verification-only, reverted, production untouched): restored
-    // the pre-fix shape by making `withFlushDeadline` return `false` for
-    // BOTH the rejected and expired arms (collapsing the discriminated
-    // `FlushOutcome` back to a boolean) and having the caller derive the
-    // same fabricated string for every `false`. Re-ran this exact test: it
-    // went red on `result.cause).not.toContain("exceeded")` - the message
-    // read "restart tombstone flush exceeded 5000ms" despite the fsync
-    // having rejected in well under a millisecond, reproducing the reviewer
-    // finding exactly. Reverted immediately, diff-confirmed clean.
   });
 
   it("reports not-published/stale, and cleans up the temp file, when a backward clock step during the flush makes requestedAtMs FUTURE-dated beyond the deadline", async () => {

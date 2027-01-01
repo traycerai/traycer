@@ -19,7 +19,6 @@ const ANSWER_LABELS: Readonly<Record<BotPerson["answer"], string>> = {
   no: "No",
 };
 
-/** The answer and its day, with the year once that is not this one. */
 function answerText({ answer, answeredAt }: BotPerson): string {
   const label = ANSWER_LABELS[answer];
   if (answeredAt === null) return label;

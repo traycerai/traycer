@@ -73,7 +73,7 @@ describe("locateReplaceBoundFolder", () => {
       removedPath: ABSENT,
       addedPaths: [NEW_A],
     });
-    // Partial multi-pick: one success is enough; remove follows adds.
+    // Try both additions before removal. One success is enough.
     expect(order).toEqual([`add:${NEW_A}`, `add:${NEW_B}`, `remove:${ABSENT}`]);
   });
 
@@ -87,7 +87,6 @@ describe("locateReplaceBoundFolder", () => {
       remove,
     });
     expect(outcome).toEqual({ kind: "same-path-only" });
-    // Distinct list is empty — never call add for same-path-only, never remove.
     expect(add).not.toHaveBeenCalled();
     expect(remove).not.toHaveBeenCalled();
   });
@@ -114,7 +113,6 @@ describe("locateReplaceBoundFolder", () => {
   });
 
   it("still reports a clean replacement when the remove succeeds", async () => {
-    // Counter-pin: the failure arm must not swallow the ordinary path.
     const outcome = await locateReplaceBoundFolder({
       absentPath: ABSENT,
       pick: { folders: [{ workspacePath: NEW_A }] },

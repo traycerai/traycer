@@ -39,7 +39,7 @@ import {
   type ImagePreviewTransformState,
   type TransformOrigin,
 } from "./image-preview-transform";
-import { zoomInstanceTo } from "./zoom-instance-to";
+import { zoomInstanceByStep, zoomInstanceTo } from "./zoom-instance-to";
 
 export { DEFAULT_ANIMATION_MS };
 
@@ -103,8 +103,7 @@ export interface ImagePreviewProps {
    */
   readonly doubleClickOverride: (() => void) | null;
   /**
-   * Toolbar/gesture transform animation duration in ms - ONE motion
-   * language per context (better-ui audit): `0` for a caller
+   * Transform animation duration in ms. Use `0` for a caller
    * driving multiple linked instances (`ImageDiffView`), whose dual-dispatch
    * must stay reentrancy-safe (an animated peer update would still be
    * mid-flight, firing more `onTransform` events, when the NEXT toolbar
@@ -137,8 +136,7 @@ const COPY_FEEDBACK_RESET_MS = 1500;
 
 /**
  * `measuring`: stage not yet laid out - keep the skeleton up rather than
- * flash an unconstrained image (a real, verified video symptom: the huge-
- * image flash this avoids). `no-dimensions`: the stage IS
+ * flash an unconstrained image. At `no-dimensions`, the stage is
  * measured but `meta` never declared width/height (a dimension-less SVG) -
  * there is nothing to compute an initial fit FROM, so this renders a
  * constrained (not unconstrained, not stuck-forever) fallback with no
@@ -167,15 +165,11 @@ function panCursor(gesturesEnabled: boolean, isPanning: boolean): string {
 // `renderStage` below), so it fully unmounts and remounts on every
 // `ready -> header -> ready` cycle - INCLUDING a refocus re-stat that
 // resolves back to the SAME cached `url` (unchanged content identity, the
-// common refocus path), which a `url`-keyed reset alone does not see
-// - the same bug family as the URL-change case, a new trigger. The fresh
+// common refocus path), which a URL-keyed reset misses. The fresh
 // `TransformWrapper` instance fits from scratch regardless, so without this,
 // the DOM/library-level transform and the caller's OWN transform state
 // (pressed states, zoom-bound disables) would disagree the moment the cycle
-// completes. Extracted to its own function (rather than inlined in
-// `ImagePreview`) purely to keep that component's branch count under the
-// repo's ESLint `complexity` ceiling - a call site adds no complexity to its
-// caller, only branches/loops do.
+// completes. The separate hook keeps ImagePreview under the complexity limit.
 function useResetTransformSyncOnRemount(
   isReady: boolean,
   resetTransformSynced: () => void,
@@ -207,23 +201,15 @@ export function ImagePreview(props: ImagePreviewProps) {
   const setImgRef = useCallback((el: HTMLImageElement | null): void => {
     imgRef.current = el;
   }, []);
-  // Incremented before every transform this component issues itself,
-  // decremented when its own `onTransform` callback is consumed - a COUNT,
-  // not a per-call identity, so it's correct only when each issued call
-  // delivers exactly one synchronous callback: true at `animationMs=0`
-  // against the pinned `react-zoom-pan-pinch` 4.0.4 (proved by the
-  // sync-delivery contract test), NOT true for a nonzero `animationMs`
-  // (the library calls `onTransform` once per animation frame, so only the
-  // first frame consumes the slot) - inert today since the only nonzero-
-  // `animationMs` caller never reads `onTransformChange`.
+  // Each zero-duration command delivers one synchronous onTransform.
+  // Consume it before forwarding user gestures. Animated commands report
+  // every frame, so only viewers without onTransformChange use them.
   const pendingProgrammaticCountRef = useRef(0);
   const [isPanning, setIsPanning] = useState(false);
   // The single source of truth for "where is this image right now" -
   // `isFitted`/`isActualSize` below are DERIVED from comparing this against
   // the live fit transform, never a manually-toggled flag a gesture handler
-  // could leave stuck (a plain click's mousedown, or a
-  // pinch/ctrl-wheel that never fires `onPanningStart`, used to desync a
-  // separate `isFitted` boolean from what the transform actually was).
+  // could leave stuck. Pinch and Ctrl-wheel can skip `onPanningStart`.
   const [transform, setTransform] = useState<ImagePreviewTransformState>({
     scale: 1,
     positionX: 0,
@@ -235,13 +221,8 @@ export function ImagePreview(props: ImagePreviewProps) {
   // pressed states would otherwise read against a stale `{scale: 1, ...}`
   // default even when the real initial transform is a fit far from that.
   //
-  // Reset on `url` change (below, alongside `decodedSize`), not just once
-  // per component lifetime: a refocus refresh (`ready` -> `header` ->
-  // `ready` with a changed image, same `ImagePreview` instance throughout)
-  // used to leave this permanently `true` from the FIRST sync, so the
-  // seed-from-`liveFit` render-time adjustment below never re-fired for the
-  // new image and every derived pressed/bounds state kept describing the
-  // old one.
+  // A refocus can change the URL without remounting ImagePreview. Reset
+  // sync on URL changes so liveFit seeds the new image's mode and bounds.
   const [transformSynced, setTransformSynced] = useState(false);
   // Client-decoded fallback for `props.meta`'s width/height:
   // the host intentionally reports every SVG as dimensionless, so
@@ -382,7 +363,7 @@ export function ImagePreview(props: ImagePreviewProps) {
     );
     if (!wasFitted) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.centerView(fitScaleFor(stageSize, natural), 0);
+    void ref.centerView(fitScaleFor(stageSize, natural), 0);
   }, [stageSize, readNaturalSize, transformRef]);
 
   // Plain (not `useCallback`-wrapped) - each reads `transformRef.current` at
@@ -404,28 +385,28 @@ export function ImagePreview(props: ImagePreviewProps) {
     const natural = readNaturalSize();
     if (ref === null || container === null || natural === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.centerView(fitScaleFor(container, natural), animationMs);
+    void ref.centerView(fitScaleFor(container, natural), animationMs);
   }
 
   function handleActualSize(): void {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.centerView(1, animationMs);
+    void ref.centerView(1, animationMs);
   }
 
   function handleZoomIn(): void {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.zoomIn(ZOOM_STEP, animationMs);
+    zoomInstanceByStep(ref, "in", animationMs);
   }
 
   function handleZoomOut(): void {
     const ref = transformRef.current;
     if (ref === null) return;
     pendingProgrammaticCountRef.current += 1;
-    ref.zoomOut(ZOOM_STEP, animationMs);
+    zoomInstanceByStep(ref, "out", animationMs);
   }
 
   function handleZoomTo(percent: number): void {
@@ -435,9 +416,6 @@ export function ImagePreview(props: ImagePreviewProps) {
     zoomInstanceTo(ref, percent / 100, animationMs);
   }
 
-  // Plain functions (not `useCallback`), matching `handleFit`/etc. above -
-  // they close over this render's `isFitted`/`handleFit`/etc. directly, and
-  // the React Compiler auto-memoizes the component as a whole.
   function handleDoubleClick(): void {
     if (doubleClickOverride !== null) {
       doubleClickOverride();
@@ -460,11 +438,8 @@ export function ImagePreview(props: ImagePreviewProps) {
     setIsPanning(false);
   }, []);
 
-  // Plain function (not `useCallback`) - reads THIS render's `liveFit`
-  // directly (the caller needs this
-  // instance's own derived mode and live bounds, not just the raw state),
-  // matching `handleFit`/etc above; the compiler auto-memoizes the whole
-  // component.
+  // Report this instance's mode against the current liveFit and its
+  // own minimum scale so a linked viewer can combine both sides.
   function buildTransformReport(
     state: ImagePreviewTransformState,
     origin: TransformOrigin,
@@ -554,8 +529,6 @@ export function ImagePreview(props: ImagePreviewProps) {
   function renderStage(): ReactNode {
     if (props.status === "ready" && props.url !== null) {
       if (stage.kind === "measuring") {
-        // Stage not yet laid out - keep the skeleton up rather than flash an
-        // unconstrained image (video symptom #1).
         return renderSkeleton(aspectRatio);
       }
       if (stage.kind === "no-dimensions") {
@@ -786,7 +759,7 @@ function copyButtonLabel(state: "idle" | "copied" | "error"): string {
   return "Copy image";
 }
 
-/** Transient check-icon confirmation on copy success (item 14a) - the repo's existing `copy-text-button.tsx` convention (icon swap, not a label swap). Failure keeps its existing icon + error tooltip. */
+/** Swap the icon on success. Failure keeps the icon and shows an error tip. */
 function copyButtonIcon(state: "idle" | "copied" | "error"): ReactNode {
   if (state === "copied") return <Check className="size-4" />;
   return <Copy className="size-4" />;

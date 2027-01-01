@@ -1,3 +1,13 @@
+import type { LandingCallChat } from "@/stores/voice/voice-session-store";
+import { OpeningChatRecordDock } from "@/components/epic-canvas/surface-host/opening-chat-record";
+import { useDraftTaskReservation } from "@/stores/home/pending-task";
+import { recordNegotiatedStreamMethodVersions } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
+import { CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR } from "@traycer/protocol/host/agent/gui/chat-subscribe-connector-minors";
+import {
+  DEFAULT_CALLED_BOT,
+  useVoiceSessionStore,
+} from "@/stores/voice/voice-session-store";
+import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -35,7 +45,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 import { HostWorkspaceSelector } from "@/components/home/host-workspace-selector/host-workspace-selector";
-import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import {
   useLandingDraftStore,
   emptyLandingDraftWorkspaceSnapshot,
@@ -102,6 +112,7 @@ interface RpcCall {
 interface FixtureProbe {
   readonly sandboxCreates: readonly SandboxCreateRequest[];
   readonly calls: readonly RpcCall[];
+  readonly opened: readonly (LandingCallChat | null)[];
   readonly restoredDraft: {
     readonly id: string;
     readonly settings: unknown;
@@ -114,10 +125,18 @@ declare global {
   interface Window {
     __landingSandboxSetupStart?: {
       readonly snapshot: () => FixtureProbe;
+      readonly hideCall: () => void;
+      readonly releaseCreate: () => void;
     };
   }
 }
 
+const callPreview = new URLSearchParams(window.location.search).has(
+  "callPreview",
+);
+const heldCall = new URLSearchParams(window.location.search).has("heldCall");
+const createRelease = Promise.withResolvers<void>();
+const opened: (LandingCallChat | null)[] = [];
 const mode =
   new URLSearchParams(window.location.search).get("mode") === "resubmit"
     ? "resubmit"
@@ -351,10 +370,13 @@ const handlers: MockHandlerMap<HostRpcRegistry> = {
         : [providerRow("codex", { status: "installed" })],
     native: null,
   }),
-  "epic.create": (params) => ({
-    roomInfo: null,
-    initialTurnStarted: params.chat !== undefined && params.chat !== null,
-  }),
+  "epic.create": async (params) => {
+    if (heldCall) await createRelease.promise;
+    return {
+      roomInfo: null,
+      initialTurnStarted: params.chat !== undefined && params.chat !== null,
+    };
+  },
   "epic.createChat": () => ({
     chatId: "receiving-first-chat",
     initialTurnStarted: true,
@@ -375,7 +397,9 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) => {
 async function installAndRehydrateDraft(): Promise<void> {
   const installed = useLandingDraftStore.getState().installLandingDraft({
     id: DRAFT_ID,
-    content: draftContent,
+    content: callPreview
+      ? { type: "doc", content: [{ type: "paragraph" }] }
+      : draftContent,
     selection: null,
     lastTouchedAt: Date.now(),
     settings: mode === "resubmit" ? resubmitSettings : PICKED_SETTINGS,
@@ -383,7 +407,7 @@ async function installAndRehydrateDraft(): Promise<void> {
     closed: false,
     returnedSandbox: null,
     namedHostId: null,
-    sandboxSetupFixFile: FIX_SOURCE,
+    ...(callPreview ? {} : { sandboxSetupFixFile: FIX_SOURCE }),
     durability: "saved",
   });
   if (!installed) throw new Error("Fixture landing draft did not install");
@@ -401,26 +425,61 @@ async function installAndRehydrateDraft(): Promise<void> {
   const restored = useLandingDraftStore
     .getState()
     .drafts.find((draft) => draft.id === DRAFT_ID);
-  if (restored === undefined || restored.sandboxSetupFixFile === undefined)
+  if (
+    restored === undefined ||
+    (!callPreview && restored.sandboxSetupFixFile === undefined)
+  )
     throw new Error("Fixture landing draft did not rehydrate");
 }
 
 await installAndRehydrateDraft();
-useStagedSandboxStore.getState().stage(landingDraftOwnSurfaceKey(DRAFT_ID), {
-  kind: "new",
-  configuration: { kind: "personal" },
-  shape: {
-    os: "linux",
-    cpus: 2,
-    memoryMb: 4096,
-    diskMb: null,
-    region: "us-east",
-    idleMinutes: 30,
-    destroyAfterRestingMinutes: null,
-  },
-  name: "",
-  wakeString: null,
-});
+if (!callPreview)
+  useStagedSandboxStore.getState().stage(landingDraftOwnSurfaceKey(DRAFT_ID), {
+    kind: "new",
+    configuration: { kind: "personal" },
+    shape: {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 30,
+      destroyAfterRestingMinutes: null,
+    },
+    name: "",
+    wakeString: null,
+  });
+
+if (callPreview) {
+  useLayoutStore.getState().setRegionValues("call", { shown: "shown" });
+  recordNegotiatedStreamMethodVersions(
+    HOST_A,
+    new Map([
+      ["chat.subscribe", { major: 1, minor: CHAT_SUBSCRIBE_SPOKEN_SEND_MINOR }],
+    ]),
+  );
+  useVoiceSessionStore.setState({
+    availability: "live",
+    driver: {
+      start: () => undefined,
+      startLanding: (id, empty, submit) => {
+        useVoiceSessionStore
+          .getState()
+          .sessionConnecting(id, DEFAULT_CALLED_BOT);
+        if (heldCall)
+          submit({
+            empty,
+            current: () => useVoiceSessionStore.getState().phase !== "idle",
+            opened: (destination) => {
+              opened.push(destination);
+            },
+          });
+      },
+      end: () => useVoiceSessionStore.getState().sessionEnded(null),
+      setMuted: () => undefined,
+    },
+  });
+}
 
 function landingWorkspaceControls(disabled: boolean): ReactNode {
   return (
@@ -446,6 +505,35 @@ function LandingDraft(): ReactNode {
   );
 }
 
+function CallOpening(): ReactNode {
+  const reservation = useDraftTaskReservation(DRAFT_ID);
+  if (reservation === null) return <LandingDraft />;
+  return (
+    <OpeningChatRecordDock
+      opening={{
+        chat: {
+          userId: reservation.userId,
+          hostId: reservation.hostId,
+          epicId: reservation.epicId,
+          chatId: reservation.chatId,
+        },
+        tile: {
+          epicId: reservation.epicId,
+          chatId: reservation.chatId,
+          viewTabId: reservation.tabId,
+          tileInstanceId: "held-call-tile",
+        },
+      }}
+      environment={null}
+      presented
+      focused
+      composing={false}
+    >
+      {null}
+    </OpeningChatRecordDock>
+  );
+}
+
 function callSnapshot(): RpcCall[] {
   return messengers.flatMap((messenger) =>
     messenger.calls.map((call) => ({
@@ -463,6 +551,7 @@ function probeSnapshot(): FixtureProbe {
   return {
     sandboxCreates,
     calls: callSnapshot(),
+    opened: [...opened],
     restoredDraft:
       restored === undefined
         ? null
@@ -495,7 +584,7 @@ const rootRoute = createRootRoute({
                 <main className="mx-auto flex max-w-prose flex-col gap-3 bg-background p-4 text-foreground">
                   <PendingSandboxSendsDriver />
                   <AccountPreferencesGate>
-                    <LandingDraft />
+                    {heldCall ? <CallOpening /> : <LandingDraft />}
                   </AccountPreferencesGate>
                 </main>
               </TabHostContext>
@@ -532,6 +621,9 @@ export function FixtureApp(): ReactNode {
   useEffect(() => {
     window.__landingSandboxSetupStart = {
       snapshot: probeSnapshot,
+      releaseCreate: () => createRelease.resolve(),
+      hideCall: () =>
+        useLayoutStore.getState().setRegionValues("call", { shown: "hidden" }),
     };
   }, []);
   return <RouterProvider router={router} />;

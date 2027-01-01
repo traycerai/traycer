@@ -62,10 +62,8 @@ import {
   type MobileTileOpenTarget,
 } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
 import {
-  chatAnswerIsComing,
   chatLookupVerdict,
   chatMayArrive,
-  lookUpChatAgain,
   whenChatAnswered,
   type ChatLookupSession,
 } from "@/lib/chats/ensure-chats-held";
@@ -604,11 +602,7 @@ function useReadThenOpenChat(
       run: (event) => {
         const click = new AbortController();
         pending.current = click;
-        lookUpChatAgain(session, chatId);
-        const answered = chatAnswerIsComing(session, chatId)
-          ? whenChatAnswered(session, chatId)
-          : Promise.resolve();
-        void answered.then(() => {
+        void whenChatAnswered(session, chatId).then(() => {
           if (click.signal.aborted) return;
           pending.current = null;
           const matches = listedChatRowsOf(session.store.getState()).filter(

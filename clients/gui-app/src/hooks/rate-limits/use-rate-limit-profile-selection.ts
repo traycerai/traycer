@@ -51,12 +51,7 @@ export interface RateLimitProfileSelection {
  * rather than read here, because the two are not the same host under an
  * explicit watch pick and only the caller knows which one it is drawing.
  *
- * The focused chat's own composer settings are deliberately NOT an input any
- * more. They used to be, and they were read for a chat on ANY host, so a tile
- * bound to another machine made the strip's segment jump to an account that
- * host does not have and fall to ambient. The strip now describes what was
- * checked for it, or what was last used on its own host; a chat's account is
- * the chat's business.
+ * Ignore focused-chat settings because the chat may be on another host.
  */
 export function useRateLimitProfileSelection(
   hostId: string | null,

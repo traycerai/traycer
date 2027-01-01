@@ -39,7 +39,6 @@ interface TeamsAppChannelProps {
   readonly botName: string;
   /** Opens what the bot hears in Teams, once it is there. */
   readonly menu: ChannelRowMenu | null;
-  /** The bot's app may be changed or taken away. */
   readonly canEdit: boolean;
   /** The editor is saving. */
   readonly disabled: boolean;
@@ -100,8 +99,8 @@ function TeamsTrip(props: {
       status={status}
       menu={null}
       buttons={buttons}
-      // The code entry has its own way back.
-      end={end === null || code.view !== null ? null : <EndButton end={end} />}
+      // A code entry opened from the menu has its own way back.
+      end={end === null || code.asked ? null : <EndButton end={end} />}
       below={below}
     />
   );
@@ -281,7 +280,6 @@ function TeamsStanding(
   );
 }
 
-/** What can be done about a bot that is in Teams. */
 function TeamsMenu(
   props: TeamsAppChannelProps & {
     readonly app: ConnectedTeamsApp;

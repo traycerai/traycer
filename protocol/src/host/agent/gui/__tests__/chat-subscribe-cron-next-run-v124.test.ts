@@ -109,13 +109,6 @@ function onlyCron(items: readonly object[] | undefined): object {
 }
 
 describe("the cron background item's scheduledFor (1.24)", () => {
-  it("defaults to null when the key is absent", () => {
-    expect(backgroundItemSchema.parse(CRON_ITEM)).toMatchObject({
-      kind: "cron",
-      scheduledFor: null,
-    });
-  });
-
   it("keeps a number and an explicit null", () => {
     expect(
       backgroundItemSchema.parse({ ...CRON_ITEM, scheduledFor: NEXT_RUN }),

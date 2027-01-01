@@ -10,10 +10,8 @@ import {
 import { withCliUpdateContenderContext } from "../update-contender";
 
 // The contender's first write is `mkdir(hostHomeDir, { recursive: true })`.
-// When a regular file sits on that path (TRAYCER-CLI-CY: `host restart` on
-// Windows), Node rejects with ENOTDIR - or EEXIST when the file IS the
-// target - and the runner reported it to Sentry as E_UNEXPECTED. A file where
-// a folder belongs is the machine's state, not a CLI fault.
+// A file in the path can produce ENOTDIR or EEXIST at the target.
+// Report a local obstruction rather than an unexpected CLI failure.
 
 let root: string;
 

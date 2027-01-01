@@ -13,12 +13,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import type { ResponseOfMethod } from "../../../../shared/host-transport/host-messenger";
 
-// Same sandboxing convention as manifest/__tests__/host-install.test.ts and
-// manifest/__tests__/host-staged.test.ts: pin every environment-aware path
-// helper at a tmpdir sandbox so the reader can never touch the real user
-// home, and redirect `node:os`'s `homedir()` too (`store/paths` computes its
-// root from it once at module load; overriding only the module export would
-// leave that frozen constant pointed at the real home).
+// Sandbox the paths and homedir itself. `store/paths` binds its root at
+// module load, so mocking its exports alone could leave the real home in use.
 let sandboxRoot = "";
 
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -56,13 +52,8 @@ vi.mock("../../store/paths", async () => {
   };
 });
 
-// Mirrors `host/__tests__/incumbent-check.test.ts`'s existing convention:
-// the process-liveness probe itself is mocked at its module boundary rather
-// than driven with real OS processes, since "dead"/"mismatch"/"indeterminate"
-// are not reliably reproducible from a real pid in CI. `vi.mock` factories
-// are hoisted above this file's own top-level bindings, so the mock
-// functions themselves have to live in `vi.hoisted` to avoid a TDZ
-// `ReferenceError` (same reason `osHome` above does).
+// Real pids cannot reliably produce every liveness verdict in CI. Hoist
+// the mocks so vi.mock factories can use them before top-level bindings.
 const mocks = vi.hoisted(() => ({
   identityVerdictMock: vi.fn(),
   readHostPidMetadataMock: vi.fn(),
@@ -75,13 +66,8 @@ vi.mock("../../store/process-identity", () => ({
   getPublishedProcessIdentityVerdict: mocks.identityVerdictMock,
 }));
 
-// `readHostPidMetadata` defaults to the REAL reader (against the sandboxed
-// `pid.json` path) so every ordinary test exercises the genuine file read.
-// Only the flap test below overrides it with `mockResolvedValueOnce` twice,
-// to observe two distinct pid.json snapshots from the two reads
-// `observeAttemptRecoveryEvidence` performs inside one call - there is no
-// awaited gap in production a test could otherwise rewrite the real file
-// into between them.
+// Use the real sandboxed pid.json unless a test queues snapshots to
+// simulate changes between reads within one observation.
 vi.mock("../pid-metadata", async () => {
   const actual =
     await vi.importActual<typeof import("../pid-metadata")>("../pid-metadata");
@@ -89,19 +75,13 @@ vi.mock("../pid-metadata", async () => {
   return { ...actual, readHostPidMetadata: mocks.readHostPidMetadataMock };
 });
 
-// The running leg's healthy-host proof is a real WebSocket RPC call in
-// production (`callHostUpdateRpcAtEndpoint("host.status", ...)`). Its own
-// transport/auth machinery is out of scope here - this test-only module
-// boundary mock is the same convention as the process-identity mock above,
-// not a new production hook.
+// Mock host.status at the RPC boundary to exclude transport and auth.
 vi.mock("../../internal/host-rpc", () => ({
   callHostUpdateRpcAtEndpoint: mocks.callHostRpcMock,
   // No call here is ended by the gate: the mocked call throws the host's own.
   hostRpcGateEndingOf: () => null,
 }));
 
-// Imports must come AFTER the vi.mock calls so the mocked modules are in
-// place when `update-recovery-evidence` resolves them.
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { RetryEpisodeOutcomeUnknownError } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { markRefusalAfterRejectedSignIn } from "../../internal/sign-in-rejection";
@@ -261,10 +241,7 @@ beforeEach(() => {
   osHome.current = sandboxRoot;
   identityVerdictMock.mockReset();
   callHostRpcMock.mockReset();
-  // `mockClear()`, not `mockReset()`: clear call history only, so the
-  // real-reader default implementation set in the `vi.mock` factory above
-  // survives into every test. Individual tests that need the flap scenario
-  // layer `mockResolvedValueOnce` on top of it.
+  // Clear call history without resetting the real-reader default.
   mocks.readHostPidMetadataMock.mockClear();
 });
 
@@ -314,9 +291,7 @@ describe("observeAttemptRecoveryEvidence - installed/staged artifacts: absent, v
   });
 
   it("never verifies an installed executable whose placed bytes are STABLE but do not match the recorded digest - proves double observation cannot upgrade untrusted bytes into attested bytes", async () => {
-    // The bytes are wrong BEFORE the first observation and never change
-    // across it - exactly the "stable but wrong" gap the cold review found:
-    // a fingerprint that only proves the same (wrong) bytes were seen twice.
+    // Seeing the same bytes twice cannot establish that the digest matches.
     await writeInstalledExecutable(
       "1.2.3",
       true,
@@ -469,11 +444,8 @@ describe("observeAttemptRecoveryEvidence - installed/staged artifacts: absent, v
     );
     identityVerdictMock.mockResolvedValue("dead");
 
-    // Bounded: a FIFO with nothing on the other end would hang a blocking
-    // open or read. `placedFileFingerprint` opens with O_NONBLOCK, so the
-    // open itself does not wait for a writer; the fstat'd `.isFile()` check
-    // then rejects it without ever reading - so this resolves promptly
-    // rather than hanging until the test timeout.
+    // O_NONBLOCK avoids waiting for a FIFO writer. Reject the non-file
+    // before reading or a read could still hang.
     const evidence = await Promise.race([
       readAttemptRecoveryEvidence(
         "production",
@@ -900,16 +872,8 @@ describe("observeAttemptRecoveryEvidence - running snapshot flap fails closed (f
   });
 
   it("fails closed as unreadable when the published process identity differs between the two internal reads within ONE observation at the SAME version - a restart mid-read, not a stable process", async () => {
-    // `observeAttemptRecoveryEvidence` re-reads pid.json between its two
-    // internal running-evidence snapshots. Overriding the top-level,
-    // statically hoisted `readHostPidMetadata` mock for exactly these two
-    // calls is the only way to observe two DIFFERENT snapshots from within
-    // one synchronous call with no awaited gap a test could otherwise
-    // rewrite the real file into - reusing the same module-mock seam
-    // `incumbent-check.test.ts` already uses for `readHostPidMetadata`, not
-    // a new production hook. Every OTHER test in this file relies on this
-    // same mock's real-reader default implementation, set once in the
-    // `vi.mock("../pid-metadata", ...)` factory above.
+    // Queue both snapshots so the process changes across the RPC without
+    // relying on the timing of a real pid.json rewrite.
     const baseMetadata = {
       pid: 4242,
       hostId: "host-1",
@@ -939,12 +903,8 @@ describe("observeAttemptRecoveryEvidence - running snapshot flap fails closed (f
       "production",
       paths.hostHomeDir("production"),
     );
-    // The pre/post-RPC mismatch inside the FIRST internal running read
-    // already resolves that read to unreadable; the second internal running
-    // read (this call site's own before/after flap check) falls back to the
-    // real reader, which finds no pid.json at all and reads absent. Either
-    // way the two internal reads' fingerprints disagree, so the outer
-    // evidence stays unreadable rather than silently trusting either half.
+    // The pre/post-RPC mismatch makes the first reading unreadable. The next
+    // uses the real reader and finds no pid.json, so the fingerprints differ.
     expect(evidence.running).toEqual({ kind: "unreadable" });
   });
 });
@@ -1027,8 +987,6 @@ describe("observeAttemptRecoveryEvidence - the running leg is typed AGAINST the 
       kind: "foreign",
       runtimeIdentity: "1.2.3",
     });
-    // The "completes falsely" ablation, stated explicitly: dropping the C/R
-    // check reads this collision as the target being genuinely verified.
     expect(evidence.running).not.toEqual({
       kind: "verified",
       version: "1.2.3",
@@ -1139,10 +1097,8 @@ describe("observeAttemptRecoveryEvidence - the running leg is typed AGAINST the 
 });
 
 describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E13)", () => {
-  // Several distinct causes are one evidence kind on purpose - no decision may
-  // branch on the difference - so the diagnosis is the only place they are
-  // told apart. It is what the verify leg renders when it gives up, which is
-  // the whole reason a user is no longer told "not healthy" and nothing else.
+  // Dead and recycled PIDs both mean absence. Keep their diagnoses
+  // distinct so a verification timeout can explain which occurred.
   it.each([
     ["a dead pid", "dead", "absent", "host-process-dead"],
     ["a RECYCLED pid", "mismatch", "absent", "host-process-recycled"],
@@ -1155,10 +1111,6 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
   ] as const)(
     "tells %s apart while the evidence kind stays the same",
     async (_label, verdict, kind, diagnosis) => {
-      // Falsification (the ablation): collapse the `dead` and `mismatch` arms
-      // of `readRunningObservation` back into one `absentRunning` and the
-      // recycled row reddens while the dead row still passes - which is
-      // exactly how the distinction was lost before.
       writePidMetadata({
         version: "1.2.3",
         processStartIdentity: "linux:boot-a 4242",
@@ -1206,10 +1158,7 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     // is here as the negative: a host that answered with something that is not
     // about admission has not decided anything the next poll cannot change, so
     // it must NOT shorten the budget.
-    // Falsification: widen the code test in `authenticatedRefusalReason` and
-    // the last row reddens; narrow it to UNAUTHORIZED alone and the second
-    // does; read the caught value without unwrapping it and the retry-episode
-    // row does.
+    // Unwrap a retry episode before checking the final refusal code.
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
@@ -1231,10 +1180,7 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     const observation = await observeAttemptRecoveryEvidence(
       "production",
       paths.hostHomeDir("production"),
-      // The STRONG policy, deliberately. These rows are about how a REFUSAL
-      // classifies, and Q1's fallback is a separate axis: pinning them at
-      // `identity-required` keeps them meaning what they meant before Q1
-      // existed, and leaves the fallback's own rows to exercise the other arm.
+      // Isolate refusal classification from the version-only fallback.
       "identity-required",
     );
 
@@ -1268,27 +1214,11 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     );
 
     expect(observation.runningDiagnosis).toBe("sign-in-rejected");
-    expect(observation.runningRefusal?.startsWith("UNAUTHORIZED: ")).toBe(true);
+    expect(observation.runningRefusal).toBe("UNAUTHORIZED");
     expect(observation.evidence.running).toEqual({ kind: "unreadable" });
   });
 
-  it("Q19: the host's refusal text is CAPPED where it is minted", async () => {
-    // Cold review B: this string is host-authored and unbounded, it is
-    // interpolated into the verify failure's message, and that message is what
-    // `writer.fail` stores - which `host.status.operation.error` mirrors over
-    // the WIRE. So an unbounded value would sit beside a token whose whole
-    // contract is that it is a closed set of fixed strings.
-    //
-    // The wire, not a card: as of Q23 the GUI's `verification-refused` card
-    // renders fixed copy and no surface renders this text for this code. The
-    // cap holds on the durable record alone, and the mint's docblock carries
-    // the full reasoning including what was checked and found ABSENT (no size
-    // bound in either decoder).
-    //
-    // Capped at the MINT rather than at any consumer, because the durable
-    // record is the furthest-travelling consumer and capping one caller would
-    // leave it uncapped.
-    // Falsification: drop the `slice` and this reddens on the length.
+  it("keeps only the refusal code at the source", async () => {
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
@@ -1307,18 +1237,11 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
     const observation = await observeAttemptRecoveryEvidence(
       "production",
       paths.hostHomeDir("production"),
-      // The STRONG policy, deliberately. These rows are about how a REFUSAL
-      // classifies, and Q1's fallback is a separate axis: pinning them at
-      // `identity-required` keeps them meaning what they meant before Q1
-      // existed, and leaves the fallback's own rows to exercise the other arm.
+      // Isolate refusal classification from the version-only fallback.
       "identity-required",
     );
 
-    expect(observation.runningRefusal).not.toBeNull();
-    // The code, a separator, the capped body and the truncation marker.
-    expect(observation.runningRefusal?.length).toBeLessThan(250);
-    expect(observation.runningRefusal?.startsWith("UNAUTHORIZED: ")).toBe(true);
-    expect(observation.runningRefusal?.endsWith("...")).toBe(true);
+    expect(observation.runningRefusal).toBe("UNAUTHORIZED");
   });
 
   it("names a MISSING start stamp rather than lumping it in with an unreadable record", async () => {
@@ -1356,7 +1279,6 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
   });
 
   it("keeps the diagnosis OUT of the fingerprint, so it can never move an equality", async () => {
-    // It explains a reading; it must never participate in one.
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
@@ -1380,16 +1302,10 @@ describe("observeAttemptRecoveryEvidence - the running leg's DIAGNOSIS (Linux E1
   });
 });
 
-// KNOWN GAP: `sameRegularFileIdentity` also fails closed when either side's
-// `dev`/`ino` reads as `0` (the Windows convention for "not a meaningful
-// identity"). That branch has no test here: forcing a zero-identity `Stats`
-// through `placedFileFingerprint` would require mocking `node:fs/promises`'s
-// `lstat`/`open`/`FileHandle.stat` at the module boundary, and this file's
-// fixture writers (`writeHostInstallRecord`, `writeHostStagedRecordAt`, and
-// `readHostPidMetadata`'s real-reader default) all go through that same
-// module - a targeted mock risks silently breaking every other fixture in
-// this file rather than proving the one branch. Real coverage needs either a
-// genuine Windows CI runner or a narrower seam than exists today.
+// KNOWN GAP: sameRegularFileIdentity rejects zero dev or ino (unusable
+// identity on Windows). Forcing zero via node:fs/promises could break the
+// fixture writers and real metadata reader here. Cover it with a dedicated
+// mock or a Windows runner that returns zero.
 
 describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a pre-stamp host", () => {
   /** A healthy 1.2.0-era host: serving, correct version, and NO start stamp. */
@@ -1401,10 +1317,8 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
   }
 
   it("THE Q1 BUG: identity-required refuses a healthy pre-stamp host", async () => {
-    // The shipped behaviour, kept as the control this whole feature is
-    // measured against. The host is up and serving the exact version, and the
-    // verify leg polls this condition until its 45s budget is gone, then
-    // records a correct install as `failed`.
+    // Strict control. Even a healthy host at the right version can exhaust
+    // the 45 s verification budget without a start stamp.
     seedHealthyPreStampHost();
 
     const observation = await observeAttemptRecoveryEvidence(
@@ -1416,7 +1330,6 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
     expect(observation.evidence.running).toEqual({ kind: "unreadable" });
     expect(observation.runningDiagnosis).toBe("pid-start-stamp-missing");
     expect(observation.identityCompared).toBe(false);
-    // Refused BEFORE the RPC - the host is never even asked.
     expect(callHostRpcMock).not.toHaveBeenCalled();
   });
 
@@ -1435,7 +1348,6 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
       owner: "host-home-bound",
     });
     expect(observation.runningDiagnosis).toBe("classified");
-    // The half that keeps the record honest: verified, and verified WEAKLY.
     expect(observation.identityCompared).toBe(false);
     // The identity verdict was never consulted - there was no stamp to consult
     // it with. This is what separates "skipped a check it could not make" from
@@ -1444,10 +1356,6 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
   });
 
   it("FALLBACK, NOT BLANKET: version-only still compares identity when the host HAS a stamp", async () => {
-    // The row that proves `version-only` names what this run may fall back to
-    // rather than what it does regardless. Without it, a future edit could
-    // turn the policy into an unconditional skip and every other pin here
-    // would stay green.
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
@@ -1473,10 +1381,8 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
   });
 
   it("FALLBACK, NOT BLANKET: a RECYCLED pid still fails under version-only when there IS a stamp", async () => {
-    // The consequence of the row above, and the one that would actually hurt
-    // if the policy became a blanket skip: a stamped host whose pid now
-    // belongs to another process must still be caught, whatever the target's
-    // age. `absent`, not `verified`.
+    // Even under version-only policy, a stamped host must pass the process
+    // identity check. A recycled PID means the host is absent.
     writePidMetadata({
       version: "1.2.3",
       processStartIdentity: "linux:boot-a 4242",
@@ -1534,18 +1440,8 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
 
   // ---- X1: the fallback's PRECONDITION, which was shipped unpinned --------
   //
-  // Reviewer C's finding, and the shape is worth naming because it is now the
-  // third instance this round: a fix whose CONSEQUENCES are pinned while its
-  // PRECONDITION is not. The two rows above prove what the fallback does once
-  // it engages. Nothing proved what makes it engage - so two independent
-  // mutations (gate the arm on the policy instead of on the stamp; let an
-  // UNRECOGNIZED stamp earn the fallback) left all four suites green.
-  //
-  // The precondition is `processStartIdentityRead === "absent"`, and it is
-  // strictly narrower than `stamp === null`: an unparseable stamp also decodes
-  // to `null`. Collapsing the two is exactly the defect Q1 IS, one layer up -
-  // a host whose stamp is corrupt would silently buy the weaker check on the
-  // grounds that it had no stamp at all.
+  // Only `processStartIdentityRead === "absent"` permits the fallback.
+  // A malformed stamp also decodes to null and must never weaken the check.
   //
   // `"not-a-stamp"` is PRESENT and does not parse: `isProcessStartIdentity`
   // requires a `linux|darwin|win32` platform tag before the separator, so this
@@ -1569,9 +1465,6 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
       "version-only",
     );
 
-    // Refused, not verified - and the diagnosis says WHICH of the two `null`
-    // stamps this was. A record that cannot be parsed is not evidence that the
-    // writer predates the field.
     expect(observation.evidence.running).toEqual({ kind: "unreadable" });
     expect(observation.runningDiagnosis).toBe("pid-start-stamp-unrecognized");
     expect(observation.identityCompared).toBe(false);
@@ -1579,18 +1472,7 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
   });
 
   it("X1 CONTROL: the same unparseable stamp under identity-required is unchanged", async () => {
-    // What this row establishes: the policy makes NO difference to an
-    // unparseable stamp, which is what makes the row above a statement about
-    // the STAMP rather than about the policy.
-    //
-    // It does not redden either of the two mutations that motivated X1 - under
-    // both, this row and the one above still refuse. The mutation it DOES hold
-    // against was named by reviewer C and measured rather than guessed:
-    // collapse the two diagnoses, so an unrecognized stamp reports
-    // `pid-start-stamp-missing` under either policy. That reddens both rows
-    // (49/51), which is what makes this a pin on the distinction the row above
-    // depends on rather than decoration. A control no mutation can redden
-    // should be cut; this one has a falsifier, so it stays.
+    // Both policies must distinguish a malformed stamp from a missing one.
     seedUnparseableStampHost();
 
     const observation = await observeAttemptRecoveryEvidence(
@@ -1605,10 +1487,8 @@ describe("observeAttemptRecoveryEvidence - Q1: the version-only fallback for a p
   });
 
   it("the fallback keeps every OTHER check: a dead stamp-less host is caught by the RPC, not by liveness", async () => {
-    // Worth its own row because it is the check the fallback appears to lose.
-    // Without a stamp there is no identity verdict to report `dead`, but the
-    // host still has to ANSWER at its recorded endpoint - so a dead process
-    // fails here under a different token rather than passing.
+    // Without a stamp there is no liveness verdict. The host still has to
+    // answer at its recorded endpoint.
     writePidMetadata({ version: "1.2.3", processStartIdentity: null });
     callHostRpcMock.mockRejectedValue(new Error("ECONNREFUSED"));
 

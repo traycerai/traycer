@@ -23,17 +23,9 @@ import type {
 } from "@/lib/windows/types";
 
 /**
- * The log-tail reader, shared by the two Diagnostics pages.
- *
- * There are two of them because a log has an OWNER: the app's own log describes
- * this window and follows you between hosts, while `host.log` / `cli.log`
- * describe whichever machine the sidebar picker names. They used to sit in one
- * list, which meant every host in the account rendered its own copy of the same
- * desktop log — the duplication this split removes.
- *
- * What did NOT split is the presentation. A log entry is a disclosure with a
- * tail and one action, whichever transport produced it, so the frame and the
- * bridge-backed entry live here and both pages render the same row.
+ * The log-tail reader, shared by the two Diagnostics pages: the app's bridge
+ * log describes this window, while `host.log` / `cli.log` describe the selected
+ * host. Both render the same disclosure frame here.
  *
  * Components only — `LOG_TAIL_LINES`, `LogTailView` and the snapshot query live
  * in `diagnostics-log-tail.ts`, because a `.tsx` module that exports anything

@@ -9,11 +9,7 @@ import { useThemeLibraryStore } from "@/stores/settings/theme-library-store";
 /**
  * The wrapper has exactly two renderings and the suite has to see both.
  *
- * jsdom has no `Element.prototype.animate` and no `CSS` global, so the
- * package's own capability probe is false for every test in this repo and the
- * component renders its plain span - which is the whole reason the call sites
- * that ticket B and C touch keep their existing `getByText` assertions. That
- * path is exercised unmocked below.
+ * The capability stub defaults to unsupported to exercise the plain span.
  *
  * The other path only exists where the probe is true, so `useIsSupported` is
  * stubbed to reach it. Nothing else is stubbed: the real `NumberFlow` renders,

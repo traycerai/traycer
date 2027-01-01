@@ -87,11 +87,8 @@ setupHeldTask();
 
 interface Page {
   readonly service?: "telegram" | "linear";
-  /** The Settings page with the connector's row is on screen. */
   readonly shown: boolean;
-  /** The bots the connector's row lists. */
   readonly bots: ReadonlyArray<typeof BOT>;
-  /** The bot's task also has a tab in this window. */
   readonly taskTab: boolean;
 }
 
@@ -220,7 +217,6 @@ function negotiateTriggerCards(): void {
   );
 }
 
-/** Asserts Settings closed and the bot's task tab was activated once. */
 function expectLeftForTaskTab(
   activate: MockInstance<typeof tabNavigationController.activate>,
 ): string {
@@ -269,7 +265,7 @@ describe("a bot opened over Settings", () => {
 
     readList(true);
 
-    expect(await screen.findByRole("dialog")).toBeDefined();
+    await screen.findByRole("dialog");
     expect(screen.getAllByRole("dialog", { hidden: true })).toHaveLength(1);
   });
 
@@ -285,7 +281,7 @@ describe("a bot opened over Settings", () => {
       await user.click(editBot());
       if (loadable) readList(false);
 
-      expect(await screen.findByText("Couldn't open this bot")).toBeDefined();
+      await screen.findByText("Couldn't open this bot");
       expect(targetOpen()).toBe(false);
       expect(editBot().getAttribute("aria-disabled")).toBeNull();
       expect(screen.queryByRole("dialog")).toBeNull();
@@ -480,11 +476,9 @@ describe("a bot opened over Settings", () => {
 
     await user.click(screen.getByRole("button", { name: "Cancel" }));
 
-    expect(
-      await screen.findByRole("dialog", {
-        name: "Save changes to Triage Bot?",
-      }),
-    ).toBeDefined();
+    await screen.findByRole("dialog", {
+      name: "Save changes to Triage Bot?",
+    });
     expect(targetOpen()).toBe(true);
   });
 
@@ -513,9 +507,7 @@ describe("a bot opened over Settings", () => {
         await held.promise;
       });
 
-      expect(
-        await screen.findByRole("button", { name: "Add by hand" }),
-      ).toBeDefined();
+      await screen.findByRole("button", { name: "Add by hand" });
       expect(
         screen.queryByTestId("bot-trigger-param-g1-push-branch"),
       ).toBeNull();

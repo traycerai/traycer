@@ -10,7 +10,7 @@
  *  - the V1 activation envelope: `{kind: "notificationActivation", version: 1,
  *    route, feed, originHostId}`, where `route` is a `NotificationPayload`;
  *  - a legacy raw route payload: the `NotificationPayload` itself, unwrapped;
- *  - a `ChatLink`, which names its chat as a chat route does.
+ *  - a `TaskLink`, which names its task, or a `ChatLink`, which names its chat as a chat route does.
  *
  * Every narrowing step fails closed: a structural mismatch anywhere (missing
  * field, wrong type, unrecognized kind) yields no match rather than guessing,
@@ -45,7 +45,7 @@ const CHAT_TILE_TYPES = new Set([
 ]);
 
 /** Mirrors `NotificationPayloadKind` in gui-app's `notifications/payload.ts`,
- * and the `ChatLink` delivered over the same channel. */
+ * and the links delivered over the same channel. */
 const KNOWN_ROUTE_KINDS = new Set([
   "session",
   "artifact",
@@ -54,6 +54,7 @@ const KNOWN_ROUTE_KINDS = new Set([
   "interview",
   "chat",
   "terminal",
+  "taskLink",
   "chatLink",
 ]);
 

@@ -14,14 +14,7 @@ import type {
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/schemas";
 
 /**
- * The mention ATTACHMENT half of this module - what a chip's node attributes
- * decode to - lives in `@traycer/protocol/common/composer-mention-attrs`, since
- * the host runs the same decode to build a transcript row's preview. Re-exported
- * here so the GUI keeps one import path for composer types; the picker-facing
- * types below (suggestion entries, previews, slash commands) are GUI-only and
- * stay. `browser-tab` moved there with the rest rather than staying local: its
- * own doc calls it a wire spelling, and every other mention kind already
- * answers to that module.
+ * Share mention decoding with host previews. Picker types remain GUI-only.
  */
 export type {
   BrowserTabMentionAttachment,
@@ -70,6 +63,12 @@ export interface EpicChatMentionEntry {
    */
   readonly archived: boolean;
   readonly chatId: string;
+  /**
+   * What the cloud list says the chat is, for a chat the open task does not
+   * record, so its row can still wear its mark. `null` where the list was not
+   * asked: a recorded chat, whose own record decides, and Tracy.
+   */
+  readonly cloudRole: "bot" | "thread" | null;
 }
 
 /**
@@ -101,16 +100,8 @@ export type EpicMentionEntry = EpicMentionSuggestion | EpicChatMentionEntry;
  * `useMaybeBrowserSessionsContext()`, not a host RPC, so every field is
  * already resolved when the entry is built.
  *
- * `coLocated` and `lastActivityAt` are ranking hints only, never rendered:
- * the co-located-pane-group ranking the design calls for needs the chat's
- * `viewTabId`/tile identity threaded into the mention context, which is
- * disproportionately invasive here (see `providers.tsx`'s
- * `rankBrowserTabEntries`). `coLocated` is `tab.viewed` - the session
- * stream's own "currently viewed" hint - used as the closest cheap proxy:
- * a real pane-group walk ranks a sibling-pane tab first regardless of which
- * tab a person is looking at, while this ranks whichever tab the stream
- * already marks as viewed, so the two agree only when that also happens to
- * be the co-located one.
+ * `coLocated` and `lastActivityAt` only affect ranking. `coLocated` uses
+ * `tab.viewed` as a proxy because the mention context lacks pane identity.
  */
 export interface BrowserTabMentionEntry {
   readonly kind: "browser-tab";
@@ -164,9 +155,6 @@ export type ImageAttachment = {
   size: number | undefined;
 };
 
-// The mention members are re-exported above from
-// `@traycer/protocol/common/composer-mention-attrs`; what is declared here is
-// the union itself, which is wider than mentions alone.
 export type Attachment =
   | ImageAttachment
   | MentionAttachment
@@ -200,13 +188,7 @@ export type MentionPreview =
       readonly mono: boolean;
     }
   | {
-      /**
-       * A labelled fact card, for rows whose useful preview is several small
-       * values rather than one string - the PR/issue rows, whose panel shows
-       * the reference, state, author and last update together. `facts` renders
-       * in order and is expected to be short; a fact with nothing to say is
-       * omitted at the source rather than rendered blank.
-       */
+      /** Keep facts short and ordered. Omit missing values at the source. */
       readonly kind: "card";
       readonly title: string;
       readonly subtitle: string;

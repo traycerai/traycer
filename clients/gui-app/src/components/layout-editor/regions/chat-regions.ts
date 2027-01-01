@@ -3,6 +3,7 @@ import {
   CircleGauge,
   Clock,
   Map as MapIcon,
+  MousePointerClick,
   Wrench,
 } from "lucide-react";
 import { CONTEXT_USAGE_ROW_LABELS } from "@/components/chat/context-usage";
@@ -28,6 +29,7 @@ import {
   liveWithNote,
   type RegionRule,
 } from "@/components/layout-editor/regions/row-availability";
+import type { MessageButtonsPosition } from "@/lib/layout/layout-values";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import {
   alwaysAvailable,
@@ -35,9 +37,8 @@ import {
 } from "@/lib/settings/settings-availability";
 
 /**
- * The transcript's own three regions. Each is the
- * DEFAULT a new row opens in: a row the user has opened or closed in a chat
- * keeps that choice, so the setting never folds what someone is reading.
+ * Disclosure settings apply to new rows. A row the user opened or closed
+ * in a chat keeps that choice.
  */
 export const TOOL_ACTIVITY_REGION: LayoutRegion<"toolActivity"> = {
   id: "toolActivity",
@@ -106,6 +107,63 @@ export const TIMESTAMPS_REGION: LayoutRegion<"timestamps"> = {
   availability: alwaysLive,
   quickVerbs: SHOW_HIDE_VERBS,
   stateWord: shownStateWord,
+};
+
+const BUTTON_POSITION_LABELS: Readonly<Record<MessageButtonsPosition, string>> =
+  {
+    above: "Above",
+    beside: "Beside",
+    below: "Below",
+  };
+
+const BUTTON_POSITIONS: ReadonlyArray<MessageButtonsPosition> = [
+  "above",
+  "beside",
+  "below",
+];
+
+export const MESSAGE_BUTTONS_REGION: LayoutRegion<"messageButtons"> = {
+  id: "messageButtons",
+  name: "Message buttons",
+  surface: "chat",
+  icon: MousePointerClick,
+  where: "Messages - when you hover over a message in Focused view",
+  whereByHost: null,
+  hint: null,
+  keywords: [
+    "actions",
+    "focused",
+    "hover",
+    ...Object.values(BUTTON_POSITION_LABELS),
+    "reply",
+    "react",
+    "edit",
+    "thread",
+    "copy",
+    "details",
+  ],
+  rows: [
+    {
+      kind: "style",
+      key: "position",
+      label: "Position",
+      description: null,
+      labelPlacement: "end",
+      examples: BUTTON_POSITIONS.map((position) => ({
+        id: position,
+        label: BUTTON_POSITION_LABELS[position],
+        patch: { position },
+      })),
+      depends: INDEPENDENT,
+    },
+  ],
+  shellGate: isDesktopLayoutRowAvailable,
+  availability: (context) =>
+    context.shell.phoneLayout
+      ? liveWithNote("Applies with a mouse or trackpad.")
+      : LIVE,
+  quickVerbs: [],
+  stateWord: (values) => BUTTON_POSITION_LABELS[values.position],
 };
 
 /**

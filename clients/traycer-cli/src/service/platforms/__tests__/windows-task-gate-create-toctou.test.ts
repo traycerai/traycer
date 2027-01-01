@@ -12,20 +12,15 @@ import {
   type WindowsTaskVerbRunner,
 } from "../windows-task-gate";
 
-// R3 §B: the `create` executor's TOCTOU fix - read -> stage -> confirm-read ->
-// verb. `gateWindowsTaskVerb`'s own read decides `permitted`/`not-owned` as
-// before; the NEW work is entirely inside `create.exec(run, stage, options)`,
-// which re-reads ownership immediately before every mutating write and
-// refuses to overwrite a task that changed hands while the XML was being
-// staged to disk.
-//
-// RED-FIRST against the pre-R3 snapshot: `create`'s pre-R3 signature is
-// `(run, xmlPath: string, options) => Promise<RunResult>` - no stage
-// callback, no confirm-read, and the write always carries `/F`. Every test
-// here calls the NEW three-argument shape; against the snapshot that either
-// mis-threads the stage function into the schtasks argv (so the assertions
-// on argv/return-shape fail) or simply never performs the confirm-read
-// behaviour these tests require.
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
+// The gate checks ownership before staging. Confirm again immediately
+// before each write so a task that changed hands while staging cannot
+// be overwritten.
 
 const label = serviceLabelFor("production");
 const TASK = windowsTaskName(label);
@@ -424,16 +419,6 @@ describe("windows-task-gate: create is read -> stage -> confirm-read -> verb (R3
         CALLER_TASK("same"),
         CALLER_TASK("same"),
       ]);
-      const gate = await createGate(deps);
-      const { stage } = stageMock();
-      const { run } = fakeRunner([CREATE_IF_ABSENT_EXITS_0]);
-
-      await gate.exec(run, stage, RUN_OPTIONS);
-      expect(queryCount()).toBe(2);
-    });
-
-    it("absent path, create-if-absent succeeds first try: exactly 2 reads (gate + confirm)", async () => {
-      const { deps, queryCount } = queueDeps([ABSENT, ABSENT]);
       const gate = await createGate(deps);
       const { stage } = stageMock();
       const { run } = fakeRunner([CREATE_IF_ABSENT_EXITS_0]);

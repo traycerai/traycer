@@ -192,9 +192,7 @@ describe("canvas tile identity invariant: internal mutation ingress", () => {
       useEpicCanvasStore.getState().openTileInTab(otherTabId, colliding),
     ).toThrow(/identity invariant violated/i);
 
-    // Rejected: tab B's canvas never received the colliding tile.
     expect(requireCanvas(otherTabId).root).toBeNull();
-    // Tab A's original tile is untouched.
     expect(requireCanvas(tabId).tilesByInstanceId[SPEC_A.instanceId]).toEqual(
       SPEC_A,
     );
@@ -554,7 +552,6 @@ describe("canvas tile identity invariant: public setState ingress is always stri
       }),
     ).toThrow(/identity invariant violated/i);
 
-    // Fail-closed: the tab's epicId and canvas are both untouched.
     expect(useEpicCanvasStore.getState().tabsById[tabId]?.epicId).toBe(
       "phase-1",
     );
@@ -853,8 +850,6 @@ describe("canvas tile identity invariant: desktop-projection ingress", () => {
     expect(() => applyEpicCanvasDesktopProjection(snapshot)).toThrow(
       /identity invariant violated/i,
     );
-    // Fail-closed: hidden tab canvas and visible tab canvas stay put; the
-    // colliding projected tab never lands.
     expect(requireCanvas(hiddenTabId)).toBe(beforeHidden);
     expect(requireCanvas(visibleTabId)).toBe(beforeVisible);
     expect(
@@ -952,7 +947,7 @@ describe("canvas tile identity invariant: desktop-projection ingress", () => {
   });
 
   it("throws when a desktop projection changes only a tab's epicId while its canvas stays identical (round-2 adversarial probe)", () => {
-    // A shape-based allowance let exactly this through: same tab id,
+    // Shape alone cannot authorize a change. With the same tab id and
     // identical canvas/instanceIds, only the projected epicId differs - a
     // stale or malformed desktop projection producing the same shape as a
     // legitimate coordinator resolution. Desktop projection has no route to
@@ -973,7 +968,6 @@ describe("canvas tile identity invariant: desktop-projection ingress", () => {
     expect(() => applyEpicCanvasDesktopProjection(snapshot)).toThrow(
       /identity invariant violated/i,
     );
-    // Fail-closed: the tab's epicId and canvas are both untouched.
     expect(useEpicCanvasStore.getState().tabsById[tabId]?.epicId).toBe(
       "epic-old",
     );
@@ -1043,8 +1037,6 @@ describe("canvas tile identity invariant: persisted-migration ingress", () => {
     await useEpicCanvasStore.persist.rehydrate();
 
     expect(errorSpy).toHaveBeenCalledTimes(1);
-    // Fail-closed: the in-memory tile from before rehydration survives, and
-    // the colliding persisted tab was never merged in.
     expect(requireCanvas(tabId).tilesByInstanceId[SPEC_A.instanceId]).toEqual(
       SPEC_A,
     );
@@ -1191,7 +1183,6 @@ describe("canvas tile identity invariant: persisted-migration ingress", () => {
     expect(errorSpy).toHaveBeenCalledTimes(1);
     expect(useEpicCanvasStore.persist.hasHydrated()).toBe(true);
     expect(finished).toBe(true);
-    // Fail-closed still holds: the rejected persisted state never merged in.
     expect(requireCanvas(tabId).tilesByInstanceId[SPEC_A.instanceId]).toEqual(
       SPEC_A,
     );
@@ -1285,8 +1276,6 @@ describe("canvas tile identity invariant: legitimate flows pass untouched", () =
   });
 
   it("chaos sequence of legitimate multi-tab/multi-epic ops never throws", () => {
-    // Strongest regression pin for ordinary usage: a long realistic sequence
-    // across several epics/tabs must never trip the identity choke point.
     expect(() => {
       const store = useEpicCanvasStore.getState();
       const tab1 = store.openEpicTab("epic-chaos-1", "Chaos One");

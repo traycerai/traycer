@@ -138,8 +138,8 @@ describe("useNeedsYouPrompts", () => {
       {
         epicId: "task",
         chatId: "bot-2",
-        provider: "slack",
-        reason: "removed",
+        provider: "teams",
+        reason: "approved",
       },
     ] as const;
     const task = renderHook(() => useNeedsYouPrompts("task"));

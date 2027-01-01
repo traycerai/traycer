@@ -150,7 +150,6 @@ describe("stream flush coordinator", () => {
     store.setVisible(false);
 
     store.bufferDelta();
-    // Hidden-only pending work arms a timer, never a frame.
     expect(fake.frameCount()).toBe(0);
     expect(fake.timerCount()).toBe(1);
 
@@ -315,13 +314,11 @@ describe("stream flush coordinator", () => {
     expect(fake.frameCount()).toBe(1);
     expect(fake.timerCount()).toBe(1);
 
-    // rAF never fires: the fallback drains the first flush.
     fake.advance(FRAME_TIMEOUT_FALLBACK_MS);
     expect(store.flushCount()).toBe(1);
     expect(fake.frameCount()).toBe(0);
     expect(fake.timerCount()).toBe(0);
 
-    // A delta inside the floor arms a deadline timer, not a frame.
     fake.advance(10);
     store.bufferDelta();
     expect(fake.frameCount()).toBe(0);
@@ -338,8 +335,6 @@ describe("stream flush coordinator", () => {
     // rAF is still starved: the fallback armed alongside that frame is what
     // finally drains it, 500ms after the handoff.
     fake.advance(FRAME_TIMEOUT_FALLBACK_MS);
-    // Exactly two flushes over the whole span - never a direct timer flush
-    // inside the floor.
     expect(store.flushCount()).toBe(2);
   });
 
@@ -390,7 +385,6 @@ describe("stream flush coordinator", () => {
     const fake = createFakeTimers();
     const coordinator = createStreamFlushCoordinator(fake.timers);
 
-    // B flushes once via a frame at t=0, then goes hidden.
     const storeB = registerFakeStore(coordinator);
     storeB.bufferDelta();
     fake.fireFrame();
@@ -542,7 +536,6 @@ describe("stream flush coordinator", () => {
     const coordinator = createStreamFlushCoordinator(fake.timers);
     const h = registerFakeStore(coordinator);
 
-    // H flushes once via a frame at t=0, then goes hidden.
     h.bufferDelta();
     fake.fireFrame();
     expect(h.flushCount()).toBe(1);
@@ -573,8 +566,6 @@ describe("stream flush coordinator", () => {
     fake.advance(599 - 500);
     expect(h.flushCount()).toBe(1);
 
-    // t=600: H flushes at its preserved fallback time - not at the stale
-    // 500 deadline, and not pushed out to 1000.
     fake.advance(1);
     expect(h.flushCount()).toBe(2);
   });
@@ -600,8 +591,6 @@ describe("stream flush coordinator", () => {
     fake.advance(4);
     v.setVisible(false);
 
-    // V flushes at its own hidden deadline (500), not at the stale visible
-    // fallback (501).
     fake.advance(499 - 5);
     expect(v.flushCount()).toBe(0);
     fake.advance(1);

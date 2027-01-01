@@ -4,29 +4,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeJsonAtomically } from "../lifecycle-probe";
 
-// T6: journal write ATOMICITY, demonstrated against the REAL N4 primitive
-// (`writeJsonAtomically`, the one function `createTransitionJournalStore`
-// uses for every `writeJournal`/`writeSubstrate` call — phase and governor
-// travel in the same `LifecycleTransitionJournal` object, so a single call
-// to this function is what makes "one temp+rename commits both" true).
-//
-// SCOPE, stated plainly because this file was previously named
-// "…-ordering-guard" and tested no ordering at all: everything here is about
-// a SINGLE write being all-or-nothing. It would not notice a `writeJournal`
-// call moved to AFTER the mutation it must precede — that is the write-ahead
-// invariant (I5/N4), and it lives in
-// `lifecycle-probe-journal-write-ahead-ordering.test.ts`.
-//
-// Two things are proven:
-//  1. The real writer never leaves a torn/partial file on disk, even when
-//     interrupted (simulated crash) right before the commit-visible rename.
-//  2. A REFERENCE two-step writer this test file owns (NOT production code —
-//     no such writer exists in `lifecycle-probe.ts`) demonstrably DOES leave
-//     a torn file under the equivalent crash timing — proving the
-//     atomicity property the real writer has is load-bearing, not
-//     incidental, and that this guard would catch a regression back to the
-//     two-step class rev 3 rejected ("two separate files cannot be updated
-//     atomically").
+// A journal write commits phase and governor together by rename. Contrast
+// a two-step writer that can leave the new phase without its governor.
+// Ordering relative to the mutation is a separate invariant covered by
+// lifecycle-probe-journal-write-ahead-ordering.test.ts.
 
 const mocks = vi.hoisted(() => ({ crashOnNextRename: false }));
 

@@ -28,16 +28,9 @@ export const TILE_KIND_DASHBOARD = "dashboard";
 /** Epic-scoped recovery surface for retained artifact deletions. */
 export const TILE_KIND_DELETED_ARTIFACTS = "deleted-artifacts";
 /**
- * A chat this device can only READ: its owning host is out of reach, so the
- * tile renders the last copy that host published to the cloud.
- *
- * A kind of its own rather than a flag on the chat tile, because the ref names
- * WHICH THING is open - a published copy or a live session - and those are two
- * different things that can carry the SAME chat id. A fork leaves exactly that
- * geometry behind: two lineages under one id, one live here and one owned by
- * another machine. Keeping the kinds distinct also survives the owning host
- * coming back, where the same row becomes openable live and both must be
- * addressable at once.
+ * A published copy can be read while its host is unreachable. Its own
+ * tile kind and prefixed ID let it coexist with a live chat sharing the
+ * chat ID, including after a fork or when the host returns.
  */
 export const TILE_KIND_PUBLISHED_CHAT = "published-chat";
 /**

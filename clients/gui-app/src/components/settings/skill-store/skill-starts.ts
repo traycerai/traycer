@@ -24,10 +24,8 @@ function onOrOff(them: "them" | "it"): OnOrOff {
   ];
 }
 
-/** Whether the skills that a followed repository adds later come in on. */
 export const LATER_SKILLS_ON_OR_OFF = onOrOff("them");
 
-/** The same of any one skill that is added, as Sources asks it. */
 export const ADDED_SKILL_ON_OR_OFF = onOrOff("it");
 
 export type FollowedStart = Exclude<LaterSkillsStart, "off">;

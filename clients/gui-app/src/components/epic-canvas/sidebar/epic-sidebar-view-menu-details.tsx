@@ -1,3 +1,8 @@
+import {
+  BOTS_ORDERING_FIELDS,
+  botsOrderingWithField,
+  type BotsOrdering,
+} from "@/lib/bots-in-tasks/bots-ordering";
 import type { CSSProperties } from "react";
 import type { EpicArtifactKind } from "@traycer/protocol/common/registry";
 import {
@@ -21,6 +26,7 @@ import {
   type SortMode,
 } from "@/lib/epic-sort";
 import {
+  flipDirection,
   useArtifactTypeFilter,
   useLeftPanelStore,
   type ChatArchiveVisibility,
@@ -29,11 +35,39 @@ import {
 import {
   CHAT_ARCHIVE_VISIBILITY_OPTIONS,
   CHAT_OWNERSHIP_OPTIONS,
+  CUSTOM_ORDERING_LABEL,
 } from "./epic-sidebar-view-menu-shared";
 
+/** The Bots list's ordering: Custom, or a sort and its direction. */
+export function BotsOrderingDetail(props: {
+  readonly choose: (ordering: BotsOrdering) => void;
+  readonly ordering: BotsOrdering;
+  readonly rowClassName: string;
+}) {
+  const { choose, ordering } = props;
+  return (
+    <OrderingDetail
+      fields={BOTS_ORDERING_FIELDS}
+      sort={ordering}
+      rowClassName={props.rowClassName}
+      onCustom={() => choose(null)}
+      onFieldChange={(field) => choose(botsOrderingWithField(ordering, field))}
+      onToggleDirection={() => {
+        if (ordering === null) return;
+        choose({
+          ...ordering,
+          direction: flipDirection(ordering.direction),
+        });
+      }}
+    />
+  );
+}
+
+const CUSTOM_ORDERING = "custom";
+
 /**
- * Field and direction pickers for a panel's sort mode, plus a reset that only
- * appears once the mode is off its default.
+ * A list with an order of its own passes `onCustom`: Custom then leads the
+ * fields, and a `null` sort is that order, which has no direction.
  *
  * Every item preventDefaults its own select so the menu stays open: ordering is
  * a control the user re-aims (pick a field, then flip the direction), and a
@@ -42,7 +76,9 @@ import {
  */
 export function OrderingDetail(props: {
   readonly fields: ReadonlyArray<SortField>;
-  readonly sort: SortMode;
+  readonly sort: SortMode | null;
+  readonly onCustom: (() => void) | null;
+  readonly rowClassName: string | undefined;
   readonly onFieldChange: (field: SortField) => void;
   readonly onToggleDirection: () => void;
 }) {
@@ -50,16 +86,30 @@ export function OrderingDetail(props: {
     <>
       <DropdownMenuLabel>Order by</DropdownMenuLabel>
       <DropdownMenuRadioGroup
-        value={props.sort.field}
+        value={props.sort?.field ?? CUSTOM_ORDERING}
         onValueChange={(next) => {
+          if (next === CUSTOM_ORDERING) {
+            props.onCustom?.();
+            return;
+          }
           const match = props.fields.find((field) => field === next);
           if (match !== undefined) props.onFieldChange(match);
         }}
       >
+        {props.onCustom === null ? null : (
+          <DropdownMenuRadioItem
+            value={CUSTOM_ORDERING}
+            className={props.rowClassName}
+            onSelect={(event) => event.preventDefault()}
+          >
+            {CUSTOM_ORDERING_LABEL}
+          </DropdownMenuRadioItem>
+        )}
         {props.fields.map((field) => (
           <DropdownMenuRadioItem
             key={field}
             value={field}
+            className={props.rowClassName}
             onSelect={(event) => event.preventDefault()}
           >
             {SORT_FIELD_LABELS[field]}
@@ -67,12 +117,14 @@ export function OrderingDetail(props: {
         ))}
       </DropdownMenuRadioGroup>
       <DropdownMenuSeparator />
-      <DropdownMenuRadioGroup value={props.sort.direction}>
+      <DropdownMenuRadioGroup value={props.sort?.direction ?? ""}>
         <DropdownMenuRadioItem
           value={SORT_DIRECTION.Desc}
+          disabled={props.sort === null}
+          className={props.rowClassName}
           onSelect={(event) => {
             event.preventDefault();
-            if (props.sort.direction !== SORT_DIRECTION.Desc) {
+            if (props.sort?.direction !== SORT_DIRECTION.Desc) {
               props.onToggleDirection();
             }
           }}
@@ -82,9 +134,11 @@ export function OrderingDetail(props: {
         </DropdownMenuRadioItem>
         <DropdownMenuRadioItem
           value={SORT_DIRECTION.Asc}
+          disabled={props.sort === null}
+          className={props.rowClassName}
           onSelect={(event) => {
             event.preventDefault();
-            if (props.sort.direction !== SORT_DIRECTION.Asc) {
+            if (props.sort?.direction !== SORT_DIRECTION.Asc) {
               props.onToggleDirection();
             }
           }}

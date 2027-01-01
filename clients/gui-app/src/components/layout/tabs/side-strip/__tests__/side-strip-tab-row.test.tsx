@@ -507,10 +507,8 @@ describe("useSideTabJoin", () => {
 
     // The whole rule, written out as a table rather than computed: the join
     // draws on the strip's own edge whatever side the sidebar is on, and a
-    // task's row takes the task's ground whatever its panel does. This is the
-    // matrix the sheet-join browser driver used to walk one page load at a
-    // time (side x strip x panel x split); which fill a join takes is decided
-    // here, and the browser spec only measures where the arcs land.
+    // task's row takes the task's fill regardless of panel state. The browser
+    // spec checks where the arcs land.
     const EPIC_PANES: ReadonlyArray<{
       readonly edge: EdgeSide;
       readonly sidebar: EdgeSide;

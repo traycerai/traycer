@@ -34,20 +34,9 @@ import {
 } from "./fallback-fixtures";
 import { kit, resetKit } from "./routing-picker-kit";
 
-/**
- * B1 + B-RECONNECT, through the REAL session store and the REAL
- * `useFallbackChoiceLease` hook, against the routing chooser that replaced the
- * grace card's menu. `routing-destination-picker.test.tsx` mocks the lease
- * hook wholesale, so it cannot witness the seam this file is for: the
- * chooser's open/close/unmount/retire calls landing on the store's own
- * `fallbackHoldForChoice` / `fallbackReleaseChoice`, and the store's answer
- * (a token, a refusal, a retirement on reconnect) coming back as the
- * chooser's readiness. Only what has nothing to do with the lease is doubled:
- * the catalog and providers reads, the listing and the mutation transport.
- *
- * "Ready" here is what the chooser shows: the status line says the countdown
- * is paused, and stops saying it is pausing.
- */
+// Exercise the real chooser, lease hook and session store together. Mock
+// catalogue and provider reads, listing and mutation transport. Readiness
+// is visible when the preselected destination's Switch button enables.
 
 const EPIC_ID = "epic-lease-integration";
 const CHAT_ID = "chat-lease-integration";
@@ -57,8 +46,7 @@ const TRAVERSAL_ID = "traversal-lease-integration";
 vi.mock("@/hooks/host/use-host-client-for-host-id", async () =>
   (await import("./routing-picker-kit")).hostClientModule(),
 );
-// The picker's cloud read of Traycer's models, made only when a sandbox
-// refusal opens it; nothing here opens one.
+// Stub the cloud catalogue used for sandbox destinations.
 vi.mock("@/hooks/sandboxes/use-sandbox-traycer-models-query", () => ({
   useSandboxTraycerModels: () => ({
     data: undefined,
@@ -100,6 +88,16 @@ vi.mock("@/hooks/rate-limits/use-profile-usage-comparison", async () =>
 );
 vi.mock("@/components/chat/fallback/use-fallback-targets", async () =>
   (await import("./routing-picker-kit")).listTargetsModule(),
+);
+vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
+  useHostOwner: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) =>
+  (await import("./routing-picker-kit")).epicChatMutationsModule(
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-chat-mutations")
+    >(),
+  ),
 );
 vi.mock("@/hooks/host/use-host-scoped-mutation", async () =>
   (await import("./routing-picker-kit")).hostScopedMutationModule(),
@@ -255,13 +253,7 @@ function emitSnapshot(
   });
 }
 
-/**
- * Unlike {@link emitSnapshot}, this does NOT touch `connectionStatus` - the
- * arms that must observe a hold attempt FAIL while the connection is still
- * `reconnecting` need a way to deliver a fresh `pendingFallback` object
- * without emitSnapshot's own `onConnectionStatus("open", ...)` preamble
- * silently repairing the connection first.
- */
+// Unlike emitSnapshot, preserve reconnecting status for failed hold sends.
 function emitTurnState(
   callbacks: ChatStreamCallbacks,
   pending: PendingFallback | undefined,
@@ -308,12 +300,7 @@ function releaseFrames(sent: ChatOwnerActionFrame[]): ChatOwnerActionFrame[] {
   return sent.filter((frame) => frame.kind === "fallback.releaseChoice");
 }
 
-/**
- * Reads `pendingFallback` LIVE off the real store and hands it to the real
- * chooser - the wiring the composer's card does, minus everything about this
- * scenario that is not the lease. A frame that clears the DTO renders
- * nothing rather than throwing.
- */
+// Follow the live store as the composer does, including a cleared fallback.
 function ChooserHarness({
   handle,
 }: {
@@ -349,16 +336,12 @@ function renderChooser(handle: ChatSessionStoreHandle) {
   );
 }
 
-/** The trigger toggles the popover: the same click opens and closes it. */
 function toggleChooser(): void {
   fireEvent.click(screen.getByRole("button", { name: "Choose differently…" }));
 }
 
-/**
- * The chooser opens on the recommended sibling, so its Switch is waiting on
- * nothing but the hold: disabled while the countdown is still being spent,
- * enabled once the host minted the token AND the frame says `choosing`.
- */
+// The recommended sibling is preselected, so Switch waits only for both
+// a held token and the host's choosing frame.
 function switchButton(): HTMLButtonElement {
   const button = screen.getByRole("button", { name: "Switch" });
   if (!(button instanceof HTMLButtonElement)) {
@@ -458,7 +441,6 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
     act(() => {
       emitSnapshot(callbacks, CHOOSING);
     });
-    // Still pausing - no token yet - but not stuck once the ack arrives.
     expectPausing();
 
     act(() => {
@@ -486,17 +468,14 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
         token: "tok-snapshot-after-ack",
       });
     });
-    // The token is held, but the DTO itself has not moved to `choosing` yet -
-    // ready needs BOTH, so this is still the pausing line.
     expectPausing();
 
     act(() => {
       emitSnapshot(callbacks, CHOOSING);
     });
 
-    // Falsification: revert the snapshot write's lease reconciliation to the
-    // old unconditional `fallbackChoiceLease: null` - the held token is wiped
-    // here and the chooser falls back to "Pausing" despite holding a token.
+    // A choosing snapshot for the same traversal on this connection
+    // must preserve the acknowledged token.
     expectPaused();
     expect(holdFrames(harness.sent)).toHaveLength(1);
   });
@@ -512,7 +491,6 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
       emitSnapshot(callbacks, CHOOSING);
     });
     toggleChooser();
-    // The reopen must not mint a second lease.
     expect(holdFrames(harness.sent)).toHaveLength(1);
 
     act(() => {
@@ -522,7 +500,7 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
         token: "tok-reopen-during-release",
       });
     });
-    // The reopen withdrew the release obligation, so the ack must not send one.
+    // Reopening withdrew the release obligation.
     expect(releaseFrames(harness.sent)).toHaveLength(0);
     expectPaused();
   });
@@ -540,18 +518,13 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
         token: "tok-detach-1",
       });
     });
-    // Settle fully - held token AND the DTO agrees the window is frozen -
-    // before the detach, so the detach is a regression from a genuinely
-    // steady state rather than from the still-pausing moment.
+    // Detach from a stable lease, after the token and choosing frame agree.
     act(() => {
       emitSnapshot(callbacks, CHOOSING);
     });
     expectPaused();
 
-    // A REAL detach: connection drops (bumps connectionEpoch), then the host
-    // reports the same traversal back at `hold` WHILE THE STREAM IS STILL
-    // DOWN - `emitTurnState`, not `emitSnapshot`, so nothing silently repairs
-    // `connectionStatus` before the reacquire effect's own `hold()` attempt.
+    // Retire the lease while still disconnected so the first retry fails.
     act(() => {
       callbacks.onConnectionStatus("reconnecting", null, null, null);
     });
@@ -559,11 +532,9 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
       emitTurnState(callbacks, fallbackDto({ state: "hold", revision: 3 }));
     });
 
-    // The connection is not `open` at this instant, so the reacquire attempt
-    // fails to send - the chooser is briefly stuck.
+    // The hold cannot be sent until the connection opens.
     expectPausing();
 
-    // The stream comes back and the host resends the timed hold.
     act(() => {
       callbacks.onConnectionStatus("open", null, null, null);
     });
@@ -588,13 +559,10 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
         token: "tok-detach-2",
       });
     });
-    // The host confirms the freeze on the new connection.
     act(() => {
       emitSnapshot(callbacks, fallbackDto({ state: "choosing", revision: 5 }));
     });
 
-    // Falsification: delete the reacquire effect in the chooser entirely - it
-    // sits on "Pausing" forever from the first reconnecting status onward.
     expectPaused();
   });
 
@@ -648,16 +616,9 @@ describe("B1: the routing chooser over the real lease, five ticket cases", () =>
   });
 });
 
-/**
- * B-RECONNECT, precisely: the effect's dependency array is `[open, lease,
- * pending, hold]` - on the WHOLE `pendingFallback` object, not its `state`/
- * `traversalId` fields - because a failed send leaves the lease slot (and
- * therefore `lease`, the guard) untouched, and only a NEW `pending` object (the
- * next authoritative frame) makes the effect re-run to retry. Counted here via
- * a spy on the store's own `fallbackHoldForChoice`, since this file
- * deliberately does not mock `useFallbackChoiceLease` and the hook exposes no
- * call-count of its own.
- */
+// A failed hold leaves the lease unchanged. With the chooser open and
+// no lease, a fresh hold frame must retry even with the same traversal
+// id. Spy on the store to count attempts without mocking the hook.
 describe("B-RECONNECT: the reacquire effect re-asks per frame, not per lease-null render", () => {
   function spyOnHold(handle: ChatSessionStoreHandle): {
     readonly calls: () => number;
@@ -676,8 +637,7 @@ describe("B-RECONNECT: the reacquire effect re-asks per frame, not per lease-nul
     const spy = spyOnHold(harness.handle);
 
     toggleChooser();
-    // The store hands the lease back in the same commit, so the retire guard
-    // finds one and does not ask a second time.
+    // The same commit supplies a lease and prevents a second request.
     expect(spy.calls()).toBe(1);
     act(() => {
       emitActionAck(callbacks, {
@@ -693,11 +653,9 @@ describe("B-RECONNECT: the reacquire effect re-asks per frame, not per lease-nul
     act(() => {
       emitSnapshot(callbacks, fallbackDto({ state: "hold", revision: 3 }));
     });
-    // The retirement + first re-ask.
     expect(spy.calls()).toBe(2);
 
-    // Anti-spin control: the lease is non-null again (pending, then held), so
-    // several MORE frames must not call `hold` again.
+    // A pending or held lease prevents repeat requests.
     act(() => {
       emitSnapshot(callbacks, fallbackDto({ state: "hold", revision: 4 }));
     });
@@ -722,11 +680,7 @@ describe("B-RECONNECT: the reacquire effect re-asks per frame, not per lease-nul
       });
     });
 
-    // Retirement. The connection is `reconnecting`, and this frame is
-    // delivered via `emitTurnState` rather than `emitSnapshot` so nothing
-    // repairs `connectionStatus` before the effect's own `hold()` call runs
-    // and FAILS to send (`canSendAction` reads `connectionStatus === "open"`)
-    // - the lease slot stays `null`.
+    // Keep the stream disconnected so the send fails and the lease stays null.
     act(() => {
       callbacks.onConnectionStatus("reconnecting", null, null, null);
     });
@@ -736,15 +690,12 @@ describe("B-RECONNECT: the reacquire effect re-asks per frame, not per lease-nul
     expect(spy.calls()).toBe(2);
     expect(harness.handle.store.getState().fallbackChoiceLease).toBeNull();
 
-    // A SECOND frame arrives while still not `open`: it must retry AGAIN
-    // rather than sit silent because `lease` never changed on the failed
-    // attempt above. With the whole `pending` object in the deps this is 3.
+    // A new frame must trigger another attempt despite the unchanged lease.
     act(() => {
       emitTurnState(callbacks, fallbackDto({ state: "hold", revision: 4 }));
     });
     expect(spy.calls()).toBe(3);
 
-    // Now the connection genuinely recovers and the retry succeeds.
     act(() => {
       callbacks.onConnectionStatus("open", null, null, null);
     });
@@ -807,8 +758,7 @@ describe("B-RECONNECT: the reacquire effect re-asks per frame, not per lease-nul
       2,
     );
 
-    // Several further frames on the SAME (non-retired) connection: a refused
-    // lease is not `null`, so the effect's own guard excludes it every time.
+    // A refused lease stays non-null on this connection, preventing retries.
     act(() => {
       emitSnapshot(callbacks, fallbackDto({ state: "hold", revision: 3 }));
     });

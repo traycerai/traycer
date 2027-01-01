@@ -84,18 +84,9 @@ const ARTIFACT_ID = "artifact-1";
 const SECOND_ARTIFACT_ID = "artifact-2";
 const QUOTED_TEXT = "the sentence this thread hangs off";
 
-// The client is a PROP now, not an ambient read. `CommentSidebar` is mounted
-// from `epic-sidebar.tsx`, which is a sibling of the canvas and therefore
-// outside every `<TabHostProvider>`; its owner resolves the EPIC SESSION's
-// client and hands it down (D15). Nothing under `components/comments/` reads a
-// host itself any more, so the `@/lib/host/runtime` mock this file used to
-// carry is gone - and its absence is the positive control: a re-added app-wide
-// read would throw outside a provider instead of quietly answering.
-//
-// Everything else stays real - the real `useEpicCommentThreadsForClient`, the
-// real `useHostQuery`, the real query client and the real error path - which is
-// the point: the defect under test is what the component does with a query
-// result the host actually produced.
+// The sidebar sits outside TabHostProvider. Leave the runtime unmocked so
+// any ambient host read throws. Use the real query and error paths with
+// the session client passed by the parent.
 const hostClientRef: { current: HostClient<HostRpcRegistry> | null } = {
   current: null,
 };
@@ -1797,7 +1788,6 @@ describe("<CommentSidebar /> local durability honesty", () => {
     expect(
       screen.getByText("This task is still uploading to the cloud."),
     ).not.toBeNull();
-    // The defect was a generic failure standing in for a known boundary.
     expect(screen.queryByText("Comments couldn't be loaded.")).toBeNull();
     // Arrangement fidelity: the RPC was never issued, so this is the known
     // promotion boundary rather than a generic read failure.
@@ -1893,12 +1883,8 @@ describe("<CommentSidebar /> local durability honesty", () => {
   });
 });
 
-// D15. The sidebar sits outside every `<TabHostProvider>`, so before this it
-// read the app-wide client - and during an A->B re-point the A-backed Epic kept
-// rendering while that client already answered B, sending
-// `epic.listCommentThreads` to the wrong machine and caching the answer under
-// B's key. Both clients below are live; only the one passed as a prop may be
-// reached.
+// While switching hosts, the app can point to B while the session still
+// uses A. The session client must determine both RPC routing and cache key.
 describe("<CommentSidebar /> host scope", () => {
   it("reads threads on the PASSED client and keys the cache under ITS host", async () => {
     respondToListThreads = () => ({ threads: [threadFixture()] });

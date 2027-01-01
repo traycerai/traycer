@@ -163,12 +163,8 @@ describe("ComposerToolbar presentation mode", () => {
     expect(screen.getByText("Sample model")).not.toBeNull();
   });
 
-  // L-131. The presentation toolbar used to be `inert`, which removed the whole
-  // strip from hit testing - and the one surface that renders it is the layout
-  // editor's canvas, where Attach image, Access, Agent, Model and Microphone
-  // are exactly what the user points at. Passivity is the leaves' own (the
-  // assertions below) plus the edit firewall on the app column; it is never a
-  // subtree the pointer cannot reach.
+  // The layout editor needs pointer access to the sample controls. Keep
+  // actions passive at the leaves and enforce the app column's edit firewall.
   it("is pointable in presentation mode: nothing in the strip is inert", () => {
     const { container, unmount } = renderToolbar({
       presentation: true,

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import {
   existsSync,
@@ -11,31 +12,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CommandContext } from "../../runner/runner";
 
-// Genuine two-process regression coverage for `host install`'s `cli-lock`
-// wiring (Host Update Layer Redesign Tech Plan, "Lock-scope restructure",
-// Verification: "Pin gate: `host install <v> --if-idle` busy ->
-// `E_HOST_BUSY` before any service stop, temp scrubbed, install intact;
-// plain install stays unconditional; probe runs after lock acquisition
-// (agent starting during the lock wait is caught - two-process test)").
-// An in-process `Promise.allSettled`-style test can't reproduce a real
-// cross-process TOCTOU window - only actual OS-level file contention (via
-// `store/__tests__/fixtures/cli-lock-worker.ts`, the same worker
-// `cli-lock.test.ts`/`host-restart-lock.test.ts` use) can be trusted to
-// exercise:
-//
-//   1. `stageHostInstallSource` runs to completion WITHOUT waiting on the
-//      lock at all (the extract happens outside `cli-lock`), while
-//      `commitHostInstallSource` genuinely BLOCKS behind a foreign holder
-//      (e.g. an in-progress `host apply`) and only proceeds once it
-//      releases;
-//   2. `--if-idle`'s busy probe runs strictly AFTER lock acquisition, so
-//      an agent that starts busy WHILE install is still waiting behind a
-//      foreign holder is still caught, discarding the staged temp and
-//      never reaching commit.
-//
-// The installer's own extract/download machinery is mocked out (as in
-// host-install.test.ts) so this suite stays focused on lock-gating, not
-// re-testing installer/__tests__/install.test.ts's commit-phase coverage.
+// Use a foreign lock holder to exercise real contention. Staging must
+// finish outside the CLI lock, but commit must wait for release. Check
+// --if-idle after acquisition to catch work started during the wait.
+// If that check fails, discard staging without stopping or committing.
+// Plain install skips this probe. Mock extraction and download here.
 
 const mocks = vi.hoisted(() => ({
   stageCalls: [] as string[],
@@ -64,9 +45,8 @@ vi.mock("../../registry/fetch-resource", async (importOriginal) => {
 });
 
 vi.mock("../../installer", () => ({
-  // The two swap barriers this command observes: none. Inlined rather than
-  // re-exported from the real module so this factory keeps the installer out
-  // of the module graph entirely, which is what it exists for.
+  // Inline the empty swap hooks to keep this factory independent of the
+  // real installer.
   NO_INSTALL_PHASE_HOOKS: {
     beforeSwapCommit: async () => {},
     afterSwap: async () => {},
@@ -121,10 +101,8 @@ vi.mock("../../installer", () => ({
   },
 }));
 
-// The contender-aware facade imports the commit edge from the concrete
-// installer module. Keep this lock-wiring suite on the same fake boundary as
-// the package-barrel mock above so valid staged bytes cannot reach the real
-// host install.
+// The contender facade imports the concrete installer directly. Mock
+// both paths to prevent valid staged bytes from reaching a real install.
 vi.mock("../../installer/install", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../installer/install")>();
@@ -180,23 +158,15 @@ vi.mock("../../host/busy-check", () => ({
   },
 }));
 
-// `process.env.HOME`/`USERPROFILE` mutation alone is not trustworthy under
-// `bun --bun`, which can honor its own startup home independently of a
-// runtime env mutation - the exact root cause of a prior incident where a
-// test's real `os.homedir()` resolved to the operator's actual home,
-// pointing `cliLockPath` at the REAL `~/.traycer/cli/.lock` and sending
-// genuine lock contention/break traffic at a live production CLI/host
-// (see commit 96fc9f47). Mocking `node:os.homedir()` directly makes the
-// sandbox authoritative regardless of Bun's own caching behavior; the env
-// mutation below is kept too since some code path may still read it.
+// Bun can cache the startup home. Mock homedir directly to avoid contending
+// for the operator's live CLI lock. Redirect HOME too for direct readers.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 let workHome: string;
 
 function waitForFile(path: string): Promise<void> {
@@ -252,8 +222,7 @@ describe.skipIf(process.platform === "win32")(
     beforeEach(() => {
       workHome = mkdtempSync(join(tmpdir(), "traycer-host-install-lock-test-"));
       osHome.current = workHome;
-      process.env.HOME = workHome;
-      process.env.USERPROFILE = workHome;
+      restoreHome = useHome(workHome);
       // `store/paths` captures `homedir()` once at module load - drop the
       // module cache so the dynamic imports below see this test's own
       // tmp HOME (the mocked `node:os.homedir()` above, not the real one).
@@ -265,16 +234,7 @@ describe.skipIf(process.platform === "win32")(
     });
 
     afterEach(() => {
-      if (ORIGINAL_HOME === undefined) {
-        delete process.env.HOME;
-      } else {
-        process.env.HOME = ORIGINAL_HOME;
-      }
-      if (ORIGINAL_USERPROFILE === undefined) {
-        delete process.env.USERPROFILE;
-      } else {
-        process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-      }
+      restoreHome?.();
       rmSync(workHome, { recursive: true, force: true });
     });
 
@@ -374,10 +334,8 @@ describe.skipIf(process.platform === "win32")(
 
         await waitForCallCount(() => mocks.stageCalls.length, 1);
 
-        // The host was idle when this install was requested, but an agent
-        // starts (host goes busy) WHILE install is still genuinely blocked
-        // waiting for the foreign holder to release - a pre-wait probe
-        // would have missed this.
+        // Make the host busy while the worker holds the lock. A probe before
+        // the wait would miss the change.
         await new Promise((resolve) => setTimeout(resolve, 100));
         mocks.busyOverride = "busy";
 

@@ -1,3 +1,5 @@
+import nodeFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -859,6 +861,49 @@ describe("UndeliveredSendsStore", () => {
       await started.service.flush();
     }
     await rm(directory, { recursive: true, force: true });
+  });
+
+  it("keeps every send across a relaunch after a short write inside a multibyte character", async () => {
+    const first = await launch();
+    const entries = {
+      [sendKey("one")]: send("one", { prompt: "東京" }),
+      [sendKey("two")]: send("two", { prompt: "second" }),
+    };
+    const write = nodeFs.writeSync;
+    const short = vi
+      .spyOn(nodeFs, "writeSync")
+      .mockImplementationOnce((fd, data: string | NodeJS.ArrayBufferView) => {
+        const bytes =
+          typeof data === "string"
+            ? Buffer.from(data)
+            : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+        const prefix = bytes.indexOf("東") + 1;
+        expect(prefix).toBeGreaterThan(0);
+        return write(fd, bytes, 0, prefix);
+      });
+    syncBuiltinESMExports();
+    try {
+      expect(
+        writeAs(
+          first,
+          "w1",
+          Object.entries(entries).map(([key, value]) =>
+            putWrite(key, value, null),
+          ),
+        ),
+      ).toEqual(["written", "written"]);
+      expect(short).toHaveBeenCalled();
+    } finally {
+      short.mockRestore();
+      syncBuiltinESMExports();
+    }
+    first.store.dispose();
+    expect(listed(await launch(), SENDS)).toEqual(entries);
+    expect(
+      (await readdir(directory)).some((name) =>
+        name.startsWith("undelivered-sends.unreadable-"),
+      ),
+    ).toBe(false);
   });
 
   it("keeps an answered write across a relaunch", async () => {

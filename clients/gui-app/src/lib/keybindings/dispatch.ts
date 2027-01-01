@@ -1,3 +1,4 @@
+import { isMac } from "@/lib/keybindings/platform";
 import { mayCloseTaskTab, mayCloseTiles } from "@/lib/canvas/may-close-tiles";
 import { notePersonTileOpening } from "@/lib/browser-view/tiles/person-tile-opening";
 import { cssEscape } from "@/lib/dom/css-escape";
@@ -31,6 +32,7 @@ import {
 import { selectHostFocusedRef } from "@/stores/tabs/selectors";
 import { readEpicTabInTopLevelSplit } from "@/stores/tabs/tab-split-mode";
 import { useTabsStore } from "@/stores/tabs/store";
+import { parseEpicTabHref } from "@/lib/routes";
 import type { TabActivationIntent } from "@/lib/tab-navigation/intents";
 import type {
   NavigateNestedFocus,
@@ -147,6 +149,11 @@ export function registerDynamicActionHandler(
   };
 }
 
+/** Whether a mounted bridge handles `id` right now. */
+export function hasDynamicActionHandler(id: ActionId): boolean {
+  return dynamicHandlerRegistry.has(id);
+}
+
 // ---------------------------------------------------------------------------
 // Chord lookup
 // ---------------------------------------------------------------------------
@@ -223,7 +230,7 @@ export function matchDigitAction(
   event: KeyboardEvent,
 ): DigitActionMatch | null {
   const digit = digitFromCode(event.code);
-  if (digit === null) return null;
+  if (digit === null || (isMac() && event.ctrlKey)) return null;
   const mask = modifierMaskFromEvent(event);
   // Require at least one modifier - a bare digit must not hijack typing.
   if (!mask.mod && !mask.shift && !mask.alt) return null;
@@ -232,6 +239,8 @@ export function matchDigitAction(
   for (const scope of getLeaderScopesTopDown()) {
     for (const action of scope.actions) {
       if (!action.isActive()) continue;
+      // Tabs count from 1, so 0 stays free for "Reset zoom".
+      if (action.actionId === "tab.switch.byDigit" && digit === 0) continue;
       const chord = bindings[action.actionId];
       if (chord === null) continue;
       if (modifierMaskMatches(chord, mask)) {
@@ -579,14 +588,12 @@ function getActiveEpicTabId(router: KeybindingRouter): string | null {
   if (useLandingDraftStore.getState().activeDraftId !== null) return null;
   const focusedRef = selectHostFocusedRef(useTabsStore.getState());
   if (focusedRef?.kind !== "epic") return null;
-  const parts = router.getPathname().split("/");
-  if (parts.length !== 4) return null;
-  const [_root, scope, epicId, tabId] = parts;
-  if (scope !== "epics" || epicId === "" || tabId === "") return null;
-  const tab = useEpicCanvasStore.getState().tabsById[tabId];
+  const route = parseEpicTabHref(router.getPathname());
+  if (route === null) return null;
+  const tab = useEpicCanvasStore.getState().tabsById[route.tabId];
   if (
     tab === undefined ||
-    tab.epicId !== epicId ||
+    tab.epicId !== route.epicId ||
     tab.tabId !== focusedRef.id ||
     isPhaseMigrationSurface(tab)
   ) {

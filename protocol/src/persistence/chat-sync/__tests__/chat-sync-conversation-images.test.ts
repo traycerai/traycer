@@ -23,7 +23,7 @@ import { z } from "zod";
 
 /**
  * The member's message on an `autonomous_resume` trigger carries the images the
- * member attached, added in place on the still-unreleased chat-sync 1.14. The
+ * member attached, added in chat-sync 1.14. The
  * stored (raw) block is the carriage: a reader that does not know `images`
  * strips it from its interpreted view and still re-emits the canonical raw
  * block, so a later live read recovers both images. A message stored without

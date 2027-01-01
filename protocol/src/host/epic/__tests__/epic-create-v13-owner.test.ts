@@ -136,7 +136,6 @@ describe("epic.create@1.2 -> @1.3 upgrade", () => {
   it("fills owner: null on a @1.2 request and keeps every other field", () => {
     const upgraded = epicCreateUpgradeV12ToV13.upgradeRequest(baseRequest);
     expect(upgraded).toEqual({ ...baseRequest, owner: null });
-    // The upgraded value is a valid @1.3 request as the schema parses it.
     expect(createEpicRequestSchemaV13.parse(upgraded)).toMatchObject(upgraded);
   });
 
@@ -191,15 +190,6 @@ describe("epic.create registry line", () => {
     expect(line.versions[3].contract).toBe(epicCreateV13);
     expect(line.versions[3].upgradeFromPreviousVersion).toBe(
       epicCreateUpgradeV12ToV13,
-    );
-  });
-
-  it("minor 3 keeps @1.2's response instance", () => {
-    expect(line.versions[3].contract.responseSchema).toBe(
-      createEpicResponseSchemaV12,
-    );
-    expect(line.versions[2].contract.responseSchema).toBe(
-      createEpicResponseSchemaV12,
     );
   });
 

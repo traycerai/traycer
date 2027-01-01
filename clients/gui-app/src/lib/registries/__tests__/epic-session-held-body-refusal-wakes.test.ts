@@ -47,7 +47,6 @@ interface RecordedCarryCall {
 
 function holdNullPrepareReply(): {
   readonly ready: Promise<void>;
-  readonly calls: RecordedCarryCall[];
   readonly admitted: () => boolean;
   release(): void;
 } {
@@ -57,7 +56,6 @@ function holdNullPrepareReply(): {
   const ready = new Promise<void>((resolve) => {
     notifyReady = resolve;
   });
-  const calls: RecordedCarryCall[] = [];
   let held:
     | {
         readonly event: BridgeMessageEventLike;
@@ -78,10 +76,6 @@ function holdNullPrepareReply(): {
           message.call.kind === "body/accept-carry"
         ) {
           const { admission, update } = message.call.request;
-          calls.push({
-            admission: admission ?? "unmanaged",
-            updateIsNull: update === null,
-          });
           if (admission === "prepare" && update === null)
             prepareIds.add(message.callId);
         }
@@ -113,7 +107,6 @@ function holdNullPrepareReply(): {
   });
   return {
     ready,
-    calls,
     admitted: () => heldAdmitted,
     release: () => {
       assertTestFixture(held, "expected the equality prepare reply to be held");
@@ -124,7 +117,6 @@ function holdNullPrepareReply(): {
 }
 
 function falsifyNextNullCommitCoverage(): {
-  readonly calls: RecordedCarryCall[];
   readonly falseReply: Promise<void>;
   readonly falseReplies: () => number;
   readonly nullCommitCount: () => number;
@@ -233,7 +225,6 @@ function falsifyNextNullCommitCoverage(): {
     };
   });
   return {
-    calls,
     bodyDocIn: () => bodyDocIn,
     falseReply,
     falseReplies: () => falseReplies,
@@ -385,11 +376,6 @@ it("wakes a refused reserved equality from editor input settlement", async () =>
   await prepare.ready;
 
   expect(prepare.admitted()).toBe(true);
-  expect(
-    prepare.calls.some(
-      (call) => call.admission === "prepare" && call.updateIsNull,
-    ),
-  ).toBe(true);
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(1);
   prepare.release();
   await handoff.firstRefusal;
@@ -435,11 +421,6 @@ it("keeps a null-update cut owed after false worker coverage and retries on same
   onTestFinished(() => handoff.unregister());
   await coverage.falseReply;
 
-  expect(
-    coverage.calls.some(
-      (call) => call.admission === "commit" && call.updateIsNull,
-    ),
-  ).toBe(true);
   expect(coverage.falseReplies()).toBe(1);
   expect(held.source.readOwedBodyCuts?.(rig.artifactId)).toHaveLength(1);
   expect(coverage.nullCommitCount()).toBe(1);

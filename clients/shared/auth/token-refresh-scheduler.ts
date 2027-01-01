@@ -1,19 +1,7 @@
 /**
- * Proactive access-token refresh scheduler shared by the Desktop renderer and
- * the CLI/monitor.
- *
- * Both clients already refresh *reactively* - on a host `UNAUTHORIZED` the
- * `auth-aware-messenger` (unary RPC) and `StreamAuthRevalidator` (stream) call
- * `revalidateCurrentContext()`, which refreshes, rotates the bearer lease, and
- * persists. What neither does today is refresh *before* the ~4h token TTL, so a
- * session left open overnight carries a dead bearer into the next live cloud
- * call (e.g. the host's `/api/v3/user` lookup on an A2A send) and 401s.
- *
- * This scheduler closes that gap: it decodes the access token's `exp` and arms
- * a timer to invoke the SAME single-flight `revalidate` shortly before expiry,
- * then re-arms off whichever token the refresh settled on. It never owns the
- * refresh mechanics - only the timing - so the reactive paths and this proactive
- * one share one rotation primitive and can't drift.
+ * Schedule refresh from the token's `exp` to avoid sending an expired bearer
+ * after a long idle period. Call the supplied `revalidate` and re-arm from
+ * the current token. The caller owns rotation and persistence.
  *
  * The delay is measured from the wall-clock `exp`, but `setTimeout` counts down
  * in MONOTONIC time, frozen while the OS sleeps - so a session that sleeps

@@ -176,7 +176,7 @@ export function reconcileSendState(
     return {
       pendingTurn: null,
       pendingTurnEvidence: null,
-      heldStop: null,
+      heldStop: next.heldStop?.opening ? next.heldStop : null,
       queueTurnContinuity: false,
     };
   }
@@ -700,7 +700,7 @@ class SendStateReconciler {
 
   private reconcileHeldStop(turn: PendingTurn | null): void {
     const held = this.next.heldStop;
-    if (!held) return;
+    if (!held || held.opening) return;
     const named = this.next.activeTurn?.userMessageId === held.messageId;
     if (
       this.withdrawn(held.messageId) ||

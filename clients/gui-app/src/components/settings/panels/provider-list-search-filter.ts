@@ -91,7 +91,6 @@ export function isProviderListSearchActive(query: string): boolean {
   return query.trim().length > 0;
 }
 
-/** See {@link MCP_FUSE_OPTIONS} for the visible-row matching rule. */
 export function filterProviderMcpServers(
   servers: readonly ProviderMcpServer[],
   query: string,
@@ -103,13 +102,10 @@ export function filterProviderMcpServers(
 }
 
 /**
- * See {@link MCP_TOOL_FUSE_OPTIONS} for the deferred-detail matching rule.
- *
  * Generic over the caller's tool shape rather than returning
  * `McpSearchableTool`: searching is a FILTER, and a filter that narrowed its
  * elements to the fields the matcher happens to read would silently strip
- * everything else off them. It did exactly that to `enabled`, which is how a
- * searchable tool list became one that could not offer a toggle.
+ * other fields such as `enabled`, which the toggle needs.
  */
 export function filterProviderMcpTools<Tool extends McpSearchableTool>(
   tools: readonly Tool[],
@@ -121,7 +117,6 @@ export function filterProviderMcpTools<Tool extends McpSearchableTool>(
     .map((result) => result.item);
 }
 
-/** See {@link MODEL_PROVIDERS_FUSE_OPTIONS} for the visible-row matching rule. */
 export function filterModelProviders(
   entries: readonly ModelProviderEntry[],
   query: string,
@@ -132,7 +127,6 @@ export function filterModelProviders(
     .map((result) => result.item);
 }
 
-/** See {@link PLUGINS_FUSE_OPTIONS} for the visible-row matching rule. */
 export function filterProviderPlugins(
   plugins: readonly ProviderPlugin[],
   query: string,

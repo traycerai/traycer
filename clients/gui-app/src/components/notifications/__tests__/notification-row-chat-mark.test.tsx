@@ -618,15 +618,8 @@ describe("<NotificationRow /> chat mark", () => {
   });
 
   describe("when the task's session is replaced", () => {
-    const handles: OpenedStoreForTest[] = [];
-
-    afterEach(() => {
-      handles.length = 0;
-    });
-
     function sessionWithBot(color: string): OpenedStoreForTest {
       const handle = openLoadedEpicSession(EPIC_ID);
-      handles.push(handle);
       setBotColor(handle, color);
       return handle;
     }

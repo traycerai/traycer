@@ -1,12 +1,4 @@
-/**
- * `officeMonitorAlphaFor` (`office-seat-alpha.ts`) used to be two private,
- * byte-identical `monitorAlphaFor` functions - one in `floor-painter.ts`, one
- * in `mission-control-painter.ts` - so the two views agreeing on how dim an
- * idle or archived screen is was a coincidence of two copies rather than a
- * fact either painter could not drift from. This pins the agreement directly,
- * against the two REAL painters, rather than against the shared function in
- * isolation.
- */
+// Compare monitor brightness through both painters to catch wiring errors.
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
 import { shownOfficePopulation } from "@/lib/comm-graph/office/__tests__/office-population-fixtures";
@@ -31,14 +23,8 @@ import type {
 
 const VIEWPORT = { width: 1280, height: 700 };
 
-/**
- * A small, ordinary desk seat, planned once and reused by both painters
- * below. Neither `floorPainter.seatProps` nor `MISSION_CONTROL_PAINTER`'s own
- * `paintSeat` reads `layout` for an OCCUPIED, non-console, non-sheeted desk -
- * the branch under test - so a Floor-planned seat is a fair fixture for both;
- * what is under test is the shared alpha function, not either view's own
- * geometry.
- */
+// Both painters ignore layout for an occupied, uncovered desk without
+// a console, so the same Floor seat exercises both branches.
 const EPIC = makeTestEpic("triage", 3, 1);
 const LAYOUT = planFloor({
   agents: EPIC.agents,
@@ -55,12 +41,7 @@ const LAYOUT = planFloor({
   previous: null,
   draft: null,
 } satisfies OfficePlanInput);
-/**
- * A narrowing THROUGH A FUNCTION, because a module-level `if (x === undefined)
- * throw` does not narrow `x` inside the function bodies below it - they close
- * over the declared type, so `SEAT` stayed `OfficeSeat | undefined` and only
- * the type-check saw it (the suite itself was green).
- */
+// Return a narrowed seat type that the test callbacks can safely capture.
 function firstDeskSeat(layout: OfficeLayout): OfficeSeat {
   const seat = [...layout.seats.values()].find((one) => one.kind === "desk");
   if (seat === undefined)
@@ -116,9 +97,7 @@ describe("officeMonitorAlphaFor agrees between floorPainter and MISSION_CONTROL_
       OFFICE_ARCHIVED_ALPHA,
     );
 
-    // Not vacuous, and the control both dims above need: a working screen is
-    // full strength on both, so the dimming above is the status, not a
-    // painter that dims everything.
+    // A working screen rules out painters that dim every status.
     expect(monitorAlpha(floorPainter, "working")).toBeUndefined();
     expect(monitorAlpha(MISSION_CONTROL_PAINTER, "working")).toBeUndefined();
   });

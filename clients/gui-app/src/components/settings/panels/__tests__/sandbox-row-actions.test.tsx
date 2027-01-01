@@ -81,6 +81,10 @@ const createMutateAsync = vi.hoisted(() =>
 );
 const destroyMutate = vi.hoisted(() => vi.fn());
 const verbMutate = vi.hoisted(() => vi.fn());
+const personalPeriod = vi.hoisted(() => vi.fn());
+vi.mock("@/hooks/sandboxes/use-sandbox-defaults", () => ({
+  usePersonalRestingPeriod: personalPeriod,
+}));
 const patchMutate = vi.hoisted(() => vi.fn());
 
 // The auth service is the network boundary of the Automations open and read.
@@ -377,7 +381,7 @@ beforeEach(() => {
   setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
 });
 
@@ -392,7 +396,7 @@ afterEach(() => {
   setSystemTabModalApi(null);
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
   clearSandboxFailedRowRetryStorage();
 });
@@ -441,6 +445,7 @@ describe("<SandboxRowActions />", () => {
     pod: null,
     configuration: { kind: "personal" },
     credits: { kind: "personal" },
+    payerLost: false,
     unreachable: false,
     frozenOffersAddCredits: false,
     settingsFailed: false,
@@ -642,6 +647,88 @@ describe("<SandboxRowActions />", () => {
     expect(document.activeElement).toBe(elsewhere);
   });
 
+  it.each([
+    { change: "the clock enters the renewal window", burst: false },
+    { change: "another client keeps the burst sandbox", burst: true },
+  ])("preserves the Rename draft when $change", async ({ burst }) => {
+    personalPeriod.mockReturnValue(undefined);
+    const client = new QueryClient();
+    const now = Date.now();
+    const original = sandboxSummaryFixture({
+      state: burst ? "awake" : "suspended",
+      burst,
+      createdByAgentId: "bot",
+      frozen: false,
+      destroyAfterRestingMinutes: burst ? null : 720,
+      destroyAt: burst ? null : now + 61 * 60_000,
+    });
+    const row = (summary: SandboxSummary, time: number) => (
+      <QueryClientProvider client={client}>
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={summary}
+          now={time}
+        />
+      </QueryClientProvider>
+    );
+    const view = render(row(original, now));
+    await chooseInRowMenu("build-box", "Rename");
+    const input = within(screen.getByRole("dialog")).getByRole("textbox");
+    await userEvent.clear(input);
+    await userEvent.type(input, "my draft");
+    expect(screen.getByDisplayValue("my draft")).toBe(input);
+
+    const updated = burst
+      ? { ...original, burst: false, destroyAfterRestingMinutes: 10080 }
+      : original;
+    view.rerender(row(updated, now + 60_000));
+
+    expect(screen.getByDisplayValue("my draft")).toBe(input);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(input.isConnected).toBe(false));
+    expect(await rowMenu("build-box")).toContain(
+      burst ? "Suspend" : "Give it another 12 hours",
+    );
+  });
+
+  it.each([
+    [720, undefined, 720, "Give it another 12 hours"],
+    [720, 10080, 10080, "Give it another 7 days"],
+    [20160, 1440, 20160, "Give it another 14 days"],
+    [720, 0, 0, "Keep without automatic deletion"],
+  ] as const)(
+    "sends the period shown on one press (row %i, Personal %s)",
+    async (period, minutes, expected, label) => {
+      personalPeriod.mockReturnValue(minutes);
+      const now = Date.now();
+      const summary = sandboxSummaryFixture({
+        state: "stopped",
+        burst: false,
+        createdByAgentId: "bot",
+        frozen: false,
+        destroyAfterRestingMinutes: period,
+        destroyAt: now + 1000,
+      });
+      renderRow(
+        <DrawnSandboxRowActions
+          {...SETTINGS_ROW}
+          summary={summary}
+          now={now}
+        />,
+      );
+      const menu = await openRowMenu("build-box");
+      await userEvent.click(
+        within(menu).getByRole("menuitem", { name: label }),
+      );
+      expect(patchMutate).toHaveBeenCalledExactlyOnceWith({
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+        renewRestingMinutes: expected,
+      });
+    },
+  );
+
   it("keeps the row's own lines, its menu held, while Give it another period is sent", async () => {
     const now = Date.now();
     const summary = sandboxSummaryFixture({
@@ -780,6 +867,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -859,6 +947,7 @@ describe("<SandboxRowActions />", () => {
           configuration={{ kind: "personal" }}
           credits={{ kind: "personal" }}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -907,6 +996,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -949,6 +1039,7 @@ describe("<SandboxRowActions />", () => {
           configuration={{ kind: "personal" }}
           credits={{ kind: "personal" }}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -978,6 +1069,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1026,6 +1118,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1059,6 +1152,7 @@ describe("<SandboxRowActions />", () => {
           configuration={{ kind: "personal" }}
           credits={{ kind: "personal" }}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -1110,6 +1204,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1271,6 +1366,7 @@ describe("<SandboxRowActions />", () => {
           configuration={configuration}
           credits={configuration}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -1746,6 +1842,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1765,6 +1862,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
   /** The awake menu under the retry its host knows. */
   const UNREPAIRED = [
     "Open terminal",
+    "Suspend",
     "Stop",
     "Choose another host",
     "—",
@@ -1789,6 +1887,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={settingsFailed}
@@ -1993,6 +2092,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
         configuration={TEAM}
         credits={TEAM}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -2032,6 +2132,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
           configuration={TEAM}
           credits={TEAM}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={settingsFailed}

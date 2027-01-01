@@ -5,6 +5,7 @@ import {
   signInFor,
 } from "@/components/task-bots/__tests__/chat-mark-fixture";
 import type { ReactNode } from "react";
+import { PaneSurfaceActivityContext } from "@/components/epic-tabs/pane-visibility-context";
 import {
   afterEach,
   beforeEach,
@@ -31,7 +32,10 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   hostRpcRegistry,
   type HostRpcRegistry,
@@ -48,6 +52,7 @@ import { BotConnectorSettingsClientContext } from "@/hooks/bot-connectors/bot-co
 import {
   closeBotSettings,
   openBotConfirm,
+  openBotOverSettings,
   openBotSettings,
   openUsageBotSettings,
   useBotSettingsDialogStore,
@@ -247,6 +252,7 @@ interface Scenario {
 }
 
 interface Mounted {
+  readonly setFocused: (focused: boolean) => void;
   /** The connector server's requests, where the scenario answers `inUseRead`. */
   readonly connectorRequests: BotConnectorSettingsRequest[];
   /** Every request the host received, by method, in order. */
@@ -451,7 +457,7 @@ function mountScenario(scenario: Scenario): Mounted {
             ? Promise.resolve({ kind: "unauthorized" })
             : connectors.client.send(request, origin);
         });
-  render(
+  const editor = (
     <QueryClientProvider client={queryClient}>
       <BotConnectorSettingsClientContext value={client}>
         <EpicSessionContext value={epic}>
@@ -469,8 +475,14 @@ function mountScenario(scenario: Scenario): Mounted {
           </EpicSessionHostClientContext>
         </EpicSessionContext>
       </BotConnectorSettingsClientContext>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
+  const pane = (focused: boolean) => (
+    <PaneSurfaceActivityContext.Provider value={{ visible: focused, focused }}>
+      {editor}
+    </PaneSurfaceActivityContext.Provider>
+  );
+  const { rerender } = render(pane(true));
   act(() => {
     if (scenario.usageBot === null) {
       openBotSettings(TASK_ID, BOT_ID, null, null);
@@ -483,6 +495,7 @@ function mountScenario(scenario: Scenario): Mounted {
     }
   });
   return {
+    setFocused: (focused) => rerender(pane(focused)),
     connectorRequests,
     requested,
     renames,
@@ -543,6 +556,7 @@ beforeEach(() => {
 afterEach(() => {
   taskHosts.view = null;
   cleanup();
+  resetNegotiatedManifests();
   closeBotSettings();
   act(() => useEpicCanvasStore.getState().closeTabsForEpics([TASK_ID]));
   __setAgentActivityStateForTests({}, "local", null);
@@ -602,6 +616,42 @@ describe("a bot's settings dialog, with no Memory field", () => {
     expect(within(dialog).queryByText("Runs on")).toBeNull();
   });
 
+  it("lets another bot open after the bot being edited disappears from the loaded list", async () => {
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    const opening = useBotSettingsDialogStore.getState().target;
+    act(() => {
+      mounted.store.setState({ snapshotLoaded: false });
+      seedTask(
+        mounted.store,
+        [botChat({ id: SIBLING_ID, title: "Docs helper" })],
+        [],
+      );
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(useBotSettingsDialogStore.getState().target).toBe(opening);
+
+    act(() => mounted.store.setState({ snapshotLoaded: true }));
+    expect(useBotSettingsDialogStore.getState().target).toBeNull();
+    act(() => {
+      openBotOverSettings({
+        bot: {
+          taskId: TASK_ID,
+          botChatId: SIBLING_ID,
+          botOwnerKey: OWNER_ID,
+          title: "Docs helper",
+        },
+        initialTab: "channels",
+        triggersOn: null,
+        opener: null,
+        releaseAnchor: null,
+      });
+    });
+    expect(useBotSettingsDialogStore.getState().target?.botChatId).toBe(
+      SIBLING_ID,
+    );
+  });
+
   it("keeps Save off until something changes, with no read to wait on", async () => {
     mountDialog({ mascotWriteLands: true });
     await screen.findByRole("dialog");
@@ -615,7 +665,42 @@ describe("a bot's settings dialog, with no Memory field", () => {
     expect(save.hasAttribute("disabled")).toBe(false);
   });
 
-  function editNameAndMascot(): void {
+  it("keeps the unsaved profile when its pane loses and regains focus", async () => {
+    const mounted = mountDialog({ mascotWriteLands: true });
+    await screen.findByRole("dialog");
+    const swatch = changeNameAndMascot();
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "Triages releases" },
+    });
+    const swatchName = swatch.getAttribute("aria-label");
+    if (swatchName === null) throw new Error("mascot colour has no label");
+    mounted.setFocused(false);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    mounted.setFocused(true);
+    await screen.findByRole("dialog");
+
+    expect(screen.getByLabelText("Name")).toHaveProperty(
+      "value",
+      "Release captain",
+    );
+    expect(screen.getByLabelText("Description")).toHaveProperty(
+      "value",
+      "Triages releases",
+    );
+    expect(
+      screen
+        .getByRole("button", { name: swatchName })
+        .getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(false);
+    expect(mounted.renames).toEqual([]);
+    expect(mounted.descriptions).toEqual([]);
+    expect(mounted.appearances).toEqual([]);
+  });
+
+  function changeNameAndMascot(): HTMLElement {
     fireEvent.change(screen.getByLabelText("Name"), {
       target: { value: "Release captain" },
     });
@@ -625,6 +710,11 @@ describe("a bot's settings dialog, with no Memory field", () => {
       .find((button) => button.getAttribute("aria-pressed") === "false");
     if (swatch === undefined) throw new Error("no other mascot colour");
     fireEvent.click(swatch);
+    return swatch;
+  }
+
+  function editNameAndMascot(): void {
+    changeNameAndMascot();
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
   }
 
@@ -644,6 +734,34 @@ describe("a bot's settings dialog, with no Memory field", () => {
     ]);
     expect(vi.mocked(toast.error)).not.toHaveBeenCalled();
     expect(vi.mocked(toast.warning)).not.toHaveBeenCalled();
+  });
+
+  it("keeps the picked mascot when the bot moves to a computer without appearance support", async () => {
+    const hostId = "newer-computer";
+    recordNegotiatedHostManifest(hostId, MANIFEST);
+    const mounted = mountScenario(scenarioOf([botChat({ hostId })], {}));
+    await screen.findByRole("dialog");
+    fireEvent.click(screen.getByRole("button", { name: "Mascot: Blue" }));
+    act(() => {
+      recordNegotiatedHostManifest(HOST_ID, {
+        "epic.renameChat": MANIFEST["epic.renameChat"],
+      });
+      seedTask(mounted.store, [botChat({})], []);
+    });
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Release captain" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await mounted.writesSettled();
+
+    expect(mounted.renames).toEqual(["Release captain"]);
+    expect(mounted.appearances).toEqual([]);
+    await screen.findByText("Couldn't save Mascot. Save again to retry.");
+    act(() => recordNegotiatedHostManifest(HOST_ID, MANIFEST));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await expectLanded(mounted);
+    expect(mounted.appearances).toMatchObject([{ color: "#6aa7f5" }]);
+    expect(mounted.renames).toEqual(["Release captain"]);
   });
 
   it("stays open and says the mascot was not saved when the host does not apply it", async () => {
@@ -870,6 +988,32 @@ describe("a bot's Description field", () => {
     await screen.findByRole("dialog");
 
     expect(field().disabled).toBe(true);
+  });
+
+  it("keeps an edited description when the bot moves to an older computer before Save", async () => {
+    const hostId = "newer-computer";
+    recordNegotiatedHostManifest(hostId, MANIFEST);
+    const mounted = mountWith(
+      { description: STORED, hostId },
+      { descriptionSupported: false },
+    );
+    await screen.findByRole("dialog");
+    expect(field().disabled).toBe(false);
+    fireEvent.change(field(), { target: { value: "Triages issues" } });
+    act(() => seedTask(mounted.store, [botChat({ description: STORED })], []));
+    expect(field().disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Name"), {
+      target: { value: "Release captain" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByText("Couldn't save Description. Save again to retry.");
+
+    expect(mounted.renames).toEqual(["Release captain"]);
+    expect(mounted.descriptions).toEqual([]);
+    expect(field().value).toBe("Triages issues");
+    expect(
+      screen.getByRole("button", { name: "Save" }).hasAttribute("disabled"),
+    ).toBe(false);
   });
 
   it("stays open and says the description was not saved when the host does not apply it", async () => {

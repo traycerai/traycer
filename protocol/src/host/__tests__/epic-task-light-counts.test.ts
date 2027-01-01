@@ -72,7 +72,6 @@ function taskRowWithoutCounts() {
   };
 }
 
-// A light parsed from a row that carried counts must come out without them.
 function expectNoCountKeys(light: object | null | undefined): void {
   expect(light).toBeTruthy();
   for (const key of COUNT_KEYS) {

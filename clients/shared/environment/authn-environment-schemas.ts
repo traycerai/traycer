@@ -102,6 +102,7 @@ const authnMcpServerSchema = lazySchema(() =>
     toolToggles: z.record(z.string(), z.record(z.string(), z.boolean())),
     status: z.string().optional(),
     authType: z.enum(["NO_AUTH", "PAT", "OAUTH"]).optional(),
+    omittedFromComputers: z.literal(true).optional(),
     managedGithub: z
       .object({
         linkId: z.string().uuid(),

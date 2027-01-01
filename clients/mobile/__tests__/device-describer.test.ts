@@ -1,8 +1,4 @@
-/**
- * What this device calls itself on the approve prompt. iOS is family-only by
- * design — these cases exist to keep an identifier-to-marketing-name table
- * from creeping back in.
- */
+/** iOS approval prompts intentionally use the device family alone. */
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { DeviceInfo } from "@capacitor/device";
 import { MobileDeviceDescriber } from "../src/device-describer";
@@ -17,7 +13,6 @@ vi.mock("@capacitor/device", () => ({
   },
 }));
 
-/** A `getInfo()` payload carrying the two fields the describer reads. */
 function deviceInfo(
   model: string,
   platform: DeviceInfo["platform"],
@@ -44,8 +39,6 @@ beforeEach(() => {
 
 describe("MobileDeviceDescriber", () => {
   it("reports the family for an iOS hardware identifier, not a model name", async () => {
-    // Whatever generation these identifiers belong to, the answer is the
-    // family - nothing here decodes the digits.
     await expect(describeWith("iPhone17,3", "ios")).resolves.toBe("iPhone");
     await expect(describeWith("iPhone18,1", "ios")).resolves.toBe("iPhone");
     await expect(describeWith("iPad14,1", "ios")).resolves.toBe("iPad");

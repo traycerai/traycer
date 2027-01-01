@@ -29,24 +29,11 @@ export function ChatTileErrorNoticeToasts(
     // unmounted (tab swap), plus any notice CARRYING the only copy of the
     // user's text. `info` / `warning` otherwise stay mounted-window-only to
     // avoid replaying stale, non-actionable noise.
-    //
-    // The carve-out is not a severity question, which is why it cannot be
-    // expressed as one: `useActivePaneEffect` tears this subscription down
-    // while the pane is unfocused, so a reconnect that happens while the user
-    // is elsewhere lands its notice unseen - and that is precisely when a
-    // send-recovery notice fires. Marking it delivered and then skipping it
-    // for being a `warning` would destroy the last copy of a draft. Any future
-    // notice that inlines unrecoverable content must join this category rather
-    // than rely on its severity.
+    // Unfocused panes unsubscribe. Replay notices carrying the last copy of
+    // a draft regardless of severity, or reconnects could lose that text.
     handle.store.getState().errorNotices.forEach((notice) => {
-      // Remember FIRST, then decide showability. Deciding first looks like it
-      // fixes the id-poisoning below, and it does - by breaking something
-      // else: the subscription pass re-walks the WHOLE ring on every append
-      // with no severity gate, and it is safe only because everything this
-      // pass declined to show is already muted. Skipping without remembering
-      // turns every stale warning into a time bomb that the next unrelated
-      // append resurrects, all of them at once. Muting is this pass's job;
-      // the poisoning is fixed by the tracker's KEY instead.
+      // Remember muted notices first. Each append rescans the ring without a
+      // severity filter and would otherwise revive stale warnings.
       if (!rememberErrorNotice(notice, tracker)) return;
       if (notice.severity !== "error" && !noticeMustSurviveUnfocus(notice)) {
         return;
@@ -106,15 +93,8 @@ function rememberErrorNotice(
       tracker.retainedClientActionIds.add(notice.clientActionId);
       return true;
     }
-    // Keyed by (code, action), not by action alone. One action legitimately
-    // has more than one thing to say: a rejection states its account on an
-    // `ACTION_REJECTED` notice, and if nobody saw that, the ack says it again
-    // as a protected `SEND_RESTORED` - same `clientActionId`, different
-    // speaker. A bare-id key made the second one a duplicate of a notice that
-    // was muted rather than shown, so the telling that was supposed to reach
-    // the user was the one dropped.
-    //
-    // Still one entry per notice, so the FIFO cap means what it did.
+    // Keep one FIFO key per code and action. A muted ACTION_REJECTED
+    // must not suppress SEND_RESTORED for the same action.
     const key = deliveryKey(notice);
     if (tracker.clientActionIds.has(key)) return false;
     addWithFifoEviction(

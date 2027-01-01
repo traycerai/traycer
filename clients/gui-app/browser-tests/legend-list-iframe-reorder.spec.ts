@@ -26,7 +26,6 @@ async function renderedMarkers(page: Page): Promise<string[]> {
   return found.sort();
 }
 
-// The fixture's probes hang off `window`; strings keep the spec free of casts.
 function rowOrder(page: Page): Promise<string[]> {
   return page.evaluate("window.__rowOrder()") as Promise<string[]>;
 }

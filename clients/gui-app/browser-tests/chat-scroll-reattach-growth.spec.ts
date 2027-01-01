@@ -3,6 +3,7 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 import {
   readView,
   settle,
+  transcriptMounted,
   type ChatScrollView,
 } from "./support/chat-scroll-oracle";
 
@@ -41,7 +42,6 @@ interface Frame {
 
 interface Hook {
   commands: () => number;
-  commandTimes: number[];
   frames: Frame[];
   stop: () => void;
 }
@@ -57,7 +57,8 @@ async function open(page: Page, line: "legacy" | "windowed"): Promise<void> {
   await page.goto(
     `${fixture("chat-scroll-model")}${line === "windowed" ? "?line=windowed" : ""}`,
   );
-  await nextFrames(page, 30);
+  await transcriptMounted(page);
+  await settle(page, 12);
 }
 
 /** Counts each `scrollToEnd` the list receives (the assignment of
@@ -88,7 +89,6 @@ async function installHook(page: Page): Promise<void> {
       throw new Error("no list state found through the fiber");
     const listState = state;
     let count = 0;
-    const commandTimes: number[] = [];
     let current = listState.pendingScrollToEnd;
     Object.defineProperty(listState, "pendingScrollToEnd", {
       configurable: true,
@@ -96,7 +96,6 @@ async function installHook(page: Page): Promise<void> {
       set: (next: unknown) => {
         if (next !== undefined && next !== null) {
           count += 1;
-          commandTimes.push(performance.now());
         }
         current = next;
       },
@@ -125,7 +124,6 @@ async function installHook(page: Page): Promise<void> {
     requestAnimationFrame(tick);
     window.__growthHook = {
       commands: () => count,
-      commandTimes,
       frames,
       stop: () => {
         running = false;
@@ -326,8 +324,8 @@ for (const line of ["legacy", "windowed"] as const) {
     }, CARD);
     await nextFrames(page, 40);
     const grown = await readView(page);
-    // On the fixed tree the reader is still free here; on the unfixed tree
-    // the growth may already have pulled them to the tail.
+    // Growth alone should leave the reader free. If it pulled the reader
+    // to the tail, the wheel step would have no distance left to cover.
     const wheeled = grown.mode === "free-scrolling";
     if (wheeled) {
       await wheelsDelivered(

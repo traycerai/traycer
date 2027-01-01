@@ -93,6 +93,7 @@ export interface FileEditRuntimeOptions {
 export interface FileEditRuntimeDependencies {
   readonly journal: FileEditRecoveryJournal;
   readonly options: FileEditRuntimeOptions;
+  readonly onSaved: () => void;
   readonly onDisposable: () => void;
 }
 
@@ -145,6 +146,7 @@ export class FileEditRuntime {
   private disposed = false;
   private readonly journal: FileEditRecoveryJournal;
   private readonly options: FileEditRuntimeOptions;
+  private readonly onSaved: () => void;
   private readonly onDisposable: () => void;
 
   constructor(
@@ -154,6 +156,7 @@ export class FileEditRuntime {
   ) {
     this.journal = dependencies.journal;
     this.options = dependencies.options;
+    this.onSaved = dependencies.onSaved;
     this.onDisposable = dependencies.onDisposable;
     this.identityKey = fileEditIdentityKey(identity);
     this.store = createStore<FileEditRuntimeState>(() => ({
@@ -272,9 +275,13 @@ export class FileEditRuntime {
       error: blockedStatus ? current.error : null,
     });
 
-    if (isDirty || current.status === "conflict") {
+    if (
+      isDirty ||
+      current.status === "conflict" ||
+      this.drainPromise !== null
+    ) {
       this.queueRecoveryWrite();
-    } else if (this.drainPromise === null) {
+    } else {
       this.cancelAutosave();
       this.queueRecoveryDelete();
     }
@@ -333,7 +340,11 @@ export class FileEditRuntime {
     if (current.status !== "conflict") return;
     const contentRevision = current.contentRevision + 1;
     this.cancelAutosave();
+    // The action may come from another tile. Retire the editor holding
+    // the discarded text in the same update that installs the disk revision.
+    this.detachedOwnerWriter = null;
     this.store.setState({
+      ownerSurfaceId: null,
       baselineContent: disk.content,
       baselineRevision: disk.revision,
       draftContent: disk.content,
@@ -684,6 +695,7 @@ export class FileEditRuntime {
       }
 
       const current = this.store.getState();
+      this.onSaved();
       const latestAcknowledged = current.draftContent === attempt.content;
       this.store.setState({
         baselineContent: attempt.content,

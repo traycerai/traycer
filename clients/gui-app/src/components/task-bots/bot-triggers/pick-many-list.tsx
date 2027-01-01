@@ -1,11 +1,5 @@
 import { ExternalLink, RefreshCw } from "lucide-react";
-import {
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import {
   FailedLine,
   LoadingLine,
@@ -163,37 +157,25 @@ export function PickManyList(props: PickManyListProps) {
  */
 function useMenuKeptOnLeave(): readonly [boolean, (open: boolean) => void] {
   const [open, setOpen] = useState(false);
-  const leavingRef = useRef(false);
-  // The menu adds its own listener in an effect of its own, so it runs between
-  // these two: a layout effect is before it, and a parent's effect after it.
-  // Capturing alone doesn't put one first, as Chromium runs a window's
-  // listeners in the order they were added.
+  const leavingRef = useRef<FocusEvent | null>(null);
+  // Register before the menu's passive blur listener. Its listener can move
+  // when the portal mounts, so use the event's own dispatch lifetime.
   useLayoutEffect(() => {
     if (!open) return;
     const leaving = (event: FocusEvent): void => {
-      // A control inside that loses the focus passes here too.
-      leavingRef.current = event.eventPhase === Event.AT_TARGET;
+      if (event.eventPhase === Event.AT_TARGET) leavingRef.current = event;
     };
     window.addEventListener("blur", leaving, { capture: true });
     return () => {
       window.removeEventListener("blur", leaving, { capture: true });
-    };
-  }, [open]);
-  useEffect(() => {
-    if (!open) return;
-    const left = (): void => {
-      leavingRef.current = false;
-    };
-    window.addEventListener("blur", left);
-    return () => {
-      window.removeEventListener("blur", left);
-      leavingRef.current = false;
+      leavingRef.current = null;
     };
   }, [open]);
   return [
     open,
     (next) => {
-      if (next || !leavingRef.current) setOpen(next);
+      if (next || leavingRef.current?.eventPhase !== Event.AT_TARGET)
+        setOpen(next);
     },
   ];
 }

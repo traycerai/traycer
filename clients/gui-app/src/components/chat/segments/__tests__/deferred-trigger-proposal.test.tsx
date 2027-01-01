@@ -6,7 +6,7 @@ import {
   render,
   screen,
 } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bot-settings";
 import type {
@@ -124,8 +124,9 @@ function Tile(props: {
   readonly person: Role;
   readonly children: ReactNode;
 }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <ChatViewerContext value={props.person === "viewer"}>
         <TriggerProposalProvider
           bot={BOT}

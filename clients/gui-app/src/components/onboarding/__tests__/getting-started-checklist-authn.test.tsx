@@ -11,7 +11,15 @@ import type { HostClient } from "@traycer-clients/shared/host-client/host-client
 import type { ReactNode } from "react";
 import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import type { HostRpcRegistry } from "@traycer/protocol/host";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { useGettingStartedChecklist } from "@/components/onboarding/getting-started-checklist";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
@@ -24,6 +32,7 @@ import {
   createOwnEnvironmentAuthRuntime,
   installOwnEnvironmentTransport,
   jsonResponse,
+  PROFILE,
   signInOwnEnvironment,
   type OwnEnvironmentAuthRuntime,
   type OwnEnvironmentRoute,
@@ -31,9 +40,19 @@ import {
 } from "@/hooks/environment/__tests__/own-environment-authn-test-support";
 import { OwnEnvironmentAuthProvider } from "@/hooks/environment/__tests__/own-environment-auth-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  useStagedSandboxStore,
+  type StagedSandboxTarget,
+} from "@/stores/composer/staged-sandbox-store";
 import { useSecretsListNow } from "@/hooks/environment/team/use-secrets-query";
+import {
+  ACME_ACCOUNT,
+  chooseAcme,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { teamSubscription } from "@/lib/sandboxes/__tests__/auth-user-fixture";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
+import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
 import {
   recordNegotiatedHostMethods,
   resetNegotiatedManifests,
@@ -84,11 +103,16 @@ vi.mock(
 );
 vi.mock("@/hooks/auth/use-auth-user-query", () => ({
   useAuthUser: () => ({ data: null }),
+  useAuthUserWhen: () => ({ data: null }),
 }));
-vi.mock("@/lib/sandboxes/staged-sandbox-in-window", () => ({
-  sandboxIsStagedInThisWindow: () => false,
-  useStagedSandboxInThisWindow: () => null,
-}));
+vi.mock("@/lib/sandboxes/staged-sandbox-in-window", async () => {
+  const { useStagedSandbox } =
+    await import("@/stores/composer/staged-sandbox-store");
+  return {
+    sandboxIsStagedInThisWindow: () => false,
+    useStagedSandboxInThisWindow: () => useStagedSandbox("start-page"),
+  };
+});
 vi.mock("@/components/settings/move/this-computer", () => ({
   useThisComputer: () => ({
     hostId: null,
@@ -152,8 +176,8 @@ const teamDirectory = {
 let runtime: OwnEnvironmentAuthRuntime;
 let transport: OwnEnvironmentTransport;
 let route: OwnEnvironmentRoute;
-/** What authn answers the secrets list with; a case replaces it. */
 let secretsAnswer: () => Response;
+let profileTeams: ReadonlyArray<TraycerTeamSubscription>;
 
 /** A row as a server older than `view=connector` sends it: every field. */
 const secretRow = authnSecretRowFixture({
@@ -213,7 +237,6 @@ function GuideCount(): ReactNode {
   );
 }
 
-/** The query strings of the secrets-list requests, in order. */
 function secretListQueries(): string[] {
   return transport.requests
     .filter((request) => request.url.pathname.endsWith("/secrets"))
@@ -228,8 +251,15 @@ function authnRequestsFor(path: string): string[] {
 
 beforeEach(async () => {
   secretsAnswer = () => jsonResponse(200, { secrets: [secretRow] });
+  profileTeams = [];
   route = (request) => {
     const path = request.url.pathname;
+    if (path === "/api/v3/user/negotiated") {
+      return jsonResponse(200, {
+        ...PROFILE,
+        teamSubscriptions: profileTeams,
+      });
+    }
     const environmentId = path.split("/")[4];
     if (path === "/api/sandboxes" && request.method === "GET") {
       return jsonResponse(200, { sandboxes: guideFacts.sandboxes });
@@ -424,7 +454,6 @@ describe("the Guide's secret card through authn", () => {
       expect(card()).toBe("true");
     });
 
-    // The last secret is removed, and the save reads the whole list.
     secretsAnswer = () => jsonResponse(200, { secrets: [], removed: [] });
     await act(() =>
       save.result.current.readNow(PERSONAL_ID, () =>
@@ -531,6 +560,101 @@ describe("the Guide's secret card through authn", () => {
         expect(queryClient.isFetching()).toBe(0);
       });
       expect(screen.getByTestId("guide-steps-left").textContent).toBe("1");
+    },
+  );
+});
+
+describe("who the Guide's credits card is about", () => {
+  const PERSONAL = { type: "PERSONAL" } as const;
+  const created: StagedSandboxTarget = {
+    kind: "new",
+    configuration: { kind: "personal" },
+    shape: {
+      os: "linux",
+      cpus: 2,
+      memoryMb: 4096,
+      diskMb: null,
+      region: "us-east",
+      idleMinutes: 15,
+      destroyAfterRestingMinutes: null,
+    },
+    name: "",
+    wakeString: null,
+  };
+  const sleeping: StagedSandboxTarget = {
+    kind: "existing",
+    hostId: "host-sbx-1",
+    sandboxId: "sbx_1",
+    name: "build-box",
+    configuration: { kind: "personal" },
+    verb: "resume",
+  };
+
+  function CreditsPayer(): ReactNode {
+    const { entries } = useGettingStartedChecklist();
+    const entry = entries.find(({ card }) => card.id === "credits");
+    return (
+      <output data-testid="credits-payer">
+        {JSON.stringify(entry?.credits?.payer)}
+      </output>
+    );
+  }
+
+  it.each([
+    {
+      name: "a new one on the default account",
+      target: created,
+      payerTeamId: undefined,
+      payer: ACME_ACCOUNT,
+    },
+    {
+      name: "a new one the person pays for themselves",
+      target: { ...created, account: PERSONAL },
+      payerTeamId: undefined,
+      payer: PERSONAL,
+    },
+    {
+      name: "a sleeping one its row says the team pays for",
+      target: sleeping,
+      payerTeamId: ACME_ACCOUNT.teamId,
+      payer: ACME_ACCOUNT,
+    },
+    {
+      name: "a sleeping one its owner pays for",
+      target: sleeping,
+      payerTeamId: undefined,
+      payer: PERSONAL,
+    },
+  ])(
+    "names who pays for $name, with a team chosen",
+    async ({ target, payerTeamId, payer }) => {
+      chooseAcme();
+      profileTeams = [teamSubscription(100)];
+      guideFacts.sandboxes = [
+        sandboxSummaryFixture({ id: "sbx_1", payerTeamId }),
+      ];
+      mountTestSelectionAuthority({ hosts: [] });
+      useStagedSandboxStore.getState().stage("start-page", target);
+      onTestFinished(() => {
+        useStagedSandboxStore.getState().clear("start-page");
+      });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false, gcTime: 0 } },
+      });
+      render(
+        <OwnEnvironmentAuthProvider binding={runtime.binding}>
+          <QueryClientProvider client={queryClient}>
+            <CreditsPayer />
+          </QueryClientProvider>
+        </OwnEnvironmentAuthProvider>,
+      );
+      await waitFor(() => {
+        expect(authnRequestsFor("/api/sandboxes")).not.toHaveLength(0);
+        expect(queryClient.isFetching()).toBe(0);
+      });
+      expect(screen.getByTestId("credits-payer").textContent).toBe(
+        JSON.stringify(payer),
+      );
     },
   );
 });

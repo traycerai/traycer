@@ -218,8 +218,6 @@ function FlowHarness({
   return null;
 }
 
-// Return type inferred: naming `createRouter`'s concrete RouterCore
-// instantiation here would only restate the library's generics.
 function renderFlow(bridge: DesktopWindowsBridge | null, initialRoute: string) {
   const rootRoute = createRootRoute({
     component: () => <FlowHarness bridge={bridge} />,

@@ -117,14 +117,8 @@ describe("extractHostSource (tar)", () => {
   });
 
   it("rejects a tar entry that escapes the target dir with a leading ..", async () => {
-    // Build a tarball whose single entry is named `../escape`. We can
-    // express this via the tar package's `add` API only with a literal
-    // file path that survives `path.normalize`, so we generate the
-    // archive bytes manually via tar's create stream with an explicit
-    // entry name override.
     const sourceDir = mkdtempSync(join(scratchRoot, "src-"));
-    // Create a file literally named `escape` and then re-tar it with a
-    // header `prefix` of `..` so the resulting entry name is `../escape`.
+    // Use tar's `prefix` to keep path normalization from stripping `..`.
     writeFileSync(join(sourceDir, "escape"), "evil");
     const archive = join(scratchRoot, "evil.tar");
     await tarCreate(
@@ -151,7 +145,6 @@ describe("extractHostSource (tar)", () => {
       expect(caught.code).toBe("E_HOST_INSTALL_FAILED");
       expect(caught.message).toMatch(/refused unsafe tar entry/);
     }
-    // And nothing was extracted outside the target dir.
     const targetEntries = await readdir(targetDir);
     expect(targetEntries).toEqual([]);
   });
@@ -172,10 +165,6 @@ describe("extractHostSource (tar)", () => {
   });
 
   it("rejects tar archive with absolute-path entry", async () => {
-    // Build a tarball whose single entry name is `/etc/foo` (absolute).
-    // The `prefix` create option is concatenated as `<prefix>/<name>`, so
-    // a prefix of `/etc` and an entry name of `foo` yields an absolute
-    // entry. Verified via tar's list API: see scripts in repo history.
     const sourceDir = mkdtempSync(join(scratchRoot, "src-"));
     writeFileSync(join(sourceDir, "foo"), "data");
     const archive = join(scratchRoot, "absolute.tar");

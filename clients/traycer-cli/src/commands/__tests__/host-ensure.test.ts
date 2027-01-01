@@ -50,49 +50,14 @@ import {
 } from "../../host/__tests__/team-install-fixtures";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// `traycer host ensure` is the desktop's idempotent post-auth
-// install+register+start call. Unlike `host install` / `host service
-// install`, it can also be a NO-OP (already installed + registered +
-// running), so it cannot run the sign-in pre-flight unconditionally - a
-// signed-out operator whose host is already healthy would be prompted to
-// sign in for a command that then does nothing (and, non-interactively,
-// would be told the existing host is "unprovisioned" - a claim that is
-// false for an already-running host, which can hold a live delegated
-// credential long after a local logout). So `host-ensure.ts` hands
-// `runSignInPreflight` to `ensureHost` as its `beforeMutate` hook (threaded
-// straight through to `provisionHost`, see `host/provision.ts`), which
-// invokes it ONLY once the lock-free fast path has declined the no-op
-// return - i.e. only once this call has committed to installing,
-// registering or starting a host. A no-op run therefore never runs the
-// pre-flight, leaving `authPreflight` at its honest default,
-// `{state:"not-checked", reason:"nothing-to-start"}`; the regression suite
-// below pins exactly that. The post-start credential provisioning probe
-// still runs AFTER `ensureHost` returns, dialed with whatever
-// `postSwapAction` the result's `serviceLifecycle` reports - `"none"` when
-// nothing was started (`serviceLifecycle === null`) or the post-swap start
-// itself failed (`postSwapError !== null`, nothing to dial). This suite
-// pins that wiring, mirroring `service-install.test.ts`'s mocking
-// conventions.
+// Desktop can call host ensure repeatedly. Skip preflight on a no-op
+// because a healthy host may still have a delegated credential after local
+// logout. Prompting or reporting an unprovisioned host would mislead.
 //
-// `runSignInPreflight`/`maybeProvisionCredential` are mocked directly
-// (rather than their transitive dependencies in `../auth/login-flow`,
-// `../host/credential-provisioning`, `../internal/host-auth`) since this
-// command imports them straight from `../host/install-auth` - the internal
-// behaviour of those two functions has its own coverage in
-// `install-auth.test.ts` / `credential-provisioning.test.ts`.
-// `formatCredentialProvisionNote` is left genuine (pure string formatting,
-// no I/O) so the human-line assertions exercise the real copy.
-//
-// `ensureHost` (`../../host/ensure`) is mocked wholesale: its own
-// source-resolution + `provisionHost` core (lock acquisition, install,
-// service lifecycle, and the `beforeMutate` fast-path gate itself - see
-// `provision.test.ts`) has its own coverage elsewhere. To stay faithful to
-// that gate without reimplementing it, the mock drives its own
-// `beforeMutate` invocation off the SAME kind of signal the real
-// `provisionHost` uses: the configured result's `action`/`serviceLifecycle`
-// (mutating vs. no-op) - see the mock factory below. This suite only needs
-// to pin how `host-ensure.ts` THREADS the callback and the result through
-// the two auth steps.
+// Mock preflight and provisioning but keep the real note formatter.
+// After ensureHost, pass the lifecycle action to provisioning, or 'none'
+// if the lifecycle is absent or post-swap failed. A prepared team token
+// skips provisioning.
 
 // HOME points at a private temp dir made inside the `node:os` factory, before any
 // module asks for `homedir()`: `store/paths` binds it at module load.
@@ -287,13 +252,8 @@ vi.mock("../../host/ensure", () => ({
     mocks.callOrder.push("ensure-enter");
     const [opts] = callArgs;
     const result = await mocks.ensureHostMock(...callArgs);
-    // Mirrors `provisionHost`'s own fast-path gate (`host/provision.ts`):
-    // `beforeMutate` runs only once the call has committed to mutating the
-    // host. There is no separate "fast-path state" to read in this
-    // wholesale mock, so the gate is driven off the configured result
-    // itself - the same action/serviceLifecycle fields the REAL
-    // `provisionHost`'s no-op return is built from (see `noopResult`
-    // there).
+    // The mock infers whether to run beforeMutate from the configured
+    // action and lifecycle. provision.test.ts covers the real gate.
     const isMutatingRun =
       result.serviceLifecycle !== null || result.action !== "noop";
     if (isMutatingRun) {
@@ -365,8 +325,6 @@ function baseArgs(overrides: Partial<HostEnsureArgs>): HostEnsureArgs {
     noServiceRegister: false,
     force: false,
     keepInstalled: false,
-    // Every existing case is a solo invocation - the acquire-or-refuse path
-    // these tests already assert.
     attemptAdoption: null,
     lifecycleOrigin: "terminal",
     acceptStoreFormatLoss: false,
@@ -409,10 +367,7 @@ function unauthenticatedPreflight(): HostInstallAuthPreflight {
   return { state: "unauthenticated", reason: "noninteractive-cannot-prompt" };
 }
 
-// The pre-flight's own honest "we never looked" default - what
-// `authPreflight` stays at when `beforeMutate` never runs (the no-op fast
-// path). Distinct from `unauthenticatedPreflight()`, which is a VERIFIED
-// negative from a pre-flight that actually ran.
+// Skipping the check says nothing about whether the user is signed in.
 function notCheckedNothingToStartPreflight(): HostInstallAuthPreflight {
   return { state: "not-checked", reason: "nothing-to-start" };
 }
@@ -487,8 +442,6 @@ describe("buildHostEnsureCommand", () => {
     mocks.previousAccountError = null;
     mocks.holdProbe.mockReset().mockResolvedValue(false);
     mocks.previousRead.mockReset();
-    // Every existing test predates the caller needing an explicit default -
-    // set one so only the tests that care about auth override it.
     mocks.runSignInPreflightMock.mockResolvedValue(signedInPreflight());
     mocks.maybeProvisionCredentialMock.mockResolvedValue(null);
     mocks.ensureHostMock.mockResolvedValue(baseEnsureResult({}));
@@ -575,7 +528,11 @@ describe("buildHostEnsureCommand", () => {
   it("waits for a registered computer to start before giving it to the team", async () => {
     registerHostOnMachine();
     mocks.ensureHostMock.mockResolvedValue(
-      baseEnsureResult({ running: false, serviceLifecycle: lifecycle({}) }),
+      baseEnsureResult({
+        action: "installed",
+        running: false,
+        serviceLifecycle: lifecycle({}),
+      }),
     );
     mocks.probeHostHealth.mockResolvedValue({ healthy: true, detail: "ready" });
 
@@ -589,6 +546,7 @@ describe("buildHostEnsureCommand", () => {
     expect(result).toMatchObject({
       exitCode: 0,
       data: { running: true, teamBinding: teamBindingFixture },
+      human: expect.stringMatching(/^installed and started host 1\.2\.3/),
     });
   });
 
@@ -1405,11 +1363,6 @@ describe("buildHostEnsureCommand", () => {
     const command = buildHostEnsureCommand(baseArgs({}));
     await command(fakeCtx());
 
-    // The noop fixture is exactly the mock's no-op gate (see the mock
-    // factory above): `beforeMutate` never runs, so `authPreflight` here is
-    // the honest "not-checked" default, not the `signedInPreflight()`
-    // `beforeEach` configures the pre-flight mock to return if it WERE
-    // called. Full regression coverage for this gate lives below.
     expect(mocks.runSignInPreflightMock).not.toHaveBeenCalled();
     expect(mocks.maybeProvisionCredentialMock).toHaveBeenCalledWith(
       expect.anything(),
@@ -1417,10 +1370,8 @@ describe("buildHostEnsureCommand", () => {
       notCheckedNothingToStartPreflight(),
     );
 
-    // Both `postSwapError` fields are set: every `HostProvisionResult`
-    // construction site in provision.ts copies one value into the nested
-    // lifecycle AND the top-level field, so a fixture that set only one
-    // would model a state the producer cannot emit.
+    // Mirror provision.ts, which copies the same error to the top level
+    // and the nested lifecycle.
     mocks.ensureHostMock.mockResolvedValue(
       baseEnsureResult({
         action: "started",
@@ -1446,10 +1397,8 @@ describe("buildHostEnsureCommand", () => {
 
   it("a signed-out, non-interactive run surfaces both outcomes: credentialProvision null, human line names the unprovisioned host", async () => {
     mocks.runSignInPreflightMock.mockResolvedValue(unauthenticatedPreflight());
-    // `maybeProvisionCredential` itself decides not to attempt a mint when
-    // the pre-flight was unauthenticated - this suite only pins that
-    // host-ensure SURFACES whatever it returns, not that internal decision
-    // (covered in `install-auth.test.ts`).
+    // install-auth.test.ts covers the mint decision. Check how the command
+    // reports its result here.
     mocks.maybeProvisionCredentialMock.mockResolvedValue(null);
     mocks.ensureHostMock.mockResolvedValue(
       baseEnsureResult({
@@ -1499,19 +1448,25 @@ describe("buildHostEnsureCommand", () => {
     );
   });
 
+  it.each([
+    ["installed", "installed host 1.2.3"],
+    ["noop", "host already installed (version=1.2.3)"],
+  ] as const)(
+    "reports a stopped %s host as installed with --no-service-register",
+    async (action, expected) => {
+      mocks.ensureHostMock.mockResolvedValue(
+        baseEnsureResult({ action, running: false, registered: false }),
+      );
+      const command = buildHostEnsureCommand(
+        baseArgs({ noServiceRegister: true }),
+      );
+      expect((await command(fakeCtx())).human).toBe(expected);
+    },
+  );
+
   it("a no-op run never invokes the pre-flight, so authPreflight stays honest ('not-checked') and the human line makes no unprovisioned claim", async () => {
-    // Reviewer finding this pins directly: the pre-flight used to run
-    // unconditionally before `ensureHost`, so a signed-out operator whose
-    // host was already healthy got prompted to sign in for a command that
-    // then did nothing - and in non-interactive mode the human line falsely
-    // claimed the existing host was "unprovisioned" (an already-running
-    // host can hold a live delegated credential long after a local
-    // logout). `beforeMutate` fixes this by firing only once
-    // `provisionHost`'s fast path has declined the noop return; the mock's
-    // gate mirrors that. Configuring the pre-flight mock to resolve
-    // unauthenticated-IF-CALLED (rather than relying on `beforeEach`'s
-    // signed-in default) means a broken gate would surface here instead of
-    // accidentally passing.
+    // Make an accidental check return unauthenticated. The signed-in
+    // default could mask a false unprovisioned warning.
     mocks.runSignInPreflightMock.mockResolvedValue(unauthenticatedPreflight());
     mocks.ensureHostMock.mockResolvedValue(
       baseEnsureResult({
@@ -1580,10 +1535,7 @@ describe("buildHostEnsureCommand", () => {
     expect(result.human).toContain("Remove them: traycer host remove-previous");
   });
 
-  // Ticket 2: `--keep-installed` plumbs straight through to `ensureHost` -
-  // the actual `viability` selection is `ensure.ts`'s own concern
-  // (`satisfaction-policy-propagation.test.ts`); this only pins that the
-  // command layer threads the flag rather than dropping it.
+  // Check flag forwarding here. ensureHost owns viability selection.
   it("threads args.keepInstalled into ensureHost's keepInstalled option", async () => {
     const command = buildHostEnsureCommand(baseArgs({ keepInstalled: true }));
     await command(fakeCtx());
@@ -1593,15 +1545,9 @@ describe("buildHostEnsureCommand", () => {
     );
   });
 
-  // `host ensure` now exits 1 whenever the
-  // post-swap start itself failed, the same rule `host install` follows -
-  // Desktop's CLI runners trust the terminal `ok` line over a non-zero exit,
-  // so the JSON payload stays exactly what it was.
+  // Desktop trusts the terminal JSON result even on a nonzero exit, so
+  // preserve the post-swap error in the payload.
   it("a post-swap start failure exits 1, with data.postSwapError unchanged", async () => {
-    // Both `postSwapError` fields are set, as the "Both postSwapError
-    // fields are set" fixture above explains: every `HostProvisionResult`
-    // construction site copies one value into the nested lifecycle AND the
-    // top-level field.
     mocks.ensureHostMock.mockResolvedValue(
       baseEnsureResult({
         action: "started",
@@ -1638,11 +1584,7 @@ describe("buildHostEnsureCommand", () => {
   });
 
   it("a mutating run DOES invoke the pre-flight, and a signed-out one truthfully reports the host it just started as unprovisioned", async () => {
-    // Contrast with the no-op case above: this run actually installs/
-    // starts a host, so "unprovisioned" is a truthful claim about a host
-    // THIS command brought up while signed out - there is no false claim to
-    // guard against here, only the requirement that the pre-flight still
-    // runs at all on the mutating path.
+    // Here the signed-out run starts a host and can report it unprovisioned.
     mocks.runSignInPreflightMock.mockResolvedValue(unauthenticatedPreflight());
     mocks.ensureHostMock.mockResolvedValue(
       baseEnsureResult({
@@ -1665,10 +1607,8 @@ describe("buildHostEnsureCommand", () => {
   });
 });
 
-// traycer#1563 D3d: a reinstall or `host ensure` beside a wedged host found
-// it registered and running by its pid record and process table, and printed
-// "host already ready" while it answered nothing. The run still changes
-// nothing and kills nothing; it reports what it found and the way out.
+// A live PID does not establish responsiveness. Report the problem and
+// recovery steps without changing or killing the running host.
 describe("host ensure over a running host that does not respond (traycer#1563 D3d)", () => {
   beforeEach(() => {
     mocks.pidMetadata = null;

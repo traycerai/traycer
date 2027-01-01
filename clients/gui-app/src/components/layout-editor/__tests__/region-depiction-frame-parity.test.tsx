@@ -252,6 +252,7 @@ function renderDock(withChip: boolean): void {
             queue={EMPTY_QUEUE}
             folded={new Set(DOCK_SECTIONS)}
             dockOrder={[]}
+            queueRegion={{ hotspotRef: null, editing: false, folded: false }}
             hotspots={{
               filesChanged: NO_HOTSPOT,
               activeAgents: NO_HOTSPOT,

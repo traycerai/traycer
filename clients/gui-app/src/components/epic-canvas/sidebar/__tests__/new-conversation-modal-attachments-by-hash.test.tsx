@@ -89,6 +89,9 @@ import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -142,20 +145,9 @@ vi.mock("sonner", () => ({
 }));
 
 /**
- * The in-Epic new-conversation modal's BY-HASH submit gate (items 37-40) and
- * its own copy of the generation guard (G-new-1/G-new-2) - the same
- * `settleResolvedSubmit` seam `new-conversation-submit-gate.test.tsx` already
- * pins for the COLD-READ INLINE arm, exercised here instead for the by-hash
- * upload arm, which needs its own fixture: a negotiated `epic.createChat@1.2`
- * manifest and a placement client whose `requestWithOptions` actually answers
- * `drafts.putBlob`. A fixture that skips either of those silently falls
- * through to the inline arm and proves nothing about this one.
- *
- * A separate file from `new-conversation-submit-gate.test.tsx` rather than an
- * addition to it: that file's placement mock's `client` is a bare
- * `{ getActiveHostId }` stub with no upload method, and it is being edited by
- * other work in parallel - duplicating its large mock block
- * here keeps this suite's own fixture from colliding with that.
+ * Exercise the upload path with `epic.createChat` major 1 and minor >= 2.
+ * Have the placement client answer `drafts.putBlob` through
+ * `requestWithOptions` so the test can confirm the upload.
  */
 
 const DIRTY_CONTENT: JsonContent = {
@@ -415,6 +407,7 @@ function editorHandle(content: JsonContent): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -448,10 +441,8 @@ type PlacementTarget = {
  * `putDraftBlobs` calls these two directly and needs neither the class' own
  * idempotency-key validation nor a scheduling policy to exercise the gate.
  *
- * FACTORY rather than a single constant so Pin 3's destination-race case can
- * build a second target for a different host mid-test and swap `PLACEMENT`
- * to it - each call mints its own `requestWithOptions` mock, so a case that
- * moves the destination can tell which host an upload landed on.
+ * Give each host its own requestWithOptions mock so a destination switch
+ * during upload cannot hide which host received the bytes.
  */
 function makePlacementTarget(
   hostId: string,
@@ -478,9 +469,7 @@ function makePlacementTarget(
   };
 }
 
-// The CURRENT placement, read by the mocked hook below on every render. Every
-// existing case defaults this to host A by resetting it in `beforeEach`; only
-// Pin 3's destination-race case reassigns it mid-test.
+// Read on each render so a test can switch hosts mid-upload.
 let PLACEMENT_TARGET: PlacementTarget = makePlacementTarget(
   HOST_ID,
   "Byhash Host",
@@ -730,11 +719,7 @@ vi.mock(
   },
 );
 
-// A full-replacement factory, so it has to carry every export the rendered
-// modal reaches - `useEpicTitle` arrived on `new-conversation-modal.tsx` from
-// main while this file was being written on the branch, which is a gap neither
-// side's diff can show: no conflict, no type error, and the three sibling
-// mocks that main did update look like proof the class was swept.
+// This full replacement must supply every selector the modal reads.
 vi.mock("@/lib/epic-selectors", () => ({
   useEpicPermissionRole: () => "owner",
   useEpicConnectionStatus: () => "open",
@@ -1375,7 +1360,6 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     });
   });
 
-  // G-new-2: a second submit while the upload is in flight is a no-op.
   it("a second submit during the by-hash upload await is a no-op", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
@@ -1436,11 +1420,8 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
     expect(testState.createRequests).toHaveLength(0);
   });
 
-  // Pin 2: the cap is checked on what the wire will actually carry, not on
-  // the eligible-only set the pre-upload fast path sees. One eligible image
-  // (this window holds bytes for) plus 32 hash-only nodes this window never
-  // held bytes for clears the eligible-set check (1 <= 32) at :246 and must
-  // be caught by the post-inlining check at :260, which counts all 33.
+  // One eligible image passes the upload cap, but after inlining the
+  // 32 other hashes bring the wire count to 33, over the limit of 32.
   it("refuses a mixed document at 33 wire hashes even though only 1 hash is eligible", async () => {
     recordNegotiatedHostManifest(HOST_ID, {
       "epic.createChat": { major: 1, minor: 2 },
@@ -1489,32 +1470,6 @@ describe("new-conversation modal: attachments-by-hash submit gate", () => {
   });
 });
 
-// Pin 3: the destination is live through the upload await, and this pins
-// that a mid-await move dispatches on the NEW host with content that host
-// can actually resolve - never the old host's hashes.
-/**
- * THE MECHANISM THIS PINS, because the assertions below are satisfiable by two
- * very different implementations and only one of them is correct.
- *
- * A confirmation is a fact about ONE machine's draft-blob tier: a digest host A
- * acknowledged is not held by host B. The submit's host-held set is therefore
- * read through `liveHostHeld()`, which compares the flight's captured host
- * against `submitTargetRef.current` and answers the EMPTY set once they differ -
- * the set is retracted on a switch rather than carried across.
- *
- * Retraction alone is what makes the create land correctly, and the reconcile
- * loop is why. `prepareDraftImageInlining` re-reads `readRequiredHashes()` after
- * every pass; a digest that stops being host-held comes back as REQUIRED, is
- * resolved on the next pass, and is inlined at commit. So the same switch that
- * invalidates the hashes is what causes their bytes to be fetched, with no
- * second submit and no refusal.
- *
- * The failure this exists to catch is silent: without the retraction, A's
- * confirmed digests stay subtracted from the required set, their bytes are
- * never resolved, `unresolved` comes back empty because they read as host-held,
- * and the create ships to B carrying bare hashes B never received. Every
- * assertion below except the last two would still pass.
- */
 describe("new-conversation modal: an account change during the image read", () => {
   /** The dialog placed on a real host client, its first image read held. */
   async function placeOnRealHost(): Promise<{
@@ -2028,6 +1983,9 @@ describe("new-conversation modal: an account change during the image read", () =
   });
 });
 
+// A blob confirmation belongs to one host. On a switch, liveHostHeld
+// retracts it so the next reconciliation pass reads the bytes and inlines
+// them for the new host. Bare hashes would leave the image unresolved.
 describe("new-conversation modal: destination race during the by-hash upload", () => {
   it("a destination switch mid-upload rides along: one create on the new host, inline, with no notice", async () => {
     recordNegotiatedHostManifest(HOST_ID, {

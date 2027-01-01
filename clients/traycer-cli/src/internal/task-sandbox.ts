@@ -245,6 +245,7 @@ export async function createTaskSandbox(
     plan.environmentId,
     taskId,
     taskId,
+    plan.account,
   );
   const proxy = await cliIapProxyToken();
   const message = `${plan.name} · ${plan.quote}`;
@@ -321,6 +322,7 @@ export async function readTaskSandboxes(
         token,
         proxy,
         signal,
+        "cli-task:user-action",
       ),
     isUnauthorized: isUnauthorized401,
   });

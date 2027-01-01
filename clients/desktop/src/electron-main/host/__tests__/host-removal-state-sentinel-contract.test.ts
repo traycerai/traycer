@@ -12,23 +12,11 @@ import type { BooleanSentinelRecord } from "@traycer-clients/shared/host-lifecyc
  * the *real writer* and feeds its actual output to the reader. A fixture the
  * product cannot produce proves nothing about either.").
  *
- * This test exists because of a lockout-class blocker. The lifecycle probe's
- * sentinel decoder recognised a bare JSON boolean or `{"value": <bool>}` and
- * fell through **every other shape** to `observed(true)`. The only writer of
- * this file in either repo is `host-removal-state.ts` — right here — and it
- * writes `{"removedByUser": <bool>}`, which was neither recognised shape. So
- * the file that means *"the user did NOT remove Traycer"* decoded as *"the
- * user removed Traycer"*, every converge/respawn arm short-circuited, the host
- * never started, and nothing in the evidence trail said why.
- *
- * `observed(false)` was, in other words, unreachable from any byte sequence
- * the product could write — and mutation testing cannot surface that by
- * construction, because the assertions over the hand-written fixtures were all
- * perfectly sound. Only running the real writer catches it.
+ * Misreading a cleared removal flag as true blocks host startup.
  *
  * The writer is REAL here: `markHostRemovedByUser` / `clearHostRemovedByUser`
  * go through `createJsonFileStore`'s real atomic write into a real temp
- * `userData` directory. Only `electron.app.getPath` is mocked, to point at it.
+ * `userData` directory selected through a mocked `electron.app.getPath`.
  */
 
 let userDataDir = "";
@@ -92,38 +80,24 @@ describe("removed-by-user sentinel: real writer → lifecycle reader", () => {
     await rm(userDataDir, { recursive: true, force: true });
   });
 
-  // The blocker, stated as a test: this is the file a normal, working install
-  // has on disk, and it must not read as a refusal to start.
   it("decodes the real `clearHostRemovedByUser` output as observed(false)", async () => {
     await clearHostRemovedByUser();
     const { bytes, decoded } = await decodeWrittenSentinel();
 
-    // Show the shape that was previously unrecognised, so a future writer
-    // change that renames the key fails here rather than silently in the field.
     expect(JSON.parse(bytes)).toEqual({ removedByUser: false });
     expect(decoded).toEqual({ kind: "observed", value: false });
   });
 
   it("decodes the real `markHostRemovedByUser` output as observed(true)", async () => {
     await markHostRemovedByUser();
-    const { bytes, decoded } = await decodeWrittenSentinel();
+    const { bytes, decoded, decodedAsStopSentinel } =
+      await decodeWrittenSentinel();
 
     expect(JSON.parse(bytes)).toEqual({ removedByUser: true });
     expect(decoded).toEqual({ kind: "observed", value: true });
-  });
 
-  /**
-   * The keyed-decode rule, pinned by the **real writer's** bytes rather than a
-   * hand-built fixture. `observed(true)` is the only verdict that suppresses a
-   * start, so this file landing at (or being copied to) the stop-sentinel path
-   * would otherwise silently refuse to start the host forever. It has to read
-   * as unattributable, and `corrupt` proceeds — and is then repaired.
-   */
-  it("does not decode as a stop-sentinel refusal when read at the wrong path", async () => {
-    await markHostRemovedByUser();
-    const { decoded, decodedAsStopSentinel } = await decodeWrittenSentinel();
-
-    expect(decoded).toEqual({ kind: "observed", value: true });
+    // At the stop-sentinel path, observed(true) would suppress startup.
+    // A mismatched key must yield corrupt so startup and repair can proceed.
     expect(decodedAsStopSentinel).toEqual({ kind: "corrupt" });
   });
 
@@ -158,7 +132,6 @@ describe("removed-by-user sentinel: real writer → lifecycle reader", () => {
       // `host-health-respawn` and `host-login-item` all gate on.
       expect(await isHostRemovedByUser()).toBe(value);
 
-      // …and the lifecycle reader agrees, so the two cannot drift apart.
       expect((await decodeWrittenSentinel()).decoded).toEqual({
         kind: "observed",
         value,

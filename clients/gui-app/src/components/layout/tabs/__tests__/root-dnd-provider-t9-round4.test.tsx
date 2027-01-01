@@ -1,12 +1,6 @@
 /**
- * Real-wiring coverage. Round 1-3 caught divider/chooser/pair/
- * DnD bugs whose retained tests only exercised helpers and pure machines
- * (`resolveValidatedTopLevelTabDrop`) directly - hiding regressions in the
- * actual `RootDndProvider` wiring (the DnD commit's activation seam). These
- * tests mount the REAL `RootDndProvider` and drive a real dnd-kit pointer
- * gesture (pointerdown -> activation-distance move -> hover -> drop) against
- * real draggable/droppable payload shapes, so a mutation at the wiring layer -
- * not just the pure helpers - turns them red.
+ * Drive real dnd-kit pointer gestures through `RootDndProvider`. Helper tests
+ * alone miss wiring failures between activation, hover and drop.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -151,7 +145,7 @@ function buildRouterWithHarness(initialPath: string, harness: () => ReactNode) {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -167,7 +161,6 @@ function buildRouterWithHarness(initialPath: string, harness: () => ReactNode) {
   });
 }
 
-/** The canvas tab a tear-off drags, and the tabs the layouts below place. */
 function seedCanvasTearOffSource(): EpicCanvasArtifactTabDragData {
   useLandingDraftStore.getState().createDraftWithId(SOURCE.id, null);
   useEpicCanvasStore
@@ -233,7 +226,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
   it("tears an in-task tile tab onto the main strip beside a split group", async () => {
     const dragData = seedCanvasTearOffLayout();
     const router = buildRouterWithHarness(
-      `/epics/target-epic/${TARGET.id}`,
+      `/task/target-epic/${TARGET.id}`,
       () => <CanvasTearOffHarness source={dragData} slot={SPLIT_SLOT} />,
     );
     render(<RouterProvider router={router} />);
@@ -252,11 +245,13 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 30,
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 350,
         clientY: 10,
@@ -266,6 +261,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
 
     act(() => {
       fireEvent.pointerUp(source, {
+        isPrimary: true,
         pointerId: 2,
         clientX: 350,
         clientY: 10,
@@ -285,7 +281,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
       useEpicCanvasStore.getState().tabsById[duplicated.ref.id]?.epicId,
     ).toBe("target-epic");
     expect(router.state.location.pathname).toBe(
-      `/epics/target-epic/${duplicated.ref.id}`,
+      `/task/target-epic/${duplicated.ref.id}`,
     );
   });
 
@@ -306,7 +302,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
     useTabsStore.setState((state) => ({ ...state, stripOrder: [] }));
 
     const router = buildRouterWithHarness(
-      `/epics/target-epic/${TARGET.id}`,
+      `/task/target-epic/${TARGET.id}`,
       () => <CanvasTearOffHarness source={dragData} slot={SPLIT_SLOT} />,
     );
     render(<RouterProvider router={router} />);
@@ -325,11 +321,13 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 3,
         clientX: 30,
         clientY: 10,
       });
       fireEvent.pointerMove(source, {
+        isPrimary: true,
         pointerId: 3,
         clientX: 350,
         clientY: 10,
@@ -338,6 +336,7 @@ describe("T9 round-4: RootDndProvider real wiring", () => {
 
     act(() => {
       fireEvent.pointerUp(source, {
+        isPrimary: true,
         pointerId: 3,
         clientX: 350,
         clientY: 10,

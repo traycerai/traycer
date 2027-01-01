@@ -6,8 +6,7 @@ import { hkdf, sha256 } from "./primitives";
 /**
  * Noise SymmetricState (spec §5.2): the running chaining key `ck`, the running
  * transcript hash `h`, and a CipherState that becomes keyed as DH results are
- * mixed in. It is a faithful, un-optimised transcription of the spec so it can
- * be reviewed against it directly.
+ * mixed in.
  */
 export class SymmetricState {
   private ck: Uint8Array;

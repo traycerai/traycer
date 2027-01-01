@@ -352,9 +352,7 @@ describe("<RemoteFolderPickerDialog />", () => {
       target: { value: "/Users/tester/cod" },
     });
     const row = screen.getByTestId("remote-folder-picker-row");
-    // The selected fill is the `ghost` variant's own `aria-selected:` state, so
-    // the attribute is what this asserts on - the class it used to name was the
-    // pre-alpha spelling of the same `bg-foreground/8`.
+    // The `ghost` variant draws the selected fill from `aria-selected`.
     expect(row.getAttribute("aria-selected")).toBe("true");
     expect(
       row.querySelector("[data-testid='folder-picker-name-hit']")?.className,
@@ -770,8 +768,6 @@ describe("<RemoteFolderPickerDialog />", () => {
   });
 
   it("backs out of an unlistable folder via the .. row", async () => {
-    // The `..` row is the ONLY up affordance - there is no back arrow - so
-    // backing out of a folder that cannot be listed has to work from it.
     render(<RemoteFolderPickerDialog />);
     void useRemoteFolderPickerStore.getState().requestPick(makeClient());
     const rows = await screen.findAllByTestId("remote-folder-picker-row");
@@ -1740,9 +1736,7 @@ describe("<RemoteFolderPickerDialog />", () => {
     });
 
     it("hides the .. row while a search is running", async () => {
-      // `..` is navigation, not an answer to the query. The accepted cost is
-      // that going up means clearing the search first - there is no back
-      // arrow to fall back on.
+      // `..` navigates up, so it stays out of search results.
       render(<RemoteFolderPickerDialog />);
       void useRemoteFolderPickerStore.getState().requestPick(makeClient());
       await screen.findAllByTestId("remote-folder-picker-row");
@@ -1883,11 +1877,7 @@ describe("<RemoteFolderPickerDialog />", () => {
       const [chip] = await screen.findAllByTestId(
         "remote-folder-picker-recent",
       );
-      // The pairing this change is about: the row still reads as the short,
-      // tilde/relative-collapsed name...
       expect(chip.textContent).toBe("app");
-      // ...while hover carries the full absolute path, matching what
-      // long-press has always shown.
       expect(tooltipTextFor(chip)).toBe("/srv/app");
     });
 

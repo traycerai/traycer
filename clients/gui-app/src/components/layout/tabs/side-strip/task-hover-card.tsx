@@ -369,7 +369,6 @@ function cardReasonLine(
   return CHAT_POWERS_ROW_LINE[powers];
 }
 
-/** The card, under the notification indicators of the task's chats, which its bots' states read. */
 /**
  * What a person may do with the task's chat `row`, as its message box would
  * say: a thread is started only under a bot that is `full`, whose computer

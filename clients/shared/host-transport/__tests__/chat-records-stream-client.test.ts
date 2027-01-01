@@ -161,6 +161,7 @@ interface Harness {
    * type keeps them apart.
    */
   readonly listRevisions: RecordListRevision[];
+  readonly onDecodeLoss: () => void;
   readonly client: ChatRecordsStreamClient;
   readonly statuses: StatusCall[];
   readonly wsStreamClient: WsStreamClient<typeof hostStreamRpcRegistry>;
@@ -171,6 +172,7 @@ function harness(): Harness {
   const wsStreamClient = makeWsStreamClient(session);
   const deltas: ChatRecordDelta[] = [];
   const listRevisions: RecordListRevision[] = [];
+  const onDecodeLoss = vi.fn();
   const statuses: StatusCall[] = [];
   const client = new ChatRecordsStreamClient({
     wsStreamClient,
@@ -179,10 +181,19 @@ function harness(): Harness {
         deltas.push(delta);
         listRevisions.push(listRevision);
       },
+      onDecodeLoss,
       onConnectionStatus: (status, reason) => statuses.push({ status, reason }),
     },
   });
-  return { session, deltas, listRevisions, client, statuses, wsStreamClient };
+  return {
+    session,
+    deltas,
+    listRevisions,
+    onDecodeLoss,
+    client,
+    statuses,
+    wsStreamClient,
+  };
 }
 
 function listRevision(
@@ -338,6 +349,7 @@ describe("ChatRecordsStreamClient", () => {
       listRevisionWithoutAgents: withoutAgentsRevision,
     });
     expect(h.deltas).toEqual([]);
+    expect(h.onDecodeLoss).toHaveBeenCalledTimes(2);
     h.client.close();
   });
 
@@ -346,6 +358,7 @@ describe("ChatRecordsStreamClient", () => {
     h.session.emitFrame({ kind: "pong", hasBinaryPayload: false });
     expect(h.deltas).toEqual([]);
     expect(h.listRevisions).toEqual([]);
+    expect(h.onDecodeLoss).not.toHaveBeenCalled();
     h.client.close();
   });
 

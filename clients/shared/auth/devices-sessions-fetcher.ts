@@ -1,3 +1,4 @@
+import { authnFetch } from "./authn-fetch";
 import {
   listUserSessionsResponseSchema,
   mintHostCredentialResponseSchema,
@@ -123,15 +124,11 @@ const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([
 ]);
 
 /**
- * Every call is bounded by the same timeout. `callerSignal` additionally lets a
- * caller abandon the request early - today only the session list, whose reader
- * is a TanStack query that can be cancelled by a refetch, an unmount, or an
- * account switch. Callers with no cancellation of their own pass `null`.
+ * Use the same timeout for every fetchAuthn call. Pass callerSignal for
+ * cancellation on refetch, unmount or account switch, or null otherwise.
  *
- * The timeout is `composeRequestAbort`, not `AbortSignal.timeout`/`any`, which
- * the iOS WebView floor lacks (see `request-abort.ts`). It must be cleared
- * once the request settles, so the body is read here, under the same bound,
- * and handed back buffered; a body that cannot be read is a failed request.
+ * Keep the timeout active through the body read. Buffer the response here
+ * so an unreadable body fails the request and the timer can be cleared.
  */
 async function fetchAuthn(
   authnBaseUrl: string,
@@ -146,7 +143,7 @@ async function fetchAuthn(
   );
   try {
     const response = await untilAborted(
-      fetch(authnApiUrl(authnBaseUrl, path), {
+      authnFetch(authnApiUrl(authnBaseUrl, path), {
         ...init,
         headers: jsonHeaders(bearerToken, init.body),
         signal: abort.signal,
@@ -168,10 +165,14 @@ async function fetchAuthn(
   }
 }
 
-/** Best-effort self sign-out. Never follows redirects carrying the refresh token. */
+/**
+ * Best-effort self sign-out. Never follows redirects carrying the refresh token.
+ * `keepalive` is for a page that leaves while the request is on its way.
+ */
 export async function signOutSessionViaHttp(
   authnBaseUrl: string,
   refreshToken: string,
+  keepalive: boolean,
 ): Promise<void> {
   const abort = composeRequestAbort(null, 1_500);
   try {
@@ -181,6 +182,7 @@ export async function signOutSessionViaHttp(
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refreshToken }),
         redirect: "manual",
+        keepalive,
         signal: abort.signal,
       }),
       abort.signal,

@@ -16,6 +16,7 @@ import { cn } from "@/lib/utils";
 
 export interface ConfirmDestructiveDialogProps {
   children?: ReactNode;
+  beforeCancel?: ReactNode;
   /** Let navigation closes retain destination focus instead of restoring the opener. */
   onCloseAutoFocus?: (event: Event) => void;
   onFocusReturnComplete?: () => void;
@@ -150,15 +151,9 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
    * The control the dialog was opened FROM, so Escape and Cancel have somewhere
    * to return the keyboard to.
    *
-   * Every caller of this component opens it by setting `open`, from a button
-   * rendered outside the dialog's own root - none renders a `DialogTrigger`. So
-   * Radix's modal content, which composes its own close handler that calls
-   * `preventDefault()` and then focuses `triggerRef.current`, was focusing
-   * `null`; and because it had prevented the default, the FocusScope's generic
-   * "restore what was focused before" was skipped too. Escape and Cancel
-   * therefore dropped focus on `document.body` - a keyboard user was returned
-   * to the top of the page after dismissing a dialog they had opened
-   * deliberately, and a screen-reader user was told nothing.
+   * External openers leave Radix without a `DialogTrigger` to focus.
+   * Radix also prevents FocusScope's default restoration, so Escape and
+   * Cancel would leave keyboard and screen-reader users at the page body.
    *
    * A caller that handled the activation names the control (`returnFocusTo`).
    * Otherwise it is captured in `onOpenAutoFocus` rather than in an effect
@@ -208,22 +203,9 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
           openerRef.current = null;
           props.onCloseAutoFocus?.(event);
           if (event.defaultPrevented) return;
-          // `isConnected` is not defensiveness - it is what lets this compose
-          // with the callers that already handle their own post-confirm focus.
-          //
-          // Radix runs this handler from a `setTimeout(0)`, so it fires AFTER
-          // the commit in which the confirmed action re-rendered. A caller that
-          // focuses something itself on that render (`repo-branch-prefix-section`
-          // does) would have it stolen back
-          // a tick later - except that the reason such a caller needs its own
-          // mechanism at all is that its confirmed action REPLACED the subtree
-          // holding the opener. So the opener is detached exactly when the
-          // caller has a better answer, and this defers to it.
-          //
-          // Falling through rather than focusing a detached node also costs
-          // nothing: `.focus()` on one is a silent no-op, so both paths reach
-          // `document.body`. What is returned here is the DECISION, not the
-          // outcome.
+          // Radix runs this in setTimeout(0), after the confirmation
+          // commit. If that render replaced the opener, leave the caller's
+          // new focus alone. Focusing a detached node has no effect.
           if (opener === null || !opener.isConnected) return;
           // A caller that keeps this dialog dismissable while its action
           // runs disables the opener for that window. With no surface to
@@ -262,6 +244,7 @@ export function ConfirmDestructiveDialog(props: ConfirmDestructiveDialogProps) {
               "max-sm:*:h-11 max-sm:*:flex-1 max-sm:*:data-[variant=ghost]:border-border",
           )}
         >
+          {props.beforeCancel}
           <Button
             ref={cancelRef}
             type="button"

@@ -61,6 +61,7 @@ const classGuide = Object.entries(classMeaning)
 
 const expectedReaders: Record<string, ParentReaderClass> = {
   "components/chat-role-change/make-role-dialog.tsx": "place-request",
+  "components/chat/composer/picker/task-bot-mention-entries.ts": "teammate",
   "components/epic-canvas/renderers/chat-draft-tile.tsx": "pending",
   "components/layout/tabs/side-strip/task-hover-card.tsx": "worker-only",
   "components/migration-lesson/wait-pairs.ts": "old-tree",
@@ -78,6 +79,7 @@ const expectedReaders: Record<string, ParentReaderClass> = {
   "lib/comm-graph/comm-graph-cards.ts": "card-agent",
   "lib/comm-graph/held-feed.ts": "card-contract",
   "lib/comm-graph/held-stretch.ts": "held-cards",
+  "lib/task-move/task-move-facts.ts": "task-move-plan",
   "lib/task-move/task-move-overview.ts": "task-move-plan",
   "stores/epics/open-epic/pending-chat-creations.ts": "pending",
   "stores/epics/open-epic/projection-helpers.ts": "projection",

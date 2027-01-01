@@ -19,7 +19,7 @@ import type {
 } from "@traycer/protocol/auth/link-login";
 import { config } from "../config";
 import { makeColorizer, shouldUseColor, type Colorizer } from "../runner/ansi";
-import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, cliError, type CliError } from "../runner/errors";
 import type { CommandContext } from "../runner/runner";
 import { validateStoredCredentials } from "./validate";
 
@@ -166,22 +166,26 @@ function startCodeFooter(ctx: CommandContext, rotateAtMs: number): () => void {
   };
 }
 
+function approvalExpired(): CliError {
+  return cliError({
+    code: CLI_ERROR_CODES.AUTH_REJECTED,
+    message:
+      "The request expired before your answer reached the service. Run `traycer link-phone` again.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
 /**
  * Asks the human at this terminal. Defaults to NO on anything but an explicit
  * yes, including a bare newline: the confirm gate exists to make an unwanted
  * sign-in take a deliberate keystroke. Prompt and echo go to stderr so a piped
  * stdout carries only the command's own output.
  *
- * With a deadline, the prompt is two lines - the claim's remaining window
- * above the question - and it is readline that redraws them once a second,
- * through `setPrompt` + `prompt(true)`, which repaints the whole prompt and
- * the answer typed so far with the cursor where it was. Writing the clock to
- * the stream directly would land on readline's own line and walk over the
- * question, or over a half-typed answer, on a prompt whose whole point is
- * being read carefully. The redraw is only asked for where readline will
- * repaint (a terminal that is not `TERM=dumb`): anywhere else readline prints
- * the prompt again per tick instead, and the first line then simply states
- * the window once.
+ * Let readline redraw the countdown once a second with prompt(true) to
+ * preserve the cursor and partially typed answer. Direct writes could
+ * overwrite either line. Without a TTY or with TERM=dumb, show the window
+ * once because readline would append a new prompt on each tick.
  */
 async function askApproval(
   ctx: CommandContext,
@@ -189,6 +193,9 @@ async function askApproval(
   deadline: { readonly expiresAtMs: number } | null,
 ): Promise<boolean> {
   const c = stderrColors(ctx);
+  const expired = (): boolean =>
+    deadline !== null && Date.now() >= deadline.expiresAtMs;
+  if (expired()) throw approvalExpired();
   const render = (): string =>
     deadline === null
       ? question
@@ -198,29 +205,28 @@ async function askApproval(
     output: process.stderr,
   });
   const redraw =
-    deadline === null || !readlineRepaintsPrompt()
+    deadline === null
       ? null
       : setInterval(() => {
-          rl.setPrompt(render());
-          rl.prompt(true);
+          if (readlineRepaintsPrompt()) {
+            rl.setPrompt(render());
+            rl.prompt(true);
+          }
+          if (expired()) {
+            rl.close();
+            process.stderr.write("\n");
+          }
         }, 1_000);
   try {
     const answer = await new Promise<string>((resolve) => {
-      // Registered BEFORE `question`, not after: stdin can already be at EOF
-      // when the prompt goes up (a piped or closed input), in which case the
-      // close lands during `question` itself and a listener attached on the
-      // next line would never hear it - the flow then waits forever on an
-      // answer that can no longer come.
-      //
-      // Ctrl-D ends the stream without ever answering, and `question`'s
-      // callback never fires. Closing is not a yes, so it resolves to the same
-      // empty answer a bare newline gives and the default-to-NO rule below
-      // does the rest.
+      // Register before question(), which can close synchronously at EOF.
+      // Ctrl-D skips the answer callback. Treat it as the default refusal.
       rl.once("close", () => {
         resolve("");
       });
       rl.question(render(), resolve);
     });
+    if (expired()) throw approvalExpired();
     const normalized = answer.trim().toLowerCase();
     return normalized === "y" || normalized === "yes";
   } finally {
@@ -613,13 +619,7 @@ export async function runLinkPhoneFlow(
         exitCode: 1,
       });
     case "gone":
-      throw cliError({
-        code: CLI_ERROR_CODES.AUTH_REJECTED,
-        message:
-          "The request expired before your answer reached the service. Run `traycer link-phone` again.",
-        details: null,
-        exitCode: 1,
-      });
+      throw approvalExpired();
     case "unauthorized":
       throw cliError({
         code: CLI_ERROR_CODES.AUTH_REJECTED,

@@ -22,17 +22,15 @@ const HOST_STAGED_RECORD_FILENAME = "staged.json";
 /**
  * The held-host-version marker, a sibling of the `install/` and `staged/`
  * directories under the host home (NOT inside `install/`, so an atomic swap of
- * the install dir never disturbs it). Single-sourced here; the desktop shell
- * hand-mirrors this exact name in its `HostFsLayout` with a lockstep comment,
- * the same duplication precedent as `substrate.json`/`transition.json`.
+ * the install dir never disturbs it). The desktop shell defers the hold
+ * decision to the CLI when applying a stage on launch.
  */
 const HOST_HELD_VERSION_RECORD_FILENAME = "held-host-version.json";
 const CLI_MANIFEST_FILENAME = "manifest.json";
 const DEV_DESKTOP_SLOT_ENV = "DEV_DESKTOP_SLOT";
 
-// The record schemas live in a browser-safe sibling (see its header). Re-exported
-// here so every existing `config/installation` importer is unaffected, and
-// imported by name because the readers below need them in local scope.
+// Import the browser-safe schemas directly from ./installation-records in
+// renderers. The Node readers below need local bindings as well as re-exports.
 export * from "./installation-records";
 import {
   hostHeldVersionRecordSchema,

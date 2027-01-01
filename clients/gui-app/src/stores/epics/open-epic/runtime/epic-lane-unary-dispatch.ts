@@ -1,23 +1,10 @@
 /**
- * The two lane unaries, dispatched on this session's unary requester.
- *
- * The sibling of `epic-write-command-dispatch.ts`, and for the same reason: the
- * two ends of these calls are on different threads. The CALLERS are worker-side
- * (the workspace-context refresh policy and the runtime's `retryMigration`, both
- * part of the runtime), and the requester is main-side (it is the session's host
- * binding). What crosses is `main/lane-unary`, and this is what answers it.
- *
- * **The failure is reduced HERE, on main**, exactly as the write command's
- * classification is, and for the identical reason: an `Error` does not survive
- * structured clone. What the worker receives is a reason STRING rather than the
- * write path's classified union, because nothing on this side queues or retries
- * these - the refresh policy's next trigger is the retry, and a refused
- * migration retry is a log line. Inventing arms nothing branches on would be a
- * contract that looks richer than the behaviour behind it.
- *
- * `epicId` is supplied HERE and never carried on the request. The session owns
- * it, so a worker able to name an epic would be a worker able to name the wrong
- * one.
+ * `main/lane-unary` dispatches workspace refresh and migration requests
+ * through the session's requester. Main supplies `epicId` so the worker cannot
+ * target another task. Send a reason string because structured cloning can
+ * lose error details. This dispatcher has no retry queue. The next workspace
+ * refresh trigger can retry a failed read. The runtime marks a failed epic
+ * migration retry as refused and settles chat retries either way.
  */
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { hostErrorSummary } from "@traycer-clients/shared/platform/host-error-report";
@@ -60,11 +47,7 @@ function reasonOf(cause: unknown): string {
   return hostErrorSummary(cause) ?? cause.message;
 }
 
-/**
- * Switched exhaustively with no default, exactly as the write dispatcher is: a
- * member added to `LaneUnaryRequest` without a dispatch here fails to compile
- * rather than silently resolving as if it had been sent.
- */
+// Omit the default so new request kinds require a dispatch case.
 async function send(
   epicId: string,
   requester: HostRequester<HostRpcRegistry>,

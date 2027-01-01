@@ -23,6 +23,8 @@ import { useRefreshSpinner } from "@/hooks/use-refresh-spinner";
 const HISTORY_REFRESH_TIMEOUT_MS = 10_000;
 
 interface PanelFilterControls {
+  readonly visible?: boolean;
+  readonly onVisibilityChange?: (visible: boolean) => void;
   readonly active: boolean;
   readonly onClear: () => void;
 }
@@ -91,6 +93,7 @@ export function HistoryTaskControls(
               viewItems={null}
             />
             <EpicsFilterPopover
+              onOpenChange={props.filters.onVisibilityChange}
               availableRepos={props.availableRepos}
               availableWorkspaces={props.availableWorkspaces}
               search={props.search}

@@ -131,6 +131,13 @@ import { useCloseRefusedAddressOpen } from "@/components/chat/use-close-refused-
 import { useChatTileCopySurface } from "@/lib/chats/chat-tile-surface-owner";
 import { SubstitutedChatOccurrenceContext } from "../renderers/use-chat-tile-load-wait";
 import { PublishedCloneListingContext } from "../renderers/published-clone-listing-context";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { useTileBodyVisible } from "@/components/epic-canvas/hooks/use-tile-body-visible";
+import {
+  isDocumentVisible,
+  subscribeDocumentVisibility,
+} from "@/lib/dom/document-visibility";
+import { useHoldStartedRemoteSession } from "@/hooks/host/use-hold-nobody-signed-in-session";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { useHostRefusesEpicStore } from "@/hooks/chats/use-host-refuses-epic-store";
 import {
@@ -358,7 +365,6 @@ export const TabGroupView = memo(function TabGroupView(
   // pane re-renders only the two panes whose active state flips, not all of
   // them. See `makeSelectIsActivePane`.
   const globallyActive = useIsActivePane(tabId, pane.id);
-  // Whether the canvas root is a group - i.e. more than one pane exists.
   const canvasIsSplit = useEpicCanvasStore(
     (s) => s.canvasByTabId[tabId]?.root?.kind === "group",
   );
@@ -1287,92 +1293,40 @@ const noopBannerAction = (): void => undefined;
  *
  * ## Extended for a REACHABLE owner with a confirmed-absent chat
  *
- * The bound host can be perfectly reachable and still have nothing to serve
- * for this specific chat - a leased "machine" identity that never adopted
- * this chat's rows, or any other case where `chat.subscribe` genuinely
- * terminates `CHAT_NOT_VISIBLE`. There is deliberately NO separate
- * pre-check RPC for this (an existence probe distinct from the wire's own
- * collapsed signal would reopen the enumeration oracle noted above) - the
- * only source of truth is `chat.subscribe`'s own terminate, already
- * surfaced as `fatalClose` on the session store `chat-tile.tsx` creates via
- * `useChatSessionHandle`. `useExistingChatSessionClosure` peeks that
- * SAME session from here without acquiring a second one, so this is a
- * two-phase decision (render live first, substitute once the terminate
- * lands) rather than the reachability arm's upfront one - `chat-tile.tsx`
- * must attempt the open before this can possibly fire.
+ * Let the tile try chat.subscribe and observe CHAT_NOT_VISIBLE on that
+ * same session. A separate existence check could reveal chats to non-owners.
+ * The wire deliberately treats missing and inaccessible chats alike.
  *
  * ## Extended AGAIN for a SAME-host chat with no local record
  *
- * The `confirmedAbsent` arm above needs `chat-tile.tsx` to have already
- * attempted `chat.subscribe` - and at the time this arm was written
- * `chat-tile.tsx`'s own `enabled` gate was the doc record alone, so it never
- * even TRIED for a same-host tab with no local record and `fatalClose` never
- * fired for this case (the section below changed that).
- * Without this arm the tile fell through to
- * `computeIsRemoteDeleted`'s reap instead (a silent no-open, the
- * original bug report). `cloudChatRecord` reads the SAME already-fetched
- * `useCloudChatList` data `use-epic-route-synchronization.ts`'s reap
- * exemption reads (`epic.listCloudChats`'s host-side filter already
- * excludes anything this host's registry has tombstoned, so cloud presence
- * alone is trustworthy here - no local-tombstone check needed client-side).
- * `ownerUserId` comes off the cloud row instead of `liveArtifact` for this
- * arm specifically, since a chat this arm targets by definition has no
- * local projection to read it from.
+ * A published chat can lack a local projection. Reuse the sidebar's cloud
+ * list for copy and owner evidence. The host scopes local tombstones by
+ * owner because chat IDs can collide. For an address open, a reconfirmed
+ * owner can supply copy evidence when the cloud row is missing.
  *
  * ## NARROWED for a REACHABLE same-host owner
  *
- * The arm above rested on "a same-host chat with no epic-doc record
- * is a chat this host genuinely does not hold". That equivalence was already
- * false when it landed: chat creation stopped projecting into the epic doc
- * (`chat-registry-writer.ts`) and `ChatDocEntrySweep` deletes
- * every entry whose publication it has proven, so "no doc
- * record" became the ORDINARY steady state of a healthy, owned,
- * fully-present chat. The renderer's record set is a shrinking set of
- * pre-upgrade entries converging on empty, and every chat the sweep had
- * migrated opened as the locked published copy on its own connected host -
- * no `chat.subscribe` ever dispatched, tree position and
- * rename/archive/delete affordances gone (live-found on staging
- * 2026-08-11).
+ * A healthy chat can lack a local record after publication, so a published
+ * row alone cannot establish absence. The absence path requires an eligible
+ * unreachable host or the subscription's refusal. Same-host fallback also
+ * needs copy evidence. Without it, leave the usual error and deletion
+ * checks in place. Cross-host tabs can use the owner from their ref or
+ * projection.
  *
- * So cloud-known-and-record-less no longer substitutes on its own. It is now
- * the `ownerUserId` SOURCE for a same-host substitution, and the proof that
- * there IS a published copy to substitute with - never the trigger. The
- * triggers are:
- *
- * - the owner host is unreachable (nothing can be dialed), or
- * - `chat.subscribe` itself terminated `CHAT_NOT_VISIBLE`.
- *
- * The second is the honest absence detector for a REACHABLE owner, and it is
- * the only one there can be: there is deliberately no existence-probe RPC
- * (the enumeration-oracle guard noted above), so absence is something the
- * host SAYS, never something the client infers from its own missing
- * projection. That is why this fix has a second half in `chat-tile.tsx` -
- * its record gate has to let a cloud-known chat OPEN before any terminate
- * can be observed from here.
- *
- * The two shapes this narrowing deliberately leaves alone: a same-host chat
- * with no cloud row at all (nothing anywhere attests to it, so
- * `computeIsRemoteDeleted` still reaps it), and a same-host chat that HAS a
- * local record and still terminates `CHAT_NOT_VISIBLE` (a published copy to
- * swap it for is exactly what it does not have, so it keeps its live
- * generic-error surface).
+ * A pool copy and an owner refusing the store are separate fallback paths.
+ * A held pool read prevents the store refusal from taking over.
  */
 interface ChatFallbackDecision {
   readonly substitute: boolean;
   /** The banner the canvas mounts above the copy; `null` leaves it to the copy tile. */
   readonly bannerReason: ChatDeadTileBannerReason | null;
   readonly ownerUserId: string | null;
-  /** Whether the copy is read through the pool. */
   readonly readsFromPool: boolean;
 }
 
 /**
- * The three substitution causes, resolved in one place and kept OUT of the
- * hook body below on purpose - `usePublishedChatFallbackRef` mixes React
- * hook calls with this decision, and folding the branching in with them is
- * what pushed its own complexity over this repo's lint ceiling. Pure
- * function, easy to reason about (and test) independently of the hooks that
- * feed it.
+ * Keep the copy decision pure and separate from the hooks that supply
+ * evidence so the hook stays within the complexity limit.
  */
 function resolveChatFallbackDecision(args: {
   readonly isChat: boolean;
@@ -1454,9 +1408,7 @@ function resolveChatFallbackDecision(args: {
  *
  * What the canvas alone knows is that a REACHABLE host answered "not here",
  * and whose machine spoke: a host that says so about ITSELF is reporting a
- * missing chat, not a device the reader has to go wake - picking the wrong
- * sentence there is how this surface came to name a healthy local machine as
- * unreachable on 2026-08-11.
+ * chat it cannot show. The reader has no sleeping computer to wake.
  */
 function substitutionBannerReason(input: {
   readonly hostUnreachable: boolean;
@@ -2241,6 +2193,29 @@ function RetryUpgradedOwner({
   );
 }
 
+function useHoldCopyOwner(node: PublishedChatTileRef, active: boolean): void {
+  // When another computer serves the task, the return watch lets go.
+  // Keep the visible chat's own dial alive while its probe waits for ready.
+  const visible = useTileBodyVisible();
+  const viewer = useAuthStore((state) => state.profile?.userId);
+  const foreground = useSyncExternalStore(
+    subscribeDocumentVisibility,
+    isDocumentVisible,
+    isDocumentVisible,
+  );
+  const authorized = useCloudChatHasCloudAuthorization();
+  const shown = foreground && visible && active;
+  const ownCopy = shown && authorized && viewer === node.ownerUserId;
+  const entry = useHostDirectoryEntry(ownCopy ? node.ownerHostId : null);
+  const personal = entry?.owner?.kind === "user" && entry.owner.id === viewer;
+  useHoldStartedRemoteSession(
+    personal && isRemoteHostDirectoryEntry(entry) && !entry.sandbox
+      ? entry
+      : null,
+    "chat-copy-owner",
+  );
+}
+
 function PoolCopyOwnerProbe(props: {
   readonly node: PublishedChatTileRef;
   readonly occurrenceId: string;
@@ -2250,6 +2225,7 @@ function PoolCopyOwnerProbe(props: {
   const directory = useHostBinding()?.directory ?? null;
   const ownerLease = useHostLease(node.ownerHostId);
   const available = useCopyOwnerAvailable(node);
+  useHoldCopyOwner(node, available && ownerLease?.status !== "dead");
   const { retryOwnerProbe } = useChatTileSessionBinding(
     node.chatId,
     node.ownerHostId,
@@ -2677,7 +2653,6 @@ function usePublishedChatFallbackRef(args: PublishedChatFallbackOptions): {
   readonly poolCopyEpisodeId: number | null;
   readonly poolHandingOff: boolean;
   readonly onPoolAdopted: (handshake: PoolChatStreamHandshake) => void;
-  /** The chat session's fatal close, for a chat tab. */
   readonly fatalClose: FatalErrorDetails | null;
   readonly poolIdentityMismatch: boolean;
   /** What this chat tab's open by address expects, while it is held. */
@@ -3199,30 +3174,11 @@ function usePublishedFallbackTileRef(args: {
       copyChecksOpen: args.copyChecksOpen,
     },
   );
-  // The SERVING host is chosen once, when this fallback first opens, and then
-  // held. `activeHostId` has to stay reactive for the decision above it (the
-  // record gate and `isSameHost` are questions about the projection this render
-  // is reading), but it must not reach the REF: the ref's `hostId` is what
-  // `renderTile` binds its `TabHostProvider` to, so following the app-wide host
-  // would move an already-open copy's reads onto a different client mid-session -
-  // a readable tab turning loading, failed or unsupported with nothing about the
-  // tab or the chat having changed. Same rule the sidebar row follows by
-  // capturing its reading host at click time, and the one the published tile's
-  // own doc comment states.
-  //
-  // Captured once, when this tab body mounts - the same `useState` snapshot
-  // `chat-tile.tsx` takes for its own cross-host decision, and for the same
-  // reason: an app-wide host swap must not reach a tab that is already open. A
-  // swap does not remount this body, so the snapshot holds for the tab's life;
-  // activating the tab again is what re-takes it.
-  //
-  // A null snapshot (the binding was still resolving) yields no fallback for
-  // that mount, and the tab keeps the dead-tile banner and its clone CTA. That is
-  // the same "null is ignorance, not evidence" tradeoff `isCrossHostOpen`
-  // documents, and reopening the tab recovers it - where a latch that filled
-  // itself later would need either a render-time ref write or a
-  // set-state-in-effect, both unsafe under concurrent rendering and both refused
-  // by `react-hooks/*` here.
+  // Default to the host at mount so an app-wide switch alone doesn't move
+  // the copy's reads. Keep activeHostId reactive for the record gate.
+  // Leave a null default until remount to avoid writing refs during render
+  // or setting state in an effect. Pool reads and a different serving host
+  // for an unreachable owner can override even a null default.
   const [mountReadingHostId] = useState<string | null>(() => activeHostId);
   let readingHostId = mountReadingHostId;
   if (readsFromPool) {
@@ -3276,9 +3232,6 @@ function poolCopySurfaceProps(
  * and is simply not this viewer's to read any more.
  *
  * Other tabs answer `null` without the store ever being asked about them.
- * Extracted from `ActiveTabBody` rather than inlined for the same reason
- * `resolveChatFallbackDecision` is - that function mixes hook calls with
- * branching and sits one conditional under this repo's lint ceiling.
  */
 function useTabRetraction(
   activeTab: EpicCanvasTileRef,
@@ -3457,18 +3410,10 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     isMarkdownArtifactKind(activeTab.type) &&
       (pinsDecide || liveArtifact === null),
   );
-  // The projection feeding `liveArtifact` is served by the EPIC SESSION's
-  // host - NOT the app-wide active one, which is what this comment used to
-  // say and what the read below used to be. `EpicSessionProvider` keeps the
-  // previous handle registered and rendered while a re-point establishes and
-  // after one fails, so during an A→B re-point the records are still A's
-  // while the app-wide pointer already says B. Judging refs against B then
-  // inverted the record gate: A-bound tabs read as cross-host (exempt) and
-  // B-bound tabs were policed against a projection that could not contain
-  // them - reported remote-deleted. Cross-host CHAT refs stay exempt (see
-  // `computeIsRemoteDeleted`); "same host" means the SESSION's. This is canvas
-  // machinery at epic-view altitude, not a chat tab - hence the canvas host,
-  // not `useTabHostId()`.
+  // During a host switch or after a failed one, the canvas may still
+  // show the previous session's projection. Check against its host.
+  // Using the app-wide or tab host could exempt the wrong chats and
+  // mark live cross-host tabs as deleted.
   const activeHostIdForRecordGate = useCanvasHostId();
   const tabRetraction = useTabRetraction(activeTab, epicId);
   const isRetractedAsRevoked = tabRetraction === "revoked";
@@ -3581,26 +3526,10 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // chat instanceIds. Unregisters (reports false) on unmount so a closed
   // tab's entry never lingers.
   //
-  // A LAYOUT effect, not a passive one (F2 residual):
-  // this render already commits to the inline `DeletedArtifactBody` branch
-  // below for a remote-deleted chat, but that alone doesn't remove the
-  // hosted owner - `tile-surface-membership.ts`, `tile-surface-environment-
-  // registry.ts`, and `StableTileSurfaceHost`'s record all only react to
-  // THIS report. Every link in that reaction chain is synchronous
-  // (`remote-deleted-chat-registry.ts`'s listener notification and
-  // `tile-surface-membership.ts`'s `recomputeMembership` both call their
-  // listeners in the same synchronous call stack this layout effect runs
-  // in; the `useSyncExternalStore` reads in `StableTileSurfaceHost`/
-  // `TileSurfaceRecord` force a synchronous re-render on notification by
-  // React's own tearing-avoidance contract). That forced re-render is its
-  // own, LATER React commit - not interleaved into this commit's own layout-
-  // effect list - but it is still fully synchronous and still resolves
-  // strictly before the browser paints, so reporting from a layout effect
-  // still closes the gap: the hosted record is gone and membership has
-  // dropped the instance before anything is painted, never visible
-  // alongside the inline deleted body (verified with a raw non-`act()`
-  // macrotask probe - a same-commit sibling layout-effect probe cannot
-  // observe this because it necessarily samples before that later commit).
+  // Report in layout so the hosted chat cannot paint over its inline
+  // replacement. The registry notifies membership synchronously, but the
+  // hosted record disappears in a later commit before paint. A sibling
+  // layout effect in this commit can still see the old record.
   useLayoutEffect(() => {
     if (activeTab.type !== "chat") return undefined;
     // The published-copy fallback is folded in because the registry's real

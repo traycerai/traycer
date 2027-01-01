@@ -1,5 +1,5 @@
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, afterEach } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -10,6 +10,7 @@ import {
   resolveLandingPlacement,
   type LandingPlacementTarget,
 } from "@/lib/composer/landing-placement";
+import { setWebApp } from "@/lib/mobile-app";
 
 const TEST_WEBSOCKET_URL = "ws://127.0.0.1:4917/rpc";
 
@@ -18,17 +19,10 @@ const TEST_WEBSOCKET_URL = "ws://127.0.0.1:4917/rpc";
  * "submit re-validates the resolved host is usable
  * (refuse with an inline error, never create on a silently different host)".
  *
- * The property under test is the second clause. Before the redesign the composer's
- * picker moved the app-wide selection, so "the host the chip shows" and "the
- * host the create lands on" were the same thing by construction. Now they are
- * two values, and this is the gate that refuses to let them differ.
+ * App selection can differ from the chip. Create on the chip's host or
+ * refuse the submission.
  */
 
-/**
- * A client is only ever asked for its host IDENTITY here, so the fake answers
- * exactly that. Built through a typed factory rather than a cast: the ban on
- * `as any` / `as unknown` applies in tests too.
- */
 function clientAddressing(
   hostId: string,
   websocketUrl: string | null,
@@ -292,5 +286,24 @@ describe("refuseCreateWithoutCloudVerdict", () => {
         hostLabel: "Laptop",
       })?.kind,
     ).toBe("refused");
+  });
+});
+
+describe("resolveLandingPlacement on the website with nothing chosen", () => {
+  afterEach(() => {
+    setWebApp(false);
+  });
+
+  it("asks for a computer or a sandbox", () => {
+    setWebApp(true);
+
+    const placement = resolveLandingPlacement(
+      targetWith({ resolvedHostId: null, client: null }),
+    );
+
+    expect(placement).toMatchObject({
+      kind: "refused",
+      message: "Connect a computer or choose a sandbox before starting a task.",
+    });
   });
 });

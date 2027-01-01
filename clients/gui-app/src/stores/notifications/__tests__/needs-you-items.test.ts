@@ -19,12 +19,8 @@ import {
 import { botServiceEntry } from "@/stores/notifications/__tests__/bot-service-row-fixture";
 
 /**
- * `selectNeedsYouItems` / `needsYouReasonOf`: the pure selector behind
- * the Notifications drawer's Needs you group and its count. Rows are built by hand rather
- * than through a live store, since the selector's contract is entirely a
- * function of the merged row - resolution, host kind, and payload. The group's
- * order and its exclusions through the real store are
- * `notifications-popover.test.tsx`'s.
+ * Build rows to isolate resolution, host kind and payload. The popover
+ * suite covers ordering and exclusions through the live store.
  */
 
 function buildRow(

@@ -431,6 +431,24 @@ describe("<TileFindBar />", () => {
     expect(screen.getByLabelText("Replace with")).toBeTruthy();
   });
 
+  it("closes Find when Escape is pressed in the replacement field", () => {
+    const adapter = createAdapter({
+      tileInstanceId: "tile-1",
+      tileKind: "spec",
+      capabilities: REPLACE_ALL,
+    });
+    registerAndOpen(adapter);
+    render(<TileFindBar tileInstanceId="tile-1" />);
+    fireEvent.click(screen.getByLabelText("Expand replace"));
+    const replacement = screen.getByRole("textbox", { name: "Replace with" });
+    replacement.focus();
+
+    fireEvent.keyDown(replacement, { key: "Escape" });
+
+    expect(screen.queryByRole("textbox", { name: "Find in tile" })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: "Replace with" })).toBeNull();
+  });
+
   it("updates input state and dispatches search/navigation commands", () => {
     const adapter = createAdapter({
       tileInstanceId: "tile-1",

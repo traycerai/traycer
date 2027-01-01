@@ -31,16 +31,11 @@ export type UnsyncedEditsSnapshot = ReadonlyArray<UnsyncedEditsSnapshotEntry>;
  *
  * `proceed` and `userConfirmedDiscard` both quit; `userCancelled` does not - it
  * is the user declining the quit, and main answers it by staying alive with
- * every unsynced edit untouched. It exists because a modal offering only the
- * first two has no non-destructive exit once waiting can no longer terminate:
- * a dirty session retained across a host re-point (F10) has no transport, so
- * its row never clears and "Quit and discard" was the only working control.
+ * every unsynced edit untouched. Waiting can stall indefinitely when a dirty
+ * session loses its transport after a host change.
  *
- * **Adding a member here is a change of meaning at sites the compiler cannot
- * point at.** Two of them defaulted to quitting: `parseQuitDecision` fell back
- * to `proceed` through an `if`, and the `before-quit` consumer authorized the
- * quit without reading the decision at all. Both are exhaustive `switch`es now,
- * so the NEXT member fails to compile rather than silently meaning "quit".
+ * Keep `parseQuitDecision` and `before-quit` exhaustive so a new decision
+ * cannot silently authorize quitting.
  */
 export type QuitDecision = "proceed" | "userConfirmedDiscard" | "userCancelled";
 
@@ -72,6 +67,8 @@ export interface QuitDecisionResponse {
 export interface FreshUnsyncedSnapshotRequest {
   readonly requestId: string;
   readonly reviewOnly?: boolean;
+  /** Only when closing a single window whose recovery partition will be retired. */
+  readonly saveFileEdits?: boolean;
 }
 
 export interface FreshUnsyncedSnapshotResponse {

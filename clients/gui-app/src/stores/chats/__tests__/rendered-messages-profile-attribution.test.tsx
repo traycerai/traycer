@@ -241,13 +241,8 @@ describe("a fallback hop labels each attempt with the account that produced it",
       }),
     ]);
 
-    // Falsification: delete the `turn.recorded` branch in
-    // `profileLabelsByTurnKeyFromMessages` so both turns fall through to the
-    // walk. Predicted: the first entry becomes null (the absent-snapshot rule
-    // refuses a two-attempt user row), NOT "Claude Work" - the rule already
-    // covers this shape, so the SNAPSHOT is what turns a refusal into the
-    // right answer. Restoring the pre-fix code entirely (walk, harness gate
-    // only) gives ["Claude Work", "Claude Work"], which is the shipped bug.
+    // The snapshot distinguishes two attempts on the same harness. Walking
+    // the rewritten user anchor cannot recover the first profile.
     expect(labels).toEqual(["Claude Personal", "Claude Work"]);
   });
 
@@ -256,9 +251,8 @@ describe("a fallback hop labels each attempt with the account that produced it",
       userMessage(
         "user-tier-hopped",
         1000,
-        // A tier hop moves the harness too, so the rewritten anchor is a CODEX
-        // anchor - which is why the pre-fix renderer dropped the Claude turn's
-        // label rather than mislabelling it.
+        // The tier hop rewrites the user anchor to Codex, so the Claude turn
+        // needs its own recorded profile.
         codexSessionAnchor("codex-work", "Codex Work"),
       ),
       attempt({

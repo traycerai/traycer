@@ -1,4 +1,19 @@
 import {
+  listCheckUnsupported,
+  readListCheckResponse,
+  type ListCheckAttempt,
+  type ListCheckCandidate,
+  type ListCheckFallback,
+  type ListCheckReader,
+  type ListCheckScope,
+} from "@traycer/protocol/common/list-check-reader";
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import {
+  LIST_READ_HEADER,
+  retryListRead,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
+import {
   hostListResponseSchema,
   type HostListItem,
   type HostListResponse,
@@ -15,28 +30,21 @@ import { isSandboxFrozenInEffect } from "./sandbox-control";
 import type { HostDirectoryEntry } from "./host-directory";
 import type { HostFleetRoute } from "../host-selection/selection-authority-contract";
 
-/**
- * Remote-host discovery for Remote Host Support S1 (Architecture §7, §9).
- *
- * `fetchRegisteredHostsViaHttp` is the raw `GET /api/v3/hosts` call — a pure
- * HTTP helper (sibling to `auth-validation.ts`) that authenticates with the
- * user bearer and returns the parsed status envelope. Like the auth helpers it
- * is transport-only, so a shell may run it wherever CORS permits: desktop runs
- * it in Electron main (renderer-origin CORS would otherwise block authn-v3,
- * whose CORS allow-list is the web dashboard origin only), browser/dev shells
- * call it directly. The renderer reaches it through
- * `IRunnerHost.listRegisteredHosts(...)`.
- *
- * The GUI's `HostDirectoryService` composes `RemoteHostFetcher` with the runner
- * host's local snapshot. `fetchRemoteHosts` is the empty default the service
- * falls back to; `createRemoteHostFetcher` builds the real fetcher (used to feed
- * remote entries into the connectable directory in S2, once a relay exists).
+/** An arrival joined to older work still needs a fresh listing on a miss.
+ * The callback stays in the renderer and never travels over IPC. */
+export type DirectoryRead = ListRead | { readonly joined: () => void };
+
+/*
+ * `fetchRegisteredHostsViaHttp` sends the user bearer to `GET /api/v3/hosts`.
+ * Desktop routes `IRunnerHost.listRegisteredHosts(...)` through Electron
+ * main so the request is independent of the renderer's CORS permissions.
+ * Browser callers need an origin allowed by authn-v3.
  */
 
 /** Per-request budget, mirrors the auth helper's `AUTH_FETCH_TIMEOUT_MS`. */
 const HOST_LIST_FETCH_TIMEOUT_MS = 10_000;
 
-/** Desktop diagnostics contain no dialable host records. */
+/** A refused computer as the Hosts page names it. Never a dialable record. */
 export interface BlockedHost {
   readonly hostId: string;
   readonly displayName: string | null;
@@ -74,12 +82,14 @@ export type HostListFetchResult =
  * it (`parseHostListIncludes` reads only the tokens it knows) and the rows
  * carry no `owner`, which the list reads as the person's own.
  */
+const HOSTS_INCLUDE = "sandboxState,owner,pqKey";
+
 function hostsApiUrl(authnBaseUrl: string): string {
   const url = new URL(
     "api/v3/hosts",
     authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
   );
-  url.searchParams.set("include", "sandboxState,owner,pqKey");
+  url.searchParams.set("include", HOSTS_INCLUDE);
   return url.toString();
 }
 
@@ -108,19 +118,159 @@ export async function fetchRegisteredHostsViaHttpWithSignal(
   if (result.kind !== "ok") return result;
   const pinned = await applyHostKeyPinsDeferred(result.response.hosts);
   pinned.notify();
+  listVolume.note("hosts", "accepted");
   return { kind: "ok", response: { ...result.response, hosts: pinned.hosts } };
 }
+
+export interface HostRegistryCheck {
+  reader: ListCheckReader;
+  order?: number;
+  authority: ListCheckScope["authority"];
+  current(): boolean;
+  /** A directory caller can still need its own answer after a newer fleet won. */
+  deliverSuperseded?: boolean;
+  /** Stop new fleet requests while still delivering in-flight rows for pinning. */
+  fleetSuperseded?(): boolean;
+  fallback(reason: ListCheckFallback): void;
+}
+
+export type HostRegistryResult = HostListFetchResult & {
+  readonly candidate?: ListCheckCandidate<HostListResponse>;
+  readonly discarded?: boolean;
+};
 
 /** The caller must apply host key pins before publishing or using these rows. */
 export async function fetchRegisteredHostsUnpinned(
   authnBaseUrl: string,
   bearerToken: string,
-): Promise<HostListFetchResult> {
-  return fetchRegisteredHostsUnpinnedWithSignal(
-    authnBaseUrl,
-    bearerToken,
-    null,
-  );
+  read: ListRead | void,
+  check: HostRegistryCheck | void,
+): Promise<HostRegistryResult> {
+  if (!check)
+    return fetchRegisteredHostsUnpinnedWithSignal(
+      authnBaseUrl,
+      bearerToken,
+      null,
+      read,
+    );
+
+  const abort = composeRequestAbort(null, HOST_LIST_FETCH_TIMEOUT_MS);
+  const service = authnBaseUrl.endsWith("/")
+    ? authnBaseUrl
+    : `${authnBaseUrl}/`;
+  const label = read ?? "shared-client:user-action";
+  // A newer publication can win before dispatch or between attempts. Only
+  // discard a superseded read when no dispatched request failed.
+  let canDiscard = () => true;
+  let failure: HostListFetchResult = { kind: "network-error" };
+  let pendingRecovery: "invalid" | "unsupported" | null = null;
+  const discardedFleet = { kind: "network-error", discarded: true } as const;
+  try {
+    const candidate = await check.reader.read({
+      scope: {
+        operation: "hosts",
+        service,
+        authority: check.authority,
+        query: { include: HOSTS_INCLUDE },
+      },
+      ...(check.order === undefined ? {} : { order: check.order }),
+      current: () => !abort.signal.aborted && check.current(),
+      decode: (body) => hostListResponseSchema.parse(body),
+      fallback: check.fallback,
+      send: async (attempt, dispatch) => {
+        if (check.fleetSuperseded?.()) {
+          failure = discardedFleet;
+          throw new Error("Registry read superseded");
+        }
+        const retry = attempt.kind === "ordinary" && attempt.recovery;
+        const attribution = retry ? retryListRead(label) : label;
+        if (!dispatch()) throw new Error("Registry read superseded");
+        canDiscard = () => false;
+        pendingRecovery = null;
+        const response = await sendRegistryRequest(
+          service,
+          bearerToken,
+          abort.signal,
+          attribution,
+          attempt,
+        );
+        if (response.ok) {
+          const answer = await readListCheckResponse(response);
+          if (attempt.kind === "conditional") pendingRecovery = "invalid";
+          // The reader skips decode after supersession. Validate an ordinary
+          // GET here only in that case, so a bad body still counts as a failure.
+          canDiscard = () =>
+            attempt.kind === "conditional" ||
+            (answer.kind === "response" &&
+              hostListResponseSchema.safeParse(answer.body).success);
+          return answer;
+        }
+        if (attempt.kind === "conditional") {
+          const body: unknown =
+            response.status === 400
+              ? await response.json().catch(() => null)
+              : null;
+          const code =
+            body &&
+            typeof body === "object" &&
+            "code" in body &&
+            typeof body.code === "string"
+              ? body.code
+              : null;
+          if (
+            listCheckUnsupported("hosts", response.status, {
+              serviceRefusal: code !== null,
+              code,
+              spentTeamHost: false,
+              hasCodeHeader: false,
+            })
+          ) {
+            void response.body?.cancel().catch(() => undefined);
+            canDiscard = () => true;
+            pendingRecovery = "unsupported";
+            return { kind: "unsupported" };
+          }
+        }
+        failure = registryFailure(response);
+        throw new Error("Registry read failed");
+      },
+    });
+    if (
+      !candidate &&
+      check.fleetSuperseded?.() &&
+      !abort.signal.aborted &&
+      check.current() &&
+      canDiscard()
+    )
+      return discardedFleet;
+    // Publication can suppress a refusal or the recovery of a completed
+    // check. Only the caller gets this result. A dispatched GET already
+    // spent the recovery, even if it failed.
+    if (
+      !candidate &&
+      !abort.signal.aborted &&
+      check.deliverSuperseded &&
+      check.current()
+    ) {
+      if (!pendingRecovery) return failure;
+      check.fallback(pendingRecovery);
+      return await fetchRegisteredHostsWithSignal(
+        service,
+        bearerToken,
+        abort.signal,
+        retryListRead(label),
+      );
+    }
+    return candidate
+      ? { kind: "ok", response: candidate.value, candidate }
+      : !abort.signal.aborted && !check.current() && canDiscard()
+        ? { kind: "network-error", discarded: true }
+        : { kind: "network-error" };
+  } catch {
+    return failure;
+  } finally {
+    abort.clear();
+  }
 }
 
 /** Like the unpinned read, with caller cancellation. */
@@ -128,6 +278,7 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
   authnBaseUrl: string,
   bearerToken: string,
   signal: AbortSignal | null,
+  read: ListRead | void,
 ): Promise<HostListFetchResult> {
   // Compose the deadline without relying on AbortSignal.timeout on iOS.
   const abort = composeRequestAbort(signal, HOST_LIST_FETCH_TIMEOUT_MS);
@@ -136,42 +287,71 @@ export async function fetchRegisteredHostsUnpinnedWithSignal(
       authnBaseUrl,
       bearerToken,
       abort.signal,
+      read ?? "shared-client:user-action",
     );
   } finally {
     abort.clear();
   }
 }
 
+function sendRegistryRequest(
+  service: string,
+  bearerToken: string,
+  signal: AbortSignal,
+  read: ListRead,
+  attempt: ListCheckAttempt,
+): Promise<Response> {
+  const conditional = attempt.kind === "conditional";
+  const url = conditional
+    ? new URL(attempt.path.slice(1), service).href
+    : hostsApiUrl(service);
+  const header = listVolume.header(read, true);
+  return listVolume.dispatch(header, () =>
+    fetch(url, {
+      method: conditional ? attempt.method : "GET",
+      headers: {
+        [LIST_READ_HEADER]: header,
+        Authorization: `Bearer ${bearerToken}`,
+        Accept: "application/json",
+        ...(conditional ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(conditional ? { body: attempt.body } : {}),
+      redirect: "manual",
+      signal,
+    }),
+  );
+}
+
+function registryFailure(response: Response): HostListFetchResult {
+  void response.body?.cancel().catch(() => undefined);
+  return response.status === 401 || response.status === 403
+    ? { kind: "unauthorized", status: response.status }
+    : { kind: "network-error" };
+}
+
 async function fetchRegisteredHostsWithSignal(
   authnBaseUrl: string,
   bearerToken: string,
   signal: AbortSignal,
+  read: ListRead,
 ): Promise<HostListFetchResult> {
   let response: Response;
   try {
-    response = await fetch(hostsApiUrl(authnBaseUrl), {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${bearerToken}`,
-        Accept: "application/json",
-      },
-      redirect: "manual",
+    response = await sendRegistryRequest(
+      authnBaseUrl,
+      bearerToken,
       signal,
-    });
+      read,
+      { kind: "ordinary", recovery: false },
+    );
   } catch {
     // A thrown `fetch` — transport failure or the per-attempt timeout — is
     // transient and retriable.
     return { kind: "network-error" };
   }
 
-  if (response.status === 401 || response.status === 403) {
-    void response.body?.cancel().catch(() => undefined);
-    return { kind: "unauthorized", status: response.status };
-  }
-  if (response.status < 200 || response.status >= 300) {
-    void response.body?.cancel().catch(() => undefined);
-    return { kind: "network-error" };
-  }
+  if (response.status < 200 || response.status >= 300)
+    return registryFailure(response);
 
   let body: unknown;
   try {
@@ -191,14 +371,8 @@ async function fetchRegisteredHostsWithSignal(
 }
 
 /**
- * A remote `HostDirectoryEntry` enriched with the live status DTO (Architecture
- * §7). Structurally a superset of `HostDirectoryEntry`, so it satisfies every
- * base-directory consumer while carrying the DTO for status-aware surfaces.
- *
- * `publicKey` is the host's registry-published static X25519 key — carried
- * through from the DTO so the S2 remote transport (T12) can run the Noise-NK
- * handshake to the right host. It is present from S1 (the DTO always carries it)
- * even though the host is not connectable until the relay lands.
+ * The remote transport uses the host's registry-published X25519 key in
+ * both the Noise NK and hybrid handshakes.
  */
 export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   /** Registry ownership is independent of physical/sandbox lifecycle. */
@@ -207,16 +381,12 @@ export type RemoteHostDirectoryEntry = HostDirectoryEntry & {
   readonly publicKey: string;
   readonly pqPublicKey: string | null;
   /**
-   * The fuse-vs-lease RECOVERY-DIAL window (F7, narrowed by the cold review's
-   * P1): `true` when the cloud says `offline` but the host was seen recently
-   * enough that the relay's host-leg fuse COULD still be holding its socket.
+   * True for an `offline` host seen recently enough that the relay fuse may
+   * still hold its socket.
    * Recency is NOT attachment evidence - a host that cleanly detached or
    * crashed a minute ago carries exactly the same recent `lastSeenAt` as a
    * lease lapse the fuse is riding out - so this flag never upgrades the
-   * `offline` verdict itself. Its ONLY consumer is
-   * {@link isConfirmedTransportRefusal}, which lets a recovery dial be
-   * attempted inside the window; whether the host is actually alive is settled
-   * by that dial's outcome (a ready live session), never by this flag.
+   * `offline` verdict. A recovery dial can establish a ready live session.
    * Computed once at projection time from `remoteStatus.lastSeenAt`
    * (see {@link isWithinRelayFuseGrace}) so the render-time gates stay pure.
    * Always `false` for any connectivity other than `offline`.
@@ -304,33 +474,11 @@ export function isSandboxHostDirectoryEntry(
 }
 
 /**
- * WHY a directory entry cannot be dialed — the distinction the coarse bit
- * erases.
- *
- * `HostTransportDialability` answers one question ("can this client dial it?")
- * and that is the right question for the transport. It is the wrong question
- * for the UI, because two very different situations collapse into
- * `not-dialable`:
- *
- *  - `offline`         — the host is positively not attached. Saying so is
- *                        honest, and this is the only one that may render as
- *                        "offline" or count as evidence a host is dead.
- *                        (Inside the relay-fuse window a recovery DIAL is
- *                        still attempted - see `isConfirmedTransportRefusal` -
- *                        but the verdict stays `offline`: recency cannot
- *                        distinguish a lease lapse from a clean detach or a
- *                        crash, so it never upgrades the death semantic.)
- *  - `indeterminate`   — the cloud could not read liveness. We learned NOTHING.
- *                        Rendering it as dead is the false-Offline-when-blind
- *                        bug, one layer below where that rule is usually
- *                        stated: a single degraded Redis read must not replace
- *                        a live chat with a "host is offline" banner.
- *
- * Derived in ONE place on purpose. The previous shape had each consumer read
- * the coarse boolean and reach its own conclusion, which is how the presenter
- * and the tiles ended up disagreeing about the same host. A consumer may
- * legitimately treat two of these the same — but it has to say so against the
- * named verdict, not by never learning the difference.
+ * `not-dialable` alone cannot justify an offline banner or a death verdict.
+ * Only `offline` can, even when the relay fuse allows a recovery dial.
+ * `indeterminate` means the cloud could not establish liveness. A degraded
+ * Redis read must never replace a live chat with an offline banner.
+ * Keep the mapping shared so tiles and presenters agree.
  */
 export type HostUnavailability = "offline" | "indeterminate";
 
@@ -341,40 +489,21 @@ export type HostUnavailability = "offline" | "indeterminate";
  * a credential-plane incident an operator raises that multiplier, so the relay
  * keeps holding a host's socket for up to this long while authn's 15-min
  * presence lease has already lapsed - the false-`offline` window this bound
- * reconciles. Mirrored here because the OSS client cannot import the worker's
- * config (exactly as `host-transport/remote/config.ts` already mirrors the
- * relay's re-auth cadences); it MUST track that worker constant.
+ * reconciles. OSS cannot import worker config, so track that cap here.
  */
 export const RELAY_FUSE_MAX_ATTACH_MS = 4 * 60 * 60 * 1000;
 
 /**
- * How far AHEAD of this client's clock a `lastSeenAt` may sit and still anchor
- * the fuse window. `lastSeenAt` is stamped by the cloud, so a client clock
- * lagging the server by a little legitimately reads a just-seen host as "seen
- * in the future" - refusing those outright would deny the recovery dial to
- * exactly the freshest candidates. Past this allowance the timestamp is not
- * skew but a corrupt anchor, and a corrupt future timestamp must not hold the
- * dial window open (a negative age reads as "within grace" for as long as it
- * takes the clock to catch up to it). Five minutes is generous against real
- * NTP drift while staying tiny next to the 4h window it guards.
+ * Allow five minutes for a client clock behind the cloud's lastSeenAt.
+ * Otherwise the freshest hosts could lose their recovery dial. Reject dates
+ * farther ahead so a corrupt timestamp cannot extend grace indefinitely.
  */
 export const RELAY_FUSE_MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 /**
- * Whether an `offline` verdict is recent enough that the relay's host-leg fuse
- * COULD still be holding the leg (F7), i.e. whether a recovery dial is worth
- * attempting.
- *
- * authn's presence lease expires ~15 min after a host stops re-asserting, but
- * during a credential-plane incident the relay keeps an attached leg up to
- * {@link RELAY_FUSE_MAX_ATTACH_MS}. In that window the cloud reports `offline`
- * for a host the relay may still hold. Crucially, recency is NOT attachment
- * evidence: a host that cleanly detached, crashed, or lost power a minute ago
- * stops advancing `lastSeenAt` in exactly the same way, so inside the window
- * the two cases are observationally identical from this DTO. This predicate
- * therefore bounds only WHERE A RECOVERY DIAL IS WORTH ATTEMPTING
- * (`isConfirmedTransportRefusal`); it must never stand in for liveness - the
- * dial's own outcome (a ready session, or a failure) is what settles that.
+ * When the ~15-minute presence lease lapses, the relay may still hold a leg
+ * up to {@link RELAY_FUSE_MAX_ATTACH_MS}. A recent crash looks identical.
+ * Allow a recovery dial in that window and rely on its outcome for liveness.
  * Past the cap the fuse has certainly blown and even the dial is refused.
  * Never grace for a null/unparseable `lastSeenAt` (nothing anchors the
  * window) or a non-`offline` verdict.
@@ -398,10 +527,6 @@ export function isWithinRelayFuseGrace(
   }
   const ageMs = nowMs - lastSeenMs;
   if (ageMs < -RELAY_FUSE_MAX_CLOCK_SKEW_MS) {
-    // A `lastSeenAt` further ahead of this clock than plausible skew is a
-    // corrupt anchor, not a recent sighting: its negative age would otherwise
-    // read as "within grace" until the clock catches up to it. A small future
-    // value (client clock lagging the cloud stamp) still anchors the window.
     return false;
   }
   return ageMs < RELAY_FUSE_MAX_ATTACH_MS;
@@ -415,13 +540,6 @@ export function isWithinRelayFuseGrace(
  * substitutes for this machine while its process is down — has no relay
  * verdict to consult and reports `offline`, which is correct for it: locality
  * is decided by a direct read of the process, never by this.
- *
- * | liveness      | verdict           |
- * | ------------- | ----------------- |
- * | `connectable` | `null` (dialable) |
- * | `offline`     | `offline`         |
- * | `unknown`     | `indeterminate`   |
- * | `local-only`  | `indeterminate`   |
  *
  * `local-only` is a retired wire value that no server emits: it once meant
  * "the owner's plan has no remote hosts" and carried no liveness evidence at
@@ -444,50 +562,24 @@ export function hostUnavailability(
     case "local-only":
       return "indeterminate";
     case "connectable":
-      // Unreachable in practice (`connectable` is exactly what makes an entry
-      // `dialable` above). Reported as indeterminate rather than offline so a
-      // future mapper change that breaks that correspondence degrades into
-      // "we don't know" instead of into a false death claim.
+      // `connectable` normally maps to `dialable`. If the mapping changes,
+      // avoid a false death claim.
       return "indeterminate";
   }
 }
 
 /**
- * Whether the directory is POSITIVELY refusing this route, as opposed to
- * failing to answer.
- *
- * One refusal is real and permanent-until-something-changes: the host is
- * confirmed detached (`offline`).
- *
- * `indeterminate` is not a refusal — it is the absence of an answer, and the
- * transport's response to an absent answer is to try.
- *
- * `hasReadyLiveSession` outranks ALL of it, and that is the single rule this
- * function exists to state once:
- *
- *   **a ready live session keeps the transport alive under any verdict;
- *   confirmed refusals gate NEW dials only.**
- *
- * Two authorities used to answer this and they disagreed. `useHostReachability`
- * already held that an open E2E session outranks a cloud verdict, while this
- * gate never saw session evidence and nulled the key anyway — so the registries
- * released the very handle the hook was protecting, and the committed tests
- * pinned both halves of the contradiction.
- *
- * The hook's side is the correct one, and the asymmetry is the reason: an open
- * session is firsthand, present-tense proof, while a verdict is a lease read
- * that is second-hand and possibly minutes stale. If the host really is dead
- * the session discovers it through its own death path within seconds and tears
- * down for a reason it actually observed. Killing it from a directory read
- * instead replaces a working tab with a dead one on weaker evidence — and if
- * the read was wrong, nothing brings the tab back.
+ * Confirmed refusals gate new dials. Try on `indeterminate` because a failed
+ * read tells us nothing. A ready live session outranks any directory verdict.
+ * A lease can be minutes stale, while a session detects its own failure in
+ * seconds. Dropping a working tab on weaker evidence can lose it for good.
  *
  * Lives here rather than beside the GUI's `hostTransportKey` because it is
  * asked by more than one gate, and the gates MUST agree. `host-client`'s rebind
  * sweep and the binding-authority registry ask it to decide whether a directory
  * re-emit changed the route enough to cancel in-flight work; `transport-key`
- * asks it to decide whether to dial. When those disagreed, the socket survived
- * a verdict flip while everything riding on it was cancelled underneath.
+ * asks it to decide whether to dial. A disagreement can cancel work even
+ * while its socket survives.
  */
 export function isConfirmedTransportRefusal(
   entry: HostDirectoryEntry,
@@ -498,28 +590,16 @@ export function isConfirmedTransportRefusal(
   }
   const unavailability = hostUnavailability(entry);
   if (unavailability === "offline" && isRelayFuseRecoveryCandidate(entry)) {
-    // F7's recovery affordance, and the ONLY thing the fuse window buys: an
-    // `offline` recent enough that the relay fuse could still hold the leg is
-    // dialed rather than refused. The asymmetry is the same one
-    // `indeterminate` rides: a dial that fails is cheap and recoverable,
-    // while refusing the dial during the exact credential-plane incident the
-    // fuse exists to ride out abandons a working host. The dial's OUTCOME -
-    // not this window - is what feeds every death gate (a success becomes the
-    // ready-session evidence above).
+    // A failed dial is cheap to retry. Refusing could abandon a working host
+    // during a credential incident. Only success gives ready-session evidence.
     return false;
   }
   return unavailability === "offline";
 }
 
 /**
- * Whether a recovery dial is worth attempting at an `offline` entry: the entry
- * is remote and its `offline` verdict is recent enough that the relay's
- * host-leg fuse could still be holding the leg (see
- * {@link isWithinRelayFuseGrace} - recency bounds the dial window, it is NOT
- * attachment or liveness evidence). Consumed by
- * {@link isConfirmedTransportRefusal} only; the death gates
- * ({@link isConfirmedHostDeath}, and every surface reading
- * {@link hostUnavailability}) deliberately never read it.
+ * Recency warrants a recovery dial but cannot prove attachment. Keep this
+ * window out of {@link hostUnavailability} and {@link isConfirmedHostDeath}.
  */
 export function isRelayFuseRecoveryCandidate(
   entry: HostDirectoryEntry,
@@ -539,15 +619,9 @@ export function isRelayFuseRecoveryCandidate(
  * has firsthand proof the host is up, which beats any verdict the cloud
  * reaches about it minutes later and through a different leg.
  *
- * A fuse-window `offline` (F7) does NOT fail this gate (cold review P1): a
- * recent `lastSeenAt` is equally consistent with a lease lapse the fuse is
- * riding out and with a clean detach or crash a minute ago, so recency is not
- * evidence about the host. What protects the credential-lapse case is the
- * recovery dial the fuse window keeps open (`isConfirmedTransportRefusal`):
- * when the leg really is still attached, that dial succeeds within seconds and
- * its ready session flips `hasLiveSession` here - firsthand evidence - before
- * the two-read failover streak can complete. When the dial fails, the host is
- * dead and this gate firing is exactly right.
+ * Even in fuse grace, `offline` still counts here without a live session.
+ * A recent crash and a lease lapse look alike. The dial gate still allows
+ * a recovery attempt to establish a live session.
  */
 export function isConfirmedHostDeath(
   entry: HostDirectoryEntry,
@@ -560,27 +634,13 @@ export function isConfirmedHostDeath(
 }
 
 /**
- * Projects a registry row to a directory entry. `websocketUrl` is the relay's
- * fixed WS attach endpoint (S2/T14) — every remote host shares the same
- * endpoint; the relay routes by the opaque `rendezvousId` inside the
- * CS-minted attach grant, never by this URL. `version` shows the last-reported
- * app version.
+ * Hosts share a fixed relay endpoint. The relay routes by opaque
+ * `rendezvousId` in the CS-minted attach grant, never by URL. `version`
+ * is the last reported app version.
  *
- * `transportDialability` answers exactly one question — can this client dial
- * the host right now — so it is `dialable` if and only if the relay holds a
- * live attachment for it (`connectivity === "connectable"`). Every other value
- * is a DIFFERENT reason for the same dialing answer, and the directory must not
- * distinguish them here: the honest per-reason copy is the derivation layer's
- * job — {@link hostUnavailability} keeps the reason, and the "status unknown"
- * wording branches on it where there is room to say why.
- *
- * `unknown` is the one that would be tempting to admit, and must not be: a
- * blind liveness read is not evidence of reachability, and letting it through
- * would put a live-looking, selectable row in the directory on the strength of
- * a failed Redis call. The per-viewer probe this used to defer to
- * (`viewerReachability`, Architecture §7) was never built and its dead
- * machinery was deleted in P3.4 - so there is no second opinion coming, and
- * this answer has to be honest on its own.
+ * Only `connectable` indicates a live attachment. Admitting `unknown` would
+ * make a host selectable on a failed Redis read, with no second probe.
+ * {@link hostUnavailability} preserves the reason for display.
  */
 export function hostListItemToDirectoryEntry(
   item: HostListItem,
@@ -619,11 +679,8 @@ export function hostListItemToDirectoryEntry(
 }
 
 /**
- * The stubbed fetcher the `HostDirectoryService` uses by default. Returns an
- * empty hosts result so the merged directory has a stable shape and holds
- * local hosts only in S1 (feeding unconnectable remote entries into the selectable
- * directory would be a premature connect affordance / auto-bind hazard).
- * Swapped for `createRemoteHostFetcher` when the relay lands (S2).
+ * Use the empty `fetchRemoteHosts` stub when no remote fetcher is wired.
+ * It contributes no candidates for selection or auto-binding.
  *
  * The {@link AuthEra} names the credential era the refresh was ISSUED FOR. A
  * fetcher backed by a real credential must check it against the era of the
@@ -634,13 +691,12 @@ export function hostListItemToDirectoryEntry(
  */
 export type RemoteHostFetcher = (
   era: AuthEra,
+  read: DirectoryRead | void,
 ) => Promise<RemoteHostFetchOutcome>;
 
 /**
- * Outcome contract every `RemoteHostFetcher` returns, so
- * `HostDirectoryService.refresh()` (T20 / audit P4) can tell a genuine
- * (possibly empty) hosts result apart from a legitimate sign-out clear and a
- * transient failure instead of collapsing all three into an empty list:
+ * `HostDirectoryService.refresh()` must distinguish an empty result from a
+ * clear, a failed read or an unissued request.
  *  - `hosts`      — a genuine registry result; replaces `remoteEntries`.
  *  - `hosts-in-fleet` — the same, for a listing the runner host acknowledged
  *                   its selection fleet already stands on
@@ -648,8 +704,7 @@ export type RemoteHostFetcher = (
  *                   on it without asking the fleet to read the registry
  *                   again. The acknowledgement is THIS listing's; the next
  *                   listing carries its own or none.
- *  - `signed-out` — no bearer (or one the registry rejected); a legitimate
- *                   clear, same as today.
+ *  - `signed-out` — missing or rejected bearer clears remote entries.
  *  - `failed`     — transport/timeout/non-ok/parse failure; the directory
  *                   must retain its last-known `remoteEntries` instead of
  *                   wiping them and unbinding an active remote selection.
@@ -697,12 +752,9 @@ export interface RemoteHostFetcherDeps {
 }
 
 /**
- * Builds a `RemoteHostFetcher` for the directory service (S2 wiring). No
- * bearer, or one the registry rejected (`unauthorized`), maps to
- * `signed-out` — a legitimate clear, matching
- * `AuthService.fetchRegisteredHosts()`'s choice not to force a sign-out from
- * a background list poll. A `network-error` result maps to `failed` so a
- * transient blip never drops the merged directory (T20 / audit P4).
+ * Missing or rejected bearers return `signed-out` without forcing a sign-out.
+ * Network errors return `failed` so the directory can keep the current
+ * account's entries.
  *
  * The browser/dev shell's fetcher: `bearer` hands back whatever is current,
  * with no era attached, so this cannot honour the era check the desktop path
@@ -710,13 +762,6 @@ export interface RemoteHostFetcherDeps {
  * `AuthService.fetchRegisteredHosts`, which owns both the bearer and the era
  * it belongs to and refuses a mismatch. A shell that adopts this fetcher for
  * a real credential must supply an era-aware credential read.
- *
- * At the time of writing this function has NO production caller at all — every
- * shipped composition is the desktop one above — so the {@link CloudBearerSource}
- * requirement on `bearer` is a fence for whoever wires the browser/dev shell
- * next, not a gate closing a live egress. Said plainly because a reader
- * counting converted call sites would otherwise credit it with more than it
- * does.
  */
 export function createRemoteHostFetcher(
   deps: RemoteHostFetcherDeps,
@@ -730,11 +775,8 @@ export function createRemoteHostFetcher(
     try {
       result = await deps.listHosts(bearerToken);
     } catch {
-      // Unlike `fetchRegisteredHostsViaHttp`, the injected seam (desktop's
-      // Electron IPC bridge) is not contractually throw-free: a rejected
-      // bridge call must collapse into the transient `failed` outcome - the
-      // retain-last-known path - rather than rejecting the directory refresh
-      // it feeds (T20 / audit P4).
+      // The bridge can reject. Return a failed result so the directory can
+      // retain the current account's rows and discard another account's.
       return { kind: "failed" };
     }
     if (result.kind === "unauthorized") {

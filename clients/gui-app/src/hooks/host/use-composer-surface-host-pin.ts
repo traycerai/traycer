@@ -1,8 +1,10 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import {
@@ -11,10 +13,12 @@ import {
   type SurfaceHostPin,
   type SurfacePinRule,
 } from "@/hooks/host/use-surface-host-pin";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useNewTaskHost } from "@/hooks/host/use-new-bot-host";
 import type { NewBotHostPin } from "@/hooks/host/use-new-bot-host-pin";
 import {
   composerHonorsPin,
+  heldLandingComputer,
   stageHonorsPin,
   readComposerHostIdSnapshot,
   startPageStagedAhead,
@@ -24,7 +28,25 @@ import {
   useStagedSandbox,
   useStagedSandboxStore,
 } from "@/stores/composer/staged-sandbox-store";
-import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
+import { useShallow } from "zustand/react/shallow";
+import { draftCanHoldHost } from "@/lib/composer/new-bot-draft-host";
+import type { NewBotHostAnswer } from "@/lib/composer/new-bot-host";
+import {
+  captureAccountWriteLifetime,
+  accountWriteLifetimeCurrent,
+} from "@/lib/persist/preference-storage";
+import {
+  servingComputerHostIdOf,
+  useSelectionAuthorityStore,
+} from "@/stores/host/selection-authority-store";
+import { dispatchRefusesHost } from "@/hooks/host/use-pool-computer-unavailable";
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
+import { isEmptyLandingDraftContent } from "@/lib/composer/landing-draft-empty";
+import {
+  isLandingDraftEmpty,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   browserTabId,
@@ -32,27 +54,17 @@ import {
 } from "@/lib/browser-tab-identity";
 import {
   composerSurfaceKey,
+  type SurfacePinFleetView,
   landingDraftOwnSurfaceKey,
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 
 /**
- * The composer's surface key: window-scoped (M4).
- *
- * The composer is the one multi-instance surface whose instances must AGREE -
- * a window shows at most one placement composer at a time (the landing
- * composer, or the app-wide new-conversation modal opened over it), and they
- * all place new work on the same machine. Keying per component instance would
- * let the modal silently contradict the landing chip behind it.
+ * Share one placement key per window so the landing chip and conversation
+ * modal agree.
  *
  * In a browser there is no windows bridge, so the TAB is the window - and it
- * has to be identified, not assumed. This used to fold every browser
- * tab onto the literal key `"browser"`, and because the pin store persists to
- * localStorage (origin-wide, not per-tab) a pin chosen in one tab was hydrated
- * by the next one opened or reloaded. The composer is PLACEMENT, so that tab's
- * new epics and chats were created on a machine another tab had picked, for
- * life. The doc here said it folded "the whole browser tab onto one key"; it
- * folded every tab onto one key, which is the bug.
+ * needs its own key because localStorage spans tabs.
  *
  * There, `browserTabId()` is the shared claim protocol, not a `sessionStorage`
  * read - see its module for why the difference matters (a duplicated tab inherits
@@ -65,13 +77,8 @@ import {
  */
 export function useComposerSurfaceHostKey(): string {
   const bridgeWindowId = useWindowsBridge()?.windowId ?? null;
-  // SUBSCRIBED, not resolved once. The tab id is NOT stable for a tab's
-  // lifetime, which is what an earlier version of this comment claimed: when a
-  // tab is duplicated, the tab that observes the collision - the one already
-  // holding the id, i.e. the ORIGINAL - regenerates, asynchronously and off
-  // any render. Resolving it straight into the memo below left this key on the
-  // superseded id, so the original kept reading the pin its duplicate was also
-  // reading, until an unrelated render happened to move it.
+  // Subscribe because the original tab rotates its ID asynchronously when
+  // it detects a duplicate. A memo alone can keep reading the shared pin.
   //
   // Desktop is untouched: `readWindowId` short-circuits on the bridge, so a
   // desktop window still mints no tab identity and opens no claim channel.
@@ -81,23 +88,14 @@ export function useComposerSurfaceHostKey(): string {
   );
   const windowId = useSyncExternalStore(subscribeBrowserTabId, readWindowId);
   const surfaceKey = useMemo(() => composerSurfaceKey(windowId), [windowId]);
-  // THE PIN MOVES WITH THE KEY. Rotating the id without carrying the selection
-  // loses the placement of the tab that rotates - which is the ORIGINAL, the
-  // one that observed the collision - at the exact moment of a duplication it
-  // did not initiate. Clearing the source is the other half: the duplicate is
-  // now reading the old key, and a fresh tab inheriting a pin it never chose is
-  // the cross-tab bleed the per-tab identity exists to prevent.
-  //
-  // Idempotent by construction, which matters because a window can mount this
-  // hook twice (the landing composer and the new-conversation modal over it):
-  // the migration is a no-op once the source key is gone, and it refuses to
-  // overwrite a selection already made under the new identity.
+  // Try to move the original tab's pin on rotation so the duplicate does
+  // not inherit it. Multiple composers may try. Preserve an existing choice
+  // at the new key and ignore a missing source.
   const previousSurfaceKeyRef = useRef<string | null>(null);
   useEffect(() => {
     const previous = previousSurfaceKeyRef.current;
     previousSurfaceKeyRef.current = surfaceKey;
-    // First resolution is not a rotation - there is nothing to carry, and
-    // treating it as one would move a pin on every mount.
+    // Only a rotation has a previous key to migrate.
     if (previous === null || previous === surfaceKey) return;
     useSurfaceHostSelectionStore
       .getState()
@@ -106,9 +104,105 @@ export function useComposerSurfaceHostKey(): string {
   return surfaceKey;
 }
 
+// Keep this draft on the computer it showed at the press through a fleet
+// reset. Another draft or an explicit choice still takes effect immediately.
+function useShownDraftHost(
+  draftId: string | null,
+  selection: string | null,
+  current: string | null,
+) {
+  const [last, setLast] = useState({
+    draftId,
+    hostId: current,
+    selection,
+  });
+  const moving = useMovingHost(last.hostId);
+  const hold =
+    moving !== null && last.draftId === draftId && last.selection === selection;
+  const resolvedHostId = hold ? last.hostId : current;
+  if (
+    !hold &&
+    (current !== last.hostId ||
+      draftId !== last.draftId ||
+      last.selection !== selection)
+  )
+    setLast({ draftId, hostId: current, selection });
+  return { resolvedHostId, hold };
+}
+
+interface LandingHostPin extends NewBotHostPin {
+  readonly connecting: boolean;
+}
+
+/** A message holds a settled answer. A folder or model the person chose
+ * there can hold it sooner. Seeded defaults alone leave an empty page free. */
+function useHeldComputer(
+  draftId: string | null,
+  answer: NewBotHostAnswer,
+  fleet: SurfacePinFleetView,
+  following: boolean,
+): string | null {
+  // The editor publishes before the debounced write to the draft store.
+  const runtime =
+    draftId !== null && draftRuntimeRegistry.hasRuntime(draftId)
+      ? draftRuntimeRegistry.getOrHydrate(draftId)
+      : null;
+  const editing = useSyncExternalStore(
+    useCallback(
+      (notify) => runtime?.store.subscribe(notify) ?? (() => {}),
+      [runtime],
+    ),
+    () =>
+      runtime === null
+        ? null
+        : !isEmptyLandingDraftContent(runtime.store.getState().content),
+  );
+  const facts = useLandingDraftStore(
+    useShallow((state) => {
+      const draft =
+        draftId === null
+          ? undefined
+          : state.drafts.find((row) => row.id === draftId);
+      if (!draft || draft.namedHostId !== null) return null;
+      const choseThere =
+        draft.computerChoice === "model" ||
+        (draft.computerChoice === "folder" &&
+          draft.workspace.folders.length > 0);
+      return {
+        held: draft.heldComputerId,
+        choseThere,
+        occupied: choseThere || (editing ?? !isLandingDraftEmpty(draft)),
+      };
+    }),
+  );
+  const held = heldLandingComputer(facts?.held, fleet, answer.foreignHostId);
+  const lifetime = captureAccountWriteLifetime();
+  useLayoutEffect(() => {
+    if (!facts || draftId === null || !accountWriteLifetimeCurrent(lifetime))
+      return;
+    if (runtime === null && draftRuntimeRegistry.hasRuntime(draftId)) return;
+    let next = held;
+    if (!following || !facts.occupied) next = null;
+    else if (
+      held === null &&
+      !answer.onSandbox &&
+      draftCanHoldHost(answer, facts.choseThere)
+    )
+      next = heldLandingComputer(
+        answer.hostId ?? undefined,
+        fleet,
+        answer.foreignHostId,
+      );
+    if ((facts.held ?? null) !== next) {
+      useLandingDraftStore.getState().setHeldComputer(draftId, next);
+    }
+  }, [answer, draftId, facts, fleet, following, held, lifetime, runtime]);
+  return following && facts?.occupied ? held : null;
+}
+
 /**
  * This window's composer host pin for `draftId`, or for a page with no draft
- * yet (`null`). While nothing is picked, or a picked sandbox sleeps, the one
+ * yet (`null`). Without a pick or a draft holding a computer, the one
  * order for a new bot answers (`newBotHost`). `resolvedHostId` is what the
  * chip renders and what every create the composer performs must address (the
  * composer is placement, and its resolved host decides where a chat/epic
@@ -117,7 +211,7 @@ export function useComposerSurfaceHostKey(): string {
  *
  * A pick affects only this window's composer.
  */
-export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
+export function useLandingDraftHostPin(draftId: string | null): LandingHostPin {
   const pick = useComposerSurfacePick();
   const windowStage = useStagedSandbox(useComposerSurfaceHostKey());
   const draftStage = useStagedSandboxStore((state) =>
@@ -125,20 +219,47 @@ export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
       ? null
       : (state.bySurface[landingDraftOwnSurfaceKey(draftId)] ?? null),
   );
-  const answer = useNewTaskHost(startPageStagedAhead(windowStage, draftStage));
+  const staged = startPageStagedAhead(windowStage, draftStage);
+  const answer = useNewTaskHost(staged);
   const fleet = useSurfacePinFleet();
   const servedByCloud = useServedByCloud();
-  const { honoredSelection } = pick;
-  const resolvedHostId = honoredSelection ?? answer.hostId;
+  const held = useHeldComputer(
+    draftId,
+    answer,
+    fleet,
+    pick.selection === null && !staged,
+  );
+  const honoredSelection = pick.honoredSelection ?? held;
+  const local = useReactiveLocalHostId();
+  const connecting = useSelectionAuthorityStore((state) => {
+    if (held === null || !state.attached) return false;
+    // The serving computer holds a session even without a return watch.
+    // An idle remote computer can instead be dialled on demand.
+    if (servingComputerHostIdOf(state) === held)
+      return !state.leases.some(
+        (lease) => lease.hostId === held && lease.status === "ready",
+      );
+    return dispatchRefusesHost(state, held, () => local);
+  });
+  const current = honoredSelection ?? answer.hostId;
+  const { resolvedHostId, hold } = useShownDraftHost(
+    draftId,
+    pick.selection,
+    current,
+  );
   return {
     ...pick,
+    connecting,
+    honoredSelection,
+    isPinned: pick.isPinned || held !== null,
     resolvedHostId,
     readResolvedHostId: () => readComposerHostIdSnapshot(draftId),
     followingHostId: answer.hostId,
     computerNeeded: resolvedHostId === null && servedByCloud,
-    resolvedFrom: honoredSelection !== null ? "pin" : answer.tier,
+    resolvedFrom: hold || honoredSelection !== null ? "pin" : answer.tier,
     answer,
     nothingCanTake:
+      !hold &&
       honoredSelection === null &&
       answer.none &&
       fleet.authorityAttached &&
@@ -147,7 +268,7 @@ export function useLandingDraftHostPin(draftId: string | null): NewBotHostPin {
 }
 
 /** {@link useLandingDraftHostPin} for the draft the window shows. */
-export function useComposerSurfaceHostPin(): NewBotHostPin {
+export function useComposerSurfaceHostPin(): LandingHostPin {
   return useLandingDraftHostPin(
     useLandingDraftStore((state) => state.activeDraftId),
   );

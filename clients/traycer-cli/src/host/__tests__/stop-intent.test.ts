@@ -55,10 +55,8 @@ afterAll(() => {
 //     unrecovered), so a torn/garbled/unknown record must read as ABSENT;
 //   - a false "intent absent" relaunches a host the user just stopped.
 //
-// This header used to call that second cost "one unwanted relaunch, which the
-// supervisor's budget and incumbent re-check then contain". Neither contains
-// it: a replacement that stays healthy resets the budget and IS the incumbent.
-// The bias is still the one above, but it is a real trade, not a free one.
+// A healthy replacement resets the supervisor's budget and becomes the
+// incumbent, so neither check undoes an unwanted relaunch.
 //
 // Same direction as `findLiveIncumbentHost`: never strand the machine hostless.
 
@@ -221,14 +219,9 @@ describe("isStopIntentFresh", () => {
   });
 
   it("expires a stamp dated FAR in the future, so a backward clock jump cannot wedge recovery", () => {
-    // The window has to be symmetric. A VM resuming, or NTP correcting a bad
-    // clock, leaves an already-written intent dated hours ahead - and an
-    // unbounded forward window makes that record permanent - nothing else would
-    // retire it, since it stays "recent" for as long as the jump lasts. Every
-    // automatic start that had not already seen the record would decline to
-    // spawn until the clock caught up: the guard against a stop being undone,
-    // holding the machine hostless, which is this ticket's own bug wearing the
-    // fix's clothes.
+    // A VM resume or clock correction can put an existing stamp hours ahead.
+    // Bound both directions or automatic starts can leave the machine hostless
+    // until the clock catches up.
     const now = Date.parse("2026-08-05T12:00:00.000Z");
     const intent = at(
       new Date(now + (STOP_INTENT_STALE_MS + 1_000)).toISOString(),
@@ -309,15 +302,9 @@ describe("clearStopIntent", () => {
 
 describe("hasActionableStopIntent", () => {
   it("serves the record it saw at startup, whatever that record's stamp says", async () => {
-    // Two cases that used to be answered by a timestamp cutoff, and are now one
-    // case because they always WERE one case: this is the record our own start
-    // answered.
-    //
-    // The second half is the one the cutoff got wrong. After a backward clock
-    // correction a pre-existing record looks FUTURE-dated, so the cutoff read an
-    // already-answered stop as aimed at this supervisor - which declines to
-    // spawn and exits 0. No service manager answers exit 0, so the host stayed
-    // down until the next logon instead of the intended five minutes.
+    // A backward clock step can make a served stop look future-dated. Acting
+    // on it again exits 0, so a service manager may leave the host down until
+    // the next logon. Match the record seen at startup by identity.
     await writeStopIntent("production", "stop");
     const served = await readStopIntentIdentity("production");
     const now = Date.now();
@@ -334,15 +321,9 @@ describe("hasActionableStopIntent", () => {
   });
 
   it("honours a record it never saw even when the clock says it is older", async () => {
-    // The backward-clock-step case, and the reason the cutoff cannot stand
-    // alone. A machine that boots with a wrong RTC gets its correction seconds
-    // after the logon task started this supervisor, so a stop issued NOW is
-    // stamped EARLIER than our own start. The cutoff reads that as served, and
-    // on win32 the orphaned supervisor then relaunches the host the user just
-    // stopped - this ticket's bug, restored by its own guard.
-    //
-    // Identity settles it without consulting a clock: this is not the record we
-    // saw at startup, so it is a request we have not answered.
+    // After a backward RTC correction a new stop may predate supervisor start.
+    // Match by identity or the orphaned Windows supervisor could relaunch a
+    // host the user just stopped.
     await writeStopIntent("production", "stop");
     const now = Date.now();
 

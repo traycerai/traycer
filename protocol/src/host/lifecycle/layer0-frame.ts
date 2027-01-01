@@ -4,20 +4,8 @@
  * It lives here because that is what it is. The host emits these frames on its
  * status fd during startup and the CLI's probe reads them, which makes the
  * shape a client<->host contract and `@traycer/protocol` its owner by the
- * repo's own rule.
- *
- * It did not start here. The host declared the union in
- * `traycer-host/src/lifecycle/layer0-lock.ts` and the OSS client carried a
- * hand-written "wire-level copy" in `host-lifecycle/transition/probe.ts`,
- * with a comment explaining that duplication kept the internal package out of
- * the client tree. The copy had already drifted: it carried a fourth
- * `layer0: "unavailable"` variant the host has no way to emit, and the
- * exhaustiveness test that was supposed to catch exactly this asserted
- * exhaustiveness OVER THE COPY - so it could never observe a host-side
- * addition, and proved a property of a type that was not the source of truth.
- *
- * One declaration, imported by both sides, is the only version of this that
- * cannot drift.
+ * repo's own rule. Both sides must import this declaration so an
+ * exhaustiveness check sees additions to the wire union.
  */
 
 /** Why Layer 0 could not establish a trusted verdict. */

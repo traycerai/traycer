@@ -5,8 +5,14 @@ import {
   drawnMarkdownTree,
   type AgentLabelResolver,
 } from "./drawn-markdown";
+import { artifactReferenceLabel } from "./components/artifact-reference-label";
+import { extractTextContent } from "./plugins/hast-utils";
 import { PARAGRAPH_TAGS } from "./paragraph-tags";
-import { TRAYCER_MERMAID_TAG, TRAYCER_WIREFRAME_TAG } from "./plugins/const";
+import {
+  TRAYCER_ARTIFACT_PATH_TAG,
+  TRAYCER_MERMAID_TAG,
+  TRAYCER_WIREFRAME_TAG,
+} from "./plugins/const";
 import { parseTraycerNextStepsMarkdown } from "./traycer-next-steps";
 
 /**
@@ -80,6 +86,14 @@ function spokenParagraphs(
       if (SKIPPED_ELEMENTS.has(node.tagName)) continue;
       if (node.tagName === "br") {
         current += " ";
+        continue;
+      }
+      if (node.tagName === TRAYCER_ARTIFACT_PATH_TAG) {
+        const path = node.properties["data-artifact-path"];
+        current += artifactReferenceLabel(
+          typeof path === "string" ? path : "",
+          extractTextContent(node.children),
+        );
         continue;
       }
       // The chip in place of an id-shaped token, as `AgentReferenceMarkdown`

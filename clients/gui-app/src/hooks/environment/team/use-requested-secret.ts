@@ -34,7 +34,6 @@ export type SecretSaveRight =
   /** Personal is never changed from a window on a team's computer. */
   | "elsewhere";
 
-/** The environment a requested secret is saved in. */
 export interface SecretEnvironment {
   readonly environmentId: string;
   /** "Personal", or the team's name. */

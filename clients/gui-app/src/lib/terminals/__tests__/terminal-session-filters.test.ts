@@ -51,9 +51,6 @@ describe("terminal session filters", () => {
   });
 
   it("scopes an epic surface to its own epic, hiding landing and foreign-epic sessions", () => {
-    // Every session below is a running raw terminal, so only the scope tag can
-    // tell them apart: a host serves one epic's terminals alongside another
-    // epic's and the epic-less landing ones over the same `terminal.list`.
     expect(
       [
         session("term-1", "terminal", "running"),

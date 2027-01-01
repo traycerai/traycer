@@ -64,6 +64,7 @@ import {
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { setEvictedTilePaneVisible } from "./chat-tile-evicted-send-pane-visibility-state";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 /**
  * A message to a chat its host dropped the records of, through the real tile:
@@ -82,6 +83,8 @@ const HOST_HAS_IT: ChatServing = {
 };
 
 beforeAll(settleEvictedSendHostTier);
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(resetEvictedSendFixture);
 

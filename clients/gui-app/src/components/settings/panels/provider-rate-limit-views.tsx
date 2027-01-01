@@ -520,11 +520,8 @@ function CodexRateLimitViewContent({
   readonly variant: RateLimitViewVariant;
   readonly resetAction: CodexResetCreditActionRenderer | null;
 }): ReactNode {
-  // Overview keeps only the primary/secondary (5h/Weekly) windows; the badge,
-  // credits, per-model extraWindows, spend control, and reset credits are
-  // single-provider-tab detail (`!isOverviewVariant`). The plan/tier label
-  // isn't part of this body at all - the header popover renders it as a chip
-  // next to the provider name (`resolveProviderPlanLabel`).
+  // Overview shows just the global windows. The popover can show a plan
+  // label in its header when available.
   const overview = isOverviewVariant(variant);
 
   const globalLimits: ReactNode = (
@@ -542,8 +539,6 @@ function CodexRateLimitViewContent({
     </div>
   );
 
-  // Each per-model sub-limit becomes its own labeled window row, with no
-  // separate UI concept, named by its `limitName`.
   const perModelLimits: ReactNode =
     !overview && data.extraWindows.length > 0 ? (
       <div className="flex flex-col gap-3">
@@ -585,8 +580,6 @@ function CodexRateLimitViewContent({
       />
     ) : null;
 
-  // Overview never gets here with more than `globalLimits`; the divider
-  // placement rules live on `RateLimitGroupStack`.
   return (
     <div className="flex flex-col gap-3">
       {!overview && data.rateLimitReachedType !== null ? (
@@ -864,9 +857,6 @@ export function ClaudeRateLimitView({
   readonly data: ClaudeRateLimits;
   readonly variant: RateLimitViewVariant;
 }): ReactNode {
-  // Overview keeps only the 5h (`fiveHour`) and Weekly (`sevenDay`) windows; the
-  // Opus/Sonnet weekly buckets, per-model rows, and extra-usage bar are
-  // single-provider-tab detail.
   const overview = isOverviewVariant(variant);
 
   const globalLimits: ReactNode = (
@@ -924,8 +914,6 @@ export function ClaudeRateLimitView({
       <ClaudeExtraUsageRow extraUsage={data.extraUsage} />
     ) : null;
 
-  // Overview never gets here with more than `globalLimits`; the divider
-  // placement rules live on `RateLimitGroupStack`.
   return (
     <RateLimitGroupStack
       groups={[
@@ -986,8 +974,6 @@ export function OpenRouterRateLimitView({
   readonly data: OpenRouterRateLimits;
   readonly variant: RateLimitViewVariant;
 }): ReactNode {
-  // Overview keeps only the Credits bar and Balance; the total-credit/usage and
-  // per-period spend figures are single-provider-tab detail.
   const overview = isOverviewVariant(variant);
   return (
     <div className="flex flex-col gap-3">
@@ -1077,9 +1063,6 @@ export function HuggingFaceRateLimitView({
   readonly data: HuggingFaceRateLimits;
   readonly variant: RateLimitViewVariant;
 }): ReactNode {
-  // Overview keeps the credits bar and the headline remaining/spent figure;
-  // the spend limit, request count and billing period are single-provider-tab
-  // detail.
   const overview = isOverviewVariant(variant);
   return (
     <div className="flex flex-col gap-3">
@@ -1206,8 +1189,6 @@ export function KiloCodeRateLimitView({
   readonly data: KiloCodeRateLimits;
   readonly variant: RateLimitViewVariant;
 }): ReactNode {
-  // Overview keeps only the credit balance; Kilo Pass state is
-  // single-provider-tab detail.
   const overview = isOverviewVariant(variant);
   return (
     <div className="flex flex-col gap-3">
@@ -1372,9 +1353,6 @@ export function GrokRateLimitView({
   readonly data: GrokRateLimits;
   readonly variant: RateLimitViewVariant;
 }): ReactNode {
-  // Overview keeps only the period usage (bar or fallback) and the prepaid
-  // balance; the monthly limit and on-demand figures are single-provider-tab
-  // detail, matching how OpenRouter/Kilo Code trim their Overview.
   const overview = isOverviewVariant(variant);
   return (
     <div className="flex flex-col gap-3">
@@ -1385,8 +1363,7 @@ export function GrokRateLimitView({
             periodType: data.periodType,
             formatDuration: formatWindowDuration,
             periodTypeLabels: GROK_PERIOD_TYPE_PAGE_LABELS,
-            // What `formatWindowDuration(null)` answered before this helper
-            // existed, so an unmeasured, untyped period keeps its old row.
+            // Keep a label even without a period type or duration.
             fallbackLabel: "Usage",
           })}
           window={data.period}
@@ -1717,9 +1694,8 @@ export function ProviderRateLimitBody(
       codexResetAction={props.codexResetAction}
     />
   );
-  // Fresh reading: render as-is. The Providers panel header already carries a
-  // "Checked Xm ago" for provider status, so a healthy usage card needs no
-  // second timestamp.
+  // On the Providers page the header can show the last status check,
+  // so a fresh reading needs no second timestamp.
   if (!state.degraded) return detail;
   // Degraded: a retained last-known-good reading is being shown after the
   // latest poll failed. Surface the ORIGINAL update time plus a failed-refresh
@@ -1799,9 +1775,8 @@ function StaleUsageRefreshNote({
 
 /**
  * Renders one provider's available-arm detail. Exhaustive over every
- * `available: true` arm (`data.provider` is now five-way, not the old binary
- * codex/claude split), so a new provider arm added to the wire union fails the
- * build here until it gets a view. Exported so the header popover reuses the
+ * `available: true` arm. Add a view here for each new provider in the
+ * wire union. Exported so the header popover reuses the
  * exact same per-provider bodies the Settings card shows: both
  * read the same underlying provider usage data, so they never disagree.
  */
@@ -1825,33 +1800,24 @@ export function ProviderRateLimitDetail({
       );
     case "claude-code":
       return <ClaudeRateLimitView data={data} variant={variant} />;
-    // OpenRouter/Kilo Code report no usage *windows* (only credit/spend bars and
-    // plain figures), so the settings/popover window distinction doesn't apply -
-    // but `variant` still drives the Overview-vs-detail trim (Overview shows
-    // only their balance/credit fields).
+    // OpenRouter and Kilo Code report no usage windows. The variant still
+    // trims the overview.
     case "openrouter":
       return <OpenRouterRateLimitView data={data} variant={variant} />;
     case "kilocode":
       return <KiloCodeRateLimitView data={data} variant={variant} />;
-    // Grok reports no rolling usage *windows* either - only a synthesized
-    // billing-period bar plus credit figures - so, like OpenRouter/Kilo Code,
-    // `variant` drives just the Overview-vs-detail trim.
+    // Grok uses a billing period in place of rolling windows.
     case "grok":
       return <GrokRateLimitView data={data} variant={variant} />;
-    // Hugging Face is a credit provider like OpenRouter/Kilo Code: the only
-    // percentage it can report is against an included allowance, and accounts
-    // without one render spend figures alone.
+    // Hugging Face needs an included allowance to show a percentage.
     case "huggingface":
       return <HuggingFaceRateLimitView data={data} variant={variant} />;
     case "opencode":
       return <OpenCodeRateLimitView data={data} />;
-    // Cursor is windowed, not credit-shaped: its money fields back a real
-    // billing-cycle percentage, so it renders a usage bar like grok rather than
-    // the spend-only layout OpenRouter/Kilo Code/Hugging Face use.
+    // Cursor needs usage and a positive included limit for its spend bar.
     case "cursor":
       return <CursorRateLimitView data={data} variant={variant} />;
-    // Antigravity is windowed and grouped: each Google model group carries its
-    // own 5h and weekly windows, so it renders Codex-style limit groups.
+    // Each Google group can have zero or more windows of varying lengths.
     case "antigravity":
       return <AntigravityRateLimitView data={data} variant={variant} />;
     case "kimi":

@@ -1,6 +1,9 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+} from "./support/fixtures.ts";
 
 // The room a person's bubble keeps for its time is the same before and after
 // the app's typeface arrives, and the same when the minute changes. Both are
@@ -153,10 +156,14 @@ async function holdFont(page: Page): Promise<{
 /** Opens the fixture without waiting for the font, which is held. */
 async function openHeld(page: Page, query: string): Promise<void> {
   // Not waiting for `load`: the held font keeps the page from finishing it.
-  await page.goto(`${fixture("courier-bubble-time")}${query}`, {
-    waitUntil: "commit",
-  });
+  await page.goto(
+    `${fixture("courier-bubble-time")}${query}&messageButtons=beside`,
+    {
+      waitUntil: "commit",
+    },
+  );
   await page.waitForFunction(() => window.__bubbleTime?.ready === true);
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.evaluate(() => {
     document.documentElement.classList.add("dark");
   });
@@ -196,7 +203,6 @@ async function sizeOf(target: Locator): Promise<Size> {
   });
 }
 
-/** Measured in the page. */
 function measureOwnLine(node: Element): OwnLine {
   const stamp = node.querySelector<HTMLElement>("[data-courier-bubble-stamp]");
   const time = stamp?.querySelector("time") ?? null;
@@ -279,12 +285,13 @@ test("a message that fits exactly after the font loads loses Show more", async (
 }) => {
   const font = await holdFont(page);
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=widths&width=670`,
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=670&messageButtons=beside`,
     { waitUntil: "commit" },
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await page.addStyleTag({
     content:
       '[data-courier-stamp-text] { font-family: "Figtree Variable", monospace; }',
@@ -292,6 +299,9 @@ test("a message that fits exactly after the font loads loses Show more", async (
   const bubble = page
     .locator("[data-user-message-display]")
     .filter({ hasText: "btw its better" });
+  await expect(
+    bubble.getByRole("button", { name: "Message actions" }),
+  ).toBeAttached();
   const toggle = bubble.getByRole("button", { name: "Show more" });
   await expect(toggle).toBeVisible();
   const body = bubble.locator("[data-courier-stamp-text]");

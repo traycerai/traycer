@@ -6,7 +6,7 @@ import {
 import { Settings } from "@/components/settings/panels/__tests__/provider-landing-settings";
 import { watchedScope } from "@/components/settings/panels/__tests__/held-provider-list";
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { describe, it } from "vitest";
 
 setUpProviderLanding();
 
@@ -22,20 +22,14 @@ describe("an open row while the watched computer drops", () => {
     fireEvent.mouseDown(screen.getByRole("tab", { name: "Layout" }));
     fireEvent.mouseDown(screen.getByRole("tab", { name: /^Conversation/ }));
     fireEvent.click(within(minimap()).getByRole("button"));
-    expect(
-      within(minimap()).getByRole("radiogroup", { name: "Minimap side" }),
-    ).toBeTruthy();
+    within(minimap()).getByRole("radiogroup", { name: "Minimap side" });
 
     watched.scope = watchedScope("unreachable", null);
     view.rerender(<Settings first="appearance" />);
-    expect(
-      within(minimap()).getByRole("radiogroup", { name: "Minimap side" }),
-    ).toBeTruthy();
+    within(minimap()).getByRole("radiogroup", { name: "Minimap side" });
 
     watched.scope = watchedScope("ready", run.client);
     view.rerender(<Settings first="appearance" />);
-    expect(
-      within(minimap()).getByRole("radiogroup", { name: "Minimap side" }),
-    ).toBeTruthy();
+    within(minimap()).getByRole("radiogroup", { name: "Minimap side" });
   });
 });

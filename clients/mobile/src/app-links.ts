@@ -5,6 +5,10 @@ import {
   type AppLink,
   type WindowLink,
 } from "@traycer-clients/shared/platform/app-link";
+import {
+  PENDING_MOBILE_TASK_LINK,
+  parseTaskLink,
+} from "@traycer-clients/shared/platform/chat-link";
 import type { Disposable } from "@traycer-clients/shared/platform/uri-callback";
 
 /** Long enough to sign in first; a link nobody took by then is forgotten. */
@@ -19,6 +23,7 @@ interface OpenedRecord {
 
 function openedRecord(link: AppLink, url: string): OpenedRecord {
   switch (link.kind) {
+    case "taskLink":
     case "chatLink":
     case "connectorLink":
       // After the page reloads in a running app, Capacitor reports a URL this
@@ -57,24 +62,73 @@ export class MobileAppLinks {
     readonly opened: OpenedRecord;
     readonly until: number;
   } | null = null;
+  private lastOpen: AppLink["kind"] | null = null;
   private handler: ((link: ConnectorAppLink) => void) | null = null;
 
   constructor(
     private readonly scheme: string | null,
     private readonly open: (link: WindowLink) => void,
-  ) {}
+  ) {
+    // Android intentionally drops the original intent on activity restore.
+    // Only an invitation the GUI has yet to take may survive that rebuild.
+    if (scheme === null) return;
+    let pending: string | null;
+    try {
+      pending = window.localStorage.getItem(PENDING_MOBILE_TASK_LINK);
+    } catch {
+      return;
+    }
+    if (pending === null) return;
+    const separator = pending.indexOf(" ");
+    const expires = Number(pending.slice(0, separator));
+    const url = pending.slice(separator + 1);
+    const task = parseTaskLink(url, scheme);
+    if (task === null || !Number.isFinite(expires) || expires <= Date.now()) {
+      this.holdTask(null);
+      return;
+    }
+    const opened = openedRecord(task, url);
+    opened.storage.setItem(opened.key, opened.value);
+    open(task);
+  }
+
+  private holdTask(url: string | null): void {
+    try {
+      if (url === null)
+        window.localStorage.removeItem(PENDING_MOBILE_TASK_LINK);
+      else
+        window.localStorage.setItem(
+          PENDING_MOBILE_TASK_LINK,
+          `${Date.now() + HOLD_MS} ${url}`,
+        );
+    } catch {
+      // The running view can still take the press without storing it.
+    }
+  }
 
   /** Whether `url` was such a link; a launch opened before is not opened again. */
   offer(url: string, arrival: "launch" | "open"): boolean {
     const link = parseAppLink(url, this.scheme);
     if (link === null) return false;
+    // A slow launch read must not replace a later press.
+    if (arrival === "open") this.lastOpen = link.kind;
+    else if (
+      this.lastOpen !== null &&
+      (link.kind === "taskLink" || this.lastOpen === "taskLink")
+    )
+      return true;
     const opened = openedRecord(link, url);
     if (
       arrival === "launch" &&
       opened.storage.getItem(opened.key) === opened.value
     )
       return true;
-    if (link.kind === "chatLink" || link.kind === "connectorLink") {
+    this.holdTask(link.kind === "taskLink" ? url : null);
+    if (
+      link.kind === "chatLink" ||
+      link.kind === "taskLink" ||
+      link.kind === "connectorLink"
+    ) {
       opened.storage.setItem(opened.key, opened.value);
       this.open(link);
     } else if (this.handler === null) {

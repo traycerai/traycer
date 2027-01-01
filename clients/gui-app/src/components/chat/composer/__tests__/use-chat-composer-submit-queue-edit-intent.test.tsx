@@ -1,17 +1,9 @@
 /**
- * F1: canceling a queue edit during byte resolution could
- * submit into the WRONG destination and clear the restored draft. The
- * incarnation guard alone cannot catch this - `restoreQueuedEditDraft` swaps
- * the document via `replaceDraft` (which bumps `resetEpoch`), NOT by
- * recreating the editor. The fix captures the submit INTENT
- * `{ queueEditTargetId, resetEpoch }` at preparation start and re-checks both,
- * live, before the final send.
- *
- * `bumpResetEpoch` is the load-bearing distinction: `replaceDraft` (a
- * document REPLACEMENT - queue-edit cancel, failed-send restore) bumps it;
- * `setSnapshot` (an ordinary keystroke) does not. So this suite proves both
- * halves - the replacement invalidates, and plain typing still reaches the
- * live re-read unharmed.
+ * Submit preparation captures `{ queueEditTargetId, resetEpoch }` and
+ * re-checks both before sending: `replaceDraft` swaps the document without
+ * recreating the editor (bumping `resetEpoch`), whereas typing via
+ * `setSnapshot` bumps `revision` without changing `resetEpoch`. This lets
+ * typing reach the live re-read while cancellation invalidates the send.
  */
 import "../../../../../__tests__/test-browser-apis";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -107,6 +99,7 @@ function mutableFakeEditor(initial: JsonContent): {
       insertMentionAttachment: () => false,
       beginPathInsertion: () => null,
       removeImageAttachmentById: () => undefined,
+      changeAttachments: () => undefined,
       rewriteImageAttachmentHashById: () => false,
       insertDictatedText: () => undefined,
       insertPlainText: () => undefined,
@@ -324,6 +317,47 @@ describe("F1: queue-edit submit intent invalidation", () => {
     const atoms = collectImageAtoms(input.content);
     expect(atoms).toHaveLength(1);
     expect(typeof atoms[0]?.b64content).toBe("string");
+    expect(editor.clearCount).toBe(1);
+  });
+
+  it("rechecks and submits the same queued edit after typing during image preparation", async () => {
+    const taskId = "chat-queue-edit-typing-during-image-read";
+    let release: (() => void) | null = null;
+    resolveMocks.resolveDraftImageBytes.mockImplementation(() => {
+      if (release !== null) return Promise.resolve(IMAGE_BYTES);
+      return new Promise<Uint8Array | null>((resolve) => {
+        release = () => resolve(IMAGE_BYTES);
+      });
+    });
+    const editor = mutableFakeEditor(
+      docWithHashOnlyImage(IMAGE_HASH, "queued edit"),
+    );
+    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const { result } = mountSubmit(taskId, editor.handle, submit, {
+      queueEditTargetId: "Q",
+    });
+
+    act(() => result.current.submitDraft("enter"));
+
+    const typedDoc = docWithHashOnlyImage(IMAGE_HASH, "queued edit after read");
+    act(() => {
+      editor.setJSON(typedDoc);
+      useComposerDraftStore
+        .getState()
+        .setSnapshot(epic1Chat(taskId), typedDoc, {
+          from: 1,
+          to: 2,
+        });
+    });
+    await act(async () => {
+      release?.();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ contentText: "queued edit after read" }),
+    );
     expect(editor.clearCount).toBe(1);
   });
 });

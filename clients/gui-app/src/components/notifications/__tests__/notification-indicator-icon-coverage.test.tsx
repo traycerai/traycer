@@ -10,8 +10,6 @@ import type { AgentActivityCoverage } from "@/lib/agent-activity";
 import type { IndicatorRunningKind } from "@/components/notifications/notification-indicator-icon";
 
 /**
- * `AgentActivityCoverage` (lane 9 item 1), rendering half.
- *
  * The `"unserved"` arm renders the unknown glyph ONLY in the idle slot - the
  * one place a producer has said NOTHING - and every other tier a producer DID
  * report must still win over it. That precedence is the whole defect: folding

@@ -6,18 +6,8 @@ import {
 } from "@traycer-clients/shared/host-lifecycle";
 import { DOCTOR_ISSUE_CODES, type DoctorIssue } from "./issues";
 
-// The Linux half of doctor's run-state reading. The comment atop
-// `service/platforms/linux.ts` promised "Doctor surfaces the missing linger
-// as a warning" from the day linger became best-effort - but doctor had NO
-// Linux probes at all, and `service status` deliberately keys liveness off
-// pid metadata, never systemd. The result was a diagnostic dead end on the
-// platform with the most failure modes: a restart-looping unit read as
-// plain "stopped", a WSL box without systemd read as healthy-but-stopped,
-// and a disabled linger (host dies at logout) was invisible everywhere.
-//
-// Same philosophy as the launchd wedge probe: read the manager's ACTUAL
-// run state, report only on positive evidence, stay silent on healthy
-// machines.
+// Require positive evidence from systemd. PID metadata alone can hide a
+// restart loop, an unreachable manager or a host that dies at logout.
 
 const execFileAsync = promisify(execFile);
 
@@ -86,7 +76,6 @@ export interface LinuxSystemdProbeInput {
   readonly runner: SystemdProbeRunner;
 }
 
-/** Parse `systemctl show` `Key=Value` lines into a map. */
 function parseShowProperties(stdout: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const line of stdout.split("\n")) {
@@ -103,11 +92,8 @@ export async function probeLinuxSystemdHealth(
   const unit = `${input.labelId}.service`;
 
   // ---- user-manager reachability ----
-  // `systemctl --user` needs a per-user manager on a session bus. On WSL
-  // without systemd, in `sudo su` shells, or SSH sessions with no logind
-  // session, every lifecycle operation fails - and before this probe, in
-  // exactly the environments where things fail, doctor had nothing to say
-  // (install errors even steer users here).
+  // `systemctl --user` needs a session bus and a user manager. WSL without
+  // systemd, `sudo su` and SSH without logind can lack them.
   const reachability = await input.runner("systemctl", [
     "--user",
     "show",
@@ -177,10 +163,7 @@ export async function probeLinuxSystemdHealth(
         ? (props.get("ConditionResult") ?? "")
         : "";
 
-      // A unit that landed `failed` (start-limit hit) or is cycling
-      // `auto-restart` is the exact state `service status` reads as plain
-      // "stopped" - liveness there deliberately keys off pid metadata.
-      // This is where the truth surfaces.
+      // PID-based status can show a failed or restarting unit as stopped.
       if (activeState === "failed" || subState === "auto-restart") {
         issues.push({
           code: DOCTOR_ISSUE_CODES.SERVICE_UNIT_FAILED,

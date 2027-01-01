@@ -1,7 +1,14 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import { WindowsBridgeAuthSessionBridge } from "@/providers/windows-bridge-auth-session";
+import { listQueryRead } from "@/lib/list-reads";
+import { signInReadMeta } from "@/lib/auth/sign-in-moves";
+import { authQueryKeys } from "@/lib/query-keys";
 import type {
   AuthSessionSnapshot,
   LiveRevalidationOutcome,
@@ -34,7 +41,7 @@ vi.mock("@/lib/host/wake-reconnect", () => ({
   },
 }));
 
-const mockUseAuthService = vi.hoisted(() => vi.fn());
+const mockUseAuthService = vi.hoisted(() => vi.fn<() => object>());
 const mockUseHostDirectory = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/host", () => ({
   useAuthService: mockUseAuthService,
@@ -90,6 +97,7 @@ type AuthSessionSetResolution =
   | { readonly kind: "reject"; readonly cause: Error };
 
 interface AuthSessionBridgeTestHarness {
+  readonly queryClient: QueryClient;
   readonly emitInbound: (snapshot: DesktopAuthSessionSnapshot) => void;
   readonly emitOutbound: (snapshot: AuthSessionSnapshot) => void;
   readonly emitRevoked: (token: string, revocation: RevocationScope) => void;
@@ -290,6 +298,7 @@ function renderWithFakes(
   );
 
   return {
+    queryClient,
     get,
     ingest,
     ingestRevoked,
@@ -351,6 +360,46 @@ describe("<WindowsBridgeAuthSessionBridge />", () => {
   afterEach(() => {
     cleanup();
     toast.warning.mockClear();
+  });
+
+  it("re-asks a failed active registry query with registry retry attribution after acceptance", async ({
+    onTestFinished,
+  }) => {
+    const bridge = renderWithFakes(
+      { outcome: "accepted", credentialVersion: 0 },
+      {},
+    );
+    const reads: string[] = [];
+    const observer = new QueryObserver(bridge.queryClient, {
+      queryKey: authQueryKeys.registeredHosts(mockUseAuthService(), "u1"),
+      meta: { ...signInReadMeta("u1", null), listRead: "registry-query:timer" },
+      retry: false,
+      queryFn: (context) => {
+        reads.push(
+          listQueryRead(context.client, context.queryKey, context.meta),
+        );
+        return reads.length === 1
+          ? Promise.reject(new Error("registry refused"))
+          : Promise.resolve({ hosts: [] });
+      },
+    });
+    const failed = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    onTestFinished(
+      observer.subscribe((result) => {
+        if (result.isError) failed.resolve();
+        if (result.isSuccess) recovered.resolve();
+      }),
+    );
+    await failed.promise;
+    await act(async () => {
+      bridge.emitOutbound(SIGNED_IN_SNAPSHOT);
+      await recovered.promise;
+    });
+    expect(reads).toEqual([
+      "registry-query:cold-start",
+      "registry-query:retry",
+    ]);
   });
 
   it("asks main to drop its verification on a terminal verdict loss, without projecting a session transition", async () => {

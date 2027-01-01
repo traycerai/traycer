@@ -6,21 +6,9 @@ import {
 import { epicPinDispatchAdmitted } from "@/hooks/epic/use-epic-set-pinned-mutation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
-/**
- * `06641bf75` - the `unverified` local-home carve-out for `epic.setPinned`
- * dispatch.
- * `epicPinDispatchAdmitted` is admitted through
- * EITHER the local-home exemption (`isLocalHome` AND a `@1.1`-negotiated
- * host) OR a held cloud verdict - never through one conjunct alone. Every row
- * below matches the artifact's matrix; the `@1.0`/legacy-host rows exist
- * specifically so a suite covering only `isLocalHome: true` + `@1.1` cannot
- * be mistaken for one that tests `variables.isLocalHome` in isolation.
- *
- * Every row passes `hostId: null` - "no caller named a host" - so the second
- * argument is the host under test, exactly as when these rows were written. The
- * NAMED case is covered separately below: `hostId` now takes precedence over
- * that argument, and a matrix that never set it could not tell the difference.
- */
+// Without cloud authorization, pinning requires local home and a host that
+// negotiated epic.setPinned 1.1 support. Check the named host first, then
+// fall back to the window only if the caller named none.
 
 const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };
 const CONTEXT = { userId: "user-1", username: "U" };
@@ -144,10 +132,6 @@ describe("epicPinDispatchAdmitted", () => {
   });
 
   it("asks about the EPIC's host when the variables name one, not the window's", () => {
-    // The precedence the host fix introduces. The window's host has NOT
-    // negotiated `@1.1`; the epic's has. Before, the gate asked the window and
-    // refused a write the owning host would have served - and in the mirror
-    // arrangement below it ADMITTED one the owning host cannot.
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
     recordNegotiatedHostManifest(OWNING_HOST_ID, {
       "epic.setPinned": { major: 1, minor: 1 },
@@ -170,11 +154,7 @@ describe("epicPinDispatchAdmitted", () => {
   });
 
   it("refuses when the NAMED host is the one that cannot serve it", () => {
-    // The mirror, and the arrangement that was actually shipping: the window's
-    // host negotiated `@1.1` so the old gate admitted, while the epic lives on a
-    // host that did not - where the write falls through to a cloud arm for an
-    // epic with no cloud row. Naming the epic's host is what makes the gate ask
-    // about the machine that will run the resolver.
+    // A legacy host falls through to cloud, where a local epic has no row.
     useAuthStore.getState().setUnverifiedSession(PROFILE, CONTEXT);
     recordNegotiatedHostManifest(OWNING_HOST_ID, {
       "epic.setPinned": { major: 1, minor: 0 },

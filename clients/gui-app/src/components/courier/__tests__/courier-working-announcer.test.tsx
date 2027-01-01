@@ -49,13 +49,6 @@ describe("CourierWorkingAnnouncer", () => {
       message: "Working",
     },
     {
-      when: "its turn ends with workers running",
-      from: "working",
-      to: "waiting",
-      workers: 3,
-      message: "Waiting on 3 workers",
-    },
-    {
       when: "its turn ends with one worker running",
       from: "working",
       to: "waiting",

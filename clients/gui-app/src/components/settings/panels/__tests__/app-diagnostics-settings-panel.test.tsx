@@ -32,7 +32,7 @@ import type {
 } from "@/lib/windows/types";
 import type { DesktopJsHeapBreakdown } from "@/lib/resources/desktop-app-resource-usage";
 import { formatMemoryBytes } from "@/lib/resources/format-resource-usage";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { toast } from "sonner";
@@ -187,6 +187,20 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
     expect(
       screen.getByText("Recent logs are only available on the desktop app."),
     ).toBeTruthy();
+  });
+
+  it("says on the website, in one sentence, that diagnostics are on desktop", () => {
+    setWebApp(true);
+    try {
+      renderPanel(makeHost(null));
+
+      expect(
+        screen.getByTestId("app-diagnostics-unavailable").textContent,
+      ).toBe("App diagnostics are available on the desktop app.");
+      expect(screen.queryByRole("heading", { name: "Memory" })).toBeNull();
+    } finally {
+      setWebApp(false);
+    }
   });
 
   describe("installed mobile app", () => {
@@ -771,9 +785,7 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
     });
   });
 
-  // Both groups render in every shell — with their own "only on desktop"
-  // line when a bridge is missing — so the search index offers them always.
-  // Both ends: a bridge-dependent anchor would fail the absent case.
+  // Desktop and browser keep search targets even when bridges are absent.
   it("matches the search index with every bridge absent", () => {
     const host = makeHost(null);
     renderPanel(host);
@@ -784,6 +796,7 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
         runnerHost: host,
         featureSettings: null,
         mobileApp: false,
+        webApp: false,
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,
@@ -807,6 +820,7 @@ describe("<AppDiagnosticsSettingsPanel />", () => {
         runnerHost: host,
         featureSettings: null,
         mobileApp: false,
+        webApp: false,
         phoneLayout: false,
         soundtrackOffered: false,
         soundtrackRecordingOffered: false,

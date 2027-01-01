@@ -17,11 +17,13 @@ import {
   awaitedAttachedComment,
   clearCommentEditorRegistryForTests,
   countTurn,
+  endLookUpsOf,
   finishAttachedComment,
   isStillAt,
   requestAttachedCommentReveal,
   requestCommentThreadAnchorReveal,
   registerCommentEditor,
+  startAttachedCommentLookUp,
   type AttachedBoardReveal,
   type AttachedCommentPlace,
   watchReader,
@@ -30,9 +32,11 @@ import { textSelection } from "@/components/canvas-artifact/__tests__/canvas-edi
 import { useCanvasSelectionStore } from "@/components/canvas-artifact/canvas-selection-store";
 import {
   personChoosesTile,
+  canvasOfTiles,
   showTiles,
   TEST_PANE_ID,
 } from "@/lib/comments/__tests__/comment-tile-test-support";
+import * as mobileLayoutForm from "@/hooks/ui/use-mobile-layout-form";
 import type { ChatPlacementAuthority } from "@/lib/chats/chat-placement-authority";
 import { executeTileOpen } from "@/lib/canvas/tile-open/execute-tile-open";
 import type { TileOpenPlan } from "@/lib/canvas/tile-open/intent";
@@ -44,6 +48,10 @@ import type { NestedFocusTarget } from "@/lib/epic-nested-focus-route";
 import { observeNestedFocusTraversals } from "@/lib/nested-focus-history-traversal";
 import { resetNestedFocusNavigationIntentsForTests } from "@/lib/nested-focus-navigation-intent";
 import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store";
+import {
+  group,
+  pane,
+} from "@/stores/epics/canvas/__tests__/canvas-test-fixtures";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
 
@@ -809,6 +817,16 @@ describe("requestAttachedCommentReveal", () => {
   }
 
   const awaitedInA = () => awaitedAttachedComment(ARTIFACT_PLACE, "A");
+  const lookUp = (within: ReadonlyArray<AbortSignal>) =>
+    startAttachedCommentLookUp(
+      {
+        epicId: EPIC,
+        viewTabId: VIEW,
+        artifactId: ARTIFACT,
+        annotationId: "comment-a",
+      },
+      within,
+    );
 
   it("asks only the named tile's surface once it is on screen, until it no longer waits", () => {
     requestAttachedCommentReveal(PLACE, ON_ELEMENT);
@@ -1020,4 +1038,252 @@ describe("requestAttachedCommentReveal", () => {
       expect(isStillAt(earlier)).toBe(isStillThere);
     },
   );
+
+  const showSecond = (instanceId: string): void =>
+    useEpicCanvasStore
+      .getState()
+      .setMobileSecondaryTile(VIEW, { instanceId, transient: false });
+  const closeSecond = (): void =>
+    useEpicCanvasStore.getState().setMobileSecondaryTile(VIEW, null);
+  const closeTile = (paneId: string, tileInstanceId: string): void =>
+    useEpicCanvasStore.getState().closeCanvasTab(VIEW, paneId, tileInstanceId);
+
+  /** A tile behind the one in front, which is the looked-up artifact's own. */
+  function giveTheArtifactItsTile(): void {
+    useEpicCanvasStore.setState((state) => {
+      const canvas = canvasOfTiles(["A", "own"], "A");
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [VIEW]: {
+            ...canvas,
+            tilesByInstanceId: {
+              ...canvas.tilesByInstanceId,
+              own: {
+                id: ARTIFACT,
+                instanceId: "own",
+                type: "spec",
+                name: "own",
+                hostId: "host-test",
+              },
+            },
+          },
+        },
+      };
+    });
+  }
+
+  /** A side pane beside the chat's, showing C with D behind it. */
+  function giveTheViewASidePane(): void {
+    useEpicCanvasStore.setState((state) => {
+      const canvas = canvasOfTiles(["A", "C", "D"], "A");
+      return {
+        canvasByTabId: {
+          ...state.canvasByTabId,
+          [VIEW]: {
+            ...canvas,
+            root: group("comment-test-group", "horizontal", [
+              pane(TEST_PANE_ID, ["A"]),
+              { ...pane("side-pane", ["C", "D"]), role: "threads" },
+            ]),
+          },
+        },
+      };
+    });
+  }
+
+  it.each<{
+    readonly since: string;
+    /** What is on screen at the press, beyond tiles A and B with A in front. */
+    readonly before: () => void;
+    readonly run: (cover: AbortController) => void;
+    readonly ended: boolean;
+  }>([
+    {
+      since: "nothing",
+      before: () => undefined,
+      run: () => undefined,
+      ended: false,
+    },
+    {
+      since: "this tile chosen again",
+      before: () => undefined,
+      run: () => personChoosesTile(EPIC, VIEW, "A"),
+      ended: false,
+    },
+    {
+      since: "a look-up in another task",
+      before: () => undefined,
+      run: () =>
+        startAttachedCommentLookUp(
+          {
+            epicId: "epic-b",
+            viewTabId: "view-b",
+            artifactId: ARTIFACT,
+            annotationId: "comment-b",
+          },
+          [],
+        ),
+      ended: false,
+    },
+    {
+      since: "another comment pressed",
+      before: () => undefined,
+      run: () => lookUp([]),
+      ended: true,
+    },
+    {
+      since: "another comment opened at once",
+      before: () => undefined,
+      run: () => requestAttachedCommentReveal(PLACE, ON_BOARD),
+      ended: true,
+    },
+    {
+      since: "a thread opened",
+      before: () => undefined,
+      run: () => activate("thread-b"),
+      ended: true,
+    },
+    {
+      since: "another tile chosen",
+      before: () => undefined,
+      run: () => personChoosesTile(EPIC, VIEW, "B"),
+      ended: true,
+    },
+    {
+      since: "another task in front",
+      before: () => undefined,
+      run: () => useEpicCanvasStore.setState({ activeTabId: "view-b" }),
+      ended: true,
+    },
+    {
+      since: "a pick on a canvas",
+      before: () => undefined,
+      run: personPicksOnACanvas,
+      ended: true,
+    },
+    {
+      since: "the phone's second tile closed",
+      before: () => showSecond("B"),
+      run: closeSecond,
+      ended: true,
+    },
+    {
+      since: "another document on the phone's second side",
+      before: () => {
+        showTiles(VIEW, ["A", "B", "C"], "A");
+        showSecond("B");
+      },
+      run: () => showSecond("C"),
+      ended: true,
+    },
+    {
+      since: "a second tile opened where there was none",
+      before: () => undefined,
+      run: () => showSecond("B"),
+      ended: true,
+    },
+    {
+      since: "the tile it was pressed in closed by no choice of the person's",
+      before: () => undefined,
+      run: () => closeTile(TEST_PANE_ID, "A"),
+      ended: true,
+    },
+    {
+      since: "the artifact's own tile closed behind the one in front",
+      before: giveTheArtifactItsTile,
+      run: () => closeTile(TEST_PANE_ID, "own"),
+      ended: true,
+    },
+    {
+      since: "the tile the side pane shows closed",
+      before: giveTheViewASidePane,
+      run: () => closeTile("side-pane", "C"),
+      ended: true,
+    },
+    {
+      since: "a tile that has nothing to do with it closed",
+      before: () => undefined,
+      run: () => closeTile(TEST_PANE_ID, "B"),
+      ended: false,
+    },
+    {
+      since: "a tile behind the side pane's shown one closed",
+      before: giveTheViewASidePane,
+      run: () => closeTile("side-pane", "D"),
+      ended: false,
+    },
+    {
+      since: "the phone turned, so that two tiles no longer fit",
+      before: () => {
+        vi.spyOn(mobileLayoutForm, "readMobileTwoTilesFit").mockReturnValue(
+          true,
+        );
+        showSecond("B");
+      },
+      run: () => {
+        vi.mocked(mobileLayoutForm.readMobileTwoTilesFit).mockReturnValue(
+          false,
+        );
+        // The registry looks again at any change of the canvas.
+        useEpicCanvasStore.setState({});
+      },
+      ended: false,
+    },
+    {
+      since: "what it was pressed in closed",
+      before: () => undefined,
+      run: (cover) => cover.abort(),
+      ended: true,
+    },
+    {
+      since: "its comment taken off",
+      before: () => undefined,
+      run: () => endLookUpsOf(new Set(["comment-a"])),
+      ended: true,
+    },
+    {
+      since: "another comment taken off",
+      before: () => undefined,
+      run: () => endLookUpsOf(new Set(["comment-b"])),
+      ended: false,
+    },
+  ])("ends a look-up after $since: $ended", ({ before, run, ended }) => {
+    before();
+    const cover = new AbortController();
+    const { signal } = lookUp([cover.signal]);
+    expect(signal.aborted).toBe(false);
+
+    run(cover);
+
+    expect(signal.aborted).toBe(ended);
+  });
+
+  it("ends a look-up when the thread open at the press is closed", () => {
+    activate("thread-a");
+    const { signal } = lookUp([]);
+
+    activate(null);
+
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("keeps the newer look-up when the older one finishes", () => {
+    const earlier = lookUp([]);
+    const later = lookUp([]);
+
+    earlier.finish();
+
+    expect(later.signal.aborted).toBe(false);
+  });
+
+  it("ends a reveal that still waits when a look-up starts", () => {
+    requestAttachedCommentReveal(PLACE, ON_BOARD);
+
+    lookUp([]);
+
+    expect(
+      attachedSurface("A", true, "shown").revealAttached,
+    ).not.toHaveBeenCalled();
+  });
 });

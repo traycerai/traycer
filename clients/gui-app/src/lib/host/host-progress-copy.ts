@@ -99,9 +99,7 @@ export function hostProgressShortLabel(
  *
  * MB/GB, not MiB/GiB: the divisor stays binary because that is what every
  * transfer actually counts, but the LABEL is the one people read on a download
- * elsewhere in the product. Settings previously said MiB, which is correct and
- * is not the register the rest of this app speaks in; one table means one
- * answer, and this is it.
+ * elsewhere in the product.
  */
 export function formatHostProgressBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;

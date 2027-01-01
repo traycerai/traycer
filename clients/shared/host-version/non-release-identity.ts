@@ -37,11 +37,9 @@ export const LOCAL_BUILD_VERSION = "0.0.0-local";
  * under `make dev-desktop` / `bun run dev` is this bare placeholder - not the
  * `-local` sentinel the bundled CLI and the GUI stamp on themselves. It is
  * valid SemVer and sorts below every floor, so a fence that recognised only
- * {@link LOCAL_BUILD_VERSION} refused every source Desktop as
- * `desktop-below-floor` the moment it had to create an activation attempt
- * (Codex, traycerai/traycer#1773 round 8). Recognised here, beside the other
- * two, so the fence reads it through `nonReleaseIdentityKind` rather than
- * special-casing the string.
+ * {@link LOCAL_BUILD_VERSION} would refuse a source Desktop as
+ * `desktop-below-floor` during activation. Classify both placeholders
+ * through `nonReleaseIdentityKind`.
  *
  * Scope: this names a DESKTOP identity. The CLI's client floor
  * (`registry/client-floor.ts`) compares against `LOCAL_CLI_VERSION` by name

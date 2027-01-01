@@ -264,9 +264,7 @@ describe("a step to a change that is not drawn yet", () => {
 
     await user.click(next);
 
-    expect(
-      await within(review).findByText("Loading the next change"),
-    ).toBeTruthy();
+    await within(review).findByText("Loading the next change");
     expect(screen.getByRole("dialog", { name: "alpha" })).toBe(review);
     expect(within(review).getByText("alpha-w")).toBeTruthy();
     expect(within(review).getByText("1 of 3")).toBeTruthy();
@@ -302,9 +300,7 @@ describe("a step to a change that is not drawn yet", () => {
     await waitFor(() => {
       expect(needsApprovalNames()).toEqual(["beta", "gamma"]);
     });
-    expect(
-      await within(review).findByText("Loading the next change"),
-    ).toBeTruthy();
+    await within(review).findByText("Loading the next change");
     expect(screen.getByRole("dialog", { name: "alpha" })).toBe(review);
     expect(within(review).getByText("alpha-w")).toBeTruthy();
     await expectNothingDecides(user, review, shell, 1);
@@ -327,9 +323,7 @@ describe("a step to a change that is not drawn yet", () => {
     await user.click(stepButton(review, "Next change"));
 
     expect(await screen.findByRole("dialog", { name: "beta" })).toBe(review);
-    expect(
-      await within(review).findByRole("button", { name: "Retry" }),
-    ).toBeTruthy();
+    await within(review).findByRole("button", { name: "Retry" });
     expect(within(review).getByText("2 of 3")).toBeTruthy();
     expect(within(review).queryByText("alpha-w")).toBeNull();
   });

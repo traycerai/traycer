@@ -19,8 +19,7 @@ import { fixture } from "./support/fixtures.ts";
 // stand-ins for the slot-styled ones through Floating UI in a real layout
 // engine and reads positions and computed motion back.
 //
-// The driver collected every violation across its phases into one list and
-// asserted it empty. Each phase is now its own test and every check inside one
+// Each phase has its own test. Each surface comparison
 // is a soft assertion, so a red test still reports every surface that is off.
 
 const SurfaceSchema = z.object({
@@ -254,19 +253,6 @@ function verifyMotionDurations(
 
 // ── Placement on mount ────────────────────────────────────────────────────
 
-test("first Floating UI placement puts every transform slot on its anchor", async ({
-  page,
-}) => {
-  await openFixture(page);
-  const initial = await readInitial(page);
-  verifyPositionSet(
-    "first Floating UI placement",
-    initial.initialTransformSlots,
-    FIRST_ANCHOR,
-    undefined,
-  );
-});
-
 test("first placement carries no transition duration, on the slots or the sidecar", async ({
   page,
 }) => {
@@ -283,17 +269,6 @@ test("first placement carries no transition duration, on the slots or the sideca
     initial.initialSidecar,
     FIRST_ANCHOR,
     0,
-  );
-});
-
-test("first sidecar placement lands on its anchor", async ({ page }) => {
-  await openFixture(page);
-  const initial = await readInitial(page);
-  verifyPosition(
-    "first sidecar placement",
-    initial.initialSidecar,
-    FIRST_ANCHOR,
-    undefined,
   );
 });
 

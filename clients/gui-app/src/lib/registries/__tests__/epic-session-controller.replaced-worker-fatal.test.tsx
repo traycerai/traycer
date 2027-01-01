@@ -5,10 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, waitFor } from "@testing-library/react";
-import {
-  getEpicSessionController,
-  type EpicSessionController,
-} from "@/lib/registries/epic-session-controller";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   __setEpicRuntimeWorkerFactoryForTests,
@@ -30,23 +27,14 @@ import { resetFakeDurableStreamTransports } from "@/lib/host/test-support/fake-d
 import { __resetEpicParkingForTests } from "@/lib/epics/epic-parking";
 import { isEpicSessionHandleDead } from "@/stores/epics/open-epic/session-registry";
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
-import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 
 const NAME = "replaced-worker-fatal";
 const EPIC_ID = `epic-${NAME}`;
 const TAB_ID = `tab-${NAME}`;
 
-interface RepointedTab {
-  readonly controller: EpicSessionController;
-  readonly retained: OpenEpicStoreHandle;
-  readonly mounted: OpenEpicStoreHandle;
-  faultRetained(): void;
-  faultMounted(): void;
-}
-
 /** A ready tab failover preserves an unsynced edit on the outgoing session. */
-async function openRepointedDirtyTab(): Promise<RepointedTab> {
+async function openRepointedDirtyTab() {
   const scenario = await openProofScenario({
     name: NAME,
     openedByApp: new Map(),
@@ -124,7 +112,6 @@ describe("a runtime worker fatal after the task fails over", () => {
 
     tab.faultRetained();
 
-    // The fatal reached the retained session.
     expect(isEpicSessionHandleDead(tab.retained)).toBe(true);
     expect(__getOpenEpicRegistryForTests().peek(EPIC_ID)).toBe(tab.mounted);
     expect(

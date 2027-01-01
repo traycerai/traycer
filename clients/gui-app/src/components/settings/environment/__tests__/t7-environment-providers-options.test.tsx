@@ -864,7 +864,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       ]);
     });
 
-    // Claude Code Permissions vs non-Claude read-only Permissions.
     await userEvent.click(screen.getByRole("tab", { name: "Permissions" }));
     expect(screen.getByTestId("provider-auto-judge-help").textContent).toBe(
       "Uses Traycer's judge and your rules from Permissions.",

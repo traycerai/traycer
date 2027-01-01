@@ -105,7 +105,6 @@ const TEAM_ROW: ReleasedSignOnRow = {
   sandbox: null,
 };
 
-// Every case holds a host-only token, so no mint is ever asked for.
 const NO_MINTS = trackHostTokenMints(
   {
     current: () => null,
@@ -4877,7 +4876,6 @@ describe("released personal host, local stream", () => {
       },
     ];
 
-    /** One stream, opened, then refused once as expired; the refusal's answer is settled. */
     async function refuseOnce(
       outcome: (typeof REFUSED_OUTCOMES)[number],
     ): Promise<{

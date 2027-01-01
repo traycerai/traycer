@@ -54,13 +54,8 @@ import {
 import type { RuntimeWorkerLike } from "@/stores/epics/open-epic/runtime/worker/spawn-epic-runtime-worker";
 
 /**
- * Successor to `epic-shell-cost-badge.test.tsx` (whose regression
- * coverage this replaces): the AMBIENT badge is gone by design, so
- * its "renders a stuck-pending query self-heals via poll" scenario no
- * longer has a subject. What survives is the mount-composition discipline
- * that test existed to prove - a real `<EpicSessionProvider>` tree over a real
- * `HostClient` + `MockHostMessenger`, not a module-mocked substitute - now
- * applied to the numberless entry point and the dialog it opens on demand.
+ * Exercise on-demand usage reads through TestEpicSessionTab and a real
+ * HostClient with MockHostMessenger, from the entry point to its dialog.
  */
 
 const HOST_ID = mockLocalHostEntry.hostId;
@@ -204,7 +199,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return {
     ...actual,
     useHostClient: () => liveHostClient,
-    // The SPINE, a separate export.
     useHostRuntimeClient: () => liveHostClient,
     useHostBinding: () => ({ hostClient: liveHostClient }),
     useAuthService: () => authService,
@@ -227,11 +221,8 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => effectiveHostId.current,
 }));
 
-// Threw until the stream-factory override was deleted and `EpicSessionProvider`
-// started opening its transport unconditionally; the throw was safe only while
-// that branch made the opener unreachable. The fake supplies "no socket in
-// tests" instead - this suite's real subject is the host RPC round trip, and
-// the session's stream is driven at the WORKER seam below.
+// The session handle factory always opens transport. Fake the opener
+// to avoid real sockets while the worker factory drives the stream.
 vi.mock("@/lib/host/use-durable-stream-transport", async () => {
   const { fakeDurableStreamTransports } =
     await import("@/lib/host/test-support/fake-durable-stream-transport");

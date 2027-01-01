@@ -119,7 +119,7 @@ test("End, Shift+End, and line-boundary selection work when peer carets sit at c
   });
   expect(modified).toEqual({ text: LINE_ONE, collapsed: false });
 
-  // 4. Two peers stacked at column 0: End and Shift+End still reach line end cleanly.
+  // 4. End with two peers stacked at column 0.
   await setPeer(page, 1, 1, 0);
   await expect(carets).toHaveCount(2);
   await target.click({ position: { x: 5, y: 8 } });

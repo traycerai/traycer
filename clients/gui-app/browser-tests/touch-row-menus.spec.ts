@@ -257,7 +257,7 @@ test.describe("coarse pointer rows", () => {
         const point = points.at(pointIndex);
         if (point === undefined) throw new Error("tap point is missing");
         const pageNow = await page.evaluate(() => Date.now());
-        await page.clock.pauseAt(pageNow + 100);
+        await page.clock.pauseAt(pageNow + 5_000);
         const cdp = await touchStartAt(page, point);
         await page.clock.runFor(600);
         await cdp.send("Input.dispatchTouchEvent", {

@@ -52,15 +52,10 @@ import { useArrangementValue } from "@/lib/layout-overrides";
  * click back. "Shown" is the saved value, the same input the layout form
  * reads (`railPanelLockReason`, T3), so the two never allow different things.
  *
- * It lives in a module of its own because BOTH rails draw it (L-144): the real
- * sidebar, and the sample workspace's rail, which is the one the user
- * right-clicks while customizing (L-87). Every item here writes the layout
- * store through `rail-view.ts`, which records the write as a GESTURE exactly
- * as a quick verb does - so inside a session a hide made here is an Undo step
- * and a "Discard changes" takes it back (L-18, L-150(1)), and at rest the
- * recording is a pass-through. What the sample has none of is the app
- * behaviour BESIDE the menu (switching the active panel), and that was never
- * in here.
+ * Both real and sample rails use this menu. Layout writes go through
+ * rail-view.ts so customization records gestures for Undo and Discard.
+ * Outside customization, writes pass through. Switching the active panel
+ * belongs to the real sidebar.
  */
 export function RailContextMenuContent(props: {
   readonly context: LeftPanelAvailabilityContext;

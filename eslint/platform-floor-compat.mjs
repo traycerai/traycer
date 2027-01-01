@@ -28,16 +28,29 @@ const GUARDED = [
   // before building either where `AudioEncoder` is undefined.
   "AudioEncoder",
   "AudioData",
+  // `gui-app/src/lib/simulator-view/simulator-stream-controller.ts` asks
+  // `isWebCodecsSupported` before it builds a decoder.
+  "VideoDecoder",
+  "VideoDecoder.isConfigSupported",
+  "EncodedVideoChunk",
+  // `web/src/web-notifications.ts`: an iPhone's Safari has no `Notification` in
+  // a tab. It calls this inside a `try` that answers "unsupported".
+  "Notification.requestPermission",
+  // `gui-app/src/lib/sandbox/page-finder.ts` asks for `Highlight` before it
+  // paints a hit; Firefox has neither before 140.
+  "Highlight",
+  "CSS.highlights",
 ];
 
-// The four browserslist names the floor's two values stand for: Safari and
-// iOS Safari at the iOS floor, Chrome and Android Chrome (the WebView) at the
-// Android one.
+// The browserslist names the floor's values stand for: Safari and iOS Safari
+// at the iOS floor, Chrome and Android Chrome (the WebView) at the Android
+// one, and Firefox, which only the website runs in.
 const FLOOR_BROWSERS = [
   `safari ${platformFloor.ios}`,
   `ios_saf ${platformFloor.ios}`,
   `chrome ${platformFloor.androidWebView}`,
   `and_chr ${platformFloor.androidWebView}`,
+  `firefox ${platformFloor.firefox}`,
 ];
 
 const settings = {

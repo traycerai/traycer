@@ -1,0 +1,51 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index c9f68d6af9b70d4d32eeb901d79c15ff2d2fd782..e476eb793759f9d46b784ade33728f3ce48c6bd2 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -70,8 +70,9 @@ const CodeBlock = _tiptap_core.Node.create({
+ 	},
+ 	markdownTokenName: "code",
+ 	parseMarkdown: (token, helpers) => {
+-		var _token$raw, _token$raw2;
+-		if (((_token$raw = token.raw) === null || _token$raw === void 0 ? void 0 : _token$raw.startsWith("```")) === false && ((_token$raw2 = token.raw) === null || _token$raw2 === void 0 ? void 0 : _token$raw2.startsWith("~~~")) === false && token.codeBlockStyle !== "indented") return [];
++		var _token$raw;
++		const fence = (_token$raw = token.raw) === null || _token$raw === void 0 ? void 0 : _token$raw.replace(/^ {1,3}/, "");
++		if ((fence === null || fence === void 0 ? void 0 : fence.startsWith("```")) === false && (fence === null || fence === void 0 ? void 0 : fence.startsWith("~~~")) === false && token.codeBlockStyle !== "indented") return [];
+ 		return helpers.createNode("codeBlock", { language: token.lang || null }, token.text ? [helpers.createTextNode(token.text)] : []);
+ 	},
+ 	renderMarkdown: (node, h) => {
+diff --git a/dist/index.js b/dist/index.js
+index 2c000958baa110e567b5b0fc5fe0611d5572b87a..bcdd22ad2d4ddba061d35eecdfb581deb940310c 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -66,8 +66,9 @@ const CodeBlock = Node.create({
+ 	},
+ 	markdownTokenName: "code",
+ 	parseMarkdown: (token, helpers) => {
+-		var _token$raw, _token$raw2;
+-		if (((_token$raw = token.raw) === null || _token$raw === void 0 ? void 0 : _token$raw.startsWith("```")) === false && ((_token$raw2 = token.raw) === null || _token$raw2 === void 0 ? void 0 : _token$raw2.startsWith("~~~")) === false && token.codeBlockStyle !== "indented") return [];
++		var _token$raw;
++		const fence = (_token$raw = token.raw) === null || _token$raw === void 0 ? void 0 : _token$raw.replace(/^ {1,3}/, "");
++		if ((fence === null || fence === void 0 ? void 0 : fence.startsWith("```")) === false && (fence === null || fence === void 0 ? void 0 : fence.startsWith("~~~")) === false && token.codeBlockStyle !== "indented") return [];
+ 		return helpers.createNode("codeBlock", { language: token.lang || null }, token.text ? [helpers.createTextNode(token.text)] : []);
+ 	},
+ 	renderMarkdown: (node, h) => {
+diff --git a/src/code-block.ts b/src/code-block.ts
+index 439cb1ddae0bf5acfda68acd27f94b71b811fc5e..9532f4313d4ffeadb78579d41e7fcbf3a76e768e 100644
+--- a/src/code-block.ts
++++ b/src/code-block.ts
+@@ -163,9 +163,12 @@ export const CodeBlock = Node.create<CodeBlockOptions>({
+   markdownTokenName: 'code',
+ 
+   parseMarkdown: (token, helpers) => {
++    // A fence may be indented up to 3 spaces; marked already strips that
++    // indent from the code it reads, so only the opener check needs it.
++    const fence = token.raw?.replace(/^ {1,3}/, '')
+     if (
+-      token.raw?.startsWith('```') === false &&
+-      token.raw?.startsWith('~~~') === false &&
++      fence?.startsWith('```') === false &&
++      fence?.startsWith('~~~') === false &&
+       token.codeBlockStyle !== 'indented'
+     ) {
+       return []

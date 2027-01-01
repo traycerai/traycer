@@ -7,9 +7,6 @@ import {
 import { useDeletedArtifactKindSupport } from "../use-deleted-artifact-kind-support";
 import { useDeletedArtifactsAvailable } from "../use-deleted-artifacts-available";
 
-/*
- * The hooks read the host's real negotiated manifest; nothing here mocks the capability lookup.
- */
 const HOST = "host-a";
 const V2 = { major: 2, minor: 0 };
 const V1 = { major: 1, minor: 0 };

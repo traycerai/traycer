@@ -110,7 +110,6 @@ type SkillMarks = {
   } | null;
 };
 
-/** One in-use copy over the list. */
 export function SkillDialog(props: {
   /** The page's environment: in Personal a team's skill says whose it is. */
   readonly environment: SkillsPickEnvironment;
@@ -127,7 +126,6 @@ export function SkillDialog(props: {
   readonly deleted: boolean;
   /** Opened again by closing the review of what waits on it, whose button gets the keyboard back. */
   readonly afterReview: boolean;
-  /** Whether text was typed that is not saved. */
   readonly onUnsaved: (unsaved: boolean) => void;
   readonly discardRequest: {
     readonly cancel: () => void;
@@ -171,6 +169,12 @@ export function SkillDialog(props: {
     } else go();
   };
   const review = (change: WaitingChange) => leave(() => props.onReview(change));
+  const beforeDelete = (ask: () => void) =>
+    leave(() => {
+      setLeaves(null);
+      if (unsaved) editing?.onDiscard();
+      ask();
+    });
   const drawText = (path: string, text: string | null) => {
     if (editing !== null)
       return <EditableSkillFile path={path} text={text} editing={editing} />;
@@ -217,6 +221,7 @@ export function SkillDialog(props: {
                 environment={environment}
                 bot={props.bot}
                 skill={skill}
+                beforeDelete={beforeDelete}
                 onDeleted={props.onClose}
               />
             </>
@@ -331,7 +336,6 @@ function whileChangeWaits(skill: SkillWithCopy): string | null {
   return skill.waiting.length > 0 ? UNAVAILABLE_WHILE_WAITING : null;
 }
 
-/** Marks beside an opened skill's name: source chip, Edited here, and derivation link. */
 function copyMarks(
   skill: SkillWithCopy,
   environment: SkillsPickEnvironment,
@@ -437,10 +441,8 @@ function DeletedLine(props: {
 }
 
 /**
- * An opened skill: its name and marks with `controls` beside them, what is
- * open on it as `lines` under them, and its Skill and History tabs, showing
- * History first when `opensOnHistory`; one with no `history` has no tab for
- * it.
+ * Show History first when requested. Omit its tab if no history was
+ * supplied.
  */
 export function SkillDialogFrame(props: {
   /** The skill's row in the table under it, which gets the keyboard back; null for one without. */

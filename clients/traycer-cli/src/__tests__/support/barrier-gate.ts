@@ -2,10 +2,7 @@ import { expect } from "vitest";
 
 /**
  * A promise a test resolves by hand, for holding an installer barrier open.
- *
- * Lives outside a `*.test.ts` name on purpose: the workspace's vitest
- * `include` is `src/**‍/__tests__/**‍/*.test.ts`, so this file is importable
- * from tests without being collected as one.
+ * Keep this helper outside the *.test.ts discovery pattern.
  */
 export interface BarrierGate {
   readonly promise: Promise<void>;

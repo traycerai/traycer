@@ -1,16 +1,6 @@
-/**
- * The transcript's copy for a turn a SANDBOX refused or paused, keyed by the
- * error block's typed code. One table, code to copy. The brokered-egress
- * refusals (a missing grant, a stale authorization, an offline connector, ...)
- * are not repeated here: their rows live in the egress table the sandbox card
- * also reads (`sandbox-egress-refusal-copy.ts`) and are looked up there.
- *
- * These are the host's `RPC_ERROR_CODES` spellings (`SANDBOX_FROZEN`, ...),
- * which the host stamps on the error event's `code` and also leads its
- * message with (`SANDBOX_FROZEN: sandbox host '...': ...`). The row matches
- * the code first and the message prefix only when the block carries no code,
- * so an error raised from a typed host error renders the same either way.
- */
+// Prefer the host's typed error code. Only fall back to the message
+// prefix when the code is missing or empty. Share brokered egress copy
+// with the sandbox card.
 import { SANDBOX_EGRESS_REFUSAL_CODES } from "@traycer/protocol/host/sandbox-egress";
 import {
   NO_EGRESS_REFUSAL_SUBJECT,
@@ -115,10 +105,8 @@ export function sandboxRefusalCopyFor(
 }
 
 /**
- * A brokered-egress refusal that ended a turn. The copy is the egress table's
- * own row, so the transcript and the sandbox card say the same thing about one
- * code. An error block names no secret, host or protocol of its own; the
- * host's message does, and is shown as the detail.
+ * Show the host message as detail when present. It may name the affected
+ * secret, host or protocol.
  */
 function egressRefusalCopyOf(
   code: string,

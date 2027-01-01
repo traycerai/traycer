@@ -7,14 +7,9 @@
  * that point finds nothing. `applyComposerHostDocument` later bumps
  * `resetEpoch` and `useChatComposerDraft`'s own reset bridge installs the
  * document via `syncContent`, which deliberately emits no document-change
- * callback - so readiness never fires again on its own. A legacy inline image
- * arriving that way started no rewrite job at all.
- *
- * The first version of this file re-declared the effect body inside its own
- * harness. That proved only that the COPY worked: it stayed green with
- * `chat-composer.tsx`'s effect deleted, and it had already drifted by a key
- * (epoch-only, where production keys the editor-instance/epoch PAIR). The
- * effect is a real exported hook now, and this calls it.
+ * callback. Use the production hook so the test catches a missing
+ * effect or a key that omits the editor instance or reset epoch.
+ * Otherwise a late inline image can miss its rewrite job.
  *
  * What is still a stand-in, and deliberately: the surrounding component. The
  * hook is mounted beside the REAL `useChatComposerDraft` (so the real reset
@@ -89,8 +84,7 @@ interface HarnessProps {
 /**
  * Mounts the production hook in the same order `chat-composer.tsx` does:
  * `useChatComposerDraft` first, then `useComposerPendingImageIngest`, then
- * `useComposerReingestOnReplacement`. The effect body itself is NOT restated
- * here - that is the whole point of this file's second version.
+ * `useComposerReingestOnReplacement`.
  */
 function useReingestOnReplacementHarness(props: HarnessProps): {
   readonly reingestCalls: number;
@@ -153,11 +147,6 @@ afterEach(() => {
 
 describe("F4: re-ingest re-fires on a host-document replacement, not just editor readiness", () => {
   it("editor ready on an EMPTY document, then a host replacement carrying an inline storable image - the rewrite runs", async () => {
-    // Pre-fix (e1bdceff5): only `editorReadyTick` re-ran `reingestPendingImages`.
-    // The editor here becomes ready on an empty document (no pending node to
-    // find), and the host draft lands AFTERWARDS via `syncContent`, which
-    // emits no document-change callback - so nothing re-triggers the restart,
-    // and a legacy inline image arriving this way is never rewritten.
     const chatId = "chat-f4-1";
     const fixture = createFakeComposerPromptEditorHandle({
       ready: true,
@@ -292,13 +281,9 @@ describe("F4: re-ingest re-fires on a host-document replacement, not just editor
  * see: that each surface actually calls it, from the handler the editor is
  * actually given.
  *
- * SOURCE-LEVEL, and this file is its own argument for why. Its docblock above
- * records that its first version restated the effect body in the harness and
- * "stayed green with `chat-composer.tsx`'s effect deleted" - a harness that
- * called `noteContentImages` itself would repeat exactly that mistake one
- * layer down, since the harness is a stand-in for the component and the claim
- * IS about the component. Rendering three full composer trees to observe one
- * call is the cost this codebase's composer tests explicitly avoid.
+ * Check the component source because calling noteContentImages from a test
+ * harness would pass even if the editor's real handler omitted it. This
+ * avoids rendering three full composer trees.
  *
  * The second assertion per surface is the load-bearing one. `chat-composer.tsx`
  * has TWO change handlers - an inner one and the wrapper that also notes the

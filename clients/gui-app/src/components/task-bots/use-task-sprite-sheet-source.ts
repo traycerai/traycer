@@ -235,7 +235,6 @@ function useReadAgainWhenDisplaced(
   }, [displaced, readAgain]);
 }
 
-/** Whether `answer` is the image of the hash the list gives the sheet. */
 function contradicts(
   answer: SpriteSheetReadVerdict | undefined,
   listedAs: string,

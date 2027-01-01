@@ -154,7 +154,6 @@ export function SkillChangeReviewDialog(props: {
   readonly environmentId: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
-  /** The mode new skills start on here. */
   readonly newSkillsMode: NewSkillsMode;
   readonly steps: ReviewSteps | null;
   readonly onStep: (selection: OpenOverList) => void;
@@ -291,13 +290,11 @@ export interface Said {
   readonly nth: number;
 }
 
-/** One review as the page gives it. */
 interface GivenReview {
   readonly key: string;
   readonly skill: ListedSkill;
   readonly change: WaitingChange;
   readonly opening: number;
-  /** What waits on the skill: more than one to choose from, or the change. */
   readonly waiting: readonly [WaitingChange, ...WaitingChange[]];
   readonly steps: ReviewSteps | null;
 }
@@ -331,7 +328,6 @@ function useOnceDrawn(given: GivenReview): {
   };
 }
 
-/** The review of one skill: its one change, a new skill, or several to choose from. */
 function ReviewBody(props: {
   readonly environmentId: string;
   readonly review: GivenReview;
@@ -445,7 +441,6 @@ function ReviewDialogHeader(props: {
  * the dialog's Close instead of falling out of the dialog.
  */
 function ReviewStepper(props: {
-  /** Of the skill whose review is on screen. */
   readonly skillId: string;
   readonly steps: ReviewSteps;
   readonly onStep: (selection: OpenOverList) => void;
@@ -529,12 +524,6 @@ function StepButton(props: {
   );
 }
 
-/**
- * Competing changes on one skill (`2 changes`): tab switcher across each
- * waiting change, note that accepting one drops the other, scrollable diff
- * against the shared version, and footer `Decline both`, `Merge with an agent`,
- * and `Accept <tab>`.
- */
 function reviewedWaitingOf(
   waiting: readonly WaitingChange[],
   fallback: readonly [WaitingChange, ...WaitingChange[]],
@@ -1289,7 +1278,7 @@ function MemberFooter(props: { readonly environmentName: string }): ReactNode {
       className="flex-row items-center"
     >
       <span className="min-w-0 flex-1 text-ui-xs text-muted-foreground">
-        Waiting for an admin of {props.environmentName}.
+        Waiting for an admin or editor of {props.environmentName}.
       </span>
     </DialogFooter>
   );

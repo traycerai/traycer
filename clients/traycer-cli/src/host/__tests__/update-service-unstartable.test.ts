@@ -10,8 +10,7 @@ import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/hos
 // downloads, stops or swaps, exits the one code only this refusal returns,
 // and logs each state change once at INFO - not on every level-triggered run.
 //
-// R3: ownership is read through the gate (`readWindowsServiceTaskOwnership`),
-// not the removed `readOwnServiceRegistrationDisabled`; the not-owned axis
+// `readWindowsServiceTaskOwnership` checks ownership. The not-owned path
 // additionally reads the paired `supervisor.json` / `supervisor-run.json`
 // records (no process-identity probe - `readSupervisorRecordProvingAbsence` +
 // `readSupervisorRunState` from `./lifecycle-files`).
@@ -92,12 +91,6 @@ import { refuseUpdateOverUnstartableService } from "../update-service-unstartabl
 // `hostId`, `version`, `websocketUrl`, `startedAt`) - a cli-v1.3.0 supervisor
 // writes pid.json alone, no supervisor.json/supervisor-run.json pair, and
 // still runs a host through the task.
-//
-// Written directly under `state.home` (the same directory
-// `hostPidMetadataPath("production")` resolves to via the mocked
-// `hostHomeDir`) rather than through the real `hostPidMetadataPath` helper:
-// that helper calls `hostHomeDir` as a SAME-MODULE internal reference, which
-// this file's partial `vi.mock("../../store/paths", ...)` does not rebind.
 function pidJsonPath(): string {
   return join(state.home, "pid.json");
 }
@@ -195,8 +188,6 @@ describe("refuseUpdateOverUnstartableService: disabled axis", () => {
     for (let pass = 0; pass < 3; pass += 1) {
       expect(await refusal(logger)).toBeInstanceOf(CliError);
     }
-    expect(lines.filter((line) => line.level === "info")).toHaveLength(1);
-    expect(lines.filter((line) => line.level === "debug")).toHaveLength(2);
     expect(lines.map((line) => line.level)).toEqual(["info", "debug", "debug"]);
   });
 
@@ -267,9 +258,6 @@ describe("refuseUpdateOverUnstartableService: disabled axis", () => {
   });
 });
 
-// R3: re-homed from the deleted `readOwnServiceRegistrationDisabled reads
-// only this account's switch` block onto the real read path this refusal
-// now goes through.
 describe("refuseUpdateOverUnstartableService: the disabled read is this account's task alone", () => {
   it("another account's task (not-owned, no supervisor pair) is never read as disabled - it takes the not-owned branch instead", async () => {
     state.ownership = { kind: "not-owned" };
@@ -292,7 +280,7 @@ describe("refuseUpdateOverUnstartableService: the disabled read is this account'
 });
 
 // The not-owned axis, gated on the supervisor's paired admission records -
-// NOT a process-liveness probe (T08 ruled that out: no second probe).
+// without probing process liveness.
 describe("refuseUpdateOverUnstartableService: not-owned axis (paired supervisor admission)", () => {
   function admission(
     value: SupervisorRunAdmission | "no-pair" | "mismatched-pid",
@@ -454,10 +442,9 @@ describe("refuseUpdateOverUnstartableService: not-owned axis (paired supervisor 
   });
 });
 
-// T08 ruling 13: the same refusals, split by WHY the task is not this
-// account's. A task whose owner could not be confirmed is refused exactly as
-// before - same code, same exit, nothing stopped or written - but its copy
-// never says "another Windows user", and `details.reason` says which.
+// Both refusals use the same code and exit status and leave the host and
+// task alone. When ownership is unconfirmed, the message must avoid
+// "another Windows user" and `details.reason` must say "unconfirmed".
 describe("refuseUpdateOverUnstartableService: the copy follows the reason", () => {
   const UNCONFIRMED =
     "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task alone.";
@@ -501,7 +488,6 @@ describe("refuseUpdateOverUnstartableService: the copy follows the reason", () =
     expect(caught.message).toBe(
       `Host update deferred: ${UNCONFIRMED} Nothing was stopped or installed. Try again, or run \`traycer host doctor\`.`,
     );
-    expect(caught.message).not.toContain("another Windows user");
     expect(caught.details).toMatchObject({
       deferred: true,
       reason: "unconfirmed",

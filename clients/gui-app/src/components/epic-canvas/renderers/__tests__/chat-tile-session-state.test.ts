@@ -43,6 +43,7 @@ const toastWarning = vi.hoisted(() =>
     () => "warning-toast",
   ),
 );
+const toastDismiss = vi.hoisted(() => vi.fn<(id: string) => void>());
 const toastInfo = vi.hoisted(() =>
   vi.fn<(message: ReactNode, options: ExternalToast | undefined) => string>(
     () => "info-toast",
@@ -54,6 +55,7 @@ vi.mock("sonner", () => ({
     success: toastSuccess,
     warning: toastWarning,
     info: toastInfo,
+    dismiss: toastDismiss,
   },
 }));
 
@@ -75,6 +77,7 @@ import {
   selectProviderUsage,
   shouldGenerateChatTitleForSubmittedMessage,
   showRestoreResultToast,
+  showEditRevertDetails,
   type InlineEditState,
 } from "../chat-tile-session-state";
 import type {
@@ -89,6 +92,7 @@ beforeEach(() => {
   toastSuccess.mockClear();
   toastWarning.mockClear();
   toastInfo.mockClear();
+  toastDismiss.mockClear();
   useDesktopDialogStore.setState({
     activeDialog: null,
     reportIssueAvailable: false,
@@ -156,6 +160,7 @@ function inlineEditState(dirty: boolean): InlineEditState {
     originalMessage: MESSAGE,
     initialContent: CONTENT,
     currentContent: CONTENT,
+    comments: null,
     revision: 0,
     dirty,
     pendingClientActionId: null,
@@ -174,6 +179,7 @@ function renderInlineEdit(dirty: boolean) {
     currentEpicId: "epic-1",
     currentChatId: "chat-1",
     clearsLaterMessages: false,
+    onCommentsChange: () => undefined,
     onSnapshot: vi.fn(),
     onSubmit: vi.fn(),
     onCancel: vi.fn(),
@@ -255,6 +261,7 @@ describe("refusingPersonWrites", () => {
       }),
       actions.editUserMessage({
         targetMessageId: "m",
+        keptAnnotationIds: null,
         content: sendable(content),
         sender: { type: "user", userId: "u" },
         settings: SETTINGS,
@@ -335,6 +342,7 @@ describe("chatMessageEditingForInlineEdit", () => {
       currentEpicId: "epic-1",
       currentChatId: "chat-1",
       clearsLaterMessages: false,
+      onCommentsChange: () => undefined,
       onSnapshot: vi.fn(),
       onSubmit: vi.fn(),
       onCancel: vi.fn(),
@@ -361,6 +369,7 @@ describe("chatTileUiReducer - inline edit revisions", () => {
       targetMessageId: "persisted-message-1",
       originalMessage: MESSAGE,
       initialContent: CONTENT,
+      comments: null,
     });
   }
 
@@ -370,7 +379,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
     // document to the acknowledgement, which closes the editor over text the
     // user can still see.
     const typed = chatTileUiReducer(openEdit(), {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -403,9 +413,9 @@ describe("chatTileUiReducer - inline edit revisions", () => {
     });
     expect(sent.inlineEdit?.pendingClientActionId).toBe("ca-1");
 
-    // The user corrects the text after the rejection.
     const corrected = chatTileUiReducer(sent, {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -425,7 +435,8 @@ describe("chatTileUiReducer - inline edit revisions", () => {
 
   it("marks pending when the sent revision is the committed one (positive control)", () => {
     const typed = chatTileUiReducer(openEdit(), {
-      type: "updateInlineEditContent",
+      type: "updateInlineEdit",
+      comments: null,
       content: TYPED,
       revision: 1,
     });
@@ -619,10 +630,12 @@ describe("showRestoreResultToast", () => {
     expectToastAction(options.action, "Show details");
     expectToastAction(options.cancel, "Report issue");
     clickToastAction(options.action, "Show details");
-    expect(toastInfo).toHaveBeenCalledWith("Restore details", {
-      description:
-        "failed: /Users/alice/private-project/secrets.txt (Restore rejected for token sk-secret-123)",
-    });
+    expect(shownDetails()).toEqual([
+      [
+        "failed: /Users/alice/private-project/secrets.txt",
+        "Restore rejected for token sk-secret-123",
+      ],
+    ]);
 
     clickToastAction(options.cancel, "Report issue");
     expect(useDesktopDialogStore.getState().reportIssueContext).toEqual({
@@ -645,6 +658,18 @@ describe("showRestoreResultToast", () => {
     );
     expectToastAction(options.action, "Show details");
     expect(options.cancel).toBeUndefined();
+  });
+
+  it("shows the details without a time limit, and closes them at the next undo", () => {
+    showRestoreResultToast([FAILED_RESULT]);
+    clickToastAction(readWarningOptions().action, "Show details");
+    const details = toastInfo.mock.lastCall?.[1];
+    expect(details?.duration).toBe(Infinity);
+    toastDismiss.mockClear();
+
+    showRestoreResultToast([{ ...FAILED_RESULT, status: "restored" }]);
+
+    expect(toastDismiss.mock.calls).toEqual([[details?.id]]);
   });
 
   it("leaves skipped-only restore notifications on the success path", () => {
@@ -697,10 +722,12 @@ describe("showRestoreResultToast", () => {
     description.getByText("/repo/src/moved.ts");
     expect(description.queryByText("/repo/src/restored.ts")).toBeNull();
     clickToastAction(options.action, "Show details");
-    expect(toastInfo).toHaveBeenCalledWith("Restore details", {
-      description:
-        "skipped: /repo/src/moved.ts (this path now leads to a different file than the one that was edited)",
-    });
+    expect(shownDetails()).toEqual([
+      [
+        "skipped: /repo/src/moved.ts",
+        "this path now leads to a different file than the one that was edited",
+      ],
+    ]);
   });
 
   it("names the first three of five moved paths and counts the rest", () => {
@@ -731,6 +758,160 @@ describe("showRestoreResultToast", () => {
       "Not undone: this path now leads to a different file than the one that was edited.",
     );
   });
+
+  it.each<{
+    readonly reason: string;
+    readonly status: "failed" | "skipped";
+    readonly toastKind: "warning" | "success";
+    readonly expectedCopy: string;
+  }>([
+    {
+      reason: "kept_only_copy",
+      status: "failed",
+      toastKind: "warning",
+      expectedCopy: "kept, because it may be the only good copy left",
+    },
+    {
+      reason: "blob_missing",
+      status: "failed",
+      toastKind: "warning",
+      expectedCopy: "the saved copy is missing or damaged",
+    },
+    {
+      reason: RESTORE_REASON_PATH_MOVED,
+      status: "skipped",
+      toastKind: "warning",
+      expectedCopy:
+        "this path now leads to a different file than the one that was edited",
+    },
+    {
+      reason: "outside_root",
+      status: "skipped",
+      toastKind: "success",
+      expectedCopy: "left alone, because it is outside this chat's folders",
+    },
+    {
+      reason: "not_undoable",
+      status: "skipped",
+      toastKind: "success",
+      expectedCopy: "left alone, because this change can't be undone",
+    },
+    {
+      reason: "fs_error",
+      status: "failed",
+      toastKind: "warning",
+      expectedCopy:
+        "the file changed during Undo, or couldn't be read or written",
+    },
+    {
+      reason: "future_host_reason",
+      status: "failed",
+      toastKind: "warning",
+      expectedCopy: "future_host_reason",
+    },
+  ])(
+    "formats Show details reason $reason ($status)",
+    ({ reason, status, toastKind, expectedCopy }) => {
+      const filePath = `/workspace/app/src/${reason}.ts`;
+      showRestoreResultToast([
+        {
+          filePath,
+          status,
+          operation: "edit",
+          reason,
+        },
+      ]);
+
+      const options = readToastOptions(toastKind);
+      clickToastAction(options.action, "Show details");
+      expect(shownDetails()).toEqual([
+        [`${status}: ${filePath}`, expectedCopy],
+      ]);
+    },
+  );
+
+  it.each<{
+    readonly label: string;
+    readonly reason: string | null;
+  }>([
+    { label: "null", reason: null },
+    { label: "empty string", reason: "" },
+  ])(
+    "shows the file alone in Show details when reason is $label",
+    ({ reason }) => {
+      showRestoreResultToast([
+        {
+          filePath: "/workspace/app/src/no-reason.ts",
+          status: "failed",
+          operation: "edit",
+          reason,
+        },
+      ]);
+
+      const options = readWarningOptions();
+      clickToastAction(options.action, "Show details");
+      expect(shownDetails()).toEqual([
+        ["failed: /workspace/app/src/no-reason.ts"],
+      ]);
+    },
+  );
+
+  it("shows individual reasons directly when an edit with Revert has mixed results", () => {
+    showEditRevertDetails([movedResult("/repo/link"), FAILED_RESULT], null);
+    expect(shownDetails()).toEqual([
+      [
+        "skipped: /repo/link",
+        "this path now leads to a different file than the one that was edited",
+      ],
+      ["failed: " + FAILED_RESULT.filePath, FAILED_RESULT.reason],
+    ]);
+  });
+
+  it("keeps a fast Revert result separate from the previous details closing", () => {
+    showEditRevertDetails([FAILED_RESULT], null);
+    const oldId = toastInfo.mock.lastCall?.[1]?.id;
+    showEditRevertDetails(
+      [{ ...FAILED_RESULT, status: "restored", reason: null }],
+      null,
+    );
+    expect(toastDismiss).toHaveBeenCalledWith(oldId);
+    showEditRevertDetails([FAILED_RESULT], null);
+    expect(toastInfo.mock.lastCall?.[1]?.id).not.toBe(oldId);
+  });
+
+  it("stays silent after editing with a complete Revert", () => {
+    showEditRevertDetails(
+      [{ ...FAILED_RESULT, status: "restored", reason: null }],
+      null,
+    );
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
+
+  it("lists each file that was not restored as its own entry", () => {
+    showRestoreResultToast([
+      movedResult("/repo/src/moved.ts"),
+      {
+        filePath: "/repo/src/restored.ts",
+        status: "restored",
+        operation: "edit",
+        reason: null,
+      },
+      FAILED_RESULT,
+    ]);
+
+    clickToastAction(readWarningOptions().action, "Show details");
+    expect(shownDetails()).toEqual([
+      [
+        "skipped: /repo/src/moved.ts",
+        "this path now leads to a different file than the one that was edited",
+      ],
+      [
+        "failed: /Users/alice/private-project/secrets.txt",
+        "Restore rejected for token sk-secret-123",
+      ],
+    ]);
+  });
 });
 
 function movedResult(filePath: string): RestoreResultEntry {
@@ -749,10 +930,31 @@ function renderDescription(options: ExternalToast) {
   return within(render(options.description).container);
 }
 
+/** The "Restore details" toast as the lines of each of its files. */
+function shownDetails(): (string | null)[][] {
+  expect(toastInfo).toHaveBeenCalledTimes(1);
+  const [title, options] = toastInfo.mock.lastCall ?? [];
+  expect(title).toBe("Restore details");
+  if (!isValidElement(options?.description)) {
+    throw new Error("Expected a rendered toast description.");
+  }
+  const list = within(render(options.description).container).getByRole("list", {
+    name: "Files that were not restored",
+  });
+  return Array.from(list.children, (file) =>
+    Array.from(file.children, (line) => line.textContent),
+  );
+}
+
 function readWarningOptions(): ExternalToast {
-  const options = toastWarning.mock.lastCall?.[1];
+  return readToastOptions("warning");
+}
+
+function readToastOptions(kind: "warning" | "success"): ExternalToast {
+  const options = (kind === "warning" ? toastWarning : toastSuccess).mock
+    .lastCall?.[1];
   if (options === undefined) {
-    throw new Error("Expected warning toast options.");
+    throw new Error(`Expected ${kind} toast options.`);
   }
   return options;
 }
@@ -2165,7 +2367,7 @@ describe("selectContextUsage", () => {
   it("reports the host's null rather than falling back to a hydrated row", () => {
     // Not a `??` chain. `latestAssistantUsage: null` is an ANSWER - the chip's
     // empty form - so a hydrated row must not override the party that can see
-    // the whole transcript. Kills the mutation that writes `?? scan(...)`.
+    // the whole transcript.
     expect(
       selectContextUsage({
         liveTurnUsage: null,

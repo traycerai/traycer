@@ -3,7 +3,6 @@ import {
   mergeAttributes,
   type AnyExtension,
   type JSONContent,
-  type MarkdownRendererHelpers,
 } from "@tiptap/core";
 import {
   type Attrs,
@@ -130,47 +129,16 @@ export const artifactLinkExtension = Link.extend({
 /**
  * The Markdown extension configured with its own private `marked`.
  *
- * `@tiptap/markdown` registers one tokenizer per extension into whatever
- * `marked` it is given and never unregisters them, and its default is the
- * module-level singleton - so every editor built on the bare extension stayed
- * reachable for the life of the window (see `createIsolatedMarked`). Anything
- * that creates an editor or a manager must call this and get a FRESH instance;
- * the shared `extensions` array below is a schema template, not an editor
- * configuration.
+ * Tiptap seeds its default lexer from the module's registrations. Start
+ * each editor with only its own tokenizers, even if other renderers have
+ * already installed theirs. The shared extensions below are a schema template.
  */
 export function createArtifactMarkdownExtension(): AnyExtension {
   return Markdown.configure({ marked: createIsolatedMarked() });
 }
 
-/**
- * Reads and writes `++` as text. Tiptap takes the words between two `++` for
- * an underline and drops the signs, so "C++17 and C++20" was exported to PDF
- * as "C17 and C20". A page's Markdown has no form for an underline, on the
- * host either, so underlined words are written as plain words.
- */
-const pageKit = StarterKit.extend({
-  addExtensions() {
-    return (this.parent?.() ?? []).map((extension) =>
-      extension.name === "underline"
-        ? extension.extend({
-            markdownTokenizer: {
-              name: "underline",
-              level: "inline",
-              start: () => -1,
-              tokenize: () => undefined,
-            },
-            renderMarkdown: (
-              node: JSONContent,
-              helpers: MarkdownRendererHelpers,
-            ) => helpers.renderChildren(node),
-          })
-        : extension,
-    );
-  },
-});
-
 const extensions: AnyExtension[] = [
-  pageKit.configure({
+  StarterKit.configure({
     undoRedo: false,
     codeBlock: false,
     link: false,
@@ -201,8 +169,7 @@ const extensions: AnyExtension[] = [
 
 const schema = getSchema(extensions);
 
-// One long-lived manager for export/import; its private `marked` keeps its
-// tokenizer registrations off the module singleton like the editors do.
+// Isolate marked per editor and manager to avoid global tokenizer buildup.
 const markdownManager = new MarkdownManager({
   extensions,
   marked: createIsolatedMarked(),

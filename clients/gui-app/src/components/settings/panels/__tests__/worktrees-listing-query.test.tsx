@@ -145,9 +145,8 @@ function createFixture(
 describe("listing snapshot sentinel guard (cold-host clobber regression)", () => {
   // The base listing is deliberately non-spawning, so against a cold host it
   // answers entirely in `unresolvedRow` sentinels (`resolvedAt: null`, unknown
-  // branch). Persisting those replaced a good snapshot with a fleet of
-  // "detached HEAD" rows, which then restored on the next launch - the failure
-  // seen live, where all 54 rows went unknown and stayed that way.
+  // branch). Persisting sentinels would replace good snapshots with
+  // unknown rows on the next launch.
   function sentinelEntry(worktreePath: string): WorktreeHostEntryV16 {
     return {
       ...listedEntry(worktreePath, "feat"),
@@ -362,6 +361,44 @@ describe("useWorktreeListing (warm-open listing snapshot)", () => {
     });
   });
 
+  it("retries a failed refresh even when the cached list has no next page", async () => {
+    let live = fleet(1, "old");
+    let offline = false;
+    const cursors: (string | null)[] = [];
+    const fixture = createFixture(
+      () => live,
+      (cursor) => {
+        cursors.push(cursor);
+      },
+      () =>
+        offline ? Promise.reject(new Error("offline")) : Promise.resolve(),
+    );
+    const { result } = renderHook(
+      () => useWorktreeListing(fixture.client, true),
+      {
+        wrapper: fixture.Wrapper,
+      },
+    );
+    await waitFor(() => expect(result.current.isSettled).toBe(true));
+    offline = true;
+    await fixture.queryClient.invalidateQueries({
+      queryKey: listingQueryKeyFor(HOST_ID),
+    });
+    await waitFor(() => expect(result.current.isPartial).toBe(true));
+
+    offline = false;
+    live = fleet(1, "new");
+    cursors.length = 0;
+    await act(async () => {
+      await result.current.retryPartial();
+    });
+    expect(cursors).toEqual([null]);
+    await waitFor(() =>
+      expect(result.current.worktrees[0]?.worktreePath).toBe("/wt/new-0"),
+    );
+    expect(result.current.isPartial).toBe(false);
+  });
+
   it("persists only COMPLETE listings, debounced - a partial walk never snapshots", async () => {
     vi.useFakeTimers();
     const live = fleet(PAGE_LIMIT + 4, "live");
@@ -460,10 +497,7 @@ describe("useWorktreeListing (warm-open listing snapshot)", () => {
   // else re-probes them: without this invalidation the Refresh button strands
   // every on-screen row, permanently against a host with no `worktree.changed`.
   it("isRefreshPending tracks the manual refresh mutation only, not background fetches", async () => {
-    // Regression: the toolbar keyed its Refresh button's disabled state off a
-    // signal that also went true during background/enrichment fetching, so a
-    // cold fleet still converging locked the button (and the "Updated" label)
-    // out for the whole convergence.
+    // Background convergence must leave manual refresh available.
     const live = [listedEntry("/wt/a", "main")];
     // Two gates: one holds the mount-time background page, one holds the
     // forced-refresh request, so each can be observed in flight.
@@ -474,8 +508,7 @@ describe("useWorktreeListing (warm-open listing snapshot)", () => {
     const fixture = createFixture(
       () => live,
       null,
-      async (cursor) => {
-        void cursor;
+      async () => {
         if (backgroundGate !== null) {
           await backgroundGate.promise;
           return;

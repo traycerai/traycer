@@ -67,7 +67,7 @@ function approvalRequestedFrame(
 describe("chat.subscribe registry: 1.16 installed below the 1.17 through 1.22 lines, 1.15 still installed", () => {
   it("binds 1.16 and 1.15 to their own contracts below the current head", () => {
     const line = hostStreamRpcRegistry["chat.subscribe"][1];
-    expect(line.latestMinor).toBe(83);
+    expect(line.latestMinor).toBe(84);
     expect(line.versions[40].contract).toBe(chatSubscribeV140);
     expect(line.versions[39].contract).toBe(chatSubscribeV139);
     expect(line.versions[38].contract).toBe(chatSubscribeV138);
@@ -99,36 +99,22 @@ describe("chat.subscribe registry: 1.16 installed below the 1.17 through 1.22 li
     expect(chatSubscribeV127.serverFrameSchema).not.toBe(
       openChatSubscribeWindowedServerFrameSchema,
     );
-    // 1.28 froze when 1.29 added the tool-call `agentMessageDelivery` stamp
-    // above it.
+    // Keep the frozen 1.28 through 1.40 frames separate from the live schema.
     expect(chatSubscribeV128.serverFrameSchema).not.toBe(
       openChatSubscribeWindowedServerFrameSchema,
     );
-    // 1.29 froze when 1.30 opened the html, canvas and file artifact kinds
-    // above it.
     expect(chatSubscribeV129.serverFrameSchema).not.toBe(
       openChatSubscribeWindowedServerFrameSchema,
     );
-    // 1.30 froze when 1.31 added the tool-call `artifact` stamp above it.
     expect(chatSubscribeV130.serverFrameSchema).not.toBe(
       openChatSubscribeWindowedServerFrameSchema,
     );
-    // 1.31 froze when 1.32 grew the browser annotation record above it.
     expect(chatSubscribeV131.serverFrameSchema).not.toBe(
       openChatSubscribeWindowedServerFrameSchema,
     );
-    // 1.32 froze when 1.33 widened the accumulated-change `artifact` tag's
-    // kind above it; 1.33 retains that widened tag in its frozen frames.
     expect(chatSubscribeV132.serverFrameSchema).not.toBe(
       openChatSubscribeWindowedServerFrameSchema,
     );
-    // 1.33 froze when 1.34 added `sendWouldQueue` above it; 1.34 froze when
-    // 1.35 added the memory-curation queue item above it; 1.35 froze when
-    // 1.37 added the compaction `notApplied` flag above it; 1.36 aliases
-    // 1.35's frozen frames; 1.37 froze when 1.38 added `opencodeLineHeld`
-    // above it; 1.38 froze when 1.39 added the notification-digest queue
-    // item; 1.39 froze when 1.40 added the steer restart reasons to
-    // `actionAck`; 1.40 retains those reasons in its frozen frames.
     expect(chatSubscribeV133.serverFrameSchema).not.toBe(
       openChatSubscribeWindowedServerFrameSchema,
     );

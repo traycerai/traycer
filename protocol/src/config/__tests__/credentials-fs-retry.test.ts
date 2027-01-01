@@ -64,9 +64,6 @@ function stubPlatform(platform: NodeJS.Platform): void {
   });
 }
 
-// Unconditional: a test that never stubbed the platform leaves it already
-// equal to the original descriptor, so redefining it here is a no-op for
-// that test and a genuine restore for one that did.
 let tempRoot: string;
 
 beforeEach(async () => {

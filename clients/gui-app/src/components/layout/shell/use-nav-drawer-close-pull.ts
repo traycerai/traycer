@@ -27,8 +27,8 @@ interface NavDrawerClosePullTracking {
 
 /**
  * Recognizer for the leftward pull on the drawer panel that pushes it back off
- * screen. Opening is the header's hamburger alone, so this is an accelerator on
- * a surface the user is already looking at, not the only way to reach anything.
+ * screen. This recognizer starts a close pull. Release decides where
+ * the drawer settles.
  *
  * The panel is a scrolling surface, which is what makes a classifier necessary
  * here rather than a raw travel threshold: the finger is usually asking to

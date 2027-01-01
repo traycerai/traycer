@@ -54,15 +54,15 @@ function modeOptions(
 const MODE_DESCRIPTION: Readonly<Record<EnvironmentA2aScreeningMode, string>> =
   {
     human:
-      "Admins approve or reject messages from other environments before the bot sees them.",
-    auto: "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins review any message Auto flags, is unsure about, or can't check.",
+      "Admins and editors approve or reject messages from other environments before the bot sees them.",
+    auto: "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins and editors review any message Auto flags, is unsure about, or can't check.",
   };
 
 const utf8 = new TextEncoder();
 
 /**
  * A team's review queue and its policy
- * editor, for current Admins with a verified session. The editor belongs to
+ * editor, for current Admins and Editors with a verified session. The editor belongs to
  * one session in one environment: a sign-out, another account, the
  * same account signed in again, a regained cloud verdict, or another
  * environment starts it with nothing from before, and a write still in flight
@@ -82,11 +82,11 @@ export function TeamMessageReview(): ReactNode {
       </SettingsPanelShell>
     );
   if (session === null) return null;
-  if (source.effectiveRole !== "admin")
+  if (source.effectiveRole !== "admin" && source.effectiveRole !== "editor")
     return (
       <SettingsPanelShell
         title="Message review"
-        description="Only team admins can review messages."
+        description="Only team admins and editors can review messages."
       >
         {null}
       </SettingsPanelShell>
@@ -454,7 +454,7 @@ function MessageReviewEditor(props: {
         isPending={pending}
         blockedReason={null}
         onConfirm={() => {
-          // Sent against what the confirmation named: another Admin's change
+          // Sent against what the confirmation named: another reviewer's change
           // to the instructions since it opened makes the reset `stale`.
           if (resetting !== null)
             send(revisionFrom(policy, resetting), { kind: "reset_guide" });
@@ -467,7 +467,6 @@ function MessageReviewEditor(props: {
 function InstructionsField(props: {
   readonly view: InstructionsView;
   readonly pending: boolean;
-  /** An instructions save is in flight. */
   readonly saving: boolean;
   /** Instructions are saved, so there is something to reset. */
   readonly canReset: boolean;

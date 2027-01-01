@@ -39,6 +39,7 @@ import {
 import type { ComponentProps, ReactNode } from "react";
 import { toolCallBlockSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import type { AuthService } from "@/lib/auth/auth-service";
+import type { SignInEras } from "@/lib/auth/sign-in-moves";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type {
   SandboxCatalogue,
@@ -287,6 +288,7 @@ const hoisted_workspaceRpcTestState = vi.hoisted(() => ({
     readonly method: string;
     readonly params: object | undefined;
   }>,
+  answerProfileWrite: null as (() => Promise<{ updated: boolean }>) | null,
   /** How the host answers a settings write; `null` takes it at once. */
   answerSettingsWrite: null as (() => Promise<{ updated: boolean }>) | null,
   answerPutBlob: null as (() => Promise<{ ok: true }>) | null,
@@ -340,7 +342,11 @@ const hoisted_remoteSessionTestState = vi.hoisted(() => ({
 }));
 export const remoteSessionTestState = hoisted_remoteSessionTestState;
 const hoisted_poolChatRoutingTestState = vi.hoisted(() => ({
-  authority: null as SelectionAuthorityFixture | null,
+  wrapTile: null as ((content: ReactNode) => ReactNode) | null,
+  authority: null as Pick<
+    SelectionAuthorityFixture,
+    "snapshot" | "fleetComputers" | "hasLiveTransport"
+  > | null,
   sandboxSessionReady: false,
   enabled: false,
   namedHostClientsEnabled: false,
@@ -373,10 +379,11 @@ const hoisted_poolComposerActionsTestState = vi.hoisted(() => {
         Promise.resolve({ kind: "valid" as const }),
       // Nobody for the connector settings, which then read nothing.
       currentAuthEra: () => ({ identity: null, credentialGeneration: 1 }),
-      getRequestContextProvider: () => ({
+      getRequestContextProvider: (() => ({
         onChange: () => () => undefined,
         onBearerRotated: () => () => undefined,
-      }),
+        onSessionVerified: () => () => undefined,
+      })) satisfies SignInEras["getRequestContextProvider"],
       createSandbox:
         vi.fn<
           (input: SandboxCreateRequest) => Promise<SandboxCreateFetchResult>
@@ -428,6 +435,10 @@ export const chatLocateTestState = hoisted_chatLocateTestState;
  */
 const hoisted_dockChat = vi.hoisted(() => ({ forced: false }));
 export const dockChat = hoisted_dockChat;
+
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 
 // The real wake, watched: a case that asks what starts a sandbox answers it.
 vi.mock(import("@/lib/sandboxes/sandbox-wake"), async (importOriginal) => {
@@ -667,6 +678,24 @@ function requestFromHost(
       initialTurnStarted: true,
     });
   }
+  if (method === "environment.status")
+    return (
+      workspaceRpcTestState.answerEnvironmentStatus?.() ??
+      new Promise<never>(() => {})
+    );
+  return answerChatWrite(hostId, method, params);
+}
+
+function answerChatWrite(
+  hostId: string,
+  method: string,
+  params: HostRequestParams | undefined,
+) {
+  if (
+    method === "epic.updateChatProfile" &&
+    workspaceRpcTestState.answerProfileWrite !== null
+  )
+    return workspaceRpcTestState.answerProfileWrite();
   if (method === "epic.updateChatRunSettings" && params?.chatId !== undefined) {
     workspaceRpcTestState.settingsWrites.push({
       hostId,
@@ -680,11 +709,6 @@ function requestFromHost(
       Promise.resolve({ updated: true })
     );
   }
-  if (method === "environment.status")
-    return (
-      workspaceRpcTestState.answerEnvironmentStatus?.() ??
-      new Promise<never>(() => {})
-    );
   return new Promise(() => {});
 }
 
@@ -1322,7 +1346,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importActual) => ({
 // left as prose. Serve one skill so the gated conversion has something to
 // resolve; unknown names still fall through to the ungated `/` fallback.
 vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
-  const served = () => ({
+  // One answer for good, as a loaded list is.
+  const answer = {
     data: [
       {
         harnessId: "claude",
@@ -1344,7 +1369,8 @@ vi.mock("@/hooks/composer/use-slash-commands", async (importOriginal) => {
     isFetching: false,
     error: null,
     refetch: () => Promise.resolve(undefined),
-  });
+  };
+  const served = () => answer;
   return {
     // Spread the real module rather than listing exports: the tile also imports
     // `NO_LOCAL_SLASH_COMMANDS` from here, and a hand-listed factory silently
@@ -1574,6 +1600,7 @@ const hoisted_composerProvidersTestState = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const state = {
     providers: null as ReadonlyArray<ProviderCliState> | null,
+    traycerProfileScope: undefined as "personal-and-seats" | undefined,
     subscribe: (listener: () => void): (() => void) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -1601,7 +1628,7 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/providers/use-providers-list-query")
       >();
-    const { useSyncExternalStore } = await import("react");
+    const { useMemo, useSyncExternalStore } = await import("react");
     const removedProfiles: [] = [];
     return {
       ...actual,
@@ -1617,7 +1644,10 @@ vi.mock(
         if (providers === null) return query;
         return {
           ...query,
-          data: { providers },
+          data: {
+            providers,
+            traycerProfileScope: composerProvidersTestState.traycerProfileScope,
+          },
           isLoading: false,
           status: "success" as const,
           isStale: false,
@@ -1633,7 +1663,12 @@ vi.mock(
           composerProvidersTestState.subscribe,
           () => composerProvidersTestState.providers,
         );
-        return providers === null ? accounts : { providers, removedProfiles };
+        // The same answer until a new list comes, as the query's own.
+        const answer = useMemo(
+          () => (providers === null ? null : { providers, removedProfiles }),
+          [providers],
+        );
+        return answer ?? accounts;
       },
     };
   },
@@ -4156,7 +4191,9 @@ export function chatTileProviders(
                   <PersonMembersContext.Provider
                     value={resolveTeamDirectoryPerson}
                   >
-                    {contentWithTestDirectory}
+                    {poolChatRoutingTestState.wrapTile?.(
+                      contentWithTestDirectory,
+                    ) ?? contentWithTestDirectory}
                   </PersonMembersContext.Provider>
                 </TabHostProvider>
               </TestEpicSessionWrapper>
@@ -4393,6 +4430,7 @@ export function installChatTileSuiteHooks(): void {
       },
     });
     environmentHostReadTestState.override = null;
+    poolChatRoutingTestState.wrapTile = null;
     poolChatRoutingTestState.authority = null;
     poolChatRoutingTestState.enabled = false;
     poolChatRoutingTestState.namedHostClientsEnabled = false;
@@ -4490,6 +4528,7 @@ export function installChatTileSuiteHooks(): void {
     harnessCatalogTestState.pendingModelsProfileId = null;
     harnessCatalogTestState.failedModelsProfileId = null;
     composerProvidersTestState.providers = null;
+    composerProvidersTestState.traycerProfileScope = undefined;
     draftImageResolverTestState.hash = null;
     draftImageResolverTestState.pending = null;
     draftImageResolverTestState.bytes = null;
@@ -4856,6 +4895,19 @@ export async function openChatOnComputer(
   directoryEnabled: boolean,
   chatOwner: string,
 ) {
+  const opened = mountChatOnComputer(pool, owner, directoryEnabled, chatOwner);
+  await advanceLegendListTime(0);
+  await opened.content("Computer copy", true);
+  pasteComputerDraft("kept words");
+  return opened;
+}
+
+export function mountChatOnComputer(
+  pool: boolean,
+  owner: "remote" | "local",
+  directoryEnabled: boolean,
+  chatOwner: string,
+) {
   poolChatRoutingTestState.enabled = pool;
   poolChatRoutingTestState.directoryEnabled = directoryEnabled;
   poolChatRoutingTestState.directoryConcluded = true;
@@ -4869,6 +4921,7 @@ export async function openChatOnComputer(
   useComposerDraftStore.setState({ drafts: {} });
   const authority = mountTestSelectionAuthority({
     hosts: [fleetHost(HOST_ID, owner)],
+    accountId: "owner-1",
     localHostId: owner === "local" ? HOST_ID : null,
     readyComputers: [HOST_ID],
     authenticatedSessions: true,
@@ -4879,7 +4932,6 @@ export async function openChatOnComputer(
     ...CHAT_ARTIFACT,
     ownerUserId: chatOwner,
   });
-  await advanceLegendListTime(0);
   const snapshot = (messageText: string, canAct: boolean) => {
     act(() => {
       const callbacks = chatHarness.callbacks();
@@ -4905,8 +4957,6 @@ export async function openChatOnComputer(
     snapshot(messageText, canAct);
     await settleLegendList();
   };
-  await content("Computer copy", true);
-  pasteComputerDraft("kept words");
   return { authority, content, view, snapshot };
 }
 

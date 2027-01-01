@@ -7,7 +7,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ImageGenerationResult } from "@traycer/protocol/persistence/epic/content-blocks";
 import { ChatExpansionTestProviders } from "@/components/chat/__tests__/chat-expansion-test-providers";
@@ -111,12 +111,11 @@ function Providers(props: { readonly children: ReactNode }) {
     hasLocalHost: undefined,
     traycerCli: undefined,
   });
+  const [queryClient] = useState(
+    () => new QueryClient({ defaultOptions: { mutations: { retry: false } } }),
+  );
   return (
-    <QueryClientProvider
-      client={
-        new QueryClient({ defaultOptions: { mutations: { retry: false } } })
-      }
-    >
+    <QueryClientProvider client={queryClient}>
       <RunnerHostContext.Provider value={runnerHost}>
         <ChatExpansionTestProviders tileInstanceId="tool-image-download-tile">
           {props.children}

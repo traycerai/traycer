@@ -68,6 +68,10 @@ import {
   EpicSessionContext,
   getOpenEpicRegistry,
 } from "@/lib/registries/epic-session-registry";
+import {
+  MarkdownLinkContext,
+  type MarkdownLinkPolicy,
+} from "@/markdown/links/markdown-link-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import type { MessageSegment } from "@/stores/composer/chat-store";
 import {
@@ -240,13 +244,23 @@ function Reply(props: {
   );
 }
 
+/** A chat's link policy: an artifact path is drawn as a chip only under one. */
+const LINK_POLICY: MarkdownLinkPolicy = {
+  openFileLink: () => true,
+  supersedePendingFileLink: () => undefined,
+};
+
 /** Mounts the reply under `epic`, or with no open epic. */
 function mountReply(
   markdown: string,
   boundary: boolean,
   epic: OpenEpicStoreHandle | null,
 ): void {
-  const reply = <Reply markdown={markdown} boundary={boundary} />;
+  const reply = (
+    <MarkdownLinkContext value={LINK_POLICY}>
+      <Reply markdown={markdown} boundary={boundary} />
+    </MarkdownLinkContext>
+  );
   render(
     <QueryClientProvider client={queryClient}>
       <TooltipProvider delayDuration={0}>
@@ -385,11 +399,11 @@ describe.each(ROWS)("task chips in an open epic on %s", (_where, boundary) => {
     expect(spoken(`Run \`${TASK_ID}\`.`)).toBe(`Run ${TASK_ID}.`);
   });
 
-  it("does not speak a task's title inside an artifact path", () => {
+  it("speaks an artifact path by its chip's name, not a task's title", () => {
     holdTasksInList([listTaskLight(TASK_ID, "Ship the release")]);
     const path = `/epics/${TASK_ID}/artifacts/plan.md`;
 
-    expect(spoken(`See ${path}.`)).toBe(`See ${path}.`);
+    expect(spoken(`See ${path}.`)).toBe("See plan.md.");
   });
 
   it("reads an id two of the open task's agents share as written", () => {

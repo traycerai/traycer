@@ -24,7 +24,10 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
-import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
+import {
+  mockLocalHostEntry,
+  mockRemoteHostEntry,
+} from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import { ProviderMcpTab } from "@/components/settings/panels/provider-mcp-tab";
 import type { McpListData } from "@/hooks/providers/native-response-map";
 import { useProvidersMcpDiscover } from "@/hooks/providers/use-providers-mcp-discover-mutation";
@@ -298,12 +301,11 @@ function createFixture(): Fixture {
     discoverOutcomes.push(outcome);
   };
 
-  const createClient = (hostId: string): HostClient<HostRpcRegistry> => {
-    const entry: HostDirectoryEntry = {
-      ...mockLocalHostEntry,
-      hostId,
-      label: hostId,
-    };
+  const createClient = (
+    hostId: string,
+    computer: HostDirectoryEntry,
+  ): HostClient<HostRpcRegistry> => {
+    const entry: HostDirectoryEntry = { ...computer, hostId, label: hostId };
     const spine = new HostClient<HostRpcRegistry>({
       registry: hostRpcRegistry,
       schedulingPolicy: hostRpcSchedulingPolicy,
@@ -366,8 +368,8 @@ function createFixture(): Fixture {
   };
 
   const clients = new Map<string, HostClient<HostRpcRegistry>>([
-    [HOST_A, createClient(HOST_A)],
-    [HOST_B, createClient(HOST_B)],
+    [HOST_A, createClient(HOST_A, mockLocalHostEntry)],
+    [HOST_B, createClient(HOST_B, mockRemoteHostEntry)],
   ]);
 
   const Wrapper = (props: { readonly children: ReactNode }): ReactNode => (
@@ -760,6 +762,30 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText("fresh-server");
     expect(screen.queryByText("Couldn't refresh MCP servers")).toBeNull();
+  });
+
+  it("names no computer when another one refuses to refresh a server", async () => {
+    runtimeMocks.addressableHostId = HOST_B;
+    const fixture = createFixture();
+    fixture.enqueue(globalKey(HOST_B, "codex"), {
+      kind: "success",
+      servers: [server("docs")],
+    });
+    fixture.enqueueDiscover({
+      kind: "pending",
+      promise: Promise.resolve({
+        providers: [],
+        native: { ok: false, code: "config_unreadable", detail: null },
+      }),
+    });
+    renderTab(fixture, "codex");
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Refresh docs" }),
+    );
+    await waitFor(() =>
+      expect(toastMocks.errors).toEqual(["Couldn't refresh MCP server tools."]),
+    );
   });
 
   it("keeps refresh error when a mutation writes authoritative rows until a full read", async () => {
@@ -1208,8 +1234,7 @@ describe("<ProviderMcpTab /> stale MCP refresh integration", () => {
     });
     await waitFor(() => expect(fixture.mutateRequestCount()).toBe(2));
 
-    // Generation stamps were intentionally removed: completion order is
-    // last-write-wins until a successful full read reconciles the catalog.
+    // Last completion wins until a successful full read reconciles the list.
     await act(async () => {
       resolveSecond?.(
         mutateResponse([

@@ -2,6 +2,16 @@ import { ARTIFACT_OBJECT_SPAN_BYTES } from "@traycer-clients/shared/platform/san
 import type { ArtifactObjectRef } from "@traycer/protocol/persistence/epic/artifacts";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving/artifact-server";
 
+/** The host answered that it can't hand over the object's bytes. */
+export class ArtifactBytesUnavailableError extends Error {
+  constructor(
+    readonly reason: string,
+    readonly final: boolean,
+  ) {
+    super("This file is unavailable. Try again when its host is connected.");
+  }
+}
+
 /** Read immutable object bytes through the tab's host, never its working-file path. */
 export async function readArtifactBlob(
   object: Pick<ArtifactObjectRef, "sha256" | "byteLength" | "mediaType">,
@@ -30,8 +40,9 @@ export async function readArtifactBlobPrefix(
     const result = await readSpan(object.sha256, offset, length, signal);
     signal.throwIfAborted();
     if ("unavailable" in result)
-      throw new Error(
-        "This file is unavailable. Try again when its host is connected.",
+      throw new ArtifactBytesUnavailableError(
+        result.unavailable,
+        result.final === true,
       );
     if (
       result.totalBytes !== object.byteLength ||

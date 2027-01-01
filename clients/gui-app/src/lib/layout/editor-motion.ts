@@ -5,20 +5,10 @@ import type {
   LayoutEditorEntryMethod,
 } from "@/stores/layout/layout-editor-store";
 
-/**
- * How the editor arrives and how it leaves (L-29, L-30).
- *
- * Nothing here animates a width: the shell reflows beside the inspector in ONE
- * frame, and what glides is a pair of snapshots the browser composites for it,
- * so no text is ever scaled or re-laid-out mid flight. The guarded
- * fallback is that single-frame snap plus the inspector's own slide, which is
- * the stylesheet's doing; what this module adds there is holding the session
- * open until the slide-out has played, because the inspector renders session
- * state that `endSession` clears.
- *
- * Both halves of the door come through `runLayoutEditorMotion`, which is also
- * the one place the L-30 guards are evaluated.
- */
+// runLayoutEditorMotion guards entry and exit. The shell reflows once.
+// Compositing snapshots avoids reflowing text mid-transition. On exit,
+// object-fit: cover can enlarge the narrower snapshot.
+// On fallback, keep session state until any CSS inspector slide-out ends.
 
 /**
  * Set on `:root` for the life of a transition, so the stylesheet can name
@@ -32,7 +22,6 @@ import type {
  */
 const TRANSITION_ATTRIBUTE = "data-layout-transition";
 
-/** The inspector, while its exit animation plays (fallback path only). */
 const EXITING_ATTRIBUTE = "data-exiting";
 
 /**
@@ -53,10 +42,8 @@ function noop(): void {
   return undefined;
 }
 
-/** The transition whose names `:root` is currently holding, if any. */
 let runningTransition: ViewTransition | null = null;
 
-/** The live inspector, handed over by the shell that renders it. */
 let inspectorNode: HTMLElement | null = null;
 
 export interface LayoutEditorMotionInput {
@@ -72,12 +59,8 @@ export interface LayoutEditorMotionInput {
 }
 
 /**
- * The inspector's own ref callback (`layout-editor.tsx`).
- *
- * The panel is authored and styled in `components/layout-editor`, so this
- * module is HANDED the element rather than going looking for it: a selector
- * string here would be a layering inversion, written as a
- * pairing nothing type-checks.
+ * Accept the inspector ref from layout-editor.tsx. Querying by selector
+ * would couple this module to component markup without a type check.
  */
 export function setLayoutInspectorNode(node: HTMLElement | null): void {
   inspectorNode = node;
@@ -107,7 +90,6 @@ export function layoutTransitionRunning(): boolean {
   return document.documentElement.hasAttribute(TRANSITION_ATTRIBUTE);
 }
 
-/** Enter or leave a session, with whatever motion this moment allows. */
 export function runLayoutEditorMotion(input: LayoutEditorMotionInput): void {
   // A re-open inside the previous session's slide-out. `endSession` flushes
   // the pending teardown, so the new session begins in this same task and
@@ -168,17 +150,10 @@ export function runLayoutEditorMotion(input: LayoutEditorMotionInput): void {
 }
 
 /**
- * L-30's gate. A view transition is the app's own picture gliding, so it is
- * wrong exactly where that picture is not the whole truth or not wanted:
- *
- * - a presented native tile paints outside the page, so it would sit still
- *   while everything around it moved;
- * - either reduced-motion gate means the shell snaps and the inspector is the
- *   only thing that moves;
- * - keyboard entry is a deliberate, sightless gesture, and the fallback lands
- *   in a single frame;
- * - a floating inspector overlaps the canvas instead of reflowing it, so there
- *   is no shell change to glide (L-38, 5.4).
+ * Native tiles paint outside the page and would stay still during a
+ * transition. A floating inspector causes no shell reflow to animate.
+ * Respect both reduced-motion settings and give keyboard users immediate
+ * entry without requiring them to follow a visual transition.
  */
 function shellTransitionAllowed(input: LayoutEditorMotionInput): boolean {
   return (
@@ -224,11 +199,8 @@ function slideInspectorOut(apply: () => void): void {
 }
 
 /**
- * `Document.startViewTransition` and `Element.getAnimations` are typed as
- * always-present in `lib.dom.d.ts`, but jsdom implements neither and an older
- * webview implements the first only from Chrome 111. These shapes make the
- * runtime checks meaningful to the type checker instead of dead code, the same
- * way `profile-usage-sidecar-anchor-readiness.ts` does it.
+ * Model these DOM methods as optional so the runtime guards also work
+ * in test environments and webviews that lack them.
  */
 interface DocumentMaybeWithViewTransitions {
   readonly startViewTransition:

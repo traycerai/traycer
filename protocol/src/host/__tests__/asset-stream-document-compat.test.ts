@@ -14,9 +14,7 @@
  * 2. A PDF header parses under 1.1 and not 1.0; a `.docx` header parses under
  *    1.2 and neither 1.1 nor 1.0 - which is why the host resolvers must gate
  *    admission and emission on the negotiated minor rather than trusting
- *    clients not to ask. If the rejection assertions ever start failing, the
- *    emission gate has become dead code and can be removed; until then it is
- *    load-bearing.
+ *    clients not to ask. An unsupported header fails the whole frame.
  * 3. The attachment channels (`epic.readChatAttachment`) stay image-only:
  *    their released response schema reuses the FROZEN 1.0 enum, so neither
  *    document type is admissible there.
@@ -97,9 +95,6 @@ describe("asset stream 1.1 media-type widening", () => {
   });
 
   it("parses every 1.0-era image header under BOTH minors' schemas", () => {
-    // Old-host -> new-client direction: a not-yet-upgraded host emits
-    // exactly these shapes, and the upgraded client parses with the
-    // widened schema. Nothing a 1.0 host can produce may become invalid.
     for (const frame of [pngHeaderFrame, svgNullDimsHeaderFrame]) {
       expect(assetStreamServerFrameSchema.parse(frame)).toEqual(frame);
       expect(assetStreamServerFrameSchemaV11.parse(frame)).toEqual(frame);
@@ -107,9 +102,6 @@ describe("asset stream 1.1 media-type widening", () => {
   });
 
   it("REJECTS a PDF header under the 1.0 frame schema - the emission gate is load-bearing", () => {
-    // This is the REGISTERED 1.0 schema, i.e. exactly what an un-upgraded
-    // client's discriminated-union parse does with a leaked PDF header:
-    // the whole frame fails, not just the field.
     expect(assetStreamServerFrameSchema.safeParse(pdfHeaderFrame).success).toBe(
       false,
     );
@@ -159,9 +151,6 @@ describe("asset stream 1.2 media-type widening", () => {
   });
 
   it("parses every 1.1-era header under the 1.2 schema", () => {
-    // The backward-compatibility guarantee: everything a 1.0 or 1.1 host can
-    // emit - images with dimensions, dimensionless SVGs, PDFs - still parses
-    // once the client upgrades its parser to 1.2.
     for (const frame of [
       pngHeaderFrame,
       svgNullDimsHeaderFrame,
@@ -172,9 +161,7 @@ describe("asset stream 1.2 media-type widening", () => {
   });
 
   it("parses the version-invariant non-header frames under the 1.2 schema", () => {
-    // Only the header's media type moves between minors; the chunk,
-    // completion, error and pong arms are shared schema objects and must keep
-    // round-tripping unchanged.
+    // Shared non-header frames must round-trip unchanged across minors.
     const otherFrames = [
       {
         kind: "assetChunk" as const,
@@ -199,9 +186,6 @@ describe("asset stream 1.2 media-type widening", () => {
   });
 
   it("REJECTS a Word header under the 1.0 and 1.1 frame schemas - the emission gate is load-bearing", () => {
-    // A leaked `.docx` header fails the whole discriminated-union parse on
-    // every client whose parser predates 1.2, which is what obliges the host
-    // resolvers to gate emission on the negotiated minor.
     expect(
       assetStreamServerFrameSchema.safeParse(docxHeaderFrame).success,
     ).toBe(false);
@@ -230,9 +214,7 @@ describe("asset stream registry wiring", () => {
   });
 
   it("registers the per-version frame schemas on the right minors", () => {
-    // 1.0 keeps the frozen image-only schema; 1.1 registers the PDF-capable
-    // one and 1.2 the Word-capable one. The two methods share their frame
-    // schemas and move minors together.
+    // Both methods share frame schemas and advance minors together.
     expect(workspaceStreamAssetV10.serverFrameSchema).toBe(
       assetStreamServerFrameSchema,
     );
@@ -251,7 +233,6 @@ describe("asset stream registry wiring", () => {
     expect(gitStreamFileAssetV12.serverFrameSchema).toBe(
       assetStreamServerFrameSchemaV12,
     );
-    // The open request is version-invariant on both methods.
     expect(workspaceStreamAssetV10.openRequestSchema).toBe(
       workspaceStreamAssetV11.openRequestSchema,
     );

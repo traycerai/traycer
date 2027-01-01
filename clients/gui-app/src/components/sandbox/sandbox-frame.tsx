@@ -80,15 +80,27 @@ import { useThemeRevision } from "@/providers/use-theme-revision";
 import { useKeybindingStore } from "@/stores/settings/keybinding-store";
 import {
   ArtifactServer,
+  resolveManifestPath,
   buildArtifactAddress,
   type ArtifactManifest,
   type ArtifactManifestEntry,
   type ArtifactReadSpan,
   type ArtifactOutsideReferenceResolver,
 } from "@/lib/sandbox/artifact-serving";
-import { isArtifactPath } from "@/lib/sandbox/artifact-serving/artifact-address";
-import { mountArtifact } from "@/lib/sandbox/artifact-serving/mount-registry";
+import { useReadRetries } from "@/components/html-artifact/use-awaited-read";
+import {
+  isArtifactPath,
+  isOnArtifactPagesSite,
+} from "@/lib/sandbox/artifact-serving/artifact-address";
+import {
+  mountArtifact,
+  type ArtifactMount,
+} from "@/lib/sandbox/artifact-serving/mount-registry";
+import { ArtifactPagesUnsupportedError } from "@/lib/sandbox/artifact-pages/worker-artifacts";
 import { SandboxLinkConfirm } from "./sandbox-link-confirm";
+
+type ReadFailure = "failing" | "unreachable";
+export type DocumentRead = "reading" | "arrived" | ReadFailure;
 
 export type SandboxSource =
   | { readonly kind: "html"; readonly html: string }
@@ -159,6 +171,13 @@ function pageTreePath(treePath: string, path: string): string {
 
 interface ServedFrame {
   readonly generation: number;
+  /**
+   * The artifact's own origin when a worker on a separate site serves it, in a
+   * browser tab; `null` on a shell that serves an opaque frame.
+   */
+  readonly siteOrigin: string | null;
+  /** How many times the page was loaded again after its worker was lost. */
+  readonly relaunches: number;
   readonly url: string;
   /** The mount's address for another page of the same artifact. */
   readonly pageUrl: (path: string) => string;
@@ -202,6 +221,7 @@ function advanceFrameState(
 }
 
 interface MountedFrame {
+  readonly failedRead?: ReadFailure;
   /** The instance's React key, which stays through a reload in place. */
   readonly key: number;
   readonly frame: SandboxFrameState;
@@ -234,7 +254,14 @@ function reloadInPlace(
   return {
     ...reload,
     latest,
-    presented: { key: reload.presented.key, frame: latest },
+    presented: {
+      key: reload.presented.key,
+      frame: latest,
+      failedRead:
+        latest.generation === reload.presented.frame.generation
+          ? reload.presented.failedRead
+          : undefined,
+    },
     overlapping: false,
   };
 }
@@ -290,14 +317,55 @@ function currentServedFrame(
     : null;
 }
 
-function artifactUnavailable(
+const OPAQUE_FRAME = { sandbox: "allow-scripts allow-forms" };
+
+// A worker can serve a page only if the page keeps its origin. Grant this
+// only on the separate pages site to protect the reader's app sign-in.
+const PAGES_SITE_FRAME = {
+  sandbox: "allow-scripts allow-forms allow-same-origin",
+  // Cookies and storage that end with the frame, where the browser has it.
+  // The starter's frame has it too, or the two would not share a worker.
+  credentialless: true,
+};
+function frameIsolation(
+  served: ServedFrame | null,
+): typeof OPAQUE_FRAME | typeof PAGES_SITE_FRAME {
+  return served === null || served.siteOrigin === null
+    ? OPAQUE_FRAME
+    : PAGES_SITE_FRAME;
+}
+
+/** A page that finished longer ago than this lost no file with its worker. */
+const PAGE_FINISHED_MS = 1_000;
+const LIFE_CHECK_MS = 2_000;
+const MAX_RELAUNCHES = 3;
+
+/** What the page in the frame now has shown of itself. */
+interface PageLife {
+  readonly started: boolean;
+  readonly finishedAt: number | null;
+}
+const NO_LIFE: PageLife = { started: false, finishedAt: null };
+
+/** A page loaded again, by a new generation or a relaunch, gets a new frame. */
+function frameKey(generation: number, served: ServedFrame | null): string {
+  return `${generation}:${served === null ? 0 : served.relaunches}`;
+}
+
+/** Said where this browser cannot run the worker artifact pages are served by. */
+export const UNSUPPORTED_BROWSER_NOTICE =
+  "This browser can't open this artifact. Open it in the desktop app.";
+
+/** What stands in the frame's place where no artifact page can open. */
+function unavailableNotice(
   source: SandboxSource,
   runnerHost: IRunnerHost | null,
-): boolean {
-  return (
-    source.kind === "artifact" &&
-    (runnerHost === null || runnerHost.sandboxArtifacts === null)
-  );
+  unsupported: boolean,
+): string | null {
+  if (source.kind !== "artifact") return null;
+  if (runnerHost === null || runnerHost.sandboxArtifacts === null)
+    return "This artifact opens in the desktop app.";
+  return unsupported ? UNSUPPORTED_BROWSER_NOTICE : null;
 }
 
 export interface SandboxFrameProps {
@@ -317,6 +385,8 @@ export interface SandboxFrameProps {
     src: string,
     entry: ArtifactManifestEntry | null,
   ) => void;
+  /** How the read of the page's own file goes. */
+  readonly onDocumentRead?: (read: DocumentRead) => void;
   /** A served html page's link out of its artifact. */
   readonly onArtifactLink?: (
     link: SandboxArtifactLink,
@@ -352,7 +422,8 @@ export interface SandboxFrameProps {
    * When a replacement source is declared equivalent to the one on screen -
    * the served bytes are unchanged, or the live document already adopted the
    * change in place - the frame keeps its mounted document instead of
-   * reloading, and its mount serves the replacement's manifest from then on.
+   * reloading, and its mount serves the replacement's manifest through the
+   * replacement's reader from then on.
    * `isOnScreen` is false while the page of `previous` still loads behind that
    * one, which has none of the changes adopted in place.
    */
@@ -514,12 +585,14 @@ function useServedPage({
   frameRef,
   bridgeRef,
   showingPageRef,
+  pageLifeRef,
   served,
   pageNavigation,
 }: {
   readonly frameRef: RefObject<HTMLIFrameElement | null>;
   readonly bridgeRef: RefObject<SandboxBridgeHost | null>;
   readonly showingPageRef: RefObject<string | null>;
+  readonly pageLifeRef: RefObject<PageLife>;
   readonly served: ServedFrame | null;
   readonly pageNavigation: SandboxPageNavigation | null;
 }): void {
@@ -538,16 +611,18 @@ function useServedPage({
     }
     bridgeRef.current?.cancelArtifactLinkReads();
     showingPageRef.current = path;
+    pageLifeRef.current = NO_LIFE;
     iframe.src = served.pageUrl(path);
-  }, [frameRef, bridgeRef, showingPageRef, served, path, visit]);
+  }, [frameRef, bridgeRef, showingPageRef, pageLifeRef, served, path, visit]);
 }
 
 /**
  * The one frame every agent page, wireframe and MCP App renders in.
  *
  * HTML sources use the bundled loader; artifacts use a registered document
- * URL. Both stay opaque (`sandbox="allow-scripts allow-forms"`, never
- * `allow-same-origin`) and share the bridge. Borderless and transparent: the page paints the transcript surface
+ * URL. Both share the bridge. Only a verified page on the separate pages site
+ * keeps its origin. HTML and all other artifact frames have opaque origins.
+ * The frame is borderless and transparent. The page paints the transcript surface
  * itself, so it reads as part of the reply.
  *
  * A change of content (html, kind, policy, permissions) mounts a fresh frame
@@ -601,15 +676,22 @@ export function SandboxFrame(props: SandboxFrameProps) {
       advanceReload(reload, advanced, props.retainWhileReloading !== undefined),
     );
 
-  const beginReload = useCallback((pageOnScreen: boolean) => {
-    const release = pageOnScreen ? claimReloadOverlap() : null;
-    setReload((current) =>
-      release === null
-        ? reloadInPlace(current, current.latest)
-        : { ...current, overlapping: true },
-    );
-    return release;
-  }, []);
+  const { latest, presented, leaving } = reload;
+  const beginReload = useCallback(
+    (pageOnScreen: boolean) => {
+      const release = pageOnScreen ? claimReloadOverlap() : null;
+      // `latest` as it was drawn. `current.latest` can still be the page before
+      // it: when an update of less priority is waiting, React does not keep what
+      // was set while drawing, and the reload would never begin.
+      setReload((current) =>
+        release === null
+          ? reloadInPlace(current, latest)
+          : { ...current, overlapping: true },
+      );
+      return release;
+    },
+    [latest],
+  );
   const present = useCallback((generation: number): void => {
     setReload((current) =>
       current.latest.generation === generation &&
@@ -623,13 +705,34 @@ export function SandboxFrame(props: SandboxFrameProps) {
         : current,
     );
   }, []);
+  // A failed board has no document to prime. Retire both mounts and present
+  // its source with the result of the attempt that just ended.
+  // Staged keys are nonnegative. A distinct key also retires the failed iframe.
+  const presentFailure = useCallback(
+    (generation: number, failedRead: ReadFailure) => {
+      setReload((current) =>
+        current.latest.generation === generation &&
+        current.presented.frame.generation !== generation
+          ? {
+              ...reloadInPlace(current, current.latest),
+              presented: {
+                key: -generation,
+                frame: current.latest,
+                failedRead,
+              },
+              leaving: null,
+            }
+          : current,
+      );
+    },
+    [],
+  );
   const dropLeaving = useCallback((): void => {
     setReload((current) =>
       current.leaving === null ? current : { ...current, leaving: null },
     );
   }, []);
 
-  const { latest, presented, leaving } = reload;
   useEffect(() => {
     if (leaving === null) return;
     const limit = window.setTimeout(dropLeaving, LEAVING_LIMIT_MS);
@@ -644,7 +747,7 @@ export function SandboxFrame(props: SandboxFrameProps) {
   if (superseded && reload.overlapping)
     instances.push({ key: latest.generation, frame: latest, stage: "waiting" });
 
-  return instances.map(({ key, frame, stage }) => (
+  return instances.map(({ key, frame, stage, failedRead }) => (
     <SandboxFrameInstance
       key={key}
       caller={props}
@@ -660,6 +763,8 @@ export function SandboxFrame(props: SandboxFrameProps) {
       policy={policy}
       onSuperseded={beginReload}
       onReady={present}
+      onFailed={presentFailure}
+      failedRead={failedRead}
       onPainted={dropLeaving}
     />
   ));
@@ -688,6 +793,72 @@ const NO_REPORTS: FrameReports = {
   painted: false,
 };
 
+/**
+ * The box of a page whose mount isn't ready. It is there before the page is,
+ * or everything below would move.
+ */
+function UnservedFrameBox(props: {
+  readonly stage: FrameStage;
+  readonly caller: SandboxFrameProps;
+}) {
+  const { height, className } = props.caller;
+  if (props.stage !== "presented") return null;
+  return (
+    <div
+      className={cn("w-full", height === null && "h-full", className)}
+      style={{ height: height ?? undefined }}
+    />
+  );
+}
+
+/** A replacement mount can start long after the notice began its wait. */
+function watchRegistration(
+  ready: Promise<void>,
+  overdue: () => void,
+): () => void {
+  const timer = window.setTimeout(overdue, 15_000);
+  const clear = () => window.clearTimeout(timer);
+  void ready.then(clear, clear);
+  return clear;
+}
+
+/** Only a pending page releases its server after fifteen seconds off screen.
+ * A delivered page has its own bridge and a final answer needs no more reads. */
+function useDocumentAttempts({
+  artifact,
+  stage,
+  served,
+  frameGeneration,
+}: {
+  readonly artifact: boolean;
+  readonly stage: FrameStage;
+  readonly served: ServedFrame | null;
+  readonly frameGeneration: number;
+}) {
+  const [attempt, setAttempt] = useState<{
+    readonly failures: number;
+    readonly settledAt: number;
+    readonly run: () => void;
+  } | null>(null);
+  const visible = useReadRetries(
+    attempt?.failures ?? null,
+    attempt?.settledAt ?? 0,
+    () => attempt?.run(),
+  );
+  const [released, setReleased] = useState(false);
+  const hidden =
+    artifact && !visible && stage === "presented" && served === null;
+  useEffect(() => {
+    if (!hidden) return;
+    const timer = window.setTimeout(() => setReleased(true), 15_000);
+    return () => window.clearTimeout(timer);
+  }, [hidden, frameGeneration]);
+  // A read can finish in the same render as the timer. Its URL still needs this mount.
+  if (released && (visible || served !== null)) setReleased(false);
+
+  return { released, setAttempt };
+}
+
 /** One mounted page: its artifact mount, its iframe and its bridge. */
 function SandboxFrameInstance(props: {
   readonly caller: SandboxFrameProps;
@@ -707,6 +878,8 @@ function SandboxFrameInstance(props: {
   readonly onSuperseded: (pageOnScreen: boolean) => (() => void) | null;
   /** This waiting page can take the screen. */
   readonly onReady: (generation: number) => void;
+  readonly onFailed: (generation: number, failedRead: ReadFailure) => void;
+  readonly failedRead: ReadFailure | undefined;
   /** The page that took the screen has something to show there. */
   readonly onPainted: () => void;
 }) {
@@ -742,9 +915,12 @@ function SandboxFrameInstance(props: {
   // `appRequests`: an MCP App never waits behind another page.
   const gateRef = useRef(stage === "presented");
   const reportsRef = useRef(NO_REPORTS);
+  const pageLifeRef = useRef(NO_LIFE);
   const outward = (): SandboxFrameProps | null =>
     gateRef.current ? caller : null;
   const [servedFrame, setServedFrame] = useState<ServedFrame | null>(null);
+  /** The generation this browser cannot run the artifact worker for. */
+  const [unsupported, setUnsupported] = useState<number | null>(null);
   const openLink = useOpenLink();
   // Store-backed rather than context-backed: wireframes also render inside
   // editor node views and previews that sit outside the theme provider.
@@ -874,17 +1050,70 @@ function SandboxFrameInstance(props: {
       settleLinkRef.current = null;
       setConfirmUrl(null);
     }
-    if (status === "ready") onArrival();
+    if (status === "ready") {
+      pageLifeRef.current = { started: true, finishedAt: performance.now() };
+      onArrival();
+    }
     onStatus(status);
   });
   const onRequestTeardown = useEffectEvent(() =>
     outward()?.onRequestTeardown(),
   );
+  // The outcome belongs to this reader and page, even if another file's
+  // edit or a hidden tab retires the server that received it.
+  const pending = useRef<{
+    readonly identity: string;
+    readonly reader: ArtifactReadSpan;
+    readonly warned: Map<string, Set<string>>;
+    outcome: "unreachable" | { failures: number; settledAt: number };
+  } | null>(null);
+  const resume = useEffectEvent(
+    (
+      artifactSource: Extract<SandboxSource, { kind: "artifact" }>,
+      page: string,
+    ) => {
+      const {
+        artifactId,
+        readSpan: reader,
+        treePath,
+        manifest,
+      } = artifactSource;
+      const path = page || "index.html";
+      const identity = JSON.stringify([
+        artifactId,
+        pageTreePath(treePath, path),
+        resolveManifestPath(manifest, path)?.sha256,
+        caller.remountKey,
+      ]);
+      if (
+        pending.current?.identity !== identity ||
+        pending.current.reader !== reader
+      ) {
+        pending.current = {
+          identity,
+          reader,
+          warned: new Map(),
+          outcome:
+            props.failedRead === "unreachable"
+              ? "unreachable"
+              : {
+                  failures: props.failedRead === "failing" ? 1 : 0,
+                  settledAt: Date.now(),
+                },
+        };
+      }
+      return pending.current;
+    },
+  );
   // The page the iframe is showing, so a page reached by a link is not
   // loaded a second time when the parent catches up with it. `null` once the
   // frame went somewhere that is not a page of the artifact.
   const showingPageRef = useRef<string | null>(null);
+  const onDocumentStarted = useEffectEvent(() => {
+    pageLifeRef.current = { started: true, finishedAt: null };
+  });
   const onPageNavigate = useEffectEvent((path: string) => {
+    pending.current = null;
     showingPageRef.current = path;
     outward()?.pageNavigation?.onNavigate(path);
   });
@@ -892,11 +1121,12 @@ function SandboxFrameInstance(props: {
     showingPageRef.current = null;
     outward()?.pageNavigation?.onPageMissing();
   });
-  // Clearing the ref is what makes the retry work: the stand-in is showing at
-  // the page's own address, so asking for that page again only reloads the
-  // frame once this no longer counts as the page already showing.
   const onPageUnreachable = useEffectEvent(() => {
-    showingPageRef.current = null;
+    // The bridge reports the linked document's address before its refusal.
+    // React can still be showing the previous page in the toolbar.
+    const page = showingPageRef.current;
+    if (source.kind === "artifact" && page !== null)
+      resume(source, page).outcome = "unreachable";
     outward()?.pageNavigation?.onPageUnreachable();
   });
   const onPageWaiting = useEffectEvent((path: string) => {
@@ -998,6 +1228,16 @@ function SandboxFrameInstance(props: {
       };
     },
   );
+  // Replacing or releasing a server changes the work in progress, but
+  // only the current page's outcome determines what the notice should say.
+  const reportOutcome = useEffectEvent((registrationOverdue: boolean) => {
+    const outcome = pending.current?.outcome;
+    let read: DocumentRead = "reading";
+    if (outcome === undefined) read = "arrived";
+    else if (outcome === "unreachable") read = "unreachable";
+    else if (outcome.failures > 0 || registrationOverdue) read = "failing";
+    outward()?.onDocumentRead?.(read);
+  });
   const initialInputs = useEffectEvent(() => ({
     source,
     kind,
@@ -1010,6 +1250,10 @@ function SandboxFrameInstance(props: {
     appRequests,
     runnerHost,
     pageNavigation: caller.pageNavigation,
+    keptPath: caller.pageNavigation?.path ?? null,
+    replacing: servedFrame !== null,
+    stage,
+    onFailed: props.onFailed,
   }));
 
   const pageSource = stage === "presented" ? source : null;
@@ -1019,31 +1263,85 @@ function SandboxFrameInstance(props: {
     return () => onSource?.(null);
   }, [pageSource, onSource]);
 
+  const served = currentServedFrame(source, servedFrame, frameGeneration);
+  // A page that was loading when its worker was lost has lost files, and asks
+  // for none of them twice. It is loaded again in a NEW frame: Safari leaves
+  // the old one stuck, even when its address is set again. The mount and its
+  // cache stay, so the files already read are there at once.
+  const relaunch = useEffectEvent((): void => {
+    if (
+      served === null ||
+      served.relaunches >= MAX_RELAUNCHES ||
+      reportsRef.current.status === "crashed"
+    )
+      return;
+    // The page the reader is on. `null` leaves the address as it was.
+    const asked = showingPageRef.current ?? caller.pageNavigation?.path ?? null;
+    const page = asked !== null && served.fits(asked) ? asked : null;
+    if (page !== null) showingPageRef.current = page;
+    setServedFrame({
+      ...served,
+      relaunches: served.relaunches + 1,
+      url: page === null ? served.url : served.pageUrl(page),
+    });
+  });
+  const onWorkerBack = useEffectEvent((): void => {
+    const { finishedAt } = pageLifeRef.current;
+    if (
+      finishedAt === null ||
+      performance.now() - finishedAt <= PAGE_FINISHED_MS
+    )
+      relaunch();
+  });
+
+  const mountRef = useRef<ArtifactMount | null>(null);
+  const { released, setAttempt } = useDocumentAttempts({
+    artifact,
+    stage,
+    served,
+    frameGeneration,
+  });
   const mountedServer = useRef<ArtifactServer | null>(null);
   useLayoutEffect(() => {
     const inputs = initialInputs();
+    if (inputs.source.kind !== "artifact") return;
     if (
-      inputs.source.kind !== "artifact" ||
       inputs.runnerHost === null ||
       inputs.runnerHost.sandboxArtifacts === null
-    )
+    ) {
+      onStatus("unsupported");
       return;
-    // A remount (new bytes, new theme) keeps the reader on the page they were
+    }
+    // A remount (new bytes or an explicit retry) keeps the reader on the page they were
     // reading rather than sending them back to the entry page, unless that
     // page no longer fits where the artifact is now.
-    const { artifactId, treePath } = inputs.source;
+    const {
+      artifactId,
+      treePath,
+      manifest: serverManifest,
+      entryPath,
+    } = inputs.source;
     const fits = (path: string): boolean =>
       isArtifactPath(pageTreePath(treePath, path === "" ? "index.html" : path));
-    const kept = inputs.pageNavigation?.path ?? null;
+    const kept = inputs.keptPath;
     const page = kept !== null && fits(kept) ? kept : inputs.source.entryPath;
     if (!fits(page)) {
       onStatus("crashed");
       return;
     }
+    const path = pageTreePath(treePath, page || "index.html");
+    const attempt = resume(inputs.source, page);
+    const previous = attempt.outcome;
+    reportOutcome(false);
+    if (released || previous === "unreachable") return;
     const nonce = crypto.randomUUID();
+    const controller = new AbortController();
+    const { signal } = controller;
+    const waiting = inputs.stage === "waiting";
     const server = new ArtifactServer({
       treePath,
       manifest: inputs.source.manifest,
+      warned: attempt.warned,
       readSpan: inputs.source.readSpan,
       resolveOutsideReference: inputs.source.resolveOutsideReference,
       document: {
@@ -1057,12 +1355,32 @@ function SandboxFrameInstance(props: {
       },
       onFileUnavailable: (path, entry) =>
         onFileUnavailable(pageUrl(path), entry),
+      onBoardReadFailed: waiting
+        ? (requested, failure) => {
+            if (!signal.aborted && requested === path)
+              inputs.onFailed(frameGeneration, failure);
+          }
+        : undefined,
     });
-    const mount = mountArtifact(inputs.runnerHost, server);
-    mountedServer.current = server;
+    const { workerServing } = inputs.runnerHost.sandboxArtifacts;
+    const mount = mountArtifact(inputs.runnerHost, server, artifactId);
     const origin = inputs.runnerHost.sandboxArtifacts.artifactOrigin({
       artifactId,
       mountId: mount.mountId,
+    });
+    if (
+      workerServing !== null &&
+      (origin === window.location.origin ||
+        !isOnArtifactPagesSite(origin, artifactId))
+    ) {
+      mount.dispose();
+      onStatus("crashed");
+      return;
+    }
+    mountRef.current = mount;
+    mountedServer.current = server;
+    const interruptions = workerServing?.onInterrupted(({ mountId }) => {
+      if (mountId === mount.mountId) onWorkerBack();
     });
     const pageUrl = (path: string): string =>
       buildArtifactAddress({
@@ -1074,41 +1392,114 @@ function SandboxFrameInstance(props: {
         path: pageTreePath(treePath, path === "" ? "index.html" : path),
       });
     showingPageRef.current = page;
-    const url = pageUrl(page);
-    let active = true;
+    const open = (): void => {
+      if (signal.aborted) return;
+      pending.current = null;
+      reportOutcome(false);
+      setServedFrame({
+        generation: frameGeneration,
+        siteOrigin: workerServing === null ? null : origin,
+        relaunches: 0,
+        url: pageUrl(page),
+        pageUrl,
+        fits,
+        nonce,
+        theme: inputs.theme,
+        forwardedShortcuts: inputs.forwardedShortcuts,
+      });
+    };
+    const fail = (): void => {
+      if (signal.aborted) return;
+      if (waiting) inputs.onFailed(frameGeneration, "unreachable");
+      else {
+        attempt.outcome = "unreachable";
+        reportOutcome(false);
+        mount.dispose();
+      }
+    };
+    const schedule = (failures: number, settledAt: number): void => {
+      if (signal.aborted) return;
+      if (failures > 0) {
+        attempt.outcome = { failures, settledAt };
+        reportOutcome(false);
+      }
+      const next = {
+        failures,
+        settledAt,
+        run: () => {
+          if (signal.aborted) return;
+          setAttempt(null);
+          void server.prepareDocument(path, signal).then(
+            (answer) => {
+              if (answer === "arrived") open();
+              else if (answer === "waiting") schedule(failures + 1, Date.now());
+              else fail();
+            },
+            () => schedule(failures + 1, Date.now()),
+          );
+        },
+      };
+      // Refresh a page already delivered even in a hidden pane. Only its
+      // first read can run there, so a failure waits for the reader to return.
+      if (failures === 0 && inputs.replacing) next.run();
+      else setAttempt(next);
+    };
+    const stopWatching = watchRegistration(mount.ready, () =>
+      reportOutcome(true),
+    );
     void mount.ready.then(
       () => {
-        if (active)
-          setServedFrame({
-            generation: frameGeneration,
-            url,
-            pageUrl,
-            fits,
-            nonce,
-            theme: inputs.theme,
-            forwardedShortcuts: inputs.forwardedShortcuts,
-          });
+        if (signal.aborted) return;
+        if (waiting) {
+          open();
+          return;
+        }
+        if (previous.failures > 0) {
+          schedule(previous.failures, previous.settledAt);
+          return;
+        }
+        reportOutcome(false);
+        const ownEntry = (page || "index.html") === (entryPath || "index.html");
+        if (
+          ownEntry &&
+          resolveManifestPath(serverManifest, page || "index.html") === null
+        )
+          return;
+        schedule(0, Date.now());
       },
-      () => {
-        mount.dispose();
-        if (active) onStatus("crashed");
+      (error: unknown) => {
+        if (signal.aborted) return;
+        if (error instanceof ArtifactPagesUnsupportedError) {
+          mount.dispose();
+          setUnsupported(frameGeneration);
+          // No read is coming: a wait left up would cover the notice.
+          pending.current = null;
+          reportOutcome(false);
+          onStatus("unsupported");
+          return;
+        }
+        fail();
       },
     );
     return () => {
-      active = false;
+      stopWatching();
+      controller.abort();
+      setAttempt(null);
+      interruptions?.dispose();
+      mountRef.current = null;
       mountedServer.current = null;
       mount.dispose();
     };
-  }, [frameGeneration]);
+  }, [frameGeneration, released, setAttempt]);
   // An equivalent source keeps the mounted document, and the mount serves its
-  // manifest from then on: a page read again later, after a link or Back, gets
-  // the bytes a comment stamped into it in place, not the ones mounted first.
+  // manifest through its reader from then on: a page read again later, after a
+  // link or Back, gets the bytes a comment stamped into it in place, not the
+  // ones mounted first, and from the computer that serves the task now.
   useLayoutEffect(() => {
-    if (source.kind === "artifact")
-      mountedServer.current?.replaceManifest(source.manifest);
+    if (source.kind !== "artifact") return;
+    mountedServer.current?.replaceManifest(source.manifest);
+    mountedServer.current?.replaceReadSpan(source.readSpan);
   }, [source]);
-
-  const served = currentServedFrame(source, servedFrame, frameGeneration);
 
   // A layout effect: the listeners must be on before the frame can post its
   // first message or fire its first load, and both are tasks that cannot run
@@ -1175,6 +1566,7 @@ function SandboxFrameInstance(props: {
         onPainted: onFirstPaint,
         onDoubleClick,
         onTextSelection,
+        onDocumentStarted,
         onPageError,
         onRelativeLink,
         onArtifactLink,
@@ -1192,10 +1584,13 @@ function SandboxFrameInstance(props: {
     });
     bridgeRef.current = bridge;
     reportsRef.current = NO_REPORTS;
+    pageLifeRef.current = NO_LIFE;
     bridge.setWaitingOffScreen(!gateRef.current);
     onBridge(bridge);
     const handleMessage = (event: MessageEvent<unknown>): void => {
       if (event.source !== iframe.contentWindow) return;
+      const siteOrigin = served?.siteOrigin ?? null;
+      if (siteOrigin !== null && event.origin !== siteOrigin) return;
       bridge.receive(event.data);
     };
     const handleLoad = (): void => {
@@ -1221,10 +1616,27 @@ function SandboxFrameInstance(props: {
     };
   }, [frameGeneration, served, readPressedFrame]);
 
+  // A page loaded again may lose its worker once more before it sends a word.
+  // Files still on their way are not silence: the computer may be slow.
+  useEffect(() => {
+    if (
+      served === null ||
+      served.relaunches === 0 ||
+      served.relaunches === MAX_RELAUNCHES
+    )
+      return;
+    const timer = window.setInterval(() => {
+      if (pageLifeRef.current.started) window.clearInterval(timer);
+      else if (mountRef.current?.reading() === false) relaunch();
+    }, LIFE_CHECK_MS);
+    return () => window.clearInterval(timer);
+  }, [served]);
+
   useServedPage({
     frameRef,
     bridgeRef,
     showingPageRef,
+    pageLifeRef,
     served,
     pageNavigation: caller.pageNavigation,
   });
@@ -1297,6 +1709,7 @@ function SandboxFrameInstance(props: {
     if (bridgeRef.current !== null) onBridge(bridgeRef.current);
     const { status, size, pageError, unavailable, painted } =
       reportsRef.current;
+    reportOutcome(false);
     if (status !== null) caller.onStatus(status);
     if (size !== null) caller.onSize(size);
     if (pageError !== null) caller.onPageError?.(pageError);
@@ -1310,30 +1723,34 @@ function SandboxFrameInstance(props: {
   }, [stage]);
 
   if (!policy.valid) return null;
-  if (artifactUnavailable(source, runnerHost)) {
+  const notice = unavailableNotice(
+    source,
+    runnerHost,
+    unsupported === frameGeneration,
+  );
+  if (notice !== null) {
     return (
-      <div className={cn("text-muted-foreground", className)}>
-        This artifact opens in the desktop app.
-      </div>
+      <div className={cn("text-muted-foreground", className)}>{notice}</div>
     );
   }
-  if (artifact && served === null) return null;
+  if (artifact && served === null)
+    return <UnservedFrameBox stage={stage} caller={caller} />;
 
   return (
     <>
       <iframe
         // A reused frame would keep the old document's load count and its
         // policy container.
-        key={frameGeneration}
+        key={frameKey(frameGeneration, served)}
         ref={setRef}
         // Only the page on screen goes by the name, so it finds one frame.
         title={stage === "presented" ? title : undefined}
         data-off-screen={stage === "presented" ? undefined : true}
+        {...frameIsolation(served)}
         // The one leaving is only looked at: presses, wheels and the keyboard
         // go to the page underneath.
         inert={stage === "leaving"}
         src={served?.url ?? loaderUrl}
-        sandbox="allow-scripts allow-forms"
         allow={sandboxAllowAttribute(artifact, declared)}
         referrerPolicy="no-referrer"
         className={cn(

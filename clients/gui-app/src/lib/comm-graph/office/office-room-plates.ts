@@ -189,14 +189,13 @@ const FACT_SIGN_KINDS: ReadonlySet<OfficeSignKind> = new Set([
   "pod",
 ]);
 
-/** What a plan says about who is where. */
 export interface OfficeLettering {
   readonly rooms: ReadonlyArray<OfficeRoom>;
-  /** Of the kinds that say so; the others stay as the plan put them. */
+  /** Replace only fact signs. Keep the plan's static place names. */
   readonly signs: ReadonlyArray<OfficeSign>;
 }
 
-/** The same layout saying this, or the very layout when it already does. */
+/** Preserve the layout object when the resulting signs are unchanged. */
 export function withOfficeLettering(
   layout: OfficeLayout,
   lettering: OfficeLettering,

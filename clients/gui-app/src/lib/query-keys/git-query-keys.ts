@@ -20,10 +20,6 @@ export const gitQueryKeys = {
       runningDir,
     ] as const,
 
-  /**
-   * Query key for git.listChangedFiles RPC.
-   * Scope: single host, single running directory, with whitespace-ignore flag.
-   */
   listChangedFiles: (
     hostId: string | null,
     runningDir: string,
@@ -62,10 +58,6 @@ export const gitQueryKeys = {
     ] as const,
 
   /**
-   * Query key for git.getFileDiff RPC.
-   * Scope: single host, single file, with all diff parameters.
-   * Parameters include running directory, file path, previous path, stage, and OIDs for cache invalidation.
-   *
    * `runningDir` is the owning repo root (the parent worktree for ordinary files,
    * the submodule `repoRoot` for a submodule's own files), so a submodule's own
    * working-tree diff can never collide with the parent's - the diff is plain

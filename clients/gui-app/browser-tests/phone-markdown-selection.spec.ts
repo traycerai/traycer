@@ -2,6 +2,11 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { boxOf, centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { KEYBOARD_PX, PHONE } from "./support/phone-artifact.ts";
+import {
+  addNavigationDrawer,
+  navigationDrawer,
+  openNavigationDrawer,
+} from "./support/phone-navigation-drawer.ts";
 
 // Words selected in a markdown artifact on a phone: the real editor, its bar
 // and the comment box, under the app's rule that a tap outside the text closes
@@ -189,3 +194,95 @@ test("with a comment box open, a tap on the text asks about the draft and change
   expect(asked).toHaveLength(2);
   expect(await written.innerText()).toBe(before);
 });
+
+const QUESTION = "Discard this comment draft? Unsaved text will be lost.";
+
+function newComment(page: Page) {
+  return page.getByRole("dialog", { name: "New comment" });
+}
+
+/** A comment box on a paragraph of the document, `words` written in it. */
+async function writeComment(page: Page, words: string): Promise<Locator> {
+  await open(page);
+  await selectWord(page, 3);
+  await touch(page, bar(page).getByRole("button", { name: "Comment" }));
+  const field = newComment(page).locator('[contenteditable="true"]');
+  await expect(field).toBeFocused();
+  await page.keyboard.type(words);
+  await expect(field).toHaveText(words);
+  return field;
+}
+
+/** Every question the app asks, each answered no. */
+function questions(page: Page): readonly string[] {
+  const asked: string[] = [];
+  page.on("dialog", (dialog) => {
+    asked.push(dialog.message());
+    void dialog.dismiss();
+  });
+  return asked;
+}
+
+test.describe("with the phone's navigation drawer open over a comment box", () => {
+  test.beforeEach(async ({ page }) => {
+    await addNavigationDrawer(page);
+  });
+
+  // The box lies inert behind the drawer, and hears the key all the same.
+  test("an Escape closes the drawer and asks nothing, and the next one asks about the comment's words", async ({
+    page,
+  }) => {
+    const asked = questions(page);
+    const field = await writeComment(page, "unsent words");
+    await openNavigationDrawer(page);
+
+    await page.keyboard.press("Escape");
+
+    await expect(navigationDrawer(page)).toHaveAttribute("aria-modal", "false");
+    expect(asked).toEqual([]);
+    await expect(field).toHaveText("unsent words");
+
+    await page.keyboard.press("Escape");
+
+    await expect.poll(() => asked).toEqual([QUESTION]);
+    await expect(field).toHaveText("unsent words");
+  });
+
+  test("an Escape closes the drawer and leaves an empty box, which the next one closes", async ({
+    page,
+  }) => {
+    const asked = questions(page);
+    await writeComment(page, "");
+    await openNavigationDrawer(page);
+
+    await page.keyboard.press("Escape");
+
+    await expect(navigationDrawer(page)).toHaveAttribute("aria-modal", "false");
+    await expect(newComment(page)).toHaveCount(1);
+
+    await page.keyboard.press("Escape");
+
+    await expect(newComment(page)).toHaveCount(0);
+    expect(asked).toEqual([]);
+  });
+});
+
+// Without the drawer, the box's own Escape.
+for (const written of [
+  {
+    words: "unsent words",
+    does: "asks about its words",
+    asks: [QUESTION],
+    boxes: 1,
+  },
+  { words: "", does: "closes it, empty, with no question", asks: [], boxes: 0 },
+])
+  test(`an Escape on a comment box ${written.does}`, async ({ page }) => {
+    const asked = questions(page);
+    await writeComment(page, written.words);
+
+    await page.keyboard.press("Escape");
+
+    await expect.poll(() => asked).toEqual(written.asks);
+    await expect(newComment(page)).toHaveCount(written.boxes);
+  });

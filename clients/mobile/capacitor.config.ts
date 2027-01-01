@@ -3,7 +3,7 @@ import { KeyboardResize } from "@capacitor/keyboard";
 import { checkoutCommit } from "./scripts/checkout-commit";
 import { resolveMobileEnvironment } from "./scripts/mobile-environment";
 import { sentryDsnFromEnv } from "./scripts/sentry-dsn";
-import { mobileSentryReleaseFromEnv } from "./scripts/sentry-upload";
+import { sentryReleaseFromEnv } from "./scripts/sentry-upload";
 import platformFloor from "./platform-floor.json";
 
 /**
@@ -26,7 +26,7 @@ import platformFloor from "./platform-floor.json";
  * guard here - it accepts loopback `http:` and `https:` identically, so it is
  * neutral between them.
  *
- * Note how little this setting actually reaches. Under `--live-reload`
+ * Note how little this setting actually reaches. Under `--url`
  * Capacitor sets `server.url`, so the document origin is the dev server's
  * regardless of this value; `androidScheme` governs only the packaged build,
  * which nobody has run yet. It is nevertheless settled NOW rather than later,
@@ -67,9 +67,9 @@ function nativeCrashReporting(env: NodeJS.ProcessEnv): {
   environment: string;
   commit: string;
 } {
-  const dsn = sentryDsnFromEnv(env);
+  const dsn = sentryDsnFromEnv(env, "TRAYCER_MOBILE_SENTRY_DSN");
   const environment = resolveMobileEnvironment(env.TRAYCER_MOBILE_ENV);
-  const release = mobileSentryReleaseFromEnv(env);
+  const release = sentryReleaseFromEnv("traycer-mobile", env);
   if (dsn.length > 0 && release.length === 0) {
     throw new Error(
       "VITE_APP_VERSION is required with TRAYCER_MOBILE_SENTRY_DSN: it names the native Sentry release",
@@ -112,6 +112,8 @@ const config: CapacitorConfig = {
     errorPath: "start-failure.html",
   },
   plugins: {
+    // Keep v8 CSS insets for installed and live-reload pages on Android.
+    SystemBars: { insetsHandling: "css" },
     CapacitorHttp: {
       enabled: true,
     },

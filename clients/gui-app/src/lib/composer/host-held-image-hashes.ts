@@ -14,8 +14,7 @@
  * a wire that has been carrying a 64-character hash for as long as message
  * editing has existed.
  *
- * Two surfaces inherit such content today, before any of this work makes a
- * composer produce a hash-only node of its own:
+ * Two surfaces inherit host content.
  *
  *  - the inline message editor, seeded from the sent message's
  *    `structuredContent` (`use-chat-message-actions.ts`'s `beginInlineEdit`);
@@ -32,10 +31,8 @@
  * in the set is sent bare, which is exactly today's behaviour; a hash wrongly
  * ABSENT from the set is re-inlined, which costs bytes. Neither loses an image.
  *
- * The set is also the seam the hash-only send gate extends rather than
- * replaces: a confirmed `drafts.putBlob` for this host and owner is a second
- * way for a hash to become host-held, added on top of the seeding below once
- * the bridge flag says the host can resolve it.
+ * With draft-blob bridge support, `submitHostHeldImageHashes` can also add
+ * bridgeable hashes confirmed by `drafts.putBlob` for this host and owner.
  *
  * ## Keying
  *
@@ -60,8 +57,6 @@ const entriesBySurface = new Map<string, HostHeldEntry>();
  * host-held here" rather than an inline empty set nobody can search for.
  */
 export const NO_HOST_HELD_HASHES: ReadonlySet<string> = new Set<string>();
-
-const NO_HASHES = NO_HOST_HELD_HASHES;
 
 /**
  * Replace this surface's host-held set. Called wherever a surface takes on
@@ -91,13 +86,13 @@ export function hostHeldImageHashes(
   incarnation: ComposerEditorIncarnation | null,
 ): ReadonlySet<string> {
   const entry = entriesBySurface.get(surfaceKey);
-  if (entry === undefined) return NO_HASHES;
+  if (entry === undefined) return NO_HOST_HELD_HASHES;
   if (
     entry.incarnation !== null &&
     incarnation !== null &&
     entry.incarnation !== incarnation
   ) {
-    return NO_HASHES;
+    return NO_HOST_HELD_HASHES;
   }
   return entry.hashes;
 }
@@ -105,9 +100,7 @@ export function hostHeldImageHashes(
 /**
  * Forget this surface's set - its inherited content was replaced or sent.
  *
- * Hygiene rather than correctness: a stale entry only ever leaves a hash bare
- * on a send, which is the behaviour that predates all of this. Clearing keeps
- * the map from accumulating a row per chat ever queue-edited.
+ * Clearing prevents the map from retaining every chat ever queue-edited.
  */
 export function clearHostHeldImageHashes(surfaceKey: string): void {
   entriesBySurface.delete(surfaceKey);

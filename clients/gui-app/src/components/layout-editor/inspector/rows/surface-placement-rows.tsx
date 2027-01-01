@@ -1,10 +1,24 @@
-import { useState, type ReactNode } from "react";
+import { BotsOrderingDetail } from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-details";
 import {
+  CUSTOM_ORDERING_LABEL,
+  sortSummary,
+} from "@/components/epic-canvas/sidebar/epic-sidebar-view-menu-shared";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { useId, useState, type ReactNode } from "react";
+import {
+  ArrowDownUp,
+  ChevronDown,
+  ChevronRight,
   Cpu,
   Ellipsis,
   Layers,
   Highlighter,
   MoveHorizontal,
+  Network,
   Paintbrush,
   PanelLeft,
   PanelLeftClose,
@@ -65,6 +79,7 @@ import { TASK_TITLE_ACTIONS } from "@/lib/layout/task-title-actions";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { Checkbox } from "@/components/ui/checkbox";
+import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { Switch } from "@/components/ui/switch";
 import {
   Slider,
@@ -79,12 +94,7 @@ import {
 } from "@/components/layout-editor/inspector/region-control-io";
 
 /**
- * The rows that belong to an AREA rather than to a region: where the task tabs
- * sit and how they overflow; which side of the
- * task canvas the sidebar takes, whether a new task tab opens with it
- * collapsed, which buttons show by the task title and whether agent rows carry
- * resource readings; the reading width; which unread messages stand out; the
- * composer toolbar's style; and the small-screen status bar.
+ * Area settings live outside individual regions.
  *
  * Neither the tab strip nor the sidebar column is a region, so these rows sit
  * in their area's form in both hosts, drawn as a `LayoutFormRow`. Each reads
@@ -99,8 +109,6 @@ const TAB_STRIP_PLACEMENT_ROW = APPEARANCE.definitions.tabStripPlacement;
 const TAB_OVERFLOW_ROW = APPEARANCE.definitions.taskTabLayout;
 const SIDE_TAB_VIEW_ROW = APPEARANCE.definitions.sideTabView;
 const SIDEBAR_SIDE_ROW = APPEARANCE.definitions.sidebarSide;
-const SIDEBAR_START_COLLAPSED_ROW =
-  APPEARANCE.definitions.sidebarStartCollapsed;
 const TASK_TITLE_ACTIONS_ROW = APPEARANCE.definitions.taskTitleActions;
 const READING_WIDTH_ROW = APPEARANCE.definitions.readingWidth;
 const RESOURCE_READINGS_ROW = APPEARANCE.definitions.resourceReadings;
@@ -156,7 +164,10 @@ function AreaRowView(
     case "sideTabView":
       return <SideTabViewRow {...placement} />;
     case "sidebarStartCollapsed":
-      return <SidebarStartCollapsedRow {...placement} />;
+    case "showWorkers":
+      return <SidebarSwitchRow {...placement} field={id} />;
+    case "botsOrdering":
+      return <BotsOrderingRow {...placement} />;
     case "taskTitleActions":
       return <TaskTitleActionsRow {...placement} />;
     case "resourceReadings":
@@ -180,6 +191,7 @@ function PlacementRow(
     readonly row: SettingsRowDefinition;
     readonly icon: LucideIcon;
     readonly control: ReactNode;
+    readonly endAction?: ReactNode;
     readonly onRevert: (() => void) | null;
     readonly revertLabel: string;
     /** The definition's description, or text carrying a link of the row's own. */
@@ -196,6 +208,7 @@ function PlacementRow(
       label={row.label}
       description={props.description}
       control={control}
+      endAction={props.endAction}
       onRevert={onRevert}
       revertLabel={revertLabel}
       stacked={props.stacked}
@@ -338,43 +351,115 @@ export function SidebarSideRow(props: AreaRowPlacement): ReactNode {
   );
 }
 
-/**
- * Whether a task tab opened for the first time starts with its sidebar
- * collapsed to the rail. Only the fallback for a tab with no collapse record
- * of its own: a tab the user has collapsed or expanded keeps that
- * (`mainCollapsedByTabId`), so flipping this never moves an open tab the user
- * has already arranged.
- */
-export function SidebarStartCollapsedRow(props: AreaRowPlacement): ReactNode {
-  const startCollapsed = useLayoutStore(
-    (state) => state.arrangement.sidebarStartCollapsed,
+/** Match the segmented controls above and keep the row's help on its control. */
+function SidebarControl(props: {
+  readonly row: SettingsRowDefinition;
+  readonly descriptionId: string;
+  readonly children: ReactNode;
+}): ReactNode {
+  return (
+    <div className="flex min-h-7.5 items-center">
+      <span hidden id={props.descriptionId}>
+        {props.row.description}
+      </span>
+      {props.children}
+    </div>
   );
+}
+
+function BotsOrderingRow(props: AreaRowPlacement): ReactNode {
+  const ordering = useLayoutStore((state) => state.arrangement.botsOrdering);
+  const row = APPEARANCE.definitions.botsOrdering;
+  const descriptionId = useId();
   return (
     <PlacementRow
       {...props}
-      row={SIDEBAR_START_COLLAPSED_ROW}
-      icon={PanelLeftClose}
+      row={row}
+      icon={ArrowDownUp}
       onRevert={
-        startCollapsed === DEFAULT_ARRANGEMENT.sidebarStartCollapsed
+        ordering === null
           ? null
-          : () => {
-              writeArrangementField(
-                "sidebarStartCollapsed",
-                DEFAULT_ARRANGEMENT.sidebarStartCollapsed,
-              );
-            }
+          : () => writeArrangementField("botsOrdering", null)
       }
-      revertLabel="Reset sidebar collapsed in new tasks to default: Off"
-      description={SIDEBAR_START_COLLAPSED_ROW.description}
+      revertLabel="Reset Bots ordering to default: Custom"
+      description={null}
       stacked={false}
       control={
-        <Switch
-          aria-label={SIDEBAR_START_COLLAPSED_ROW.label}
-          checked={startCollapsed}
-          onCheckedChange={(next) => {
-            writeArrangementField("sidebarStartCollapsed", next);
-          }}
-        />
+        <SidebarControl row={row} descriptionId={descriptionId}>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                aria-describedby={descriptionId}
+                aria-label={row.label}
+              >
+                {ordering === null
+                  ? CUSTOM_ORDERING_LABEL
+                  : sortSummary(ordering)}
+                <ChevronDown />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-44">
+              <BotsOrderingDetail
+                rowClassName="pointer-coarse:min-h-11"
+                ordering={ordering}
+                choose={(next) => writeArrangementField("botsOrdering", next)}
+              />
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </SidebarControl>
+      }
+    />
+  );
+}
+
+export function SidebarSwitchRow({
+  field,
+  ...placement
+}: AreaRowPlacement & {
+  readonly field: "sidebarStartCollapsed" | "showWorkers";
+}): ReactNode {
+  const checked = useLayoutStore((state) => state.arrangement[field]);
+  const row = APPEARANCE.definitions[field];
+  const collapsed = field === "sidebarStartCollapsed";
+  const descriptionId = useId();
+  const toggle = (
+    <Switch
+      aria-label={row.label}
+      aria-describedby={collapsed ? undefined : descriptionId}
+      checked={checked}
+      onCheckedChange={(next) => writeArrangementField(field, next)}
+    />
+  );
+  return (
+    <PlacementRow
+      {...placement}
+      row={row}
+      icon={collapsed ? PanelLeftClose : Network}
+      onRevert={
+        checked === DEFAULT_ARRANGEMENT[field]
+          ? null
+          : () => {
+              writeArrangementField(field, DEFAULT_ARRANGEMENT[field]);
+            }
+      }
+      revertLabel={
+        collapsed
+          ? "Reset sidebar collapsed in new tasks to default: Off"
+          : "Reset show workers in Bots to default: Off"
+      }
+      description={collapsed ? row.description : null}
+      stacked={false}
+      control={
+        collapsed ? (
+          toggle
+        ) : (
+          <SidebarControl row={row} descriptionId={descriptionId}>
+            {toggle}
+          </SidebarControl>
+        )
       }
     />
   );
@@ -623,13 +708,14 @@ function HighlightUnreadRow(props: AreaRowPlacement): ReactNode {
  * The resource readings on each agent and terminal row in the sidebar.
  * Stored beside the Resource monitor's values, but a Sidebar setting: it works
  * whether or not the monitor is shown, so it never greys with it. WHICH
- * readings is the monitor's own Metrics choice (L-174), so the description
- * links there.
+ * readings is the monitor's own Metrics choice (L-174), so the chevron
+ * opens that row.
  */
 export function ResourceReadingsRow(
   props: AreaRowPlacement & { readonly context: LayoutFormContext },
 ): ReactNode {
   const on = props.context.values.resourceMonitor.agentRows;
+  const descriptionId = useId();
   const page = useLayoutFormHost() === "page";
   // Each host opens the monitor's row its own way: the page lands on it as a
   // settings result does, the editor opens its area with the row expanded.
@@ -656,27 +742,45 @@ export function ResourceReadingsRow(
       }
       revertLabel="Reset readings on agent rows"
       stacked={false}
-      description={
-        <>
-          {RESOURCE_READINGS_ROW.description}{" "}
-          <Button
-            type="button"
-            variant="link"
-            size={page ? "inline" : "inline-xs"}
-            onClick={openResourceMonitor}
-          >
-            Choose metrics
-          </Button>
-        </>
-      }
+      description={null}
       control={
-        <Switch
-          aria-label={RESOURCE_READINGS_ROW.label}
-          checked={on}
-          onCheckedChange={(next) => {
-            writeControlValue("resourceMonitor", "agentRows", next);
-          }}
-        />
+        <SidebarControl
+          row={RESOURCE_READINGS_ROW}
+          descriptionId={descriptionId}
+        >
+          <Switch
+            aria-label={RESOURCE_READINGS_ROW.label}
+            aria-describedby={descriptionId}
+            checked={on}
+            onCheckedChange={(next) => {
+              writeControlValue("resourceMonitor", "agentRows", next);
+            }}
+          />
+        </SidebarControl>
+      }
+      endAction={
+        <span className="-mr-3.5 -ml-2 flex w-3.5 shrink-0 items-center justify-center">
+          <TooltipWrapper
+            label="Choose metrics"
+            side="top"
+            sideOffset={undefined}
+            align={undefined}
+          >
+            <Button
+              type="button"
+              variant="muted"
+              size="inline"
+              className="h-7.5"
+              aria-label="Choose metrics"
+              onClick={openResourceMonitor}
+            >
+              <ChevronRight
+                aria-hidden
+                className="size-3.5 text-muted-foreground"
+              />
+            </Button>
+          </TooltipWrapper>
+        </span>
       }
     />
   );

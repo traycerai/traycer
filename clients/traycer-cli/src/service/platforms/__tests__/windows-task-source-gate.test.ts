@@ -331,25 +331,13 @@ describe("the Scheduled Task source gate: a mutating verb is spelled only in win
     expect(uses.length).toBeGreaterThanOrEqual(6);
     for (const use of uses) {
       const where = `${use.file}:${use.line}`;
-      expect({ where, bound: use.bound !== null }).toEqual({
-        where,
-        bound: true,
-      });
-      expect({ where, escapes: use.identifierEscapes }).toEqual({
-        where,
-        escapes: false,
-      });
-      expect({ where, execUsedAsCallee: use.execUsedAsCallee }).toEqual({
-        where,
-        execUsedAsCallee: true,
-      });
+      expect(use.bound !== null, where).toBe(true);
+      expect(use.identifierEscapes, where).toBe(false);
+      expect(use.execUsedAsCallee, where).toBe(true);
       for (const property of use.properties) {
-        expect({ where, property }).toEqual({
-          where,
-          property: expect.stringMatching(
-            /^(?:kind|error|reason|probe|task|exec)$/,
-          ),
-        });
+        expect(property, where).toEqual(
+          expect.stringMatching(/^(?:kind|error|reason|probe|task|exec)$/),
+        );
       }
     }
   });

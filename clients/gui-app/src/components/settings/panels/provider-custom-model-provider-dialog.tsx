@@ -1,3 +1,4 @@
+import { useDiscardChanges } from "@/components/ui/use-discard-changes";
 import {
   cloneElement,
   isValidElement,
@@ -78,11 +79,8 @@ function useRelockAgainstCatalog(args: {
  * rules while inventing the surface around them is not a mirror: the point is
  * that a user who knows one app can use the other without relearning it.
  *
- * EDIT is ours, not theirs. Upstream has no edit mode at all: you re-declare a
- * provider with the same id, which their exists-check permits only while it is
- * disabled. Ours opens the form on the current values with the id locked, which
- * is strictly more capable and is the only way to repair a hand-broken
- * declaration.
+ * Upstream re-declares only disabled providers. Here, edit opens the
+ * current values with a locked id to repair broken declarations.
  *
  * The submit path is a PROP rather than a mutation hook of its own. The tab
  * owns which host and provider this is for and already holds the invalidation
@@ -118,15 +116,20 @@ export function ProviderCustomModelProviderDialog(props: {
 }): ReactNode {
   const initialValues = props.initial;
   const editing = initialValues !== null;
-  const [draft, setDraft] = useState<CustomProviderDraft>(() =>
+  const [localDraft, setDraft] = useState<CustomProviderDraft>(() =>
     initialValues === null
       ? emptyCustomProviderDraft()
       : customProviderDraftFrom(initialValues),
   );
-  // Whether the id is still following the name. An edit starts detached - the
-  // id is already fixed, and re-deriving it from a renamed provider would
-  // propose changing the key every stored model reference is built from.
-  const [idPinned, setIdPinned] = useState(editing);
+  // A partial save promotes the draft to an edit under the submitted ID.
+  const draft = useMemo(
+    () =>
+      initialValues === null
+        ? localDraft
+        : { ...localDraft, providerId: initialValues.modelProviderId },
+    [initialValues, localDraft],
+  );
+  const [idPinned, setIdPinned] = useState(false);
 
   useRelockAgainstCatalog({ stored: props.stored, setDraft });
 
@@ -163,12 +166,13 @@ export function ProviderCustomModelProviderDialog(props: {
       setDraft((current) => ({
         ...current,
         name,
-        providerId: idPinned
-          ? current.providerId
-          : suggestCustomProviderId(name),
+        providerId:
+          editing || idPinned
+            ? current.providerId
+            : suggestCustomProviderId(name),
       }));
     },
-    [idPinned],
+    [editing, idPinned],
   );
 
   const handleSubmit = useCallback(() => {
@@ -184,9 +188,37 @@ export function ProviderCustomModelProviderDialog(props: {
     props.onSubmit(values);
   }, [draft, props, scope]);
 
+  const { ask, question, onFocusCapture } = useDiscardChanges();
+  // A refused edit can return the submitted values as the next initial values.
+  const [saved] = useState(localDraft);
+  const close = () => {
+    const changed =
+      draft.providerId !== saved.providerId ||
+      draft.name !== saved.name ||
+      draft.baseUrl !== saved.baseUrl ||
+      draft.apiKey !== saved.apiKey ||
+      draft.models.some(
+        ({ id, name }, i) =>
+          id !== (saved.models[i]?.id ?? "") ||
+          name !== (saved.models[i]?.name ?? ""),
+      ) ||
+      draft.headers.some(
+        ({ key, value }, i) =>
+          key !== (saved.headers[i]?.key ?? "") ||
+          value !== (saved.headers[i]?.value ?? ""),
+      );
+    // The submitted form stays locked through the catalog check. Cancel
+    // must release its copy of the key even if the check is still running.
+    if (!props.isPending && changed) ask(() => props.onOpenChange(false));
+    else props.onOpenChange(false);
+  };
   return (
-    <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden">
+    <Dialog open={props.open} onOpenChange={close}>
+      {question}
+      <DialogContent
+        onFocusCapture={onFocusCapture}
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden"
+      >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             {/* Always the generic mark: a provider the user declared has no
@@ -220,7 +252,10 @@ export function ProviderCustomModelProviderDialog(props: {
             handleSubmit();
           }}
         >
-          <div className="flex w-full flex-col gap-4">
+          <fieldset
+            disabled={props.isPending}
+            className="flex w-full flex-col gap-4"
+          >
             <Field
               id={`${fieldId}-provider-id`}
               label="Provider ID"
@@ -293,10 +328,7 @@ export function ProviderCustomModelProviderDialog(props: {
                   ? // The stored secret is never read back, so an edit cannot
                     // show it - and neither can one field show several env
                     // fallbacks. Untouched keeps whatever is there; typing
-                    // replaces it. CLEARING is the third state and it is real
-                    // now, so the copy has to name it rather than promise that
-                    // an empty field is always harmless: a restored
-                    // `{env:VAR}` the user deletes is a deletion.
+                    // replaces it. Clearing a restored {env:VAR} removes it.
                     "Optional. Untouched keeps the saved key and env fallbacks; clearing a restored {env:VAR} removes it."
                   : "Optional. Leave empty if you manage auth via headers."
               }
@@ -313,16 +345,15 @@ export function ProviderCustomModelProviderDialog(props: {
                   setDraft((current) => ({
                     ...current,
                     apiKey: event.target.value,
-                    // From here the field REPLACES whatever the row arrived
-                    // with; until now it was only proposing to.
                     apiKeyEdited: true,
                   }));
                 }}
               />
             </Field>
-          </div>
+          </fieldset>
 
           <RowSection
+            disabled={props.isPending}
             label="Models"
             note={
               draft.models.some((model) => model.locked)
@@ -381,6 +412,7 @@ export function ProviderCustomModelProviderDialog(props: {
           </RowSection>
 
           <RowSection
+            disabled={props.isPending}
             label="Headers (optional)"
             note={
               draft.headers.some((header) => header.locked)
@@ -442,14 +474,7 @@ export function ProviderCustomModelProviderDialog(props: {
           ) : null}
 
           <div className="flex w-full items-center justify-end gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => {
-                props.onOpenChange(false);
-              }}
-            >
+            <Button type="button" size="sm" variant="ghost" onClick={close}>
               Cancel
             </Button>
             <Button type="submit" size="sm" disabled={props.isPending}>
@@ -470,7 +495,7 @@ export function ProviderCustomModelProviderDialog(props: {
  * and an invalid one also sets `aria-invalid`. Without that the error is a
  * paragraph that happens to sit nearby: sighted users infer the association
  * from proximity, and a screen reader gets the label and the box with nothing
- * saying why it was rejected. `RowField` already did this; this one did not.
+ * saying why it was rejected.
  */
 function Field(props: {
   readonly id: string;
@@ -509,6 +534,7 @@ function Field(props: {
 }
 
 function RowSection(props: {
+  readonly disabled: boolean;
   readonly label: string;
   /** Why stored rows cannot be removed, or null when none can be. */
   readonly note: string | null;
@@ -517,7 +543,7 @@ function RowSection(props: {
   readonly children: ReactNode;
 }): ReactNode {
   return (
-    <div className="flex w-full flex-col gap-3">
+    <fieldset disabled={props.disabled} className="flex w-full flex-col gap-3">
       <span className="text-ui-xs font-medium text-muted-foreground">
         {props.label}
       </span>
@@ -535,13 +561,11 @@ function RowSection(props: {
         <Plus className="size-3.5" />
         {props.addLabel}
       </Button>
-    </div>
+    </fieldset>
   );
 }
 
 /**
- * One two-column row with a trailing remove.
- *
  * Column labels are rendered for assistive tech only - upstream hides them too
  * (`hideLabel`), because a header repeated down every row is noise once the
  * placeholders have said the same thing.
@@ -616,12 +640,8 @@ function EditorRow(props: {
 }
 
 /**
- * One column of a row editor, with its error ANNOUNCED rather than merely
- * adjacent - the same association {@link Field} makes, for the same reason.
- *
- * These rows repeat, so an unassociated "Required" is worse here than in the
- * fields above: a screen reader hears the column label and the value, and the
- * complaint belongs to whichever of the six nearby boxes the reader guesses.
+ * Associate each error with its input so screen readers can identify
+ * which repeated field is required.
  */
 function RowField(props: {
   readonly id: string;

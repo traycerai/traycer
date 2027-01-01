@@ -25,22 +25,9 @@ import { clientStreamOpenFrameSchema } from "@traycer/protocol/framework/stream-
 import { sessionOpenPayloadSchema } from "@traycer/protocol/host-transport/mux";
 
 /**
- * The wire half of the client-compatibility epoch handshake.
- *
- * Two properties carry the whole backward story, and both are asserted here
- * against RECONSTRUCTED RELEASED SCHEMAS rather than described in prose:
- *
- *  1. A released OLD peer parsing a NEW frame must STRIP the additive field,
- *     not reject the frame. That is what lets a new client talk to a host that
- *     has never heard of identity.
- *  2. A NEW peer parsing an OLD frame must accept the omission, not fail
- *     validation. That is what lets an old client reach the host's deliberate
- *     legacy-epoch verdict instead of an unactionable "malformed frame".
- *
- * The released schemas below are hand-reconstructed from the shapes that
- * shipped before this change. That is a real limitation - they are a model of
- * the released peer, not the released peer - so they are kept minimal and
- * mirror only the members whose presence/absence this test turns on.
+ * These minimal reconstructions model only the relevant released fields.
+ * Old peers must strip added identity fields. New peers must accept omissions
+ * so legacy clients reach the epoch verdict instead of failing validation.
  */
 
 const RELEASED_MANIFEST = { "host.status": { major: 1, minor: 0 } };
@@ -154,21 +141,10 @@ describe("client handshake identity", () => {
 
 describe("strict SemVer for the diagnostic version", () => {
   /**
-   * COVERED HERE BECAUSE OSS CI CANNOT SEE THE PARITY SUITE.
-   *
-   * `isStrictSemVer` is exported protocol surface with two consumers that live
-   * in the internal build repo - the host's baked-policy resolver and the
-   * release stamper - and the suite that pins them against each other
-   * (`scripts/__tests__/client-identity-policy-parity.test.mjs`) is in that
-   * repo too. So an OSS-only change to this function has NO coverage at all
-   * from this side, which is precisely the change most likely to be made by
-   * someone who has never seen the internal half.
-   *
-   * The cases are not a sample of realistic versions: they are the exact
-   * inputs on which a looser grammar differs from this one. `semver.valid`
-   * accepts a leading `v` and surrounding whitespace and returns the CLEANED
-   * form, and a naive `\d+` grammar accepts leading zeros - both of which
-   * shipped once and produced artifacts the host refused at startup.
+   * OSS CI cannot run the internal host policy and release stamper parity
+   * suite. Pin the differences that can cause startup rejection here.
+   * `semver.valid` cleans leading v and whitespace, while a digits-only
+   * pattern can accept leading zeros.
    */
   it.each([
     "1.2.0",
@@ -422,14 +398,6 @@ describe("clientCompatibilityRequirement on the fatal envelope", () => {
 });
 
 describe("upgradeChannel on the requirement", () => {
-  /**
-   * `upgradeChannel` is a deprecated, never-populated wire member kept only
-   * for parse compatibility with already-shipped clients (see the schema's
-   * doc comment). The values are inline literals now, deliberately not a
-   * shared exported constant, so this coverage is expressed directly against
-   * the schema rather than iterated over a removed helper.
-   */
-
   it.each(["stable", "rc", null] as const)("parses %j", (upgradeChannel) => {
     expect(
       clientCompatibilityRequirementSchema.safeParse({
@@ -451,18 +419,8 @@ describe("upgradeChannel on the requirement", () => {
 
 describe("hostReleaseChannel on the requirement", () => {
   /**
-   * OPTIONAL, OPEN STRING. Both halves of that are load-bearing, and they
-   * protect opposite directions:
-   *
-   *  - Optional/absent-tolerant so a NEW client parsing an OLD host's fatal
-   *    does not reject the whole object over a key that host never sent.
-   *  - Open (not an enum) so a NEW host's future line does not fail the
-   *    whole object in a client that has already shipped. Consumers route
-   *    through `hostReleaseChannelAllowsRcRecovery`, which recognizes `rc`
-   *    and treats everything else as no RC routing.
-   *
-   * Making this a closed union would invert that: every future channel
-   * would become a parse failure for the exact clients that need to recover.
+   * Old hosts omit this field. Accept any string so future channels reach
+   * released clients intact. Only `rc` enables RC recovery.
    */
 
   it("parses when the key is ABSENT (old host → new client)", () => {
@@ -487,10 +445,6 @@ describe("hostReleaseChannel on the requirement", () => {
   );
 
   it("parses an UNKNOWN string rather than failing the whole object", () => {
-    // THE REASON IT IS NOT AN ENUM. A host bakes this from its own build
-    // config; a future line (`canary`, whatever ships next) must still
-    // reach a shipped client as a well-formed requirement, so that client
-    // can route conservatively instead of treating the fatal as malformed.
     const parsed = clientCompatibilityRequirementSchema.safeParse({
       ...REQUIREMENT,
       hostReleaseChannel: "canary",
@@ -502,13 +456,7 @@ describe("hostReleaseChannel on the requirement", () => {
 });
 
 describe("hostReleaseChannelAllowsRcRecovery", () => {
-  /**
-   * The one question this answers, and it is deliberately narrow: only the
-   * exact string `rc` authorizes looking for a remedy on the RC line. Written
-   * as a positive match rather than "not stable" so a future channel, a
-   * source build (`dev`), an absent field, and a typo all refuse RC opt-in
-   * instead of accidentally offering it.
-   */
+  // Match `rc` exactly to avoid opting unknown or missing channels into RC.
 
   it("is true ONLY for the exact string rc", () => {
     expect(hostReleaseChannelAllowsRcRecovery("rc")).toBe(true);

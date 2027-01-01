@@ -11,9 +11,8 @@ interface NotificationIndicatorsProviderProps {
 }
 
 /**
- * Hands `indicators` to the readers below through one store per provider. A
- * new map is written in a layout effect, so the readers it changes render
- * before the frame is painted, as they did when the map was the context value.
+ * Publish through a stable store in a layout effect so affected readers
+ * update before paint.
  */
 export function NotificationIndicatorsProvider(
   props: NotificationIndicatorsProviderProps,

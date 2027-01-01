@@ -1350,8 +1350,9 @@ function GestureHarness(props: {
   useLayoutEffect(() => {
     restamp.current = setSource;
   }, []);
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <RootDndProvider>
         <GestureRow data={source} />
         <GestureTarget />

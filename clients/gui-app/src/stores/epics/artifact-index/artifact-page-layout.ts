@@ -217,6 +217,7 @@ export function pageTreeLevels(
       key: level.key,
       revision: revisionKey(revision),
       totalRevision: revisionKey(level.revision),
+      published: level.revision.published,
       total: level.total,
       folders: level.folderCount,
       ranges: ranges.sort((a, b) => a.start - b.start),

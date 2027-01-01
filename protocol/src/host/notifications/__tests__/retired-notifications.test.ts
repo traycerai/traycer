@@ -57,6 +57,7 @@ const SILENT_KINDS = [
   "collab.thread.deleted",
   "a2a.review.decided",
   "a2a.review.pending",
+  "team.computer.claimed",
 ] as const satisfies readonly HostNotificationKind[];
 
 const AGENT_ROW = {

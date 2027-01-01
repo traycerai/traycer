@@ -156,7 +156,6 @@ describe("producer and readers agree on every fallback the decoder accepts", () 
         const decoded = decodeUnresolvedArtifactImageText(text);
         if (decoded === null) continue;
         accepted++;
-        // The decoder never returns another image.
         expect(decoded).toEqual({ alt, src });
         const read = onlyImageOf(reader.stored(text));
         if (read === null || read.alt !== alt || read.src !== src) {
@@ -270,7 +269,6 @@ const table = (block: JsonContent): JsonContent => ({
   ],
 });
 
-/** The 45 containers; `fallback` is the paragraph under test. */
 function containers(
   fallback: JsonContent,
 ): readonly (readonly [string, JsonContent])[] {
@@ -394,7 +392,7 @@ const HOST_LOSES_THE_ITEM: ReadonlySet<string> = new Set([
  * `documentSchema`): for the first, the nested item's second block is a text
  * paragraph `"![a](images/x.png)"`, no image; for the second, the paragraph is
  * `[" ", image]` - an inline image inside a paragraph, which the schema drops.
- * This install's parser (patched tiptap 3.31.4) reads both as a nested item
+ * This install's parser (patched tiptap 3.35.3) reads both as a nested item
  * `[paragraph, image]`, so no reader here can reproduce the host's parse. The
  * serializer escapes both, which is what the real host needs. The rows below
  * pin it in both directions: if an OSS reader stops keeping the raw image, the
@@ -509,8 +507,6 @@ describe("containers: the serializer's raw-or-escaped decision against both read
         const md1 = serialize(content);
         expectKept(name, md1, alt, "pass 1");
         if (isRaw(md1)) return;
-        // What the readers store is written again by the same rule, and the
-        // result is stable from there.
         for (const reader of READERS) {
           if (
             reader === HOST &&
@@ -660,7 +656,6 @@ describe("a fallback that shares its paragraph is escaped, and both readers keep
     const stored = reader.stored(md1);
     expect(imageAttrsOf(stored)).toEqual([]);
     expect(textsOf(stored).join("")).toContain("![a](images/x.png)");
-    // Written again, the stored text is the same bytes.
     const md2 = serialize(stored);
     expect(serialize(reader.stored(md2))).toBe(md2);
     expect(md2).toBe(md1);

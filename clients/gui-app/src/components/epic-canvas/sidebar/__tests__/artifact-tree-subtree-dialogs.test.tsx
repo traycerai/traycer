@@ -23,10 +23,7 @@ import {
 import { ArtifactIndexSelectionProvider } from "@/components/epic-canvas/sidebar/artifact-index-selection-provider";
 import { ArtifactIndexTreePanelBody } from "@/components/epic-canvas/sidebar/artifact-index-tree-panel";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
-import {
-  useArtifactIndexDisplaySession,
-  useArtifactIndexSession,
-} from "@/stores/epics/artifact-index/artifact-index-session-context";
+import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   EpicSessionContext,
   handleStreamClients,
@@ -207,13 +204,6 @@ let rig: IndexLaneRig | null = null;
 let handle: OpenedStoreForTest | null = null;
 let exportStream: FakeIndexExportStreamClient | null = null;
 
-/** Rendered once the task's index session is published to the panel. */
-function IndexSessionProbe(): ReactNode {
-  return useArtifactIndexSession() === null ? null : (
-    <output data-testid="index-session-ready" />
-  );
-}
-
 function Panel(): ReactNode {
   if (handle === null) throw new Error("no store");
   return (
@@ -251,7 +241,6 @@ function PagedPanel({ children }: { readonly children: ReactNode }): ReactNode {
   return (
     <ExportTransport>
       <ArtifactIndexSelectionProvider session={index} tabId={TAB_ID}>
-        <IndexSessionProbe />
         <ArtifactIndexTreePanelBody epicId={EPIC_ID} tabId={TAB_ID} />
         {children}
       </ArtifactIndexSelectionProvider>
@@ -375,11 +364,17 @@ describe("deleting an artifact row", () => {
     { id: FILE_ROW, title: "f-row.pdf" },
     { id: TARGET, title: `Spec ${TARGET}` },
   ])(
-    "sends only the id of the whole-list row $id, without confirming",
+    "sends the pressed whole-list row $id without confirming",
     async ({ id, title }) => {
+      if (handle === null) throw new Error("expected an open task");
+      await handle.flush();
+      const view = handle.store.getState().artifactDeleteView;
+      if (view === null) throw new Error("expected a whole-list view");
       renderWithoutSession();
       await pressRowDelete(id, title);
-      expect(mutations.deletes).toEqual([{ epicId: EPIC_ID, artifactId: id }]);
+      expect(mutations.deletes).toEqual([
+        { epicId: EPIC_ID, artifactId: id, artifactDeleteView: view.id },
+      ]);
       expect(screen.queryByRole("dialog")).toBeNull();
     },
   );

@@ -48,10 +48,6 @@ interface MarkdownAnchorProps {
  *   opens them in a browser tile or the OS browser per the user's setting;
  * - file links (bare paths, rooted paths, Windows drives, `file://` URIs) are
  *   handed to the surface's `MarkdownLinkContext` policy.
- *
- * A BLANK href never reaches the DOM ({@link navigableHref}): `<a href="">`
- * resolves to the current document, so a click on one navigates for real and
- * unloads the app - the same crash, reached without any scheme we could route.
  */
 export function MarkdownAnchor({
   href,

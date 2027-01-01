@@ -126,7 +126,7 @@ export interface SideTabRowProps {
   /** Expanded: a row, or a half of a split pair's row; the rail draws a tile either way. */
   readonly shape: SideTabRowShape;
   readonly active: boolean;
-  /** Set only on the sample-workspace tab: its session state (L-163). */
+  /** Set only on the sample-workspace tab. */
   readonly session: "active" | "rest" | null;
   /** The tab's colours as they draw, in order. */
   readonly colors: readonly string[];
@@ -210,8 +210,7 @@ export const JOIN_ON_REVEAL_CLASS =
 
 /**
  * The row's accent colours: the tab's own, ignored while the title is still
- * generating (the tile stays neutral then) and never a stand-in for the
- * auto-tint hash - that no longer reaches this row at all.
+ * generating so the tile stays neutral. No automatic tint is added here.
  */
 function tabAccentOf(
   colors: readonly string[],
@@ -245,9 +244,7 @@ function useWaitingPulse(badge: SideTabRowProps["badge"]): {
 
 /**
  * One tab in the vertical strip, as paint only: behaviour arrives through
- * `frame` and the state props. Expanded, the inline order is title, trailing
- * on either strip edge, with nothing before the title; collapsed, the row is
- * the 40x44 tile itself.
+ * `frame` and the state props. The collapsed row is the 40x44 tile.
  */
 export function SideTabRow(props: SideTabRowProps) {
   const { frame } = props;
@@ -409,8 +406,6 @@ function expandedFill(
       "text-foreground",
     );
   }
-  // A whole row of the phone's plain list reads at full strength, as a
-  // desktop task row does; every other row keeps its tone.
   const phonePlainRow =
     phoneList && props.shape === "row" && props.section === null;
   const quiet =
@@ -450,9 +445,10 @@ function collapsedFill(props: SideTabRowProps): string {
 }
 
 /**
- * The layout session marker (L-163). At rest it paints the cap down the
- * inline-start edge; filled, it paints nothing and stays in the tree so the
- * dim exemption's `:has([data-layout-session-tab])` keeps the row lit.
+ * The layout session marker paints the inline-start edge at rest.
+ * Keep it mounted when filled for the dim exemption's
+ * `:has([data-layout-session-tab])`. Forced colours set both backgrounds
+ * to Highlight.
  */
 export function SideSessionMark(props: {
   readonly session: "active" | "rest";
@@ -475,12 +471,11 @@ export function SideSessionMark(props: {
 
 /**
  * The per-tab colour accent (owner ruling, fix/layout-regression-and-improvements):
- * always mounted so a change of colours never shifts the row, and empty for a
- * colourless tab rather than a hash-derived stand-in (`tabAutoTint` no longer
- * feeds this mark). Expanded, a bar split into one piece per colour, up to
+ * The accent stays mounted without a fallback tint when colourless.
+ * Expanded, split the bar into one piece per colour up to
  * three; with more, the first two and three dots. Collapsed, a ring in the
  * first colour, since the tile has no edge to split. Skipped on the session
- * tab, which already carries its own edge mark (`SideSessionMark`, L-163).
+ * tab, which already carries its own edge mark (`SideSessionMark`).
  */
 export function SideTabAccent(props: {
   readonly variant: SideTabRowVariant;

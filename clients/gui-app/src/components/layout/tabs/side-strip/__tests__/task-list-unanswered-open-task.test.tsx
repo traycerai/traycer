@@ -131,8 +131,6 @@ function sectionKeysOfOpenTask(
     .map((section) => section.key);
 }
 
-const PERSONAL_SECTION = TASK_LIST_PERSONAL_ID;
-
 beforeEach(() => {
   listPage.tasks = [];
   listPage.hostId = LIST_HOST;
@@ -164,7 +162,7 @@ describe("an open task whose serving computer has not answered about it", () => 
 
   it("is under Personal when it is served by the list's own computer, which the listing speaks for", () => {
     expect(sectionKeysOfOpenTask(LIST_HOST, epicTab(TASK_ID, null))).toEqual([
-      PERSONAL_SECTION,
+      TASK_LIST_PERSONAL_ID,
     ]);
   });
 
@@ -178,7 +176,7 @@ describe("an open task whose serving computer has not answered about it", () => 
   it("is not on a computer once something trusted has said it is in the cloud", () => {
     useHostLocalTasksStore.getState().markCloud(USER_ID, [TASK_ID]);
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      PERSONAL_SECTION,
+      TASK_LIST_PERSONAL_ID,
     ]);
   });
 
@@ -187,7 +185,7 @@ describe("an open task whose serving computer has not answered about it", () => 
       [TASK_ID]: { row: null, local: false, ownerAnswered: true },
     });
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      PERSONAL_SECTION,
+      TASK_LIST_PERSONAL_ID,
     ]);
   });
 
@@ -195,7 +193,7 @@ describe("an open task whose serving computer has not answered about it", () => 
     listPage.hostId = null;
 
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      PERSONAL_SECTION,
+      TASK_LIST_PERSONAL_ID,
     ]);
   });
 
@@ -203,7 +201,7 @@ describe("an open task whose serving computer has not answered about it", () => 
     listPage.hostId = OTHER_HOST;
 
     expect(sectionKeysOfOpenTask(OTHER_HOST, epicTab(TASK_ID, null))).toEqual([
-      PERSONAL_SECTION,
+      TASK_LIST_PERSONAL_ID,
     ]);
   });
 

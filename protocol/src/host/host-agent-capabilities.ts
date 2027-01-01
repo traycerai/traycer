@@ -1,26 +1,9 @@
 /**
- * Cross-host target-side capabilities: repo → path enumeration and a
- * non-persistent one-off shell. Brand-new unary methods on the
- * optional-capability channel (`degrade: unsupported`).
- *
- * **There is deliberately no `host.directory.list` either.** It was added
- * after the last release and removed before the next, with no caller: an
- * agent learns its fleet from the A2A `list_hosts` tool, which the host
- * answers from its own inventory, and a client reads the account's registry
- * from its local host's `host.hostInventory.subscribe`. A unary listing here
- * would be a third reader of the same rows.
- *
- * **There is deliberately no `host.file.read` / `host.file.write` here.**
- * Both existed briefly and were removed before release: their `content` was
- * a plain string, so every byte crossed the wire *through agent context* —
- * the model had to re-emit the whole file as a tool argument, which caps the
- * useful size at tens of KB regardless of any byte limit, and is worse for
- * binary at base64's 4/3 expansion. They also bought no capability the
- * one-off shell lacks (`cat` and a heredoc are equally context-bound). The
- * host-side plumbing they used — chunked source, `AsyncIterable` sink,
- * atomic temp+rename, path policy — is kept in the host's own file service
- * for a future copy verb that moves bytes host-to-host without the agent
- * ever holding them. Do not reintroduce a byte-carrying file RPC.
+ * Cross-host capabilities cover repo paths, one-off shells, file copy and
+ * transfer, remote agent creation and routed browser sessions. Use A2A
+ * `list_hosts` or the local host's inventory stream to avoid duplicate reads.
+ * Keep bulk file bytes between hosts. A byte-carrying agent RPC would
+ * require the model to re-emit the file within its context limit.
  */
 import {
   defineRpcContract,
@@ -31,6 +14,7 @@ import {
   chatKindSchema,
   chatRecordHeadStampSchema,
 } from "@traycer/protocol/host/epic/chat-records";
+import { chatDescriptionSchema } from "@traycer/protocol/host/epic/chat-description";
 import { cloudChatVisibilitySchema } from "@traycer/protocol/host/epic/cloud-chat";
 import { browserSessionReferenceSchema } from "@traycer/protocol/persistence/epic/content-blocks";
 import {
@@ -359,10 +343,8 @@ const hostFileCopyNoFailureReasonField = {
  * `unknown-job` is the honest post-restart answer: jobs and their registry
  * are intentionally in-memory, so the host cannot distinguish a job that
  * died in flight from an expired or invalid id. Callers interpret it as
- * died-or-expired and may retry. A durable `died-in-flight` tombstone was
- * rejected because it would introduce exactly the restart persistence this
- * v1 design keeps out of scope. Unlike a known terminal state, there is no
- * progress or manifest left to return for an unknown id.
+ * died-or-expired and may retry. No progress or manifest survives for
+ * an unknown id.
  */
 function fileCopyStatusResponse<Manifest extends z.ZodType>(
   manifest: Manifest,
@@ -957,9 +939,6 @@ export const hostAgentCreateFromRemoteSenderRequestSchemaV13 = lazySchema(() =>
     senderTaskId: z.string().min(1),
   }),
 );
-export type HostAgentCreateFromRemoteSenderRequest = z.infer<
-  typeof hostAgentCreateFromRemoteSenderRequestSchemaV13
->;
 
 /**
  * The created agent's record as the cloud acknowledged it, relayed by the
@@ -991,9 +970,6 @@ export const hostAgentCreatedRecordSchemaV13 = lazySchema(() =>
     chatKind: chatKindSchema.optional(),
   }),
 );
-export type HostAgentCreatedRecord = z.infer<
-  typeof hostAgentCreatedRecordSchemaV13
->;
 
 /**
  * Whether the cloud held the created agent's record when the owning host
@@ -1011,24 +987,77 @@ export const hostAgentCreateAdmissionSchemaV13 = lazySchema(() =>
     z.object({ status: z.literal("pending") }),
   ]),
 );
-export type HostAgentCreateAdmission = z.infer<
-  typeof hostAgentCreateAdmissionSchemaV13
->;
 
 export const hostAgentCreateFromRemoteSenderResponseSchemaV13 = lazySchema(() =>
   createAgentResponseSchema.extend({
     admission: hostAgentCreateAdmissionSchemaV13,
   }),
 );
-export type HostAgentCreateFromRemoteSenderResponse = z.infer<
-  typeof hostAgentCreateFromRemoteSenderResponseSchemaV13
->;
 
 export const hostAgentCreateFromRemoteSenderV13 = defineRpcContract({
   method: "host.agent.createFromRemoteSender",
   schemaVersion: { major: 1, minor: 3 } as const,
   requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV13,
   responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV13,
+});
+
+/** An explicit bot is a task root. Omission preserves the sender-task rule. */
+export const hostAgentCreateFromRemoteSenderRequestSchemaV14 = lazySchema(() =>
+  hostAgentCreateFromRemoteSenderRequestSchemaV13.extend({
+    bot: z.object({ description: chatDescriptionSchema }).nullish(),
+  }),
+);
+export type HostAgentCreateFromRemoteSenderRequest = z.infer<
+  typeof hostAgentCreateFromRemoteSenderRequestSchemaV14
+>;
+
+export const hostAgentCreatedRecordSchemaV14 = lazySchema(() =>
+  hostAgentCreatedRecordSchemaV13.extend({
+    description: chatDescriptionSchema.optional(),
+    creatorUserId: z.string().min(1).nullish(),
+  }),
+);
+export type HostAgentCreatedRecord = z.infer<
+  typeof hostAgentCreatedRecordSchemaV14
+>;
+
+export const hostAgentCreateAdmissionSchemaV14 = lazySchema(() =>
+  z.discriminatedUnion("status", [
+    z.object({
+      status: z.literal("admitted"),
+      record: hostAgentCreatedRecordSchemaV14,
+    }),
+    z.object({ status: z.literal("pending") }),
+  ]),
+);
+export type HostAgentCreateAdmission = z.infer<
+  typeof hostAgentCreateAdmissionSchemaV14
+>;
+
+export const hostAgentCreateFromRemoteSenderResponseSchemaV14 = lazySchema(() =>
+  createAgentResponseSchema.extend({
+    admission: hostAgentCreateAdmissionSchemaV14,
+  }),
+);
+export type HostAgentCreateFromRemoteSenderResponse = z.infer<
+  typeof hostAgentCreateFromRemoteSenderResponseSchemaV14
+>;
+
+export const hostAgentCreateFromRemoteSenderV14 = defineRpcContract({
+  method: "host.agent.createFromRemoteSender",
+  schemaVersion: { major: 1, minor: 4 } as const,
+  requestSchema: hostAgentCreateFromRemoteSenderRequestSchemaV14,
+  responseSchema: hostAgentCreateFromRemoteSenderResponseSchemaV14,
+});
+
+export const hostAgentCreateFromRemoteSenderUpgradeV13ToV14 = defineUpgradePath<
+  typeof hostAgentCreateFromRemoteSenderV13,
+  typeof hostAgentCreateFromRemoteSenderV14
+>({
+  from: hostAgentCreateFromRemoteSenderV13.schemaVersion,
+  to: hostAgentCreateFromRemoteSenderV14.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });
 
 /**
@@ -1209,11 +1238,7 @@ export const browserReplReleaseRealmV10 = defineRpcContract({
 /**
  * Interrupts the cell running in a routed realm, so the Stop the user presses
  * on the agent's machine reaches the machine the cell is actually on.
- *
- * Without it Stop reports `idle` — truthfully about the agent's own host,
- * which holds no owner for a routed realm — while the cell keeps driving a
- * browser in front of the user. That is worse than not routing at all, which
- * is why this is the third verb rather than a follow-up.
+ * A local stop could report `idle` while the remote cell keeps running.
  *
  * The response is the target's OWN stop status, unchanged: `idle` (nothing was
  * running), `stopped` (the cell was interrupted and nothing is still in an
@@ -1315,4 +1340,24 @@ export const browserReplRequestApprovalV10 = defineRpcContract({
   schemaVersion: { major: 1, minor: 0 } as const,
   requestSchema: browserReplRequestApprovalRequestSchema,
   responseSchema: browserReplRequestApprovalResponseSchema,
+});
+
+/** A host asks the chat's computer to promote it in place. Omitted details
+ * stay untouched. A repeat on a bot leaves both details unchanged. */
+export const hostAgentMakeBotV10 = defineRpcContract({
+  method: "host.agent.makeBot",
+  schemaVersion: { major: 1, minor: 0 } as const,
+  requestSchema: lazySchema(() =>
+    z.strictObject({
+      epicId: z.string().min(1),
+      senderAgentId: z.string().min(1),
+      senderFacts: z.strictObject({ hostId: z.string().min(1) }),
+      chatId: z.string().min(1),
+      name: z.string().trim().min(1).optional(),
+      description: chatDescriptionSchema.regex(/\S/).optional(),
+    }),
+  ),
+  responseSchema: lazySchema(() =>
+    z.object({ status: z.enum(["changed", "already-there"]) }),
+  ),
 });

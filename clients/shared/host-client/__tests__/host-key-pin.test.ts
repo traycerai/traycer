@@ -162,8 +162,7 @@ describe("host Noise static key TOFU pin", () => {
       item("host-2", "pk-2", undefined),
     ]);
 
-    // The impostor is GONE from the list, so nothing downstream can dial it;
-    // an unrelated host in the same answer is unaffected.
+    // Exclude the impostor before downstream callers can dial it.
     expect(admitted.map((host) => host.hostId)).toEqual(["host-2"]);
     expect(pins["host-1"]).toBe("pk-1");
     expect(mismatches).toHaveLength(1);
@@ -1459,7 +1458,6 @@ describe("a stored K read by a refresh that goes stale", () => {
     read.release.resolve(stored);
     await read.refresh;
 
-    // The stale path raises no alert and fences nothing.
     expect(mismatches).toEqual([]);
     expect(acceptHostPqKeyForDial("host-1", "pk-1", held)).toBe(true);
     expect(acceptHostPqKeyForDial("host-1", "pk-1", stored)).toBe(false);

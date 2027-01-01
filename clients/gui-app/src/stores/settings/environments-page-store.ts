@@ -5,10 +5,7 @@ import type { SettingsSectionId } from "@/lib/settings-sections";
 /**
  * Preview and navigation state for Settings ▸ Environments.
  *
- * Stored in Zustand rather than component-local state so promoting the Settings
- * modal to a tab (`#6570` "Open Settings as a tab") preserves the person's
- * preview selection, search query, expanded sections, mobile detail drill-down,
- * and return section without resetting on modal unmount.
+ * Keep preview and navigation state across modal, tab and phone handoffs.
  */
 export interface EnvironmentsTransientSnapshot {
   readonly selectedEnv: EnvironmentPick | null;
@@ -23,9 +20,7 @@ export interface EnvironmentsTransientSnapshot {
 
 export interface EnvironmentsPageState extends EnvironmentsTransientSnapshot {
   /**
-   * Set while Settings is handing over across surfaces (`#6570` modal→tab
-   * promotion or phone page widening into the desktop modal) so the closing
-   * surface's unmount does not reset in-progress preview and search state.
+   * Prevent the outgoing surface from resetting state on unmount.
    */
   readonly handoffPending: boolean;
   readonly openFromSidebar: (fromSection: SettingsSectionId | null) => void;

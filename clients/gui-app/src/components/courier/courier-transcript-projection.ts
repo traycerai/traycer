@@ -1,3 +1,4 @@
+import { isConnectorCard } from "@/stores/chats/hidden-transcript-notices";
 import { segmentKey, segmentSources } from "@/stores/chats/segment-block-ids";
 import {
   isRecoveryReply,
@@ -834,7 +835,8 @@ function greetingTurnRow(row: ChatMessage): ChatMessage | null {
     (segment) =>
       isCourierLine(segment) ||
       (segment.kind === "provider_notice" &&
-        isUncheckedCommandNotice(segment.id)),
+        (segment.connectorMark !== undefined ||
+          isUncheckedCommandNotice(segment.id))),
   );
   if (kept.length === 0) return null;
   return kept.length === row.segments.length ? row : { ...row, segments: kept };
@@ -1008,6 +1010,23 @@ function sendOutcome(segment: ToolSegment): "reached" | "failed" | null {
   return segment.status === "errored" && !segment.stopped ? "failed" : null;
 }
 
+function projectedStop(
+  row: ChatMessage,
+  boundary: TurnBoundary,
+  segments: readonly MessageSegment[],
+): ChatMessage["stopped"] {
+  if (boundary !== "none") return row.stopped;
+  // A steer before the first reply can leave the stop and the connector
+  // warning together on the turn's only assistant row.
+  if (
+    row.stopped?.turnHadOutput === false &&
+    row.splitTurnRowIds !== undefined &&
+    segments.some(isConnectorCard)
+  )
+    return row.stopped;
+  return null;
+}
+
 function projectRow(
   row: ChatMessage,
   decision: RowDecision,
@@ -1056,7 +1075,7 @@ function projectRow(
       ),
     ),
   );
-  const stopped = decision.boundary === "none" ? null : row.stopped;
+  const stopped = projectedStop(row, decision.boundary, segments);
   if (segments.length === 0 && stopped === null) return null;
   const runState = row.segments.some((segment) =>
     waitsOnPerson(segment, decision.judging),
@@ -1290,6 +1309,8 @@ function waitsForMessage(segment: MessageSegment): boolean {
 function isShownNotice(row: ChatMessage, segment: MessageSegment): boolean {
   return (
     isSettledCardPart(row, segmentKey(segment)) ||
+    (segment.kind === "provider_notice" &&
+      segment.connectorMark !== undefined) ||
     isUncheckedCommandNotice(segment.id)
   );
 }

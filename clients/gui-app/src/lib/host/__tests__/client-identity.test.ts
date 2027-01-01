@@ -4,14 +4,12 @@ import {
   getGuiClientIdentity,
   LOCAL_CLIENT_APP_VERSION,
 } from "@/lib/host/client-identity";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 
 /**
  * The GUI's first-party identity, pinned at its single source.
  *
- * The value itself is one object literal, so the interesting assertions are
- * about where its members come FROM. Two of them have already been proposed
- * as "simplifications" and both would be silent regressions:
+ * Guard against two silent regressions.
  *
  *  - deriving the epoch from the app version (a backport carries a low SemVer
  *    and a current epoch, so the two cannot be one field), and
@@ -21,6 +19,7 @@ import { setMobileApp } from "@/lib/mobile-app";
 describe("getGuiClientIdentity", () => {
   afterEach(() => {
     setMobileApp(false);
+    setWebApp(false);
   });
 
   it("declares the desktop kind and the shared reviewed epoch", () => {
@@ -41,6 +40,11 @@ describe("getGuiClientIdentity", () => {
     expect(getGuiClientIdentity().compatibilityEpoch).toBe(
       CURRENT_CLIENT_COMPATIBILITY_EPOCH,
     );
+  });
+
+  it("declares the web kind on the website", () => {
+    setWebApp(true);
+    expect(getGuiClientIdentity().kind).toBe("web");
   });
 
   it("does not derive the epoch from the app version", () => {

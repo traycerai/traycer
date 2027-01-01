@@ -1,3 +1,4 @@
+import { PROVIDER_ID_VALUES } from "@traycer/protocol/host/provider-ids";
 import { resolveProfilePin } from "@/components/providers/provider-profile-model";
 import { useMemo, type ReactNode } from "react";
 import type { EnvironmentMovePersonalProfile } from "@traycer/protocol/host/environment/move-contracts";
@@ -66,6 +67,12 @@ export function PersonalLeaveAccounts(props: {
   }, [props.providers, props.rows]);
 
   if (props.rows.length === 0) return null;
+  const ordered = [...props.rows].sort(
+    (a, b) =>
+      PROVIDER_ID_VALUES.indexOf(a.providerId) -
+        PROVIDER_ID_VALUES.indexOf(b.providerId) ||
+      a.label.localeCompare(b.label),
+  );
   return (
     <section data-testid="personal-leave-accounts">
       <h3 className="mb-1 text-ui-sm font-medium text-foreground">
@@ -73,7 +80,7 @@ export function PersonalLeaveAccounts(props: {
       </h3>
       {props.guidance}
       <ul className="flex flex-col gap-3">
-        {props.rows.map((row) => {
+        {ordered.map((row) => {
           const address = personalLeaveAddress(row);
           const state = props.states.get(address);
           const same = sameAccounts.get(address);

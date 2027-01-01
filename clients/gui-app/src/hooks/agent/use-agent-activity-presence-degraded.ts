@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useEffect, useState } from "react";
 import type { AgentActivityCloudSyncStatus } from "@traycer/protocol/host/agent/activity";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
@@ -65,9 +66,6 @@ export type AgentActivityPresenceDegradedReason = "stream-down" | "cloud-down";
  * two restarts the grace rather than inheriting the other's.
  */
 export function useAgentActivityPresenceDegraded(): AgentActivityPresenceDegradedReason | null {
-  // Resolved HERE rather than taken from the caller, and the distinction is
-  // the whole design of this hook.
-  //
   // Callers want one fact - "may this Epic's agent status be stale?" - and the
   // answer belongs to the stream CARRYING that activity. On a local-capable
   // shell that is the durable local host identity, not the live serving entry:
@@ -75,23 +73,15 @@ export function useAgentActivityPresenceDegraded(): AgentActivityPresenceDegrade
   // marks its activity slice reconnecting. Relay-only shells have no such
   // identity, so their bound serving host remains the right fallback.
   //
-  // The single-stream assumption is load-bearing and DORMANT, not gone: the
-  // store stays host-keyed (a bare union read would let an idle host's dead
-  // stream amber a healthy Epic), and exactly one slice is populated today. If
-  // anything ever opens a second activity stream - the local-served gap in
-  // `renderer-unserved-plane-assertions` proposes precisely that - this hook
-  // needs a caller-supplied stream identity again, and the keying it reads
-  // through is deliberately still here for that day.
-  // BOTH read unconditionally, and the fallback chosen afterwards. Written as
-  // `localHostId ?? useActivityServingHostId()` this is a conditional hook
-  // call: `??` short-circuits, so the moment a booting local host publishes its
-  // id the second hook stops being called and the hook order changes mid-mount
-  // - which React answers by throwing, on the exact edge (local host arrives)
-  // this hook exists to survive. The `??` below is a choice between two values
-  // already in hand.
+  // We assume one activity stream. Multiple streams would require the
+  // caller to identify which one serves this Epic. Keep slices host-keyed
+  // so an idle host's failure cannot taint a healthy Epic.
+  // Call both hooks before choosing a fallback. Short-circuiting would
+  // change hook order when the local host publishes its id.
   const localHostId = useReactiveLocalHostId();
   const relayServingHostId = useActivityServingHostId();
   const servingHostId = localHostId ?? relayServingHostId;
+  const moving = useMovingHost(servingHostId);
   const reason = useAgentActivityStore((state) =>
     servingHostId === null
       ? null
@@ -119,6 +109,7 @@ export function useAgentActivityPresenceDegraded(): AgentActivityPresenceDegrade
       window.clearTimeout(timer);
     };
   }, [reason]);
+  if (moving && reason === "stream-down") return null;
   return reason !== null && sustained === reason ? reason : null;
 }
 
@@ -149,9 +140,6 @@ function selectPresenceDegradedReason(
   alternates: ReadonlyArray<PresenceStreamSlice>,
 ): AgentActivityPresenceDegradedReason | null {
   if (host === null) {
-    // AN ABSENT SLICE IS TWO DIFFERENT FACTS, and reading both as `stream-down`
-    // was this hook asserting a down stream that was not down.
-    //
     // A slice is CREATED the instant `openAgentActivityStream` runs - it opens
     // with `connecting` before the socket does anything - so absence never
     // means "this host's stream is unhealthy". It means no stream was opened

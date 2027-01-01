@@ -184,10 +184,13 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
     resolvedHostId: pin.resolvedHostId,
     onLaunch: launchOnce,
   });
+  const launchDisabled =
+    stage === null ? launchTarget === null : stage.phase !== "staged";
   const handleLaunch = useCallback(() => {
-    if (stagedSend.intercept(null)) return;
+    if (launchDisabled) return;
+    if (stagedSend.intercept(null, null)) return;
     if (launchTarget !== null) launchOnce(launchTarget);
-  }, [launchOnce, launchTarget, stagedSend]);
+  }, [launchDisabled, launchOnce, launchTarget, stagedSend]);
   usePrimaryActionShortcut(true, handleLaunch);
 
   let folderlessCwdStatus: ReactNode = null;
@@ -277,9 +280,7 @@ export function NewTerminalPickerBody(props: NewTerminalPickerBodyProps) {
         </div>
         <TerminalLaunchButton
           staged={stage !== null}
-          disabled={
-            stage === null ? launchTarget === null : stage.phase !== "staged"
-          }
+          disabled={launchDisabled}
           onClick={handleLaunch}
         />
       </div>
@@ -449,7 +450,6 @@ function useTerminalStagedLaunch(input: {
   };
 }
 
-/** `Launch`, or `Open terminal` while a sandbox is staged. */
 function TerminalLaunchButton(props: {
   readonly staged: boolean;
   readonly disabled: boolean;

@@ -20,9 +20,8 @@ import {
 import { providerNativeErrorCodeSchema } from "@traycer/protocol/host/provider-native-schemas";
 
 /**
- * KiloCode native MCP carriers (design: kilocode-native-mcp-support, mutation
- * delivery A36-A38, A44). `origin`, `coverage`, `decidedBy` and the codes
- * `server_not_found` / `change_shadowed` exist only on list@10.3 and
+ * KiloCode MCP fields origin, coverage and decidedBy and the error codes
+ * server_not_found and change_shadowed were introduced in list@10.3 and
  * nativeMutate@1.2. Every earlier line keeps the shape it shipped: the field
  * is stripped and the new code is rejected, so a released reader never sees
  * something it cannot spell.

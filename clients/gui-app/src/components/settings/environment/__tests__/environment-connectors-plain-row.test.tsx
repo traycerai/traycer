@@ -19,8 +19,6 @@ import {
   SELECTED_TOOLS_SERVER_ID,
   TOOLS_ACTION_SNAPSHOT,
 } from "./environment-connectors-support";
-import { hostMcpServer, reachableHost } from "./mcp-skills-test-support";
-import { windowHostBoundary } from "./team-configuration-test-support";
 import {
   WIRE_LAUNCH_NONCE,
   WIRE_PHASE_ID,
@@ -619,14 +617,13 @@ describe("One plain row during start and refresh", () => {
     expect(serviceReads).toBe(servicesAtStart + 1);
   });
 
-  it("shows a plain enabled row in original order and keeps the empty host line after Cancel and reopening", async () => {
-    windowHostBoundary.hostId = reachableHost.hostId;
+  it("keeps the plain enabled row in its original order after Cancel and reopening", async () => {
     let slackEntryCreated = false;
     const slackEntry = defaultSlackStartEntry();
     const justStartedEntry = startedOAuthAuthnServer(slackEntry);
     const harness = mountEnvPage({
       servers: () => (slackEntryCreated ? [slackEntry] : []),
-      hostServers: [hostMcpServer("local-only", [])],
+      hostServers: [],
       revision: () => "1",
       mcpServers: () => ({
         servers: slackEntryCreated ? [justStartedEntry] : [],
@@ -663,13 +660,6 @@ describe("One plain row during start and refresh", () => {
       wrapper: harness.Wrapper,
     });
     await screen.findByText("Slack", { exact: true });
-    expect(
-      await screen.findByText(
-        (_content, element) =>
-          element?.textContent ===
-          "1 server on this computer only, not in Acme · See it on Codex ▸ MCP",
-      ),
-    ).toBeTruthy();
     expect(serviceOrderNames(["Linear", "Slack", "Sentry"])).toEqual([
       "Linear",
       "Slack",
@@ -693,13 +683,6 @@ describe("One plain row during start and refresh", () => {
     render(<EnvironmentMcpServersPage />, { wrapper: harness.Wrapper });
 
     await screen.findByText("Slack", { exact: true });
-    expect(
-      await screen.findByText(
-        (_content, element) =>
-          element?.textContent ===
-          "1 server on this computer only, not in Acme · See it on Codex ▸ MCP",
-      ),
-    ).toBeTruthy();
     expect(serviceOrderNames(["Linear", "Slack", "Sentry"])).toEqual([
       "Linear",
       "Slack",

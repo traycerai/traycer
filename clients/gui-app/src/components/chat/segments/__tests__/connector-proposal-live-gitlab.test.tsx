@@ -128,11 +128,11 @@ describe("a connect card in a bot's chat", () => {
   );
 
   it.each([
-    { who: "the person who created it", starter: VIEWER_ID, sent: true },
-    { who: "somebody else of the team", starter: "user-2", sent: false },
+    { who: "the person who started it", starter: VIEWER_ID },
+    { who: "another member of the team", starter: "user-2" },
   ])(
-    "on the team's own computer, sends the team's bot with a Connect by $who: $sent",
-    async ({ starter, sent }) => {
+    "on the team's own computer, sends the team's bot with a Connect by $who",
+    async ({ starter }) => {
       const bot = { ...BOT, botOwnerKey: "env_team" };
       const chat = chatProjection(bot.botChatId, {
         userId: bot.botOwnerKey,
@@ -150,7 +150,7 @@ describe("a connect card in a bot's chat", () => {
 
       const { forBot } = await pressConnect("gitlab", "owner", bot, task);
 
-      expect(forBot?.bot ?? null).toEqual(sent ? bot : null);
+      expect(forBot?.bot).toEqual(bot);
     },
   );
 });

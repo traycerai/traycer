@@ -74,11 +74,8 @@ describe("useStartPageWallpaperImage", () => {
     cacheMocks.read.mockReturnValueOnce(oldRead).mockResolvedValueOnce(latest);
     const { result } = renderHook(() => useStartPageWallpaperImage());
 
-    // The name lives on the settings row now (see FIX 3 correction), not
-    // sniffed off the blob - setting it is what a real
-    // `chooseStartPageWallpaper` write does in the same beat as the blob
-    // write, and it is a dependency of the hook's read effect, so this also
-    // stands in for the newer revision.
+    // Choosing a wallpaper writes its name alongside the blob. Changing
+    // that setting triggers the read effect for the newer image.
     await act(async () => {
       useSettingsStore.setState({
         startPageWallpaper: {

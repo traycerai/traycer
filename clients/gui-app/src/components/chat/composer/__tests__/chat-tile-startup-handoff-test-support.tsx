@@ -25,6 +25,7 @@ import type { TileOpenIntent } from "@/lib/canvas/tile-open/intent";
 import type { ChatAccessWait } from "@/stores/chats/chat-access-wait";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 import type { ComposerPromptEditorHandle } from "../composer-prompt-editor";
+import { restingSurfaceProps } from "./chat-lower-surfaces-resting-props";
 
 const answers = vi.hoisted(() => ({
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
@@ -115,7 +116,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   }),
 }));
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
-  useTabProvidersList: () => ({ data: { providers: answers.providers } }),
+  useTabProvidersList: () => ({
+    entryHash: answers.tabHostId,
+    data: { providers: answers.providers },
+  }),
 }));
 // The cloud catalogue: which agents sandboxes run.
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
@@ -223,6 +227,8 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     if (method === "epic.create" || method === "epic.createChat")
       return { major: 1, minor: 4 };
     if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
+    // A computer that reads no paying account from a chat.
+    if (method === "providers.list") return { major: 10, minor: 25 };
     return null;
   },
 }));
@@ -327,9 +333,7 @@ vi.mock("../composer-attachment-drop-zone", () => ({
   ComposerAttachmentDropZone: (props: { readonly children: ReactNode }) =>
     props.children,
 }));
-// The shell keeps only its attachment strip and editor slots: the toolbar and
-// menus around it need a host runtime and say nothing about where a draft is
-// saved.
+// Only mount the toolbar when requested because it needs a host runtime.
 vi.mock("@/components/home/composer/composer-shell", () => ({
   ComposerShell: (props: {
     readonly attachmentsStrip: ReactNode;
@@ -537,119 +541,39 @@ export function surfaceProps(
         readonly pendingInterview?: PendingInterviewView | null;
         readonly isCopy?: boolean;
         readonly awaitsAccess?: ChatAccessWait;
+        readonly providerFallback?: SurfaceProps["providerFallback"];
       }
     | undefined,
 ): SurfaceProps {
-  return {
+  const resting = restingSurfaceProps({
     epicId: EPIC,
     viewTabId: TILE.viewTabId,
     chatId: CHAT,
     hostId: "host-1",
+  });
+  return {
+    ...resting,
     runtime: {
       snapshotLoaded,
       awaitsAccess: options?.awaitsAccess,
     },
     access: {
+      ...resting.access,
       isCopy: options?.isCopy ?? false,
-      isViewer: false,
       canAct: options?.canAct ?? true,
-      readOnlyNotice: null,
       messageInput: options?.messageInput ?? true,
-      sandboxesReadOnly: false,
       accessPending: options?.accessPending ?? false,
-      onRetryAccess: undefined,
-    },
-    turn: {
-      activeTurnStatus: null,
-      stopDisabled: true,
-      onStopTurn: () => null,
-      steerCapable: false,
-      steerProtocolSupported: true,
-      autoPermissionModeProtocolSupported: null,
-      ultracodeProtocolSupported: false,
-      getDraftBlobBridgeSupported: () => false,
-      getActiveTurnForSteer: () => null,
-      getStopConfirmationTarget: () => ({
-        turnId: null,
-        revision: 0,
-        connectionEpoch: 0,
-      }),
     },
     interview: {
+      ...resting.interview,
       pending: options?.pendingInterview ?? null,
-      isBusy: false,
-      unanswerable: [],
-      unanswerableBusy: false,
-      onAnswer: () => null,
-      onSkip: () => null,
-      highlightedBlockId: null,
-    },
-    approvals: {
-      pendingFileEditApprovals: [],
-      pendingApprovals: [],
-      onFileEditDecision: () => undefined,
-      onApprovalDecision: () => undefined,
-      highlightedApprovalId: null,
-      ruleDraftWorkspace: { remote: null, branch: null },
-      onOpenSettings: () => undefined,
-    },
-    queue: {
-      editingItem: null,
-      editingItemId: null,
-      editChangesWorkspace: false,
-      editFoldersBlocked: false,
-      value: { status: "idle", items: [] },
-      onEdit: () => undefined,
-      onCancel: () => undefined,
-      onAbortSteer: () => undefined,
-      onCancelEdit: () => undefined,
-      onStopBackgroundItem: () => null,
-      onStopAllBackgroundItems: () => null,
-      onStopBackgroundSession: () => null,
-      onReorder: () => undefined,
-      onLegacyResume: null,
-      onSteerNow: () => undefined,
     },
     composer: {
+      ...resting.composer,
       sessionSettingsSeed: committedSettings,
-      supplyFiles: () => null,
-      fallbackSettingsSeed: null,
-      nodeId: CHAT,
-      isActive: true,
-      mentionRoots: [],
-      runWorkingDirectory: null,
-      fallbackToGlobalMentionRoots: false,
-      currentEpicId: EPIC,
-      onSubmitMessage: () => true,
-      onSideChat: () => false,
-      onSettingsChange: null,
-      workspaceControls: null,
       workspaceAvailability: composerReady,
-      onClone: () => undefined,
-      onContinueOnTeamHosts: () => undefined,
     },
-    todo: null,
-    codexGoal: null,
-    restoreContext: {
-      accessRole: "owner",
-      activeHostId: "host-1",
-      activeTurnStatus: null,
-      localSnapshotsClearedAt: null,
-      restore: null,
-      restoreActionPending: false,
-      restoreCheckpoint: () => null,
-      accumulatedFileChanges: [],
-      undeliveredChangeCount: 0,
-      accumulatedSetComplete: true,
-      revertFileChanges: () => null,
-    },
-    providerFallback: noProviderFallback,
-    backgroundItems: undefined,
-    backgroundStopPendingTaskIds: new Set(),
-    backgroundStopAllPending: false,
-    backgroundSessionStopPending: false,
-    onBackgroundItemClick: () => undefined,
-    subagentView: null,
+    providerFallback: options?.providerFallback ?? noProviderFallback,
   };
 }
 

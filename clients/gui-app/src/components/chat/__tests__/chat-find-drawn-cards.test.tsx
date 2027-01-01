@@ -215,7 +215,6 @@ function unitsOf(
   }).flatMap((row) => row.units);
 }
 
-/** Opens what a match in any of `units` would open. */
 function openForMatches(units: ReadonlyArray<ChatFindUnit>): void {
   act(() => {
     for (const unit of units) {
@@ -867,7 +866,6 @@ describe("a decided approval's counted words and its drawn ones", () => {
 });
 
 describe("an answer bubble's counted words and its drawn ones", () => {
-  /** The session's transcript holds the request the bubble answers. */
   function seatAsked(stamp: ChatRequestStamp): void {
     const asking: OpenMessage = {
       role: "assistant",

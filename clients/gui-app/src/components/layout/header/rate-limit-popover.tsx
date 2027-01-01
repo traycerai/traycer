@@ -85,7 +85,10 @@ import {
 } from "@/lib/rate-limits/rate-limit-envelope";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import type { RateLimitUnavailableReason } from "@traycer/protocol/host";
-import type { TraycerTeamSubscription } from "@traycer/protocol/auth";
+import type {
+  AuthenticatedUser,
+  TraycerTeamSubscription,
+} from "@traycer/protocol/auth";
 import type {
   ProviderId,
   ProviderAuthStatus,
@@ -152,6 +155,9 @@ import {
   useSystemOverlayActive,
 } from "@/stores/tabs/use-system-tab-modal";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { useNamesTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
+import { SHOW_CREDIT_FOR } from "@/lib/traycer-accounts/traycer-account-hint";
+import { showTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   resolveAccountContext,
   useAccountContextStore,
@@ -160,12 +166,14 @@ import {
   accountContextValue,
   isTraycerEligible,
   resolveTraycerSubscriptionState,
+  selectCreditLeft,
   selectSubscription,
   subscriptionPlanLabel,
   usesCreditView,
   type TraycerSubscription,
   type TraycerSubscriptionState,
 } from "@/lib/auth/traycer-subscription-content";
+import { CreditLeftSummary } from "@/components/settings/panels/credit-left-views";
 import { TraycerSubscriptionView } from "@/components/settings/panels/traycer-subscription-views";
 import {
   useRateLimitPopoverStore,
@@ -438,9 +446,14 @@ function useTraycerAccountSubscription() {
       subscription: team,
     })),
   ];
+  // Trial and offer credit need no plan and are no bundle, so what is left is
+  // asked for beside them.
   const eligible = accountSubscriptions.some(
     (account) =>
-      account.subscription !== null && isTraycerEligible(account.subscription),
+      account.subscription !== null &&
+      (isTraycerEligible(account.subscription) ||
+        (selectCreditLeft(user, account.accountContext)?.creditLeft.total ??
+          0) > 0),
   );
   const rateLimitAccountContexts = accountSubscriptions
     .filter(
@@ -1280,11 +1293,6 @@ function RateLimitHostUnavailableNotice({
   );
 }
 
-/**
- * The single-tab detail pane: the synthetic Traycer block, or a host-RPC
- * provider block. Split out so `RateLimitPopoverBody` picks Overview-vs-detail
- * with one ternary instead of a nested one.
- */
 function RateLimitDetailPane({
   tab,
   providers,
@@ -1508,12 +1516,9 @@ function RailTab({
  * (`variant="popover-overview"`), in rail order, each separated by a divider.
  * For host-RPC providers that's their 5h/Weekly windows plus credit/balance
  * figures; for the Traycer entry it's the tier badge + credit/rate-limit
- * breakdown. Per-model breakdowns, spend controls, badges, plan labels, and the
- * Traycer account picker are single-provider-tab detail, not shown here. The
- * "Refresh all" and settings controls live on the rail (shared across every
- * tab), so this pane is pure content - no header row, and dividers only
- * *between* consecutive blocks. Not capped at 3 (unlike the header glyph) -
- * it's a scroll, not a summary.
+ * breakdown. Refresh all and settings live on the rail. Unlike the capped
+ * header glyph, the scrolling pane includes every entry as it becomes ready,
+ * with dividers only between visible blocks.
  *
  * Every provider row is shown even before its first reading. The synthetic
  * subscription block still reports its own readiness while it loads.
@@ -2145,19 +2150,12 @@ function SingleProfileRateLimitProviderBlock({
     }
   }, [onReady]);
 
-  // Chip next to the name, single-provider tab only (Overview stays
-  // condensed - same scoping the plan/tier line used before it moved into
-  // this header). `null` for a provider that doesn't report a plan/tier
-  // (`resolveProviderPlanLabel`), so no chip renders for e.g. OpenRouter.
+  // Show a plan chip only in detail and only for providers reporting a plan.
   const planLabel = resolveSingleProfilePlanLabel(variant, state);
 
   return (
-    // Ambient (profile-less) providers - grok, openrouter, kilocode - reuse the
-    // exact per-profile card container `RateLimitProviderProfileRow` gives
-    // codex/claude, so every provider's usage sits inside the same card in both
-    // popover tabs (the header+body flat block otherwise floated loose against
-    // the sibling cards - the design-language gap the user flagged). Overview
-    // keeps its between-provider dividers; this cards each block's own content.
+    // Match the per-profile cards in both tabs. Overview draws the dividers
+    // between providers outside the individual cards.
     <div
       ref={cardRef}
       className="flex flex-col gap-2 rounded-lg border border-border/60 bg-background/40 p-2"
@@ -2194,9 +2192,7 @@ function SingleProfileRateLimitProviderBlock({
               state.kind === "ready" ? state.degradedReason : null
             }
           />
-          {/* Overview has its own "Refresh all" on the rail (item 2 feedback:
-              a per-provider icon there was redundant); only the single-provider
-              detail tab keeps this one. */}
+          {/* Overview shares Refresh all on the rail. */}
           {variant === "popover-detail" && fetchEligible ? (
             <RefreshIconButton
               onRefresh={refresh}
@@ -2521,11 +2517,8 @@ function ProviderGroupHeader({
 /**
  * "Manage provider", beside a provider's name in both popover variants.
  *
- * The rail gear used to be the only way out of this popover, and it went to
- * Providers as a whole - so reaching the provider whose numbers you were
- * reading meant finding it again in a rail of a dozen. This link carries that
- * provider with it, which is what frees the gear to go where the popover's OWN
- * display controls live (`RateLimitRail`, above).
+ * Open this provider directly so the user need not find it again. The
+ * rail gear leads to the popover's own display settings.
  *
  * Its accessible name names the provider - "Manage provider: Claude Code" -
  * because the visible words repeat once per block in Overview, and a screen
@@ -3372,7 +3365,8 @@ function UnscopedTraycerUsage({
  * mobile app, its own plan/tier chip (`subscriptionPlanLabel`). The detail
  * variant and Overview both render Personal/Team cards like the Codex and
  * Claude profile cards; selecting a card updates the global account selection
- * (and therefore Overview, the Settings card, and what a Traycer run bills).
+ * (and therefore Overview and the Settings card; on a computer whose chats
+ * name no account, also what a Traycer run bills).
  * Both variants render through the shared `TraycerSubscriptionView`. `onReady` mirrors
  * `RateLimitProviderBlock`'s own - fires once `state.kind` moves past `cold`,
  * `null` on the single-provider detail tab.
@@ -3385,9 +3379,9 @@ function TraycerRateLimitBlock({
   readonly onReady: (() => void) | null;
 }): ReactNode {
   const traycerSubscription = useTraycerAccountSubscription();
-  const setAccountContext = useAccountContextStore((s) => s.setAccountContext);
   const queryClient = useQueryClient();
   const hostId = useAddressableHostId();
+  const decidesPayer = useNamesTraycerAccounts(hostId) === false;
   const state = resolveTraycerSubscriptionState({
     isPending: traycerSubscription.query.isPending,
     isError: traycerSubscription.query.isError,
@@ -3435,8 +3429,6 @@ function TraycerRateLimitBlock({
           </span>
         </div>
         <div className="flex items-center gap-1.5">
-          {/* Overview has its own "Refresh all" on the rail (item 2 feedback);
-              only the single-provider detail tab keeps this one. */}
           {!overview ? (
             <RefreshIconButton
               onRefresh={refresh}
@@ -3448,13 +3440,15 @@ function TraycerRateLimitBlock({
       </div>
       <TraycerAccountCards
         state={state}
+        user={traycerSubscription.query.data ?? null}
         teams={traycerSubscription.teams}
         personalSubscription={traycerSubscription.personalSubscription}
         activeAccountContext={traycerSubscription.resolvedAccountContext}
         updatedAt={traycerSubscription.query.dataUpdatedAt}
         rateLimitUpdatedAtByAccount={rateLimitUsageState.updatedAtByAccount}
         refreshing={isRefreshing}
-        onSelect={setAccountContext}
+        decidesPayer={decidesPayer}
+        onSelect={(account) => showTraycerAccount(account, hostId)}
       />
     </div>
   );
@@ -3462,30 +3456,30 @@ function TraycerRateLimitBlock({
 
 function TraycerAccountCards({
   state,
+  user,
   teams,
   personalSubscription,
   activeAccountContext,
   updatedAt,
   rateLimitUpdatedAtByAccount,
   refreshing,
+  decidesPayer,
   onSelect,
 }: {
   readonly state: TraycerSubscriptionState;
+  readonly user: AuthenticatedUser | null;
   readonly teams: readonly TraycerTeamSubscription[];
   readonly personalSubscription: TraycerSubscription | null;
   readonly activeAccountContext: AccountContext;
   readonly updatedAt: number;
   readonly rateLimitUpdatedAtByAccount: ReadonlyMap<string, number>;
   readonly refreshing: boolean;
+  /** Whether the selected account also pays for Traycer chats. */
+  readonly decidesPayer: boolean;
   readonly onSelect: (accountContext: AccountContext) => void;
 }): ReactNode {
   if (state.kind !== "ready") {
-    return (
-      <TraycerRateLimitBody
-        state={state}
-        accountContext={activeAccountContext}
-      />
-    );
+    return <TraycerRateLimitBody state={state} />;
   }
 
   const accounts = [
@@ -3508,13 +3502,18 @@ function TraycerAccountCards({
         if (account.subscription === null) return null;
         const active =
           accountContextValue(activeAccountContext) === account.key;
+        const creditLeft = selectCreditLeft(user, account.accountContext);
         return (
           <button
             key={account.key}
             type="button"
             onClick={() => onSelect(account.accountContext)}
             aria-current={active ? "true" : undefined}
-            aria-label={`Use ${account.label} account`}
+            aria-label={
+              decidesPayer
+                ? `Use ${account.label} account`
+                : `${SHOW_CREDIT_FOR} ${account.label}`
+            }
             className={cn(
               "flex w-full flex-col gap-2 rounded-lg border border-border/60 bg-background/40 p-2 text-left transition-colors hover:border-border hover:bg-accent/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60",
               active && "border-primary/60 bg-primary/5",
@@ -3547,7 +3546,11 @@ function TraycerAccountCards({
                     )}
                   </Badge>
                 )}
-                {active ? <Badge variant="outline">Active</Badge> : null}
+                {active ? (
+                  <Badge variant="outline">
+                    {decidesPayer ? "Active" : "Shown"}
+                  </Badge>
+                ) : null}
               </div>
               <ProfileUsageUpdatedLabel
                 updatedAt={
@@ -3561,6 +3564,11 @@ function TraycerAccountCards({
             <TraycerSubscriptionView
               subscription={account.subscription}
               accountContext={account.accountContext}
+              creditLeft={
+                creditLeft === null ? null : (
+                  <CreditLeftSummary account={creditLeft} />
+                )
+              }
             />
           </button>
         );
@@ -3571,10 +3579,8 @@ function TraycerAccountCards({
 
 function TraycerRateLimitBody({
   state,
-  accountContext,
 }: {
-  readonly state: TraycerSubscriptionState;
-  readonly accountContext: AccountContext;
+  readonly state: Exclude<TraycerSubscriptionState, { kind: "ready" }>;
 }): ReactNode {
   switch (state.kind) {
     case "cold":
@@ -3596,15 +3602,6 @@ function TraycerRateLimitBody({
         <p className="text-ui-xs text-muted-foreground">
           No subscription found for this account.
         </p>
-      );
-    case "ready":
-      return (
-        <div className={cn(state.degraded && "opacity-60")}>
-          <TraycerSubscriptionView
-            subscription={state.subscription}
-            accountContext={accountContext}
-          />
-        </div>
       );
   }
 }
@@ -3639,11 +3636,6 @@ function RateLimitErrorMessage({
  * Cold load (first open this session, no data yet): skeleton bars previewing
  * the eventual window layout, not a spinner replacing the panel -
  * a deliberate difference from the Settings card's spinner.
- *
- * The per-block `bg-foreground/15` overrides these carried are gone: the
- * `Skeleton` primitive now defaults to a foreground-alpha fill for exactly
- * the reason discovered here (see `ui/skeleton.tsx`), so the default is
- * already correct on this popover.
  */
 function RateLimitDetailSkeleton(): ReactNode {
   return (

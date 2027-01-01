@@ -21,15 +21,8 @@ import {
   pruneRecoveryTiles,
   discardRecoveryTab,
 } from "@/lib/tab-recovery/history";
-// This file owns the store interface, the zustand store creation (header-tab
-// + canvas actions), and the persistence/desktop-bridge wiring. The
-// supporting layers live in sibling modules:
-//
-// - `canvas-persistence.ts`  persisted-state sanitization
-// - `canvas-desktop-projection.ts`  desktop snapshot/patch builders
-// - `canvas-title-timers.ts`  title-pending timers + visibility predicates
-// - `canvas-selectors.ts`  the selector/hook layer (re-exported below)
 import { create } from "zustand";
+import { syncWorkerPages } from "@/stores/task-bots/worker-pages";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { finishClosedDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
 import {
@@ -47,7 +40,14 @@ import { v4 as uuidv4 } from "uuid";
 import type { OfficeViewId } from "@/lib/comm-graph/office/office-types";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import type { BrowserViewViewportPresetId } from "@traycer-clients/shared/platform/browser-view";
-import { basePersistOptions, epicCanvasKey } from "@/lib/persist";
+import { browserTabId } from "@/lib/browser-tab-identity";
+import { isWebApp } from "@/lib/mobile-app";
+import { readOpenWindowRows } from "@/stores/epics/canvas/canvas-browser-storage";
+import {
+  basePersistOptions,
+  epicCanvasKey,
+  epicCanvasWindowKey,
+} from "@/lib/persist";
 import { appLogger } from "@/lib/logger";
 import { whenIdle } from "@/lib/when-idle";
 import {
@@ -434,8 +434,6 @@ export interface ClosedTilePayload {
   readonly pendingCreate: boolean;
 }
 
-/** {@link PaneTileOpenOptions} plus the analytics source the `*FromSource`
- * pane opener reports the open under. */
 export interface PaneTileOpenOptionsFromSource extends PaneTileOpenOptions {
   readonly source: AnalyticsSource;
 }
@@ -495,8 +493,8 @@ export interface EpicCanvasStore {
     Record<string, ReadonlyArray<EpicNodeRecord> | undefined>
   >;
   readonly selfDeletedArtifactIds: ReadonlySet<string>;
-  /** The artifact tabs awaiting this window's own close, for the card only. */
-  readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+  /** Delete presses attached to an open tile for its notice and close. */
+  readonly ownArtifactDeletionTabs: ReadonlyMap<string, ReadonlySet<symbol>>;
   /**
    * The tile the phone shell shows beside its current one, per tab. The first
    * slot is the canvas's own activation (`selectMobileTile`); this is the second,
@@ -1332,13 +1330,7 @@ function createEpicViewTab(
   return { tabId: uuidv4(), epicId, name: name ?? UNTITLED_EPIC_TITLE };
 }
 
-/**
- * Shared `set()` payload for appending a freshly-created epic tab to the strip:
- * registers the tab + an empty canvas, pushes it onto `openTabOrder`, points
- * the epic's most-recent pointer at it, and seeds an empty artifact tree if the
- * epic has none. Activation is layered on by the caller (`openEpicTab` makes it
- * active; `openEpicTabInBackground` leaves `activeTabId` untouched).
- */
+/** The caller decides whether to activate the appended tab. */
 function appendedEpicTabState(state: EpicCanvasStore, tab: EpicViewTab) {
   const { tabId, epicId } = tab;
   return {
@@ -1500,14 +1492,6 @@ function withoutDeletedTerminalPayloads(
     : record;
 }
 
-/**
- * Diffs a tab's `tilesByInstanceId` before/after a canvas update and folds
- * every removed tile's payload into `closedTilePayloadsByTabId`, so a later
- * back/forward navigation can reopen it as a preview
- * (`openTilePreviewInTab`). Returns the SAME map reference when nothing was
- * removed, matching the no-op-skips-the-write convention `updateTabCanvas`
- * relies on.
- */
 function pendingCreateForClosedRef(
   state: EpicCanvasStore,
   ref: EpicCanvasTileRef,
@@ -2148,14 +2132,6 @@ function appendArtifactRecord(args: AppendArtifactRecordArgs): {
   };
 }
 
-/**
- * Options for `guardCanvasMutation`. This guard is always strict: the sole
- * sanctioned epicId resolution (`resolveTabEpicIdentity`) does not call it at
- * all - it commits through the module-private raw setter directly, so
- * provenance is enforced by module privacy rather than a parameter every
- * ingress has to thread and every caller of this function has to reason
- * about.
- */
 interface CanvasMutationGuardOptions {
   readonly ingressContext: string;
   readonly throwOnViolation: boolean;
@@ -2200,14 +2176,8 @@ function guardCanvasMutation(
 export const useEpicCanvasStore = create<EpicCanvasStore>()(
   persist(
     (_rawSet, get) => {
-      // Single choke point for every internal canvas mutation (all ~60 call
-      // sites below funnel through this closure's `set`, including the ones
-      // that write `canvasByTabId` directly rather than via `updateTabCanvas`
-      // - e.g. `tearOffTabIntoNewHeaderTab`, `duplicateTab`). Delegates to
-      // the guarded public `setState` wrapper (defined after this store is
-      // created) rather than duplicating its guard logic - persisted
-      // hydration is the only other ingress point, since it runs through the
-      // `merge` option below instead of this closure.
+      // Direct canvas writes use the same guard as the public setter.
+      // Persistence hydration enters separately through `merge`.
       const set = (
         partial:
           | Partial<EpicCanvasStore>
@@ -2289,26 +2259,11 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           return { placement: TILE_NOT_PLACED };
         const { node, authority } = input;
         const before = canvasForExistingTab(get(), tabId);
-        // When the target pane's parent group runs perpendicular to
-        // `position`, inserting beside it WRAPS the target instead of a flat
-        // insertion (`insertPaneAtEdge`) - the target's own painted chat
-        // remounts even though this call never touches its content. Flushing
-        // its active tab's viewport unconditionally is cheap and correct
-        // either way (a flat insertion and a split of the bare root pane
-        // leave it mounted, and the flush is simply harmless there).
-        //
-        // Separately: `splitPaneAtEdge` (actions.ts) resolves a `node`
-        // source whose content is ALREADY OPEN somewhere into a `tab`-kind
-        // move BEFORE doing anything else - the same "already open"
-        // resolution `insertNodeOnTabStrip`/`dropOnTabStrip` perform, but
-        // this call creates a BRAND NEW pane for the moved tab unconditionally
-        // (`createPaneWithTab`), regardless of whether the existing tab's
-        // source pane is the same as `targetPaneId` - so the moved instance
-        // always remounts, not just on a genuine cross-pane move. When its
-        // source pane empties (and isn't the target itself - the
-        // `splitsIntoItself` case deliberately keeps that pane alive as the
-        // split's other half instead of dissolving it), flush the promoted
-        // dissolve survivors too.
+        // A perpendicular split wraps the target, remounting its active
+        // chat. Flushing it before the split is harmless for flat inserts.
+        // An already-open node moves into a new pane even when splitting
+        // its own pane. Flush it too, plus any siblings promoted when a
+        // different source pane empties. A self-split keeps its source.
         if (before !== null) {
           const targetPane = findPaneById(before.root, targetPaneId);
           const targetInstanceId =
@@ -2357,7 +2312,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         mostRecentTabIdByEpicId: {},
         artifactTreeByEpicId: EMPTY_TREES,
         selfDeletedArtifactIds: new Set<string>(),
-        ownArtifactDeletionTabs: new Map<string, symbol>(),
+        ownArtifactDeletionTabs: new Map<string, ReadonlySet<symbol>>(),
         mobileSecondaryTileByTabId: {},
         pendingCreateArtifactIds: new Set<string>(),
         pendingCreateTerminalIdentities: new Set<string>(),
@@ -2562,10 +2517,7 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
         openEpicTabInBackground: (epicId, name) => {
           const existing = resolveTabIdForEpic(get(), epicId);
           if (existing !== null) {
-            // Reveal a preserved-but-hidden tab in the strip without activating
-            // it; an already-visible tab is left exactly where it is. The
-            // functional updater is the single guard - it no-ops (returns the
-            // same state, which Zustand bails on) when the tab is already shown.
+            // Returning the same state for visible tabs skips notification.
             set((current) =>
               current.openTabOrder.includes(existing)
                 ? current
@@ -2574,8 +2526,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
             return existing;
           }
           const tab = createEpicViewTab(epicId, name);
-          // activeTabId is intentionally left untouched - the tab opens behind
-          // the current surface and never steals focus.
           set((current) => appendedEpicTabState(current, tab));
           return tab.tabId;
         },
@@ -2636,8 +2586,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
                   next !== null && openTabOrder.includes(next) ? next : null;
               }
             }
-            // The tab record stays untouched in `tabsById` (preserved for reopen);
-            // hiding only updates order/active/recent pointers.
             return {
               openTabOrder,
               activeTabId,
@@ -2738,8 +2686,6 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           set((state) => {
             const keep = state.tabsById[tabId];
             if (keep === undefined) return state;
-            // Hidden tabs stay in `tabsById` untouched (preserved for reopen);
-            // only order/active/recent change.
             return {
               openTabOrder: [tabId],
               activeTabId: tabId,
@@ -2862,14 +2808,9 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
               ? (sourceCanvas.tilesByInstanceId[args.sourceTileTabId] ?? null)
               : null;
           if (pane === null || node === null) return null;
-          // The torn-off tile always remounts - it moves from the
-          // source header tab's canvas root into a brand-new header tab's
-          // canvas root, a completely different React parent chain (MOVE
-          // semantics, same instanceId - see the corrected comment at
-          // `commitHeaderStripDrop`'s call site). When it was its source
-          // pane's only tab, `closeTileTab` below falls through to
-          // `closePane`, which can also dissolve that pane's parent group and
-          // remount a sibling. Flush both before `set()` commits the move.
+          // Tearing off preserves the instance ID but changes React parents.
+          // Flush before commit, including siblings that may remount
+          // if the last tab leaves the source pane.
           flushChatTabViewportHandoff([
             args.sourceTileTabId,
             ...(pane.tabInstanceIds.length === 1
@@ -3606,12 +3547,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         insertNodeOnTabStrip: (tabId, targetPaneId, targetIndex, node) => {
           if (!mayLeaveStartupTile(tabId, () => true)) return;
-          // Mirrors `dropOnTabStrip`'s own node-kind resolution -
-          // dropping a node already open in a DIFFERENT pane routes through
-          // `moveTabAcrossPanes` there, remounting that pane's painted tile
-          // exactly like an explicit cross-pane drag (and, if it empties its
-          // source pane, can also dissolve a sibling's parent group). Flush
-          // both before `set()` commits the move.
+          // A cross-pane move can remount the tab and any siblings promoted
+          // when the source closes. Flush their viewports before committing.
           const before = canvasForExistingTab(get(), tabId);
           if (before !== null) {
             const existing = findPaneTabForRef(before, node);
@@ -3643,12 +3580,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (!mayLeaveStartupTile(tabId, () => true)) return;
           const before = canvasForExistingTab(get(), tabId);
           const node = before?.tilesByInstanceId[args.tabId];
-          // A cross-pane move remounts the dragged tab's painted
-          // chat (the keyed layer moves from the source `TabGroupView` to the
-          // target one - `moveTabAcrossPanes`). When the dragged tab was its
-          // source pane's only tab, that pane also closes and can dissolve its
-          // parent group, remounting a SIBLING pane too. Flush both before
-          // `set()` commits. A same-pane reorder never remounts anything.
+          // Only cross-pane moves remount the dragged tab. Before commit,
+          // also flush siblings if the source pane will close.
           if (before !== null && args.sourcePaneId !== args.targetPaneId) {
             const sourcePane = findPaneById(before.root, args.sourcePaneId);
             flushChatTabViewportHandoff([
@@ -3735,13 +3668,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           if (!mayLeaveStartupTile(tabId, () => true)) return;
           const before = canvasForExistingTab(get(), tabId);
           const node = before?.tilesByInstanceId[args.tabId];
-          // The dragged tab always lands in a brand-new pane
-          // (`createPaneWithTab` inside `splitPaneAtEdge`) - it remounts
-          // unconditionally, unlike a same-pane/same-axis flat split of a
-          // DIFFERENT tab. The target pane can also wrap (see
-          // `splitPaneWithNode`'s comment) and, when the drag emptied its
-          // source pane, that pane's own close can dissolve a THIRD pane's
-          // parent. Flush all three defensively before `set()`.
+          // Flush before splitting. The dragged tab gets a new pane, the
+          // target may wrap, and an empty source can promote a sibling.
           if (before !== null) {
             const targetPane = findPaneById(before.root, args.targetPaneId);
             const targetInstanceId =
@@ -3851,10 +3779,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
 
         closeCanvasTab: (tabId, paneId, tileTabId) => {
           const beforeCanvas = get().canvasByTabId[tabId];
-          // Closing a pane's LAST tab removes the pane itself
-          // (`closeTab` falls through to `closePane`), which can dissolve its
-          // parent group and remount a sibling's painted chat. Predict this
-          // BEFORE `set()`, from the state as it stands right now.
+          // Closing the last tab can promote a sibling. Predict the
+          // remount before changing the pane tree.
           if (beforeCanvas !== undefined) {
             const pane = findPaneById(beforeCanvas.root, paneId);
             if (pane !== null && pane.tabInstanceIds.length === 1) {
@@ -4000,10 +3926,8 @@ export const useEpicCanvasStore = create<EpicCanvasStore>()(
           const canvas = state.canvasByTabId[tabId];
           if (copyYieldsToOtherOwner(canvas, publishedInstanceId, liveRef))
             return;
-          // The dedup path of `replaceTab` CLOSES the copy rather than
-          // swapping it; if the copy was its pane's only tab, that pane goes
-          // and can dissolve its parent group, remounting a sibling's painted
-          // chat. Predict it before `set()`, as `closeCanvasTab` does.
+          // Deduplication closes the copy. Flush surviving siblings before
+          // the pane disappears if this is its last tab.
           const before = canvasForExistingTab(get(), tabId);
           const pane =
             before === null ? null : findPaneById(before.root, paneId);
@@ -5259,19 +5183,30 @@ useEpicCanvasStore.persist.onFinishHydration(() => {
   const owed = hydrationRulingOwed;
   hydrationRulingOwed = null;
   owed?.();
+  // The website has more of the window to read, and starts it after that.
+  if (!isWebApp()) reconcileDraftsOfSavedLayout();
+});
+
+/** Removes the drafts whose tabs the saved layout now on screen has closed. */
+export function reconcileDraftsOfSavedLayout(): void {
   const userId = useAuthStore.getState().profile?.userId;
   if (userId === undefined) return;
   // Where the desktop's per-window snapshot holds the saved tabs, a finished
   // read of this store's own storage has not loaded them. On the web, the
-  // layout loaded can also be refused, or be that of the account signed out of.
+  // layout loaded can also be refused, or be that of the account signed out
+  // of, and a window that is not being saved does not show its saved tabs.
   reconcileLocalChatDrafts(
     userId,
     () =>
       desktopProjectionBridge === null &&
       savedLayoutShown &&
-      useEpicCanvasStore.persist.getOptions().name === epicCanvasKey(userId),
+      (!isWebApp() || readOpenWindowRows()?.saving === true) &&
+      useEpicCanvasStore.persist.getOptions().name ===
+        (isWebApp()
+          ? epicCanvasWindowKey(userId, browserTabId())
+          : epicCanvasKey(userId)),
   );
-});
+}
 function placementReceipt(
   state: CanvasTiles,
   tabId: string,
@@ -5355,15 +5290,8 @@ function prepareGuardedCanvasWrite(
 }
 
 /**
- * Guards every PUBLIC-API canvas mutation. The closure-local `set` above
- * delegates here; anything else reaching the store through the public API -
- * `applyEpicCanvasDesktopProjection`, or a future caller - goes through this
- * wrapper too. Reassigning `setState` itself - rather than adding a guard at
- * each known call site - means a caller added later is covered too. This
- * path is always strict: `resolveTabEpicIdentity` below is the one function
- * that changes a tab's epicId, and it bypasses this wrapper entirely,
- * committing straight through `rawPublicSetState` - provenance is enforced
- * by that module privacy, not by a parameter threaded through this guard.
+ * Route the store's local `set` and public `setState` through the same
+ * guard so future callers and desktop projections get the same checks.
  */
 function setGuardedCanvasState(
   partial:
@@ -5411,44 +5339,17 @@ useEpicCanvasStore.setState = (partial, replace): void => {
 };
 
 /**
- * The ONLY function authorized to change a tab's `epicId` for an
- * already-live tile set. It bypasses the guarded public `setState` wrapper
- * above (which is always strict) and commits through `rawPublicSetState`
- * directly - provenance is enforced by this function being the sole caller
- * of that module-private raw setter, not by a parameter every guarded
- * ingress has to understand. `tab-command-coordinator.ts`'s
- * `resolveMigratedEpicActivation` and `completePhaseMigration` are its only
- * two callers; both publish success from a POST-commit `getState()`
- * read-back rather than trusting this function's return, because a
- * synchronous subscriber can re-enter and move the same tab's epicId again
- * before the outer caller regains control (see their own doc comments) - so
- * this function reports nothing about outcome.
+ * Only identity resolution can change a live tab's epic ID outside the
+ * mutation guard. Keep the raw setter private. Placement rules still apply.
  *
- * Also owns the `mostRecentTabIdByEpicId` reindex (move the entry from the
- * prior epicId to the resolved one) - both call sites needed the exact same
- * bookkeeping, so it lives here once instead of twice.
+ * Missing and already-resolved tabs are no-ops. Check `expectedCurrentEpicId`
+ * again before reindexing recent tabs to catch stale callers. Coordinators
+ * must still check their own targets. `completePhaseMigration` checks the
+ * surface mode and phase ID, while `resolveMigratedEpicActivation` checks
+ * the source or resolved ID and also accepts non-phase migrations.
  *
- * Preconditions, enforced here rather than trusted from the caller:
- * - the tab exists;
- * - `resolvedEpicId` actually differs from the tab's current epicId (a
- *   same-value call is a silent no-op, not an error - safe for an
- *   idempotent retry);
- * - the tab's CURRENT epicId equals `expectedCurrentEpicId`. This is the
- *   strongest precondition genuinely available to BOTH real callers today:
- *   `resolveMigratedEpicActivation` already checks the tab's epicId against
- *   `target.sourceEpicId` before calling, and `completePhaseMigration`
- *   already checks it against `command.phaseId` (via `surfaceMode.phaseId`).
- *   A tab-level `surfaceMode.kind === "phase-migration"` check was
- *   considered and REJECTED as a UNIVERSAL precondition here:
- *   `resolveMigratedEpicActivation`'s own existing check never examines
- *   `surfaceMode` at all (its target is a more general "migrated-epic"
- *   activation, not necessarily a phase-migration tab), so requiring it
- *   would incorrectly narrow this action to serve only
- *   `completePhaseMigration`. Each coordinator call site keeps its own
- *   additional, shape-specific precondition (surfaceMode+phaseId, or
- *   sourceEpicId-or-already-resolved) before ever calling this action - this
- *   action's `expectedCurrentEpicId` check is a second, independent layer
- *   against a stale/racing caller, not a replacement for those.
+ * Reread `getState()` after the commit before publishing success.
+ * A synchronous subscriber can change the ID again before we return.
  */
 export function resolveTabEpicIdentity(
   tabId: string,
@@ -5593,6 +5494,7 @@ function openCommGraphEpicIds(
 // only a close can drop them. The open tabs tell a close, not the canvases: a
 // closed tab keeps its canvas for a reopen.
 useEpicCanvasStore.subscribe((state, previous) => {
+  syncWorkerPages(state, previous);
   if (
     state.openTabOrder === previous.openTabOrder &&
     state.canvasByTabId === previous.canvasByTabId

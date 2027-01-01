@@ -192,9 +192,7 @@ describe("Needs approval rows and Variation A header", () => {
     const rowSays = (name: string) =>
       cellsOf(needsApprovalRowOf(strip, name)).slice(1);
     const newRow = needsApprovalRowOf(strip, "deploy");
-    expect(
-      within(newRow).getByRole("checkbox", { name: "Select deploy" }),
-    ).toBeTruthy();
+    within(newRow).getByRole("checkbox", { name: "Select deploy" });
     expect(rowSays("deploy")).toEqual([
       "deployShip releases safely.",
       "New skill",
@@ -231,7 +229,6 @@ describe("Needs approval rows and Variation A header", () => {
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
 
-    // Nothing ticked: Decline and Accept come with a tick, and the agent is offered over the table.
     const selectAll = within(strip).getByRole("checkbox", {
       name: "Select all waiting changes",
     });
@@ -246,7 +243,6 @@ describe("Needs approval rows and Variation A header", () => {
     ).toBeNull();
     expect(screen.getByRole("button", { name: REVIEW_ALL_NAME })).toBeTruthy();
 
-    // Ticking one row moves header to mixed/indeterminate ("1 selected") without opening a dialog.
     await tickSkill(user, strip, "alpha");
     expect(screen.queryByRole("dialog")).toBeNull();
     const mixedHeader = within(strip).getByRole("checkbox", {
@@ -262,7 +258,6 @@ describe("Needs approval rows and Variation A header", () => {
     // The one over the table stays, and means all that is shown.
     expect(screen.getByRole("button", { name: REVIEW_ALL_NAME })).toBeTruthy();
 
-    // Clicking a row body opens its review dialog without toggling its checkbox.
     await user.click(needsApprovalRowButton(strip, "beta", false));
     const dialog = await screen.findByRole("dialog", { name: "beta" });
     await user.click(within(dialog).getByRole("button", { name: "Close" }));
@@ -274,7 +269,6 @@ describe("Needs approval rows and Variation A header", () => {
     ).toBe("false");
     expect(within(selectionBar()).getByText("1 selected")).toBeTruthy();
 
-    // Clicking the indeterminate [-] header checkbox clears back to 0.
     await user.click(mixedHeader);
     expect(
       within(strip)
@@ -283,7 +277,6 @@ describe("Needs approval rows and Variation A header", () => {
     ).toBe("false");
     expect(querySelectionBar()).toBeNull();
 
-    // Clicking the unchecked [ ] header checkbox selects all 3 -> aria-checked="true".
     await user.click(
       within(strip).getByRole("checkbox", {
         name: "Select all waiting changes",
@@ -296,7 +289,6 @@ describe("Needs approval rows and Variation A header", () => {
     expect(allCheckedHeader.querySelector("svg.lucide-check")).toBeTruthy();
     expect(within(selectionBar()).getByText("3 selected")).toBeTruthy();
 
-    // Clicking the checked [✓] header checkbox clears back to 0.
     await user.click(allCheckedHeader);
     expect(
       within(strip)
@@ -326,7 +318,9 @@ describe("Needs approval rows and Variation A header", () => {
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
     expect(screen.queryByRole("button", { name: REVIEW_ALL_NAME })).toBeNull();
-    expect(screen.getByText("An admin decides on these.")).toBeTruthy();
+    expect(
+      screen.getByText("An admin or editor decides on these."),
+    ).toBeTruthy();
   });
 });
 
@@ -507,9 +501,7 @@ describe("Needs approval bulk Accept and Decline", () => {
       name: "review-rules",
     });
     expect(within(dialog).getByRole("tablist")).toBeTruthy();
-    expect(
-      within(dialog).getByText("Approving one drops the other."),
-    ).toBeTruthy();
+    within(dialog).getByText("Approving one drops the other.");
     expect(shell.writes()).toEqual([]);
   });
 
@@ -619,9 +611,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     expect(linesOf(confirm)).toEqual([
       "imported-notes. Approving replaces your edits with acme/skills's version.",
     ]);
-    expect(
-      within(confirm).getByRole("button", { name: "Replace & approve" }),
-    ).toBeTruthy();
+    within(confirm).getByRole("button", { name: "Replace & approve" });
   });
 
   it("asks one confirmation for 2 changes alongside straightforward rows and accepts the unambiguous ones while the competing row is skipped and stays ticked", async () => {
@@ -758,12 +748,8 @@ describe("Needs approval bulk Accept and Decline", () => {
       "notes",
       "review-rules",
     ]);
-    expect(
-      within(confirm).getByRole("button", { name: "Cancel" }),
-    ).toBeTruthy();
-    expect(
-      within(confirm).getByRole("button", { name: "Review with an agent" }),
-    ).toBeTruthy();
+    within(confirm).getByRole("button", { name: "Cancel" });
+    within(confirm).getByRole("button", { name: "Review with an agent" });
     expect(
       within(confirm).queryByRole("button", { name: /accept/i }),
     ).toBeNull();
@@ -852,36 +838,28 @@ describe("Needs approval bulk Accept and Decline", () => {
 
     await tickSkill(user, strip, "greet");
     const ofOne = await decline("Decline greet?");
-    expect(
-      within(ofOne).getByText(
-        "Agents in Acme already use this change. Declining takes it back there.",
-      ),
-    ).toBeTruthy();
+    within(ofOne).getByText(
+      "Agents in Acme already use this change. Declining takes it back there.",
+    );
     expect(within(ofOne).queryByText(/^Declining:/)).toBeNull();
     expect(within(ofOne).getByRole("button", { name: "Decline" })).toBeTruthy();
     await cancel(ofOne);
 
     await tickSkill(user, strip, "triage");
     const ofTwo = await decline("Decline selected changes?");
-    expect(
-      within(ofTwo).getByText(
-        "1 of these already counts in Acme. Declining takes it back there.",
-      ),
-    ).toBeTruthy();
+    within(ofTwo).getByText(
+      "1 of these already counts in Acme. Declining takes it back there.",
+    );
     await cancel(ofTwo);
 
     await tickSkill(user, strip, "reply");
     const ofThree = await decline("Decline selected changes?");
-    expect(
-      within(ofThree).getByText(
-        "2 of these already count in Acme. Declining takes them back there.",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(ofThree).getByText(
-        "Declining: greet (change), reply (change) and triage (change).",
-      ),
-    ).toBeTruthy();
+    within(ofThree).getByText(
+      "2 of these already count in Acme. Declining takes them back there.",
+    );
+    within(ofThree).getByText(
+      "Declining: greet (change), reply (change) and triage (change).",
+    );
     expect(shell.writes()).toEqual([]);
 
     await user.click(
@@ -899,7 +877,6 @@ describe("Needs approval bulk Accept and Decline", () => {
     const user = userEvent.setup();
     const strip = await openNeedsApproval();
 
-    // Single 2 changes row ticked alone -> Decline both.
     await tickSkill(user, strip, "review-rules");
     await user.click(
       within(selectionBar()).getByRole("button", { name: "Decline" }),
@@ -907,20 +884,15 @@ describe("Needs approval bulk Accept and Decline", () => {
     const soloConfirm = await screen.findByRole("dialog", {
       name: "Decline selected changes?",
     });
-    expect(
-      within(soloConfirm).getByText(
-        "Declining drops both Release bot's change and acme/skills's update.",
-      ),
-    ).toBeTruthy();
-    expect(
-      within(soloConfirm).getByRole("button", { name: "Decline both" }),
-    ).toBeTruthy();
+    within(soloConfirm).getByText(
+      "Declining drops both Release bot's change and acme/skills's update.",
+    );
+    within(soloConfirm).getByRole("button", { name: "Decline both" });
     await user.click(
       within(soloConfirm).getByRole("button", { name: "Cancel" }),
     );
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-    // Add an ordinary row -> Also declining + Decline all 3 settles every waiting version.
     await tickSkill(user, strip, "triage");
     await user.click(
       within(selectionBar()).getByRole("button", { name: "Decline" }),
@@ -928,9 +900,7 @@ describe("Needs approval bulk Accept and Decline", () => {
     const bothConfirm = await screen.findByRole("dialog", {
       name: "Decline selected changes?",
     });
-    expect(
-      within(bothConfirm).getByText("Also declining: triage (change)."),
-    ).toBeTruthy();
+    within(bothConfirm).getByText("Also declining: triage (change).");
     await user.click(
       within(bothConfirm).getByRole("button", { name: "Decline all 3" }),
     );
@@ -979,9 +949,7 @@ describe("2 changes competing review dialog", () => {
       name: "review-rules",
     });
     expect(within(dialog).getByText("2 changes need approval")).toBeTruthy();
-    expect(
-      within(dialog).getByText("Approving one drops the other."),
-    ).toBeTruthy();
+    within(dialog).getByText("Approving one drops the other.");
     const tablist = within(dialog).getByRole("tablist", {
       name: "Changes to choose from",
     });
@@ -996,9 +964,7 @@ describe("2 changes competing review dialog", () => {
       (await within(dialog).findByTestId("diff-patch")).textContent,
     ).toContain("Proposed review-agent-w1 for copy-review.");
     expect(within(dialog).getByText("Yours")).toBeTruthy();
-    expect(
-      within(dialog).getByRole("button", { name: "Approve Release bot's" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("button", { name: "Approve Release bot's" });
 
     await user.click(sourceTab);
     expect(sourceTab.getAttribute("aria-selected")).toBe("true");
@@ -1072,12 +1038,8 @@ describe("2 changes competing review dialog", () => {
     const dialog = await screen.findByRole("dialog", {
       name: "review-rules",
     });
-    expect(
-      within(dialog).getByText("Waiting for an admin of Acme."),
-    ).toBeTruthy();
-    expect(
-      within(dialog).getAllByRole("button", { name: "Close" }).length,
-    ).toBeGreaterThanOrEqual(1);
+    within(dialog).getByText("Waiting for an admin or editor of Acme.");
+    within(dialog).getAllByRole("button", { name: "Close" });
     expect(
       within(dialog).queryByRole("button", { name: "Decline both" }),
     ).toBeNull();

@@ -154,7 +154,6 @@ describe("<SplitResizeHandle />", () => {
       }),
     );
 
-    // Per-frame DOM mutation, zero commits while the pointer moves.
     expect(flexGrowOf(left)).toBeCloseTo(0.6, 10);
     expect(flexGrowOf(right)).toBeCloseTo(0.4, 10);
     expect(onCommitSizes).not.toHaveBeenCalled();
@@ -175,22 +174,13 @@ describe("<SplitResizeHandle />", () => {
     expect(committed[1]).toBeCloseTo(0.4, 10);
   });
 
-  // A live divider drag under a
-  // stacked-plane layout showed `onDragStart` succeeding (capture engaged)
-  // while every subsequent move/up event silently failed to reach the
-  // handle's own listeners - jsdom cannot reproduce the browser's real hit-
-  // testing/pointer-capture behavior (both are stubbed to inert no-ops in
-  // this repo's test setup), so this pin instead proves the actual
-  // guarantee the fix provides: once a drag starts, move/up delivery no
-  // longer depends on the event's native target being the handle at all. A
-  // "decoy" element standing in for an occluding later-DOM sibling receives
-  // the move/up events directly; the drag must still progress and commit.
+  // jsdom cannot reproduce browser hit testing and pointer capture. Send
+  // move and release to a decoy to simulate an overlapping sibling.
   it("continues and commits a drag even when move/up events target an unrelated overlapping element, not the handle", () => {
     const onCommitSizes =
       vi.fn<(groupId: string, sizes: ReadonlyArray<number>) => void>();
     const { handle, left, right } = renderHandle([0.5, 0.5], onCommitSizes);
     const decoy = document.createElement("div");
-    decoy.setAttribute("data-testid", "decoy-overlay");
     document.body.appendChild(decoy);
     onTestFinished(() => decoy.remove());
 
@@ -203,8 +193,6 @@ describe("<SplitResizeHandle />", () => {
         button: 0,
       }),
     );
-    // Simulates the browser routing this move to an occluding element
-    // instead of the handle: dispatched on `decoy`, not `handle`.
     fireEvent(
       decoy,
       pointerEvent("pointermove", {
@@ -234,12 +222,8 @@ describe("<SplitResizeHandle />", () => {
     expect(committed[1]).toBeCloseTo(0.4, 10);
   });
 
-  // Moving move/up/cancel to
-  // window listeners means blur must be a terminal event this hook owns
-  // directly - `beginPanelResizeInteraction`'s own blur cleanup only clears
-  // the shared interaction id for the CSS class, it has no idea `dragRef`
-  // exists. Without the hook's own blur listener, a later window move still
-  // mutates flexGrow even though the resize-freeze lifecycle already ended.
+  // Blur clears the shared CSS interaction, but the hook must also cancel
+  // the drag so later window events cannot change geometry.
   it("blur cancels the drag outright: no later frames apply, nothing commits, fractions restore, and a fresh drag starts cleanly", () => {
     const onCommitSizes =
       vi.fn<(groupId: string, sizes: ReadonlyArray<number>) => void>();
@@ -270,9 +254,6 @@ describe("<SplitResizeHandle />", () => {
 
     fireEvent(window, new Event("blur"));
 
-    // Terminal: the class lifecycle ends immediately, and the pair is
-    // restored to the pre-drag committed fractions (the cancel semantic),
-    // not left frozen at the mid-drag value.
     expect(
       document.documentElement.classList.contains("traycer-panel-resizing"),
     ).toBe(false);
@@ -280,8 +261,7 @@ describe("<SplitResizeHandle />", () => {
     expect(flexGrowOf(right)).toBeCloseTo(0.5, 10);
     expect(onCommitSizes).not.toHaveBeenCalled();
 
-    // A later window move for the SAME pointerId must apply ZERO frames -
-    // this is the exact regression: before the fix, this moved 0.6 to 0.7.
+    // Ignore moves from the same pointer after cancellation.
     fireEvent(
       window,
       pointerEvent("pointermove", {
@@ -295,8 +275,7 @@ describe("<SplitResizeHandle />", () => {
     expect(flexGrowOf(right)).toBeCloseTo(0.5, 10);
     expect(onCommitSizes).not.toHaveBeenCalled();
 
-    // Clean re-entry: the module-global interaction id was released by the
-    // blur-cancel, so a fresh drag on the SAME handle works normally.
+    // A fresh drag requires the global interaction id to have been released.
     fireEvent(
       handle,
       pointerEvent("pointerdown", {
@@ -329,11 +308,7 @@ describe("<SplitResizeHandle />", () => {
     expect(onCommitSizes.mock.calls[0][0]).toBe(GROUP_ID);
   });
 
-  // The pre-fix React-prop
-  // design died with the element on unmount for free. Once move/up/cancel
-  // are imperative window listeners, an unmount mid-drag must be an
-  // explicit teardown path, or the dead component's closures keep
-  // listening and a later release commits through them.
+  // Window listeners outlive the handle unless unmount detaches them.
   it("unmounting mid-drag detaches the window listeners: a later release commits nothing", () => {
     const onCommitSizes =
       vi.fn<(groupId: string, sizes: ReadonlyArray<number>) => void>();
@@ -360,8 +335,6 @@ describe("<SplitResizeHandle />", () => {
 
     unmount();
 
-    // The exact regression: before the fix, this later release committed
-    // ("group-1", [0.6, 0.4]) through the dead component's closures.
     fireEvent(
       window,
       pointerEvent("pointerup", {
@@ -373,8 +346,6 @@ describe("<SplitResizeHandle />", () => {
     );
     expect(onCommitSizes).not.toHaveBeenCalled();
 
-    // No listener residue: a later move for the same (dead) pointerId is
-    // also a no-op - nothing throws, nothing commits.
     fireEvent(
       window,
       pointerEvent("pointermove", {
@@ -389,8 +360,7 @@ describe("<SplitResizeHandle />", () => {
       document.documentElement.classList.contains("traycer-panel-resizing"),
     ).toBe(false);
 
-    // The module-global interaction id was released, so a FRESH handle's
-    // drag is not blocked by the unmounted one's teardown.
+    // Unmount must also release the global interaction id for other handles.
     const second = renderHandle([0.5, 0.5], onCommitSizes);
     fireEvent(
       second.handle,
@@ -605,8 +575,7 @@ describe("<SplitResizeHandle />", () => {
         button: 0,
       }),
     );
-    // minChildPx 100 over a 1000px container -> 0.1 fraction floor; a drag
-    // far past the edge pins the pair at [0.9, 0.1] / [0.1, 0.9].
+    // The 100px minimum over 1000px sets a 0.1 fraction floor.
     fireEvent(
       handle,
       pointerEvent("pointermove", {
@@ -703,7 +672,6 @@ describe("<SplitResizeHandle />", () => {
         button: 0,
       }),
     );
-    // Foreign pointer: no frame applied.
     expect(left.style.flexGrow).toBe("0.5");
     fireEvent(
       handle,
@@ -742,7 +710,6 @@ describe("<SplitResizeHandle />", () => {
     expect(shrunk[0]).toBeCloseTo(0.45, 10);
     expect(shrunk[1]).toBeCloseTo(0.55, 10);
 
-    // Cross-axis keys are ignored for a horizontal handle.
     fireEvent.keyDown(handle, { key: "ArrowUp" });
     fireEvent.keyDown(handle, { key: "ArrowDown" });
     expect(onCommitSizes).toHaveBeenCalledTimes(2);
@@ -773,10 +740,8 @@ describe("<SplitResizeHandle />", () => {
     expect(handle.hasAttribute("data-group-id")).toBe(false);
   });
 
-  // Escape must be a terminal event the hook owns directly, the same way
-  // blur already is - a window CAPTURE-phase listener
-  // so it is seen and stopped before any other Escape handler (a layout
-  // session, a dialog) acts on the same keypress while a handle is held.
+  // Capture Escape at the window before a layout session or dialog can
+  // act on the same keypress.
   describe("Escape during a drag (F9)", () => {
     it("cancels the drag: restores fractions, commits nothing, and a later pointerup is a no-op", () => {
       const onCommitSizes =
@@ -815,8 +780,6 @@ describe("<SplitResizeHandle />", () => {
         document.documentElement.classList.contains("traycer-panel-resizing"),
       ).toBe(false);
 
-      // The drag already finished on Escape - a later release for the same
-      // pointerId commits nothing.
       fireEvent(
         window,
         pointerEvent("pointerup", {

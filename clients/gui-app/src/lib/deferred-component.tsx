@@ -5,14 +5,37 @@ import {
   type ComponentType,
   type ReactNode,
 } from "react";
+import { isWebApp } from "@/lib/mobile-app";
 
 /**
  * How long a deferred component's code may take, in a built app, before the
  * render waiting for it fails. The code is a local file, so anything this slow
- * is broken, and a container must not wait on it without bound. The Vite dev
- * server can take longer to transform a cold module graph, so it has no limit.
+ * is broken, and a container must not wait on it without bound. Two cases have
+ * no limit: the Vite dev server, which can take longer to transform a cold
+ * module graph, and the website, where the code comes over the person's
+ * network and slow is not broken.
  */
 const LOAD_TIMEOUT_MS = 10_000;
+
+/** A browser can remember a failed import at the same URL until a page reload. */
+export class WebViewLoadError extends Error {
+  constructor(cause: unknown) {
+    super(
+      cause instanceof Error
+        ? cause.message
+        : "This view's code failed to load",
+      { cause },
+    );
+  }
+}
+
+/**
+ * The limit is a chain of timers of this length. A device that sleeps stops the
+ * load but not the clock, so one timer for the whole limit could be due on
+ * waking, before the load could go on. In a chain, a sleep uses up one step,
+ * however long it was.
+ */
+const LOAD_TIMEOUT_STEP_MS = 1_000;
 
 /**
  * A component whose code is not part of the app's first load.
@@ -24,15 +47,22 @@ const LOAD_TIMEOUT_MS = 10_000;
  * a second late. Instead:
  * - once the code is here, `Component` renders it in the same commit, as a
  *   static import would;
- * - before that, `Component` renders nothing, starts the load, and renders
- *   again when the code arrives;
- * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`,
- *   is thrown from the render waiting for it to the nearest error boundary, as
+ * - before that, `Component` starts the load and renders again when the code
+ *   arrives. Meanwhile it renders `Pending` on the website, and nothing
+ *   elsewhere, where the code is there in a blink;
+ * - a load that fails, or in an installed app takes longer than
+ *   `LOAD_TIMEOUT_MS`, is thrown from the render waiting for it to the nearest error boundary, as
  *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
  *   for the window's life, unless the slow load later succeeds.
  */
 export interface DeferredComponent<Props extends object> {
   readonly Component: (props: Props) => ReactNode;
+  /**
+   * For a place that stays empty until something else needs the same code: it
+   * draws the component once that has loaded, starts no load itself, and a
+   * failed load is not its to show.
+   */
+  readonly WhenLoaded: (props: Props) => ReactNode;
   /**
    * Starts the load if it has not started. Every call returns the same
    * promise; it rejects when the load fails or times out.
@@ -47,8 +77,13 @@ interface DeferredState<Props extends object> {
   readonly failure: { readonly error: unknown } | null;
 }
 
+/**
+ * `Pending` is for a view a person waits a whole screen for. Pass `null` when
+ * the place it is drawn in has a loading sign of its own.
+ */
 export function deferredComponent<Props extends object>(
   load: () => Promise<ComponentType<Props>>,
+  Pending: ComponentType | null,
 ): DeferredComponent<Props> {
   // Replaced, never mutated: a new state is what re-renders a waiting render,
   // a failure included.
@@ -71,22 +106,31 @@ export function deferredComponent<Props extends object>(
     loading ??= new Promise<void>((resolve, reject) => {
       const fail = (error: unknown): void => {
         if (state.component !== null) return;
-        publish({ component: null, failure: { error } });
+        publish({
+          component: null,
+          failure: { error: isWebApp() ? new WebViewLoadError(error) : error },
+        });
         reject(
           error instanceof Error
             ? error
             : new Error("This view's code failed to load", { cause: error }),
         );
       };
-      const timer = import.meta.env.DEV
-        ? null
-        : window.setTimeout(() => {
-            fail(
-              new Error(
-                `This view's code did not load within ${LOAD_TIMEOUT_MS} ms`,
-              ),
-            );
-          }, LOAD_TIMEOUT_MS);
+      let timer: number | null = null;
+      const waitStep = (leftMs: number): void => {
+        timer = window.setTimeout(() => {
+          if (leftMs > LOAD_TIMEOUT_STEP_MS) {
+            waitStep(leftMs - LOAD_TIMEOUT_STEP_MS);
+            return;
+          }
+          fail(
+            new Error(
+              `This view's code did not load within ${LOAD_TIMEOUT_MS} ms`,
+            ),
+          );
+        }, LOAD_TIMEOUT_STEP_MS);
+      };
+      if (!import.meta.env.DEV && !isWebApp()) waitStep(LOAD_TIMEOUT_MS);
       // A synchronous throw from `load` takes the same road as a rejection.
       new Promise<ComponentType<Props>>((settle) => {
         settle(load());
@@ -121,10 +165,16 @@ export function deferredComponent<Props extends object>(
       }
     }, [current]);
     if (current.failure !== null) throw current.failure.error;
-    return current.component === null
-      ? null
-      : createElement(current.component, props);
+    if (current.component !== null) {
+      return createElement(current.component, props);
+    }
+    return Pending !== null && isWebApp() ? createElement(Pending) : null;
   };
 
-  return { Component, preload, useLoaded };
+  const WhenLoaded = (props: Props): ReactNode => {
+    const { component } = useSyncExternalStore(subscribe, snapshot);
+    return component === null ? null : createElement(component, props);
+  };
+
+  return { Component, WhenLoaded, preload, useLoaded };
 }

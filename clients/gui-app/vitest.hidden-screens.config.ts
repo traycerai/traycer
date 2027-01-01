@@ -14,6 +14,7 @@ const APP_SOURCE =
 const COMPILER_PROBE = /react-compiler-harness-probe\.tsx$/;
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [
     vitestRunTemp(),
     ...compiledAsShipped([APP_SOURCE, COMPILER_PROBE]),

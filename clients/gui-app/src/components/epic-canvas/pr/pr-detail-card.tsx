@@ -82,16 +82,8 @@ export interface PrDetailCardProps {
  * The context card: the second column of the detail shell's row, sticky as the
  * document scrolls.
  *
- * It carries the facts a reader consults rather than reads: the proportional
- * check meter, the review decision, per-reviewer state, the size and freshness
- * of the change, and the chats it came from.
- *
- * Those last two moved DOWN here from the header. The header now pins itself
- * to the top of the scroll, and a pinned bar has to earn every line it spends:
- * "which PR" and "what is it merging into" are re-read constantly while
- * scrolling a diff, whereas "+47402 −1646" and "updated just now" are consulted
- * once. A sticky bar is the wrong home for a fact you look at once; a sidebar
- * that is always in view is the right one.
+ * Save pinned header space for PR identity and merge target. Keep details
+ * like the diffstat available here as the reader scrolls.
  *
  * Below the container-width threshold the card is simply absent, and nothing
  * takes its place. Checks reach the reader through the tab badge and the Checks
@@ -184,10 +176,7 @@ export function PrDetailCard(props: PrDetailCardProps): ReactNode {
           ) : null}
         </div>
       </PrCardSection>
-      {/* The chats this PR came from, as the SAME clickable pills the panel row
-          renders. They answer "which conversation produced this?" - a question
-          a reader returns to, which is why they sit in the always-visible card
-          rather than in a header that scrolls past. */}
+      {/* Keep links to the originating chats within reach while scrolling. */}
       {props.core.owners.length > 0 ? (
         <EpicSessionGate fallback={null}>
           <PrOwnerCardSection

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
-import { AskBeforeBotLeavesRow } from "@/components/settings/ask-before-bot-leaves-row";
+import { AskBeforeRow } from "@/components/settings/ask-before-row";
 import { CloseMigrationWindowRow } from "@/components/settings/close-migration-window-row";
 import { SettingsRow } from "@/components/settings/settings-row";
 import { SettingsGroup } from "@/components/settings/settings-group";
@@ -37,10 +37,7 @@ import {
 } from "@/stores/courier/courier-detailed-view-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { trackSettingChanged, type AnalyticsSetting } from "@/lib/analytics";
-import {
-  GENERAL,
-  MOD_ENTER_LABEL,
-} from "@/components/settings/panels/general-settings.definitions";
+import { GENERAL } from "@/components/settings/panels/general-settings.definitions";
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import { useRunnerFeatureSettingsQuery } from "@/hooks/runner/use-runner-feature-settings-query";
 import { useRunnerAgentFeedbackSet } from "@/hooks/runner/use-runner-agent-feedback-set-mutation";
@@ -140,7 +137,7 @@ export function GeneralSettingsPanel() {
                   trackGeneralSetting("steerOnModEnterEnabled");
                   setSteerOnModEnterEnabled(value);
                 }}
-                aria-label={`Steer with ${MOD_ENTER_LABEL}`}
+                aria-label={GENERAL.definitions.steerOnModEnter.label}
               />
             }
           />
@@ -159,10 +156,8 @@ export function GeneralSettingsPanel() {
           />
         </SettingsGroup>
 
-        {/* One group for everything about running agents. Each of the first
-          two rows is gated inside its own component (the phone has no power
-          bridge, and only the desktop has a host lifecycle bridge), and the
-          branch prefix is drawn in every shell, so the card is never empty. */}
+        {/* PreventSleep and HostLifecycle self-gate per shell; branch prefix
+          always renders so this group is never empty. */}
         <SettingsGroup
           group={GENERAL.definitions.agents}
           showTitle
@@ -196,8 +191,9 @@ export function GeneralSettingsPanel() {
               }
             />
           ) : null}
-          <AskBeforeBotLeavesRow window="archive" />
-          <AskBeforeBotLeavesRow window="delete" />
+          <AskBeforeRow window="archive" />
+          <AskBeforeRow window="delete" />
+          <AskBeforeRow window="inner-worktrees" />
           <CloseMigrationWindowRow />
         </SettingsGroup>
 
@@ -310,16 +306,7 @@ function GeneralDesktopAppSection() {
   );
 }
 
-/**
- * App-global destruction only.
- *
- * This box used to hold three rows at three different scopes: "File Edit
- * Snapshots" (ONE MACHINE's data - and it carried its own host dropdown, so a
- * red button took its target from a control shaped like a form field),
- * "Remove Traycer" (THIS DEVICE's installation) and "Local app state" (THIS
- * APP). Only the last is app-global, so only it stays. The other two moved to
- * the machine's own page, where the page title already names the target.
- */
+/** App-global destruction only. */
 function DangerZoneSection() {
   return (
     <SettingsGroup
@@ -372,17 +359,12 @@ function SettingsLocalAppStateSection() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const bridge = useWindowsBridge();
 
-  // Routed through `useMutation` (mirrors the sibling `clearSnapshotsMutation`):
-  // `isPending` drives the UI and `onError` resets the dialog + toasts, so a
-  // failed host `clear` RPC can't leave the dialog stuck. The windows bridge is
-  // `IRunnerHost`, so this uses a bare mutation + `toastFromRunnerError`.
   const clearLocalAppStateMutation = useMutation({
     mutationKey: runnerMutationKeys.clearAllLocalData(),
     mutationFn: () =>
       clearAllPersistedStores({ hostClear: resolvePerWindowHostClear(bridge) }),
-    // On success the util reloads the page (its last step), so there is no
-    // onSuccess work to do. On failure, close the dialog and surface the error
-    // so the user isn't stuck on a spinning confirm.
+    // clearAllPersistedStores reloads on success. Close on failure so the
+    // dialog never stays stuck on a pending confirmation.
     onError: (error) => {
       setConfirmOpen(false);
       toastFromRunnerError(error, "Couldn't clear local app state.");

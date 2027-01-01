@@ -48,10 +48,10 @@ describe("a new artifact is created once", () => {
     const opened = createKeyedLostAnswerHost("local", (keyed) => ({
       "epic.createArtifact": keyed(
         "epic.createArtifact",
-        (): { artifactId: string } => {
+        (): { artifactId: string; committedSeq: null } => {
           const artifactId = `artifact-${String(artifactIds.length + 1)}`;
           artifactIds.push(artifactId);
-          return { artifactId };
+          return { artifactId, committedSeq: null };
         },
       ),
     }));
@@ -75,7 +75,7 @@ describe("a new artifact is created once", () => {
       }),
     );
 
-    expect(response).toEqual({ artifactId: "artifact-1" });
+    expect(response).toEqual({ artifactId: "artifact-1", committedSeq: null });
     expect(opened.arrivals.map((arrival) => arrival.method)).toEqual([
       "epic.createArtifact",
       "epic.createArtifact",

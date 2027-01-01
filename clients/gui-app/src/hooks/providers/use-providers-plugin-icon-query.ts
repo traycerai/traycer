@@ -99,10 +99,7 @@ export function useProvidersPluginIcon(args: {
       // condition queries join the table-owned poll BY DEFAULT, so omitting
       // this would put every icon on a refetch timer - and `refetchInterval`
       // fires regardless of `staleTime`, so the Infinity above would not save
-      // it. That is precisely the megabytes-on-a-timer this hook exists to
-      // avoid. An installed plugin's artwork is immutable for its version, and
-      // `cacheKeyIdentity` above carries that version, so an upgrade retires
-      // the old entry rather than needing a refetch of the unchanged one.
+      // it. The version in cacheKeyIdentity gives upgraded artwork a new key.
       poll: false,
       // No `retry` here, and none to state: the option is typed away from a
       // condition method's callers. Opting out of the poll above also opts out

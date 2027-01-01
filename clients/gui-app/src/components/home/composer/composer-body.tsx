@@ -1,5 +1,7 @@
+import { guardComposerEnter } from "@/components/chat/composer/editor/extensions/chat-list-keymap";
+import { OpeningStopPressContext } from "@/components/chat/opening-stop-context";
 import { useStore } from "zustand";
-import { useRef, useLayoutEffect } from "react";
+import { useCallback, useRef, useLayoutEffect } from "react";
 import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
 import { currentDraftOwnerEpoch } from "@/lib/persist/draft-owner";
 import { appliedClearCount } from "@/lib/persist/preference-storage";
@@ -66,27 +68,21 @@ export interface ComposerBodyProps {
   readonly workspaceDisabledHint: string | null;
   /** The editor's prompt in place of the composer's own; `null` for its own. */
   readonly placeholder: ComposerPlaceholder | null;
-  /**
-   * Whether the first message is on its way: the toolbar draws Stop, inert, as
-   * its chat's will, and the box takes the next message.
-   */
+  /** The first message this draft sent, while its chat takes over. */
   readonly turnStarting: boolean;
+  readonly openingStop?: {
+    readonly stopping: boolean;
+    readonly request: () => void;
+  } | null;
   /** Whether the message already has the settings it goes with. */
   readonly settingsLocked: boolean;
   readonly header: ReactNode;
-  /**
-   * Rendered between `header` and the composer card (`ComposerShell`) - the
-   * decision-log-mandated slot for a banner that must sit flush above the
-   * card itself, below any header. `null` for callers with
-   * nothing to show there (the chat composer routes its own rate-limit
-   * banner through a separate portal and never uses this slot).
-   */
+  /** Sits flush above ComposerShell, below the header. */
   readonly topBanner: ReactNode | null;
   /**
    * Which toolbar this surface wants. `"collapsed"` is the phone-width row,
    * which moves the secondary controls into a single options sheet. The
-   * calling surface decides, so `ComposerBody` itself stays viewport-agnostic;
-   * only the landing composer asks for `"collapsed"`, and only below `md`.
+   * calling surface decides so ComposerBody stays viewport-agnostic.
    */
   readonly toolbarLayout: "full" | "collapsed";
   /** Forwarded to `ComposerShell`; see its prop of the same name. */
@@ -151,6 +147,7 @@ export function ComposerBody({
   workspaceDisabledHint,
   placeholder,
   turnStarting,
+  openingStop,
   settingsLocked,
   header,
   topBanner,
@@ -206,7 +203,7 @@ export function ComposerBody({
     change(content, selection);
   };
 
-  const onSubmit = () => {
+  const handleSubmit = () => {
     pendingPress.current = null;
     if (!imageJobs || !(imageJobs.pending || isIngestingImages)) return send();
     if (!enabled) return;
@@ -231,6 +228,14 @@ export function ComposerBody({
       unchanged();
   };
 
+  // Keep the toolbar idle when a hidden draft's parent renders. A press
+  // must still see the latest committed image jobs, editor and Send action.
+  const latestSubmit = useRef(handleSubmit);
+  useLayoutEffect(() => {
+    latestSubmit.current = handleSubmit;
+  });
+  const onSubmit = useCallback(() => latestSubmit.current(), []);
+
   useLayoutEffect(() => {
     const current = pendingPress.current;
     if (!current || isIngestingImages || imageJobs?.pending) return;
@@ -238,10 +243,7 @@ export function ComposerBody({
     pendingPress.current = null;
     if (canSubmit && current()) send();
   }, [canSubmit, imageJobs, isIngestingImages, modelSlug, send]);
-  // Every prop both toolbars take, identical for either layout - only the
-  // desktop-only permission note below differs. Shared so the two branches
-  // cannot drift apart silently; the moment they need different values, stop
-  // spreading and pass them explicitly again.
+  // Share props to prevent drift. Pass any layout-specific values explicitly.
   const sharedToolbarProps = {
     store: toolbarStore,
     onAttachImages: paste.attachImageFiles,
@@ -249,9 +251,7 @@ export function ComposerBody({
     canSubmit,
     attachmentPending,
     onSubmit,
-    activeTurnStatus: turnStarting ? "running" : null,
-    stopDisabled: !turnStarting,
-    onStopTurn: null,
+    ...openingControls(openingStop),
     composerDisabledHint: workspaceDisabledHint,
     dictation: dictationControl,
     dictationPreparing,
@@ -268,7 +268,7 @@ export function ComposerBody({
   } as const;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-3" onKeyDownCapture={guardComposerEnter}>
       {header}
       {topBanner}
       <ComposerShell
@@ -311,20 +311,24 @@ export function ComposerBody({
           </FileUploadResumeContext>
         }
         toolbar={
-          <ComposerTileIdProvider tileId="landing">
-            <div
-              className={cn(
-                "contents",
-                turnStarting && STARTING_CONTROLS_CLASS,
-              )}
+          <OpeningStopPressContext value={openingStop?.request ?? null}>
+            <ComposerTileIdProvider
+              tileId={openingStop && draftId ? draftId : "landing"}
             >
-              {toolbarLayout === "collapsed" ? (
-                <ComposerMobileToolbar {...sharedToolbarProps} />
-              ) : (
-                <ComposerToolbar {...sharedToolbarProps} />
-              )}
-            </div>
-          </ComposerTileIdProvider>
+              <div
+                className={cn(
+                  "contents",
+                  turnStarting && STARTING_CONTROLS_CLASS,
+                )}
+              >
+                {toolbarLayout === "collapsed" ? (
+                  <ComposerMobileToolbar {...sharedToolbarProps} />
+                ) : (
+                  <ComposerToolbar {...sharedToolbarProps} />
+                )}
+              </div>
+            </ComposerTileIdProvider>
+          </OpeningStopPressContext>
         }
       />
       <ComposerWorkspaceRow workspaceControls={workspaceControls} />
@@ -349,3 +353,13 @@ function ComposerBodyEditor(
 }
 
 const NOOP = (): void => undefined;
+
+function openingControls(stop: ComposerBodyProps["openingStop"]) {
+  if (!stop)
+    return { activeTurnStatus: null, stopDisabled: true, onStopTurn: null };
+  return {
+    activeTurnStatus: stop.stopping ? "stopping" : "running",
+    stopDisabled: stop.stopping,
+    onStopTurn: stop.request,
+  } as const;
+}

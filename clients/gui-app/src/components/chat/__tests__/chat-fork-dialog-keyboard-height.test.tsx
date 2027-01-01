@@ -326,7 +326,6 @@ describe("<ChatForkDialog /> height cap and footer", () => {
     const scroller = screen.getByTestId("chat-fork-dialog-scroller");
     expect(scroller.className).toContain("overflow-y-auto");
     expect(scroller.className).toContain("min-h-0");
-    // The field that raises the keyboard is inside the scroll region...
     expect(scroller.contains(screen.getByLabelText("Fork agent title"))).toBe(
       true,
     );
@@ -335,8 +334,7 @@ describe("<ChatForkDialog /> height cap and footer", () => {
       .getByRole("dialog")
       .querySelector('[data-slot="dialog-footer"]');
     expect(footer).not.toBeNull();
-    // ...and the action it exists to reach is not, so scrolling the form never
-    // carries Fork off the bottom.
+    // Keep Fork outside the scroller so it stays reachable.
     expect(scroller.contains(footer)).toBe(false);
     expect(footer?.contains(screen.getByRole("button", { name: "Fork" }))).toBe(
       true,

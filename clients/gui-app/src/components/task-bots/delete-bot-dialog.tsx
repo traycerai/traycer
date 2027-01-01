@@ -183,7 +183,6 @@ export function DeleteBotDialog(props: {
   );
 }
 
-/** What the person is told of a delete that failed, if anything. */
 function failureText(error: Error): string | null {
   return reportedSaveFailure(error, error.message)?.message ?? null;
 }

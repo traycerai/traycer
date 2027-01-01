@@ -58,7 +58,6 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) => ({
 vi.mock("@/hooks/chats/use-visible-chats", () => ({
   useVisibleChats: () => new Map(),
 }));
-// The host lists the scope reads: one listed, reachable computer.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture, hostScopeOptionFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");

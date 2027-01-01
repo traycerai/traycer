@@ -42,20 +42,8 @@ import {
 } from "./fallback-fixtures";
 import { kit, resetKit } from "./routing-picker-kit";
 
-/**
- * RE-OPENED WINDOW (host ruling), through the REAL session store and the REAL
- * `useFallbackChoiceLease` hook, against the routing chooser that replaced the
- * grace card's menu. `routing-destination-picker.test.tsx` mocks the lease
- * hook wholesale, so it cannot witness the seam this file is for: the
- * chooser's open/close/unmount/retire calls landing on the store's own
- * `fallbackHoldForChoice` / `fallbackReleaseChoice`, and the store's answer
- * (a token, a refusal, a retirement on reconnect) coming back as the
- * chooser's readiness. Only what has nothing to do with the lease is doubled:
- * the catalog and providers reads, the listing and the mutation transport.
- *
- * "Ready" here is what the chooser shows: the status line says the countdown
- * is paused, and stops saying it is pausing.
- */
+// Use the real session store and useFallbackChoiceLease to check how a
+// reopened window affects the hold, release frames and Switch readiness.
 
 const EPIC_ID = "epic-reopened-window";
 const CHAT_ID = "chat-reopened-window";
@@ -274,13 +262,8 @@ function emitSnapshot(
   });
 }
 
-/**
- * Unlike {@link emitSnapshot}, this does NOT touch `connectionStatus` - the
- * arms that must observe a hold attempt FAIL while the connection is still
- * `reconnecting` need a way to deliver a fresh `pendingFallback` object
- * without emitSnapshot's own `onConnectionStatus("open", ...)` preamble
- * silently repairing the connection first.
- */
+// Deliver a new plan without changing the connection status, unlike
+// emitSnapshot, which announces an open connection.
 function emitTurnState(
   callbacks: ChatStreamCallbacks,
   pending: PendingFallback | undefined,
@@ -327,12 +310,7 @@ function releaseFrames(sent: ChatOwnerActionFrame[]): ChatOwnerActionFrame[] {
   return sent.filter((frame) => frame.kind === "fallback.releaseChoice");
 }
 
-/**
- * Reads `pendingFallback` LIVE off the real store and hands it to the real
- * chooser - the wiring the composer's card does, minus everything about this
- * scenario that is not the lease. A frame that clears the DTO renders
- * nothing rather than throwing.
- */
+/** Mirror the card by unmounting the chooser when pendingFallback clears. */
 function ChooserHarness({
   handle,
 }: {
@@ -469,7 +447,6 @@ describe("a re-opened countdown window (same traversal, new plan)", () => {
       throw new Error("expected a hold frame");
     }
 
-    // The host re-opens the window: same traversal, plan P', higher revision.
     act(() => {
       emitTurnState(callbacks, HOLD_P_PRIME);
     });

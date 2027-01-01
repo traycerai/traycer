@@ -197,6 +197,33 @@ describe("Update N hosts", () => {
     expect(known?.policyRoute).toEqual({ kind: "registry" });
   });
 
+  it("only counts failures for the accepted update version", () => {
+    const receipt: HostBatchUpdateReceipt = {
+      targetVersion: "3.0.0",
+      results: [
+        {
+          hostId: "computer-1",
+          hostName: "computer-1",
+          targetVersion: "3.0.0",
+          state: { kind: "updating" },
+        },
+      ],
+    };
+    const summary = (targetVersion: string) =>
+      formatBatchUpdateHeaderSummary({
+        receipt,
+        rowsById: new Map(),
+        updateViewForHost: () => ({
+          ...UNKNOWN_FLEET_UPDATE_VIEW,
+          kind: "failed",
+          qualified: false,
+          targetVersion,
+        }),
+      }).text;
+    expect(summary("2.0.0")).toBe("1 updating");
+    expect(summary("3.0.0")).toBe("1 failed");
+  });
+
   it("keeps already-running attempts busy until a matching fresh update view confirms progress", () => {
     const receipt: HostBatchUpdateReceipt = {
       targetVersion: "2.0.0",

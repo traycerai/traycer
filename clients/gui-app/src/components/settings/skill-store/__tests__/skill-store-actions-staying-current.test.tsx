@@ -182,9 +182,7 @@ describe("while a write is on its way", () => {
     chooseSkillMode(dialog, "self_evolving");
 
     const notice = await findNotice("Couldn't update notes.");
-    expect(
-      within(notice).getByText("Decide on what waits first."),
-    ).toBeTruthy();
+    within(notice).getByText("Decide on what waits first.");
     expect(modeLabelOf(dialog)).toBe("Supervised");
   });
 
@@ -333,9 +331,7 @@ describe("the page keeps itself true", () => {
     });
 
     expect(shell.callsTo("list")).toHaveLength(readsBeforeRetry + 1);
-    expect(
-      screen.getByRole("tab", { name: "Needs approval, 1 waiting" }),
-    ).toBeTruthy();
+    screen.getByRole("tab", { name: "Needs approval, 1 waiting" });
     expect(screen.queryByText("Couldn't read Acme's skills.")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(searchBoxText()).toBe("not");
@@ -347,9 +343,7 @@ describe("the page keeps itself true", () => {
     mountSkillsPage(shell, "team", "admin");
     const user = userEvent.setup();
 
-    expect(
-      await screen.findByText("Couldn't read Acme's skills."),
-    ).toBeTruthy();
+    await screen.findByText("Couldn't read Acme's skills.");
     shell.failing.delete("list");
     await user.click(screen.getAllByRole("button", { name: "Retry" })[0]);
 

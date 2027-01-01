@@ -18,13 +18,7 @@ import type {
   ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 
-/**
- * The queue pill's tooltip, end to end through the tile: the tile feeds the
- * REAL `ChatLowerDock` and the REAL `QueuedMessagePanel` (the dock is NOT
- * mocked), and the routing state lives on the registered session store, so a
- * tooltip that depends on a liveness predicate read at the wrong seam shows up
- * here. Under a routing pause the pill says ONE thing in every state.
- */
+// Test fold persistence through the real ChatLowerDock and QueuedMessagePanel.
 
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
@@ -122,6 +116,7 @@ import {
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import type { ChatStopConfirmationTarget } from "@/stores/chats/chat-turn-lifecycle";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
+import { drawQueueAsRows } from "@/components/epic-canvas/__tests__/queue-rows-test-support";
 
 const EPIC_ID = "epic-1";
 const TAB_ID = "tab-1";
@@ -310,6 +305,8 @@ function tile(
 }
 
 beforeEach(() => {
+  // This suite is about the queue's full row and its own fold, which the default chip keeps folded.
+  drawQueueAsRows();
   installManagedCommandChatSession({
     hostId: TAB_HOST.hostId,
     epicId: EPIC_ID,

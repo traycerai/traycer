@@ -55,11 +55,9 @@ interface MockTransformRef {
 
 interface MockTransformInstance {
   readonly id: number;
-  disabled: boolean;
   currentTransform: ImagePreviewTransformState;
   readonly centerViewCalls: Array<readonly [number, number]>;
   readonly zoomInCalls: Array<readonly [number, number]>;
-  readonly zoomOutCalls: Array<readonly [number, number]>;
   readonly setTransformCalls: Array<readonly [number, number, number, number]>;
   readonly ref: MockTransformRef;
 }
@@ -128,7 +126,6 @@ vi.mock("react-zoom-pan-pinch", () => {
     if (instanceRef.current === null) {
       const centerViewCalls: Array<readonly [number, number]> = [];
       const zoomInCalls: Array<readonly [number, number]> = [];
-      const zoomOutCalls: Array<readonly [number, number]> = [];
       const setTransformCalls: Array<
         readonly [number, number, number, number]
       > = [];
@@ -175,8 +172,7 @@ vi.mock("react-zoom-pan-pinch", () => {
           const transform = transformRef.current;
           if (transform !== null) setScale(transform.scale + step);
         },
-        zoomOut: (step, animationMs) => {
-          zoomOutCalls.push([step, animationMs]);
+        zoomOut: (step) => {
           const transform = transformRef.current;
           if (transform !== null) setScale(transform.scale - step);
         },
@@ -219,7 +215,6 @@ vi.mock("react-zoom-pan-pinch", () => {
 
       const instance: MockTransformInstance = {
         id: state.nextId,
-        disabled: props.disabled === true,
         currentTransform: {
           positionX: props.initialPositionX,
           positionY: props.initialPositionY,
@@ -227,7 +222,6 @@ vi.mock("react-zoom-pan-pinch", () => {
         },
         centerViewCalls,
         zoomInCalls,
-        zoomOutCalls,
         setTransformCalls,
         ref,
       };
@@ -237,7 +231,6 @@ vi.mock("react-zoom-pan-pinch", () => {
     }
 
     const instance = instanceRef.current;
-    instance.disabled = props.disabled === true;
     useImperativeHandle(forwardedRef, () => instance.ref, [instance.ref]);
 
     // Fires exactly once at mount, matching the real library's `onInit`
@@ -541,22 +534,24 @@ describe("image preview interactions", () => {
   );
 
   it("disables zoom controls at the minimum and maximum boundaries", () => {
-    state.stageRect = { width: 320, height: 240 };
+    // Fit at 30% so one proportional step reaches the 25% floor.
+    state.stageRect = { width: 256, height: 208 };
     renderPreview(false);
 
     const zoomOut = screen.getByRole("button", { name: "Zoom out" });
     const zoomIn = screen.getByRole("button", { name: "Zoom in" });
 
+    expect(zoomOut.hasAttribute("disabled")).toBe(false);
     fireEvent.click(zoomOut);
     expect(zoomOut.hasAttribute("disabled")).toBe(true);
 
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 18; index += 1) {
       fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
     }
     expect(zoomIn.hasAttribute("disabled")).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: "Actual size" }));
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 7; index += 1) {
       fireEvent.click(screen.getByRole("button", { name: "Zoom out" }));
     }
     expect(zoomOut.hasAttribute("disabled")).toBe(true);
@@ -622,7 +617,6 @@ describe("image preview interactions", () => {
     triggerStageResize(800, 600);
 
     expect(instance.currentTransform.scale).toBeCloseTo(0.19);
-    expect(instance.currentTransform.scale).not.toBeCloseTo(0.25);
     expect(instance.centerViewCalls).toHaveLength(0);
   });
 
@@ -880,8 +874,10 @@ describe("linked image diff transforms", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
 
-    expect(oldInstance.zoomInCalls).toContainEqual([0.2, 0]);
-    expect(newInstance.zoomInCalls).toContainEqual([0.2, 0]);
+    for (const side of [oldInstance, newInstance]) {
+      expect(side.currentTransform.scale).toBeCloseTo(2.14, 2);
+      expect(side.zoomInCalls).toEqual([[expect.any(Number), 0]]);
+    }
     expect(oldInstance.setTransformCalls).toHaveLength(0);
     expect(newInstance.setTransformCalls).toHaveLength(0);
   });
@@ -890,7 +886,6 @@ describe("linked image diff transforms", () => {
     renderDiff({ compact: true });
 
     expect(screen.queryByRole("toolbar")).toBeNull();
-    expect(screen.queryAllByRole("toolbar")).toHaveLength(0);
 
     const wrappers = screen.getAllByTestId(/rzpp-wrapper-/);
     expect(wrappers).toHaveLength(2);

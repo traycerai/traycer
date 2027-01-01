@@ -228,20 +228,6 @@ const downgradeV30ToV11 = defineDowngradePath<typeof echoV30, typeof echoV11>({
   }),
 });
 
-const echoV31 = defineRpcContract({
-  method: "echo",
-  schemaVersion: {
-    major: 3,
-    minor: 1,
-  } as const,
-  requestSchema: z.object({
-    text: z.string(),
-  }),
-  responseSchema: z.object({
-    upper: z.string(),
-  }),
-});
-
 function makeRegistry() {
   const registry = {
     echo: {

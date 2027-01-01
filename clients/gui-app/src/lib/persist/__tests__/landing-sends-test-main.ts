@@ -116,11 +116,6 @@ interface TestWindow {
   loseNextReply: LandingSendsRequest["kind"] | null;
 }
 
-/**
- * The main process for landing sends: the real preference service, window
- * state and landing send store on one folder, reached through the real IPC
- * module. Main's notices to a window can be held in transit.
- */
 /** The main-process state a draft account's landing sends attach to. */
 export type DraftAccountArgs = readonly [
   service: DesktopStateService,
@@ -129,6 +124,10 @@ export type DraftAccountArgs = readonly [
   session: DesktopStateAdmissionSession | null,
 ];
 
+/**
+ * Preferences, window state and sends share one folder. Tests use the real
+ * landing sends IPC module and can hold notices in transit to a window.
+ */
 export class LandingSendsTestMain implements LandingSendsIpcBridge {
   readonly disposeFns: Array<() => void> = [];
   private compute:
@@ -440,10 +439,6 @@ export class LandingSendsTestMain implements LandingSendsIpcBridge {
     this.windowsById.get(windowId)?.contents.destroy();
     this.windowsById.delete(windowId);
     for (const listener of [...this.registryListeners]) listener();
-  }
-
-  loseRenderer(windowId: string): void {
-    this.windowsById.get(windowId)?.contents.emit("render-process-gone");
   }
 
   /** Main processes the request before its answer is lost. */

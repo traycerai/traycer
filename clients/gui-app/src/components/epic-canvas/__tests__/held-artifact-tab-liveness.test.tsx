@@ -204,7 +204,10 @@ it("mounts a whole-list artifact body with its first rows and keeps it through a
 
 it("keeps a whole-list artifact tab open while Delete waits and after a refusal", async () => {
   const requested: string[] = [];
-  const reply = Promise.withResolvers<{ deleted: boolean }>();
+  const reply = Promise.withResolvers<{
+    deleted: boolean;
+    committedSeq: null;
+  }>();
   const entry = { ...mockLocalHostEntry, hostId: COMPUTER_HOST_ID };
   const client = new HostClient({
     registry: hostRpcRegistry,
@@ -272,7 +275,7 @@ it("keeps a whole-list artifact tab open while Delete waits and after a refusal"
   expect(artifactTile()?.id).toBe(id);
   expect(handle.store.getState().artifacts.allIds).toContain(id);
 
-  act(() => reply.resolve({ deleted: false }));
+  act(() => reply.resolve({ deleted: false, committedSeq: null }));
   await scenario.settle();
   await expect(outcome).resolves.toMatchObject({ state: "superseded" });
   expect(artifactTile()?.id).toBe(id);

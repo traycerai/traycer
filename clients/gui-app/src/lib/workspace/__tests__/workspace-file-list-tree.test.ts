@@ -141,7 +141,6 @@ describe("projectWorkspaceFileList", () => {
       "src/main.ts",
     ]);
     expect(projection.fileNameByPath.get("src/main.ts")).toBe("main.ts");
-    // Directory rows are not openable.
     expect(projection.fileNameByPath.has("src/")).toBe(false);
   });
 

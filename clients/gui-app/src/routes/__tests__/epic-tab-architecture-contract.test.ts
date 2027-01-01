@@ -1,64 +1,52 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import routeTreeSource from "@/routeTree.gen?raw";
 
-const routeSources = import.meta.glob<string>("../*.tsx", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
-const guiSources = import.meta.glob<string>("../../**/*.{ts,tsx}", {
-  query: "?raw",
-  import: "default",
-  eager: true,
-});
-const desktopSources = import.meta.glob<string>(
-  "../../../../desktop/src/**/*.{ts,tsx}",
-  {
-    query: "?raw",
-    import: "default",
-    eager: true,
-  },
+const routePaths = Object.keys(import.meta.glob("../*.tsx"));
+const productionPaths = [
+  ...Object.keys(import.meta.glob("../../**/*.{ts,tsx}")),
+  ...Object.keys(import.meta.glob("../../../../desktop/src/**/*.{ts,tsx}")),
+].filter(
+  (filePath) =>
+    !filePath.includes("/__tests__/") && !/\.test\.(ts|tsx)$/.test(filePath),
 );
+const testDir = dirname(fileURLToPath(import.meta.url));
 
-function productionSourceEntries(): readonly (readonly [string, string])[] {
-  return Object.entries({ ...guiSources, ...desktopSources }).filter(
-    ([filePath]) =>
-      !filePath.includes("/__tests__/") && !/\.test\.(ts|tsx)$/.test(filePath),
-  );
+function readSource(filePath: string): string {
+  return readFileSync(join(testDir, filePath), "utf8");
 }
 
 function matchingFiles(pattern: RegExp): readonly string[] {
-  return productionSourceEntries()
-    .filter(([, source]) => pattern.test(source))
-    .map(([filePath]) => filePath);
+  return productionPaths.filter((filePath) =>
+    pattern.test(readSource(filePath)),
+  );
 }
 
 describe("epic tab architecture contracts", () => {
   it("observes the accepted requester row before deciding task recency", () => {
-    const epicRoute = productionSourceEntries().find(([filePath]) =>
+    const epicRoute = productionPaths.find((filePath) =>
       filePath.endsWith("epic-tab-route-components.tsx"),
     );
     expect(epicRoute, "epic route component source").toBeDefined();
     if (epicRoute === undefined) {
       throw new Error("missing epic route adapter source");
     }
-    expect(epicRoute[1]).toContain(
-      "useRequesterHostId(session.sessionHostClient)",
-    );
-    expect(epicRoute[1]).toContain(
-      "readReadyRecencyHost(session, requesterHostId)",
-    );
-    expect(epicRoute[1]).toContain("revalidateRecencyHost(current, hostId)");
+    const source = readSource(epicRoute);
+    expect(source).toContain("useRequesterHostId(session.sessionHostClient)");
+    expect(source).toContain("readReadyRecencyHost(session, requesterHostId)");
+    expect(source).toContain("revalidateRecencyHost(current, hostId)");
   });
 
   // Route render adapters must not re-assert layout via
   // synchronizeExternalRef; missing/stale Epic resolution must go through the
   // enveloped activateTabIntent seam (not a raw un-enveloped navigate).
   it("Epic and Draft route adapters do not call synchronizeExternalRef", () => {
-    const epicRoute = productionSourceEntries().find(([filePath]) =>
+    const epicRoute = productionPaths.find((filePath) =>
       filePath.endsWith("epic-tab-route-components.tsx"),
     );
-    const draftRoute = productionSourceEntries().find(([filePath]) =>
+    const draftRoute = productionPaths.find((filePath) =>
       filePath.endsWith("draft-route-components.tsx"),
     );
     expect(epicRoute, "epic route component source").toBeDefined();
@@ -66,15 +54,15 @@ describe("epic tab architecture contracts", () => {
     if (epicRoute === undefined || draftRoute === undefined) {
       throw new Error("missing route adapter sources");
     }
-    expect(epicRoute[1]).not.toMatch(/\bsynchronizeExternalRef\b/);
-    expect(draftRoute[1]).not.toMatch(/\bsynchronizeExternalRef\b/);
+    expect(readSource(epicRoute)).not.toMatch(/\bsynchronizeExternalRef\b/);
+    expect(readSource(draftRoute)).not.toMatch(/\bsynchronizeExternalRef\b/);
   });
 
   it("keeps missing/stale Epic resolution in the permanent controller, not the render adapter", () => {
-    const epicRoute = productionSourceEntries().find(([filePath]) =>
+    const epicRoute = productionPaths.find((filePath) =>
       filePath.endsWith("epic-tab-route-components.tsx"),
     );
-    const controller = productionSourceEntries().find(([filePath]) =>
+    const controller = productionPaths.find((filePath) =>
       filePath.endsWith("lib/tab-navigation.ts"),
     );
     expect(epicRoute, "epic route component source").toBeDefined();
@@ -82,7 +70,7 @@ describe("epic tab architecture contracts", () => {
     if (epicRoute === undefined || controller === undefined) {
       throw new Error("missing navigation authority sources");
     }
-    const source = epicRoute[1];
+    const source = readSource(epicRoute);
     const adapterStart = source.indexOf("function EpicRouteTabSync");
     const adapterEnd = source.indexOf(
       "export function PhaseToEpicMigrationGate",
@@ -96,9 +84,10 @@ describe("epic tab architecture contracts", () => {
 
     // Missing/stale routes are instead resolved by the continuously mounted
     // controller, which can correlate any canonical replace it issues.
-    expect(controller[1]).toMatch(/\bresolveExternalEpic\b/);
-    expect(controller[1]).toMatch(/\bissueCorrection\b/);
-    expect(controller[1]).toMatch(/tabCommandCoordinator\.activateTab\(/);
+    const controllerSource = readSource(controller);
+    expect(controllerSource).toMatch(/\bresolveExternalEpic\b/);
+    expect(controllerSource).toMatch(/\bissueCorrection\b/);
+    expect(controllerSource).toMatch(/tabCommandCoordinator\.activateTab\(/);
   });
 
   // The route adapters are part of the app's own chunk, so a static import of
@@ -111,29 +100,12 @@ describe("epic tab architecture contracts", () => {
     ).toEqual(["../../components/epic-canvas/epic-route-session-body.tsx"]);
   });
 
-  it("keeps /epics/$epicId/$tabId as the only concrete epic route", () => {
-    const routeFileNames = Object.keys(routeSources);
+  it("keeps /task/$epicId/$tabId as the one route that draws a task", () => {
+    const drawing = routePaths.filter((filePath) =>
+      /component: EpicRoute\b/.test(readSource(filePath)),
+    );
 
-    expect(
-      routeFileNames.some((filePath) => filePath.endsWith("epics.$epicId.tsx")),
-    ).toBe(false);
-    // The detail route nests under the `/epics` layout; `TopLevelTabHost`
-    // mounts the retained surface above this route adapter.
-    expect(
-      routeFileNames.some((filePath) =>
-        filePath.endsWith("epics.$epicId.$tabId.tsx"),
-      ),
-    ).toBe(true);
-    expect(
-      routeFileNames.some((filePath) =>
-        filePath.endsWith("epics_.$epicId.$tabId.tsx"),
-      ),
-    ).toBe(false);
-
-    expect(routeTreeSource).toMatch(/['"]\/epics\/\$epicId\/\$tabId['"]/);
-    // Old layout-opt-out id is gone now that the detail route is nested.
-    expect(routeTreeSource).not.toMatch(/['"]\/epics_\/\$epicId\/\$tabId['"]/);
-    expect(routeTreeSource).not.toMatch(/path:\s*['"]\/epics\/\$epicId['"]/);
+    expect(drawing).toEqual(["../task.$epicId.$tabId.tsx"]);
     expect(routeTreeSource).not.toContain("EpicsEpicIdRoute");
   });
 
@@ -164,14 +136,16 @@ describe("epic tab architecture contracts", () => {
     expect(failures).toEqual([]);
   });
 
-  it("does not emit epic routes that omit tabId", () => {
-    const forbiddenPatterns = [
-      /["'`]\/epics\/\$epicId["'`]/,
-      /\/epics\/\$\{epicId\}(?!\/)/,
+  it("writes no old /epics task address outside the old redirect", () => {
+    const allowed = [
+      "/epics.$epicId.$tabId.tsx",
+      // The label of the old route name, which a report can still hold.
+      "/report-issue-dialog.tsx",
+      "/routeTree.gen.ts",
     ];
 
-    const failures = forbiddenPatterns.flatMap((pattern) =>
-      matchingFiles(pattern),
+    const failures = matchingFiles(/["'`]\/epics\/[^"'`\s]/).filter(
+      (filePath) => !allowed.some((suffix) => filePath.endsWith(suffix)),
     );
 
     expect(failures).toEqual([]);

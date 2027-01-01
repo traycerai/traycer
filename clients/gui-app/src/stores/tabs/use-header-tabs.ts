@@ -540,10 +540,8 @@ function memoizedEpicHeaderTab(
   const cached = epicHeaderTabCache.get(source);
   const cachedTab = cached?.get(key);
   if (cachedTab !== undefined) return cachedTab;
-  // `hostId` is resolved by the caller (the registry subscription above) and
-  // handed to `build()` as an explicit input - never computed a second time
-  // inside `build()` and then spread over. See `EpicTabBuildSource` in
-  // `kinds/epic.tsx`.
+  // Build with the same host as the cache key. Resolving it a second
+  // time could give the tab and its cache entry different hosts.
   const tab = TAB_KINDS.epic.build({ view: source, hostId });
   const next = cached ?? new Map<EpicHeaderTabCacheKey, HeaderTab>();
   next.set(key, tab);

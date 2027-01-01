@@ -310,10 +310,6 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     refetchRef.current = refetch;
   });
 
-  // One read of the fetch result rather than six independent `data?.x ?? d`
-  // sites: the empty-state defaults belong together (they all describe "no
-  // settled page yet"), and spreading them through the body made the panel
-  // body's branch count grow with every field the query gained.
   const view = historyPanelView(data);
   const pageItems = view.items;
   // Judged on the sort the rows are in: a saved Newest created that this host
@@ -346,10 +342,7 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
   const chatHostFilterUnsupported = view.chatHostFilterUnsupported;
   const filterUnsupported = view.filterUnsupported;
   const rowsWithheld = chatHostFilterUnsupported || filterUnsupported !== null;
-  // `=== true` rather than a straight read, for the reason `historyPanelView`
-  // spells out about `completeness`: this field is declared non-optional but
-  // partial fixtures omit it, and an `undefined` must read as "not refused"
-  // rather than being coerced into the branch that suppresses every row.
+  // Treat a missing flag in partial fixtures as no cloud refusal.
   const hostRequiresCloudToList = data?.hostRequiresCloudToList === true;
   const availableRepos = view.availableRepos;
   const availableWorkspaces = view.availableWorkspaces;
@@ -386,10 +379,17 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     cloudPageUnavailable: view.completeness?.cloudPage === "unavailable",
     history,
   });
-  // The split destination picker reads once, on open, for all it shows.
+  // A stable opening lets the picker check for stale counts on page changes.
   const [opening] = useState(() => (variant === "picker" ? {} : null));
-  usePickerListRefresh({ opening, showsTasks: onScreen, list: history });
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  usePickerListRefresh({
+    opening,
+    showsTasks: onScreen,
+    list: history,
+    filtersOpen,
+  });
   useOnScreenHistoryRefresh({
+    filtersOpen: filtersOpen && !selectionMode,
     onScreen: variant !== "picker" && onScreen,
     ticks: !selectionMode,
     history,
@@ -439,7 +439,12 @@ function EpicsListPanelBody(props: EpicsListPanelBodyProps): ReactNode {
     focusOnMount: props.autoFocusSearch,
   };
   const controls: HistoryTaskControlsProps = {
-    filters: { active: hasActiveFilters, onClear: handleClear },
+    filters: {
+      active: hasActiveFilters,
+      onClear: handleClear,
+      visible: onScreen && filtersOpen && !selectionMode,
+      onVisibilityChange: setFiltersOpen,
+    },
     showSelection: selectionEnabled,
     selection: selectionControls,
     sort,
@@ -539,14 +544,7 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
   readonly className: string | undefined;
   readonly searchBox: HistorySearchBoxProps;
   readonly controls: HistoryTaskControlsProps;
-  /**
-   * The DESKTOP scroll container's ref, and only it. Arrow traversal reads
-   * every `[data-history-row-target]` under this node, so it has to be the
-   * element that contains both the preserved-orphan list and the ordinary
-   * results - not either `<ul>`. The mobile branch deliberately does not take
-   * it: the phone list owns its own scrolling element for pull-to-refresh
-   * and has no keyboard-row contract to anchor.
-   */
+  /** Enclose both desktop lists for arrow navigation. Mobile scrolls itself. */
   readonly rowsScopeRef: React.RefObject<HTMLDivElement | null>;
   /**
    * The message-hit section's inputs, or `null` when this History must not
@@ -567,10 +565,6 @@ interface HistoryListBodyProps extends EpicsListBodyProps {
  * hamburger and the single-tile canvas. `variant="picker"` is excluded because
  * it is a read-only destination browser - its rows have no actions for a tray
  * to hold and no selection for a hold to enter.
- *
- * Separate from the panel so the choice, the mobile-only activation hook and
- * the desktop scroller travel together instead of adding three more branches
- * to a body that already carries the panel's whole selection and delete flow.
  */
 function HistoryListBody(props: HistoryListBodyProps): ReactNode {
   const isMobileViewport = useIsMobileViewport();

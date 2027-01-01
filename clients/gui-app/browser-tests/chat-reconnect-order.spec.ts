@@ -1,7 +1,15 @@
 import { expect, test } from "@playwright/test";
 import { fixture, nextFrames } from "./support/fixtures.ts";
+import { installPromptReader } from "./support/painted-prompt.ts";
 import { installFrameReader } from "./support/painted-frames.ts";
 import { pasteHeldPicture } from "./support/held-picture.ts";
+import { chooseQueueSize } from "./support/message-queue.ts";
+
+/**
+ * Where a pressed message is painted: the top of its bubble, "queue" for its
+ * row in the Message queue, or "lost" unless it is in exactly one place.
+ */
+type Place = number | "queue" | "lost";
 
 declare global {
   interface Window {
@@ -12,7 +20,7 @@ declare global {
       accept(index: number, via: "snapshot" | "event"): void;
       ack(index: number): void;
     };
-    __finishOrder: () => number[][];
+    __finishOrder: () => Place[][];
   }
 }
 
@@ -28,6 +36,8 @@ for (const scenario of [
   test(
     "keeps the order of waiting messages through reconnect — " + scenario,
     async ({ page }, info) => {
+      // As a full row the queue shows each message's text.
+      await chooseQueueSize(page, "full");
       await page.goto(fixture("chat-migration-composer"));
       await expect(page.getByText("An earlier message")).toBeVisible();
       const live = scenario.startsWith("live");
@@ -75,17 +85,23 @@ for (const scenario of [
       ).toHaveCount(initial - Number(live));
       expect(await sent()).toHaveLength(Number(live));
       await installFrameReader(page);
+      await installPromptReader(page);
       await page.evaluate(
         ({ labels, initialCount }) => {
           let count = initialCount;
-          const frames = new Map<number, number[]>();
+          const frames = new Map<number, Place[]>();
           const stop = window.__inEveryFrame((frame) => {
             const rows = Array.from(
               document.querySelectorAll("[data-user-message-display]"),
             );
+            const queue = Array.from(
+              document.querySelectorAll('[data-testid="queued-message-row"]'),
+            );
             if (
               count < labels.length &&
-              rows.some((node) => node.textContent.includes(labels[count]))
+              [...rows, ...queue].some((node) =>
+                node.textContent.includes(labels[count]),
+              )
             )
               count++;
             frames.set(
@@ -94,9 +110,16 @@ for (const scenario of [
                 const matches = rows.filter((node) =>
                   node.textContent.includes(label),
                 );
-                return matches.length === 1
-                  ? matches[0].getBoundingClientRect().top
-                  : -1;
+                const waiting = queue.filter(
+                  (node) =>
+                    node.textContent.includes(label) && node.checkVisibility(),
+                );
+                if (matches.length + waiting.length !== 1) return "lost";
+                const row = waiting[0] ?? matches[0];
+                if (window.__paintedPrompt(row) !== label) return "lost";
+                return waiting.length === 1
+                  ? "queue"
+                  : row.getBoundingClientRect().top;
               }),
             );
           });
@@ -173,10 +196,16 @@ for (const scenario of [
       expect(positions.at(-1)).toHaveLength(texts.length);
       expect(positions.length).toBeGreaterThan(4);
       expect(
-        positions.find((ys) =>
-          ys.some((y, i) => y < 0 || (i > 0 && y <= ys[i - 1])),
-        ),
+        positions.find((places) => places.includes("lost")),
       ).toBeUndefined();
+      // The bubbles stand in the order pressed, and all are bubbles at the end.
+      const bubbles = positions.map((places) =>
+        places.filter((place) => typeof place === "number"),
+      );
+      expect(
+        bubbles.find((ys) => ys.some((y, i) => i > 0 && y <= ys[i - 1])),
+      ).toBeUndefined();
+      expect(bubbles.at(-1)).toHaveLength(texts.length);
     },
   );
 }

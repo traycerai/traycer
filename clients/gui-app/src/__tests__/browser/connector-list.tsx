@@ -94,7 +94,7 @@ interface ConnectorListProbe {
     signIn: GithubSignIn | null,
     bots: number,
   ) => void;
-  /** What was asked of Discord's servers, without the reads. */
+  /** Counts places.list separately from Discord operations. */
   readonly placesReads: () => number;
   readonly discordCalls: () => readonly string[];
   /** Fails every later call of this kind, until told otherwise. */

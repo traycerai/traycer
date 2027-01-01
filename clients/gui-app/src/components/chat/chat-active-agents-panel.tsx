@@ -55,12 +55,8 @@ export function ActiveAgentsPanel(props: {
   );
 
   if (attached) {
-    // No portalled action, and that is this panel's own long-standing rule
-    // rather than an omission: "Stop all" is a COLLAPSED-header affordance,
-    // and an expanded list puts the same stop on the current chat's own row,
-    // where it sits beside the agent it acts on. An attached panel is expanded
-    // by construction, so lifting the header button into the pill row would
-    // show the same action twice.
+    // Attached panels are expanded. A portalled header action would
+    // duplicate the stop button on the current chat's row.
     return (
       <ChatDockAttachedPanelBody
         section="activeAgents"
@@ -86,9 +82,6 @@ export function ActiveAgentsPanel(props: {
           midTurn={midTurn}
         />
         {open ? null : (
-          // Collapsed: a one-click "Stop all" lives in the header (like the
-          // accumulated-changes "Undo all"). Expanding moves it onto the
-          // current chat's row, so it is never shown in both places at once.
           <div className="flex shrink-0 items-center gap-1 pr-1.5">
             <AgentStopButton
               epicId={props.epicId}

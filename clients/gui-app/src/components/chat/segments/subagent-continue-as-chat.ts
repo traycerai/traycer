@@ -59,9 +59,8 @@ function openSubagentCard(
   for (const message of messages) {
     const card = subagentCardPath([message], openId)?.at(-1);
     if (card === undefined) continue;
-    // A heard-from id off a `1.22` row may name a harness this build cannot
-    // continue a subagent on; `null` with `providerRecorded` is the "not
-    // offered" branch below, never a fall-through to the settings.
+    // A 1.22 row can name an unsupported provider. Keep it distinct from
+    // missing metadata so settings cannot offer an unsupported continuation.
     const meta = message.assistantMeta;
     return {
       card,

@@ -457,8 +457,6 @@ export class LoginImportService {
         const read = await this.readSource(source.location);
         if (!read.ok) return blockedScan(sourceId, scanId, read.blocked);
         const scan = this.buildScan(sourceId, scanId, read);
-        // Another window's scan of the same source stays: it is still the
-        // list that window is choosing from. Only the oldest overall goes.
         while (this.scanned.size >= RETAINED_SCAN_LIMIT) {
           const oldest = this.scanned.keys().next();
           if (oldest.done) break;
@@ -645,11 +643,9 @@ export class LoginImportService {
           siteRows.push(candidate);
           bySite.set(candidate.scope.site, siteRows);
         }
-        // Every site the write touches goes into the forget ledger under one
-        // revision, and the ledger keeps that many domains: a batch past it
-        // would be TRIMMED, and a trimmed scope never reaches a host's digest,
-        // so a host that was away would keep what the import removed. Refused
-        // here, before the keystore is opened or a cookie moves.
+        // Check capacity before opening the keystore or changing cookies. A
+        // trimmed domain would be missing from the ledger digest, so an offline
+        // host could retain cookies the import removed.
         if (bySite.size > BROWSER_FORGET_LEDGER_MAX_DOMAINS) {
           return { ok: false, reason: "too-many-sites" };
         }
@@ -763,8 +759,6 @@ export class LoginImportService {
           if (ending.failure !== null) throw ending.failure.error;
           return { ok: true, outcome: tally, notifiedHosts: 0 };
         }
-        // Pushed whatever ended the write, and still inside the barrier - see
-        // `pushJarToHosts`.
         const importedSites = new Set(
           tally.writtenKeys.flatMap(
             ({ domain }) => registrableDomain(domain) ?? [],

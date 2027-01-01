@@ -465,15 +465,9 @@ export function createResourcesStore(
     if (demand !== "background") streamClient.setDemand(demand);
   };
 
-  // Opened only AFTER the initial state is installed, never from inside the
-  // zustand initializer. A stream can publish before its factory returns: a
-  // remote session that is already ready but does not advertise the method
-  // rejects the subscribe synchronously, and `LogicalStream.onStatusChange`
-  // replays that terminal close the instant the typed wrapper's constructor
-  // installs a handler. Built inside the initializer, those writes land on a
-  // state object the initializer's own `return` then overwrites - and a
-  // terminal close has nothing following it to republish the verdict, so the
-  // surface waits forever on a host that already answered.
+  // Open after Zustand installs the initial state. A ready session missing
+  // the method can replay a terminal close synchronously. The initializer
+  // would overwrite that verdict with no later update to replace it.
   if (!suspended) open();
 
   return {

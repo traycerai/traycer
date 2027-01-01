@@ -130,3 +130,15 @@ describe("capacitor config logging", () => {
     },
   );
 });
+
+it("keeps the installed app's origin, bundled page and inset behavior", async () => {
+  const config = await loadConfig();
+  expect(config.webDir).toBe("dist/web");
+  expect(config.server).toMatchObject({
+    iosScheme: "http",
+    androidScheme: "http",
+  });
+  expect(config.server?.url).toBeUndefined();
+  expect(config.plugins?.SystemBars?.insetsHandling).toBe("css");
+  expect(config.plugins?.Keyboard?.resize).toBe("none");
+});

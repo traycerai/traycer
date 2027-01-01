@@ -1,4 +1,6 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { fleetHost } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
@@ -48,6 +50,7 @@ interface PreV163SnapshotOptions {
 }
 
 interface SessionStoreHarness {
+  readonly onAuthError: () => void;
   readonly handle: ChatSessionStoreHandle;
   callbacks(): ChatStreamCallbacks;
   setAccessPublicationProtocolSupported(supported: boolean): void;
@@ -57,6 +60,7 @@ function createHarness(
   protocolSupported: boolean,
   servingHostId: string,
 ): SessionStoreHarness {
+  const onAuthError = vi.fn();
   let supported = protocolSupported;
   let callbacks: ChatStreamCallbacks | null = null;
   const handle = createChatSessionStore({
@@ -66,7 +70,7 @@ function createHarness(
     epicId: EPIC_ID,
     chatId: CHAT_ID,
     userId: OWNER_ID,
-    onAuthError: null,
+    onAuthError,
     onProviderAuthError: null,
     wakeTransport: null,
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
@@ -86,6 +90,7 @@ function createHarness(
   });
   return {
     handle,
+    onAuthError,
     callbacks: () => {
       if (callbacks === null) throw new Error("Expected callbacks");
       return callbacks;
@@ -232,6 +237,46 @@ describe("ChatSessionStore access & publication verdicts", () => {
   afterEach(() => {
     resetNegotiatedManifests();
   });
+
+  it.each([POOL_HOST_ID, HOST_ID])(
+    "keeps sign-in recovery on an admitted stream served by %s outside a move",
+    (servingHostId) => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [fleetHost(HOST_ID, "remote")],
+        readyComputers: [HOST_ID],
+        authenticatedSessions: true,
+        pool: "ready",
+      });
+      expect(authority.hasLiveTransport(servingHostId)).toBe(true);
+      const harness = createHarness(false, servingHostId);
+      try {
+        const stream = harness.callbacks();
+        stream.onConnectionStatus("open", null, null, null);
+        stream.onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "UNAUTHORIZED",
+              reason: "Sign in again",
+              retryable: false,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        expect(harness.onAuthError).toHaveBeenCalledOnce();
+        expect(harness.handle.store.getState().fatalClose?.code).toBe(
+          "UNAUTHORIZED",
+        );
+      } finally {
+        harness.handle.dispose();
+      }
+    },
+  );
 
   it("starts pending before any connection handshake or snapshot lands", () => {
     const harness = createHarness(true, HOST_ID);

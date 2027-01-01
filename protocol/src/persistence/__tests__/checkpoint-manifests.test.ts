@@ -121,46 +121,35 @@ describe("isNoOpCheckpointEntry", () => {
 describe("turnCheckpointManifestSchema: artifact tag kind", () => {
   it("parses a real manifest whose entry is tagged with each of the seven artifact kinds", () => {
     for (const kind of ALL_KINDS) {
-      const parsed = turnCheckpointManifestSchema.safeParse(
+      const parsed = turnCheckpointManifestSchema.parse(
         manifest([
           entry({
             artifact: { artifactId: `artifact-${kind}`, kind, title: "Title" },
           }),
         ]),
       );
-      expect(parsed.success).toBe(true);
-      if (parsed.success) {
-        expect(parsed.data.entries[0]?.artifact?.kind).toBe(kind);
-      }
+      expect(parsed.entries[0]?.artifact?.kind).toBe(kind);
     }
   });
 
   it("parses a manifest entry whose tag has a null kind (id not yet minted)", () => {
-    const parsed = turnCheckpointManifestSchema.safeParse(
+    const parsed = turnCheckpointManifestSchema.parse(
       manifest([
         entry({ artifact: { artifactId: null, kind: null, title: null } }),
       ]),
     );
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.entries[0]?.artifact).toEqual({
-        artifactId: null,
-        kind: null,
-        title: null,
-      });
-    }
+    expect(parsed.entries[0]?.artifact).toEqual({
+      artifactId: null,
+      kind: null,
+      title: null,
+    });
   });
 
   it("parses a legacy manifest entry recorded before artifacts entered the checkpoint flow (no `artifact` key at all)", () => {
     const legacyEntry = entry({});
     expect(legacyEntry).not.toHaveProperty("artifact");
-    const parsed = turnCheckpointManifestSchema.safeParse(
-      manifest([legacyEntry]),
-    );
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data.entries[0]?.artifact).toBeUndefined();
-    }
+    const parsed = turnCheckpointManifestSchema.parse(manifest([legacyEntry]));
+    expect(parsed.entries[0]?.artifact).toBeUndefined();
   });
 
   it("keeps `realPath` on the entry that has one and adds none to the entry that lacks it", () => {

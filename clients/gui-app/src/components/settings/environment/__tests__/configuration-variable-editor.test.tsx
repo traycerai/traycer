@@ -426,13 +426,11 @@ describe("Variables and shells service variables", () => {
     const rows = names.map((name) => name.closest("li"));
     expect(rows).toHaveLength(2);
     const linuxRow = rows[0];
-    expect(linuxRow).not.toBeNull();
     if (linuxRow === null) throw new Error("Linux variable row is missing");
     const windowsRow = rows[1];
-    expect(windowsRow).not.toBeNull();
     if (windowsRow === null) throw new Error("Windows variable row is missing");
-    expect(within(linuxRow).getByText("Linux")).toBeTruthy();
-    expect(within(windowsRow).getByText("Windows")).toBeTruthy();
+    within(linuxRow).getByText("Linux");
+    within(windowsRow).getByText("Windows");
     expect(
       within(linuxRow).getByRole("textbox", { name: "Value for NODE_ENV" }),
     ).toHaveProperty("value", "linux-value");
@@ -582,7 +580,6 @@ describe("Variables and shells service variables", () => {
     });
     expect(screen.queryByText("Linux:")).toBeNull();
     const linuxRow = screen.getByText("Linux").closest("li");
-    expect(linuxRow).not.toBeNull();
     if (linuxRow === null) throw new Error("Linux variable row is missing");
     expect(within(linuxRow).getByRole("status").textContent).toContain(
       "NODE_ENV · Adding",
@@ -599,7 +596,6 @@ describe("Variables and shells service variables", () => {
     });
     expect(windowsAdd).toHaveProperty("disabled", true);
     const pendingLine = screen.getByText("Linux:").parentElement;
-    expect(pendingLine).not.toBeNull();
     if (pendingLine === null) throw new Error("Linux save status is missing");
     expect(pendingLine.textContent).toContain("NODE_ENV · Adding");
     expect(within(pendingLine).getAllByRole("status")).toHaveLength(1);
@@ -614,7 +610,6 @@ describe("Variables and shells service variables", () => {
     );
     await waitFor(() => {
       const linuxRow = screen.getByText("Linux").closest("li");
-      expect(linuxRow).not.toBeNull();
       if (linuxRow === null) throw new Error("Cached Linux row is missing");
       expect(within(linuxRow).getByRole("status").textContent).toContain(
         "NODE_ENV · Adding",
@@ -630,7 +625,6 @@ describe("Variables and shells service variables", () => {
       await screen.findByRole("option", { name: "Windows" }),
     );
     const windowsHeldLine = screen.getByText("Linux:").parentElement;
-    expect(windowsHeldLine).not.toBeNull();
     if (windowsHeldLine === null)
       throw new Error("Linux save status disappeared before acceptance");
     expect(windowsHeldLine.textContent).toContain("NODE_ENV · Adding");
@@ -644,9 +638,7 @@ describe("Variables and shells service variables", () => {
       expect(windowsHeldLine.textContent).toContain(
         "Saved, but latest settings haven't refreshed.",
       );
-      expect(
-        within(windowsHeldLine).getByRole("button", { name: "Retry" }),
-      ).toBeTruthy();
+      within(windowsHeldLine).getByRole("button", { name: "Retry" });
     });
 
     await userEvent.click(
@@ -668,7 +660,6 @@ describe("Variables and shells service variables", () => {
             "Saved, but latest settings haven't refreshed.",
           ),
         );
-      expect(refreshStatus).not.toBeUndefined();
       if (refreshStatus === undefined)
         throw new Error("The held Linux write refresh status is missing");
       expect(
@@ -684,7 +675,6 @@ describe("Variables and shells service variables", () => {
       await screen.findByRole("option", { name: "Windows" }),
     );
     const windowsPendingLine = screen.getByText("Linux:").parentElement;
-    expect(windowsPendingLine).not.toBeNull();
     if (windowsPendingLine === null)
       throw new Error("Linux retry status is missing on Windows");
     expect(windowsPendingLine.textContent).toContain(
@@ -1417,7 +1407,7 @@ describe("Variables and shells service variables", () => {
       within(dialog).getByRole("button", { name: "Remove NODE_ENV" }),
     );
 
-    expect(await within(dialog).findByText(/Removing/)).toBeTruthy();
+    await within(dialog).findByText(/Removing/);
     expect(screen.getByRole("dialog")).toBe(dialog);
     const rejectHeldDelete = rejectDelete;
     if (rejectHeldDelete === undefined)
@@ -2038,9 +2028,6 @@ describe("Variables and shells service variables", () => {
       await screen.findByRole("textbox", { name: "Value for ALSO_LATER" });
 
       expect(valueInput()).toHaveProperty("value", "https://draft.example");
-      expect(
-        screen.getAllByRole("textbox", { name: `Value for ${BASE_URL}` }),
-      ).toHaveLength(1);
       expect(screen.getByRole("alert").textContent).not.toBe("");
 
       fireEvent.blur(valueInput());
@@ -2169,9 +2156,7 @@ describe("Variables and shells service variables", () => {
       fireEvent.blur(valueInput());
 
       await readback.entered;
-      expect(
-        await screen.findByText("Saved. Checking latest settings…"),
-      ).toBeTruthy();
+      await screen.findByText("Saved. Checking latest settings…");
       expect(valueInput()).toHaveProperty("disabled", true);
 
       const editedAtRev5 = configurationItem({
@@ -2283,7 +2268,6 @@ describe("Variables and shells service variables", () => {
       const row = screen
         .getByRole("textbox", { name: "Value for X" })
         .closest("li");
-      expect(row).not.toBeNull();
       if (row === null) throw new Error("X row is missing");
       expect(within(row).getByRole("alert").textContent).not.toBe("");
 
@@ -2339,7 +2323,7 @@ describe("Variables and shells service variables", () => {
       server.setItems([initial, later, alsoLater]);
       await server.harness.queryClient.refetchQueries();
       await screen.findByRole("textbox", { name: "Value for ALSO_LATER" });
-      expect(screen.getByRole("alert")).toBeTruthy();
+      screen.getByRole("alert");
 
       await userEvent.click(screen.getByRole("button", { name: "Remove X" }));
       await waitFor(() => {
@@ -2623,7 +2607,7 @@ describe("Variables and shells service variables", () => {
       }),
     });
 
-    expect(await screen.findByText("production")).toBeTruthy();
+    await screen.findByText("production");
     expect(
       screen.queryByRole("textbox", { name: "Value for NODE_ENV" }),
     ).toBeNull();
@@ -2737,12 +2721,12 @@ describe("Variables and shells service variables", () => {
     const newFlag = screen.getByRole("textbox", { name: "New shell flag" });
     await userEvent.type(newFlag, "--norc");
     await userEvent.keyboard("{Enter}");
-    expect(screen.getByText("--norc")).toBeTruthy();
+    screen.getByText("--norc");
 
     await userEvent.click(
       screen.getByRole("button", { name: "Set Viewer role" }),
     );
-    expect(await screen.findByText("/bin/zsh -l")).toBeTruthy();
+    await screen.findByText("/bin/zsh -l");
     expect(screen.queryByRole("textbox", { name: "Shell path" })).toBeNull();
     expect(screen.queryByText("--norc")).toBeNull();
 
@@ -2753,8 +2737,8 @@ describe("Variables and shells service variables", () => {
       name: "Shell path",
     });
     expect(restoredPath).toHaveProperty("value", "/bin/fish");
-    expect(screen.getByText("--norc")).toBeTruthy();
-    expect(screen.getByText("-l")).toBeTruthy();
+    screen.getByText("--norc");
+    screen.getByText("-l");
     expect(harness.paramsOf("environment.configuration.items.put")).toEqual([]);
   });
 

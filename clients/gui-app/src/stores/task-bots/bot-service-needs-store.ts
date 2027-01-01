@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import type {
   FiledNeedsYouReason,
   NeedsYouReason,
@@ -21,6 +22,10 @@ export interface BotServiceNeed {
 export const useBotServiceNeedsStore = create<{
   readonly byTask: ReadonlyMap<string, ReadonlyArray<BotServiceNeed>>;
 }>(() => ({ byTask: new Map() }));
+
+clearOnAccountChange(() =>
+  useBotServiceNeedsStore.setState({ byTask: new Map() }),
+);
 
 export function setBotServiceNeeds(
   taskId: string,

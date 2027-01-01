@@ -33,7 +33,6 @@ type RunDialogListener = (...args: unknown[]) => unknown;
 /** Listeners the relay adds to its source, by event. */
 type ListenerTable = ReadonlyArray<readonly [string, RunDialogListener]>;
 
-/** Gives the page its dialog's answer. */
 type DialogAnswerer = (accepted: boolean, userInput: string) => void;
 
 /** The emitter half of a WebContents the relay drives. */
@@ -828,7 +827,6 @@ function readText(info: unknown, field: string): string {
   return typeof text === "string" ? text : "";
 }
 
-/** Reads Electron's callback arguments as an answer. */
 function fromElectron(
   answer: DialogAnswerer,
 ): (accepted: unknown, userInput: unknown) => void {

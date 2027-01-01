@@ -12,7 +12,10 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { SandboxSummary } from "@traycer/protocol/host/sandbox-control";
 import type { EnvironmentListResponseV11 } from "@traycer/protocol/host/environment/contracts";
-import { chatSandboxStateLine } from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
+import {
+  chatSandboxStateLine,
+  sandboxWaitLine,
+} from "@/components/epic-canvas/renderers/chat-sandbox-state-line";
 import { DrawnSandboxRowActions } from "@/components/settings/panels/__tests__/drawn-sandbox-row-actions-fixture";
 import { menuLines } from "@/components/settings/panels/__tests__/sandbox-row-menu-fixture";
 import {
@@ -255,6 +258,28 @@ describe("the chat's own actions beside a sandbox line", () => {
     expect(line).not.toBeNull();
     expect(line?.actions).toBeNull();
   });
+
+  it.each([
+    ["resuming", true],
+    ["starting", true],
+    ["destroying", false],
+  ] as const)(
+    "%s counts as a wait the loading body says: %s, whoever pays for the sandbox",
+    (state, waits) => {
+      const { line } = resolveChatSandbox(
+        {
+          kind: "moving",
+          sandbox: sandboxSummaryFixture({ state }),
+          state,
+          configuration: null,
+        },
+        VIEWER,
+      );
+
+      expect(line).not.toBeNull();
+      expect(sandboxWaitLine(line)?.line).toBe(waits ? line?.text : undefined);
+    },
+  );
 });
 
 describe("a failed sandbox's chat actions", () => {
@@ -762,6 +787,7 @@ describe("one Retry per failed pod across surfaces", () => {
               configuration={TEAM}
               credits={TEAM}
               unreachable={false}
+              payerLost={false}
               frozenOffersAddCredits={false}
               now={Date.now()}
               settingsFailed={false}

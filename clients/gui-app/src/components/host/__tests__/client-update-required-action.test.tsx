@@ -11,7 +11,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
-import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import {
+  setMobileApp,
+  setMobileAppPlatform,
+  setWebApp,
+} from "@/lib/mobile-app";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import {
@@ -58,6 +62,7 @@ afterEach(() => {
   useDesktopDialogStore.getState().close();
   cleanup();
   setMobileApp(false);
+  setWebApp(false);
   setMobileAppPlatform(null);
 });
 
@@ -180,23 +185,9 @@ class FakeAppUpdatesBridge implements DesktopAppUpdatesBridge {
   }
 }
 
-/**
- * Attaches the bridge to the CONSTRUCTED host, rather than cloning it.
- *
- * A `Object.create(proto) + Object.assign` clone copies field VALUES but not
- * the closures the constructor built over `this`. `MockRunnerHost` builds an
- * in-process selection authority in its constructor whose `ensureReady`
- * callback captures the original instance, so a clone shares one authority
- * that reads and mutates a DIFFERENT object's local-host state. Nothing in
- * this file drives that authority today, which is exactly why it is worth
- * removing now: the next spec added here would inherit a helper that hands
- * back a half-wired host and no failure that points at the helper.
- *
- * `appUpdates` is not on `IRunnerHost` - `resolveDesktopAppUpdatesBridge`
- * reads it with `Reflect.get` - so assigning it onto the instance is how the
- * capability is expressed, and `Object.assign` returns an intersection that is
- * already assignable to `IRunnerHost` (no cast needed).
- */
+// Attach the bridge to the original instance. A clone would share the
+// constructor's ensureReady closure, which still mutates the original.
+// resolveDesktopAppUpdatesBridge reads this extra capability via Reflect.get.
 function makeHost(appUpdates: DesktopAppUpdatesBridge | null): IRunnerHost {
   const host = new MockRunnerHost({
     signInUrl: "https://example.invalid/signin",
@@ -308,6 +299,51 @@ describe("<ClientUpdateRequiredAction /> update check on mount", () => {
     ).toBeNull();
   });
 
+  it("offers the candidate site once for an RC computer and keeps the task address", ({
+    onTestFinished,
+  }) => {
+    const assign = vi.fn();
+    const here = new URL(
+      "https://app.example.test/task/a?release=stable&keep=1#part",
+    );
+    setWebApp(true);
+    vi.stubGlobal("location", { href: here.href, assign, reload: vi.fn() });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    renderAction(
+      <ClientUpdateRequiredAction
+        requirement={requirement({ hostReleaseChannel: "rc" })}
+      />,
+      null,
+    );
+    expect(screen.getByText(/7 days.*even after you sign out/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Open preview" }));
+    expect(assign).toHaveBeenCalledWith(
+      "https://app.example.test/task/a?release=rc&keep=1#part",
+    );
+  });
+
+  it("explains what to do if the candidate site still cannot connect", ({
+    onTestFinished,
+  }) => {
+    setWebApp(true);
+    vi.stubGlobal("location", {
+      href: "https://app.example.test/task/a?release=rc",
+    });
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    renderAction(
+      <ClientUpdateRequiredAction
+        requirement={requirement({ hostReleaseChannel: "rc" })}
+      />,
+      null,
+    );
+    expect(screen.queryByTestId("client-update-required-reload")).toBeNull();
+    expect(screen.getByText(/try again when a newer/i)).toBeTruthy();
+  });
+
   it("never asks when there is no updater bridge at all", async () => {
     // Web/dev shells. Loading the page again is the whole answer there.
     renderAction(
@@ -324,10 +360,7 @@ describe("<ClientUpdateRequiredAction /> update check on mount", () => {
 
 describe("<ClientUpdateRequiredAction /> manual fallback", () => {
   it("points BOTH channels at the releases page", async () => {
-    // The stable arm used to point at an unverified marketing URL that exists
-    // nowhere else in either repository - a dead link in the one place a user
-    // has no other route. GitHub Releases lists prereleases alongside stable,
-    // so one first-party destination serves both.
+    // GitHub Releases lists prereleases alongside stable builds.
     expect(traycerInfo.releasesPage).toBe(
       "https://github.com/traycerai/traycer/releases",
     );
@@ -562,11 +595,8 @@ describe("<ClientUpdateRequiredAction /> does not re-ask an updater holding a bu
    * and nothing pretends the updater could have been coaxed into helping.
    */
   it("does NOT ask when the updater is holding an INSUFFICIENT build either", async () => {
-    // The tempting case, and the one that must stay restrained: the cached
-    // 1.2.0 cannot clear a floor of 1.3.0, so it looks like a re-check is one
-    // request from the answer. Main would return this same snapshot without
-    // touching the feed, so the request buys nothing - the releases link the
-    // render gate falls through to IS the recovery.
+    // The mount check skips an available build. Its epoch falls short
+    // here, so the action still offers the releases page.
     const bridge = new FakeAppUpdatesBridge({
       ...IDLE_SNAPSHOT,
       status: "available",

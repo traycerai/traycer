@@ -129,11 +129,8 @@ export const IMAGE_MIME_PREFIX = "image/";
  * The only size a paste refuses outright, and it is a SOURCE bound: anything
  * under it is resized and re-encoded to fit rather than turned away.
  *
- * This replaces the old per-image ceiling at the FILTER. That ceiling has not
- * gone away — it moved to the OUTPUT (`PREPARED_IMAGE_MAX_BYTES`), which is
- * what preparation guarantees and what the budget then charges. Keeping the
- * old bound here as well would refuse, before any decode, exactly the images
- * preparation exists to make attachable.
+ * Applying the prepared output limit (`PREPARED_IMAGE_MAX_BYTES`) here would
+ * reject large sources before preparation can shrink them to fit the budget.
  */
 export const MAX_IMAGE_SOURCE_BYTES = PREPARED_IMAGE_SOURCE_CEILING;
 export { IMAGE_READ_TIMEOUT_MS };
@@ -149,12 +146,9 @@ export const FILE_PATH_RESOLUTION_TIMEOUT_MS = 20_000;
  * Reject `promise` if it has not settled within `timeoutMs`, or as soon as
  * `signal` aborts - whichever comes first.
  *
- * The hash ingest replaced `readFileAsDataUrl`, and in doing so silently
- * dropped two guarantees that reader had: a 15-second deadline, and a rejection
- * that fires the MOMENT the signal aborts rather than whenever the underlying
- * promise gets round to settling. Without them a stalled `arrayBuffer()` or
- * `LandingImageWrite.put` leaves `isIngestingImages` true forever - Send disabled, the
- * budget reservation charged, and cancelling or unmounting unable to settle it.
+ * If `arrayBuffer()` or `LandingImageWrite.put` stalls, the 15-second image
+ * deadline or an immediate abort lets the caller release the reservation
+ * and clear pending state. Otherwise Send can stay disabled.
  *
  * The underlying promise is NOT cancellable, so a late completion still
  * happens; it simply arrives after this has rejected and its caller has already
@@ -1602,15 +1596,9 @@ async function hashImageAttrsFromFiles(
   // is unknown until `LandingImageWrite.put` hashes the bytes, so each candidate reserves
   // anonymously.
   //
-  // The charge is the SOURCE size capped at the per-image ceiling, because the
-  // bytes this path can actually store are bounded by that ceiling and not by
-  // the file: preparation runs below and every arm that reaches `LandingImageWrite.put` -
-  // the re-encode and the fallback alike - has already refused anything over
-  // `PREPARED_IMAGE_MAX_BYTES`. Uncapped, a 30 MB photo reserved 30 MB of a
-  // 64 MiB budget to store at most 3.75 MiB, and two of them refused the batch
-  // outright as `rate_limit`. That was a live over-charge rather than a
-  // conservative one: `MAX_IMAGE_SOURCE_BYTES` admits files far above the
-  // ceiling, so source size stopped being an upper bound on what lands.
+  // Cap the source charge at the per-image limit. Both the re-encode and
+  // fallback reject output above `PREPARED_IMAGE_MAX_BYTES`, so charging the
+  // full size of large sources can needlessly exhaust the 64 MiB budget.
   //
   // This is the one reservation site that charges a source size at all - the
   // other three (`use-landing-composer-paste`, and both in
@@ -1805,10 +1793,7 @@ export function useComposerHashPasteAdapter(
   );
   const imageIngest = useMemo(
     (): ComposerImageIngest => ({
-      // No `disabled` gate, unlike `useLandingComposerPaste`: none of the three
-      // chat surfaces suppresses ingest today, and adding a parameter that is
-      // `false` at every call site would be a seam with nothing behind it. Add
-      // one when a surface actually needs to refuse a mid-submit paste.
+      // Chat callers pass no submission state to gate ingest here.
       convert: (files, signal) =>
         hashImageAttrsFromFiles(files, signal, preparationSession, memoryOnly),
       onSettled: (accepted) => {

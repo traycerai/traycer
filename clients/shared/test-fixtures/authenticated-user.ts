@@ -1,19 +1,9 @@
-/**
- * Canonical AuthenticatedUser test fixture for traycer-agents tests.
- *
- * Every field required by the real authn service contract is present so that
- * future model changes cause compile-time failures rather than silent
- * runtime mismatches.
- */
+/** Type the fixture to catch incompatible top-level auth changes. */
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 
 /** The id of the user every default fixture, and every context built from it, belongs to. */
 export const AUTHENTICATED_USER_FIXTURE_ID = "user-fixture-1";
 
-/**
- * Returns a deeply-populated AuthenticatedUser fixture.
- * Pass overrides to customise individual fields per test.
- */
 export function createAuthenticatedUserFixture(
   overrides: Partial<AuthenticatedUser> | undefined,
 ): AuthenticatedUser {

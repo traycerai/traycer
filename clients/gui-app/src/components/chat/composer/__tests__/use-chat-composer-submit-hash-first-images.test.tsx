@@ -163,6 +163,7 @@ function fakeEditor(content: JsonContent): ComposerPromptEditorHandle {
     insertMentionAttachment: () => false,
     beginPathInsertion: () => null,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     rewriteImageAttachmentHashById: () => false,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
@@ -252,28 +253,9 @@ afterEach(() => {
 });
 
 describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
-  // This case used to assert a SYNCHRONOUS session-cache fast path: a direct
-  // `sessionImageBytes` read at the submit, the document inlined and dispatched
-  // in the same stack frame, `getImageBytes` never called. That path is gone,
-  // and it is gone because it was wrong rather than because a merge happened to
-  // drop it:
-  //
-  //  - `resolve-draft-image-bytes.ts` is "the ONE byte source for a draft image
-  //    that travels as a bare content hash", and its leg 1 already consults the
-  //    session cache inside `getImageBytes`. So the fast path bought no round
-  //    trip - only a second reader of the same cache, outside the resolver that
-  //    documents itself as the only one.
-  //  - It made the submit's SHAPE depend on cache state. The just-pasted case is
-  //    the one anybody exercises by hand, and it took a path no reload can take,
-  //    so a defect in the async arm stayed invisible until someone reloaded.
-  //  - What it was documented to protect - a re-entrant submit slipping through
-  //    the window a yield opens - is held by `annotationPrepFlight` and the
-  //    submit generation guard instead, which is what "a second submit during
-  //    the await is a no-op" below pins.
-  //
-  // So this case now pins the invariant that replaced it, which is the one a
-  // future fast path would break: one byte source, and no synchronous reader
-  // beside it.
+  // Use `resolveDraftImageBytes` for a warm hash as after reload. A
+  // separate cache path could hide failures in the async path.
+  // `annotationPrepFlight` guards against repeat submits.
   it("(a) a session-warm hash resolves through the ONE byte source, not a reader beside it", async () => {
     // Warm means `getImageBytes` answers without an IndexedDB trip - a fact
     // about the store, not about the composer, which is exactly why the
@@ -496,11 +478,6 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
     });
   });
 
-  // The guard used to sit INSIDE each async arm, which left the synchronous
-  // path open: a first submit goes async on a session-cold hash, the paste then
-  // warms the session cache, and a second Enter takes the synchronous fast path
-  // and sends immediately - after which the first arm settles and sends the
-  // same message a second time.
   it("a second submit during the await is a no-op, including via the synchronous fast path", async () => {
     imageStoreMocks.sessionImageBytes.mockReturnValue(null);
     let releaseRead: ((bytes: Uint8Array) => void) | null = null;
@@ -526,9 +503,7 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
     expect(submit).not.toHaveBeenCalled();
     expect(imageStoreMocks.getImageBytes).toHaveBeenCalledTimes(1);
 
-    // The hash is session-warm by the time the user presses Enter again, so
-    // this second submit would take the SYNCHRONOUS fast path - the one the
-    // per-arm guard never covered.
+    // Re-entry with a warmed session cache still hits the flight guard.
     imageStoreMocks.sessionImageBytes.mockReturnValue(IMAGE_BYTES);
     act(() => {
       result.current.submitDraft("enter");
@@ -553,29 +528,8 @@ describe("useChatComposerSubmit: hash-first image inline-at-submit", () => {
   });
 });
 
-// RETIRED: "useChatComposerSubmit: by-hash upload arm - generation guard and
-// no-double-upload" (three cases, plus the `createGatedByHashHostFixture` that
-// drove them through a real `HostClient`).
-//
-// They pinned a `drafts.putBlob` issued BY THIS HOOK at submit. The hook no
-// longer uploads anything: `chat.subscribe@1.12` moved send-path
-// materialization behind the bridge capability, and the bytes get to the host
-// from `lib/drafts/draft-mirror-coordinator.ts` while the user types. All this
-// hook does now is ask `submitHostHeldImageHashes` what the host already holds.
-// With no upload in the unit, "not re-uploaded on retry", "a second submit
-// during the upload await is a no-op" and "a stale-generation retry DOES
-// re-upload" have nothing to observe - a fixture counting `putBlob` calls here
-// would assert zero and pass whatever the hook did.
-//
-// Where each claim lives now:
-//  - the upload itself, its de-duplication and its epoch fence: the mirror
-//    coordinator's own suites, over `putDraftBlobs`.
-//  - upload-at-submit with a generation guard across it: the inline EDIT
-//    composer is the one surface that still does this (it has no mirror), and
-//    `use-chat-message-actions-edit-by-hash.test.tsx` drives the real
-//    `putDraftBlobs` against a faked `drafts.putBlob`.
-//  - "typing during the await is preserved" for THIS hook: still pinned above,
-//    over the byte-resolution await, which is the only await it has left.
+// Blob upload belongs to `draft-mirror-coordinator.ts` (`putDraftBlobs`);
+// this hook only checks `submitHostHeldImageHashes` for host-held hashes.
 
 describe("useChatComposerSubmit: a message's files", () => {
   const HOST = "files-host";

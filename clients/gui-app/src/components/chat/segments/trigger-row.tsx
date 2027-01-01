@@ -13,10 +13,9 @@ export function TriggerRow(props: {
   readonly heading: string;
   readonly name: string;
   readonly words: TriggerRowWords;
-  /** The words of the trigger this one takes the place of, if any. */
+  /** Display text of the trigger being replaced. */
   readonly replaces: string | null;
   readonly findUnitId: string;
-  /** The trigger is paused: the row says so under its words. */
   readonly paused: boolean;
   /** At the row's end; under it where there is no room. */
   readonly end: ReactNode;

@@ -2,19 +2,10 @@
  * The last VALIDATED user, cached beside the credentials so boot can paint
  * before it validates.
  *
- * `AuthService.start()` used to await `validateAuthTokenIdentity` - a cloud
- * round trip - before a session existed, and the app shell renders
- * `HostRuntimeBootFallback` until it does. That was 616 ms of the 968 ms to
- * first paint on a LAN, and a cold launch measured 8.0 s when the authn
- * service answered 700 ms late. The token store holds the bearer, but
- * `applySignedIn` needs an `AuthenticatedUser`, and the credentials file's own
- * `user` block is only `{ id, email, name }` - not enough, and widening it is
- * not an option: that file is parsed by the CLI, the desktop main process and
- * the HOST, and its reader treats a payload that fails the shape check as "no
- * session at all".
- *
- * So the snapshot lives here instead: renderer-local, in the shell's encrypted
- * storage, read by nothing but `AuthService`.
+ * Cache a versioned user snapshot in the shell's secure storage so startup
+ * can show the account before validation finishes. The shared credentials
+ * file has fewer user fields. Changing its shape could make other readers
+ * treat the session as missing.
  *
  * ## Fail closed, and let the protocol say when
  *
@@ -27,10 +18,8 @@
  *    (`authenticatedUserResponseRecordV100.schema`) - the same one a frozen
  *    `/api/v3/user` response is parsed with. What reaches `applySignedIn` is
  *    the PARSED, then UPGRADED value, never the raw JSON.
- * 2. The stamp is the protocol's own `schemaVersion` for the MAJOR-1 record,
- *    so a minor bump inside major 1 still invalidates every snapshot an older
- *    build wrote. There is deliberately no constant here to remember to bump:
- *    the version that matters is the one the record already carries.
+ * 2. The stamp must match the pinned record's schemaVersion exactly,
+ *    including the minor version (1.0).
  * 3. The snapshot names the user it describes, and the caller only accepts it
  *    when that id matches the credentials file's. That is also what retires a
  *    snapshot belonging to an account the CLI has since replaced on this
@@ -126,18 +115,9 @@ export async function readProvisionalSessionSnapshot(
     });
     return null;
   }
-  // THE ONLY SILENT RETURN in this function - every other refusal below logs.
-  // So if a boot is taking the awaited path with no line in the console, this
-  // is where it went, and the question is whether the slot is genuinely empty
-  // or whether the storage adapter LOST a value it holds.
-  //
-  // It has happened: the desktop adapter's encrypt-storage back-end parses
-  // JSON on read by default, so this envelope came back as an object and was
-  // reported as `null` for every launch. Nothing in this package could catch
-  // it - `MockRunnerHost.secureStorageEntries` is a `Map`, which honours the
-  // string contract by construction. `clients/desktop/src/renderer-shell/
-  // __tests__/secure-local-storage.test.ts` is what guards it now, against
-  // the real module.
+  // A silent miss can also mean the adapter lost the string. Desktop's
+  // encrypt-storage parses JSON by default, unlike the mock Map. The
+  // desktop secure-local-storage.test.ts checks the real adapter.
   if (raw === null || raw.length === 0) return null;
   return parseProvisionalSnapshot(raw, expectedUserId);
 }
@@ -203,12 +183,7 @@ function parseProvisionalSnapshot(
     appLogger.warn("[auth] provisional session snapshot failed validation", {});
     return null;
   }
-  // The PAYLOAD's own id, against the credentials file - not against the
-  // envelope. Read together with the envelope check above it is transitively
-  // both (that one already established `parsed.userId === expectedUserId`),
-  // but the comparison written here is the one that matters: it is what makes
-  // a snapshot whose envelope was hand-edited to match unable to hand back a
-  // different user than the one it claims.
+  // A matching envelope cannot vouch for the user inside it.
   if (user.user.id !== expectedUserId) {
     appLogger.warn(
       "[auth] provisional session snapshot envelope disagrees",
@@ -220,9 +195,7 @@ function parseProvisionalSnapshot(
 }
 
 /**
- * Records `user` as the last validated identity. Called from every path that
- * establishes a session, so the snapshot is never older than the credentials
- * beside it.
+ * Best-effort cache of the last validated identity.
  *
  * The value is DOWNGRADED to major 1 first - see the file header. The bridge
  * re-parses through the frozen schema, so what lands in storage is exactly
@@ -266,9 +239,8 @@ function encodeProvisionalSnapshot(user: AuthenticatedUser): string | null {
     // Unreachable today - major 2's only addition maps onto `EMAIL` - but a
     // later major may hold something major 1 genuinely cannot say. CLEARING
     // rather than leaving the previous snapshot in place is deliberate: a
-    // skipped write would leave a snapshot for this same user id describing
-    // an OLDER session, and the one invariant this file has is that the
-    // snapshot is never older than the credentials beside it.
+    // skipped write could leave an older session with the same user id,
+    // which would still pass the identity check.
     appLogger.warn("[auth] provisional session snapshot cannot be downgraded", {
       code: downgraded.error.code,
     });

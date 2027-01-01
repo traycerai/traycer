@@ -27,7 +27,6 @@ import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-co
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import type { ChatMessage } from "@/stores/composer/chat-store";
-import { useCourierGroupChatStore } from "@/stores/courier/courier-group-chat-store";
 import { openStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
 import { silentLaneFactories } from "@/stores/epics/open-epic/test-support/lane-session-fixture";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
@@ -117,7 +116,6 @@ beforeEach(() => {
   vi.setSystemTime(EVENING);
   drawn.length = 0;
   report.mockClear();
-  useCourierGroupChatStore.setState({ chatIds: {} });
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   session.store.setState({
     chatRecordListAuthoritative: true,

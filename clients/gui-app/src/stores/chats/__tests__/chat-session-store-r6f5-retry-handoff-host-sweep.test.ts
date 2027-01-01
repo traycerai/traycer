@@ -1,15 +1,7 @@
 /**
- * R6F5(b): `retryHandoffAccountFor` - the account builder for a
- * dispatched-retry action still in flight at disposal - reads the HOST-LEVEL
- * swept set (`sweepAccountForIntent` / `sessionSweptRefsForHost`), not the
- * old per-slot `worktreePartition`.
- *
- * The per-slot partition's evidence is dropped by every mutation that
- * resolves the slot (including the very ack that dispatches the retry), so a
- * sweep landing AFTER that resolution had nothing left to record against and
- * the handoff could say a swept worktree was still fine to re-pick - while
- * every OTHER statement about the same send (the hash-only recovery's own
- * abandon path, already fixed in R5F4) correctly said it was gone.
+ * `retryHandoffAccountFor` builds a dispatched retry's disposal handoff from
+ * host-level and sticky per-action sweep evidence rather than the per-slot
+ * `worktreePartition`, which is cleared as soon as the slot resolves.
  */
 import { putAndEnd } from "@/lib/composer/__tests__/ended-image-writes";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -211,7 +203,6 @@ function sendMessageWithContent(
     deliveryPolicy: "auto",
     restore: { content, browserAnnotations: [] },
   });
-  expect(action).not.toBeNull();
   if (action === null) throw new Error("sendMessage was refused");
   return action;
 }
@@ -435,8 +426,7 @@ describe("R6F5(b): retryHandoffAccountFor reflects the host-level sweep set", ()
       ],
     });
 
-    // THEN the sweep runs - the per-slot evidence for THIS key is gone, but
-    // the host-level record is monotonic and unaffected by the re-stage.
+    // Sweep after staging another path: the slot no longer tracks this path.
     const removed: RemovedWorktreeRefs = {
       worktreePaths: new Set(["/repo-retry-sweep"]),
       branches: [],
@@ -445,8 +435,7 @@ describe("R6F5(b): retryHandoffAccountFor reflects the host-level sweep set", ()
       .getState()
       .purgeRemovedWorktreeIntents(HOST_ID, removed);
 
-    // Dispose while the retry is still unacknowledged: its handoff runs
-    // through `retryHandoffAccountFor`.
+    // Dispose while the retry is still unacknowledged.
     harness.handle.dispose();
 
     const text = await waitForHandedOffDraft(

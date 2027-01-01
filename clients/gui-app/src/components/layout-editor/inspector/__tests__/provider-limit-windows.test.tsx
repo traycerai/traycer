@@ -163,14 +163,8 @@ afterEach(() => {
   cleanup();
 });
 
-/**
- * `useProviderLimitWindows` is gone - the passive read now lives inside
- * `LayoutUsageProvider`/`ReadLayoutUsage`, and the window filter is inline in
- * `ProviderLimitWindowsReader`. There is no hook left to call directly, so
- * these two assertions migrate to the reader itself - the real owning
- * boundary a consumer (`ProviderLevel`, `ProviderLimitsControl`, any future
- * one) actually renders.
- */
+// Exercise the reader's window filter through the passive LayoutUsageProvider
+// subscription that supplies the editor.
 describe("the provider level's window read (L-96)", () => {
   function renderReaderWindows(): ReadonlyArray<{
     readonly windows: ReadonlyArray<StatusBarRateLimitWindow>;
@@ -214,13 +208,8 @@ describe("the provider level's window read (L-96)", () => {
 });
 
 /**
- * `ProviderLimitWindowsReader`'s own routing, one watched-host binding shared
- * by every consumer (`ProviderLevel`, `ProviderLimitsControl`) - see that
- * module's doc comment. Asserted here at the boundary that actually decides
- * it, with `segments` (the passive read's own dependency) as the observable
- * proof of "did a read happen at all": a bypass that merely rendered nothing
- * would still be provable wrong by a later change that let the read through
- * anyway, which is exactly what these assert against.
+ * Standalone readers skip the passive read for credit-only providers and
+ * unusable explicit picks. Check `segments` since empty results can hide reads.
  */
 describe("ProviderLimitWindowsReader's routing (credit-only bypass, unusable explicit pick)", () => {
   function renderReader(providerId: RateLimitProviderId) {
@@ -282,16 +271,8 @@ describe("ProviderLimitWindowsReader's routing (credit-only bypass, unusable exp
 });
 
 /**
- * The whole point of hoisting the read out of the reader and into
- * `LayoutUsageProvider` (phase 2): an editor with a Providers list, several
- * open provider rows and a Style example all under ONE provider must share
- * ONE passive subscription, not one per sibling. `ProviderLevel`/
- * `ProviderLimitsControl`'s own "one reading, shared" contract
- * (`provider-limits-choose.test.tsx`) only proves it for TWO consumers of the
- * SAME provider row; this proves it holds for an arbitrary mix of siblings -
- * `useLayoutUsage()` call sites and `ProviderLimitWindowsReader` instances for
- * DIFFERENT providers - under one explicit provider, which is the shape a
- * real editor page actually renders.
+ * Under one LayoutUsageProvider, useLayoutUsage and window readers for
+ * different providers must share one passive subscription and cluster.
  */
 describe("one shared read across sibling consumers under an explicit LayoutUsageProvider", () => {
   function Consumer(props: { readonly providerId: RateLimitProviderId }) {

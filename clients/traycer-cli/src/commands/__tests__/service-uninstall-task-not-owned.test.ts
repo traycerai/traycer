@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -97,8 +98,7 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 const originalPlatform = Object.getOwnPropertyDescriptor(process, "platform");
 
 function fakeCtx(): CommandContext {
@@ -135,8 +135,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-service-uninstall-owner-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   Object.defineProperty(process, "platform", { value: "win32" });
   vi.resetModules();
   state.ownership = { kind: "absent" };
@@ -151,10 +150,7 @@ afterEach(() => {
   if (originalPlatform !== undefined) {
     Object.defineProperty(process, "platform", originalPlatform);
   }
-  if (ORIGINAL_HOME === undefined) delete process.env.HOME;
-  else process.env.HOME = ORIGINAL_HOME;
-  if (ORIGINAL_USERPROFILE === undefined) delete process.env.USERPROFILE;
-  else process.env.USERPROFILE = ORIGINAL_USERPROFILE;
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 

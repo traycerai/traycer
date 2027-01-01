@@ -32,23 +32,10 @@ import type { OpenMessage } from "@traycer/protocol/host/agent/gui/open-harness-
 export type QueueEditIntent = "save" | "steer";
 
 /**
- * One frame's answer.
- *
- * `pending` while its ack can still arrive. `unconfirmed` once that ack died
- * with a connection: nothing will ever answer it, so only what the host is
- * later SEEN to hold can account for it. The two are kept apart because they
- * are owed different things - a pending frame is owed patience, an unconfirmed
- * one is owed evidence.
- *
- * `confirming` is a steer the host refused until the person confirms ending
- * the running turn: the confirm dialog asks about it, so nothing about it is
- * told here, applied or not. The record stays in custody until the dialog is
- * answered ({@link answerQueueEditAwaitingConfirmation}): until then the
- * settings it asked for ride on nothing the host has seen.
- *
- * `answered` is that steer once the dialog is answered with no frame sent in
- * its place (a Cancel with no settings to save). Like `confirming` it tells
- * nothing, but a text still unanswered keeps the record.
+ * A pending frame can still receive an ack. After disconnect, unconfirmed
+ * frames need host evidence. A confirming steer awaits permission to end
+ * the running turn. Cancelling without a replacement reports no steer
+ * result. Keep the record as answered if the edit still needs a verdict.
  */
 export type QueueEditFrameOutcome =
   | "pending"
@@ -59,28 +46,14 @@ export type QueueEditFrameOutcome =
   | "answered";
 
 /**
- * An edited queued prompt, held from the moment the composer is cleared until
- * the host has accounted for BOTH frames the submission went out as.
+ * The composer clears after dispatching two independent frames, queueEdit
+ * for text and queueSettingsUpdate or queueSteerNow for the follow-up.
+ * Keep the submission under queueEdit's clientActionId while accounting
+ * for both. Only an ack or positive host evidence can confirm a change.
+ * Old text may still change and transcript bodies may be unloaded.
  *
- * A queue edit is two independent stream frames - `queueEdit` (the text) and
- * `queueSettingsUpdate` or `queueSteerNow` (the settings, or the steer) - and
- * the composer clears as soon as both are dispatched. Before this record the
- * edited text lived nowhere after that clear: a `queueEdit` the host refused
- * because the item had already started left a warning and nothing to recover
- * (traycerai/traycer#2418).
- *
- * "Accounted for" is an ack, or a POSITIVE match against what the host holds.
- * It is never an absence: a row that still shows the old text may belong to a
- * host that is still installing the edit, and a transcript body this client
- * has not loaded says nothing about what ran.
- *
- * WHY ITS OWN SLOT AND NOT `PendingChatAction.restore`. The same reason
- * `pendingCancelRestorations` gives: `restore` on a pending action is read as
- * the fact "this record holds the only copy of an unconfirmed SEND", and an
- * edit carrying one would be settled by the send passes as a message the host
- * never recorded.
- *
- * Keyed by the `queueEdit` action's `clientActionId`.
+ * Keep edits separate from PendingChatAction.restore. Send recovery would
+ * mistake an edit for the only copy of an unconfirmed send.
  */
 export interface QueueEditRecord {
   readonly queueItemId: string;
@@ -150,14 +123,9 @@ export type QueueEditRecords = Readonly<
 >;
 
 /**
- * Why an edited text is going back to the user.
- *
- * - `refused`: the host said no, on this connection, with a reason.
- * - `not_applied`: no ack, but the host shows the prompt ran as something
- *   else. An edit cannot land on a prompt that has started, so this is
- *   settled.
- * - `unconfirmed`: no ack and nothing the host shows settles it. The text goes
- *   back so it is not held out of sight, and it may still have been saved.
+ * The host can refuse directly. Different comparable text on the same
+ * message also proves the edit failed because started prompts reject edits.
+ * Returned unconfirmed text may still have been saved.
  */
 export type QueueEditReturnCause = "refused" | "not_applied" | "unconfirmed";
 
@@ -186,10 +154,8 @@ export type QueueEditSettlement =
       readonly hostCode: string | null;
     }
   /**
-   * The text was saved and the second frame was not applied - or, after a
-   * reconnect, could not be confirmed. The whole submission is kept for the
-   * user as a copyable entry; the text itself is on the host and is not put
-   * back in the composer, where it would read as unsent.
+   * Only the follow-up failed or remains unconfirmed. Keep a copyable
+   * submission so the saved text does not appear unsent in the composer.
    */
   | {
       readonly kind: "partial";
@@ -214,9 +180,8 @@ export type QueueEditSettlement =
       readonly intent: QueueEditIntent;
       readonly followUpApplied: boolean;
       /**
-       * `true` when the host is KNOWN to have refused the second frame: its
-       * ack arrived before the connection that lost the text's. That is an
-       * answer, with a reason, and is not told as "not confirmed".
+       * A refusal can arrive before the text ack is lost. Preserve that
+       * reason instead of reporting uncertainty.
        */
       readonly followUpRefused: boolean;
       /** The host's refusal of the second frame. `null` unless refused. */
@@ -224,10 +189,8 @@ export type QueueEditSettlement =
       readonly hostCode: string | null;
     }
   /**
-   * The mirror of `partial`: the host refused the text and then took the
-   * second frame, which it handles on its own. The queued message kept its
-   * earlier text and was given the new settings, or steered, all the same -
-   * and the edited draft handed back says only that the edit was not saved.
+   * The host can apply settings or steer the original prompt even when
+   * it refuses the edited text. The returned draft alone cannot show this.
    */
   | {
       readonly kind: "follow_up_alone";
@@ -237,12 +200,10 @@ export type QueueEditSettlement =
       readonly requestedChanges: ReadonlyArray<string>;
     }
   /**
-   * An unanswered edit whose folders the host cannot be seen to hold: one that
-   * changed only the folders and the still-queued row does not show them, or
-   * one whose text is seen saved on a still-queued row that names a sent folder
-   * with another choice. Nothing can settle it: the text it would hand back is
-   * the row's own and would invite a duplicate send. The record is retired and
-   * the person is told once, with what became of the second frame.
+   * Folder-only edits need matching queued choices. Saved text can still
+   * leave folders uncertain if the row contradicts a sent choice. When
+   * settling that uncertainty here, report the follow-up outcome once
+   * and retire the record. Returning the same text risks a duplicate.
    */
   | {
       readonly kind: "workspace_unconfirmed";
@@ -298,16 +259,10 @@ export function withoutQueueEditRecord(
 }
 
 /**
- * Retire the returned records aimed at a row the host has just cancelled.
- *
- * A record whose text went back as unconfirmed is kept so that a later save
- * can be reported as a duplicate. An accepted cancel of its row ends that
- * watch with a fact rather than an absence: the host removed the row while it
- * was still queued, and it refuses an edit for a row it no longer holds, so
- * nothing can save or run that text from here on.
- *
- * Only returned records: one whose text is still in custody is owed its own
- * ack, which the host sends whether the cancel got there first or not.
+ * An accepted cancellation ends the duplicate watch for returned text.
+ * The host removed the queued row and can no longer save or run that edit.
+ * Keep unreturned drafts because the host still owes an edit ack even
+ * if the cancellation arrived first.
  */
 export function withoutReturnedQueueEditsForRow(
   records: QueueEditRecords,
@@ -324,15 +279,9 @@ export function withoutReturnedQueueEditsForRow(
 }
 
 /**
- * The records still holding a submission nothing else holds: every record
- * whose text has not been handed back. These are what a disposing session must
- * hand off and what an eviction must wait for.
- *
- * That includes one whose text the host has ALREADY saved while its second
- * frame is unanswered. The text is safe, but the submission is not: the
- * settings that were asked for and the annotation cards captured with it are
- * held by this record alone until that frame is accounted for, and a session
- * disposed in between would take them with it.
+ * Hand off unreturned records on disposal and defer eviction for them.
+ * Even after the text is saved, only the record may hold the requested
+ * settings and annotations until the second frame settles.
  */
 export function queueEditRecordsInCustody(
   records: QueueEditRecords,
@@ -360,14 +309,10 @@ interface SettledQueueEditRecord {
 }
 
 /**
- * What a record owes once an outcome has moved, and what is left of it.
- *
- * The text goes back as soon as its own frame is refused or left unconfirmed:
- * waiting on the second frame would hold the user's only copy behind an answer
- * that changes nothing about where the text belongs. The record survives that
- * hand-back - a refused one until the second frame is answered, so its refusal
- * is not narrated as a separate failure, and an unconfirmed one until the host
- * shows what it did.
+ * Return refused or unconfirmed text immediately. The second frame cannot
+ * decide who needs the only copy. Keep a refusal while the follow-up is
+ * pending to avoid a second failure notice. Watch unconfirmed edits for
+ * later host evidence.
  */
 function settleQueueEditRecord(
   record: QueueEditRecord,
@@ -437,13 +382,8 @@ function settleQueueEditRecord(
 }
 
 /**
- * What an answer to the second frame leaves of it.
- *
- * A refusal of a frame that asked the row to change nothing leaves nothing
- * unapplied - typically a text-only save whose row started between the two
- * frames, so the settings frame found no row. It is recorded as answered in
- * full, so no outcome downstream reports settings that "were not applied"
- * for a submission that asked for none.
+ * Treat a refused no-op as accepted. The row may have started between
+ * frames, but no settings change was requested or left unapplied.
  */
 function followUpOutcomeForAck(
   record: QueueEditRecord,
@@ -525,16 +465,10 @@ export interface QueueEditFollowUpReplacement {
 }
 
 /**
- * Settle the steer the confirm dialog has just answered.
- *
- * With a replacement frame, the record follows it as its second frame, pending
- * until that frame's own ack or a reconnect accounts for it: what the
- * submission asked for now rides on that frame alone. With none (a Cancel with
- * no settings to save), the steer is `answered`; a record whose text is
- * already saved is retired, and one whose text is still unanswered stays in
- * custody, since the refusal can arrive first and a later refusal of the text
- * must still hand it back. Unchanged for an action id that is no record's
- * refused steer.
+ * Only the matching confirmation can replace the steer. Track its
+ * replacement until an ack or reconnect accounts for that new frame.
+ * Cancel without settings needs no replacement. Retire a saved edit,
+ * but keep unanswered text so a later refusal can still return it.
  */
 export function answerQueueEditAwaitingConfirmation(
   records: QueueEditRecords,
@@ -603,16 +537,9 @@ function canonicalJson(value: unknown): string {
 }
 
 /**
- * Whether the host holds exactly the document this edit sent.
- *
- * A structural comparison, node for node and in order. The one thing it
- * normalises is how an image names its bytes: the frame carries them inline
- * when this host is not known to hold them, and the host stores them by hash,
- * so the document that comes back is never byte-identical to the one that left
- * even when the edit landed exactly. Everything else has to be the same -
- * including where each image sits and how many times it appears, because an
- * edit that only moves or repeats an image is still an edit. A document with
- * an image that names no hash matches nothing: there is no identity to compare.
+ * Compare document structure in order. Images can travel inline but are
+ * stored by hash. Compare their hashes in place so moves and repeats
+ * still count as edits. A missing hash on either side prevents a match.
  */
 export function queueEditContentMatches(
   sent: JsonContent,
@@ -679,15 +606,9 @@ export interface QueueEditFoldersBeneath {
 }
 
 /**
- * The folders an edit of a queued message changes: each one picked while the
- * row was being edited whose choice is not already what the row runs that
- * folder in - its own choice, or for a folder it does not name, what lies
- * `beneath`. `null` when there are none, which the frame reads as "workspace
- * unchanged".
- *
- * A pick that only returns a folder to that choice is no change, and sending
- * it would still give the row a choice of its own for nothing - a row with one
- * cannot join a running turn.
+ * Compare picks against the row's own choice, then the chat's owed
+ * request, then the binding. Send only changes, or null for unchanged.
+ * Even a redundant explicit choice prevents joining a running turn.
  */
 export function queueEditWorktreeIntent(
   picked: WorktreeIntent | null,
@@ -786,10 +707,8 @@ function sameFolderChoice(
 export interface QueueEditEvidence {
   readonly queue: OpenChatQueueState;
   /**
-   * The transcript messages whose bodies this client holds. Never the whole
-   * story: a windowed transcript holds only its loaded rows, and on any line a
-   * row can leave the queue a frame before the message it became arrives. So
-   * a message that is not here is not evidence of anything.
+   * Missing bodies prove nothing. They may be outside the loaded window
+   * or arrive a frame after their row leaves the queue.
    */
   readonly messages: ReadonlyArray<OpenMessage>;
   readonly settingsEqual: (a: ChatRunSettings, b: ChatRunSettings) => boolean;
@@ -806,28 +725,15 @@ export interface QueueEditEvidence {
 type QueueEditVerdict = "applied" | "not_applied" | "unknown" | "unconfirmable";
 
 /**
- * Whether the host saved the edit, as far as it can be SEEN.
+ * Text and folders commit together. Matching changed text on the row or
+ * resulting message confirms both unless the queued row contradicts a
+ * sent folder. For already returned text the duplicate warning takes
+ * priority over that conflict. Folder-only edits need folder evidence.
  *
- * An edit that changed the text is settled by the text, folders and all: the
- * host commits both in one step. The one exception is a text seen saved on a
- * still-queued row that names a sent folder with another choice, which is
- * `unconfirmable` - unless that text was already handed back, where the notice
- * that the copy is a duplicate is the one that matters. An edit that changed
- * only the folders is settled by {@link folderEditVerdict}.
- *
- * - The edited document on the row, or on the message the row became: applied.
- * - The message the row became, holding something else: not applied. The host
- *   refuses an edit to a prompt that has started, so nothing can change it now.
- *   Only when BOTH documents can be compared: one carrying an image with no
- *   hash (a sent document that went out with the bytes inline, or a held one
- *   that names none) has nothing to compare by, and a comparison that cannot
- *   be made is not a mismatch.
- * - Anything else is unknown, and stays unknown until one of the two above is
- *   seen. A row still showing other text may be about to change (the host
- *   finishes a handler it had already started when the connection dropped). A
- *   row that is gone with no message in hand may be a body not loaded, or a
- *   message one frame behind the queue change that removed the row. Absence is
- *   never read as an answer.
+ * The queued row may still change after disconnect. Once it leaves,
+ * different comparable content on the resulting user message proves
+ * failure because started prompts reject edits. A missing message or
+ * incomparable images leave the text outcome unknown.
  */
 function queueEditVerdict(
   record: QueueEditRecord,
@@ -865,12 +771,7 @@ function textEditVerdict(
     if (queueEditContentMatches(record.wireContent, message.message.content)) {
       return "applied";
     }
-    // A document that went out with an image inline names no hash for it (the
-    // bytes travel in the hash's place), so it can match nothing the host
-    // holds; a held document with an image that names no hash can be matched
-    // by nothing either. Failing to match is then no evidence that the prompt
-    // ran as something else: it stays unknown, and is never told as "not
-    // saved".
+    // Inline bytes can replace a hash. Missing hashes cannot prove a mismatch.
     return everyImageIsHashed(record.wireContent) &&
       everyImageIsHashed(message.message.content)
       ? "not_applied"
@@ -912,17 +813,9 @@ function rowContradictsSentFolders(
 }
 
 /**
- * Whether the host can be SEEN to hold what the second frame asked for. Only a
- * still-queued row can show it: the settings and account it carries, or a
- * steer the host has taken. A row that is merely paused shows nothing.
- *
- * The row is read FIRST, ahead of what this client believed at dispatch. A
- * save that looked like a no-op then (the row already held those settings) is
- * not one if the row now shows others - another device changed them in
- * between - and saying "applied" over a row that visibly disagrees would be
- * the one claim this accounting exists not to make. Only once the row is gone,
- * and with it anything that could contradict, does that dispatch-time fact
- * stand: the submission asked the row to change nothing.
+ * Trust the current row's settings and account or evidence of a steer.
+ * Paused status alone proves nothing. Another device may have changed
+ * the row, so rely on a dispatch-time no-op only once the row is gone.
  */
 function followUpShownApplied(
   record: QueueEditRecord,
@@ -1025,11 +918,9 @@ function accountForUnconfirmedRecord(
     };
   }
   const edit = editOutcomeForVerdict(record.edit, verdict);
-  // Kept whatever the text's own state: the row can show the settings or the
-  // steer while it still holds the earlier text, and that row is gone by the
-  // time a transcript message settles the text. Evidence dropped here could
-  // not be read again, and a prompt that then ran with its earlier text would
-  // be settled with nothing said about the second frame having gone ahead.
+  // Preserve follow-up evidence even while the text is unresolved.
+  // The row may show new settings or a steer with old text, then vanish
+  // before the transcript shows which text ran.
   if (edit === record.edit && followUp === record.followUp) {
     return settleQueueEditRecord(record, UNCONFIRMED_RETURN);
   }
@@ -1060,19 +951,11 @@ function editOutcomeForVerdict(
 }
 
 /**
- * Account for the records no ack can answer any more, from what the host
- * shows.
- *
- * Called with the ids a reconnect is about to sweep, BEFORE they are dropped:
- * a frame dispatched on an earlier connection will never be acked, so it
- * becomes `unconfirmed` here. Called again, with no swept ids, whenever the
- * host shows something new - a queue change, a later snapshot, a transcript
- * body arriving - so a record left unconfirmed is settled by the first
- * evidence that can settle it. A frame still pending on the current connection
- * is never touched: its ack can still arrive, and a snapshot not showing its
- * effect yet proves nothing about it.
- *
- * Nothing here ever re-sends.
+ * Pass swept IDs before dropping them on reconnect. Those pending frames
+ * can no longer receive acks. Check unconfirmed frames against the queue,
+ * snapshots and loaded bodies, calling again without IDs as evidence arrives.
+ * Leave live pending frames for their acks because a snapshot can predate
+ * the change. Never resend here.
  */
 export function accountForQueueEdits(input: {
   readonly records: QueueEditRecords;
@@ -1126,10 +1009,8 @@ function withSweptFramesUnconfirmed(
 /** What a queued row's own control is doing while its frame is unanswered. */
 export type QueueItemInFlight = "saving" | "requesting_steer" | "cancelling";
 
-// `queueCancel` is listed for completeness of the derivation, but the chat tile
-// never draws it: a row whose cancel is pending is hidden outright
-// (`projectQueueWithPendingCancellations`) and comes back if the host refuses.
-// "Cancelling" is therefore what an aborted steer shows, on a row that stays.
+// Pending queueCancel hides the row until refusal, so the chat tile shows
+// Cancelling for an aborted steer whose row stays visible.
 const IN_FLIGHT_BY_ACTION: Partial<
   Record<PendingChatAction["action"], QueueItemInFlight>
 > = {
@@ -1142,12 +1023,9 @@ const IN_FLIGHT_BY_ACTION: Partial<
 };
 
 /**
- * The rows with a mutation the host has not answered, and what each is doing.
- *
- * Derived from the pending actions themselves, so it clears on exactly the
- * events that clear them: the ack, or the reconnect sweep. A steer outranks a
- * save on one row because a save-and-steer submission dispatches both, and the
- * steer is the half still to be decided.
+ * Derive display state from pending actions so acks and reconnect sweeps
+ * clear it. A steer takes priority over a simultaneous save because a
+ * save-and-steer submits both and the steer still needs a decision.
  */
 export function queueItemsInFlight(
   pendingActions: Readonly<Record<string, PendingChatAction>>,

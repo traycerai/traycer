@@ -248,24 +248,30 @@ async function expectDialogButtonReachable(
 ): Promise<void> {
   await expect(dialog).toBeVisible();
   await expect(button).toBeVisible();
+  await expect(button).toBeEnabled();
   const state = await button.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const target = document.elementFromPoint(
       bounds.left + bounds.width / 2,
       bounds.top + bounds.height / 2,
     );
-    const dialogElement = element.closest<HTMLElement>(
-      '[role="dialog"], [role="alertdialog"]',
-    );
+    const dialogBounds = element
+      .closest('[role="dialog"], [role="alertdialog"]')
+      ?.getBoundingClientRect();
     return {
       hasInertAncestor: element.closest("[inert]") !== null,
-      hitInsideDialog:
-        dialogElement !== null &&
-        target !== null &&
-        dialogElement.contains(target),
+      insideDialog:
+        dialogBounds !== undefined &&
+        bounds.left >= dialogBounds.left &&
+        bounds.right <= dialogBounds.right,
+      hit: target !== null && element.contains(target),
     };
   });
-  expect(state).toEqual({ hasInertAncestor: false, hitInsideDialog: true });
+  expect(state).toEqual({
+    hasInertAncestor: false,
+    insideDialog: true,
+    hit: true,
+  });
 }
 
 async function deleteRequests(page: Page): Promise<string[][]> {
@@ -326,8 +332,9 @@ test.describe("phone drawer task row menu", () => {
       const { menu } = await openTaskMenuByHold(
         page,
         page.getByTestId("mobile-nav-drawer"),
-        "fixture-history-3",
-        "Recent 1 · Delta migration",
+        // The full menu needs a cloud task with a worktree on this computer.
+        "fixture-history-6",
+        "Recent 4 · Launch notes",
       );
       expect(await menuEntryNames(menu)).toEqual([
         "Rename",
@@ -335,6 +342,7 @@ test.describe("phone drawer task row menu", () => {
         "Move to…",
         "Task",
         "Factory",
+        "Spending limit",
         "Labels",
         "Sweep Worktrees…",
         "Delete",
@@ -770,9 +778,19 @@ test.describe("phone drawer task row menu", () => {
         await tapEnteringNoticeButton(notice, reviewButton);
 
         const reviewDialog = page.getByTestId("sweep-worktrees-dialog");
-        const reviewConfirm = reviewDialog.getByTestId(
-          "sweep-worktrees-confirm",
-        );
+        // The dialog opens on its first step for a moment, whose button has the
+        // same test id and is gone once the review replaces it.
+        const reviewConfirm = reviewDialog.getByRole("button", {
+          name: "Confirm and remove 1 worktree",
+        });
+        await expectDialogButtonReachable(reviewDialog, reviewConfirm);
+
+        // The narrowest phone with the largest interface text.
+        await page.setViewportSize({ width: 320, height: 568 });
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = "20px";
+        });
+        await nextFrames(page, 2);
         await expectDialogButtonReachable(reviewDialog, reviewConfirm);
       });
     }

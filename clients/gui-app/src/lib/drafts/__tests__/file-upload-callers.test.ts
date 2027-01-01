@@ -44,6 +44,7 @@ const DRAFT_BLOB_SENDERS = [
   "hooks/epic/use-epic-chat-mutations.ts", // A sent message's images.
   "hooks/epic/use-epic-create-mutation.ts", // A new chat's images.
   "lib/composer/attachments-by-hash.ts", // Images a send names by hash.
+  "lib/drafts/cloud-draft-copy-sync.ts", // A draft's web backup images.
   "lib/drafts/draft-blob-transport.ts", // The uploads themselves.
   "lib/drafts/draft-inventory-actions.ts", // A draft restored from the list.
   "lib/drafts/draft-mirror-coordinator.ts", // A saved draft's images.

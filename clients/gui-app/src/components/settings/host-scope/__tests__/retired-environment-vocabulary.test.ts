@@ -192,7 +192,6 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/host-scope/host-choice-list.tsx",
     texts: ["Local"],
   },
-  // Approved Round 3 Environments UX prototype copy for Local environments.
   // "Individual" is the kind line under Personal, as "Team" is under a team.
   {
     file: "components/settings/environment/environment-sidebar-switcher.tsx",
@@ -211,16 +210,23 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
     file: "components/settings/panels/host-overview-panel.tsx",
     texts: ["Local"],
   },
-  // Approved Environments UX prototype copy: the model-provider source column
-  // names a source that lives on the computer.
+  // The Environment row's value under the host's own name, where Personal and a
+  // team's name also stand alone, so the row keeps to one line.
+  {
+    file: "components/settings/panels/host-overview-settings-card.tsx",
+    texts: ["Local"],
+  },
+  {
+    file: "components/settings/hosts/tabs/host-overview-main-tab.tsx",
+    texts: ["Local"],
+  },
+  // Model-provider source column for a source that lives on the computer.
   {
     file: "components/settings/environment/cloud-model-providers-section.tsx",
     texts: ["Local"],
   },
-  // Approved Environments UX prototype copy for the Move: the computer's
-  // "Local" chip and "Keep <name> local" on the upgrade card, the "Local"
-  // destination ("<name>'s own settings") in the picker, and "Move <name> to
-  // Local" in the review.
+  // Move copy: the computer's "Local" chip and "Keep <name> local" upgrade
+  // action, the "Local" picker destination, and "Move <name> to Local".
   {
     file: "components/settings/move/one-plan/local-upgrade-card.tsx",
     texts: ["Local", "local"],
@@ -231,6 +237,11 @@ const ALLOWED_COPY: ReadonlyArray<VocabularyAllowance> = [
   },
   {
     file: "components/settings/move/one-plan/move-review-model.ts",
+    texts: ["Local"],
+  },
+  // The approved claim dialog offers Local alongside Personal as a destination.
+  {
+    file: "components/settings/team/team-computer-claim-dialog.tsx",
     texts: ["Local"],
   },
 ];

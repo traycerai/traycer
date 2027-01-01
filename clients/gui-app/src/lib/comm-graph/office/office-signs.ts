@@ -4,16 +4,11 @@
  * A sign is placed by the plan and read at the cursor, which is why it cannot
  * live in either alone: `layout.signs` knows the tile and the owner, and only
  * the renderer knows who exists right now and what they are called. This module
- * is the join, kept pure and out of the component so the rule can be tested
- * without a canvas - and so a view's own regression can call the real resolver
- * rather than a copy of it.
- *
- * Four things happen here that used to be scattered through the draw calls:
+ * stays pure so views can test the resolver without a canvas.
  *
  * - **Projection.** An anchor is the sign's tile PUT THROUGH the view's
  *   projector. Raw `tile.col * OFFICE_TILE` is right only for a view whose
- *   projector is the identity, which every view was until Campus and City;
- *   on those two, every plate rendered off its own cabin.
+ *   projector is the identity.
  * - **Semantic zoom.** Overview draws no lettering at all: a two-tile board is
  *   five screen pixels there and the plate its text needs is wider than the
  *   room it names.
@@ -57,13 +52,8 @@ import type { OfficeProjector } from "@/lib/comm-graph/office/views/office-view"
  * there to land on.
  *
  * `floating` is lettering alone, hung in the air just above the room it names.
- * It exists because THREE QUARTERS of the civic rooms are `enclosure: "open"`
- * - a plaza ward, a row of waiting chairs, a reception counter - and an open
- * room has no wall for a board to hang on. Hanging one anyway put it on the
- * room's own first row, which is the row the room is FURNISHED along: the
- * Dispensary's board stood in a bed and hid the agent lying in it, the waiting
- * room's took a chair, and the front desk's collected the name tag of whoever
- * was standing at the counter. A room label belongs over the room, not in it.
+ * Open rooms have no wall. A board on the furnished first row would hide
+ * furniture and agents.
  *
  * A floating mount CARRIES ITS OWN CLEARANCE rather than leaving the renderer
  * to infer one from the anchor, because the two are not the same point and the
@@ -139,14 +129,8 @@ export interface OfficeFloorSignToDraw {
  *
  * Supplied by the renderer, because only the renderer has the font: the plate
  * is set in a bold tracked-out monospace it owns, and a character count is not
- * a width - a six-tile board is ninety-six pixels across and its full count
- * reading measured nearly three hundred, so every one of them overflowed the
- * room it was naming while a character budget said it fit.
- *
- * A board is the one sign whose text is a SUMMARY rather than a name, so it
- * can be said at several lengths and the widest that fits is the one to use.
- * Names cannot do this - "Platform" abbreviated is not a name any more - so
- * they keep the ellipsis they have always had.
+ * a width. Boards take the first summary that fits or the last if none
+ * fits. The renderer can ellipsize names that lose meaning if abbreviated.
  */
 export type OfficePlateMeasure = (text: string) => number;
 
@@ -161,11 +145,7 @@ export type OfficePlateMeasure = (text: string) => number;
  * cut: the ladder and the budget have to agree, and the ladder is the half
  * that can shorten a reading without lying about it.
  *
- * These are the renderer's own two numbers, and the threshold between them is
- * its own: a plate narrower than two tiles gets the smaller budget. They live
- * here because the fit is decided here, and the renderer reads them from here
- * rather than keeping a second copy - one number in two files is the same
- * disagreement in slower motion.
+ * Share the renderer's limits, including the smaller budget below two tiles.
  */
 export const OFFICE_SIGN_PLATE_MAX_CHARS = 12;
 export const OFFICE_SIGN_NARROW_PLATE_MAX_CHARS = 10;
@@ -180,11 +160,8 @@ function plateMaxChars(widthTiles: number): number {
 /**
  * THE FACE A PLATE IS SET IN, declared here rather than in the renderer.
  *
- * The resolver decides a board's reading by measuring it, so the typography
- * that decides the measurement belongs beside the rule that consumes it -
- * otherwise the two drift and the ladder is picked in a face the plate is not
- * drawn in. The renderer still owns the drawing; it reads these to set the
- * context up, and `signPlateMeasure` is the only thing that measures.
+ * Measure and draw in the same face so a reading that fits here also fits
+ * on the canvas.
  *
  * The tracking is part of the width. `ctx.letterSpacing` is applied by
  * `measureText` as well as by `fillText`, so a model of this face that leaves
@@ -196,13 +173,8 @@ export const OFFICE_SIGN_PADDING_X = 4;
 /**
  * The plate's own padding ABOVE and BELOW its letters.
  *
- * Here beside the horizontal one rather than in the renderer, for the same
- * reason: a plate's BOX - not only its width - is read by things that are not
- * the code that paints it. The frame's shared occupancy set reserves it, and
- * the suite that pins "no two readings on the same pixels" reconstructs it
- * from the recorded calls; a private copy in any of the three is a copy that
- * drifts, and the drift would be labels declared clear of each other by one
- * number and drawn overlapping by another.
+ * Drawing, occupancy checks and overlap tests must agree on the plate's
+ * full box, including its padding.
  */
 export const OFFICE_SIGN_PADDING_Y = 2;
 export const OFFICE_SIGN_LETTER_SPACING_EM = 0.08;
@@ -326,12 +298,8 @@ interface FitRequest {
 /**
  * The widest rendering that fits, or `null` when none of them does.
  *
- * The one scan in this module: a board comes down its ladder here and so does
- * a plate, because "widest that fits" is the same question about the same
- * measured face and two copies of it would drift the moment one of them was
- * taught something. What differs is the ANSWER TO NOTHING FITTING - a board
- * says how many there are all the same, a plate is dropped - so that choice is
- * left to the two callers rather than decided here.
+ * Callers handle overflow differently. Boards fall back to counts and
+ * uncounted plates can disappear.
  */
 function firstThatFits(args: FitRequest): string | null {
   const { available, measure, renderings } = args;
@@ -350,14 +318,6 @@ function widestThatFits(args: FitRequest): string {
  * One name at two lengths, widest first: as written, then its first word. A
  * name is shortened rather than dropped, because the board exists to say WHO
  * needs the lead and half a roster does not say it.
- *
- * A ONE-WORD NAME HAS NOWHERE TO GO, and that is now allowed. There used to be
- * a third rung - the name's initials - so that five one-word names had
- * something narrower to fall to than the 213px "Alpha Beta Gamma Delta
- * Epsilon" they otherwise measured. What falls out of a board too narrow for
- * first names is the ROSTER'S COUNTS (see `hqBoardText`), which every board
- * can say at every width, so a name that cannot shorten now simply loses its
- * rung to the next one down instead of being lettered away to "A".
  */
 function nameRungs(name: string): readonly [string, string] {
   const words = name.split(" ").filter((word) => word !== "");
@@ -451,12 +411,8 @@ export function officePlateRungs(label: string): ReadonlyArray<string> {
  * THE WIDEST READING OF A PLATE THAT FITS THE TILES IT NAMES, or `null` when
  * even the narrowest overflows them.
  *
- * The width budget is the sign's own span through the camera - the same
- * arithmetic a board's width uses - because a plate is drawn at a fixed face
- * whatever the zoom while the room under it shrinks with the camera: the
- * twelve characters that sit comfortably over three desks at close-up are
- * half as wide again as the pod they name at office zoom, which is how two
- * neighbouring plates came to paint over each other.
+ * The font stays fixed as the camera shrinks the room. Fit the text to its
+ * projected span to avoid covering neighbouring plates.
  *
  * `null` is a real answer, not a failure: a plate whose narrowest reading is
  * still wider than its room is dropped rather than drawn over the room next
@@ -511,22 +467,9 @@ export function compareHeat(
  *
  * HQ overlooks the whole office, and "who needs me" is what its board is for -
  * a count of idle agents is the one thing a lead standing there does not need.
- * All five are listed whatever the width: an omitted name is an agent the
- * board failed to raise, which is worse than an abbreviated one.
- *
- * BELOW THE FIRST NAMES IT STOPS LETTERING. The ladder used to carry on into
- * initials - " · "-joined, then spaced, then run together - and a real HQ
- * board is eight tiles, which at office zoom is about 118px: five names never
- * fit there, so those were the rungs the office's own zoom always landed on.
- * The live sitting read `R R R R R` off the top storey of the Building, which
- * names nobody, and at that size looks like a rendering fault rather than a
- * summary. So the names hand over to the roster COUNTS the other boards
- * already use - the same reading, over the same roster, that a `board` would
- * give - which is a true statement about the room at every width.
- *
- * The board is not dropped below close-up instead. The top storey is where the
- * eye lands first, and a board that vanishes at the office's own zoom reads as
- * broken art; one that counts reads as a summary.
+ * Shorten all selected names together so nobody gets left out. If even first
+ * names overflow, initials can be ambiguous. Counts for the whole roster keep
+ * the prominent top-storey board useful instead of leaving it blank.
  */
 function hqBoardText(args: {
   readonly agentIds: ReadonlyArray<string>;
@@ -557,16 +500,9 @@ function hqBoardText(args: {
   // does over the same ids. Counting only the five would make the board's
   // narrow readings disagree with its wide ones about who is on it.
   const counts = boardRenderings(countRoster(agentIds, statusById));
-  // Nobody is named yet at this cursor: the board falls back to counting,
-  // which is a true statement about the room rather than an empty plate.
   if (named.length === 0) {
     return widestThatFits({ renderings: counts, available, measure });
   }
-  // EVERY ENTRY, AT WHATEVER LENGTH FITS. The two name rungs shorten all five
-  // together - written, then first names - so a narrow board says less about
-  // each agent and never fewer of them. Narrower than that it says nothing
-  // about them at all and counts the room instead, down the same tail any
-  // board ends on.
   const rungs = named.map(nameRungs);
   const renderings = [
     rungs.map((rung) => rung[0]).join(" · "),
@@ -617,27 +553,14 @@ export function officeBoardText(args: {
 
 // ---- A civic room's sign -------------------------------------------- //
 //
-// The one sign that says what is INSIDE the room it names, which is why it is
-// resolved here beside the boards rather than written by a plan: `Infirmary`
-// is a plan fact, `3 of 4` is a fact about right now, and a counter baked into
-// the lettering at plan time is a number that stops being true on the next
-// sync.
+// Resolve occupancy at the cursor. A plan knows the room name, but a count
+// baked into the plan goes stale on the next sync.
 
 /**
  * The band from which a civic sign carries its counter.
  *
- * OFFICE ZOOM, and it used to be close-up. The argument for holding it back
- * was that "the plate is already competing with every amenity sign on the
- * storey" - which was true, and is what {@link officeSignLetteredAt} has now
- * removed: at office zoom the amenity signs are gone, so the pixels the
- * counter needs are pixels nothing else is using.
- *
- * That trade has to go this way round rather than the other. A civic sign with
- * no counter on it says `FRONT DESK` - a fact about the floor plan that was
- * equally true last week - and exactly that reading was named
- * twice: "too prominent and not adding value". The counter is the whole of
- * what a ward's sign is worth at a glance, so the band that draws the sign and
- * the band that draws its number are now the same band by construction.
+ * At office zoom, hiding amenity labels leaves space for live counts.
+ * A room name alone tells the reader nothing about current occupancy.
  */
 const OFFICE_SIGN_COUNTER_LOD: OfficeLod = 1;
 
@@ -654,18 +577,8 @@ const OFFICE_FIXTURE_LETTERING_LOD: OfficeLod = 2;
  * the beds that are taken. `CAFETERIA`, `SOLO DESKS` and `FRONT DESK` say the
  * same thing they said on the first frame and will say on the last.
  *
- * This is four complaints rather than one: the
- * amenity plates were "too prominent", "repetitive" ( `SOLO DESKS` once per
- * storey down a tower), "not adding value", and - the one that settles it -
- * "the labels completely cover the artwork". A plate is drawn at a fixed face
- * whatever the zoom, so the further out the camera goes the more of the floor
- * each one hides; the band where the art is worth looking at is precisely the
- * band where the lettering costs the most.
- *
- * NOT A LIST OF VIEWS, and deliberately. Every view puts amenity names on its
- * floor, so a rule written about Towers and Campus would be re-discovered by
- * the next view to land. The two inputs are the sign's own kind and whether it
- * names somebody - both facts the plan already carries.
+ * Fixed-size labels hide more of the floor as the camera zooms out.
+ * Apply the same rule across views so new layouts also protect the artwork.
  *
  * READ THIS AS "DRAWN AT", NOT ONLY "LETTERED AT". A `false` here withholds
  * the sign's whole ENTRY, and the renderer hangs the board sprite off the same
@@ -692,7 +605,6 @@ export function officeSignLetteredAt(args: {
   if (lod === 0) return false;
   if (lod >= OFFICE_FIXTURE_LETTERING_LOD) return true;
   switch (sign.kind) {
-    // Counts, and they move.
     case "board":
     case "hq-board":
       return true;
@@ -702,17 +614,12 @@ export function officeSignLetteredAt(args: {
       return true;
     case "civic":
       return reports;
-    // A cabin sign, a pod plate: lettered at office zoom when it names a
-    // person, silent when it names the furniture. `ownerAgentId` is what the
-    // plan sets for a room with a lead and leaves `null` for a solo pod, whose
-    // written plate (`Solo desks`, `Bullpen · 9 live solos`) is the repetition
-    // the feedback pointed at - and whose count the BOARD beside it still
-    // carries at this band.
+    // At office zoom a solo plate needs its own count to stay visible.
+    // An adjacent board, if present, reports its count independently.
     case "room":
     case "pod":
     case "plate":
       return reports || sign.ownerAgentId !== null;
-    // An amenity: the cafeteria is a cafeteria at every zoom.
     case "area":
       return false;
   }
@@ -728,15 +635,7 @@ export function officeSignLetteredAt(args: {
  */
 export const OFFICE_SIREN_FRAME_MS = 250;
 
-/**
- * WHAT A SIGN NEEDS TO KNOW ABOUT TIME, which is one sign's whole reason for
- * asking: the office's own animation clock, and whether the person watching
- * asked for less motion.
- *
- * The two travel together because neither is any use to a sign alone - a clock
- * with no preference beside it would blink at a reader who asked it not to,
- * and a preference with no clock could not blink at all.
- */
+/** Pair the clock with the motion preference to avoid unwanted flashing. */
 export interface OfficeSignClock {
   /** The scene's animation clock (`OfficeScene.animationClockMs`). */
   readonly nowMs: number;
@@ -785,15 +684,9 @@ function civicCounterOf(
  * ONE CIVIC SIGN AT TWO LENGTHS, widest first: the room and its count, then
  * the room alone.
  *
- * **THE WORD IS THE FLOOR.** A civic sign is never dropped and never comes
- * down to a glyph: a room's name is the one thing on it that is true at every
- * width, and a civic room is an AREA - every `area` plate on a Floor storey
- * already says `CAFETERIA` across two tiles of wall and overflows them without
- * anybody minding. What a plate is dropped for is two POD plates overprinting
- * each other in a dense row, which a ward and a lounge two columns apart are
- * not. So the COUNTER is the only rung that gives way, and the help desk - two
- * tiles of counter row, `Front desk` at 76 px against 51 at close-up - reads
- * its own name rather than `…` at every zoom in every view.
+ * **THE WORD IS THE FLOOR.** When fitting a civic sign, keep its name
+ * even if it overflows the tiles. Civic rooms have more space around
+ * them than dense pod rows, so only the counter gives way.
  */
 function civicRungs(
   name: string,
@@ -823,14 +716,9 @@ export interface OfficeCivicSignReading {
  * without a camera around it, and a view's own regression should be able to
  * call the real resolver rather than a copy of it.
  *
- * NO CHARACTER BUDGET, and that is deliberate rather than an oversight. The
- * budget on a NAME plate (`plateMaxChars`) exists to keep the ladder in step
- * with the renderer's own ellipsis - it cuts a name-bearing plate to twelve
- * characters after the reading has been chosen, so a rung longer than that
- * would come out as `BULLPEN · 9…`. A civic sign is a SUMMARY, like a board:
- * the renderer draws it as chosen and truncates nothing, so the only budget
- * that applies to it is the one the room's own tiles impose. Move one half and
- * the other has to move with it; they are `signPlateText`'s two branches.
+ * Keep this in sync with `signPlateText`. The renderer draws civic summaries
+ * without an ellipsis. Fit a candidate counter by width alone once the
+ * zoom level and seat count allow it.
  */
 export function officeCivicSignText(args: {
   readonly room: OfficeCivicRoom;
@@ -866,13 +754,6 @@ export function officeCivicSignText(args: {
  * This is derived from the room and its storey rather than from a table of
  * view names, so a later view that plans a ward on a roadless floor lights up
  * without a line of code here.
- *
- * The clock is the scene's, and the cadence is the vehicles' (250 ms), so the
- * light in the amphitheatre and the light on the road read as the same alarm.
- * An empty ward rests on the dark frame: nothing is happening, and a lamp
- * going round over an empty bed would be an alarm about nobody. Under reduced
- * motion the lit frame is HELD instead of alternating - see the frame
- * constants for why it is the lit one and not the dark.
  */
 function sirenFrameOf(args: {
   readonly room: OfficeCivicRoom;
@@ -918,11 +799,8 @@ function civicPlacements(
  * ONE CIVIC SIGN, resolved and banded, or `null` where this band does not
  * letter it.
  *
- * Lifted out of {@link officeSignsToDraw}'s loop rather than inlined with the
- * other kinds, because it is the only one whose BAND depends on its own
- * reading: `reports` is not known until the counter has been fitted to the
- * room, so the resolve has to happen before the gate and the gate cannot be
- * the loop's usual one-liner.
+ * Fit the counter before testing visibility. Only a counter that fits
+ * contributes to `reports`.
  */
 function civicSignToDraw(args: {
   readonly sign: OfficeSign;
@@ -963,9 +841,6 @@ function civicSignToDraw(args: {
   });
   // A BEACON IS A REPORT, and it hangs off this plate's own top edge - so a
   // ward whose counter did not fit is still lettered when it carries one.
-  // Dropping the plate here would take the lamp with it, and on a roadless
-  // floor that lamp is the whole of the alarm: Mission control has no
-  // street for an ambulance to come down.
   if (
     sirenFrame === null &&
     !officeSignLetteredAt({ sign, lod, reports: reading.reports })
@@ -975,19 +850,11 @@ function civicSignToDraw(args: {
   return {
     sign,
     text: reading.text,
-    // A room is not somebody's, so there is no role to letter under it.
     subtext: null,
     anchor,
     sirenFrame,
-    // THE ROOM'S OWN ENCLOSURE DECIDES, because the board needs a wall and
-    // only a walled room has one. See {@link OfficeSignMount} for what an
-    // open room's board was landing on instead.
-    //
-    // THE CLEARANCE IS THE ROOM'S FIRST ROW, NOT THE SIGN'S TILE. Taken at the
-    // sign's own column, because that is the column the plate is drawn in -
-    // two of the four help desks letter from a tile outside their box
-    // entirely - and `min`'d with the anchor so a sign the plan already hung
-    // above its room is not dragged back down onto it.
+    // Project the first row at the sign's column, which can be outside the
+    // room at a help desk. Preserve an anchor already above that row.
     mount:
       placed.room.enclosure === "walled"
         ? WALL_MOUNT
@@ -1096,11 +963,7 @@ export function officeSignsToDraw(args: {
     // lettered here gets no entry at all, and the renderer draws a sign's
     // board sprite off the same entries it draws the text off - so an amenity
     // plate withheld at office zoom takes its plaque with it and both come
-    // back together at close-up. That is the intent rather than a side
-    // effect: the feedback this band rule answers is "the labels completely
-    // cover the artwork", and a BLANK plaque covers exactly as much of it as
-    // a lettered one. Leaving the board behind would answer the complaint by
-    // deleting the only part of the sign that was doing any work.
+    // back together at close-up. A blank plaque hides just as much artwork.
     if (!officeSignLetteredAt({ sign, lod, reports: count !== null })) continue;
     if (sign.kind === "board" || sign.kind === "hq-board") {
       const text = officeBoardText({
@@ -1151,10 +1014,6 @@ export function officeSignsToDraw(args: {
  * EVERY SIGN THAT IS NEITHER A BOARD NOR A CIVIC ROOM: a cabin's sign, a pod's
  * plate, an amenity's name, a host's floor. `null` where it has nothing it can
  * say in the room it names.
- *
- * Lifted out of {@link officeSignsToDraw}'s loop for the same reason
- * {@link civicSignToDraw} is - the loop is a three-way dispatch and each arm is
- * a paragraph - and this is the arm with the ladder in it.
  */
 function nameSignToDraw(args: {
   readonly sign: OfficeSign;
@@ -1186,9 +1045,7 @@ function nameSignToDraw(args: {
   const text = signTextOf({ sign, owner, nameById, hostNameById });
   if (text === "") return null;
   const rungs = plateRungsFor(sign, text);
-  // A sign that names no ladder is drawn as written, which is every sign on
-  // every view but the two oblique ones: their plates are the only lettering
-  // whose room is narrow enough for the reading to have to give way.
+  // Without a ladder, use the resolved text as written.
   if (rungs === null) return wallSign(sign, text, anchor);
   const fitted = officePlateTextThatFits({
     rungs: count === null ? rungs : countedRungs(rungs, count),
@@ -1252,16 +1109,11 @@ function plateRungsFor(
  * question being asked too often:
  *
  * - **One host, no label.** With a single host the office IS the epic and a
- *   sign over it labels the obvious. This is the old `floors.length <= 1`
- *   guard, restated about hosts: a thousand agents on one machine stack into
- *   twenty-one storeys, which is one host and was twenty-one `Unattributed`s.
+ *   sign labels the obvious, even when the host spans several storeys.
  * - **A stack names itself at its foot.** Where a host holds several floors
  *   they are the storeys of one building, and the plan already puts a `host`
  *   sign across its ground row - so a label over every stairwell repeats that
  *   name down the whole tower. The foot sign is the one that carries it.
- *
- * What is left is the case this was written for: one floor per host, which is
- * every host on Floor, Campus and City. Those are unaffected.
  */
 export function officeFloorSignsToDraw(args: {
   readonly floors: ReadonlyArray<OfficeFloor>;
@@ -1307,12 +1159,6 @@ export function officeSignCenterX(sign: OfficeSignToDraw): number {
 }
 
 // ---- A seated agent's name tag -------------------------------------- //
-//
-// Everything below is the NAME TAG's own fit, and it deliberately shares
-// nothing with the plate ladder above but `officePlateWidthPx`. A tag is a
-// person's name over a box the plan sized; a plate is a room's lettering. The
-// two rules look alike and disagree about every interesting case, so they are
-// kept apart rather than parameterised into one.
 
 /**
  * HOW MANY CHARACTERS HAVE TO SURVIVE IN FRONT OF AN ELLIPSIS for a clipped
@@ -1355,11 +1201,8 @@ function tagInitials(name: string): string {
  * THE WIDEST READING OF A SEATED AGENT'S NAME TAG THAT FITS ITS SEAT, or
  * `null` when nothing readable does.
  *
- * A cubby is ONE tile wide and a truncated name is fourteen characters, so a
- * dense row used to print its occupants over each other while every name in it
- * was individually correct. Fitting each tag to its OWN seat is what makes two
- * neighbours disjoint with no neighbour search and nothing measured against
- * the row.
+ * Fitting each name to its own seat keeps adjacent tags disjoint even in
+ * one-tile cubbies, without measuring neighbours.
  *
  * This is not {@link officePlateTextThatFits}, and the difference is in both
  * halves. A plate gives up a name's trailing parts, which reads `team-4` for
@@ -1367,14 +1210,10 @@ function tagInitials(name: string): string {
  * reading out of the renderer's own ellipsis, where a tag REACHES for that
  * ellipsis as its second rung.
  *
- * The rungs, widest first:
- *
- * 1. as the scene wrote it (already cut to `MAX_LABEL_CHARS`);
- * 2. clipped to the budget with an ellipsis, while at least
- *    {@link NAME_TAG_MIN_CLIPPED_CHARS} characters survive in front of it;
- * 3. its first word, where the name has more than one;
- * 4. its initials, where there are at least two of them;
- * 5. nothing.
+ * Try (1) the scene name (limited by `OFFICE_MAX_LABEL_CHARS`), then (2) an
+ * ellipsis after at least {@link NAME_TAG_MIN_CLIPPED_CHARS} characters,
+ * (3) the first word if it differs from the full name, (4) initials if
+ * there are at least two and finally (5) no tag.
  *
  * A LONE LETTER IS NOT A RUNG, which is why 4 needs two initials and 5 is a
  * real answer rather than a failure. `t` is what every agent of a hyphenated

@@ -1,4 +1,4 @@
-Dim availableBytes
+Dim availableBytes, fileSystem
 On Error Resume Next
 Set fileSystem = CreateObject("Scripting.FileSystemObject")
 availableBytes = CDbl(fileSystem.GetDrive("C:").AvailableSpace)

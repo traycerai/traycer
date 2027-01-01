@@ -1,10 +1,6 @@
 /**
- * Tests for the shared device-flow client (`device-auth.ts`).
- *
- * The load-bearing requirement (tech plan v2, Finding 10): every wire status
- * from `POST /device/token` maps to its own explicit variant and NONE collapse
- * into a single `network-error` / `rejected`. This suite pins that mapping
- * status-by-status, the `/device/authorize` parsing, and the backoff helper.
+ * Keep the distinct poll outcomes from `POST /device/token` so callers
+ * can tell pending and slow-down responses from terminal and network errors.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -46,7 +42,7 @@ interface MockSpec {
 let originalFetch: typeof globalThis.fetch;
 let calls: MockFetchCall[];
 
-function installMockFetch(specs: ReadonlyArray<MockSpec>): MockFetchCall[] {
+function installMockFetch(specs: ReadonlyArray<MockSpec>): void {
   let index = 0;
   const fetchMock = (async (
     input: RequestInfo | URL,
@@ -74,7 +70,6 @@ function installMockFetch(specs: ReadonlyArray<MockSpec>): MockFetchCall[] {
     });
   }) as typeof fetch;
   globalThis.fetch = fetchMock;
-  return calls;
 }
 
 function installThrowingFetch(): void {

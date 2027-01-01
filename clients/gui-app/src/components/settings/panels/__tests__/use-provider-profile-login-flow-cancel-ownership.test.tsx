@@ -36,9 +36,6 @@ import {
 } from "@/components/settings/panels/use-provider-profile-login-flow";
 
 /**
- * Coverage for the GUI half of
- * epics/368a3163-5475-4713-ad06-634f47cc913a/artifacts/v1-4-1-cherry-pick-list/login-cancel-ownership.
- *
  * `useProviderProfileLoginFlow` takes `supportsLoginOwnership` and mints a
  * per-attempt holder id sent on every start and cancel call, so the host can
  * tell this attempt's claim apart from another surface's.
@@ -147,8 +144,6 @@ function queryClientWrapper(): (props: {
   };
 }
 
-/** `useProviderProfileLoginFlow`'s public input type, named directly rather
- *  than re-declared: it already includes `supportsLoginOwnership`. */
 type FlowInput = Parameters<typeof useProviderProfileLoginFlow>[0];
 
 function LoginFlowHarness(props: {
@@ -162,10 +157,7 @@ function LoginFlowHarness(props: {
   readonly cancelLoginImpl: (
     request: CancelLoginRequest,
   ) => void | Promise<CancelLoginResponse>;
-  /** Defaults to a promise that never settles (matches every other test's
-   *  assumption that `awaitLogin` is inert). A test that presses `start`
-   *  again after reaching `waiting` needs this to actually settle first -
-   *  `start()` itself gates a fresh attempt on `!awaitLogin.isPending`. */
+  /** Defaults to a wait that never settles. */
   readonly awaitLoginImpl?: (
     variables: AwaitLoginVariables,
   ) => Promise<AwaitLoginResponse>;
@@ -479,11 +471,8 @@ describe("useProviderProfileLoginFlow — failed-start cancel under ownership", 
 
     // The in-flight call now rejects. A failed start names no login to
     // cancel - this must not turn into a second, wrong (ambient-scope) cancel
-    // on top of the one ownership already sent at the press. (This edge is
-    // ALSO guarded by `cancelledRef`'s own idempotency once a cancel has
-    // already dispatched - see the legacy-path test below for the case that
-    // actually discriminates the fixed line from the pre-fix one: an ambient
-    // attempt that never dispatched a cancel at all before its call failed.)
+    // on top of the one ownership already sent at the press. The legacy
+    // case also checks failure before any cancel was sent.
     await act(async () => {
       recorder.calls[0].reject(new Error("network"));
       await Promise.resolve();
@@ -687,8 +676,6 @@ describe("useProviderProfileLoginFlow — reopened panel: two same-scope instanc
     expect(typeof holderIdB).toBe("string");
     expect(holderIdA).not.toBe(holderIdB);
 
-    // A cancels. Only A's own mutation fires, carrying A's own holder id -
-    // B's cancel mutation is never invoked, and B's flow state is untouched.
     await act(async () => {
       fireEvent.click(
         within(viewA.container).getByRole("button", { name: "cancel" }),
@@ -767,11 +754,7 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       await Promise.resolve();
     });
 
-    // Before the fix `cancelledRef` stayed latched by the first (failed)
-    // cancel, so `cancelProfile` returned early here and this second call
-    // never happened - the holder stayed attached to the shared child on the
-    // host with no UI left to retry from. The failed release reopens the
-    // latch, so the answer's release goes out.
+    // A failed release must reopen the latch so the answer can retry it.
     expect(cancelLoginImpl).toHaveBeenCalledTimes(2);
     expect(cancelLoginImpl).toHaveBeenNthCalledWith(
       2,
@@ -825,7 +808,7 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       await Promise.resolve();
     });
 
-    // Same latch, same reopening, on the legacy null-holder path.
+    // A failed legacy cancel also reopens the latch for the start answer.
     expect(cancelLoginImpl).toHaveBeenCalledTimes(2);
     expect(cancelLoginImpl).toHaveBeenNthCalledWith(
       2,
@@ -869,8 +852,7 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       await Promise.resolve();
     });
 
-    // This is today's `cancelledRef` guarantee and must stay true after the
-    // fix: a healthy cancel is not repeated.
+    // A successful cancel must not be repeated.
     expect(cancelLoginImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -929,12 +911,8 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
     });
     expect(cancelLoginImpl).toHaveBeenCalledTimes(1);
 
-    // Now the first cancel rejects. Before the fix, round-1's handler only
-    // reopened the latch - but the answer's release had already been
-    // consumed by the (still-latched) early return above, so nothing
-    // retried. The fix remembers a release requested while one was in
-    // flight and retries it, with the profile id the answer supplied, once
-    // the in-flight one rejects.
+    // Remember a release requested during an in-flight cancel. If that
+    // cancel fails, retry with the profile ID from the answer.
     await act(async () => {
       firstCancel.reject(new Error("cancel rpc failed"));
       await Promise.resolve();
@@ -1019,15 +997,6 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
         throw new Error("cancel rpc failed");
       })
       .mockImplementation(() => undefined);
-    // `awaitLogin` is dispatched the moment the flow reaches `waiting`
-    // (`beginLogin`'s `awaitOnce`) and normally never settles in this
-    // harness - but `start()` gates a fresh attempt on
-    // `!awaitLogin.isPending`, so this attempt's own copy is rejected
-    // (deliberately AFTER cancelling, not eagerly, since a too-early
-    // settle would resolve the attempt as failed before the cancel ever
-    // runs) to unblock the second press below. `attemptAbandoned()`/
-    // `cancelRequestedRef` make that rejection a no-op for the flow's own
-    // state by the time it lands.
     const awaitLoginAbandoned = deferred<AwaitLoginResponse>();
     render(
       <LoginFlowHarness
@@ -1058,8 +1027,7 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
     });
     expect(screen.getByTestId("flow-state").textContent).toBe("waiting");
 
-    // Cancel from the settled `waiting` state - the first (and, before the
-    // fix, only) cancel - and let its rejection fully settle.
+    // Let the first cancel from waiting settle as a rejection.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "cancel" }));
       await Promise.resolve();
@@ -1077,22 +1045,10 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       expect.objectContaining({ holderId, profileId: "p-new" }),
     );
 
-    // Now release `awaitLogin` so the next press is admitted.
-    await act(async () => {
-      awaitLoginAbandoned.reject(new Error("await abandoned"));
-      await Promise.resolve();
-    });
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule (a macrotask at least, more
-    // under load), so wait for the flow to report itself idle rather than
-    // for a fixed number of ticks.
-    await waitFor(() => {
-      expect(screen.getByTestId("flow-busy").textContent).toBe("false");
-    });
+    // The old wait is still draining. It cannot block a new attempt.
+    expect(screen.getByTestId("flow-busy").textContent).toBe("false");
 
-    // A fresh press. Before the fix this only starts a new attempt under a
-    // new holder, leaving the first holder's claim stuck on the host with no
-    // UI left to release it from.
+    // Retry the first holder's failed release before starting a new login.
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "start" }));
       await Promise.resolve();
@@ -1107,6 +1063,12 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       .holderId;
     expect(typeof secondHolderId).toBe("string");
     expect(secondHolderId).not.toBe(holderId);
+
+    await act(async () => {
+      awaitLoginAbandoned.reject(new Error("await abandoned"));
+      await Promise.resolve();
+    });
+    expect(screen.getByTestId("flow-state").textContent).toBe("starting");
   });
 
   it("with ownership: a cancel from waiting that succeeded owes nothing to the next press", async () => {
@@ -1152,16 +1114,11 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
     });
     expect(cancelLoginImpl).toHaveBeenCalledTimes(1);
 
-    // Let the now-abandoned `awaitLogin` mutation settle before the next
-    // press - `start()` gates a fresh attempt on `!awaitLogin.isPending`.
+    // Here the abandoned wait finishes before the next press.
     await act(async () => {
       awaitLoginAbandoned.reject(new Error("await abandoned"));
       await Promise.resolve();
     });
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule (a macrotask at least, more
-    // under load), so wait for the flow to report itself idle rather than
-    // for a fixed number of ticks.
     await waitFor(() => {
       expect(screen.getByTestId("flow-busy").textContent).toBe("false");
     });
@@ -1230,16 +1187,11 @@ describe("useProviderProfileLoginFlow — a failed cancel RPC must not latch out
       expect.objectContaining({ holderId: null, profileId: "p-1" }),
     );
 
-    // Let the now-abandoned `awaitLogin` mutation settle before the next
-    // press - `start()` gates a fresh attempt on `!awaitLogin.isPending`.
+    // Here the abandoned wait finishes before the next press.
     await act(async () => {
       awaitLoginAbandoned.reject(new Error("await abandoned"));
       await Promise.resolve();
     });
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule (a macrotask at least, more
-    // under load), so wait for the flow to report itself idle rather than
-    // for a fixed number of ticks.
     await waitFor(() => {
       expect(screen.getByTestId("flow-busy").textContent).toBe("false");
     });

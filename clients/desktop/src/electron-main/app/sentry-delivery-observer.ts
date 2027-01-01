@@ -197,8 +197,6 @@ function sentryOfflineQueueFile(queuePath: string): string {
  *   means the replay will never be able to read it back;
  * - the envelope was dropped at the store's `maxQueueSize` cap, where
  *   `insert` unlinks the body and returns the queue unchanged.
- *
- * - and in all three "we could not confirm" is the truth.
  */
 export async function wasEventQueuedOffline(
   queuePath: string,

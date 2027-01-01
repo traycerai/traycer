@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Cable, ChevronRight, ExternalLink, Square, X } from "lucide-react";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 import { HOST_KIND_WORDS } from "@traycer/protocol/host/host-status";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isSandboxHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   Collapsible,
@@ -15,6 +16,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useHostDirectoryList } from "@/hooks/host/use-host-directory-list-query";
 import { useTabHostClient } from "@/hooks/host/use-tab-host-client";
 import { usePortForwardStopFor } from "@/hooks/port-forward/use-port-forward-mutations";
+import { isMobileApp } from "@/lib/mobile-app";
 import { useOpenLink } from "@/lib/links/open-link";
 import { formatRelativeTimestamp, useSampledNow } from "@/lib/relative-time";
 import { BASE_PAD_LEFT } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
@@ -205,9 +207,18 @@ function PortForwardDetail(props: { readonly forward: ChatPortForward }) {
   const { forward } = props;
   const now = useSampledNow();
   const directory = useHostDirectoryList().data;
-  const machine = (hostId: string): string => {
+  const mobile = isMobileApp();
+  const endpoint = (hostId: string) => {
     const entry = directory?.find((candidate) => candidate.hostId === hostId);
-    if (entry === undefined) return "another computer";
+    if (entry === undefined) return null;
+    const label = entry.label.trim();
+    if (mobile && (label === "" || label === hostId)) return null;
+    return entry;
+  };
+  const listener = endpoint(forward.listen.hostId);
+  const source = endpoint(forward.target.hostId);
+  const machine = (entry: HostDirectoryEntry | null): string => {
+    if (entry === null) return "another computer";
     const kind = isSandboxHostDirectoryEntry(entry) ? "sandbox" : "personal";
     return `${entry.label} · ${HOST_KIND_WORDS[kind]}`;
   };
@@ -219,12 +230,27 @@ function PortForwardDetail(props: { readonly forward: ChatPortForward }) {
       style={{ paddingLeft: `${BASE_PAD_LEFT * 2}px` }}
     >
       <p className="m-0 min-w-0 break-words">
-        <span className="text-foreground/85">
-          {machine(forward.listen.hostId)}:{portForwardListenPort(forward)}
-        </span>{" "}
+        {mobile &&
+        forward.state === "active" &&
+        listener !== null &&
+        forward.listen.boundPort !== null ? (
+          <ForwardAddress
+            key={JSON.stringify([
+              forward.forwardId,
+              listener.hostId,
+              forward.listen.boundPort,
+            ])}
+            receiver={listener.label.trim()}
+            address={`localhost:${forward.listen.boundPort}`}
+          />
+        ) : (
+          <span className="text-foreground/85">
+            {machine(listener)}:{portForwardListenPort(forward)}
+          </span>
+        )}{" "}
         →{" "}
         <span className="text-foreground/85">
-          {machine(forward.target.hostId)}:{forward.target.port}
+          {machine(source)}:{forward.target.port}
         </span>
       </p>
       {forward.stateReason === null ? null : (
@@ -248,5 +274,46 @@ function PortForwardDetail(props: { readonly forward: ChatPortForward }) {
         </ul>
       )}
     </div>
+  );
+}
+
+function ForwardAddress({
+  receiver,
+  address,
+}: {
+  readonly receiver: string;
+  readonly address: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  // Only the last tap owns the error, even when an earlier write finishes later.
+  const latest = useRef(0);
+  async function copyAddress() {
+    const attempt = ++latest.current;
+    try {
+      await navigator.clipboard.writeText(address);
+      if (attempt === latest.current) setFailed(false);
+    } catch {
+      if (attempt === latest.current) setFailed(true);
+    }
+  }
+  return (
+    <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+      <span className="min-w-0 wrap-anywhere text-foreground/85">
+        On {receiver} · <span className="select-text">{address}</span>
+      </span>
+      <Button
+        type="button"
+        variant="outline"
+        size="xs"
+        onClick={() => void copyAddress()}
+      >
+        Copy address
+      </Button>
+      {failed ? (
+        <span role="alert" className="text-destructive">
+          {"Couldn't copy address."}
+        </span>
+      ) : null}
+    </span>
   );
 }

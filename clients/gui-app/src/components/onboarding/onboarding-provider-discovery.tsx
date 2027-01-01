@@ -137,8 +137,6 @@ function DiscoveryCounts(props: {
   const enabledPlugins = plugins?.data?.plugins.filter(
     (plugin) => plugin.enabled,
   );
-  // A settled-empty list is `[]`, not `undefined`, so each zero is dropped
-  // here: " · 0 skills" is the noise the comment above rules out.
   const summary = discoverySummary({
     skills: readySkills?.length === 0 ? undefined : readySkills,
     plugins: enabledPlugins?.length === 0 ? undefined : enabledPlugins,
@@ -292,9 +290,6 @@ function DiscoveryPopover(props: {
 /**
  * The popover's footer when a list failed, with a retry that refetches only
  * the list that actually failed.
- *
- * Its own component so the popover does not carry this branch and the two
- * error reads inside the handler; it renders nothing while both lists are fine.
  */
 function DiscoveryRetryNotice(props: {
   readonly skills: SkillsQuery | null;

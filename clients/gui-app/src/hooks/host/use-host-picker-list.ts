@@ -84,14 +84,9 @@ function hostPickerListQueryOptions(directoryId: string | null) {
       }
       return registeredDirectory.list();
     },
-    // `list()` is a synchronous in-memory snapshot behind a promise - there
-    // is nothing to cache. Under the global 60s staleTime, a consumer that
-    // mounted late was served ANOTHER consumer's boot-time fetch of the same
-    // key - an empty list captured before the host published - and never
-    // refetched, rendering every bound tab "Bound host is offline" for the
-    // whole session (2026-07-14 incident). `staleTime: 0` (every mount
-    // refetches) paired with the onChange -> invalidate wiring in
-    // `useHostDirectoryList` is the load-bearing fix - keep BOTH.
+    // list() reads an in-memory snapshot. Refetch on subscribed mounts to
+    // replace empty boot snapshots and keep directory-change invalidation for
+    // hosts published after mount.
     staleTime: 0,
     gcTime: 30_000,
   });

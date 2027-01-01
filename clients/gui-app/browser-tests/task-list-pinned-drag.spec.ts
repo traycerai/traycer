@@ -172,7 +172,7 @@ test("pin icon sits on the right without shifting on hover, clicking it unpins, 
   const titleBox = await boxOf(rowA.locator("[data-task-row-name-text]"));
   const pinButton = rowA.getByTestId("task-list-row-pin");
   const pinBoxAtRest = await boxOf(pinButton);
-  // 1. Pin button sits on the right side of the row, never the left.
+  // Keep the pin to the right of the title.
   expect(pinBoxAtRest.x).toBeGreaterThan(titleBox.x + titleBox.width);
 
   // Hovering reveals the close button beside the pin without shifting the pin button.
@@ -184,7 +184,7 @@ test("pin icon sits on the right without shifting on hover, clicking it unpins, 
   expect(Math.abs(pinBoxOnHover.x - pinBoxAtRest.x)).toBeLessThanOrEqual(1);
   expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(pinBoxOnHover.x + 1);
 
-  // 2. Clicking close removes pin-open-a from the sidebar while leaving it pinned in History.
+  // Closing the row must preserve its pin in History.
   await closeButton.click();
   await expect(rowLocator(page, "pin-open-a")).toHaveCount(0);
   const afterClose = await readProbe(page);
@@ -196,7 +196,7 @@ test("pin icon sits on the right without shifting on hover, clicking it unpins, 
     "pin-local-d",
   ]);
 
-  // 3. Clicking the right-side pin icon on pin-open-b unpins it and moves it below the divider.
+  // Unpinning moves the row below the divider.
   const rowB = rowLocator(page, "pin-open-b");
   await rowB.getByTestId("task-list-row-pin").click();
   await expect
@@ -276,7 +276,6 @@ test("local pinned rows sit at the bottom of Pinned, cannot be dragged, and noth
   const localDBox = await boxOf(rowLocator(page, "pin-local-d"));
   expect(localDBox.y).toBeGreaterThan(cloudCBox.y);
 
-  // 1. Attempt to drag the local pin upward above pin-open-a: ignored.
   const localCentre = await centreOf(rowLocator(page, "pin-local-d"));
   const openACentre = await centreOf(rowLocator(page, "pin-open-a"));
   await dragByPointer(page, localCentre, {
@@ -293,7 +292,7 @@ test("local pinned rows sit at the bottom of Pinned, cannot be dragged, and noth
   ]);
   expect(state.reorderRequests).toEqual([]);
 
-  // 2. Drag cloud pin A below the local pin: local pin remains at the bottom.
+  // Local pins must stay last even when a cloud pin is dropped below.
   const openABefore = await centreOf(rowLocator(page, "pin-open-a"));
   const localBox = await boxOf(rowLocator(page, "pin-local-d"));
   await dragByPointer(page, openABefore, {
@@ -632,7 +631,6 @@ test("unpinned factory and task reorder, Escape cancel, and tear-off stay intact
     "task-2",
   ]);
 
-  // 1. Reorder factory-1 below factory-2 inside the Factories section.
   const factory1Center = await centreOf(rowLocator(page, "factory-1"));
   const factory2Box = await boxOf(rowLocator(page, "factory-2"));
   await dragByPointer(page, factory1Center, {
@@ -644,7 +642,6 @@ test("unpinned factory and task reorder, Escape cancel, and tear-off stay intact
     .poll(async () => (await readProbe(page)).belowOrder)
     .toEqual(["factory-2", "factory-1", "task-1", "task-2"]);
 
-  // 2. Reorder task-1 below task-2 inside the Tasks section.
   const task1Center = await centreOf(rowLocator(page, "task-1"));
   const task2Box = await boxOf(rowLocator(page, "task-2"));
   await dragByPointer(page, task1Center, {
@@ -656,7 +653,6 @@ test("unpinned factory and task reorder, Escape cancel, and tear-off stay intact
     .poll(async () => (await readProbe(page)).belowOrder)
     .toEqual(["factory-2", "factory-1", "task-2", "task-1"]);
 
-  // 3. Pull task-1 into the content pane to tear it off into a window.
   const movedTask1Center = await centreOf(rowLocator(page, "task-1"));
   const contentCenter = await centreOf(page.locator("[data-fixture-content]"));
   await dragByPointer(page, movedTask1Center, contentCenter);

@@ -1,21 +1,8 @@
 /**
- * The seam every office view implements.
- *
- * One `OfficeScene` runs the simulation for all of them, so a view is not a
- * subclass and not a renderer: it is three PURE pieces and nothing mutable.
- *
- * - The **plan** says where everything is, in tiles, with stable ids. It is
- *   handed the population partition, the seat book's occupancy, the viewport
- *   and exactly one previous layout, and it returns a whole `OfficeLayout`.
- * - The **measure** answers how big that layout would be, from the same
- *   packing arithmetic, without the walkability pass, the spots or the flood
- *   fills. Auto uses it to choose a view and nothing else does.
- * - The **painter** turns a layout into sprites: a projector per layout, the
- *   floor of one chunk, a seat's props for one desk state, a spot's props.
- *
- * What is deliberately NOT here: any state. A view is a value, held in a
- * registry and read; caching belongs to the scene and the renderer, which know
- * when it may be thrown away.
+ * Keep views pure. OfficeScene runs the simulation, and the scene and
+ * renderer own caches because they know when to discard them.
+ * Plan in tiles with stable IDs. Measure with the same packing rules
+ * without building a walkable layout. The painter projects it into sprites.
  */
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/foundation";
 import type { OfficePopulation } from "@/lib/comm-graph/office/office-population";
@@ -193,38 +180,12 @@ export interface OfficePainter {
     lod: OfficeLod,
   ) => ReadonlyArray<OfficeWorldDrawable>;
   /**
-   * WHERE THIS SEAT'S OWN ART IS in the frame's order, for a seat this painter
-   * draws no art for: a depth in the world stream,
-   * `OFFICE_FLOOR_PASS_DEPTH` for art the floor pass draws, and `null` for a
-   * seat whose furniture is NOT its own and so has no place of its own in the
-   * order. The whole member is `null` from a painter that is never asked.
-   *
-   * A civic seat is furniture the PLAN stands up, so `seatProps` returns nothing
-   * for one (O1) and the scene's world hit regions had no depth to place the
-   * occupant's box at. They took it from whichever prop the owner happened to
-   * have, which for a patient means its own DESK: correct-looking while that
-   * desk is on screen, and gone the moment the frame culls the building the
-   * patient came from. What that costs is what reads the regions: no hover card
-   * and no click anywhere the FURNITURE is the only thing drawn, and a Find match
-   * that rings the body alone, because the ring is drawn over the regions the
-   * matched agent has and the bed's extent is no longer among them. The patient's
-   * own character still answers for the pixels its body covers - this was never a
-   * patient nobody could select - and the directory, the playback and the "where"
-   * line derive their answers elsewhere and never noticed.
-   *
-   * It is not the scene's sum to do. The depth scale is the painter's - the
-   * isometric one biases per kind and breaks ties on `col + row`, and a number
-   * from a different scale would sort the box against the wrong props - so the
-   * painter that knows where a tile lies answers for it. And a painter that
-   * answers is BELIEVED: `null` means no region rather than "borrow the owner's
-   * other props", because those props are the desk in another district, which is
-   * the very number this exists to stop the box being sorted against.
-   *
-   * `null` for the two `layered` painters - the Floor's and Mission control's
-   * hit regions are built from draw order rather than depth, so neither was ever
-   * exposed to this - and `null` for the oblique one, which is a `world` painter
-   * but paints its civic seats ITSELF, so their art is owned, carries its own
-   * depth, and gets a region per part.
+   * For civic hit regions, use the painter's world depth or
+   * OFFICE_FLOOR_PASS_DEPTH for floor art. A null result means no region.
+   * Never borrow the owner's desk depth for a bed. Culling the distant desk
+   * would lose the bed's hover, click and Find bounds.
+   * A null callback leaves depth to the owner's props (oblique draws its
+   * own civic art). Layered painters use draw order instead.
    */
   readonly seatDepth:
     | ((layout: OfficeLayout, seat: OfficeSeat) => number | null)
@@ -235,26 +196,10 @@ export interface OfficePainter {
     lod: OfficeLod,
   ) => ReadonlyArray<OfficeWorldDrawable>;
   /**
-   * How far this painter's lod-0 BLOCKS reach beyond the tiles they stand for,
-   * in projected pixels, on this layout.
-   *
-   * The scene asks a painter for the floor of a rectangle by running the
-   * projection backwards into tiles, which assumes a block is drawn where its
-   * tiles are. Every painter shipped today draws exactly that and answers zero:
-   * the three under an identity projector because their block IS the tile rect,
-   * and the isometric one because it fills the tile rect's four PROJECTED
-   * corners. The question is live all the same. It was opened by an isometric
-   * block that stood in for its diamond with an axis-aligned rectangle of equal
-   * area, whose corners sat outside the diamond's slanted sides: it was painted
-   * over pixels none of its own tiles projects to, and a query tight to the
-   * tiles found no block for a corner that was plainly on screen. Any painter
-   * that again draws a block somewhere other than where its tiles are says so
-   * here, and nowhere else.
-   *
-   * Declared per painter rather than added as a blanket margin because the two
-   * are not the same question: a sprite bleed widens every query at every band
-   * and would hand Mission control's tier counters rows they can see nothing
-   * of. A painter that draws inside its tiles pays nothing for this.
+   * LOD 0 block overhang in projected pixels. Inverse projection can miss
+   * corners outside a block's tiles. Report zero for blocks that fit.
+   * A global sprite margin would widen queries at every zoom level and
+   * include invisible rows in Mission control's counts.
    */
   readonly blockOverhangPx: (layout: OfficeLayout) => number;
 }
@@ -303,16 +248,7 @@ export interface OfficeView {
 }
 
 /**
- * EVERY view that ships, by id.
- *
- * The record is exhaustive over `OfficeViewId` by its type, which is the whole
- * point of registering a view here and in the union together: a half-registered
- * view does not compile, so the picker, the persisted choice, the parser and
- * every `describe.each` below cannot disagree about what exists.
- *
- * Stateless, and never a cache. A view is three pure functions and two strings;
- * whatever is expensive belongs to the scene and the renderer, which know when
- * it may be thrown away.
+ * Register each view here and in OfficeViewId so omissions fail to compile.
  */
 export const OFFICE_VIEWS: Readonly<Record<OfficeViewId, OfficeView>> = {
   floor: {
@@ -335,12 +271,8 @@ export const OFFICE_VIEWS: Readonly<Record<OfficeViewId, OfficeView>> = {
 };
 
 /**
- * Re-exported from the vocabulary module, which OWNS the list so that reading
- * it costs nothing: this file imports every planner, measurer and painter, and
- * the settings store and the tile schema need the names without any of that.
- *
- * `OFFICE_VIEWS` below is typed against the same union, so a view named there
- * and missing here does not compile; `office-view-registry-vocabulary.test.ts`
- * pins the array against these keys, in order.
+ * The vocabulary owns the IDs so settings and tile schemas can read them
+ * without importing every planner and painter. Keep the registry in the
+ * same order for office-view-registry-vocabulary.test.ts.
  */
 export { OFFICE_VIEW_IDS };

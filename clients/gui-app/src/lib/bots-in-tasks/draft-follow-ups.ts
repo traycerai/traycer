@@ -1,6 +1,7 @@
 import { requireAccountStorageLock } from "@/lib/persist/account-storage-lock";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  interruptedOpening,
   openSentDraft,
   type InitialChatHandoff,
   refreshInitialHandoff,
@@ -40,13 +41,7 @@ export function bindDraftFollowUps(
     if (saved === undefined)
       throw new Error("Couldn't save this draft on this device.");
     const base = preview ?? saved;
-    if (
-      !base ||
-      base.hostId !== draft.hostId ||
-      base.userId !== draft.userId ||
-      base.epicId !== draft.epicId
-    )
-      return;
+    if (!canBindQueue(base, draft)) return;
     const fields = {
       hostId: draft.hostId,
       userId: draft.userId,
@@ -102,4 +97,19 @@ export function returnDraftFollowUps(draft: ChatDraft) {
           useInitialChatHandoffStore.getState().consume(row);
       });
   });
+}
+
+// Cancellation can win the storage lock before a redirect binds the queue.
+function canBindQueue(
+  row: InitialChatHandoff | null,
+  draft: ChatDraft,
+): row is InitialChatHandoff {
+  return (
+    row !== null &&
+    row.hostId === draft.hostId &&
+    row.userId === draft.userId &&
+    row.epicId === draft.epicId &&
+    !interruptedOpening(useInitialChatHandoffStore.getState(), row)
+      ?.queueCancelled
+  );
 }

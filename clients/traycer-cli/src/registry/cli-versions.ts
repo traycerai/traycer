@@ -7,16 +7,19 @@ import { parsePlatformAsset } from "./manifest-schema";
 import { currentHostPlatformKey } from "./platform-key";
 import type { HostPlatformAsset, HostPlatformKey } from "./types";
 
+export interface CliPlatformAsset extends HostPlatformAsset {
+  readonly gzip?: Pick<HostPlatformAsset, "sizeBytes" | "sha256">;
+}
+
 // The signed CLI feed carries one rolling version. Return the established
 // manifest API after verifying the common feed policy and its watermark.
-
 export interface CliVersionsManifest {
   readonly signedEnvelope?: string;
   readonly schemaVersion: 1;
   readonly generatedAt: string;
   readonly latest: string;
   readonly version: string;
-  readonly platforms: Readonly<Record<string, HostPlatformAsset>>;
+  readonly platforms: Readonly<Record<string, CliPlatformAsset>>;
   readonly releaseNotesUrl: string;
   /**
    * The client-compatibility EPOCH of the build this manifest resolves,
@@ -112,12 +115,35 @@ export function parseCliFeed(
     platforms: Object.fromEntries(
       Object.entries(version.platforms).map(([key, value]) => [
         key,
-        parsePlatformAsset(value, `${url}.platforms.${key}`),
+        parseCliPlatformAsset(value, `${url}.platforms.${key}`),
       ]),
     ),
     releaseNotesUrl: version.releaseNotesUrl,
     compatibilityEpoch: readCompatibilityEpoch(version.compatibilityEpoch),
   };
+}
+
+// Compression is optional. A malformed transport hint must leave the
+// original asset usable, while invalid raw fields still reject the feed.
+function parseCliPlatformAsset(raw: unknown, label: string): CliPlatformAsset {
+  const asset = parsePlatformAsset(raw, label);
+  if (!asset.available || !raw || typeof raw !== "object" || !("gzip" in raw))
+    return asset;
+  const gzip = raw.gzip;
+  if (
+    !gzip ||
+    typeof gzip !== "object" ||
+    !("sizeBytes" in gzip) ||
+    typeof gzip.sizeBytes !== "number" ||
+    !Number.isSafeInteger(gzip.sizeBytes) ||
+    gzip.sizeBytes <= 0 ||
+    gzip.sizeBytes >= asset.sizeBytes ||
+    !("sha256" in gzip) ||
+    typeof gzip.sha256 !== "string" ||
+    !/^[a-f0-9]{64}$/.test(gzip.sha256)
+  )
+    return asset;
+  return { ...asset, gzip: { sizeBytes: gzip.sizeBytes, sha256: gzip.sha256 } };
 }
 
 function invalidCliFeed(url: string): Error {
@@ -175,9 +201,7 @@ export async function readCliFeedCompatibilityEpoch(
  * `scripts/native-packaging/publish-cli-package-managers.cjs`). `version` is
  * the one that is definitionally tied to the assets, so every caller that
  * stamps a version alongside downloaded bytes must read it from here rather
- * than from `latest` - a lagging or hand-edited feed where the two disagree
- * would otherwise install `version`'s bytes and record `latest`'s number,
- * which is the divergence the audit's CLI-013 describes.
+ * than from `latest` to keep the recorded version tied to the bytes.
  */
 export function cliAssetVersion(manifest: CliVersionsManifest): string {
   return manifest.version;
@@ -186,7 +210,7 @@ export function cliAssetVersion(manifest: CliVersionsManifest): string {
 export function resolveCliAsset(
   manifest: CliVersionsManifest,
   platformKey: HostPlatformKey,
-): HostPlatformAsset {
+): CliPlatformAsset {
   const asset = manifest.platforms[platformKey];
   if (asset === undefined || !asset.available) {
     throw cliError({

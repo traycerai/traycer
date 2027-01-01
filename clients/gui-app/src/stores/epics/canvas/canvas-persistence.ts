@@ -120,10 +120,7 @@ function parsePersistedEpicViewTab(value: unknown): EpicViewTab | null {
   ) {
     return null;
   }
-  // The canvas is parsed separately into `canvasByTabId`
-  // (see `readPersistedCanvasByTabId`), not stored on the tab record. Any legacy
-  // `lastSeenAt` in persisted data is ignored - the field was removed (it was
-  // write-only; restore ordering uses `mostRecentTabIdByEpicId`).
+  // Restore the strip from openTabOrder. Ignore legacy lastSeenAt.
   const surfaceMode = parsePersistedSurfaceMode(value.surfaceMode);
   return {
     tabId: value.tabId,

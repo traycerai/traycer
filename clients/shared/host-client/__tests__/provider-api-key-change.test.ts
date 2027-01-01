@@ -311,11 +311,7 @@ describe("changeProviderApiKey shared flow", () => {
       expect(
         firstInit?.redirect === "manual" && secondInit?.redirect === "manual",
       ).toBe(true);
-      expect(
-        firstBody.success &&
-          firstBody.data.key === API_KEY &&
-          firstBody.data.onlyIfAbsent === false,
-      ).toBe(true);
+      expect(firstBody.success && firstBody.data.key === API_KEY).toBe(true);
       expect(
         firstUrl !== undefined &&
           String(firstUrl).includes(
@@ -345,21 +341,13 @@ describe("changeProviderApiKey shared flow", () => {
           "providers.beginApiKeyChange,providers.settleApiKeyChange,providers.beginApiKeyChange,providers.settleApiKeyChange",
       ).toBe(true);
       expect(
-        rig.messenger.calls
-          .filter(
-            (call) =>
-              call.method === "providers.beginApiKeyChange" ||
-              call.method === "providers.settleApiKeyChange",
-          )
-          .every((call) => {
-            const params =
-              call.method === "providers.beginApiKeyChange"
-                ? providersBeginApiKeyChangeRequestSchema.safeParse(call.params)
-                : providersSettleApiKeyChangeRequestSchema.safeParse(
-                    call.params,
-                  );
-            return params.success;
-          }),
+        rig.messenger.calls.every((call) => {
+          const params =
+            call.method === "providers.beginApiKeyChange"
+              ? providersBeginApiKeyChangeRequestSchema.safeParse(call.params)
+              : providersSettleApiKeyChangeRequestSchema.safeParse(call.params);
+          return params.success;
+        }),
       ).toBe(true);
       const settle = callParams(rig, "providers.settleApiKeyChange");
       const parsedSettle =
@@ -728,10 +716,6 @@ describe("changeProviderApiKey shared flow", () => {
       },
       settleResponse,
     );
-    const recordCalls: Array<{
-      readonly environmentId: string;
-      readonly action: string;
-    }> = [];
     installFetch(
       async () =>
         new Response(JSON.stringify({ code: "profile_record_not_found" }), {
@@ -741,7 +725,7 @@ describe("changeProviderApiKey shared flow", () => {
 
     const outcome = await changeProviderApiKey(
       rig.host,
-      recordClient(recordCalls),
+      recordClient([]),
       "cursor",
       { action: "clear" },
       null,
@@ -810,16 +794,12 @@ describe("changeProviderApiKey shared flow", () => {
       environmentId: ENVIRONMENT_FROM_HOST,
     } as const;
     const bareRig = makeRig(begin, settleResponse);
-    const recordCalls: Array<{
-      readonly environmentId: string;
-      readonly action: string;
-    }> = [];
     const bareFetch = installFetch(
       async () => new Response("", { status: 404 }),
     );
     await changeProviderApiKey(
       bareRig.host,
-      recordClient(recordCalls),
+      recordClient([]),
       "cursor",
       { action: "set", apiKey: API_KEY },
       null,
@@ -845,7 +825,7 @@ describe("changeProviderApiKey shared flow", () => {
     await expect(
       changeProviderApiKey(
         codedRig.host,
-        recordClient(recordCalls),
+        recordClient([]),
         "cursor",
         {
           action: "clear",
@@ -1042,13 +1022,9 @@ describe("changeProviderApiKey shared flow", () => {
       fetchStarted();
       return responsePromise;
     });
-    const recordCalls: Array<{
-      readonly environmentId: string;
-      readonly action: string;
-    }> = [];
     const pending = changeProviderApiKey(
       rig.host,
-      recordClient(recordCalls),
+      recordClient([]),
       "cursor",
       { action: "set", apiKey: API_KEY },
       null,

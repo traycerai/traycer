@@ -108,10 +108,21 @@ const neighbours = ["plain", "code", "double", "triple", "escaped"] as const;
 const positions = ["first", "middle", "last"] as const;
 const layouts = ["body", "header", "quoted", "consecutive"] as const;
 type Layout = (typeof layouts)[number];
-function linkText({ label, href, title }: Sample) {
+function sizedCodeText(value: string) {
+  const runs = [...value.matchAll(/`+/g)].map(([run]) => run.length);
+  const delimiter = "`".repeat(Math.max(1, ...runs) + 1);
+  return `${delimiter}${value}${delimiter}`;
+}
+
+function linkText(
+  { label, href, title }: Sample,
+  quotedTableExpected: boolean,
+) {
   const value = { text: "Link", code: "Link", embedded: "a`b", auto: href }[
     label
   ];
+  if (quotedTableExpected && label === "embedded")
+    return inline(sizedCodeText(value), false, { href, title });
   return inline(value, label === "code" || label === "embedded", {
     href,
     title,
@@ -120,11 +131,12 @@ function linkText({ label, href, title }: Sample) {
 
 function fixture(
   sample: Sample,
-  layout: Layout,
+  layout: Layout | "expectedQuotedBody",
   position: (typeof positions)[number],
   neighbour: (typeof neighbours)[number],
 ) {
-  const target = [linkText(sample)];
+  const quotedTableExpected = layout === "expectedQuotedBody";
+  const target = [linkText(sample, quotedTableExpected)];
   if (layout === "consecutive")
     target.push(inline("Next", false, { href: "next", title: "Second" }));
   const fence = {
@@ -134,11 +146,16 @@ function fixture(
     triple: "`b``",
     escaped: "`",
   }[neighbour];
-  const adjacent = (id: string) => [
-    neighbour === "escaped"
-      ? inline(fence, false, null)
-      : inline(id + fence + "Y", neighbour !== "plain", null),
-  ];
+  const adjacent = (id: string) => {
+    if (neighbour === "escaped") return [inline(fence, false, null)];
+    const value = id + fence + "Y";
+    if (
+      quotedTableExpected &&
+      (neighbour === "double" || neighbour === "triple")
+    )
+      return [inline(sizedCodeText(value), false, null)];
+    return [inline(value, neighbour !== "plain", null)];
+  };
   const focus = [target];
   if (position !== "first") focus.unshift(adjacent("A"));
   if (position !== "last") focus.push(adjacent("Z"));
@@ -178,17 +195,41 @@ function* examples(inputs: Sample[]) {
 const digest = (bytes: unknown[]) =>
   createHash("sha256").update(JSON.stringify(bytes)).digest("hex");
 
-// Frozen at 09ce37fe89. All prompts and non-table artifacts retain their bytes.
-it("preserves all prompt and outside-table bytes", () => {
-  const prompts = [];
+const escapeXmlContent = (value: string) =>
+  value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+// Frozen at 09ce37fe89. Unquoted prompt bytes and non-table artifacts retain their bytes.
+it("preserves all unquoted prompt and outside-table bytes", () => {
+  const unquotedPrompts = [];
+  const quotedFailures: string[] = [];
+  let quotedCount = 0;
   for (const { sample, layout, position, neighbour, input } of examples(
     samples,
   )) {
     const key = [sample, layout, position, neighbour];
-    prompts.push([...key, prompt(input, output)]);
+    const rendered = prompt(input, output);
+    if (layout !== "quoted") {
+      unquotedPrompts.push([...key, rendered]);
+      continue;
+    }
+
+    quotedCount += 1;
+    const normalizedSample = {
+      ...sample,
+      href: sample.href.replace(/\r\n?/g, "\n"),
+    };
+    const outside = prompt(
+      fixture(normalizedSample, "expectedQuotedBody", position, neighbour),
+      output,
+    );
+    const expected = `<user_quoted_section>${escapeXmlContent(outside)}</user_quoted_section>`;
+    if (rendered !== expected)
+      quotedFailures.push(
+        JSON.stringify({ sample, position, neighbour, rendered, expected }),
+      );
   }
   const outside = samples.map((sample) => {
-    const block = { type: "paragraph", content: [linkText(sample)] };
+    const block = { type: "paragraph", content: [linkText(sample, false)] };
     const doc = { type: "doc", content: [block] };
     return [
       sample,
@@ -197,10 +238,12 @@ it("preserves all prompt and outside-table bytes", () => {
       prompt(doc, output),
     ];
   });
-  expect(prompts).toHaveLength(11580);
-  expect(digest(prompts)).toBe(
-    "ad60b5a5e932a8ad04c52bdb7a53e0abfb6df1ba91333c1f1cc46540827a40aa",
+  expect(unquotedPrompts).toHaveLength(8685);
+  expect(digest(unquotedPrompts)).toBe(
+    "6112d0d092cc31663ee0cec821e4d1b4a4afc3b3332156ff7b973593169c5c21",
   );
+  expect(quotedCount).toBe(2895);
+  expect(quotedFailures.length, quotedFailures.slice(0, 1).join("\n")).toBe(0);
   expect(outside).toHaveLength(193);
   expect(digest(outside)).toBe(
     "fc007d7ff40bb8777ec297d47b218c7befe05001c0b2b2bcec835c814adc3a41",
@@ -328,17 +371,14 @@ it.each(["[x](y)", "![x](y)"])(
       const start = text.indexOf(piece);
       if (start < 0) continue;
       for (const place of places) {
-        checkSplit(
-          {
-            text,
-            href: "h",
-            prefix: "",
-            place,
-            start,
-            end: start + piece.length,
-          },
-          false,
-        );
+        checkSplit({
+          text,
+          href: "h",
+          prefix: "",
+          place,
+          start,
+          end: start + piece.length,
+        });
       }
     }
   },

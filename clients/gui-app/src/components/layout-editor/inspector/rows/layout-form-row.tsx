@@ -39,6 +39,8 @@ export function LayoutFormRow(props: {
   /** Text, or text carrying an inline link; `null` for none. */
   readonly description: ReactNode;
   readonly control: ReactNode;
+  /** A trailing action in the same gutter as a sortable row's chevron. */
+  readonly endAction?: ReactNode;
   /** Present only while the row differs from what shipped: the revert after its label. */
   readonly onRevert: (() => void) | null;
   readonly revertLabel: string;
@@ -78,7 +80,6 @@ export function LayoutFormRow(props: {
           stacked
             ? "basis-full"
             : page && "max-md:basis-full @max-xs/section:basis-full",
-          // One level in, under the row that controls it.
           depth === 1 && "pl-5",
         )}
       >
@@ -115,14 +116,12 @@ export function LayoutFormRow(props: {
       >
         {control}
       </RowFieldset>
+      {props.endAction}
     </div>
   );
 }
 
-/**
- * The label column: the name with its revert, the description, and what the
- * row depends on, in that order and one type size.
- */
+/** Name and optional revert, then the description and dependencies. */
 function RowLabelColumn(props: {
   readonly labelId: string;
   readonly lineId: string;

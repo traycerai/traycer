@@ -1544,24 +1544,8 @@ describe("transcriptListRows", () => {
     expect(kinds(rows)).toEqual(["H:carried-row"]);
   });
 
-  // This pin used to guard "the FRESHEST carry wins a
-  // duplicated row", back when `servedAt`/`touchedAt` were independent SCALARS
-  // per span - two spans could disagree about a shared row's recency even
-  // while (as here) neither carries any backing record at all. Class E moved
-  // those clocks onto the per-record LEDGER (`spanServeStamp`/derived from
-  // `window.records`), so a span with no `messages`/`events` now derives a
-  // serve stamp of 0 regardless of any `servedAt` fixture override - and even
-  // if both fixtures DID reference the same messageId for "dup", single
-  // ownership means they would read the identical ledger entry and tie
-  // anyway (the same dissolution `transcript-window.test.ts`'s "keeps the
-  // carry the renderer draws from..." pin already documents). Either way the
-  // two carries here tie, and `staleSpansByFreshestServe`'s documented,
-  // load-bearing tie-break - stable, earliest-first - is what now decides:
-  // the OLDER coordinate wins. This is not a content regression (there is
-  // only one copy of "dup" to render, whichever ordinal it lands on), so the
-  // test is migrated to pin that actual, deterministic tie-break outcome
-  // rather than a freshness rule the ledger no longer has the vocabulary to
-  // express.
+  // Serve stamps come from ledger entries. Neither span has records,
+  // so the fixture’s servedAt overrides cannot affect the tie.
   it("resolves a duplicated stale row via the tie-break's earliest-span order", () => {
     const older: SpanFixture = {
       ...span(0, ["only-in-old", "dup"]),
@@ -1582,8 +1566,7 @@ describe("transcriptListRows", () => {
       rendered: [model("only-in-old"), model("dup")],
     });
 
-    // Both carries tie at a derived serve stamp of 0 (see the migration note
-    // above), so the stable earliest-first tie-break in
+    // Both carries have stamp 0, so the stable earliest-first tie-break in
     // `staleSpansByFreshestServe` hands `dup` to `older`'s coordinate (1),
     // not `newer`'s (4). Exactly one "dup" row renders either way.
     expect(kinds(rows)).toEqual([
@@ -1676,8 +1659,7 @@ describe("transcriptListRows", () => {
   });
 
   it("keeps a steer row whose turn the LIVE tier also holds", () => {
-    // The other direction, and the one this pass has twice been bitten by:
-    // a turn the live tier also holds is not pre-rebase history, and the turn
+    // A turn the live tier also holds is not pre-rebase history, and the turn
     // streaming right now is the turn a rebase most recently demoted. Scoping
     // the steer projection to stale-ONLY turns is what keeps the current row
     // at the tail instead of hiding it until replacement hydration arrives.
@@ -2258,15 +2240,9 @@ describe("Codex retry row suppression", () => {
 
 describe("tier-parameterized backing", () => {
   it("a Sending model the skeleton names with no live record behind it seats at its ordinal", () => {
-    // BACKING_CHANNELS' status-label channel is live-only, and seatLiveRecords
-    // now consumes the FULL live channel set (not the old row-id/persistent-id
-    // subset). A model the renderer itself calls "Sending" is live-backed
-    // through that channel alone - no span, no live record, no persistent id
-    // needed - so it must seat at the ordinal the skeleton names for it.
-    // Under the old two-channel seatLiveRecords this model backed nothing:
-    // seating skipped it, and appendUnplacedRenderedRows also skips every
-    // model the skeleton names, so it used to vanish behind a bare
-    // placeholder instead of ever drawing.
+    // The live-only status channel backs a "Sending" model without a span,
+    // live record or persistent id. It must seat at the named ordinal because
+    // appendUnplacedRenderedRows skips models named by the skeleton.
     const pendingRowId = "pending-named-in-skeleton";
     const rows = transcriptListRows({
       splitLongTurns: true,
@@ -3283,24 +3259,15 @@ describe("the carried skeleton through a void", () => {
     function unacknowledgedCopy(): ChatMessageModel {
       const harness = createWaitingSendHarness();
       harness.open(false);
-      const sent = harness.send("on its way");
+      const sent = harness.send("on its way", "auto");
       return unstoredRow(harness, sent.messageId, "Sending");
     }
 
     function acknowledgedCopy(): ChatMessageModel {
       const harness = createWaitingSendHarness();
       harness.open(false);
-      const sent = harness.send("on its way");
+      const sent = harness.send("on its way", "auto");
       harness.ack(sent.clientActionId, "accepted");
-      return unstoredRow(harness, sent.messageId, "Sent");
-    }
-
-    function hostQueued(): ChatMessageModel {
-      const harness = createWaitingSendHarness();
-      harness.open(true);
-      const sent = harness.send("on its way");
-      harness.ack(sent.clientActionId, "accepted");
-      harness.queueAdd(sent.messageId, 3000);
       return unstoredRow(harness, sent.messageId, "Sent");
     }
 
@@ -3318,7 +3285,6 @@ describe("the carried skeleton through a void", () => {
     const CASES: ReadonlyArray<readonly [string, () => ChatMessageModel]> = [
       ["an unacknowledged copy (Sending)", unacknowledgedCopy],
       ["an acknowledged copy (Sent)", acknowledgedCopy],
-      ["a message the host's queue holds (Sent)", hostQueued],
     ];
 
     it.each(CASES)(

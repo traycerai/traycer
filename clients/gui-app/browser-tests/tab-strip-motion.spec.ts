@@ -311,7 +311,6 @@ async function itemIdOf(frame: Locator): Promise<string> {
   return itemId;
 }
 
-/** Clicks a tab and records the strip until the selection has moved to it. */
 async function switchTo(
   page: Page,
   tabId: string,
@@ -387,7 +386,6 @@ function readClosing(samples: ReadonlyArray<Sample>): Closing {
   };
 }
 
-/** Where, in `sample`, the tab that was right of the closed one is. */
 function neighbourLeftIn(closing: Closing, sample: Sample): number {
   const neighbour = closing.before.frames.find(
     (frame) => frame.left > closing.closed.left,

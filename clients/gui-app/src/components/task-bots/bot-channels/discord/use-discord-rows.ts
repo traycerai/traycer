@@ -161,6 +161,12 @@ function draftOf(
       };
 }
 
+/** A gateway reconnect alone must not take over another server's chat line. */
+function skipChatLine({ state }: BotInDiscord, active: boolean): boolean {
+  if (state.kind === "lost") return true;
+  return state.kind === "live" && state.reconnectingSince !== null && !active;
+}
+
 function pendingOf(
   work: DiscordWork | null,
   onTrip: boolean,
@@ -317,6 +323,7 @@ export function useDiscordRows(args: {
       return {
         id: entry.id,
         state,
+        skipChatLine: skipChatLine(entry, mine !== null || onTrip),
         name: entry.name,
         server: entry.server?.name ?? null,
         serverId: entry.server?.serverId ?? null,

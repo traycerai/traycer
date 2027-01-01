@@ -11,25 +11,11 @@ import { appLogger, describeLogError } from "@/lib/logger";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
- * Owns delegated host-credential provisioning: when a connected host reports it
- * has no credential of its own, this mints one against authn-v3 and hands it
- * back to the stream transport that asked.
- *
- * Provisioning is **silent** - no dialog, no OTP. A delegated host credential is
- * a refresh family like any other, bounded by the owner seeing its row in
- * Devices & Sessions and revoking it there, exactly as for an interactive
- * session. (Earlier revisions gated this on step-up and carried a prompt, a
- * per-window memo and a cross-window arbiter to keep the dialogs from stacking;
- * all of it went with the gate.)
- *
- * Mounted once, app-wide, inside the authenticated runtime. It registers a
- * runner with `lib/auth/host-credential-provisioning`, which is the module every
- * `WsStreamClient` reaches through - so however many transports notice the same
- * host, exactly one mint is in flight for it.
- *
- * A failure is not an error anyone needs to see: the host keeps working on the
- * connection's credential lease, which is what every host did before this
- * existed. It simply stops working when the app disconnects.
+ * Register one runner in the authenticated runtime. Transports share a
+ * single mint per host in flight when its credential is missing. Provision
+ * silently without OTP. Owners can revoke the delegated refresh family in
+ * Devices & Sessions. On failure the host can use the connection's lease
+ * until disconnect.
  */
 export function HostCredentialProvisionProvider(props: {
   readonly children: ReactNode;
@@ -67,12 +53,9 @@ export function HostCredentialProvisionProvider(props: {
           platform: null,
         });
         if (identityRef.current !== identityAtStart) {
-          // The signed-in user changed while the mint was in flight. This
-          // credential was authorized by the departing user's bearer, and it has
-          // ALREADY superseded whatever the host was using. Dropping it here
-          // keeps it from reaching a transport now serving someone else; the
-          // host would reject it anyway, since it asserts the token's `id`
-          // matches its own owner-gated identity.
+          // A successful mint can supersede older sessions for that user
+          // on this host. Drop the result here so it never reaches the
+          // next user's transport, even with the host's owner check.
           return { kind: "unavailable" };
         }
         if (result.kind !== "ok") {
@@ -100,11 +83,8 @@ export function HostCredentialProvisionProvider(props: {
     // in flight (the provisioning module holds that promise, not this effect).
   }, [binding, directory]);
 
-  // Scoped to the signed-in IDENTITY, not to the host binding: the binding is
-  // installed once at runtime startup and lives until the provider unmounts, so
-  // watching it would mean a normal sign-out never abandoned an in-flight mint
-  // and the next user on this machine could be handed the previous user's
-  // credential.
+  // A binding can survive sign-out. Reset on identity changes to keep a
+  // pending mint from supplying the next user with the last user's token.
   useEffect(() => {
     identityRef.current = userId;
     resetHostCredentialProvisioning();

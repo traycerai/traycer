@@ -4,8 +4,8 @@ import { isTileInstanceUnrestorable } from "@/lib/canvas/unrestorable-tile-insta
 import {
   findEligibleOffset,
   isHistoryEntryEligible,
-  parseEpicTabHref,
 } from "@/lib/history-navigation";
+import { parseEpicTabHref } from "@/lib/routes";
 import {
   parseNestedFocusTargetFromHref,
   resolveNestedFocusTarget,
@@ -93,10 +93,6 @@ export function goBack(router: HistoryNavRouter): void {
   navigateHistory(router, -1);
 }
 
-/**
- * Step forward to the next entry. See `goBack` - same two backends, opposite
- * direction.
- */
 export function goForward(router: HistoryNavRouter): void {
   navigateHistory(router, 1);
 }
@@ -260,11 +256,6 @@ function landingAwaitsChat(href: string): AwaitedChat | null {
  * Analytics follows the same asymmetry. A back is counted only once it is
  * actually issued; a forward counts the attempt, because nothing here can tell
  * an attempt that moved from one that did not.
- *
- * The landing is still unknowable here, which is one of the two reasons focus
- * intent is claimed by observation instead: `observeNestedFocusTraversals`
- * reads the destination the history actually committed to, after the move
- * rather than before it, and so needs nothing from this function.
  */
 function stepPlainHistory(history: RouterHistory, direction: -1 | 1): void {
   if (direction === -1) {
@@ -301,9 +292,7 @@ function artifactAnswerWithheld(
 
 /**
  * Whether a preserved closed-tile payload still names a record worth
- * restoring. Lifted out of {@link reopenClosedTilePreview}, whose guard
- * sequence was over this repo's complexity ceiling; the checks and their order
- * are unchanged.
+ * restoring.
  */
 export function preservedTileRecordIsLive(
   preserved: ClosedTilePayload,
@@ -436,21 +425,8 @@ function cloudKnownPredicate(cloudList: {
 }
 
 /**
- * When the landing entry targets a tile under an OPEN Task that no longer
- * resolves, reopens that tile as a preview BEFORE the router navigation
- * fires. Reuses the preserved payload's ORIGINAL `instanceId` (not a fresh
- * one) and prefers the href's own `paneId` when that pane still exists, so
- * the landing href's exact `(paneId, tileInstanceId)` resolves directly on
- * navigation - no URL-rewrite churn, and no risk of landing in an unrelated
- * pane and evicting its preview. Falls back to the active pane (and the
- * route's stale-target canonicalization) only when the original pane is
- * gone. This is the "closed sub-tab of an open Task" case from the behavior
- * spec.
- *
- * Artifact previews use the same deletion evidence as the route sweep.
- * Without a live task session the preview can reopen, and the sweep closes
- * it if a subsequent read confirms deletion. An unanswered artifact on an
- * open task may instead be skipped by {@link artifactAnswerWithheld}.
+ * Reuse the preserved node unless the chat has moved. A new owner requires a
+ * fresh instance so the closed tab cannot reconnect to a stale host.
  */
 function resolveRestoredTileNode(
   epicId: string,
@@ -547,7 +523,12 @@ function closedTileAt(href: string): ClosedTile | null {
   return { epicId, tabId, paneId, preserved };
 }
 
-/** Whether the route can be visited without discarding an unanswered saved tab. */
+/**
+ * Restore before navigating so the href resolves. Prefer the route's pane
+ * to avoid disturbing another pane's preview. Otherwise use the active or
+ * first pane, creating one on an empty canvas. If the artifact's deletion
+ * status is withheld, return false so navigation keeps the saved tab.
+ */
 function prepareClosedTilePreview(href: string): boolean {
   const closed = closedTileAt(href);
   if (closed === null) {

@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
 import { hostRpcRegistry } from "@traycer/protocol/host";
-import type { SandboxCostFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
+import type {
+  SandboxListTransport,
+  SandboxListExchange,
+  SandboxCostFetchResult,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import {
   HostRuntimeProvider,
   getHostBindingSnapshot,
@@ -179,11 +183,8 @@ async function mountHistory(failure: "list" | "directory" | "none") {
     if (!binding) throw new Error("Waiting for runtime binding");
     return binding;
   });
-  await accountsOn({ runnerHost: harness.runnerHost, auth }).signInAs(
-    TEAM_TEST_VIEWER,
-    "history",
-    "first",
-  );
+  const accounts = accountsOn({ runnerHost: harness.runnerHost, auth });
+  await accounts.signInAs(TEAM_TEST_VIEWER, "history", "first");
   mountTestSelectionAuthority({ hosts: [] });
   harness.cloudResponses.set(
     "GET /api/v3/environments/me/settings-summary",
@@ -229,6 +230,7 @@ async function mountHistory(failure: "list" | "directory" | "none") {
   view.rerender(<DetailsHarness />);
   return {
     harness,
+    accounts,
     directory,
     list,
     getSandbox,
@@ -252,6 +254,104 @@ function expectPending(button: HTMLElement, name: string) {
 }
 
 describe("HistoricalSandboxDetails with the real query and authority stores", () => {
+  async function refreshingHistory() {
+    const { harness, accounts, listKey, getSandboxCost } =
+      await mountHistory("none");
+    const details = await screen.findByRole("button", { name: "Details" });
+    const first = Promise.withResolvers<SandboxListExchange>();
+    const next = Promise.withResolvers<SandboxListExchange>();
+    const started = Promise.withResolvers<void>();
+    const replacement = Promise.withResolvers<void>();
+    const answer = {
+      kind: "response",
+      status: 200,
+      hint: null,
+      text: JSON.stringify({ sandboxes: [] }),
+    } as const;
+    const send = vi
+      .fn<SandboxListTransport["send"]>()
+      .mockImplementationOnce(() => {
+        started.resolve();
+        return first.promise;
+      })
+      .mockImplementationOnce(() => {
+        replacement.resolve();
+        return next.promise;
+      })
+      .mockResolvedValue(answer);
+    let id = 0;
+    Object.assign(harness.runnerHost, {
+      sandboxListTransport: {
+        prepare: () =>
+          Promise.resolve({ id: ++id, serverBaseUrl: "https://server.test" }),
+        send,
+        finish: () => Promise.resolve(),
+      } satisfies SandboxListTransport,
+    });
+    const poll = harness.queryClient.refetchQueries({
+      queryKey: listKey,
+      exact: true,
+    });
+    await started.promise;
+    return {
+      accounts,
+      getSandboxCost,
+      details,
+      send,
+      status: () => harness.queryClient.getQueryState(listKey)?.status,
+      rotate: async (status: number) => {
+        await accounts.signInAs(TEAM_TEST_VIEWER, "history", "second");
+        await act(async () => {
+          first.resolve({ ...answer, status });
+          await replacement.promise;
+        });
+      },
+      finish: async (status: number) => {
+        await act(async () => {
+          next.resolve({ ...answer, status });
+          await poll;
+        });
+      },
+    };
+  }
+
+  it.each([
+    [503, 503],
+    [503, 200],
+    [200, 503],
+  ])(
+    "sends one replacement per sign-in move when the list returns %i then %i",
+    async (original, replaced) => {
+      const { rotate, finish, send, accounts, status } =
+        await refreshingHistory();
+      await rotate(original);
+      await finish(replaced);
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(status()).toBe(replaced === 200 ? "success" : "error");
+      if (replaced === 503) {
+        await accounts.signInAs(TEAM_TEST_VIEWER, "history", "third");
+        await waitFor(() => expect(status()).toBe("success"));
+        expect(send).toHaveBeenCalledTimes(3);
+      }
+    },
+  );
+
+  it("reads the historical ledger on the first Details press through a rotated list refresh", async () => {
+    const user = userEvent.setup();
+    const { details, rotate, finish, getSandboxCost, send } =
+      await refreshingHistory();
+    await user.click(details);
+    await rotate(200);
+    await waitFor(() => expectPending(details, "Details"));
+    await finish(200);
+    expect(getSandboxCost).toHaveBeenCalledExactlyOnceWith(
+      row.id,
+      getViewerTimeZone(),
+    );
+    await screen.findByRole("region", { name: "Historical sandbox details" });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
   it.each(["list", "directory", "stale list"] as const)(
     "recovers a %s failure before an explicit Details read",
     async (failure) => {

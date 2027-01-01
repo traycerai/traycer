@@ -3,26 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// A platform without O_NOFOLLOW (Windows) has `open()` follow a trailing
-// symlink instead of rejecting it, so a dangling symlink at the executable
-// path reports ENOENT from `open` itself rather than from a pre-open
-// `lstat`. That ENOENT must still classify as `unreadable` (a link exists,
-// even though it resolves to nothing), never as the `absent` reading a
-// missing path earns.
+// Without O_NOFOLLOW, open can report ENOENT for a dangling link. The
+// entry exists, so report an unreadable executable. A missing entry for
+// a recorded install would yield `missing`.
 //
-// This lives in its own file, beside update-recovery-evidence.test.ts,
-// rather than adding a `node:fs/promises` mock to that file: this module's
-// own fixture writers, and `placedFileFingerprint` itself, all go through
-// that module, so a broad or mis-scoped mock there risks silently breaking
-// every other fixture. A pass-through partial mock, isolated to this file,
-// keeps the blast radius to exactly the one call it overrides.
-//
-// Kept separate from the sandboxing convention above for the same reason:
-// this file only needs the `store/paths` and `node:os` seams to sandbox the
-// install directory, plus the `node:fs/promises` pass-through. The running
-// and staged legs are left genuinely absent (no pid.json, no staged.json
-// ever written), which the production code already reads as `absent`
-// without touching any mock.
+// Isolate the one open rejection here because the other suite's fixture
+// writers also use node:fs/promises. Leave pid.json and staged.json absent.
 let sandboxRoot = "";
 
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -59,16 +45,11 @@ vi.mock("../../store/paths", async () => {
   };
 });
 
-// `open` then delegates to the real function by default, so every genuine
-// filesystem read `placedFileFingerprint` performs elsewhere in this file
-// keeps working; the test below swaps in exactly one synthetic rejection.
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, open: vi.fn(actual.open) };
 });
 
-// Imports must come AFTER the vi.mock calls so the mocked modules are in
-// place when `update-recovery-evidence` resolves them.
 import { open } from "node:fs/promises";
 import * as paths from "../../store/paths";
 import { writeHostInstallRecord } from "../../manifest/host-install";
@@ -120,8 +101,6 @@ describe("placedFileFingerprint - an open() ENOENT for a followed symlink (Windo
       installRecord("1.2.3", executablePath),
     );
 
-    // Simulates a platform without O_NOFOLLOW: `open()` follows the link and
-    // reports ENOENT for the executable path itself, exactly once.
     vi.mocked(open).mockImplementationOnce(async (calledPath) => {
       expect(calledPath).toBe(executablePath);
       throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });

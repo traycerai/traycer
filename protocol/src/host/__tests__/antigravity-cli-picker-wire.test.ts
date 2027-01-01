@@ -47,9 +47,9 @@ describe("ANTIGRAVITY_CLI_PICKER_REQUIRED_HOST_VERSIONS", () => {
 });
 
 describe("providers.list@10.17", () => {
-  it("registers 10.17 below the 10.24 head and upgrades cleanly from 10.16", () => {
+  it("registers 10.17 below the 10.26 head and upgrades cleanly from 10.16", () => {
     const line = hostRpcRegistry["providers.list"][10];
-    expect(line.latestMinor).toBe(24);
+    expect(line.latestMinor).toBe(26);
     expect(providersListV1017.schemaVersion).toEqual({
       major: 10,
       minor: 17,
@@ -138,7 +138,6 @@ describe("providers.ensurePack@1.1", () => {
     const line = hostRpcRegistry["providers.ensurePack"][1];
     expect(line.latestMinor).toBe(1);
 
-    // @1.0 identity preserved verbatim.
     expect(providersEnsurePackV10.schemaVersion).toEqual({
       major: 1,
       minor: 0,
@@ -159,7 +158,6 @@ describe("providers.ensurePack@1.1", () => {
       ),
     ).toBe(false);
 
-    // @1.1 keeps optional `pack` and rejects empty `pack`.
     expect(providersEnsurePackV11.schemaVersion).toEqual({
       major: 1,
       minor: 1,
@@ -187,7 +185,6 @@ describe("providers.ensurePack@1.1", () => {
       }).success,
     ).toBe(false);
 
-    // @1.0 -> @1.1 upgrade preserves request and response.
     const v10Request = providersEnsurePackV10.requestSchema.parse({
       providerId: "antigravity",
     });

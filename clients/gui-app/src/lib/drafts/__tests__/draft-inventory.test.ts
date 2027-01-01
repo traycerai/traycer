@@ -143,6 +143,7 @@ function list(input: {
   readonly poolDrafts?: ReadonlyArray<DraftDocument>;
   readonly poolScopeId?: string | null;
   readonly poolServes?: boolean;
+  readonly cloudCopyDraftIds?: ReadonlySet<string>;
 }): ReadonlyArray<DraftInventoryRow> {
   return listDraftInventory({
     scope: input.scope,
@@ -155,6 +156,7 @@ function list(input: {
     poolDrafts: input.poolDrafts,
     poolScopeId: input.poolScopeId,
     poolServes: input.poolServes,
+    cloudCopyDraftIds: input.cloudCopyDraftIds,
   });
 }
 
@@ -222,9 +224,7 @@ describe("landing rows", () => {
 });
 
 describe("chat rows", () => {
-  // Chat rows carry no scope of their own any more (H01/H02: the control
-  // that used to scope them to "this task" is gone) - they only ever show up
-  // under `all`, from every epic, filtered on completeness and content alone.
+  // Chat and new-chat rows from every epic are eligible only under `all`.
   it("excludes incomplete rows and empty content, under `all`", () => {
     const rows = list({
       scope: LANDING_SCOPE,
@@ -349,9 +349,6 @@ describe("chat rows", () => {
 });
 
 describe("new-chat rows", () => {
-  // Same as chat rows: no scope epic to exclude by any more, so every
-  // complete modal draft lists under `all`, from every epic, and none under
-  // `current`.
   it("lists every epic's modal draft under `all`, and none under `current`", () => {
     const newChat = {
       "epic-1": newChatPatch({ draftId: "draft-here" }),
@@ -407,6 +404,24 @@ describe("new-chat rows", () => {
       unbindNewChatDraftHost("epic-2", "host-a");
     }
   });
+
+  it.each([null, "pool"])(
+    "lists a draft owned by %s only while it has a cloud copy, naming no computer",
+    (ownerHostId) => {
+      const input = {
+        scope: LANDING_SCOPE,
+        filter: "all" as const,
+        newChat: {
+          "epic-9": newChatPatch({ draftId: "draft-cloud", ownerHostId }),
+        },
+      };
+
+      expect(list(input)).toEqual([]);
+      expect(
+        list({ ...input, cloudCopyDraftIds: new Set(["draft-cloud"]) }),
+      ).toMatchObject([{ id: "draft-cloud", ownerHostId: null }]);
+    },
+  );
 
   it("is never open and never foreign", () => {
     const [row] = list({

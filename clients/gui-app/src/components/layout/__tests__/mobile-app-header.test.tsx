@@ -138,7 +138,7 @@ function renderAt(path: string) {
     }),
     createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: nullComponent,
     }),
     createRoute({
@@ -157,8 +157,7 @@ function renderAt(path: string) {
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   // `MobileEpicHeaderTitle` reads `useQueryClient()` for the session-host
-  // success arm's cloud-cache patch; the mocked mutation hook used to hide
-  // that dependency.
+  // success arm’s cloud-cache patch.
   render(
     <QueryClientProvider client={new QueryClient()}>
       <TooltipProvider>
@@ -390,7 +389,7 @@ describe("MobileAppHeader", () => {
 
   it("titles the epic surface with the open epic's name", async () => {
     presentEpicTab("t1", "e1", "Wire up billing");
-    renderAt("/epics/e1/t1");
+    renderAt("/task/e1/t1");
     expect((await screen.findByTestId("mobile-header-title")).textContent).toBe(
       "Wire up billing",
     );
@@ -400,7 +399,7 @@ describe("MobileAppHeader", () => {
   // restored epic tab is painted from the tab layout alone, with the router
   // still on the landing route. The header has to name that tab anyway - this
   // is the cold-restore path, and seeding the epic ROUTE here (as a suite that
-  // renders at `/epics/e1/t1` does) would hide the whole failure.
+  // renders at `/task/e1/t1` does) would hide the whole failure.
   it("titles the epic surface restored under the landing route", async () => {
     presentEpicTab("t1", "e1", "Wire up billing");
     renderAt("/");
@@ -412,7 +411,7 @@ describe("MobileAppHeader", () => {
   it("renders the epic title as an editable control for an owner and plain text for a role that grants no write access", async () => {
     presentEpicTab("t1", "e1", "Wire up billing");
     headerTitleState.role = "owner";
-    renderAt("/epics/e1/t1");
+    renderAt("/task/e1/t1");
     expect(
       (await screen.findByTestId("mobile-epic-header-title")).tagName,
     ).toBe("BUTTON");
@@ -421,7 +420,7 @@ describe("MobileAppHeader", () => {
     // A role nothing recognises. A `viewer` never reaches the header: it is
     // decoded to `editor` before the store holds it.
     headerTitleState.role = "supervisor";
-    renderAt("/epics/e1/t1");
+    renderAt("/task/e1/t1");
     expect(
       (await screen.findByTestId("mobile-epic-header-title")).tagName,
     ).toBe("SPAN");
@@ -469,8 +468,6 @@ describe("MobileAppHeader", () => {
     expect(screen.queryByRole("button", { name: "Notifications" })).toBeNull();
   });
 
-  // The phone header drew the usage glyph whatever the switch said, the
-  // same bug class the resource-monitor gate never had.
   it.each([
     ["resourceMonitor", "Resource monitor"],
     ["usageLimits", "Usage limits"],
@@ -522,7 +519,7 @@ describe("MobileAppHeader", () => {
         <button type="button">epic action</button>,
       );
     presentEpicTab("t1", "e1", "Wire up billing");
-    renderAt("/epics/e1/t1");
+    renderAt("/task/e1/t1");
     expect(
       await screen.findByRole("button", { name: "epic action" }),
     ).not.toBeNull();
@@ -604,7 +601,7 @@ describe("MobileAppHeader", () => {
         <button type="button">stale epic action</button>,
       );
     presentEpicTab("t1", "e1", "Wire up billing");
-    renderAt("/epics/e1/t1");
+    renderAt("/task/e1/t1");
     await screen.findByRole("button", { name: "Open menu" });
     expect(
       screen.queryByRole("button", { name: "stale epic action" }),
@@ -647,7 +644,7 @@ describe("MobileAppHeader", () => {
 
     it("stays while its own title field holds the focus", async () => {
       presentEpicTab("t1", "e1", "Wire up billing");
-      renderAt("/epics/e1/t1");
+      renderAt("/task/e1/t1");
       const title = await screen.findByTestId("mobile-epic-header-title");
       renderComposer();
       fireEvent.keyDown(title, { key: "Enter" });

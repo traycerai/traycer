@@ -25,7 +25,6 @@ import { useCanvasBoardDocument } from "./use-canvas-board-document";
 
 export type RetypeRequest = NonNullable<CanvasSelectionFrame["retype"]>;
 
-/** A text field, with what it was opened on. */
 export interface RetypeField {
   readonly request: RetypeRequest;
   readonly selection: CanvasSelection;
@@ -41,11 +40,9 @@ interface KeptField extends RetypeField {
 }
 
 /**
- * Whether the board has a text that was sent and never answered. Only an id the
- * file has finds the same element in another version: at the place of one
- * without, there can be a different element by now, and the typed text would go
- * with the field. The version it was sent on says nothing: a text typed back is
- * in it already.
+ * Require a saved ID to match across revisions. A position can name a
+ * different element. The sending revision proves nothing because the
+ * user could have typed the original text back.
  */
 function hasUnansweredText(
   { selection, unanswered, sentOn }: KeptField,
@@ -94,10 +91,9 @@ async function readRetypeText(
 }
 
 /**
- * The text fields over a board: the one just opened, and those the person has
- * typed in. A field with a typed text stays, whatever is selected next and
- * also when the board is replaced under it, until the board shows its text or
- * the person closes it.
+ * Keep typed fields across selections and board replacements. A confirmed
+ * save can retire its field on a version change. Without a reply, look for
+ * the sent text on the same element in a later version.
  */
 export function CanvasRetypeFields({
   opened,

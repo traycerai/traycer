@@ -18,7 +18,6 @@ export function menuLines(menu: HTMLElement): readonly string[] {
   );
 }
 
-/** Opens the named row's menu and chooses one of its items. */
 export async function chooseInRowMenu(
   name: string,
   item: string,

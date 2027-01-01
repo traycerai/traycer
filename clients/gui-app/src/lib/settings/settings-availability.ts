@@ -21,18 +21,15 @@
  * on them are not indexed and their enclosing page is. The existing bridge resolvers stay the source of truth for each
  * bridge; a predicate only names which bridge its row needs.
  *
- * Every member here is a fact about the shell, never a stored preference: a
- * preference has no shell-wide answer the moment it is per host or per
- * surface, and a predicate that reads one withholds a row from search while
- * its control is on screen. The one layout value that decides whether a
- * surface exists, `arrangement.mobileFooter`, is read by the layout form's
- * own rules (`components/layout-editor/regions/row-availability.ts`) rather
- * than by a predicate here.
+ * Host- or surface-specific preferences have no stable shell-wide answer.
+ * They could hide a visible row from search. The layout form checks
+ * `arrangement.mobileFooter` through its own row availability rules.
  */
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import type { FeatureSettingsBridge } from "@/lib/desktop-feature-settings";
 import {
   resolveDesktopAppUpdatesBridge,
+  resolveDesktopPowerBridge,
   resolveDesktopZoomBridge,
 } from "@/lib/windows/desktop-capabilities";
 
@@ -51,6 +48,8 @@ export interface SettingsAvailabilityContext {
    * evaluated earlier than that would freeze the wrong answer.
    */
   readonly mobileApp: boolean;
+  /** `isWebApp()`, read by the caller at call time like `mobileApp`. */
+  readonly webApp: boolean;
   /**
    * Whether the shell draws its PHONE layout right now: `useIsMobileViewport()`,
    * the same predicate every renderer that swaps layouts reads. Always true in
@@ -106,16 +105,16 @@ export function isVoiceInputRowAvailable(
 }
 
 /**
- * Opening behavior › Links — the installed mobile app sends every web link
- * to the phone's own browser (`useLinkOpeners` in `lib/links/open-link.ts`):
- * its browser tile only views a host's browser and brings none of the user's
- * sign-ins, so a choice between it and the default browser would decide
+ * Opening behavior › Links — the installed mobile app and the website send a
+ * clicked web link to the person's own browser (`lib/links/open-link.ts`):
+ * their browser tile only views a host's browser and brings none of the
+ * person's sign-ins. Neither reads the stored choice, so the rows would decide
  * nothing there.
  */
 export function isLinkOpenRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
-  return !context.mobileApp;
+  return !context.mobileApp && !context.webApp;
 }
 
 /**
@@ -163,16 +162,19 @@ export function isTracyTabRowAvailable(
 
 /**
  * Prevent sleep — its only consumer holds an OS power-save blocker through
- * the desktop power bridge, which the mobile app does not have.
+ * the desktop power bridge, so the row exists only where that bridge does.
  */
 export function isPreventSleepRowAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
-  return !context.mobileApp;
+  return (
+    context.runnerHost !== null &&
+    resolveDesktopPowerBridge(context.runnerHost) !== null
+  );
 }
 
 /**
- * Layout › Usage and resources ▸ "Status bar on small screens" (L-51): the
+ * Layout › Usage and resources ▸ "Status bar on small screens": the
  * switch the phone layout's footer mounts from (`useStatusBarVisible`), so it
  * exists wherever that layout is drawn - the installed app, and a browser tab
  * below 768px - and nowhere else.
@@ -283,12 +285,23 @@ export function isPushPermissionRowAvailable(
   );
 }
 
-/** Alerts › System — drawn where either of its rows is. */
+/** Alerts › System › Browser alerts — the website's browser permission. */
+export function isBrowserAlertsRowAvailable(
+  context: SettingsAvailabilityContext,
+): boolean {
+  return (
+    context.runnerHost !== null &&
+    context.runnerHost.notifications.browserPermission !== null
+  );
+}
+
+/** Alerts › System — drawn where any of its rows is. */
 export function isAlertsSystemGroupAvailable(
   context: SettingsAvailabilityContext,
 ): boolean {
   return (
     isSystemNotificationsRowAvailable(context) ||
+    isBrowserAlertsRowAvailable(context) ||
     isPushPermissionRowAvailable(context)
   );
 }

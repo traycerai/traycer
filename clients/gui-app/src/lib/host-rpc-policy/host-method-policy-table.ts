@@ -224,11 +224,8 @@ function isRetryWorthWatching(
 function providerHasManagedInstallInFlight(provider: {
   readonly managedLines?: ReadonlyArray<ProviderManagedLine>;
   readonly managedInstallState?: ProviderManagedInstallState | null;
-  // The protocol type, not a structural stand-in. The row shape used to be
-  // spelled out with `status: string`, which widened the wire union to any
-  // string: rename `downloading` upstream and the comparison below silently
-  // returns false, dropping every user-lane download onto the 15-minute steady
-  // lane with no compile error to notice it.
+  // Keep the protocol union so renaming downloading breaks compilation instead
+  // of silently slowing progress polling.
   readonly managedVersions?: Pick<ProviderManagedVersions, "available"> | null;
 }): boolean {
   if (provider.managedInstallState?.status === "downloading") return true;
@@ -244,11 +241,6 @@ function providerHasManagedInstallInFlight(provider: {
     (row) => row.installState.status === "downloading",
   );
 }
-export const PROVIDERS_LIMITED_POLL_LANE: ConditionPollLane = {
-  id: "providers.limited",
-  initialDelayMs: 30 * SECOND_MS,
-  maxDelayMs: 30 * SECOND_MS,
-};
 export const PROVIDERS_STEADY_POLL_LANE: ConditionPollLane = {
   id: "providers.steady",
   initialDelayMs: 15 * MINUTE_MS,
@@ -470,13 +462,9 @@ const ENVIRONMENT_STATUS_STEADY_POLL_LANE: ConditionPollLane = {
   maxDelayMs: 5 * SECOND_MS,
 };
 /**
- * The read itself failed. Pinned at the steady cadence, deliberately: this
- * method was a fixed 5 s poll before the lanes above, and a fixed interval
- * keeps firing in the error state, so a reader whose host drops a read has
- * always re-asked 5 s later. Backing off here would have slowed every
- * existing reader's recovery - `useSandboxSettingsStatus` is the readiness
- * gate a send to a just-woken sandbox waits on, where a dropped dial is
- * ordinary - and the branded poller takes no ordinary retry under it.
+ * Retry failed reads at 5 s. A dropped dial is common after wake, sends await
+ * useSandboxSettingsStatus for readiness, and the poller has no ordinary retry
+ * underneath.
  */
 const ENVIRONMENT_STATUS_ERROR_POLL_LANE: ConditionPollLane = {
   id: "environment.status.error",
@@ -580,8 +568,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // the host watches `host-name.json`, so a rename made anywhere else lands on
   // the next read (or the next explicit invalidation) rather than needing one.
   "host.identity.get": { ...LATEST_SCHEDULING, poll: null },
-  // Renaming persists a file the heartbeat then publishes; rapid edits must
-  // land in the order the user made them, so this is never coalesced.
+  // Keep every rename. The heartbeat publishes the persisted name. Different
+  // names use separate FIFO queues, so press order depends on the caller.
   "host.identity.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -748,13 +736,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Marking one notification read persists its acknowledgement.
   "host.notifications.markRead": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Marking all notifications read persists acknowledgements.
   "host.notifications.markAllRead": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -803,7 +789,6 @@ export const HOST_METHOD_POLL_TABLE = {
     }),
   },
   "comments.listThreads": { ...LATEST_SCHEDULING, poll: null },
-  // Updating a thread's status persists collaboration state.
   "comments.setThreadStatus": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -814,6 +799,7 @@ export const HOST_METHOD_POLL_TABLE = {
   // an older one, and it is deliberately never polled: the live
   // `chat.subscribe` snapshot pushes summary freshness while the UI fetches
   // bodies only for the file the person opens.
+  "chat.previewUndo": { ...LATEST_SCHEDULING, poll: null },
   "chat.readAccumulatedFileChange": { ...LATEST_SCHEDULING, poll: null },
   // Where a cross-tile jump target sits, asked once when the target row is
   // cold. Latest-wins for the same reason as the read above - a newer jump
@@ -842,31 +828,11 @@ export const HOST_METHOD_POLL_TABLE = {
     latestScope: (params) => [params.epicId, params.chatId],
     poll: null,
   },
-  // The external fallback actions. All `fifo`, and none polled.
-  //
-  // `fifo` because each carries the traversal revision it expects, so two rapid
-  // sends are not the same request twice - the second names a revision the
-  // first is about to invalidate. Coalescing them would drop the one the user
-  // actually meant and answer with the other one's outcome; dropping the LATER
-  // one is worse still, since that is the one carrying the newer intent.
-  //
-  // Never polled, and that is not merely "these are mutations". A poll would
-  // re-send an action against a revision the host has moved past and get a
-  // `traversal_advanced` for its trouble, which the menu renders as "this chat
-  // already resumed" - a poll would manufacture that message out of nothing.
-  //
-  // FIFO keeps full request identity; the latest-only scope above does not
-  // apply here. It does not order these four against ONE ANOTHER, nor two
-  // sends of one verb naming different revisions. `HostRequestCoordinator`
-  // keys its queues by `[hostId, userId, method, params]`, so each of those is
-  // a separate queue and they race. Nothing here needs them not to - every
-  // verb names the revision (or the attempt) it expects and the HOST
-  // adjudicates, answering the loser with a refusal inside a successful
-  // response, which is the concurrency control. A client-side ordering would
-  // only decide WHICH concurrent press wins, and the argument above says the
-  // later one carries the newer intent. A surface that does need arrival order
-  // has to ask for it where the ordering primitive lives - a shared
-  // `MutationScope` on the hooks in `use-fallback-actions.ts`.
+  // Keep every fallback action. FIFO queues differ by method and params,
+  // so revisions can race. The host can refuse a stale revision or attempt
+  // inside a successful response. A shared MutationScope can enforce press
+  // order. Never poll because replaying a stale action can yield
+  // traversal_advanced and falsely report that the chat already resumed.
   "chat.fallback.cancel": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -882,17 +848,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The switch-back banner's answer, on the same terms as the other three: it
-  // names the revision it expects, so two rapid answers are two different
-  // requests rather than one sent twice.
+  // The switch-back banner’s answer.
   "chat.fallback.returnToPreferred": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // The countdown card's "Switch now" (the verb runs whatever step the host
-  // planned), on the same terms as `cancel`: it names the revision it expects,
-  // so two rapid presses are two requests.
+  // The countdown card’s “Switch now” runs the step the host planned.
   "chat.fallback.proceed": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1052,7 +1014,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "agent.gui.listAgentSkills": { ...LATEST_SCHEDULING, poll: null },
   "agent.gui.getPlan": { ...LATEST_SCHEDULING, poll: null },
-  // Creating an agent persists a new collaboration record.
   "agent.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "agent.selectionGuide": { ...LATEST_SCHEDULING, poll: null },
   "agent.selectionGuide.getGlobal": { ...LATEST_SCHEDULING, poll: null },
@@ -1071,13 +1032,11 @@ export const HOST_METHOD_POLL_TABLE = {
       },
     ),
   },
-  // Saving the global guide changes shared onboarding configuration.
   "agent.selectionGuide.setGlobal": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Resetting the global guide overwrites persisted configuration.
   "agent.selectionGuide.resetGlobalToDefault": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1110,7 +1069,6 @@ export const HOST_METHOD_POLL_TABLE = {
   "agent.inbox.read": { ...LATEST_SCHEDULING, poll: null },
   // Stopping an agent terminates its active execution.
   "agent.stop": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  // Forking an agent persists a new collaboration record, like agent.create.
   "agent.fork": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Continuing a chat here moves its authority to this host; fifo so a press
   // is never coalesced into another chat's.
@@ -1207,8 +1165,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // whose tab trigger carries a count of these rows. The host has no change
   // signal for port forwards - nothing is pushed when a forward stops, binds or
   // is cut from another machine - so with no cadence the count kept whatever
-  // the page read on open. Every 15 seconds while the page is open and the
-  // window is visible (never in the background) was the user's call.
+  // the page read on open. The Overview count opts into polling every 15 s
+  // while the window is visible.
   "portForward.listForHost": {
     ...LATEST_SCHEDULING,
     poll: { kind: "fixed", intervalMs: 15 * SECOND_MS },
@@ -1227,8 +1185,8 @@ export const HOST_METHOD_POLL_TABLE = {
   // Dial-only, like `host.agent.createFromRemoteSender` below: the agent's
   // host calls these on the machine its browser realm lives on, never the
   // renderer. They are here because this table is exhaustive over the
-  // registry. `fifo` for both - a cell is a side-effecting script and a
-  // release retires a realm, so neither may be coalesced with another call.
+  // registry. Keep each call in FIFO because running or stopping a cell and
+  // releasing a realm have side effects.
   "browser.repl.runCell": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1262,6 +1220,11 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
+  "host.agent.makeBot": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A pure read of whether an import run is in flight. `latest` because only
   // the newest answer means anything to the surface that shows it, and no
   // fixed poll: the wizard subscribes to `sessionImport.run` while it is open,
@@ -1275,7 +1238,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Pinning changes a task's persisted ordering preference.
   "epic.listPinned": { ...LATEST_SCHEDULING, poll: null },
   "epic.reorderPinned": {
     mode: "fifo",
@@ -1284,11 +1246,16 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "epic.setPinned": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.setTaskKind": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
+  "epic.getSpendLimit": { ...LATEST_SCHEDULING, poll: null },
+  "epic.setSpendLimit": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
   // A move's facts are read once per overview.
   "epic.move.sourceFacts": { ...LATEST_SCHEDULING, poll: null },
   "courier.lastSends": { ...LATEST_SCHEDULING, poll: null },
   "epic.getTaskContexts": { ...LATEST_SCHEDULING, poll: null },
-  // Creating an epic persists a new collaboration root.
   "epic.create": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // The first open creates the person's assistant task.
   "epic.openAssistant": {
@@ -1325,7 +1292,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: null,
   },
-  // Removing a repository changes the epic's workspace binding.
   "epic.removeRepo": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.mentionEpics": { ...LATEST_SCHEDULING, poll: null },
   "epic.mentionSpecs": { ...LATEST_SCHEDULING, poll: null },
@@ -1339,7 +1305,6 @@ export const HOST_METHOD_POLL_TABLE = {
     releaseCancelledLatestRead: true,
     poll: { kind: "fixed", intervalMs: 5 * MINUTE_MS },
   },
-  // Creating an artifact persists a new document node.
   "epic.createArtifact": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1347,7 +1312,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "epic.artifactVersions.list": { ...LATEST_SCHEDULING, poll: null },
   "epic.artifactVersions.getBlob": { ...LATEST_SCHEDULING, poll: null },
-  // An on-demand object copy can outlast the host's read deadline.
   "epic.editArtboard": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1367,6 +1331,7 @@ export const HOST_METHOD_POLL_TABLE = {
       ARTIFACT_VERSION_AWAITED_POLL,
     ),
   },
+  // An on-demand object copy can outlast the host’s read deadline.
   "epic.readArtifactObject": {
     ...LATEST_SCHEDULING,
     poll: defineConditionPolicy("epic.readArtifactObject", {
@@ -1425,34 +1390,28 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Updating artifact status persists workflow state.
   "epic.updateArtifactStatus": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Renaming an artifact persists its title.
   "epic.renameArtifact": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Reparenting an artifact changes document hierarchy.
   "epic.reparentArtifact": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Creating a chat persists a new collaboration record.
   "epic.createChat": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.continueSubagent": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Renaming a chat persists its title.
   "epic.renameChat": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  // Updating chat run settings changes persisted execution configuration.
   "epic.updateChatRunSettings": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1472,7 +1431,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Reparenting a chat changes document hierarchy.
   "epic.reparentChat": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1580,17 +1538,13 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Updating the epic title persists user intent.
   "epic.updateTitle": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Re-running an interrupted major migration. `fifo`, not `latest`, because it
   // is an ACTION with host-side effects and not a read: under `latest` a press
   // arriving while an earlier one is still queued folds into it, so two
   // user-initiated recovery attempts reach the host as one. (It could not drop
   // the in-flight attempt - `latest` only ever reuses a QUEUED job, never the
-  // active one.) Never polled - the modal's Retry button is the only
-  // caller. Replaces the client frame the monolith carried; no GUI caller
-  // exists yet (the read cutover wires it), and this entry is here because the
-  // table must exactly match the registry.
+  // active one.) Retry on demand from the migration modal, never by polling.
   "epic.retryMigration": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1627,20 +1581,17 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Granting access changes the epic's collaborator set.
   "epic.grantAccess": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "epic.attachEnvironment": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Updating roles changes collaborator permissions.
   "epic.batchUpdateRoles": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Revoking access changes the epic's collaborator set.
   "epic.revokeCollaborator": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1654,19 +1605,16 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Creating a comment persists a new collaboration annotation.
   "epic.createCommentThread": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Replying to a comment persists a new collaboration annotation.
   "epic.replyToCommentThread": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Editing a comment persists its new content.
   "epic.editComment": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Deleting a comment permanently removes collaboration content.
   "epic.deleteComment": {
@@ -1674,7 +1622,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Resolving a thread persists its workflow state.
   "epic.setCommentThreadResolved": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1724,10 +1671,7 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.searchArtifacts": { ...LATEST_SCHEDULING, poll: null },
   // The workspace context the decomposed lanes fetch at tab open. A read, so
   // `latest`; `poll: null` because it is refetched on EVENTS - a reconnect, or
-  // a control-lane migration/permission signal - never on a cadence. No GUI
-  // caller exists yet (the read cutover wires it); this entry is here because
-  // the table must exactly match the registry, and the method landed there with
-  // the protocol lane contracts.
+  // a control-lane migration or permission signal.
   "epic.getWorkspaceContext": { ...LATEST_SCHEDULING, poll: null },
   // The cloud-chat READ surface. All five are reads, so `latest` - and the
   // property that follows from the coordinator keying on PARAMS is what this
@@ -1754,6 +1698,11 @@ export const HOST_METHOD_POLL_TABLE = {
   "epic.listCloudChats": { ...LATEST_SCHEDULING, poll: null },
   "epic.resolveCloudChatHead": { ...LATEST_SCHEDULING, poll: null },
   "epic.getChatTitle": { ...LATEST_SCHEDULING, poll: null },
+  // A title is shown for a minute after its read, and only while it is drawn.
+  "epic.getArtifactTitles": {
+    ...LATEST_SCHEDULING,
+    poll: { kind: "fixed", intervalMs: 50 * SECOND_MS },
+  },
   // Each answer costs the cloud one whole chat list, so it is asked as often as
   // a computer reads that list itself, and only while a chat needs it.
   "epic.readDeletedChats": {
@@ -1833,8 +1782,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // A person's goal controls run in the order they were pressed: pause then
-  // resume must not arrive as resume then pause.
+  // Keep every goal action. Pause and resume have separate FIFO queues,
+  // so preserving press order depends on the caller.
   "chat.codexGoal": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -1880,26 +1829,11 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // The store-backed chat RECORD channel.
   //
-  // POLLED, at a cadence, and the reason is that there is no invalidation edge
-  // to ride. The facts this serves - a chat was created, renamed, re-parented,
-  // archived, deleted - are committed to the chat DATABASE and, since the
-  // single-write pivot, are written NOWHERE the renderer already listens: not
-  // into the epic Y.Doc (whose update stream is the only per-epic push channel
-  // a client has), and not into any per-epic frame on `epic.subscribe`. The
-  // host's registry does emit a change stream internally, but it has no wire
-  // surface, and giving it one is a new STREAM method - handshake-fatal against
-  // a released peer on a surface whose whole point here is to degrade quietly.
-  //
-  // A condition policy was the alternative and does not fit: `defineConditionPolicy`
-  // classifies from THIS method's own response, and nothing in a list of chat
-  // rows says whether another one is about to appear. The honest classification
-  // is "always maybe", which is a fixed interval wearing a lane's clothes.
-  //
-  // 20s: a local in-memory registry read, one per open epic. It bounds how long
-  // a chat created on ANOTHER device (or by an agent, or by the CLI) stays
-  // missing from this renderer's tree - the same staleness the sidebar's own
-  // cloud list already tolerates at 30s - and the client's own mutations do not
-  // wait for it, since they invalidate this key on success.
+  // Once task conversion finishes, enabled readers that opt in reconcile
+  // every 20 s to catch changes from other devices, agents and the CLI,
+  // even on peers without the push stream. Rows cannot predict the next
+  // change, so use a fixed interval. Successful local record mutations
+  // invalidate the list immediately.
   "epic.listChatRecords": {
     ...LATEST_SCHEDULING,
     poll: { kind: "fixed", intervalMs: 20 * SECOND_MS },
@@ -1987,8 +1921,7 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: CHAT_FILE_READ_RESPONSE_TIMEOUT_MS,
     poll: null,
   },
-  // Polled: no host-pushed invalidation channel exists for this event today
-  // (see the implementation report), so without a cadence a fork detected
+  // Without push invalidation or polling, a fork detected
   // after this query first cached would never surface. 45s sits between the
   // publisher's own ~30s detection sweep and "expensive enough to matter" -
   // the point of a fork prompt is time-to-resolution, not zero-latency, and
@@ -1997,7 +1930,6 @@ export const HOST_METHOD_POLL_TABLE = {
     ...LATEST_SCHEDULING,
     poll: { kind: "fixed", intervalMs: 45_000 },
   },
-  // Opening paths changes state in the user's editor.
   "editor.openPaths": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "git.listChangedFiles": {
     ...LATEST_SCHEDULING,
@@ -2055,7 +1987,6 @@ export const HOST_METHOD_POLL_TABLE = {
   // Latest-wins with no poll: it is issued on demand, and a superseded read
   // has nothing worth waiting for - the next one rewrites the same file.
   "terminal.readOutput": { ...LATEST_SCHEDULING, poll: null },
-  // Renaming a terminal persists its display name.
   "terminal.rename": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Durable plain-terminal authority. The list is snapshot seeding only; the
   // stream owns subsequent convergence. Every write is FIFO so an identical
@@ -2103,13 +2034,11 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   // Importing a worktree persists a new binding.
   "worktree.import": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
-  // Changing an entry mode mutates its worktree binding.
   "worktree.setEntryMode": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Removing an entry mutates the workspace binding.
   "workspaceBinding.removeEntry": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2124,13 +2053,12 @@ export const HOST_METHOD_POLL_TABLE = {
   // Deleting a worktree removes a host-side binding and directory.
   "worktree.delete": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   "worktree.listAllForHost": { ...LATEST_SCHEDULING, poll: null },
-  // Setting repo scripts persists worktree execution configuration.
+  "worktree.getRepoScripts": { ...LATEST_SCHEDULING, poll: null },
   "worktree.setRepoScripts": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Setting the repo branch-prefix override persists worktree naming config.
   "worktree.setRepoBranchPrefix": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2188,14 +2116,9 @@ export const HOST_METHOD_POLL_TABLE = {
         // first boot, and `providers.pending` decays to 30s while an install
         // needs a bounded 5s - taking the faster, tighter-capped lane while
         // bytes are moving is the only ordering that keeps progress readable.
-        //
-        // Both lanes: automatic (`managedInstallState`) AND user-lane version
-        // manager rows (`managedVersions.available[].installState`). A
-        // non-blocking installPackVersion leaves only the user-lane row as
-        // `downloading` while the automatic lane stays settled — missing that
-        // would drop progress onto the 15-minute steady lane.
-        // `percent: null` still counts: a sibling-owned transfer needs the
-        // fast lane to notice completion.
+        // A version row can be `downloading` while auto-install is idle.
+        // Keep polling fast even with null percent to notice when a
+        // sibling-owned transfer finishes.
         const hasInstallInFlight = data.providers.some((provider) =>
           providerHasManagedInstallInFlight(provider),
         );
@@ -2211,7 +2134,7 @@ export const HOST_METHOD_POLL_TABLE = {
         );
         if (hasPendingProbe) return PROVIDERS_PENDING_POLL_LANE;
         // After the probe lane, which is faster off the mark and caps at the
-        // same 30s, and before the rate-limit lane, which starts there.
+        // same 30s.
         const nowMs = Date.now();
         const hasScheduledRetry = data.providers.some(
           (provider) =>
@@ -2221,14 +2144,8 @@ export const HOST_METHOD_POLL_TABLE = {
             ),
         );
         if (hasScheduledRetry) return PROVIDERS_RETRY_SCHEDULED_POLL_LANE;
-        const hasLimitedProfile = data.providers.some((provider) =>
-          provider.profiles.some(
-            (profile) =>
-              profile.rateLimitStatus === "near_limit" ||
-              profile.rateLimitStatus === "hard_limit",
-          ),
-        );
-        if (hasLimitedProfile) return PROVIDERS_LIMITED_POLL_LANE;
+        // An account at its usage limit needs no lane: the host announces the
+        // limit and its reset through `providers.changed`.
         return PROVIDERS_STEADY_POLL_LANE;
       },
       initialErrorLane: PROVIDERS_INITIAL_ERROR_POLL_LANE,
@@ -2236,19 +2153,16 @@ export const HOST_METHOD_POLL_TABLE = {
       resetLaneIds: PROVIDERS_RESET_LANES,
     }),
   },
-  // Selecting a provider changes persisted provider preference.
   "providers.setSelection": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Adding a custom path changes persisted provider discovery configuration.
   "providers.addCustomPath": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Removing a custom path changes persisted provider discovery configuration.
   "providers.removeCustomPath": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2409,19 +2323,16 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Setting an environment override changes persisted provider configuration.
   "providers.setEnvOverride": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Deleting an environment override changes persisted provider configuration.
   "providers.deleteEnvOverride": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Enabling a provider changes persisted provider configuration.
   "providers.setEnabled": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2440,7 +2351,6 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Profile eligibility is persisted provider configuration.
   "providers.setProfileEnabled": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2463,27 +2373,17 @@ export const HOST_METHOD_POLL_TABLE = {
   // same reason as the classic provider mutations above: two rapid saves must
   // both LAND, not be coalesced into one.
   //
-  // Landing is all `fifo` gives them, and this comment used to add "in order",
-  // which it does not: the queue key carries the params, so two saves carrying
-  // two different policies sit in two queues and race. That matters more here
-  // than for most writes, because `useFallbackPolicySetMutation` folds each
-  // response into the `…fallbackPolicy.get` cache with `setQueriesData` - so
-  // the cached policy is whichever response lands LAST, not whichever save was
-  // pressed last. Ordering has to come from a shared `MutationScope` on that
-  // hook, or from a host-side revision check; FIFO does not opt into the
-  // latest-only resource scope.
+  // Different policies use separate queues and could race without the
+  // mutation scope in `useFallbackPolicySetMutation`. Its `setQueriesData`
+  // writes each answer to the fallbackPolicy.get cache, so a late response
+  // could overwrite a newer choice. FIFO cannot order different payloads.
   "providers.fallbackPolicy.set": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // Restoring the seeded model groups and resetting the whole policy are both
-  // persisted settings writes, so `fifo` for the same reason as `.set`: they
-  // race with it (all three write the same row) and each must land, never be
-  // coalesced. Not "in the order the user pressed them", which this comment
-  // used to claim: three methods are three queue keys, so `fifo` sequences
-  // each against itself and nothing against the other two - see the note on
-  // `.set` above, and the same limit stated on `providers.nativeMutate` below.
+  // Restore, reset and set write the same row. Keep every write. Each method
+  // has its own queue, so FIFO alone cannot order them against each other.
   "providers.fallbackPolicy.restoreTierGroups": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
@@ -2494,15 +2394,8 @@ export const HOST_METHOD_POLL_TABLE = {
     joinResponseTimeoutMs: null,
     poll: null,
   },
-  // A pure read re-issued on every edit, so `latest` - the same argument as
-  // `chat.fallback.listTargets`. Coalescing onto the NEWEST request is what
-  // makes the rendered verdicts match the draft on screen: under a burst of
-  // edits the superseded requests describe groups the user has already changed,
-  // and running them in order would render each stale answer on the way past
-  // while spending a catalog walk per candidate on every one of them. `fifo`
-  // belongs to the writes, which name a revision and must all land.
-  // `poll: null`: it is re-asked when the draft changes, and nothing else can
-  // change its answer.
+  // Coalesce identical queued previews to save a catalog walk. Draft edits
+  // trigger reads without polling.
   "providers.fallbackPolicy.previewTierGroups": {
     ...LATEST_SCHEDULING,
     poll: null,
@@ -2644,7 +2537,6 @@ export const HOST_METHOD_POLL_TABLE = {
   },
   "agent.listProviderProfiles": { ...LATEST_SCHEDULING, poll: null },
   "agent.getProviderProfileRateLimits": { ...LATEST_SCHEDULING, poll: null },
-  // Configuring an agent persists its execution settings.
   "agent.configure": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // Shutdown claim, commit, and release change admission state and must be
   // ordered against one another.
@@ -3006,8 +2898,8 @@ export const HOST_METHOD_POLL_TABLE = {
     poll: null,
   },
   "simulator.screenshot": { ...LATEST_SCHEDULING, poll: null },
-  // The settings drawer: a read coalesces to the latest ask; actions are
-  // ordered so two toggles land in the order the person made them.
+  // Keep each settings action. The caller must order toggles with different
+  // payloads.
   "simulator.detail": { ...LATEST_SCHEDULING, poll: null },
   "simulator.action": { mode: "fifo", joinResponseTimeoutMs: null, poll: null },
   // The host-wide instance verbs: the read coalesces, the two writes are
@@ -3106,6 +2998,15 @@ export const HOST_METHOD_POLL_TABLE = {
   // what delivers that (see `autoJudge.set` above - two bodies are two queue
   // keys); `autoPolicyWriteScope` on `useAutoPolicySetMutation` is.
   "autoPolicy.set": {
+    mode: "fifo",
+    joinResponseTimeoutMs: null,
+    poll: null,
+  },
+  // The settings that follow the account, never polled: another device's change
+  // can wait for the next read.
+  "userSettings.get": { ...LATEST_SCHEDULING, poll: null },
+  // Each body holds its own changes, so no merge may stand in for another.
+  "userSettings.merge": {
     mode: "fifo",
     joinResponseTimeoutMs: null,
     poll: null,

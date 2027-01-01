@@ -35,13 +35,10 @@
  *
  * ## What it costs
  *
- * Nothing on the paths that are not downgrades. `storeFloorApplicability` sends
- * every upgrade and same-version reinstall straight out, and
- * `storeFloorClearedByFormats` clears an rc→rc rollback from two table lookups
- * with no disk access at all. Only a move that actually crosses a store-format
- * boundary walks the epics: one read-only open and one row each, measured at
- * 7.9 ms over 22 epics / 144 MB, against a command that is about to transfer a
- * host bundle.
+ * Local archives and unknown installs can require evaluation even for equal
+ * or newer versions. Compatible known formats avoid the chat survey. The
+ * survey queries the first stamp row of each readable chat store through a
+ * read-only connection (7.9 ms over 22 epics / 144 MB).
  *
  * ## The task store rides the same gate
  *
@@ -53,10 +50,8 @@
  * and this gate applies it under three rules that keep it from ever refusing
  * an ordinary install:
  *
- * - It runs only past the applicability test, so an upgrade or a same-version
- *   reinstall never reaches it, and only a canonical stable or
- *   release-candidate target is judged - a staging or development build is
- *   not, whatever its version sorts as.
+ * - After applicability, judge only canonical stable and release-candidate
+ *   targets for the task store.
  * - The chat floor speaks first and keeps its verdict. One flag accepts both
  *   losses, so the task store refuses on its own only at the two returns
  *   where the chat floor CLEARED, and where the chat floor refuses it adds a
@@ -250,9 +245,7 @@ export interface StoreFormatFloorInput {
    * `InstalledFloorOperands.storeFormats` - it is what keeps a build-stamped
    * install from walking the disk on a move that is not a downgrade.
    *
-   * An input rather than something this module fetches, so a caller's test can
-   * state the installed side instead of inheriting the developer's own
-   * `~/.traycer`.
+   * Inject installed formats to isolate tests from the developer's home.
    */
   readonly installedStoreFormats: HostStoreFormats | null;
   readonly provenance: StoreFloorProvenance;
@@ -296,9 +289,7 @@ export async function assertHostStoreFormatFloor(
     });
     return;
   }
-  // Found before the chat floor decides anything and acted on only after it
-  // has: the finding refuses on its own where the chat floor clears, and adds
-  // a sentence where the chat floor refuses.
+  // Evaluate tasks first but let chat refusals lead the combined message.
   const taskStore = await findTaskStoreFloorBlock(input);
   // The manifest's published field wins over the archive's own declaration:
   // the registry entry is stamped at RELEASE time from the same source
@@ -436,11 +427,8 @@ async function findTaskStoreFloorBlock(
 }
 
 /**
- * The task store's own word, at a return where the chat floor cleared.
- *
- * Refuses, or is overridden by the same flag at the same level, exactly as
- * the chat floor is: a run that accepted the loss leaves behind the line a
- * run that refused it would have shown.
+ * After chat clearance, the same override flag logs the task refusal as a
+ * warning instead of blocking.
  */
 function settleTaskStoreFloor(
   input: StoreFormatFloorInput,
@@ -485,15 +473,10 @@ function taskStoreFloorRefusal(
   });
 }
 
-/**
- * What landing the target does to local tasks, as one sentence shared by the
- * task-only refusal and the chat refusal that carries it.
- */
 function describeTaskStoreLoss(taskStore: TaskStoreFloorBlock): string {
   return `Local tasks would not open and new ones could not be created until a host that reads format ${taskStore.onDisk} is installed again; nothing in the task store is deleted.`;
 }
 
-/** The task finding for a log line or an error envelope; nothing when none. */
 function taskStoreLogFields(taskStore: TaskStoreFloorBlock | null): {
   readonly [key: string]: LogValue;
 } {
@@ -748,10 +731,8 @@ function floorLogFields(
 ): { readonly [key: string]: LogValue } {
   const blockedEpics =
     verdict.kind === "blocked" ? verdict.epics : ([] as const);
-  // Both verdicts carry failures now. A blocked verdict used to drop them,
-  // which meant the NDJSON envelope and the log line named only the epics the
-  // survey could prove - and everything downstream that renders a refusal
-  // (the consent warning, the typed GUI refusal) inherited that blind spot.
+  // Include survey failures even when known blocked epics already refuse the
+  // move.
   const failures = verdict.failures;
   return {
     targetVersion: input.targetVersion,
@@ -1080,9 +1061,7 @@ function applicabilityOperands(input: {
  *
  * Both post-stage checks resolve this the SAME way and must keep doing so: the
  * published field was fetched for the manifest entry the early gate named, so
- * it only speaks for a tree that still calls itself that version. Shared
- * rather than written twice because the two checks disagreeing about which
- * build is landing is precisely the bug class this file keeps producing.
+ * it only speaks for a tree that still calls itself that version.
  */
 function publishedStoreFormatsForTarget(
   evidence: StoreFormatFloorEvidence,
@@ -1123,11 +1102,12 @@ export function stagedOrEvidencedStoreFormats(
  * forward, so the survey that cleared the move describes a machine that no
  * longer exists.
  *
- * Three arms, and the third is the new one:
+ * The table shows default outcomes. Archive or format checks may clear the
+ * swap early. Explicit acceptance turns a refusal into a warning.
  *
  * | floor applies | quiescence | outcome |
  * | --- | --- | --- |
- * | no | - | return; every upgrade pays nothing here |
+ * | no | - | return |
  * | yes | established | re-survey, and refuse on what it finds |
  * | yes | **not established** | **refuse** |
  *
@@ -1138,11 +1118,9 @@ export function stagedOrEvidencedStoreFormats(
  * ALIVE after the full grace - and proceeds. Those are exactly the machines
  * where a downgrade would land under a running 1.3 host.
  *
- * It costs the ordinary update nothing: applicability answers from two version
- * strings and a same-format move from two format numbers, and the quiescence
- * probe is taken through `observeQuiescence` only past both - so an upgrade
- * returns before the probe or any disk walk, with the host already stopped and
- * every second here host downtime.
+ * Check applicability and known formats before `observeQuiescence`. This
+ * avoids adding downtime when the version or formats already clear the move.
+ * Local archives and unknown installs may still require a probe.
  */
 export async function assertStoreFormatFloorAfterStop(args: {
   readonly environment: Environment;
@@ -1195,10 +1173,6 @@ export async function assertStoreFormatFloorAfterStop(args: {
   // matters when the formats cannot settle the move on their own: if the
   // target writes a stamp at least as new as the installed build's, nothing
   // any writer could do in the swap window makes a store unreadable to it.
-  // Demanding quiescence ahead of this refused a routine `0.0.0-dev` ->
-  // `0.0.0-dev` dev convergence - both declaring chatDb 9 - because a slotted
-  // dev machine always spans more than one survey root, and the refusal then
-  // claimed the target read an OLDER format with both sides at 9.
   const target = resolveHostStoreFormats(
     args.targetVersion,
     args.publishedStoreFormats ?? args.declaredStoreFormats,
@@ -1222,8 +1196,7 @@ export async function assertStoreFormatFloorAfterStop(args: {
     );
     return;
   }
-  // Only now. Everything above answered from two version strings and two
-  // format numbers; this is the first step that leaves the process.
+  // Probe external writers only after the format checks.
   const quiescence = await args.observeQuiescence();
   if (!quiescence.established) {
     const refusal = quiescenceRefusal(

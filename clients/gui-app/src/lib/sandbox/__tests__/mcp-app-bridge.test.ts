@@ -119,7 +119,6 @@ function request(method: string, params: unknown): Promise<unknown> {
   )(method, params);
 }
 
-/** A promise and the function that settles it, for steps the test orders. */
 function deferred<T>(): {
   readonly promise: Promise<T>;
   readonly resolve: (value: T) => void;
@@ -182,7 +181,6 @@ describe("tools/call", () => {
     expect(rpc.callTool.mock.calls[1]?.[0].approvalToken).toBe("secret-token");
     expect(answer).toEqual(TOOL_RESULT);
     expect(JSON.stringify(answer)).not.toContain("secret-token");
-    // Both host round trips were tracked and closed.
     expect(handlers.beginHostCall).toHaveBeenCalledTimes(2);
     expect(handlers.done).toHaveBeenCalledTimes(2);
   });
@@ -580,7 +578,6 @@ describe("ui/download-file", () => {
     await vi.waitFor(() => {
       expect(handlers.confirmDownload).toHaveBeenCalledTimes(1);
     });
-    // Nothing is saved or opened while the reader is still deciding.
     expect(handlers.saveFile).not.toHaveBeenCalled();
     expect(handlers.openLink).not.toHaveBeenCalled();
 

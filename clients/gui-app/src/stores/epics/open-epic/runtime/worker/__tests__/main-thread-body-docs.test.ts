@@ -1,5 +1,5 @@
 /**
- * The main-side body docs — owed #3's hot half.
+ * Main-thread body documents.
  *
  * The pin that matters is the seed rule, and it is the one with a data-loss
  * failure mode: a `"full"` snapshot whose guid DIFFERS must REPLACE the

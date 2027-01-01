@@ -137,7 +137,7 @@ import {
   OlderComputerError,
   olderComputerNotice,
 } from "@/lib/bots-in-tasks/older-computer";
-import { AGENT_CHAT_NOTICE } from "@/components/epic-canvas/renderers/chat-tile-lower-surfaces";
+import { AGENT_CHAT_NOTICE } from "@/lib/bots-in-tasks/chat-powers";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -232,6 +232,10 @@ import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { FloorEnforcingMessenger } from "@/hooks/config/__tests__/floor-enforcing-messenger";
 import * as epicChatMutations from "@/hooks/epic/use-epic-chat-mutations";
 import * as hostClients from "@/hooks/host/use-host-client-for-host-id";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import {
   readStagedSandbox,
@@ -283,8 +287,8 @@ import {
 } from "@/lib/persist/phone-draft-journal";
 import { isRecord } from "@/lib/editor/prosemirror-json";
 
+import { PendingSandboxSendsDriver } from "../pending-sandbox-sends-driver";
 import {
-  PendingSandboxSendsDriver,
   PendingSandboxSendStrip,
   SandboxReadyLineForChat,
 } from "../pending-sandbox-sends";
@@ -1112,6 +1116,78 @@ describe("a send waiting for the requested agent on its sandbox", () => {
       },
     });
   });
+
+  describe.each(["fork", "chat"] as const)(
+    "an older sandbox receiving a Traycer %s",
+    (kind) => {
+      it.each(["different payer", "same payer", "unnamed", "team sandbox"])(
+        "keeps the intended payer with %s",
+        async (scenario) => {
+          const settings = {
+            ...PICKED_SETTINGS,
+            harnessId: "traycer" as const,
+            profileId:
+              scenario === "unnamed"
+                ? null
+                : "traycer:team:" + ACME_ACCOUNT.teamId,
+          };
+          const error = vi.spyOn(toast, "error");
+          onTestFinished(() => error.mockRestore());
+          const prior = useAccountContextStore.getState().accountContext;
+          onTestFinished(() => {
+            useAccountContextStore.setState({ accountContext: prior });
+          });
+          const personal = { type: "PERSONAL" } as const;
+          useAccountContextStore.setState({
+            accountContext: scenario === "same payer" ? ACME_ACCOUNT : personal,
+          });
+          seed({
+            ...SEEDED,
+            target: scenario === "team sandbox" ? TEAM_TARGET : NEW_TARGET,
+            send: { ...SEND_BY_KIND[kind], settings },
+          });
+          recordNegotiatedHostManifest(SANDBOX_HOST, {
+            "providers.list": { major: 10, minor: 25 },
+            "epic.createChat": { major: 1, minor: 8 },
+          });
+          answerHost(SANDBOX_HOST, {
+            harnesses: [harnessRow("traycer", {})],
+            providers: [
+              providerRow("traycer", { status: "installed" }),
+              opencodeProviderRow({ status: "installed" }, {}),
+            ],
+          });
+          mount();
+          if (scenario === "different payer") {
+            const line = await screen.findByTestId("sandbox-refusal-line");
+            expect(
+              within(line).getByRole("button", { name: "Retry" }),
+            ).toBeDefined();
+            expect(toast.error).toHaveBeenCalledWith(
+              "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.",
+            );
+            expect(
+              usePendingSandboxSendStore.getState().sends[SEND_ID],
+            ).toMatchObject({ settings, request: { kind } });
+            expect(createChatCalls()).toEqual([]);
+            return;
+          }
+          await waitForCreateChats(1);
+          const { input } = createChatCalls()[0];
+          expect(input.settings).toMatchObject({
+            harnessId: "traycer",
+            profileId: null,
+          });
+          if (kind === "fork")
+            expect(input.forkSource).toEqual(FORK_REQUEST.forkSource);
+          else
+            expect(input.initialMessage).toMatchObject({
+              accountContext: scenario === "unnamed" ? personal : ACME_ACCOUNT,
+            });
+        },
+      );
+    },
+  );
 
   it.each(["chat", "fork"] as const)(
     "waits for Traycer's Managed 2 engine before a %s, then creates on that exact line",
@@ -3017,6 +3093,186 @@ describe("a sandbox setup Fix file", () => {
   );
 });
 
+describe("who pays for a pending sandbox Retry", () => {
+  const name = persistKey(STORE_KEYS.stagedSandboxSend);
+  const key = recordMapStorageKey(name, SURFACE);
+  const personal = { type: "PERSONAL" } as const;
+  const lost = { kind: "network-error", detail: "offline" } as const;
+  function start(created: boolean) {
+    seed({ ...SEEDED, phase: "creating", created });
+    mocks.createSandbox.mockResolvedValue(lost);
+    const stage = readStagedSandbox(SURFACE);
+    if (!stage?.clientRequestId) throw new Error("missing create");
+    return stage;
+  }
+  async function sent(count: number) {
+    await waitFor(() => {
+      expect(mocks.createSandbox).toHaveBeenCalledTimes(count);
+      expect(stagedRunActive(SURFACE)).toBe(false);
+    });
+    return mocks.createSandbox.mock.calls[count - 1][0];
+  }
+  it.each(["503", "402", "failed", "lost"])(
+    "retries a pending create after %s for the payer the line shows",
+    async (kind) => {
+      const failed = kind === "failed";
+      const first = start(failed);
+      if (failed) {
+        useStagedSandboxStore.getState().report(SURFACE, {
+          failure: {
+            kind: "failed",
+            code: "PROVIDER_CREATE_FAILED",
+            step: "booting",
+          },
+        });
+        // Once the list confirms the failure the send returns to Drafts.
+        answerSandboxRows([], 0);
+      } else if (kind === "503")
+        mocks.createSandbox.mockResolvedValueOnce(
+          refusal(503, "provider_unavailable"),
+        );
+      else if (kind === "402")
+        mocks.createSandbox.mockResolvedValueOnce({
+          ...refusal(402, "insufficient_credit"),
+          reason: "unverified",
+        });
+      mount();
+      if (!failed) await sent(1);
+      const retry = await screen.findByRole("button", {
+        name: failed ? "Retry creation" : "Retry",
+      });
+      const payer = () =>
+        screen.queryByTestId("sandbox-retry-payer")?.textContent;
+      if (kind !== "lost") expect(payer()).toBe("Retry uses your credits.");
+      act(() => chooseAcme());
+      expect(payer()).toBe(
+        kind === "lost" ? undefined : "Retry uses Acme's credits.",
+      );
+      fireEvent.click(retry);
+      const next = await sent(failed ? 1 : 2);
+      if (kind === "lost") {
+        expect(next.clientRequestId).toBe(first.clientRequestId);
+        expect(next.accountContext).toEqual(personal);
+      } else {
+        expect(next.clientRequestId).not.toBe(first.clientRequestId);
+        expect(next.accountContext).toEqual(ACME_ACCOUNT);
+      }
+    },
+  );
+
+  it.each(["keyed", "unkeyed", "legacy", "created"])(
+    "reloads a %s create with a missing or unreadable payer",
+    async (kind) => {
+      const stage = start(kind === "created");
+      const { createAccount: _account, ...rest } = stage;
+      const bad = { type: "TEAM" };
+      const failure = { kind: "settings", code: "settings-not-applied" };
+      const keyed =
+        kind === "legacy"
+          ? rest
+          : {
+              ...rest,
+              createAccount: bad,
+              ...(kind === "created" ? { failure } : {}),
+            };
+      const record =
+        kind === "unkeyed"
+          ? {
+              ...rest,
+              clientRequestId: null,
+              target: { ...stage.target, account: bad },
+            }
+          : keyed;
+      localStorage.setItem(key, JSON.stringify(record));
+      chooseAcme();
+      await reloadPendingSandboxStores();
+      const restored = readStagedSandbox(SURFACE);
+      if (kind === "created") {
+        expect(restored).toMatchObject({
+          clientRequestId: stage.clientRequestId,
+          step: stage.step,
+          failure,
+          createdSandboxId: SANDBOX_ID,
+        });
+        expect(restored).not.toHaveProperty("createAccount");
+        return;
+      }
+      mount();
+      if (kind === "legacy") {
+        const request = await sent(1);
+        expect(request.clientRequestId).toBe(stage.clientRequestId);
+        expect(request.accountContext).toBeUndefined();
+        return;
+      }
+      const retry = await screen.findByRole("button", {
+        name: "Retry creation",
+      });
+      expect(document.body.textContent).toContain("Couldn't start");
+      expect(screen.getByTestId("sandbox-retry-payer").textContent).toBe(
+        "Retry uses Acme's credits.",
+      );
+      expect(mocks.createSandbox).not.toHaveBeenCalled();
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({
+        clientRequestId: restored?.clientRequestId,
+      });
+      fireEvent.click(retry);
+      const next = await sent(1);
+      expect(next.clientRequestId).not.toBe(stage.clientRequestId);
+      expect(next.accountContext).toEqual(ACME_ACCOUNT);
+      expect(JSON.parse(localStorage.getItem(key) ?? "null")).toMatchObject({
+        clientRequestId: next.clientRequestId,
+        createAccount: ACME_ACCOUNT,
+      });
+    },
+  );
+
+  it.each([true, false])(
+    "a web owner takes a Retry only for a readable pressed account: %s",
+    async (readable) => {
+      start(false);
+      useStagedSandboxStore.getState().report(SURFACE, {
+        failure: { kind: "unavailable", freshCreateKey: true },
+      });
+      const locks = installFakeWebLocks();
+      onTestFinished(locks.restore);
+      const release = locks.holdGrants();
+      onTestFinished(release);
+      chooseAcme();
+      mount();
+      expect(
+        (await screen.findByTestId("sandbox-retry-payer")).textContent,
+      ).toBe("Retry uses Acme's credits.");
+      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+      const mailbox = recordMapStorageKey(name, "retry-request:" + SURFACE);
+      const raw = localStorage.getItem(mailbox);
+      if (!raw) throw new Error("no Retry saved");
+      if (!readable)
+        localStorage.setItem(
+          mailbox,
+          JSON.stringify({
+            ...JSON.parse(raw),
+            pressedAccount: { type: "TEAM" },
+          }),
+        );
+      await act(() =>
+        useAccountContextStore.setState({ accountContext: personal }),
+      );
+      const owner = holdPendingSandboxSendOwnership(SEND_ID);
+      try {
+        await act(async () => {
+          release();
+          expect(await owner.ready).toBe(true);
+        });
+        if (readable)
+          expect((await sent(1)).accountContext).toEqual(ACME_ACCOUNT);
+        else expect(mocks.createSandbox).not.toHaveBeenCalled();
+      } finally {
+        owner.release();
+      }
+    },
+  );
+});
+
 describe("a send that survives a reload", () => {
   /** The two persisted stores as a reload finds them. */
   async function reload(): Promise<void> {
@@ -3838,7 +4094,7 @@ describe("a send whose sandbox cannot take it", () => {
         shortfallMc: 120,
         newRateMcPerHour: null,
         currentAwakeBurnMcPerHour: null,
-        message: "refused",
+        message: null,
       });
       mount();
 
@@ -6301,6 +6557,16 @@ describe("a message for an existing chat whose sandbox rests", () => {
     });
   });
 
+  const OCCUPIED_CHAT_DOC = {
+    type: "doc" as const,
+    content: [
+      {
+        type: "paragraph" as const,
+        content: [{ type: "text" as const, text: "keep my newer draft" }],
+      },
+    ],
+  };
+
   describe("refused by its woken sandbox", () => {
     const BOUND_REMEDIES = [
       "Choose a model",
@@ -6401,50 +6667,75 @@ describe("a message for an existing chat whose sandbox rests", () => {
       }
     });
 
-    it("Choose a model hands the message back to the chat's composer and opens its picker on Traycer", async () => {
-      const restoreLocks = await installLocksAndHydrateComposer();
-      const openForHarness = vi.fn<(harnessId: string) => void>();
-      const unregister = registerActiveModelPicker({
-        toggle: () => undefined,
-        openForHarness,
-        getSelectionSummary: () => null,
-      });
-      try {
-        seedRefused(CODEX_MISSING_FROM_HOST);
-        mountInChat();
-        const line = await refusalLine({ kind: "no-provider" });
-
-        fireEvent.click(
-          await within(line).findByRole("button", { name: "Choose a model" }),
-        );
-
-        expect(openForHarness).toHaveBeenCalledWith("traycer");
-        await waitFor(() => {
-          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+    it.each(["chat", "drafts"])(
+      "Choose a model opens only the receiving chat picker after return to %s",
+      async (destination) => {
+        const restoreLocks = await installLocksAndHydrateComposer();
+        const openForHarness = vi.fn();
+        const unrelated = vi.fn();
+        const picker = {
+          toggle: () => undefined,
+          openForHarness,
+          getSurfaceKey: () => "chat:epic-1:existing-chat",
+          getSelectionSummary: () => null,
+        };
+        const unregister = registerActiveModelPicker(picker);
+        const unregisterOther = registerActiveModelPicker({
+          ...picker,
+          getSurfaceKey: () => "chat:epic-1:other",
+          openForHarness: unrelated,
         });
-        expect(
-          useComposerDraftStore.getState().drafts[
-            chatDraftKey(epic1Chat("existing-chat"))
-          ]?.content,
-        ).toEqual(MESSAGE_CONTENT);
-      } finally {
-        unregister();
-        restoreLocks();
-      }
-    });
+        let releaseHold: () => void = () => undefined;
+        try {
+          if (destination === "drafts") {
+            useComposerDraftStore
+              .getState()
+              .replaceDraft(
+                epic1Chat("existing-chat"),
+                OCCUPIED_CHAT_DOC,
+                null,
+              );
+            handoffHold.held = new Promise<void>((resolve) => {
+              releaseHold = resolve;
+            });
+          }
+          seedRefused(CODEX_MISSING_FROM_HOST);
+          mountInChat();
+          const line = await refusalLine({ kind: "no-provider" });
+          fireEvent.click(
+            await within(line).findByRole("button", { name: "Choose a model" }),
+          );
+          expect(unrelated).not.toHaveBeenCalled();
+          if (destination === "drafts") {
+            expect(openForHarness).not.toHaveBeenCalled();
+            releaseHold();
+            await screen.findByRole("button", { name: "Open draft" });
+            expect(openForHarness).not.toHaveBeenCalled();
+          } else {
+            await waitFor(() =>
+              expect(openForHarness).toHaveBeenCalledWith("traycer"),
+            );
+          }
+          expect(unrelated).not.toHaveBeenCalled();
+          expect(usePendingSandboxSendStore.getState().sends).toEqual({});
+          expect(
+            useComposerDraftStore.getState().drafts[
+              chatDraftKey(epic1Chat("existing-chat"))
+            ]?.content,
+          ).toEqual(
+            destination === "drafts" ? OCCUPIED_CHAT_DOC : MESSAGE_CONTENT,
+          );
+        } finally {
+          releaseHold();
+          unregisterOther();
+          unregister();
+          restoreLocks();
+        }
+      },
+    );
   });
 
   describe("cancelling while its sandbox rests", () => {
-    const OCCUPIED_CHAT_DOC = {
-      type: "doc" as const,
-      content: [
-        {
-          type: "paragraph" as const,
-          content: [{ type: "text" as const, text: "keep my newer draft" }],
-        },
-      ],
-    };
-
     function seedWaking(): void {
       seed({
         ...SEEDED,

@@ -30,7 +30,6 @@ export function useTaskSandboxHost(
   return taskSandboxHostOf(useTaskHostsView(epicId), hostId);
 }
 
-/** {@link useTaskSandboxHost} over a task hosts view already read. */
 export function taskSandboxHostOf(
   taskHosts: TaskHostsView,
   hostId: string | null,

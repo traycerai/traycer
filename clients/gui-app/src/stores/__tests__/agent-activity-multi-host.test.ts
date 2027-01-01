@@ -8,14 +8,7 @@ import {
 } from "@/stores/agent-activity-store";
 
 /**
- * `s5-parity-gaps` gap 1.
- *
- * The store held ONE flat `byEpic` map fed by ONE stream that production
- * pinned to the local host, and every state frame is a full replacement. So a
- * remote host's activity on a cloud-homed epic could not be represented at
- * all: there was nowhere to put it, and a second stream would have erased the
- * first. Every case below would have been INEXPRESSIBLE before the host
- * dimension - which is precisely why the gap survived a "B7 closed" grade.
+ * Each full state frame replaces only its own host's activity.
  */
 
 const LOCAL_HOST = "host-local";
@@ -55,8 +48,6 @@ describe("agent activity across hosts", () => {
     );
 
     const activity = getEpicAgentActivity(CLOUD_EPIC);
-    // Pre-fix, the second full-replacement frame overwrote the first and the
-    // local agent disappeared - the store could only ever describe one host.
     expect([...activity.working].sort()).toEqual([
       "local-agent",
       "remote-agent",
@@ -80,9 +71,6 @@ describe("agent activity across hosts", () => {
 
     useAgentActivityStore.getState().resetHost(REMOTE_HOST);
 
-    // One host going away must not erase another's live agents - the mirror
-    // image of the defect, and the failure mode a flat map would have had the
-    // moment a second stream existed.
     expect([...getEpicAgentActivity(CLOUD_EPIC).working]).toEqual([
       "local-agent",
     ]);
@@ -118,10 +106,8 @@ describe("agent activity across hosts", () => {
 
     const first = getEpicAgentActivity(CLOUD_EPIC);
     const second = getEpicAgentActivity(CLOUD_EPIC);
-    // The identity guard used to hold ONLY for one host. With two, every read
-    // allocated a fresh `{working, turn}`, so `Object.is` in the Zustand
-    // selector reported a change on every unrelated write and rebuilt
-    // `agentActivityTiers` with it.
+    // Stable identity lets agentActivityTiers reuse its cached result
+    // when an unrelated write triggers a selector.
     expect(second).toBe(first);
     expect([...first.working].sort()).toEqual(["local-agent", "remote-agent"]);
   });

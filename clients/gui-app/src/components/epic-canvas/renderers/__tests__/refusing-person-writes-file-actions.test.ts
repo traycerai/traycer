@@ -2,15 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import { refusingPersonWrites } from "../chat-tile-session-state";
 
-/**
- * A chat that takes no person's write also takes no person's restore of a
- * checkpoint and no revert of files. `refusingPersonWrites` is the one place
- * every button and armed dialog goes through, read at each call, so these two
- * actions answer `null` (as any action the store refuses) while it holds and
- * go through when it does not. Stop, approvals and the queue's controls stay.
- */
-
-/** Every action answers its own name, so a call through is visible. */
+// Even armed dialogs must check for refusal at call time. Stop, approvals
+// and queue cancellation remain available. Queue edits can be refused.
 function namedActions(): ChatActions {
   const sent = { clientActionId: "sent", messageId: "m" };
   return {

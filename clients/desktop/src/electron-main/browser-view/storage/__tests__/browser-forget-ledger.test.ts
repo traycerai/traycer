@@ -665,10 +665,8 @@ describe("forget ledger ack bounds", () => {
   });
 
   it("declines an ack no digest earned, on both watermarks", async () => {
-    // The frame is unsolicited: nothing in it names a digest, so a host can
-    // send one the instant the stream opens. Before ticket 09 that one frame
-    // opened this connection's gate for good AND recorded the host as caught
-    // up, which emptied every digest it would ever be sent.
+    // An unsolicited ack names no digest and can arrive as soon as the stream
+    // opens.
     await recordForgottenBrowserSite("example.com");
 
     await recordForgetLedgerAck({

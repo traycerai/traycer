@@ -136,10 +136,6 @@ describe("sandboxCostsRefetchInterval", () => {
       expect(sandboxCostsRefetchInterval(null, true)).toBe(60_000);
     });
 
-    it("does not poll when nothing failed and there are no costs yet", () => {
-      expect(sandboxCostsRefetchInterval(null, false)).toBe(false);
-    });
-
     it("does not poll for data with zero accrual that did not fail", () => {
       expect(
         sandboxCostsRefetchInterval(

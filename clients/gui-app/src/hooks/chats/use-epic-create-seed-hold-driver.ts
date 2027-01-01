@@ -69,6 +69,7 @@ export function useEpicCreateSeedHoldDriver(
   options: EpicCreateSeedHoldDriverOptions,
 ): void {
   const { handle } = options;
+  const { epicId, chatId } = handle;
   const snapshotLoaded = useStore(
     handle.store,
     (state) => state.snapshotLoaded,
@@ -83,21 +84,27 @@ export function useEpicCreateSeedHoldDriver(
   // windows exist, and the card row's state is the rollup of ONE window.
   const setup = useStore(
     handle.store,
-    useShallow((state) => ({
-      events: state.events,
-      facts: state.setupFacts,
-      windows: state.transcriptDerived?.setupCardWindows,
-      spans: state.transcriptWindow.spans,
-      staleSpans: state.transcriptWindow.staleSpans,
-      snapshotProvisionalEventIds:
-        state.transcriptWindow.snapshotProvisionalEventIds,
-    })),
+    // Asked again on every store change, so a hold taken later is seen too.
+    // Without one, following the log would draw the chat's whole tile again
+    // for every piece of a reply.
+    useShallow((state) =>
+      readEpicCreateSeed(epicId, chatId) === null
+        ? null
+        : {
+            events: state.events,
+            facts: state.setupFacts,
+            windows: state.transcriptDerived?.setupCardWindows,
+            spans: state.transcriptWindow.spans,
+            staleSpans: state.transcriptWindow.staleSpans,
+            snapshotProvisionalEventIds:
+              state.transcriptWindow.snapshotProvisionalEventIds,
+          },
+    ),
   );
 
-  const { epicId, chatId } = handle;
   useEffect(() => {
     const entry = readEpicCreateSeed(epicId, chatId);
-    if (entry === null) return;
+    if (entry === null || setup === null) return;
     if (!snapshotLoaded) return;
     if (
       stillProvisioning({
@@ -134,10 +141,8 @@ interface StillProvisioningInput {
  * The hold condition: the seeded message is STILL WAITING TO RUN and its setup
  * card has not reached an outcome.
  *
- * Both conjuncts are needed and neither is redundant:
- *
- *  - {@link seededOpeningStillWaiting}, the host's own answer for whether the
- *    opening has run.
+ *  - {@link seededOpeningStillWaiting} checks for a waiting delivery or queued
+ *    prompt. Withdrawal ends the wait without a run.
  *  - the card row is `creating` or does not exist yet. `setting-up` and `ready`
  *    both mean the add is done, even while the delivery is still `preparing`;
  *    `failed` means the rows stay the source folders - which is what the seed

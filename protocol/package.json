@@ -228,19 +228,19 @@
     "lint:files": "eslint --cache --cache-strategy content --fix --max-warnings 0 --no-warn-ignored"
   },
   "dependencies": {
-    "@noble/curves": "^2.4.0",
-    "@noble/post-quantum": "0.7.1",
+    "@noble/curves": "^2.5.2",
+    "@noble/post-quantum": "0.8.2",
     "async-mutex": "^0.5.0",
     "fflate": "^0.8.3",
-    "markdown-it": "14.3.4",
-    "tldts": "7.4.10",
+    "markdown-it": "15.3.0",
+    "marked": "catalog:",
+    "tldts": "7.6.10",
     "uuid": "catalog:",
     "y-utility": "^0.1.4",
     "yjs": "^13.6.32",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@types/markdown-it": "14.2.0",
     "@types/node": "catalog:",
     "@typescript-eslint/eslint-plugin": "catalog:",
     "@typescript-eslint/parser": "catalog:",
@@ -251,6 +251,7 @@
   "nx": {
     "targets": {
       "test": {
+        "cache": false,
         "outputs": [
           "{projectRoot}/test-results/junit.xml"
         ],

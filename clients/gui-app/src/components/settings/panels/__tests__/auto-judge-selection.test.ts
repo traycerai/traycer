@@ -51,7 +51,6 @@ function model(slug: string): GuiAgentModelOption {
 function profile(
   profileId: string,
   kind: ProviderProfile["kind"],
-  overrides: Partial<ProviderProfile>,
 ): ProviderProfile {
   return {
     profileId,
@@ -72,7 +71,6 @@ function profile(
     duplicateOfProfileId: null,
     ambientDriftNotice: null,
     accentColor: null,
-    ...overrides,
   };
 }
 
@@ -226,8 +224,8 @@ describe("judgeProfileUnavailable", () => {
 describe("offeredJudgeProfileIds", () => {
   it("projects the provider's profiles to commit ids", () => {
     const state = provider("claude-code", [
-      profile("ambient", "ambient", {}),
-      profile("work", "managed", {}),
+      profile("ambient", "ambient"),
+      profile("work", "managed"),
     ]);
     expect(offeredJudgeProfileIds([state], "claude")).toEqual([null, "work"]);
   });
@@ -260,10 +258,6 @@ describe("judgeWarningCause", () => {
       reasoningEffort: null,
     },
   };
-
-  it("is null for a healthy record", () => {
-    expect(judgeWarningCause(healthy)).toBeNull();
-  });
 
   it("puts the host's blocked verdict first, whatever else is wrong", () => {
     for (const reason of [

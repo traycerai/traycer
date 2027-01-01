@@ -1313,7 +1313,17 @@ function resolvePackId(
     : packIdForHarness(harnessId);
 }
 
+export const MODEL_KEY_ROW_PREFIX = "replaced:model-key:opencode::";
+
+export function reviewedModelKeyHash(
+  snapshotHash: string,
+  witness: string,
+): string {
+  return canonicalJsonSha256({ snapshotHash, openCodeKeyWitness: witness });
+}
+
 export function computeMovePlanHash(input: {
+  readonly sourceSnapshotHash?: string | null;
   readonly choosableRowIds?: readonly string[];
   readonly direction: MoveDirection;
   readonly hostId: string;
@@ -1326,6 +1336,9 @@ export function computeMovePlanHash(input: {
   readonly operations: readonly MoveOperation[];
 }): string {
   return canonicalJsonSha256({
+    ...(input.choosableRowIds?.some((id) => id.startsWith(MODEL_KEY_ROW_PREFIX))
+      ? { sourceSnapshotHash: input.sourceSnapshotHash }
+      : {}),
     // A server without keep support must reject a review offering choices.
     ...(input.choosableRowIds?.length
       ? { choosableRowIds: input.choosableRowIds }
@@ -2444,6 +2457,40 @@ function planToCloudEnvironment(
     isFromLocalToPersonal && destSnapshot.hostCount === 0;
   const isToTeam = destSnapshot.kind === "team";
   const choosableRowIds: string[] = [];
+  const keyConflicts = new Set<string>();
+  for (const mp of sourceDeclarative.modelProviders) {
+    if (
+      mp.harnessId !== "opencode" ||
+      mp.origin !== "local_native" ||
+      mp.sourceKind !== "api_key" ||
+      keyConflicts.has(mp.modelProviderId) ||
+      !destSnapshot.modelProviderKeys?.some(
+        (key) =>
+          key.harnessId === "opencode" &&
+          key.modelProviderId === mp.modelProviderId,
+      )
+    )
+      continue;
+    keyConflicts.add(mp.modelProviderId);
+    const name =
+      mp.modelProviderId === "openai" ? "OpenAI" : mp.modelProviderId;
+    const destination = isToTeam ? destSnapshot.label : "Personal";
+    const row = makeRow(
+      "replaced",
+      "model_provider",
+      "model-key:opencode::" + mp.modelProviderId,
+      "opencode",
+      name + " key in OpenCode",
+      "This computer's key",
+      destination + "'s key",
+    );
+    if (telemetry?.openCodeKeyWitness) choosableRowIds.push(row.id);
+    else
+      row.afterDetail =
+        destination +
+        "'s key will replace this computer's key. Update this computer first to keep its key.";
+    rows.push(row);
+  }
   const offerChoice = (id: string): void => {
     if (!isToTeam) choosableRowIds.push(id);
   };
@@ -3068,6 +3115,8 @@ function planToCloudEnvironment(
           (id === "opencode" && isFromLocalToPersonal && loc.hidden))
             ? "Hidden"
             : "Shown";
+        if (id === "opencode" && keyConflicts.has(mpId) && sVis === dVis)
+          continue;
         const cat = sVis === dVis ? "same" : "replaced";
         rows.push(
           makeRow(
@@ -3307,7 +3356,10 @@ function planToCloudEnvironment(
     targetTeamId: destSnapshot.teamId,
     destLabel: destSnapshot.label,
     firstMoveToPersonal,
-    sourceSnapshotHash,
+    sourceSnapshotHash:
+      keyConflicts.size && telemetry?.openCodeKeyWitness
+        ? reviewedModelKeyHash(sourceSnapshotHash, telemetry.openCodeKeyWitness)
+        : sourceSnapshotHash,
     offlineWipePending: false,
     rows,
     operations,

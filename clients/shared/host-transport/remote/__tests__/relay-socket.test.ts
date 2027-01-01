@@ -28,17 +28,10 @@ import {
 } from "../config";
 import { InsecureRelaySchemeError } from "@traycer/protocol/host-transport/relay-attach-url";
 import { RelaySocket, type RelaySocketHandlers } from "../relay-socket";
-// `RelaySocket.pokeKeepalive` runs the keepalive's staleness check off the
-// 25s interval schedule - the whole reason `RemoteSession.wake` can detect a
-// socket the runtime's frozen interval never got the chance to notice was
-// already dead (an OS sleep, a WebView suspended on app switch) - AND, for a
-// socket that only LOOKS alive, holds the ping it just sent to a much
-// shorter deadline than the scheduled keepalive allows, so a drop that
-// happened silently during a short app switch is not mistaken for a live
-// connection for the rest of a full minute. These drive the socket directly
-// rather than through the full mux/Noise harness in remote-session.test.ts,
-// which cannot be run under fake timers without fighting its async
-// handshake dance.
+// Suspension can freeze the 5s tick that drives 25s idle pings. On wake,
+// pokeKeepalive checks for stale sockets and starts a shorter probe if
+// the check passes. Repeated wakes share a pending probe. Drive the socket
+// directly because fake timers complicate the async Noise handshake.
 
 class FakeSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
@@ -150,8 +143,6 @@ describe("RelaySocket.pokeKeepalive", () => {
         { code: 4004, reason: "relay-missed-pongs" },
       ]);
 
-      // The socket is already failed - a second poke must not report a
-      // second drop.
       relaySocket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
       expect(handlers.closeEvents).toHaveLength(1);
     } finally {
@@ -203,7 +194,6 @@ describe("RelaySocket.pokeKeepalive", () => {
 
       relaySocket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
       expect(socket.sent).toEqual(["relay-ping"]);
-      // The far end answers before the probe deadline.
       socket.onmessage?.({ type: "text", data: "relay-pong" });
 
       vi.advanceTimersByTime(RELAY_WAKE_PROBE_TIMEOUT_MS + 1);
@@ -229,7 +219,6 @@ describe("RelaySocket.pokeKeepalive", () => {
       });
       socket.onopen?.({ type: "open" });
 
-      // The far end has gone silent - no pong ever arrives.
       relaySocket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
       expect(handlers.closeEvents).toEqual([]);
 
@@ -316,15 +305,11 @@ describe("RelaySocket.pokeKeepalive", () => {
       });
       socket.onopen?.({ type: "open" });
 
-      // First wake: answered, so this probe is spent.
       relaySocket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
       socket.onmessage?.({ type: "text", data: "relay-pong" });
 
-      // A second wake INSIDE the first probe's original window - an app
-      // switched away and back twice in quick succession. The socket died in
-      // between, so nothing answers this one. It must arm a probe of its own
-      // rather than being swallowed by the answered window, and the earlier
-      // pong must not count as its answer.
+      // Simulate a silent second wake within the first probe's window.
+      // The first pong cannot answer the second probe.
       vi.advanceTimersByTime(RELAY_WAKE_PROBE_TIMEOUT_MS / 2);
       relaySocket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
       expect(handlers.closeEvents).toEqual([]);
@@ -364,8 +349,6 @@ describe("RelaySocket.pokeKeepalive", () => {
 
       vi.advanceTimersByTime(RELAY_WAKE_PROBE_TIMEOUT_MS + 1);
 
-      // One close, not three - a second and third armed probe would each
-      // fire their own.
       expect(handlers.closeEvents).toHaveLength(1);
     } finally {
       vi.useRealTimers();
@@ -515,8 +498,6 @@ describe("RelaySocket adaptive half-open detection", () => {
     const handlers = makeHandlers({});
     const { stream } = openSocket(handlers);
 
-    // Just under the idle deadline: still silent, no ping cadence violated,
-    // and the socket must not have failed yet.
     vi.advanceTimersByTime(RELAY_PONG_TIMEOUT_MS - 1);
     expect(handlers.onClose).not.toHaveBeenCalled();
     // Idle cadence: a ping roughly every 25s, so ~2 pings land inside a
@@ -567,11 +548,8 @@ describe("RelaySocket adaptive half-open detection", () => {
   });
 
   it("a healthy idle socket whose last inbound was a ~25s-old pong does not fail the instant application traffic is sent", () => {
-    // This is the regression the whole design exists to prevent: the fast
-    // deadline must run from `awaitingSince`, never from `lastInboundAt`.
-    // A stale-but-healthy `lastInboundAt` would otherwise make a brand-new
-    // send look like it has already been silent for the fast deadline's
-    // full duration.
+    // Measure the fast deadline from the unanswered send. Measuring from
+    // an older idle pong could expire the new request on the next tick.
     const handlers = makeHandlers({});
     const { socket, stream } = openSocket(handlers);
 
@@ -581,13 +559,9 @@ describe("RelaySocket adaptive half-open detection", () => {
     vi.advanceTimersByTime(RELAY_AWAITING_PONG_TIMEOUT_MS + 5_000);
     expect(handlers.onClose).not.toHaveBeenCalled();
 
-    // The user types: application traffic goes out with no reply yet.
     vi.advanceTimersByTime(1);
     socket.sendData(new Uint8Array([9]));
 
-    // If the fast deadline were measured from `lastInboundAt`, the socket
-    // would already look "silent" for RELAY_AWAITING_PONG_TIMEOUT_MS + 5s
-    // and fail on the very next tick. It must not.
     vi.advanceTimersByTime(RELAY_PING_TICK_MS);
     expect(handlers.onClose).not.toHaveBeenCalled();
 
@@ -622,13 +596,9 @@ describe("RelaySocket adaptive half-open detection", () => {
   });
 
   it("a send in the SAME millisecond as the last inbound frame is still awaiting a reply", () => {
-    // The commonest shape there is: a stream frame arrives and its handler
-    // synchronously issues the next request, so the send and the inbound land
-    // on one `Date.now()` reading. A strict timestamp comparison calls that
-    // "not awaiting" and parks a half-open socket on the 60s idle deadline
-    // rather than the 12s detection one - the tie has to resolve in favour of
-    // the unanswered send, because a send with nothing after it is exactly
-    // what "awaiting" means.
+    // A handler can send the next request in the same millisecond as
+    // the inbound frame. The send came last, so use the 12s floor even
+    // on a tie. Comparing timestamps strictly would allow 60s instead.
     const handlers = makeHandlers({});
     const { socket, stream } = openSocket(handlers);
 
@@ -668,13 +638,8 @@ describe("RelaySocket adaptive half-open detection", () => {
   });
 
   it("the path estimator only times a ping it actually sent - an orphaned pong leaves the deadline at the floor", () => {
-    // A `relay-pong` that arrives with no outstanding ping (immediately
-    // after open, before the keepalive's first tick has sent one) must not
-    // produce a round-trip sample. Proven behaviourally: if it wrongly fed a
-    // sample, the derived deadline would move off the exact
-    // RELAY_PONG_TIMEOUT_MS floor asserted below - it would either fail
-    // early (a spuriously short sample) or survive well past it (Date.now()
-    // minus a null/garbage baseline clamped to MAX_RELAY_PATH_RTT_MS).
+    // Before the first ping there is no baseline for a round trip. Timing
+    // this orphan pong from zero could inflate the idle deadline.
     const handlers = makeHandlers({});
     const { stream } = openSocket(handlers);
 
@@ -692,19 +657,14 @@ describe("RelaySocket adaptive half-open detection", () => {
   });
 
   it("derived lengthening: slow round trips push the missed-pong deadline past the old fixed constant", () => {
-    // The keepalive's own ping/pong drives `path.notePingSent` /
-    // `path.notePongReceived` (the estimator times the round trip; there is no
-    // `noteRoundTrip` on its surface for a caller to feed), so a SLOW
-    // but genuinely live path measures its own headroom and stops reading
-    // its propagation delay as backlog (F11's false-positive teardowns).
+    // Sample the keepalive round trip so a slow path gets more time
+    // before a missed pong closes the connection.
     const handlers = makeHandlers({});
     const { stream } = openSocket(handlers);
 
-    // Let the idle keepalive send its first ping.
     vi.advanceTimersByTime(RELAY_PING_INTERVAL_MS);
     expect(stream.pingsSent).toBe(1);
 
-    // Answer it 8s later - a slow but real round trip.
     const SLOW_ROUND_TRIP_MS = 8_000;
     vi.advanceTimersByTime(SLOW_ROUND_TRIP_MS);
     stream.emitPong();
@@ -722,7 +682,6 @@ describe("RelaySocket adaptive half-open detection", () => {
     vi.advanceTimersByTime(RELAY_PONG_TIMEOUT_MS + 1_000);
     expect(handlers.onClose).not.toHaveBeenCalled();
 
-    // Only silence past the DERIVED deadline does.
     const remainingToDerivedDeadline =
       DERIVED_DEADLINE_MS - (RELAY_PONG_TIMEOUT_MS + 1_000);
     vi.advanceTimersByTime(remainingToDerivedDeadline + 1_000);
@@ -733,9 +692,6 @@ describe("RelaySocket adaptive half-open detection", () => {
   });
 
   it("Karn (RFC 6298 §3): an ambiguous run - a second ping sent before the first is answered - records no sample", () => {
-    // Two idle-cadence pings go out with neither answered before the
-    // second, so the run is ambiguous; the one slow pong that eventually
-    // lands must not be credited to either ping.
     const handlers = makeHandlers({});
     const { stream } = openSocket(handlers);
 
@@ -745,7 +701,6 @@ describe("RelaySocket adaptive half-open detection", () => {
     vi.advanceTimersByTime(RELAY_PING_INTERVAL_MS);
     expect(stream.pingsSent).toBe(2);
 
-    // A single slow pong answers the ambiguous run.
     stream.emitPong();
 
     // With no sample recorded, the idle deadline still floors at
@@ -789,7 +744,6 @@ describe("RelaySocket adaptive half-open detection", () => {
     vi.advanceTimersByTime(CAP_MS - RELAY_PING_TICK_MS);
     expect(handlers.onClose).not.toHaveBeenCalled();
 
-    // The cap - not the uncapped derived value - is what closes it.
     vi.advanceTimersByTime(2 * RELAY_PING_TICK_MS);
     expect(handlers.onClose).toHaveBeenCalledWith({
       code: 4004,
@@ -806,29 +760,19 @@ describe("RelaySocket adaptive half-open detection", () => {
     vi.advanceTimersByTime(RELAY_PING_INTERVAL_MS);
     expect(stream.pingsSent).toBe(1);
 
-    // The runtime freezes: the clock jumps but NO timer callback runs across
-    // the gap (unlike `advanceTimersByTime`, which would fire every
-    // intervening tick) - the exact condition `pokeKeepalive` exists to
-    // catch, per its own doc comment. Kept short enough that the raw elapsed
-    // time alone does not already exceed the still-unmeasured floor
-    // (RELAY_PONG_TIMEOUT_MS), so the poke's own staleness check does not
-    // fail the socket before the retirement behaviour under test runs.
+    // Jump without firing intervening ticks to simulate sleep. Stay below
+    // RELAY_PONG_TIMEOUT_MS so the wake check does not fail the socket
+    // before it can retire the outstanding ping.
     const SUSPEND_GAP_MS = 30_000;
     vi.setSystemTime(Date.now() + SUSPEND_GAP_MS);
 
-    // On wake, `runKeepaliveTick` retires the pre-suspend ping
-    // (`pingSentAt = null; pingAmbiguous = true`) and force-sends its own
-    // ping, deliberately excluded from measurement - its round trip would
-    // otherwise carry the whole suspend gap as "path latency".
+    // Exclude both the pre-sleep and wake pings from measurement. The next
+    // pong could answer either, and sleep time would inflate path latency.
     socket.pokeKeepalive(RELAY_WAKE_PROBE_TIMEOUT_MS, false);
     expect(stream.pingsSent).toBe(2);
 
-    // The pong that eventually lands answers both the retired ping and the
-    // wake ping indistinguishably. If the retirement did not happen, this
-    // pong would be timed against the PRE-SUSPEND ping - a ~30s round trip,
-    // clamped to MAX_RELAY_PATH_RTT_MS but still ballooning the deadline
-    // (round(3 * (10_000 + 4 * 5_000)) = 90_000ms) well past the floor
-    // asserted below.
+    // A sample including the 30s sleep would hit MAX_RELAY_PATH_RTT_MS
+    // and raise the deadline to 90s, above the floor asserted below.
     vi.advanceTimersByTime(1);
     stream.emitPong();
 
@@ -846,16 +790,12 @@ describe("RelaySocket adaptive half-open detection", () => {
     const handlers = makeHandlers({});
     const { stream } = openSocket(handlers);
 
-    // Drive the idle keepalive: a ping goes out around 25s with nothing
-    // outbound from the application. That must not switch the cadence to
-    // the 5s/12s fast pair - only application traffic (`sendData`) does.
+    // An idle keepalive ping must not start the 5s ping cadence or
+    // the 12s timeout floor for unanswered sends.
     vi.advanceTimersByTime(RELAY_PING_INTERVAL_MS);
     expect(stream.pingsSent).toBeGreaterThanOrEqual(1);
 
-    // Still on the idle cadence: surviving comfortably past the fast
-    // deadline (12s), with margin for tick granularity, with no reply is
-    // expected and must not fail the socket, since only the idle 60s
-    // deadline governs here.
+    // Allow for tick granularity past 12s, still within the 60s idle floor.
     vi.advanceTimersByTime(
       RELAY_AWAITING_PONG_TIMEOUT_MS + 2 * RELAY_PING_TICK_MS,
     );
@@ -864,10 +804,8 @@ describe("RelaySocket adaptive half-open detection", () => {
 });
 
 /**
- * The sibling of the host leg's own gate (browser-security-hardening H11).
- * Both legs build the same grant-in-query URL from the same configured base,
- * so both refuse the same schemes - the shared assertion lives in
- * `@traycer/protocol/host-transport/relay-attach-url`.
+ * Both legs put the grant in the query, so both enforce the shared
+ * relay-attach-url scheme policy before dialing.
  */
 describe("RelaySocket (client leg) attach-URL scheme gate", () => {
   it("refuses a remote cleartext dial before any socket is created", () => {

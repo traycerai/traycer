@@ -6,16 +6,9 @@ import { dirname } from "node:path";
 import { isStrictlyNewerHostVersion } from "../host-version/compare-host-versions";
 import { currentBootId } from "@traycer/protocol/config/boot-id";
 import { renameWithWindowsRetry } from "@traycer/protocol/config/credentials-fs";
-// The READ side of this record moved to `@traycer/protocol/config`, so
-// `traycer-host` can project it into `host.status` without importing this
-// package (see `./record` for the full reasoning). What stayed here is
-// everything that WRITES - which is also what makes the host structurally
-// incapable of writing: it imports a module with no writer in it.
-//
-// `classifyPath` and `errorCode` come back across that boundary because the
-// write paths below use them too, and a symlink classifier duplicated between
-// the reader and the writer of one file is how the two stop agreeing about
-// what a symlink at the record path means.
+// Protocol provides the reader for host.status without exposing a writer.
+// Keep writes here and share path classification so both sides agree on
+// symlinks at the record path.
 import {
   classifyPath,
   errorCode,
@@ -105,12 +98,8 @@ const HOME_MODE = 0o700;
 
 // ---- The read side, re-exported ---------------------------------------------
 //
-// These are the SAME function objects the protocol module defines, not
-// wrappers around them. That matters for the three test seams: they toggle
-// module-private state (the Windows missing-flag override, the swap-at-open
-// hook), so a wrapper would give this package a second copy of that state and
-// a test setting it here would leave the real reader untouched - passing while
-// proving nothing.
+// Re-export the reader and its test hooks together. The Windows override
+// and swap-at-open hook must change the state the reader uses.
 export {
   __sameRecordFileIdentityForTest,
   __setBeforeRecordOpenHookForTest,
@@ -343,7 +332,7 @@ export type AttemptMutationIntent =
   | { readonly kind: "create"; readonly request: AttemptClaimRequest }
   | { readonly kind: "resume"; readonly request: AttemptClaimRequest }
   | ParkStagedApplyMutationIntent
-  | RetireParkMutationIntent
+  | ParkDecisionIntent
   | {
       readonly kind: "supersede";
       readonly request: AttemptClaimRequest;
@@ -370,8 +359,10 @@ type AdvanceMutationIntent = Extract<
   AttemptMutationIntent,
   { readonly kind: "advance" }
 >;
-type RetireParkMutationIntent = {
-  readonly kind: "retire-park";
+type ParkDecisionIntent = (
+  | { readonly kind: "retire-park" }
+  | { readonly kind: "confirm-park" }
+) & {
   readonly expected: HostUpdateAttemptIdentity;
   readonly continuation: Exclude<HostUpdateAttemptContinuation, null>;
   readonly installGeneration: string;
@@ -408,7 +399,7 @@ export type PublicAttemptMutationIntent =
 export type ExecutorOnlyAttemptMutationIntent =
   | Extract<AttemptMutationIntent, { readonly kind: "recover" }>
   | ParkStagedApplyMutationIntent
-  | RetireParkMutationIntent
+  | ParkDecisionIntent
   | (Omit<AdvanceMutationIntent, "advance"> & {
       readonly advance: Omit<AttemptAdvance, "phase"> & {
         readonly phase: "complete";
@@ -486,6 +477,7 @@ function isExecutorOnlyMutationIntent(
     intent.kind === "recover" ||
     intent.kind === "park-staged-apply" ||
     intent.kind === "replace-automatic-park" ||
+    intent.kind === "confirm-park" ||
     intent.kind === "retire-park" ||
     (intent.kind === "advance" && intent.advance.phase === "complete") ||
     (intent.kind === "supersede" && intent.recovery !== undefined)
@@ -704,9 +696,7 @@ function normalizeClaimRequest(value: unknown): AttemptClaimRequest | null {
   // `activate` is born durably ACTIVE and refused by
   // `continuationPhaseOrderRejected` on every advance, and `applying` +
   // `activate` can park `waiting-to-activate` over bytes that were never
-  // placed. Rejecting here is the decoder's ordinary answer for malformed
-  // input, not a new claim refusal: `decideAttemptClaim` gains no reason and
-  // no consumer switch changes.
+  // placed. Treat this as malformed input before deciding the claim.
   if (initialContinuation === "activate") {
     if (phase !== "preparing") return null;
     return { ...base, initialPhase: phase, initialContinuation };
@@ -889,7 +879,7 @@ function normalizeMutationIntentUnchecked(
 ): AttemptMutationIntent | null {
   if (!isSerializableInputObject(value)) return null;
   const kind = dataProperty(value, "kind");
-  if (kind === "retire-park") {
+  if (kind === "retire-park" || kind === "confirm-park") {
     const expected = normalizeIdentity(dataProperty(value, "expected"));
     const continuation = dataProperty(value, "continuation");
     const installGeneration = nonEmptyString(
@@ -1447,15 +1437,9 @@ export interface DiscardAttemptRecordForUninstallOptions {
  * original holder (see `lock.ts`). An uninstall that lost its lock that way and
  * then unlinked would delete the NEW owner's live attempt.
  *
- * "Published holder" rather than "this process" is the load-bearing
- * distinction, and it is what made the race reachable rather than academic:
- * under the root maintenance lease the published identity is the supervisor
- * CHILD (and its actuator group), while the uninstall itself runs inline in the
- * CLI. Death of that child is therefore proof about an identity that is not the
- * one doing the work, so the lock could be broken while this process was very
- * much alive and mid-uninstall. The lease now publishes the executing process
- * for the duration of an in-process action, which is what closes it; see
- * `handleRootExecutorRequest` in the CLI's `host-maintenance-lease.ts`.
+ * For inline uninstall, the CLI must publish the executing process as
+ * holder. A supervisor child can die while the CLI is still uninstalling.
+ * See `handleRootExecutorRequest` in the CLI’s `host-maintenance-lease.ts`.
  *
  * So it takes the mutation lease and re-verifies ownership immediately before
  * the unlink, exactly like every other mutation here. What it deliberately
@@ -1480,9 +1464,7 @@ export interface DiscardAttemptRecordForUninstallOptions {
  * Two consequences worth keeping in view. Prune is guarded by an
  * expected-identity, terminal and retention check where this is not, so if a
  * future caller did reopen the window, losing the race costs more here.
- * And the guarantee is upheld by the CALLER's publication discipline, not by
- * this module - an atomic compare-and-unlink primitive would make it local,
- * and that work is tracked separately.
+ * Until compare-and-unlink is atomic, callers must publish that holder.
  *
  * An unreadable or already-absent record is `discarded`, not a rejection:
  * removal is the goal, and a record that cannot be parsed is exactly what an
@@ -1525,8 +1507,25 @@ function recomputeIntent(
   canonical: HostUpdateAttemptRead,
   intent: AttemptMutationIntent,
 ): HostUpdateAttemptRecord | null {
-  if (intent.kind === "retire-park") {
+  if (intent.kind === "retire-park" || intent.kind === "confirm-park") {
     if (canonical.kind !== "valid") return null;
+    if (intent.kind === "confirm-park") {
+      const park = canonical.value;
+      if (
+        park.trigger !== "automatic" ||
+        park.phase !== "waiting-for-work" ||
+        intent.continuation !== "resume-apply" ||
+        park.continuation !== intent.continuation ||
+        park.claim?.installGeneration !== intent.installGeneration
+      )
+        return null;
+      // Any automatic resume or withdrawal already in flight must lose its
+      // position. Keep the same staged bytes and attempt.
+      const next = advanceParkSequence(park, intent.expected);
+      return next.kind === "advanced"
+        ? { ...next.record, trigger: "manual", updatedAt: intent.nowIso }
+        : null;
+    }
     return retireParkedAttempt(
       canonical.value,
       intent.expected,
@@ -1623,7 +1622,7 @@ function recomputeIntent(
     if (
       decision.kind !== "create" ||
       request.action !== "start" ||
-      (intent.kind === "park-staged-apply" && request.trigger !== "manual") ||
+      request.trigger === "support-floor" ||
       request.expected !== null ||
       request.initialPhase !== "preparing" ||
       request.initialContinuation !== null ||

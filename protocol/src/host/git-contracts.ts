@@ -1,7 +1,5 @@
 /**
  * Versioned RPC contracts for the `git.*` host surface.
- * Five methods total: four unary (listChangedFiles, getFileDiff, getFileDiffs,
- * getCapabilities) and one streaming (subscribeStatus).
  */
 import { z } from "zod";
 import {
@@ -30,9 +28,6 @@ import {
 } from "./git-schemas";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
-/**
- * `git.listChangedFiles@1.0` - unary RPC to list files with current changes.
- */
 export const gitListChangedFilesV10 = defineRpcContract({
   method: "git.listChangedFiles",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -40,9 +35,6 @@ export const gitListChangedFilesV10 = defineRpcContract({
   responseSchema: gitListChangedFilesResponseSchema,
 });
 
-/**
- * `git.getFileDiff@1.0` - unary RPC to get diff for a single file.
- */
 export const gitGetFileDiffV10 = defineRpcContract({
   method: "git.getFileDiff",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -76,9 +68,7 @@ export const gitGetFileContentsV10 = defineRpcContract({
 //
 // Two v1.1 surfaces carry the host-composed nested snapshot (`submodules[]` +
 // parent-row `gitlink`): the unary `git.listChangedFiles@1.1` response and the
-// `git.subscribeStatus@1.1` stream frames (contract at the bottom of this
-// file - it deliberately REVERSES the earlier "stream stays v1.0" scoping so
-// the renderer's separate 5s submodule refetch timer can die).
+// `git.subscribeStatus@1.1` stream frames.
 // `getFileDiff`/`getFileDiffs` stay v1.0-only: the submodule diff path is
 // plain stage-based (run against the submodule repo root), so they need no
 // request change and earn no v1.1. No new method names (a new name fatally
@@ -102,9 +92,6 @@ export const gitListChangedFilesV11 = defineRpcContract({
   responseSchema: gitListChangedFilesResponseSchemaV11,
 });
 
-// A v1.0 host knows no submodules: every parent file gains `gitlink: null` and
-// the response gains an empty `submodules[]` (parent-only view). A v1.0 request
-// never asks for the fan-out, so its upgrade pins `includeSubmodules: false`.
 export const gitListChangedFilesUpgradeV10ToV11 = defineUpgradePath<
   typeof gitListChangedFilesV10,
   typeof gitListChangedFilesV11
@@ -118,9 +105,6 @@ export const gitListChangedFilesUpgradeV10ToV11 = defineUpgradePath<
     submodules: [],
   }),
 });
-
-// `git.getFileDiff` / `git.getFileDiffs` have no v1.1 - they stay v1.0-only (see
-// the section note above). Their v1.0 contracts are defined earlier in this file.
 
 /**
  * `git.getCapabilities@1.0` - unary RPC to check if git feature is available
@@ -220,10 +204,9 @@ export const gitSubscribeStatusV12 = defineStreamRpcContract({
  * a client that opted out could never learn its updates went stale. The cost is
  * two enum-ish fields on frames that already carry the full changed-file set.
  *
- * COMPAT POSTURE: streams have no version bridges, so the host resolver
- * projects v1.3 frames down for every lower negotiated minor with explicit
- * field picks. Released clients' non-strict zod parse is the independent second
- * guard. Both are load-bearing; see the note on `gitSubscribeStatusV11`.
+ * Streams have no version bridge. The resolver picks fields for each
+ * lower minor. Released clients also strip extra keys on parse. Keep both
+ * guards described on `gitSubscribeStatusV11`.
  */
 export const gitSubscribeStatusV13 = defineStreamRpcContract({
   method: "git.subscribeStatus",

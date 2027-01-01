@@ -1,6 +1,5 @@
 import type { WorktreeAutoCleanupRunSummary } from "@traycer/protocol/host/worktree-auto-cleanup-schemas";
 
-/** A completed cleanup run that deleted all three of its candidates. */
 export function runFixture(
   overrides: Partial<WorktreeAutoCleanupRunSummary> & {
     readonly runId: string;

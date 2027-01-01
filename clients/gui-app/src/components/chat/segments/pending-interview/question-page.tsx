@@ -23,7 +23,7 @@ import { questionAllowsCustomAnswer } from "@/components/chat/segments/interview
 import { ChatLoadAutofocusContext } from "@/components/chat/chat-load-focus-hold";
 import { usePaneActivationFocusIntent } from "@/components/epic-canvas/pane-activation";
 import { hasMobileQuestionEditingCard } from "@/hooks/ui/use-mobile-question-editing";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isPhoneAppOrTouchWebsite } from "@/lib/phone-app-or-touch-website";
 import { focusAnswerOnFramePress } from "../answer-frame-press";
 import { cn } from "@/lib/utils";
 import type { DraftAnswer } from "./interview-draft";
@@ -103,7 +103,8 @@ export function QuestionPage(props: QuestionPageProps) {
   // deferred one frame for the same reason as the card itself: a pane is
   // activated on pointerdown, and the trailing mousedown's native focus would
   // otherwise steal focus before this runs (see useInterviewCard).
-  // On the installed mobile app it does nothing: a question rendering, or its
+  // On the installed mobile app and in a phone's browser it does nothing: a
+  // question rendering, or its
   // tab becoming active, is not a tap, and a phone keyboard must be summoned by
   // a tap. Tapping the field there focuses it the ordinary way.
   // It yields to the pane's focus intent, as the card and the composer do, so
@@ -115,7 +116,7 @@ export function QuestionPage(props: QuestionPageProps) {
     (node: HTMLInputElement | HTMLTextAreaElement | null) => {
       if (!focusActive || disabled || node === null) return;
       if (
-        isMobileApp() &&
+        isPhoneAppOrTouchWebsite() &&
         !hasMobileQuestionEditingCard(
           node.closest('[data-testid="interview-card"]'),
         )
@@ -262,7 +263,6 @@ export function OtherRow(props: OtherRowProps) {
   );
 }
 
-/** The picked typed-answer row's frame around its field. */
 export function OtherAnswerFrame(props: {
   recommendedTag: ReactNode;
   /** A control at the frame's far end; `null` for none. */
@@ -283,7 +283,6 @@ export function OtherAnswerFrame(props: {
   );
 }
 
-/** The typed-answer row before it is picked. */
 export function OtherPickRow(props: {
   number: number | null;
   disabled: boolean;

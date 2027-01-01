@@ -75,6 +75,9 @@ import { useOptionalHostClient } from "@/lib/host";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
+import { ConnectComputerAction } from "@/components/host/connect-computer-action";
+import { useNoOwnComputer } from "@/hooks/host/use-no-own-computer";
+import { isWebApp } from "@/lib/mobile-app";
 type InstallState = "detected" | "missing" | "pending";
 
 function installStateFor(state: ProviderCliState | undefined): InstallState {
@@ -194,14 +197,6 @@ function accountLineFor(state: ProviderCliState): AccountLine {
   // it would be a status whose remedy cannot be performed on this screen. Say
   // what the gesture is instead.
   //
-  // REBASED onto the tours/Getting-started redesign (#1974), which removed this
-  // function's `!state.enabled` early return - the account line is now purely
-  // about the ACCOUNT and a disabled provider falls through to the ladder
-  // below. That moved the defect rather than fixing it: a disabled,
-  // terminal-login, signed-out row now lands on "Not signed in", which is the
-  // same dead status one branch further down. Hence the enabled check survives
-  // here, above the ladder, instead of gating the whole function.
-  //
   // PROVIDER-AGNOSTIC and deliberately not the word "sign in": this class spans
   // providers whose terminal flow is not an account sign-in at all (Hermes asks
   // for an inference provider and its API key), so promising one would be false
@@ -214,9 +209,7 @@ function accountLineFor(state: ProviderCliState): AccountLine {
   // the account says. This asks "what should THIS user do next", and the answer
   // genuinely differs: an authenticated account gets no setup walkthrough from
   // the picker, because there is nothing left to set up, so the sentence would
-  // describe something that will not happen. Collapsing the two because they
-  // coincide today is how `--device-auth` came to encode three properties as
-  // one string match.
+  // describe something that will not happen.
   //
   // Reading the auth verdict is safe HERE and nowhere near the guard: this is
   // display only. The prohibition on `providerSupportsOnboardingSignIn` is about
@@ -296,11 +289,8 @@ function disablingLastEnabledFor(
 /**
  * The card's one status line: a dot and a sentence.
  *
- * Install and account used to be two separate slots - a right-aligned install
- * badge plus an account caption - which made every card carry two pieces of
- * grey micro-copy that said the same thing twice for the two states that
- * matter. A card the machine does not have says only that; a card it does have
- * says what the ACCOUNT is, because that is the only thing left to decide.
+ * Once the CLI is detected and provider state is available, show the
+ * account line even while checking auth. Otherwise show the install label.
  */
 function providerStatusLine(
   state: ProviderCliState | undefined,
@@ -403,11 +393,8 @@ function providerSupportsOnboardingSignIn(
 /**
  * The two auth phases the row renders from, derived together.
  *
- * ONE flag decides both, rather than each testing the auth state itself, so
- * they cannot stop being exact complements. As independent comparisons they
- * agreed only while both spelled the check the same way, and any change to one
- * would make "did not complete" and "awaiting enable" simultaneously true - a
- * failure message on a button that is in fact about to enable.
+ * Derive the flags together so a row about to enable cannot also report
+ * that sign-in failed.
  *
  * The account is signed in EITHER because this attempt just signed it in, or
  * because it already was before the user pressed: a provider switched off by
@@ -616,11 +603,7 @@ function OnboardingLoginWaiting(props: {
         </div>
       ) : null}
       {codePaste.enabled && userCode === null ? (
-        <CodePasteField
-          codePaste={codePaste}
-          disabled={false}
-          visibleLabel={false}
-        />
+        <CodePasteField codePaste={codePaste} disabled={false} intro={null} />
       ) : null}
     </div>
   );
@@ -634,13 +617,9 @@ function OnboardingLoginWaiting(props: {
  * and a row that will never start a login should not be the reason a host
  * with no auto-enablement to report needs one.
  *
- * `useHostOptions` used to be in that list and is now read once by
- * `OnboardingDetectedAgents`, which passes locality down. It costs the act
- * nothing: the list already calls `useProvidersList` (so it is inside a host
- * runtime regardless), and the page's own `useHostScopeFor` above it reads the
- * same host options unconditionally for the device pill. What it BUYS is that
- * the refusal sentence and the withheld button come from one call to one
- * helper, which is the drift `providerSignInUnavailableHint` exists to prevent.
+ * OnboardingDetectedAgents reads host options alongside useProvidersList
+ * and passes down locality. The status hint and button use the same
+ * availability helper so their reasons agree.
  */
 function pressSignInToEnable(
   authenticatedAwaitingEnable: boolean,
@@ -1009,12 +988,7 @@ function SignInToEnableButton(props: {
   // The counterpart to `declined`, for a login that STARTED and then did not
   // produce an authenticated account: a cancelled browser login, a settled
   // "not authenticated", or a re-poll budget spent without a verdict. All three
-  // used to end the attempt by simply stopping the spinner - the row kept its
-  // previous appearance and the button re-armed, so the one thing the user
-  // needed to know (this provider is still off) was left to be inferred from a
-  // switch that had not moved. On a screen whose button promises "sign in TO
-  // ENABLE", the enable silently not happening is the outcome that most needs
-  // saying.
+  // need feedback. Stopping the spinner alone would leave the outcome unclear.
   //
   // DERIVED, for the same reason `declined` is: `awaitLogin.data` already holds
   // the last completion, so there is no second copy of this state to keep in
@@ -1082,7 +1056,9 @@ function SignInToEnableButton(props: {
       shouldStop: () => unmountedRef.current,
       wait: waitForProviderLoginStart,
     }).then(
-      (result: ProviderStartLoginAnswer) => {
+      (result: ProviderStartLoginAnswer | null) => {
+        // Moved on before the host was asked, so there is no login to release.
+        if (result === null) return;
         // A login nothing here will open or wait for is released. Mounted,
         // that is one the host is still bringing up after it said "still
         // starting" too often. After the user moved on from this step
@@ -1195,24 +1171,10 @@ function SignInToEnableButton(props: {
       },
     );
   };
-  // One helper answers both "can this start" and "why not", so the button and
-  // its tooltip cannot disagree - the drift this helper was extracted to stop.
-  //
-  // Not asked at all once the account is signed in, because the question is
-  // about starting a LOGIN and there is no longer one to start. Asking anyway
-  // is not a harmless extra gate: the helper is non-null for a remote host and
-  // for any provider with no `oauthArgs`, so its early return would render a
-  // flatly false "Not signed in" over an authenticated account AND withhold
-  // the enable - which is the only action left, and the one this component
-  // exists to perform. It also made the direct-enable branch below
-  // structurally unreachable for exactly those combinations.
-  //
-  // A terminal-login provider used to be the third member of that list and no
-  // longer reaches this component at all: `providerSupportsOnboardingSignIn` now
-  // refuses to mount it, so the whole class is answered one level up by the
-  // row's description rather than by a fallback label here. Nothing is
-  // withheld by that - the enable switch is this component's SIBLING and
-  // renders unconditionally.
+  // Share the status line's availability helper. Skip the login check
+  // for signed-in accounts so a remote host or absent OAuth arguments
+  // cannot block enablement. Terminal-login rows omit this button but
+  // keep the card toggle.
   const { unavailableHint, disabled, label } =
     onboardingSignInButtonPresentation({
       state,
@@ -1222,11 +1184,8 @@ function SignInToEnableButton(props: {
       enablementBlocked: props.enablementBlocked,
     });
   if (hideAction) return null;
-  // Nothing in the footer. The refusal used to be a grey caption on every card
-  // whose provider has no headless sign-in - most of them - which made a third
-  // line of micro-copy the dominant texture of the board. The reason now rides
-  // the status line's info glyph and its accessible name, computed from the
-  // same helper in `OnboardingDetectedAgents`.
+  // The status line already exposes the refusal to screen readers and
+  // through its tooltip. Avoid repeating it in the footer.
   if (unavailableHint !== null) return null;
   const acceptsCode = onboardingWaitingAcceptsCode(state, waitingLogin);
   const waitingLoginToShow = showOnboardingWaitingAffordance(
@@ -1292,9 +1251,6 @@ function SignInToEnableButton(props: {
  * this provider reports any. Built for every row on every viewport and
  * rendered only in the phone shape, which costs nothing - an element that is
  * not rendered mounts no query.
- *
- * A component rather than an expression in the row mapper so the mapper keeps
- * one branch fewer; it owns the `state === undefined` case itself.
  */
 function ProviderPhoneDescription(props: {
   readonly state: ProviderCliState | undefined;
@@ -1322,15 +1278,33 @@ function ProviderPhoneDescription(props: {
   );
 }
 
+function connectToCheckAccountsLine(): string {
+  return `Connect a ${isWebApp() ? "computer" : "device"} to check your accounts`;
+}
+
 /**
  * The act's status: what was found, or, while Traycer cloud serves and no
  * computer can read the providers, "Start a sandbox" and "Connect a computer".
+ * A person with no computer at all on the website starts a sandbox from the
+ * message box instead, where its price is shown.
  */
 function ProviderDiscoveryStatus(props: {
+  readonly hostUnavailable: boolean;
   readonly computerNeeded: boolean;
   readonly anyEnabled: boolean;
   readonly line: string;
 }) {
+  const noOwnComputer = useNoOwnComputer();
+  if (noOwnComputer && props.hostUnavailable) {
+    return (
+      <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <p className="text-ui-xs text-muted-foreground">
+          Start a sandbox from the message box. You see its price first.
+        </p>
+        <ConnectComputerAction beforeOpen={null} size="default" />
+      </div>
+    );
+  }
   if (props.computerNeeded) return <ComputerNeededActions placement={null} />;
   return (
     <p
@@ -1517,8 +1491,7 @@ export function OnboardingDetectedAgents() {
     ).length ?? 0;
   const computerNeeded = servedByCloud && hostUnavailable;
   let discoveryStatus = "Finding your providers…";
-  if (hostUnavailable)
-    discoveryStatus = "Connect a device to check your accounts";
+  if (hostUnavailable) discoveryStatus = connectToCheckAccountsLine();
   else if (providers !== undefined)
     discoveryStatus = `${enabledProviderCount} enabled · ${installedProviderCount} installed`;
 
@@ -1526,6 +1499,7 @@ export function OnboardingDetectedAgents() {
     <div className="onboarding-provider-agents flex min-h-0 flex-1 flex-col">
       <div className="onboarding-provider-status flex shrink-0 items-center justify-end gap-3">
         <ProviderDiscoveryStatus
+          hostUnavailable={hostUnavailable}
           computerNeeded={computerNeeded}
           anyEnabled={enabledProviderCount > 0}
           line={discoveryStatus}

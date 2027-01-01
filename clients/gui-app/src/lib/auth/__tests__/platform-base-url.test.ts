@@ -5,9 +5,12 @@
  * pin every lane the product actually ships, including the LAN-IP one that a
  * hostname-rewriting derivation had no answer for.
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
+import { setWebApp } from "@/lib/mobile-app";
 import {
-  billingPathFor,
+  addCreditsUrl,
+  downloadPageUrl,
   platformOriginFromSignInUrl,
   resolvePlatformBaseUrl,
   resolvePlatformBillingUrl,
@@ -19,8 +22,7 @@ describe("platformOriginFromSignInUrl", () => {
     expect(platformOriginFromSignInUrl("http://localhost:21003/sign-in")).toBe(
       "http://localhost:21003",
     );
-    // The physical-phone lane: a LAN IP with a non-default port, and the case
-    // that used to fall through to production.
+    // A physical phone may use a LAN address with a non-default port.
     expect(
       platformOriginFromSignInUrl("http://192.168.1.42:21003/sign-in"),
     ).toBe("http://192.168.1.42:21003");
@@ -50,9 +52,6 @@ describe("platformOriginFromSignInUrl", () => {
   });
 
   it("answers null rather than guessing a deployment", () => {
-    // The whole point of the strict form: no origin is a usable answer,
-    // because the caller can decline to draw a QR. A fallback here would put
-    // a live code in front of a camera pointed at the wrong environment.
     expect(platformOriginFromSignInUrl("not a url")).toBeNull();
     expect(platformOriginFromSignInUrl("")).toBeNull();
   });
@@ -66,50 +65,65 @@ describe("resolvePlatformBaseUrl", () => {
   });
 
   it("falls back to production only where nothing is carried", () => {
-    // Navigation only. A person sent to the wrong dashboard sees where they
-    // are and leaves; that is not the same class of mistake as sending data.
     expect(resolvePlatformBaseUrl("not a url")).toBe("https://traycer.ai");
   });
 });
 
-describe("billingPathFor", () => {
+describe("downloadPageUrl", () => {
+  it.each([
+    ["http://192.168.1.42:21003/sign-in", "http://192.168.1.42:21003/download"],
+    ["", "https://traycer.ai/download"],
+    [undefined, "https://traycer.ai/download"],
+  ])("names the download page for sign-in address %j", (signInUrl, page) => {
+    expect(downloadPageUrl(signInUrl)).toBe(page);
+  });
+});
+
+describe("billing destinations", () => {
+  const signInUrl = "https://traycer.ai/login";
   const teams = [
     { teamId: "team-1", slug: "acme" },
     { teamId: "team-2", slug: "r&d team/west" },
     { teamId: "team-3", slug: "" },
   ];
 
-  it("opens the personal Billing page for the personal context", () => {
-    expect(billingPathFor({ type: "PERSONAL" }, teams)).toBe("/billing");
-  });
-
-  it("opens the selected team's Billing page by its slug", () => {
-    expect(billingPathFor({ type: "TEAM", teamId: "team-1" }, teams)).toBe(
-      "/team/acme/billing",
-    );
-  });
-
   it("encodes a slug that is not URL-safe as one path segment", () => {
-    expect(billingPathFor({ type: "TEAM", teamId: "team-2" }, teams)).toBe(
-      "/team/r%26d%20team%2Fwest/billing",
-    );
+    expect(
+      resolvePlatformBillingUrl(
+        signInUrl,
+        { type: "TEAM", teamId: "team-2" },
+        teams,
+      ),
+    ).toBe("https://traycer.ai/team/r%26d%20team%2Fwest/billing");
   });
 
   it("falls back to the personal page for a team the user no longer has", () => {
     // A persisted team id outlives leaving the team; the store's own
     // resolution treats it as personal, and so does the link.
-    expect(billingPathFor({ type: "TEAM", teamId: "gone" }, teams)).toBe(
-      "/billing",
-    );
-    expect(billingPathFor({ type: "TEAM", teamId: "team-1" }, [])).toBe(
-      "/billing",
-    );
+    expect(
+      resolvePlatformBillingUrl(
+        signInUrl,
+        { type: "TEAM", teamId: "gone" },
+        teams,
+      ),
+    ).toBe("https://traycer.ai/billing");
+    expect(
+      resolvePlatformBillingUrl(
+        signInUrl,
+        { type: "TEAM", teamId: "team-1" },
+        [],
+      ),
+    ).toBe("https://traycer.ai/billing");
   });
 
   it("never composes an empty team segment", () => {
-    expect(billingPathFor({ type: "TEAM", teamId: "team-3" }, teams)).toBe(
-      "/billing",
-    );
+    expect(
+      resolvePlatformBillingUrl(
+        signInUrl,
+        { type: "TEAM", teamId: "team-3" },
+        teams,
+      ),
+    ).toBe("https://traycer.ai/billing");
   });
 });
 
@@ -129,5 +143,38 @@ describe("resolvePlatformBillingUrl", () => {
         [],
       ),
     ).toBe("http://localhost:21003/billing");
+  });
+});
+
+describe("on the website", () => {
+  const signInUrl = "https://traycer.ai/login";
+
+  afterEach(() => {
+    setWebApp(false);
+    setHostedSignIn(false);
+  });
+
+  it("serves account pages from the page's own address, not the site's", () => {
+    setWebApp(true);
+    setHostedSignIn(true);
+
+    expect(resolvePlatformBillingUrl(signInUrl, { type: "PERSONAL" }, [])).toBe(
+      `${window.location.origin}/dashboard/billing`,
+    );
+    // The QR code and the download link keep naming the public site.
+    expect(resolvePlatformBaseUrl(signInUrl)).toBe("https://traycer.ai");
+  });
+
+  it("uses the site's account pages from a copy not on its own address", () => {
+    setWebApp(true);
+
+    const billing = resolvePlatformBillingUrl(
+      signInUrl,
+      { type: "PERSONAL" },
+      [],
+    );
+
+    expect(billing).toBe("https://traycer.ai/billing");
+    expect(addCreditsUrl(billing)).toBe(`${billing}?from=app`);
   });
 });

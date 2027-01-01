@@ -172,13 +172,11 @@ describe("the lease follows the credentials file through one serialised path", (
       signal: null,
     });
 
-    // The first read snapshots B; then a sibling saves C; a second adoption is asked.
     const first = revalidator.adoptStoredSignIn();
     await gates[0]?.reached;
     await otherProcess.signIn(credentialsOf(SIGN_IN_C), false, null);
     const second = revalidator.adoptStoredSignIn();
 
-    // The first returns before the second's snapshot is let go, and then the second.
     gates[0]?.open();
     await first;
     await gates[1]?.reached;

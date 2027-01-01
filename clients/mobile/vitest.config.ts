@@ -16,6 +16,7 @@ const bakedConfig = {
   signInUrl: "http://127.0.0.1:1/sign-in",
   relayBaseUrl: "ws://127.0.0.1:1",
   poolBaseUrl: "",
+  webAppBaseUrl: null,
   hostLabel: "Traycer Mobile (vitest)",
   returnScheme: "traycer-dev",
   sentryDsn: "",
@@ -25,6 +26,7 @@ const bakedConfig = {
 } satisfies TraycerMobileBakedConfig;
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   define: {
     __TRAYCER_MOBILE_CONFIG__: JSON.stringify(bakedConfig),

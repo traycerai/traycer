@@ -113,13 +113,9 @@ export const AGENT_ACTIVITY_HOST_ID_AWARENESS_FIELD = "agentActivityHostId";
  * }
  * ```
  *
- * These facts used to ride the cloud `GET /api/v3/hosts` DTO, on a lease the
- * host refreshed every 20 seconds. That lease is gone, and its replacement is
- * refreshed on the order of MINUTES — far too coarse for a session count that
- * gates a destructive "Apply now — ends N sessions" button. So they moved to
- * the two channels that are actually live: `host.status@1.2` for a client
- * holding a session to the host, and this field for a client that holds the
- * room but no session (the cross-host case — the My-Hosts-style surfaces).
+ * Cloud leases refresh too slowly for the session count on the destructive
+ * Apply button. Use `host.status@1.2` with a host session and this field
+ * when the client holds only the room.
  * `busyBreakdown` is optional here (and nullable) because awareness is
  * unnegotiated: an older host omits the key, a newer host that cannot split
  * the total may send `null`, and both must still parse.
@@ -187,12 +183,7 @@ const hostRuntimeStatusAwarenessEntrySchema = lazySchema(() =>
  * Reads one awareness entry's runtime status, or `null` when the entry does not
  * carry a usable one.
  *
- * A helper rather than an inline `safeParse` at each call site because the NULL
- * RETURN is the contract: "field absent" and "field malformed" are the same
- * answer to a reader — no live source — and both must stay distinguishable from
- * a host that positively reported zero busy sessions. A caller that treats the
- * null as a falsy count reintroduces exactly the claim this field refuses to
- * make.
+ * Missing and malformed entries both yield null. Neither reports zero.
  */
 export function readHostRuntimeStatusAwareness(
   entry: unknown,

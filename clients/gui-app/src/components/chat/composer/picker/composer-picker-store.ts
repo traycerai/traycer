@@ -60,11 +60,7 @@ export type ComposerPickerItem =
       readonly disabledReason: string | null;
     };
 
-/**
- * Single place that decides whether a row can be activated or committed.
- * Keyboard navigation, hover, and commit all read through this so a disabled
- * row can never become the active index.
- */
+/** A disabled row can be highlighted, but its reason blocks commit. */
 export function pickerItemDisabledReason(
   item: ComposerPickerItem,
 ): string | null {
@@ -525,7 +521,6 @@ export function registerComposerMenuElement(
   }
 }
 
-/** The DOM root of `store`'s mounted menu, or `null` when none is mounted. */
 export function getComposerMenuElement(
   store: ComposerPickerStore,
 ): HTMLElement | null {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import {
   QueryClient,
@@ -15,6 +15,7 @@ import {
   hostRpcRegistry,
   type HostRpcRegistry,
 } from "@traycer/protocol/host/index";
+import type { TerminalStreamCallbacks } from "@traycer-clients/shared/host-transport/terminal-stream-client";
 import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/plain-schemas";
 import type {
   TerminalSubscribeClientFrameV17,
@@ -62,8 +63,17 @@ vi.mock("@/hooks/agent/use-terminal-tile-bootstrap", async (importOriginal) => {
     await importOriginal<
       typeof import("@/hooks/agent/use-terminal-tile-bootstrap")
     >();
-  return { ...actual, TerminalXtermHost: () => null };
+  return {
+    ...actual,
+    TerminalXtermHost: (props: { onUserInput: (data: string) => void }) => {
+      xtermInput.send = props.onUserInput;
+      return null;
+    },
+  };
 });
+const xtermInput = vi.hoisted(
+  (): { send: ((data: string) => void) | null } => ({ send: null }),
+);
 
 // jsdom cannot measure a grid, so the probe never reports one and the durable
 // bootstrap takes its `MEASURE_GRID_TIMEOUT_MS` fallback.
@@ -227,6 +237,7 @@ interface RecordedTerminalStream {
   /** Every client frame the store handed this stream, in order. */
   readonly frames: TerminalSubscribeClientFrameV17[];
   closeCount: number;
+  readonly callbacks: TerminalStreamCallbacks;
 }
 
 /**
@@ -244,6 +255,7 @@ function installRecordingStreamFactory(): {
       rows: args.rows,
       frames: [],
       closeCount: 0,
+      callbacks: args.callbacks,
     };
     streams.push(record);
     return {
@@ -396,6 +408,53 @@ describe("<LandingTerminalTile /> viewer intent", () => {
     });
   }
 
+  it("says keys were lost once the terminal is back", async () => {
+    const recorded = installRecordingStreamFactory();
+    render(tileTree({ panelOpen: true, paneVisible: true, active: true }));
+    await settleGridMeasure();
+    const { callbacks } = recorded.streams()[0];
+    const notice = "Some keys you typed while disconnected weren't sent.";
+
+    act(() => {
+      callbacks.onConnectionStatus("open", null, null, null);
+      callbacks.onSnapshot(
+        {
+          kind: "snapshot",
+          hasBinaryPayload: false,
+          sessionId: TAB.sessionId,
+          session: {
+            sessionId: TAB.sessionId,
+            epicId: "epic-1",
+            sessionKind: "terminal",
+            cwd: TAB.cwd,
+            shellCommand: "/bin/zsh",
+            shellArgs: [],
+            cols: 100,
+            rows: 30,
+            status: "running",
+            exitCode: null,
+            createdAt: 1,
+            title: null,
+          },
+          scrollback: "",
+        },
+        "",
+      );
+    });
+    act(() => {
+      callbacks.onConnectionStatus("reconnecting", null, null, null);
+    });
+    act(() => {
+      xtermInput.send?.("ls\r");
+    });
+    expect(screen.queryByText(notice)).toBeNull();
+
+    act(() => {
+      callbacks.onConnectionStatus("open", null, null, null);
+    });
+    expect(screen.getByText(notice)).toBeTruthy();
+  });
+
   it("a collapsed panel's terminal opens one stream, as cache", async () => {
     const recorded = installRecordingStreamFactory();
 
@@ -546,9 +605,8 @@ describe("<LandingTerminalTile /> viewer intent", () => {
     expect(recorded.streams()[0]).toMatchObject({ cols: 140, rows: 45 });
   });
 
-  // The legacy bootstrap (`terminal.list` / `terminal.create`) and the provider
-  // sign-in tile used to pin every stream they opened as `presentation`, so a
-  // mounted-but-hidden one counted as a GUI viewer and sized the shared grid.
+  // Hidden legacy and provider sign-in tiles must not count as presentation
+  // viewers and size the shared grid.
   describe("a tile that bootstraps without the plain-terminal authority", () => {
     const LEGACY: PlainTerminalCapability = { status: "legacy" };
 

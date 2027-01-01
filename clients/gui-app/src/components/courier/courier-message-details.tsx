@@ -6,7 +6,10 @@ import {
   CourierFocusMenuRow,
   CourierFocusSlotPortal,
 } from "@/components/courier/courier-focus-menu";
-import { useCourierDotsMenu } from "@/components/courier/use-courier-action-room";
+import {
+  useCourierActionPopup,
+  useCourierDotsMenu,
+} from "@/components/courier/use-courier-action-room";
 import { useDotsSubmenu } from "@/components/courier/use-dots-submenu";
 import { useCourierFocusMenu } from "@/components/courier/use-courier-focus-menu";
 import {
@@ -103,10 +106,11 @@ export function CourierMessageDetailsButton(props: {
   // while the card is open; closing the card closes the overlay too.
   const focusMenu = useCourierFocusMenu();
   const dotsMenu = useCourierDotsMenu();
+  const [visible, setVisible] = useCourierActionPopup(size);
   const { rowRef, submenuRef, boundary } = useDotsSubmenu();
   const open = props.details.openInDetailedView;
   // The switch unmounts this button, so focus would fall to the page. It goes
-  // to the tile's view eye, under the composer: it names the view the person
+  // to the tile's view eye, which names the view the person
   // is now in and is the way back. Where the tile draws none, focus is left
   // alone. The focus overlay is drawn outside the tile: its message is in it.
   // So is the menu behind the three dots, whose line knows its tile.
@@ -150,8 +154,10 @@ export function CourierMessageDetailsButton(props: {
   }
   const card = (
     <Popover
-      onOpenChange={(open) => {
-        if (!open) focusMenu?.done();
+      open={visible}
+      onOpenChange={(next) => {
+        setVisible(next);
+        if (!next) focusMenu?.done();
       }}
     >
       {/* The popover's trigger outside the tooltip's, so the button carries

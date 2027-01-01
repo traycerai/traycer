@@ -12,6 +12,7 @@ import {
   type SandboxLifecycleVerb,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
+import { SandboxChangePayerDialog } from "@/components/hosts/sandbox-change-payer-dialog";
 import {
   SandboxDestroyDialog,
   SandboxIdleSettingsDialog,
@@ -58,6 +59,7 @@ import {
   sandboxOperationFailureReason,
   shortfallRefusalOf,
 } from "@/hooks/sandboxes/use-sandbox-operation-failure";
+import { usePersonalRestingPeriod } from "@/hooks/sandboxes/use-sandbox-defaults";
 import { useSandboxPatch } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import {
   useSandboxGuestSetupRepairSupported,
@@ -74,6 +76,8 @@ import { sandboxMutationKeys } from "@/lib/query-keys";
 import {
   sandboxAddCreditsUrl,
   sandboxGiveAnotherLabel,
+  sandboxPeriodLabel,
+  sandboxPayerChangeDue,
   sandboxRowActions,
   sandboxRowMenu,
   sandboxRowName,
@@ -101,7 +105,14 @@ import {
 } from "@/stores/sandboxes/sandboxes-page-store";
 import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
 
-type RowDialog = "suspend" | "stop" | "destroy" | "keep" | "rename" | "idle";
+type RowDialog =
+  | "suspend"
+  | "stop"
+  | "destroy"
+  | "keep"
+  | "rename"
+  | "idle"
+  | "payer";
 
 /** What a row says and offers that only its actions know. */
 export interface SandboxRowUse {
@@ -121,6 +132,7 @@ interface SandboxRowActionsProps {
   readonly pod: SandboxRowPod | null;
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
+  readonly payerLost: boolean;
   readonly unreachable: boolean;
   readonly frozenOffersAddCredits: boolean;
   readonly settingsFailed: boolean;
@@ -149,6 +161,7 @@ const CONFIRMS: Partial<Record<RowDialog, SandboxRowAction>> = {
   stop: "stop",
   destroy: "destroy",
   keep: "keep",
+  payer: "change-payer",
 };
 
 /**
@@ -251,6 +264,10 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
   }
   const settingsFailure =
     props.settingsFailed || props.summary.guestConfigured === false;
+  if (props.summary.kind === "agent" && props.summary.createdByAgentId !== null)
+    return (
+      <AgentLifecycleRowActions {...props} settingsFailure={settingsFailure} />
+    );
   return props.summary.kind === "automation" ? (
     <AutomationsLifecycleRowActions
       {...props}
@@ -260,6 +277,25 @@ export function SandboxRowActions(props: SandboxRowActionsProps): ReactNode {
     <SandboxLifecycleRowActions
       {...props}
       settingsFailure={settingsFailure}
+      automationTerminal={null}
+    />
+  );
+}
+
+function AgentLifecycleRowActions(
+  props: SandboxRowActionsProps & { readonly settingsFailure: boolean },
+): ReactNode {
+  // Both the clock and Keep can change eligibility while a dialog is open.
+  const offered =
+    !props.summary.burst &&
+    sandboxGiveAnotherLabel(props.summary, props.now) !== null;
+  const personal = usePersonalRestingPeriod(offered);
+  const period = props.summary.destroyAfterRestingMinutes ?? 0;
+  const renewal = personal === 0 ? 0 : Math.max(period, personal ?? period);
+  return (
+    <SandboxLifecycleRowActions
+      {...props}
+      renewal={offered ? renewal : undefined}
       automationTerminal={null}
     />
   );
@@ -315,7 +351,7 @@ function FailedRowActions(props: SandboxRowActionsProps): ReactNode {
                   groups={groups}
                 />
               ),
-              fix: rowFix(menu, groups, row.busy),
+              fix: rowFix(menu, groups, row.busy, row.retryPayer),
               rowRef: menu.rowRef,
               focusRow: menu.focusRow,
             })}
@@ -330,11 +366,13 @@ function rowFix(
   menu: SandboxRowMenuState,
   groups: readonly SandboxRowMenuGroup[],
   busy: boolean,
+  payer: string | null,
 ): SandboxRowFix | null {
   const entry = sandboxRowFix(groups);
   if (entry === null) return null;
   return {
     label: entry.label,
+    payer,
     busy,
     run: () => {
       menu.startFromRow();
@@ -437,7 +475,8 @@ function AutomationsLifecycleRowActions(
  * The row's actions, and on a team pod the viewer may act on, its lifecycle:
  * Stop while awake, Start while released, and Destroy where the host card
  * offers it. A pod has no Resume or Suspend, and a pod that reads stopped is
- * in a VM state its Start does not cover.
+ * in a VM state its Start does not cover. Nothing starts a sandbox whose team
+ * stopped paying, so changing who pays takes the place of what would.
  */
 function settingsRowActions(
   props: SandboxRowActionsProps,
@@ -445,6 +484,14 @@ function settingsRowActions(
 ): SandboxRowActionSet {
   const { summary } = props;
   const matrix = sandboxRowActions(props);
+  if (sandboxPayerChangeDue(summary, props.payerLost)) {
+    return {
+      primary: "change-payer",
+      menu: matrix.menu.filter(
+        (action) => action !== "open-tab" && action !== "open-terminal",
+      ),
+    };
+  }
   const actions =
     matrix.primary === "retry-applying"
       ? { primary: settingsRetry, menu: matrix.menu }
@@ -534,7 +581,6 @@ function pendingActionOf(input: {
 function rowOutcome(input: {
   readonly wait: RowCapacityWait;
   readonly pending: SandboxRowPendingAction | null;
-  /** `operationOutcome`. */
   readonly settled: SandboxRowOutcome | null;
   readonly terminal: AutomationTerminalControls | null;
   readonly retryOffered: boolean;
@@ -620,11 +666,24 @@ function SandboxRowDialogs(props: {
         onOpenChange={(open) => setDialog(open ? "idle" : null)}
         onCloseAutoFocus={onCloseAutoFocus}
       />
+      <SandboxChangePayerDialog
+        sandbox={summary}
+        open={dialog === "payer"}
+        onOpenChange={(open) => setDialog(open ? "payer" : null)}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
     </>
   );
 }
 
+function renewalLabel(minutes: number): string {
+  return minutes === 0
+    ? "Keep without automatic deletion"
+    : `Give it another ${sandboxPeriodLabel(minutes)}`;
+}
+
 function lifecycleMenuGroups(input: {
+  readonly renewal: number | undefined;
   readonly wait: RowCapacityWait;
   readonly actions: SandboxRowActionSet;
   readonly shown: SandboxRowOperation | null;
@@ -644,7 +703,10 @@ function lifecycleMenuGroups(input: {
     addCredits: input.frozenOffersAddCredits
       ? addCreditsPlace(shown, input.creditsPressedFor)
       : null,
-    giveAnother: sandboxGiveAnotherLabel(input.summary, input.now),
+    giveAnother:
+      input.renewal === undefined
+        ? sandboxGiveAnotherLabel(input.summary, input.now)
+        : renewalLabel(input.renewal),
     setupFailed: settingsFailure && terminal === null,
     runs: input.runs,
   });
@@ -652,6 +714,7 @@ function lifecycleMenuGroups(input: {
 
 function SandboxLifecycleRowActions(
   props: SandboxRowActionsProps & {
+    readonly renewal?: number | undefined;
     readonly settingsFailure: boolean;
     readonly automationTerminal: AutomationTerminalControls | null;
   },
@@ -714,12 +777,15 @@ function SandboxLifecycleRowActions(
     onDialog: setDialog,
     onWake: wake,
   });
-  const giveAnother = (): void =>
+  const giveAnother = (): void => {
+    const renewal = props.renewal;
     patch.mutate(
       {
         displayName: null,
         idleMinutes: null,
-        destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes,
+        destroyAfterRestingMinutes:
+          renewal === undefined ? summary.destroyAfterRestingMinutes : null,
+        ...(renewal === undefined ? {} : { renewRestingMinutes: renewal }),
       },
       {
         onSuccess: (outcome) => {
@@ -729,10 +795,12 @@ function SandboxLifecycleRowActions(
         },
       },
     );
+  };
 
   // A wait can be cancelled for as long as it lasts.
   const menuBusy = busy && !wait.waiting;
   const groups = lifecycleMenuGroups({
+    renewal: props.renewal,
     wait,
     actions,
     shown,
@@ -756,7 +824,10 @@ function SandboxLifecycleRowActions(
       "add-credits": () => {
         if (shown?.kind === "failed") noteSandboxCreditsPressed(shown.record);
         void openLink(
-          sandboxAddCreditsUrl(runnerHost.signInUrl, configuration),
+          sandboxAddCreditsUrl(
+            runnerHost.signInUrl,
+            props.credits ?? configuration,
+          ),
           "account",
           null,
         );
@@ -770,6 +841,7 @@ function SandboxLifecycleRowActions(
       "choose-another-host": settingsFailure ? chooseAnother : null,
       rename: () => setDialog("rename"),
       "idle-settings": () => setDialog("idle"),
+      "change-payer": () => setDialog("payer"),
       "give-another": giveAnother,
       destroy: () => setDialog("destroy"),
     },
@@ -801,7 +873,7 @@ function SandboxLifecycleRowActions(
             groups={groups}
           />
         ),
-        fix: rowFix(menu, groups, menuBusy),
+        fix: rowFix(menu, groups, menuBusy, null),
         rowRef: menu.rowRef,
         focusRow: menu.focusRow,
       })}

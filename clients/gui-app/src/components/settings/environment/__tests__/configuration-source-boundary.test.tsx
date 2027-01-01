@@ -171,9 +171,7 @@ describe("ConfigurationSourceBoundary", () => {
       </ConfigurationSourceBoundary>,
       { wrapper: Wrapper },
     );
-    expect(
-      await screen.findByText("These settings are no longer available."),
-    ).toBeTruthy();
+    await screen.findByText("These settings are no longer available.");
     expect(screen.queryByTestId("probe")).toBeNull();
   });
 
@@ -188,10 +186,8 @@ describe("ConfigurationSourceBoundary", () => {
       </ConfigurationSourceBoundary>,
       { wrapper: Wrapper },
     );
-    expect(
-      await screen.findByText("Couldn't read these settings."),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await screen.findByText("Couldn't read these settings.");
+    screen.getByRole("button", { name: "Retry" });
     expect(screen.queryByTestId("probe")).toBeNull();
   });
 
@@ -224,10 +220,8 @@ describe("ConfigurationSourceBoundary", () => {
       });
     });
 
-    expect(
-      await screen.findByText("Couldn't read these settings."),
-    ).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    await screen.findByText("Couldn't read these settings.");
+    screen.getByRole("button", { name: "Retry" });
     expect(
       screen.queryByText("You can see Acme's settings but not change them."),
     ).toBeNull();
@@ -276,9 +270,7 @@ describe("ConfigurationSourceBoundary", () => {
     expect((await screen.findByTestId("probe")).textContent).toBe(
       "env-a|room-a|handle-a|viewer|team",
     );
-    expect(
-      screen.getByText("You can see Acme's settings but not change them."),
-    ).toBeTruthy();
+    screen.getByText("You can see Acme's settings but not change them.");
   });
 
   it("gives an @1.0 host's team the viewer role", async () => {

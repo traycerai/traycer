@@ -13,6 +13,7 @@ import {
   type HostRpcError,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readNextBotHostId } from "@/hooks/host/use-new-bot-host-pin";
+import { finishSentDraft } from "@/lib/bots-in-tasks/finish-closed-draft";
 import { displayTitle } from "@/lib/display-title";
 import type { NegotiatedMethodVersion } from "@/lib/host/read-negotiated-method-version";
 import {
@@ -26,16 +27,20 @@ import { readAssistantTaskId } from "@/hooks/epic/use-is-assistant-task";
 import { threadListedUnderBot } from "@/components/task-bots/chat-authority";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
+  adoptReleasedChatDraft,
+  awaitsHandOver,
   chatDraftOccupied,
   createChatDraft,
   createWrittenChatDraft,
   draftHasInput,
   closeChatDraft,
   readChatDraft,
+  readReleasedChatDrafts,
   useChatDrafts,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import type { ChatDraftTileRef } from "@/stores/epics/canvas/types";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type {
@@ -51,7 +56,10 @@ import {
   taskChatTileRef,
 } from "./open-task-pane";
 import { firstHostForNewBot } from "./new-bot-host";
-import { olderComputerCreateRefusal } from "./older-computer";
+import {
+  olderComputerCreateRefusal,
+  olderComputerHidesTeamChat,
+} from "./older-computer";
 import { chatPowersNotice } from "./chat-powers";
 import { readChatPowers } from "./use-chat-powers";
 import { TASK_UPDATING_MESSAGE } from "@/lib/chats/task-updating-copy";
@@ -158,10 +166,6 @@ function openDraft(
       canvas.openTabOrder.includes(tabId)
     );
   };
-  const open = (ref: ChatDraftTileRef): void => {
-    if (thread) openInSidePane(epicId, ref);
-    else openInBotsPaneOnLeft(epicId, ref);
-  };
   const createAndOpen = () =>
     createChatDraft(
       {
@@ -181,14 +185,7 @@ function openDraft(
       start,
     ).then((draft) => {
       if (!stillOpen()) return closeChatDraft(userId, draft.id);
-      const initialTitle = anchorTitle ?? "";
-      open({
-        type: "chat-draft",
-        id: draft.id,
-        instanceId: uuidv4(),
-        hostId,
-        name: displayTitle(initialTitle, thread ? "thread" : "bot"),
-      });
+      openDraftTile(draft, newDraftTile(draft));
     });
   // A plain new bot or fresh thread focuses one of its kind already open here
   // and unused, rather than opening another; a second press while the first
@@ -218,7 +215,7 @@ function openDraft(
         live.id === unused.id &&
         (thread === null || live.hostId === unused.hostId)
       ) {
-        open(live);
+        openDraftTile({ epicId, thread }, live);
         return;
       }
       return createAndOpen();
@@ -229,6 +226,76 @@ function openDraft(
     .finally(() => {
       if (reusable) openingDrafts.delete(key);
     });
+}
+
+function newDraftTile(draft: ChatDraft): ChatDraftTileRef {
+  const { thread } = draft;
+  const title = draft.anchorTitle ?? "";
+  return {
+    type: "chat-draft",
+    id: draft.id,
+    instanceId: uuidv4(),
+    hostId: draft.hostId,
+    name: displayTitle(title, thread ? "thread" : "bot"),
+  };
+}
+
+function openDraftTile(
+  { epicId, thread }: Pick<ChatDraft, "epicId" | "thread">,
+  ref: ChatDraftTileRef,
+): void {
+  if (thread) openInSidePane(epicId, ref);
+  else openInBotsPaneOnLeft(epicId, ref);
+}
+
+/**
+ * Puts `draft` back as a tab nobody asked for just now: the tab on screen, and
+ * the address that names it, stay. In a task with no tab it is what is shown.
+ */
+function reopenDraftTile(draft: ChatDraft): void {
+  const canvases = useEpicCanvasStore.getState();
+  const tabId = canvases.resolveTabIdForEpic(draft.epicId);
+  if (tabId === null) return;
+  const canvas = canvases.canvasByTabId[tabId];
+  const tiles = Object.values(canvas?.tilesByInstanceId ?? {});
+  const ref = newDraftTile(draft);
+  if (canvas === undefined || tiles.length === 0) {
+    openDraftTile(draft, ref);
+    return;
+  }
+  if (tiles.some((tile) => tile?.id === draft.id)) return;
+  const pane = findPaneByRole(canvas.root, draft.thread ? "threads" : "bots");
+  if (pane === null) canvases.openTileInBackgroundTab(tabId, ref);
+  else
+    canvases.openTileInPane(tabId, pane.id, ref, {
+      mode: "background",
+      index: null,
+    });
+}
+
+/**
+ * Opens the boxes a website sign-out closed in this task, with their text, and
+ * gives a chat the text that was typed after its first message. A
+ * box is this browser tab's only once it is on screen: until then it stays
+ * released, for the next time the task opens.
+ */
+export async function reopenReleasedDrafts(
+  userId: string,
+  epicId: string,
+): Promise<void> {
+  for (const draft of await readReleasedChatDrafts(userId, epicId)) {
+    if (useAuthStore.getState().profile?.userId !== userId) return;
+    // Its message was sent: only the text typed after it is brought back.
+    if (awaitsHandOver(draft) && !(await finishSentDraft(draft))) continue;
+    reopenDraftTile(draft);
+    const { canvasByTabId, resolveTabIdForEpic } =
+      useEpicCanvasStore.getState();
+    const tabId = resolveTabIdForEpic(epicId);
+    const tiles =
+      tabId === null ? undefined : canvasByTabId[tabId]?.tilesByInstanceId;
+    if (Object.values(tiles ?? {}).some((tile) => tile?.id === draft.id))
+      await adoptReleasedChatDraft(draft);
+  }
 }
 
 /** Plain new bots and fresh threads being opened, by task and bot. */
@@ -573,23 +640,57 @@ const FORK: SideConversation = { kind: "fork" };
 
 /**
  * Where `/btw` and `/side` send a fork of `chatId`: the same place as an
- * explicit Fork ({@link forkDestinationOf}), except that the person's own bot
- * asked from another computer than its own, or from a chat that is not that
- * person's, is refused rather than forked without a word.
+ * explicit Fork ({@link forkDestinationOf}), except that two are refused
+ * rather than forked without a word: the person's own bot asked from another
+ * computer than its own or from a chat that is not that person's, and a
+ * chat whose bot the task's list does not have, unless it is known to be one
+ * person's: a team's bot is every member's and its side chat is a thread of it,
+ * and a chat still loading may be a team's.
  */
 export function sideConversationOf(
   taskId: string,
   chatId: string,
   hostId: string,
+  /** The chat's owner as its own session names it, `null` while unsaid. */
+  ownerUserId: string | null,
 ): SideConversation {
-  return threadOrForkOf(taskId, chatId, hostId, "side");
+  const side = threadOrForkOf(taskId, chatId, hostId, "side");
+  return side.kind === "fork" &&
+    (ownerUserId === null || ownerUserId.startsWith("env_")) &&
+    !botIsListed(taskId, chatId)
+    ? {
+        kind: "refused",
+        message:
+          olderComputerHidesTeamChat(taskId, chatId) ?? BOT_NOT_LISTED_MESSAGE,
+      }
+    : side;
+}
+
+const BOT_NOT_LISTED_MESSAGE =
+  "This bot isn't in the task's list yet. Try again in a moment.";
+
+/**
+ * Whether the task's list has the chat, and for a thread also its bot. The
+ * app's own stand-in for a chat it just made is no row of the list.
+ */
+function botIsListed(taskId: string, chatId: string): boolean {
+  const state = getOpenEpicRegistry().peek(taskId)?.store.getState();
+  if (state === undefined) return false;
+  const chats = state.chats.byId;
+  const listed = (id: string): boolean =>
+    Object.hasOwn(chats, id) &&
+    !state.recordStandIns.pendingChatIds.includes(id);
+  if (!listed(chatId)) return false;
+  const { chatKind, threadOf } = chats[chatId];
+  return chatKind !== "thread" || (!!threadOf && listed(threadOf));
 }
 
 /**
  * Where `ChatForkDialog` routes an explicit Fork: a same-host fork of the
- * viewer's live bot (or one of its threads) on a thread-capable computer makes
- * a thread of that bot, while cross-host, teammate, archived, worker, older-host
- * and unprojected forks stay plain forks. The assistant task refuses every
+ * viewer's live bot, their own or their team's, or of one of its threads, on a
+ * thread-capable computer makes a thread of that bot, while cross-host, archived,
+ * worker, older-host and unprojected forks, and forks of another person's own
+ * bot, stay plain forks. The assistant task refuses every
  * fork: it holds one chat.
  */
 export function forkDestinationOf(

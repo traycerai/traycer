@@ -1,3 +1,8 @@
+import { NO_EXCHANGE_PEERS } from "@/components/courier/courier-bot-exchanges";
+import {
+  projectActivityTranscript,
+  projectCourierTranscript,
+} from "@/components/courier/courier-transcript-projection";
 import { waitingInterview } from "./windowed-session-fixtures";
 import { savedToolCall } from "@/__tests__/browser/saved-conversation-messages";
 import { describe, expect, it, vi } from "vitest";
@@ -511,12 +516,10 @@ function renderRenderedMessages(patch: Partial<RenderedMessagesInput>) {
 
   return {
     result: hook.result,
-    /** Merge onto the current input and re-render. */
     patch(next: Partial<RenderedMessagesInput>): void {
       current = { ...current, ...next };
       hook.rerender({ value: current });
     },
-    /** Replace the full input and re-render. */
     set(next: RenderedMessagesInput): void {
       current = next;
       hook.rerender({ value: current });
@@ -2392,10 +2395,6 @@ describe("useRenderedMessages", () => {
     // ordinary length signature is blind), same `timestamp`, same `status`,
     // same tone/title/message/details - which is the only shape that can
     // reach the stale-cache path: two upserts inside one millisecond.
-    //
-    // Falsification: drop `notice.noticeKind` from `textBlockContentVersion`
-    // and the second read returns the CACHED segment, so this reads
-    // "fallback_applied" while the block says "fallback_wait_resumed".
     const providerNoticeBlock = (noticeKind: ProviderNoticeKind) => ({
       type: "text" as const,
       blockId: "text-1",
@@ -6028,8 +6027,7 @@ describe("useRenderedMessages head/tail partition", () => {
     const row = orphanedSteerRow("turn-orphan-agent", AGENT_STEER_SENDER);
 
     expect(row).toBeDefined();
-    // The regression: with no sender on the block this rendered as a plain
-    // "YOU" bubble - an A2A message impersonating the user.
+    // Without sender attribution an agent steer would appear to come from you.
     expect(row?.agentSenderInfo).toEqual({
       agentId: "agent-7",
       senderTitle: "Reviewer",
@@ -6574,6 +6572,207 @@ describe("useRenderedMessages turn.stopped", () => {
     };
   }
 
+  it("keeps one card from live start through settlement, cache reuse and reopen", () => {
+    const activeTurn: ChatActiveTurn = {
+      agentMode: "regular",
+      sameTurnSteeringSupported: false,
+      turnId: "turn-1",
+      status: "running",
+      harnessId: "claude",
+      model: "claude-sonnet-4-5",
+      profileId: null,
+      userMessageId: "m1",
+      startedAt: 10000,
+      updatedAt: 11000,
+      reasoningEffort: null,
+      serviceTier: null,
+    };
+    const liveAssistantMessage: LiveAssistantMessage = {
+      turnId: "turn-1",
+      sender: ASSISTANT_SENDER,
+      blocks: [],
+      startedAt: 10000,
+      blocksVersion: 0,
+      imageResolutions: [],
+      imageResolutionsVersion: 0,
+      timestamp: 11000,
+      reasoningEffort: null,
+      serviceTier: null,
+    };
+    const driver = renderRenderedMessages({
+      messages: [userMessage("m1")],
+      activeTurn,
+      liveAssistantMessage,
+      runStatus: "running",
+    });
+    const start = terminalEvent({
+      type: "turn.started",
+      timestamp: 11000,
+      turnId: "turn-1",
+      message: null,
+      severity: "info",
+      metadata: {
+        connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+      },
+    });
+    function countCards(rows: typeof driver.result.current) {
+      const focused = projectCourierTranscript({
+        messages: rows,
+        judgingApprovalIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
+      });
+      return [rows, focused].map(
+        (view) =>
+          view
+            .flatMap((row) => row.segments)
+            .filter((part) => part.kind === "provider_notice").length,
+      );
+    }
+    expect(countCards(driver.result.current)).toEqual([0, 0]);
+    driver.patch({ events: [start] });
+    expect(countCards(driver.result.current)).toEqual([1, 1]);
+    const saved = renderedMessagesInput({
+      messages: [
+        userMessage("m1"),
+        {
+          ...assistantMessage("turn-1", 10000),
+          timestamp: 15000,
+          blocks: [textBlock("b", 14000, "Done")],
+        },
+      ],
+      events: [
+        start,
+        terminalEvent({
+          type: "turn.completed",
+          timestamp: 15000,
+          turnId: "turn-1",
+          message: null,
+          severity: "info",
+          metadata: null,
+        }),
+      ],
+    });
+    driver.set(saved);
+    expect(countCards(driver.result.current)).toEqual([1, 1]);
+    driver.patch({ events: [...saved.events] });
+    expect(countCards(driver.result.current)).toEqual([1, 1]);
+    expect(countCards(renderRenderedMessages(saved).result.current)).toEqual([
+      1, 1,
+    ]);
+  });
+
+  it.each([false, true])(
+    "deduplicates two starts above a split answer, catalogue service %s",
+    (known) => {
+      const { result } = renderRenderedMessages({
+        messages: [
+          userMessage("m1"),
+          {
+            ...assistantMessage("turn-1", 10_000),
+            timestamp: 15_000,
+            blocks: [
+              textBlock("block-1", 12_000, "Private"),
+              steerBlock("steer", "m2", 13_000),
+              textBlock("block-2", 14_000, "Done"),
+            ],
+          },
+        ],
+        events: [11000, 11001].map((timestamp) =>
+          terminalEvent({
+            type: "turn.started",
+            timestamp,
+            turnId: "turn-1",
+            message: null,
+            severity: "info",
+            metadata: {
+              connectorOmissions: [
+                {
+                  reason: "settings",
+                  provider: "claude-code",
+                  keys: ["linear"],
+                  ...(known ? { services: { linear: "linear" } } : {}),
+                },
+              ],
+            },
+          }),
+        ),
+      });
+      const detailed = result.current;
+      const focused = projectCourierTranscript({
+        messages: detailed,
+        judgingApprovalIds: new Set(),
+        exchangePeers: NO_EXCHANGE_PEERS,
+      });
+      for (const rows of [detailed, focused]) {
+        const segments = rows
+          .filter((row) => row.role === "assistant")
+          .flatMap((row) => row.segments);
+        expect(
+          segments.filter((part) => part.kind === "provider_notice"),
+        ).toEqual([
+          expect.objectContaining({
+            title:
+              (known ? "Linear" : "linear") +
+              " isn't available for this message.",
+            connectorMark: {
+              name: "linear",
+              catalogueId: known ? "linear" : null,
+            },
+            message: "Claude Code's settings could not be read.",
+          }),
+        ]);
+        expect(segments[0]?.kind).toBe("provider_notice");
+      }
+    },
+  );
+
+  it.each([
+    [["linear"], "Linear isn't available for this message."],
+    [
+      ["gitlab", "linear"],
+      "GitLab and Linear aren't available for this message.",
+    ],
+  ])("says which connectors were not confirmed: %s", (keys, title) => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        userMessage("m1"),
+        {
+          ...assistantMessage("turn-1", 10_000),
+          blocks: [textBlock("block-1", 12_000, "Done")],
+        },
+      ],
+      events: [
+        terminalEvent({
+          type: "turn.started",
+          timestamp: 11_000,
+          turnId: "turn-1",
+          message: null,
+          severity: "info",
+          metadata: {
+            connectorOmissions: [
+              {
+                reason: "unconfirmed",
+                keys,
+                services: { gitlab: "gitlab", linear: "linear" },
+              },
+            ],
+          },
+        }),
+      ],
+    });
+
+    expect(
+      result.current
+        .flatMap((row) => row.segments)
+        .filter((part) => part.kind === "provider_notice"),
+    ).toEqual([
+      expect.objectContaining({
+        title,
+        message: "Traycer couldn't check whether the bot has its own.",
+      }),
+    ]);
+  });
+
   it("stamps the stopped marker and uses its event time for turn completion", () => {
     const assistant = {
       ...assistantMessage("turn-1", 10_000),
@@ -6633,7 +6832,7 @@ describe("useRenderedMessages turn.stopped", () => {
     expect(row?.stopped).toBeNull();
   });
 
-  it("uses lifecycle timing after an autonomous-resume notification is adopted", () => {
+  it.each([false, true])("times a silent resume (warning %s)", (warning) => {
     const assistant = {
       ...assistantMessage("turn-resume", 10_000),
       timestamp: 12_000,
@@ -6675,7 +6874,11 @@ describe("useRenderedMessages turn.stopped", () => {
           turnId: "turn-resume",
           message: null,
           severity: "info",
-          metadata: null,
+          metadata: warning
+            ? {
+                connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+              }
+            : null,
         }),
         terminalEvent({
           type: "turn.completed",
@@ -7870,6 +8073,48 @@ describe("useRenderedMessages turn.stopped", () => {
     ).toBe("Working on it");
   });
 
+  it("keeps a connector warning separate from a stop before the first word", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        userMessage("m1"),
+        {
+          ...assistantMessage("turn-1", 10_000),
+          timestamp: 11_000,
+          blocks: [],
+        },
+      ],
+      events: [
+        terminalEvent({
+          type: "turn.started",
+          timestamp: 10_000,
+          turnId: "turn-1",
+          message: null,
+          severity: "info",
+          metadata: {
+            connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+          },
+        }),
+        terminalEvent({
+          type: "turn.stopped",
+          timestamp: 11_000,
+          turnId: "turn-1",
+          message: "Stop requested by owner.",
+          severity: "warning",
+          metadata: { reason: "Stop requested by owner." },
+        }),
+      ],
+    });
+    const row = result.current.find((message) => message.role === "assistant");
+    expect(row?.segments).toMatchObject([
+      { kind: "provider_notice", connectorMark: { name: "traycer_a2a" } },
+    ]);
+    expect(row?.stopped).toMatchObject({
+      turnHadOutput: false,
+      turnReplySegments: [],
+    });
+    expect(collectAssistantReplyText(row?.segments ?? [])).toBe("");
+  });
+
   it("renders an empty completed turn with the stopped marker (stopped before responding)", () => {
     const assistant = {
       ...assistantMessage("turn-1", 10_000),
@@ -8114,6 +8359,57 @@ describe("useRenderedMessages turn.stopped", () => {
     expect(trailingIndex).toBeGreaterThan(steerIndex);
   });
 
+  it("keeps one connector card with the stop note after a steer before any reply", () => {
+    const { result } = renderRenderedMessages({
+      messages: [
+        userMessage("m1"),
+        {
+          ...assistantMessage("turn-1", 10_000),
+          timestamp: 10_500,
+          blocks: [steerBlock("block-1", "steer-msg-1", 10_500)],
+        },
+      ],
+      events: [
+        terminalEvent({
+          type: "turn.started",
+          timestamp: 10_000,
+          turnId: "turn-1",
+          message: null,
+          severity: "info",
+          metadata: {
+            connectorOmissions: [{ reason: "name", keys: ["traycer_a2a"] }],
+          },
+        }),
+        terminalEvent({
+          type: "turn.stopped",
+          timestamp: 10_500,
+          turnId: "turn-1",
+          message: "Stop requested by owner.",
+          severity: "warning",
+          metadata: { reason: "Stop requested by owner." },
+        }),
+      ],
+    });
+    const focused = projectActivityTranscript({
+      messages: result.current,
+      judgingApprovalIds: new Set(),
+      exchangePeers: NO_EXCHANGE_PEERS,
+    });
+    for (const rows of [result.current, focused]) {
+      const replies = rows.filter((row) => row.role === "assistant");
+      expect(replies).toMatchObject([
+        {
+          segments: [
+            { kind: "provider_notice", connectorMark: { name: "traycer_a2a" } },
+          ],
+          stopped: { turnHadOutput: false, turnReplySegments: [] },
+        },
+      ]);
+      expect(replies[0].stopped?.earlierReply).toBeFalsy();
+      expect(collectAssistantReplyText(replies[0].segments)).toBe("");
+    }
+  });
+
   it("still renders a stopped marker when the turn ends immediately after a steer with no further assistant content", () => {
     const assistant = {
       ...assistantMessage("turn-1", 10_000),
@@ -8135,9 +8431,7 @@ describe("useRenderedMessages turn.stopped", () => {
       ],
     });
 
-    // Before the fix, a steer-only turn produced no assistant row at all, so
-    // neither "Stopped · …" nor "Stopped before responding" had anywhere to
-    // render.
+    // A steer-only turn needs an assistant row to show why it stopped.
     const assistantRows = result.current.filter(
       (row) => row.role === "assistant",
     );
@@ -8400,7 +8694,6 @@ describe("useRenderedMessages turn.stopped", () => {
     expect(first.blocks).toHaveLength(1);
     expect(second.blocks).toHaveLength(1);
     // ...and the rendered turn still carries both records' content, in order.
-    // `length > 0` alone passed even if merging dropped `second half`.
     expect(
       collectAssistantReplyText(
         result.current.flatMap((row) =>
@@ -8727,19 +9020,47 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
     expect(onlyCard(segments).children.map((c) => c.id)).toEqual(["t1"]);
   });
 
-  it("still includes a subagent child's file change in the completed turn's Changes group", () => {
+  it.each(["direct", "nested"])(
+    "includes a %s subagent edit in Changes and keeps its inline card",
+    (depth) => {
+      const rows = segmentsFor([
+        subagentBlock("agent-1", null),
+        ...(depth === "nested" ? [childSubagent("child", "agent-1")] : []),
+        edit("fc-1", depth === "nested" ? "child" : "agent-1", "a", "b"),
+      ]);
+      const root = onlyCard(rows[0].segments);
+      const author = depth === "nested" ? onlyCard(root.children) : root;
+      expect(author.children.map((child) => child.kind)).toEqual([
+        "file_change",
+      ]);
+      const group = (rows[0]?.segments ?? []).find(
+        (segment) => segment.kind === "file_change_group",
+      );
+      if (group === undefined) {
+        throw new Error("expected a file change group");
+      }
+      expect(group.files.map((file) => file.filePath)).toEqual([
+        "/repo/src/a.ts",
+      ]);
+    },
+  );
+
+  it("merges a parent edit and a later child edit in event order across the spawn", () => {
     const rows = segmentsFor([
       subagentBlock("agent-1", null),
-      edit("fc-1", "agent-1", "a", "b"),
+      childSubagent("child", "agent-1"),
+      edit("parent-edit", "agent-1", "a", "b"),
+      edit("child-edit", "child", "b", "c"),
     ]);
-    const group = (rows[0]?.segments ?? []).find(
+    const group = rows[0].segments.find(
       (segment) => segment.kind === "file_change_group",
     );
-    if (group === undefined) {
-      throw new Error("expected a file change group");
-    }
-    expect(group.files.map((file) => file.filePath)).toEqual([
-      "/repo/src/a.ts",
+    expect(group?.files).toMatchObject([
+      {
+        filePath: "/repo/src/a.ts",
+        beforeHash: "a".repeat(64),
+        afterHash: "c".repeat(64),
+      },
     ]);
   });
 
@@ -8887,6 +9208,41 @@ describe("useRenderedMessages: a subagent's own conversation nests under its car
       sender: null,
     };
   }
+
+  it("shows a turn's artifact checkpoint once after a steer", () => {
+    const checkpoint = checkpointManifest("turn-1", "/repo/guide.md");
+    const manifest: TurnCheckpointManifest = {
+      ...checkpoint,
+      entries: [
+        {
+          ...checkpoint.entries[0],
+          artifact: { artifactId: "guide", kind: "spec", title: "Guide" },
+        },
+      ],
+    };
+    const { result } = renderRenderedMessages({
+      messages: [
+        {
+          ...assistantMessage("turn-1", 2000),
+          blocks: [
+            plainTextBlock("first", 2001, "Before"),
+            steerBlock("steer", 2002),
+            plainTextBlock("final", 2003, "After"),
+          ],
+        },
+      ],
+      events: [checkpointEvent(manifest)],
+    });
+    const groups = result.current.flatMap((row) =>
+      row.segments.filter((segment) => segment.kind === "file_change_group"),
+    );
+    expect(groups).toMatchObject([
+      {
+        artifacts: [{ kind: "single", item: { artifactId: "guide" } }],
+        checkpointManifest: { checkpointId: "turn-1" },
+      },
+    ]);
+  });
 
   it("homes a parented child into the first slice's card and hides the slice it emptied, renumbering nothing", () => {
     const build = (childParent: string | null): Message => ({

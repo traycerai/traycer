@@ -13,6 +13,7 @@ import { useChatTranscriptJumpStore } from "@/stores/chats/chat-transcript-jump-
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { TRAYCER_SYSTEM_SENDER_AGENT_ID } from "@traycer/protocol/host/agent/system-sender";
 import { createResetHost, runningTurn } from "./chat-tile-reindex-host";
+import { setMessageButtonPositionFromLocation } from "./chat-tree-fixture-session";
 import { useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -1278,11 +1279,11 @@ function listChat(state: HistoryParam, revision: number): void {
 }
 if (!lateRecord) listChat(HISTORY, 1);
 
-function savePlace(focused: boolean, key: string) {
+function savePlace(focused: boolean, key: string, tileInstanceId: string) {
   saveChatTabState({
     identity: chatViewPersistenceIdentity(
       {
-        tileInstanceId: TILE_INSTANCE_ID,
+        tileInstanceId,
         epicId: EPIC_ID,
         chatId: CHAT_ID,
         hostId: HOST_ID,
@@ -1297,9 +1298,14 @@ function savePlace(focused: boolean, key: string) {
   });
 }
 const savedFocused = savedPage || PARAMS.has("savedFocused");
-if (LEFT_AT !== null) savePlace(savedFocused, LEFT_AT);
+if (LEFT_AT !== null) savePlace(savedFocused, LEFT_AT, TILE_INSTANCE_ID);
 const otherPlace = PARAMS.get("otherPlace");
-if (otherPlace !== null) savePlace(!savedFocused, otherPlace);
+if (otherPlace !== null) savePlace(!savedFocused, otherPlace, TILE_INSTANCE_ID);
+const secondTile = "second-reader";
+if (PARAMS.has("twoViews")) {
+  savePlace(false, "row-100", TILE_INSTANCE_ID);
+  savePlace(false, "row-300", secondTile);
+}
 
 if (DETAILED) setCourierDetailedView(CHAT_ID, true);
 if (PARAMS.has("focused")) setCourierDetailedView(CHAT_ID, false);
@@ -1314,6 +1320,7 @@ if (AHEAD_ROWS > 0)
     availability: "live",
     driver: {
       start: () => undefined,
+      startLanding: () => undefined,
       end: () => undefined,
       setMuted: () => undefined,
     },
@@ -1560,6 +1567,22 @@ function RemountableTile() {
 }
 
 function chatTile() {
+  if (PARAMS.has("twoViews"))
+    return (
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <RemountableTile />
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <ChatTile
+            node={{ ...TASK.node, instanceId: secondTile }}
+            viewTabId={TASK.tabId}
+            tileId="second-pane"
+            isActive={false}
+          />
+        </div>
+      </div>
+    );
   if (activity === "restored")
     return (
       <OutsideActivityTile
@@ -1698,6 +1721,7 @@ const router = createRouter({
   routeTree: rootRoute.addChildren([indexRoute]),
   history: createMemoryHistory({ initialEntries: ["/"] }),
 });
+setMessageButtonPositionFromLocation();
 createRoot(container).render(<RouterProvider router={router} />);
 
 window.__eyeProbe = {

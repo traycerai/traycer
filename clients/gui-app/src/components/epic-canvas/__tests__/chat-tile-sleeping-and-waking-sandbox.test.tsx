@@ -101,6 +101,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import {
   advanceLegendListTime,
@@ -152,7 +153,7 @@ import {
   resetNegotiatedStreamVersions,
 } from "@traycer-clients/shared/host-transport/negotiated-stream-version-registry";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
-import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import { refusal } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import {
@@ -186,9 +187,11 @@ import {
 import { useWokenSandboxStore } from "@/stores/sandboxes/woken-sandbox-store";
 import { forgetListedSandboxStates } from "@/stores/sandboxes/listed-sandbox-states-store";
 import type { FakeStreamSession } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
 
   describe("picks made while the chat's sandbox sleeps", () => {
     const OWN: ChatRunSettings = {
@@ -2284,6 +2287,44 @@ describe("<ChatTile />", () => {
 
         expect(screen.queryByText(CONNECTING)).toBeNull();
         expect(screen.queryByText(LATE)).toBeNull();
+      });
+
+      describe("before a conversation is on screen", () => {
+        const loadingBody = (): HTMLElement =>
+          screen.getByTestId(`chat-tile-pre-content-${CHAT_ARTIFACT.id}`);
+        const footer = (): Element | null =>
+          document.querySelector("[data-chat-sandbox-footer]");
+
+        it("says the sandbox's wait in the loading line's place, and under the chat once the cloud's copy is there", async () => {
+          const chat = await mountTeamSandboxChat(teamRow("resuming"));
+          expect(
+            within(loadingBody()).getByText(
+              `Resuming ${SANDBOX_NAME} · pending`,
+            ),
+          ).toBeTruthy();
+          expect(footer()).toBeNull();
+
+          await chat.rows(teamRow("awake"));
+          await chat.host("connecting");
+          expect(within(loadingBody()).getByText(CONNECTING)).toBeTruthy();
+          expect(footer()).toBeNull();
+
+          await chat.cloudCopy();
+          expect(screen.getAllByText(CONNECTING)).toHaveLength(1);
+          expect(footer()?.textContent).toBe(CONNECTING);
+        });
+
+        it("loads a chat opened after the app reached the woken sandbox as on any computer", async () => {
+          useWokenSandboxStore.setState({
+            byHostId: { [HOST_ID]: { awakeAt: Date.now(), reached: true } },
+          });
+          const chat = await mountTeamSandboxChat(teamRow("awake"));
+          await chat.host("running");
+
+          expect(loadingBody().getAttribute("data-arm")).toBe("loading");
+          expect(screen.queryByText(CONNECTING)).toBeNull();
+          expect(footer()).toBeNull();
+        });
       });
 
       it("lists from the sandbox as soon as there is a session with it, while the cloud's copy is still shown", async () => {

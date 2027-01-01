@@ -80,6 +80,7 @@ const READINESS_STUB_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -207,8 +208,6 @@ describe("<SessionImportAnnouncementController />", () => {
   });
 
   it("shows for a user who finished onboarding before the feature existed", async () => {
-    // The whole point of the toast: an older install has a completion
-    // stamp and no `session-import` record, since the id did not exist.
     useOnboardingStore.setState({ completedAt: 1 });
     render(<SessionImportAnnouncementController />);
 

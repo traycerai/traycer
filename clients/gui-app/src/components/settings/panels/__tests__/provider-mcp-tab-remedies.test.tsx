@@ -20,11 +20,8 @@ import { useProvidersWorkspaceSelectionStore } from "@/stores/settings/providers
 import { useWorkspaceFoldersStore } from "@/stores/workspace/workspace-folders-store";
 
 /**
- * Mirrors what `useProvidersMcpList` really returns — in particular `data` is
- * genuinely `undefined` before the first response, and returns there whenever a
- * scope/workspace switch swaps the query key. Inferring the shape from a loaded
- * literal instead made that window unrepresentable, which is how a bug living
- * entirely inside it stayed invisible to this suite.
+ * Model the undefined data returned by `useProvidersMcpList` before the
+ * first response for an uncached scope or workspace.
  *
  * Declared as a return type rather than an `as` on the literal so `lint --fix`
  * cannot quietly narrow it back.
@@ -142,10 +139,9 @@ vi.mock("@/hooks/workspace/use-resolved-workspace-folders-query", () => ({
   }),
 }));
 
-// The picker can now ADD a workspace, which is what makes an empty list
-// recoverable. The real hook reaches a runner host and two host mutations; only
-// the pick-and-prepare seam matters here, so the rest stays mocked like every
-// other host call in this file. `preparedWorkspaceFolderToWorkspaceFolderInfo`
+// Adding a workspace recovers an empty list. Isolate picking and preparing
+// from the runner host and its mutations.
+// `preparedWorkspaceFolderToWorkspaceFolderInfo`
 // is re-implemented rather than re-exported so the mock cannot drift into
 // depending on the module it replaces.
 vi.mock("@/hooks/workspace/use-workspace-folder-actions", () => ({
@@ -167,10 +163,8 @@ vi.mock("@/hooks/workspace/use-workspace-folder-actions", () => ({
   }),
 }));
 
-// The scope picker lists a repo's worktrees as first-class destinations, so
-// this suite has to be able to say what the host reports for them. Mocked (like
-// every other host read here) rather than wrapped in a QueryClientProvider,
-// which is the convention the rest of this file already follows.
+// Mock the host's worktree destinations for the scope picker without a
+// QueryClientProvider.
 vi.mock("@/hooks/worktree/use-worktree-list-by-workspace-paths-query", () => ({
   useWorktreeListByWorkspacePathsForClient: () => ({
     data: worktreeMocks.loaded
@@ -382,8 +376,6 @@ const STDIO_ROW = connectedServer({
 
 describe("<ProviderMcpTab /> host remedies and confirmations", () => {
   beforeEach(() => {
-    // Same factory as the initial value, so a reset can never re-narrow what
-    // the mock is able to represent.
     mcpMocks.listResult = emptyListQueryMock();
     mcpMocks.projectListResult = emptyListQueryMock();
     mcpMocks.mutateAsync.mockReset();
@@ -472,9 +464,7 @@ describe("<ProviderMcpTab /> host remedies and confirmations", () => {
     mcpMocks.listResult.data = { servers: [], notices: [BLOCKING_NOTICE] };
     renderTab(KIMI_CAPS, "kimi");
 
-    // The notice text still tells the person what is wrong...
     expect(screen.getByText(BLOCKING_NOTICE.text)).toBeDefined();
-    // ...but a remedy the host cannot apply is not offered.
     expect(
       screen.queryByRole("button", { name: TRUST_REMEDY.label }),
     ).toBeNull();

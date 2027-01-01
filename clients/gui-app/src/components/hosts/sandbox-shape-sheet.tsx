@@ -1,5 +1,6 @@
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { useId, useRef, useState, type ReactNode } from "react";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   SandboxCatalogue,
   SandboxCatalogueProvider,
@@ -7,7 +8,10 @@ import type {
   SandboxShapeRung,
 } from "@traycer/protocol/host/sandbox-control";
 import { AddCreditsLink } from "@/components/composer/add-credits-link";
-import { SandboxPeriodInput } from "@/components/hosts/sandbox-period-input";
+import {
+  SandboxPeriodInput,
+  SleepNotice,
+} from "@/components/hosts/sandbox-period-input";
 import { SandboxSizeOption } from "@/components/hosts/sandbox-size-option";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
@@ -35,14 +39,23 @@ import { TYPED_PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
+import { useDefaultTraycerAccount } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
+import {
+  creditsOfAccount,
+  payerChoiceValue,
+  payerOfChoice,
+} from "@/lib/sandboxes/sandbox-payer";
 import {
   roundSandboxShape,
   sandboxShapeProblem,
 } from "@/lib/sandboxes/sandbox-pricing";
 import {
   SANDBOX_PERIOD_LABEL,
+  programDraft,
+  programRefusal,
   sandboxPeriodDraft,
   sandboxPeriodMinutes,
   sandboxPeriodRefusal,
@@ -75,8 +88,10 @@ import {
   NO_DESKTOP_ON_WINDOWS,
   SANDBOXES_CANT_BE_CREATED,
   SHAPE_SHEET_NOTE,
+  TEAM_ACCOUNT_UNAVAILABLE,
   USE_THESE_SETTINGS,
   awakePriceDollars,
+  configurationLabel,
   diskOutOfRangeLine,
   formatSandboxDollars,
   newSandboxRowLabel,
@@ -88,14 +103,16 @@ import {
   sentenceCase,
   wakeString,
 } from "@/lib/sandboxes/sandbox-strings";
+import { CHOOSE_ANOTHER_ACCOUNT_HINT } from "@/lib/traycer-accounts/traycer-account-hint";
 import { cn } from "@/lib/utils";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 const MB_PER_GIB = 1024;
 const NAME_MAX_LENGTH = 191;
 
 /**
  * The New row's gear (and the staged chip's): the staged create's shape,
- * name, region and idle and resting periods, costs and access.
+ * name, payer, region and idle and resting periods, costs and access.
  * `Use these settings` writes the stage and the
  * person's remembered pick for this configuration; nothing is created, and
  * the configuration's shared defaults are never written from here.
@@ -112,11 +129,17 @@ export function SandboxShapeSheet(props: {
    */
   readonly initialShape: StageShape | null;
   readonly initialName: string;
+  /** Who was chosen to pay for the staged one; `null` for no choice. */
+  readonly initialAccount: AccountContext | null;
+  /** The account the Traycer chat it is for names, which pays by default. */
+  readonly chatAccount: AccountContext | null;
   readonly context: ShapeSheetContext;
+  /** `account` is who was chosen to pay, `null` where the default was left. */
   readonly onUseShape: (
     shape: StageShape,
     name: string,
     wakeString: string | null,
+    account: AccountContext | null,
   ) => void;
 }): ReactNode {
   const copy = stageConfigurationCopy(props.configuration);
@@ -160,11 +183,16 @@ function ShapeSheetBody(props: {
   readonly defaults: SandboxConfigurationDefaults | null;
   readonly initialShape: StageShape | null;
   readonly initialName: string;
+  /** Who was chosen to pay for the staged one; `null` for no choice. */
+  readonly initialAccount: AccountContext | null;
+  /** The account the Traycer chat it is for names, which pays by default. */
+  readonly chatAccount: AccountContext | null;
   readonly context: ShapeSheetContext;
   readonly onUseShape: (
     shape: StageShape,
     name: string,
     wakeString: string | null,
+    account: AccountContext | null,
   ) => void;
 }): ReactNode {
   const catalogue = useSandboxCatalogue(true);
@@ -212,11 +240,13 @@ function ShapeSheetBody(props: {
       catalogue={catalogue.data}
       initialShape={shape}
       initialName={props.initialName}
+      initialAccount={props.initialAccount}
+      chatAccount={props.chatAccount}
       configuration={props.configuration}
       context={props.context}
       onCancel={() => props.onOpenChange(false)}
-      onUseShape={(next, name, wake) => {
-        props.onUseShape(next, name, wake);
+      onUseShape={(next, name, wake, account) => {
+        props.onUseShape(next, name, wake, account);
         props.onOpenChange(false);
       }}
     />
@@ -232,6 +262,7 @@ interface ShapeForm {
   /** Disk to restore after a fixed rung uses its listed disk. */
   readonly growingDiskGb: string;
   readonly region: string;
+  readonly programs: SandboxPeriodDraft;
   readonly idle: SandboxPeriodDraft;
   readonly resting: SandboxPeriodDraft;
 }
@@ -256,6 +287,7 @@ function formOf(
     diskGb: size === undefined ? "" : String(size.diskMb / MB_PER_GIB),
     growingDiskGb: "",
     region: shape.region,
+    programs: programDraft(shape.keepProgramsMinutes),
     idle: idleDraft(shape.idleMinutes),
     resting: sandboxPeriodDraft(shape.destroyAfterRestingMinutes),
   };
@@ -272,7 +304,6 @@ function rungFields(
   };
 }
 
-/** Why a disk the provider does not offer is refused. */
 function diskProblem(bounds: SandboxCatalogueProvider["shape"]): string {
   return diskOutOfRangeLine(
     bounds.diskMinMb / MB_PER_GIB,
@@ -453,6 +484,7 @@ function freeSizeOfForm(
 function readForm(
   form: ShapeForm,
   provider: SandboxCatalogueProvider,
+  maximum: number | undefined,
 ): { readonly shape: StageShape | null; readonly problems: SizeProblems } {
   const { size, problems } =
     provider.shapes === null
@@ -463,7 +495,10 @@ function readForm(
           resolveRung(form, provider.shapes).rung,
         );
   const idleMinutes = sandboxPeriodMinutes(form.idle);
+  const minutes = sandboxPeriodMinutes(form.programs);
   const offered =
+    (maximum === undefined ||
+      programRefusal(form.programs, maximum) === null) &&
     size !== null &&
     idleMinutes !== null &&
     sandboxPeriodRefusal("idle", form.idle) === null &&
@@ -476,6 +511,9 @@ function readForm(
           region: form.region,
           idleMinutes,
           destroyAfterRestingMinutes: sandboxPeriodMinutes(form.resting),
+          ...(maximum === undefined || minutes === null
+            ? {}
+            : { keepProgramsMinutes: minutes }),
         }
       : null,
     problems,
@@ -511,7 +549,7 @@ function offeredShapeOfForm(
   form: ShapeForm,
   provider: SandboxCatalogueProvider,
 ): StageShape | null {
-  const { shape } = readForm(form, provider);
+  const { shape } = readForm(form, provider, undefined);
   return shape === null ? null : withNamedDisk(shape, provider);
 }
 
@@ -525,6 +563,10 @@ function ShapeSheetForm(props: {
   readonly catalogue: SandboxCatalogue;
   readonly initialShape: StageShape;
   readonly initialName: string;
+  /** Who was chosen to pay for the staged one; `null` for no choice. */
+  readonly initialAccount: AccountContext | null;
+  /** The account the Traycer chat it is for names, which pays by default. */
+  readonly chatAccount: AccountContext | null;
   readonly configuration: StageConfiguration;
   readonly context: ShapeSheetContext;
   readonly onCancel: () => void;
@@ -532,6 +574,7 @@ function ShapeSheetForm(props: {
     shape: StageShape,
     name: string,
     wakeString: string | null,
+    account: AccountContext | null,
   ) => void;
 }): ReactNode {
   const { catalogue, initialShape, configuration } = props;
@@ -539,6 +582,7 @@ function ShapeSheetForm(props: {
   const user = useAuthUser().data ?? null;
   useRefreshPickerBalances();
   const teamBalanceMc = useTeamBundleBalances();
+  const payer = useSheetPayer(configuration, props);
   const [{ form, offeredShape }, setState] = useState<SheetState>(() => {
     const opening =
       shapeSheetProvider(catalogue, initialShape, initialShape.os) ??
@@ -578,13 +622,16 @@ function ShapeSheetForm(props: {
     edit(fields);
   };
   const commitSize = () => setSizeCommitted(true);
-  const { shape, problems } = readForm(form, provider);
+  const maximum =
+    form.os === "linux" ? catalogue.keepProgramsMaxMinutes : undefined;
+  const { shape, problems } = readForm(form, provider, maximum);
   const wake = wakeString(provider.suspendFidelity);
   const price = stagePrice(catalogue, shape ?? offeredShape);
-  const balance = stageBalanceMc(user, configuration, teamBalanceMc);
+  const { credits } = payer;
+  const balance = stageBalanceMc(user, configuration, credits, teamBalanceMc);
   const needsCredits = stageNeedsCredits(balance, price);
   const cost = priceClause({
-    configuration,
+    credits,
     price,
     needsCredits,
     shortfallMc: stageCreditShortfallMc(balance, price),
@@ -602,11 +649,15 @@ function ShapeSheetForm(props: {
       className="flex min-h-0 min-w-0 flex-col"
       onSubmit={(event) => {
         event.preventDefault();
-        if (shape === null) return;
-        props.onUseShape(shape, stagedSandboxName(form.name), wake);
+        if (shape === null || payer.lost) return;
+        props.onUseShape(
+          shape,
+          stagedSandboxName(form.name),
+          wake,
+          payer.chosen,
+        );
       }}
     >
-      {/* The sentences stand closer to the title than the first row does. */}
       <div className={cn(ROWS_CLASS, disclosures.length > 0 && "-mt-3")}>
         {disclosures.length === 0 ? null : (
           <div className="col-span-full flex flex-col gap-1 pb-1">
@@ -635,6 +686,9 @@ function ShapeSheetForm(props: {
             onChange={(event) => edit({ name: event.target.value })}
           />
         </ShapeRow>
+        {configuration.kind === "team" ? null : (
+          <PayerRow id={`${ids}-payer`} payer={payer} />
+        )}
         <SystemRow
           id={`${ids}-os`}
           offered={offeredOses(catalogue)}
@@ -695,19 +749,12 @@ function ShapeSheetForm(props: {
           />
         )}
         <Separator className="col-span-full my-1" />
-        <PeriodRow
-          id={`${ids}-idle`}
-          kind="idle"
-          draft={form.idle}
-          hint={wake === null ? null : <RowHint>{wake}</RowHint>}
-          onChange={(idle) => edit({ idle })}
-        />
-        <PeriodRow
-          id={`${ids}-resting`}
-          kind="resting"
-          draft={form.resting}
-          hint={null}
-          onChange={(resting) => edit({ resting })}
+        <ShapePeriods
+          ids={ids}
+          form={form}
+          maximum={maximum}
+          wake={wake}
+          edit={edit}
         />
       </div>
       <div className="flex shrink-0 flex-col gap-3 pb-4">
@@ -718,7 +765,7 @@ function ShapeSheetForm(props: {
           <CostStrip
             price={price}
             stale={shape === null}
-            paidFrom={paidFromLabel(stageConfigurationCopy(configuration))}
+            paidFrom={paidFromLabel(credits)}
           />
           {needsCredits || price === null ? (
             <p
@@ -757,13 +804,105 @@ function ShapeSheetForm(props: {
         <Button
           type="submit"
           className="max-sm:min-h-11"
-          disabled={shape === null}
+          disabled={shape === null || payer.lost}
           data-testid="sandbox-shape-sheet-use"
         >
           {USE_THESE_SETTINGS}
         </Button>
       </DialogFooter>
     </form>
+  );
+}
+
+interface SheetPayer {
+  /** The account the choice shows. */
+  readonly account: AccountContext;
+  /** Whose credits that is; `null` for a team the app cannot name. */
+  readonly credits: StageConfiguration | null;
+  /** The person's choice, or `null` while they leave the default. */
+  readonly chosen: AccountContext | null;
+  /** The person chose a team they are no longer in, so they choose again. */
+  readonly lost: boolean;
+  readonly choose: (account: AccountContext) => void;
+}
+
+function useSheetPayer(
+  configuration: StageConfiguration,
+  {
+    initialAccount,
+    chatAccount,
+  }: {
+    readonly initialAccount: AccountContext | null;
+    readonly chatAccount: AccountContext | null;
+  },
+): SheetPayer {
+  const next = useDefaultTraycerAccount();
+  const accountCredits = useAccountCredits(chatAccount);
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const [chosen, choose] = useState(initialAccount);
+  return {
+    account: chosen ?? chatAccount ?? next,
+    credits: accountCredits(configuration, chosen),
+    chosen,
+    lost:
+      configuration.kind !== "team" &&
+      chosen !== null &&
+      creditsOfAccount(chosen, teams) === null,
+    choose,
+  };
+}
+
+/** Who pays for a sandbox of the person's own: them, or a team they are in. */
+function PayerRow(props: {
+  readonly id: string;
+  readonly payer: SheetPayer;
+}): ReactNode {
+  const { account, credits, lost, choose } = props.payer;
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const offersChoice = teams.length > 0 || lost;
+  const payerName =
+    credits === null ? TEAM_ACCOUNT_UNAVAILABLE : configurationLabel(credits);
+  return (
+    <ShapeRow
+      id={props.id}
+      label="Paid by"
+      field={offersChoice}
+      refusal={lost ? CHOOSE_ANOTHER_ACCOUNT_HINT : null}
+      hint={null}
+    >
+      {!offersChoice ? (
+        <p className="flex items-center text-ui-sm wrap-anywhere sm:min-h-8">
+          {payerName}
+        </p>
+      ) : (
+        <Select
+          value={credits === null ? "" : payerChoiceValue(account)}
+          onValueChange={(value) => {
+            // Radix's hidden select reports "" while its options change.
+            if (value !== "") choose(payerOfChoice(value));
+          }}
+        >
+          <SelectTrigger
+            id={props.id}
+            className="w-full"
+            aria-invalid={lost || undefined}
+            aria-describedby={lost ? refusalId(props.id) : undefined}
+          >
+            <SelectValue placeholder={payerName} />
+          </SelectTrigger>
+          <SelectContent align="end">
+            <SelectItem value={payerChoiceValue({ type: "PERSONAL" })}>
+              {configurationLabel({ kind: "personal" })}
+            </SelectItem>
+            {teams.map((team) => (
+              <SelectItem key={team.teamId} value={team.teamId}>
+                {team.slug}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+    </ShapeRow>
   );
 }
 
@@ -1020,7 +1159,6 @@ function ListedSizeRows(props: {
   );
 }
 
-/** The numbers of a provider that lists no sizes. */
 function FreeSizeRows(props: {
   readonly id: string;
   readonly bounds: SandboxCatalogueProvider["shape"];
@@ -1162,9 +1300,64 @@ function NumberRow(props: {
   );
 }
 
+function ShapePeriods({
+  ids,
+  form,
+  maximum,
+  wake,
+  edit,
+}: {
+  readonly ids: string;
+  readonly form: ShapeForm;
+  readonly maximum: number | undefined;
+  readonly wake: string | null;
+  readonly edit: (fields: Partial<ShapeForm>) => void;
+}): ReactNode {
+  return (
+    <>
+      <PeriodRow
+        id={`${ids}-idle`}
+        kind="idle"
+        draft={form.idle}
+        hint={
+          maximum !== undefined || wake === null ? null : (
+            <RowHint>{wake}</RowHint>
+          )
+        }
+        onChange={(idle) => edit({ idle })}
+      />
+      {maximum === undefined ? null : (
+        <PeriodRow
+          id={`${ids}-programs`}
+          kind="programs"
+          draft={form.programs}
+          programMaximum={maximum}
+          hint={null}
+          onChange={(programs) => edit({ programs })}
+        />
+      )}
+      <PeriodRow
+        id={`${ids}-resting`}
+        kind="resting"
+        draft={form.resting}
+        hint={null}
+        onChange={(resting) => edit({ resting })}
+      />
+      {maximum === undefined ? null : (
+        <SleepNotice
+          programs={form.programs}
+          resting={form.resting}
+          maximum={maximum}
+        />
+      )}
+    </>
+  );
+}
+
 function PeriodRow(props: {
   readonly id: string;
   readonly kind: SandboxPeriodKind;
+  readonly programMaximum?: number;
   readonly draft: SandboxPeriodDraft;
   readonly hint: ReactNode;
   readonly onChange: (draft: SandboxPeriodDraft) => void;
@@ -1183,6 +1376,7 @@ function PeriodRow(props: {
         id={id}
         kind={kind}
         draft={props.draft}
+        programMaximum={props.programMaximum}
         disabled={false}
         testId={`sandbox-shape-sheet-${kind}`}
         onChange={props.onChange}

@@ -1,9 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
-import {
-  SANDBOX_FROZEN_MESSAGE,
-  SANDBOX_OUT_OF_CREDITS,
-} from "@traycer-clients/shared/host-client/sandbox-control";
+import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sandbox-control";
 import { refusedFrozenSandboxFatal } from "@traycer-clients/shared/test-fixtures/frozen-sandbox-fatal";
 import {
   installHostDirectoryRows,
@@ -54,7 +51,6 @@ import {
 import { NO_TRANSPORT_EVIDENCE } from "@traycer-clients/shared/host-selection/transport-evidence";
 import { TEST_CLIENT_IDENTITY } from "@traycer-clients/shared/test-fixtures/client-identity";
 
-// Mock stream session for testing.
 class MockStreamSession implements IStreamSession {
   private serverFrameHandler: ServerFrameHandler | null = null;
   private statusChangeHandler: StatusChangeHandler | null = null;
@@ -238,9 +234,6 @@ function makeSwappableStreamWrapper(
   return { wrapper, holder };
 }
 
-// Shared "swap the context to a fresh replacement client, then prove it takes
-// over the subscription and delivers a snapshot without surfacing an error"
-// flow used by the replacement-recovery tests below.
 async function swapToReplacementClientAndAssertHeadSha(
   holder: { current: WsStreamClient<HostStreamRpcRegistry> },
   rerender: () => void,
@@ -587,7 +580,6 @@ describe("useGitListChangedFilesSubscription", () => {
     queryClient.setQueryData(changedDiffKey, { patch: "old" });
     queryClient.setQueryData(unchangedDiffKey, { patch: "stable" });
 
-    // Now send an updated event.
     const updatedEvent: GitSubscribeStatusEvent = {
       type: "updated",
       runningDir: "/repo",
@@ -617,7 +609,6 @@ describe("useGitListChangedFilesSubscription", () => {
     session.emitFrame(updatedEvent, null);
 
     await waitFor(() => {
-      // Updated event should refresh the cache.
       expect(result.current.data?.headSha).toBe("abc124");
     });
     await waitFor(() => {
@@ -648,7 +639,6 @@ describe("useGitListChangedFilesSubscription", () => {
       ignoreWhitespace: false,
     });
 
-    // First snapshot to initialize.
     const snapshotEvent: GitSubscribeStatusEvent = {
       type: "snapshot",
       runningDir: "/repo",
@@ -715,7 +705,6 @@ describe("useGitListChangedFilesSubscription", () => {
 
     unmount1();
 
-    // Re-subscribe should create a new stream.
     renderHook(
       () =>
         useGitListChangedFilesSubscription({
@@ -798,7 +787,7 @@ describe("useGitListChangedFilesSubscription", () => {
       [
         "the reader's own sandbox",
         sandboxHostEntry("host1", null),
-        SANDBOX_FROZEN_MESSAGE,
+        SANDBOX_OUT_OF_CREDITS,
       ],
     ])(
       "prints the fatal's reason as it is for %s",
@@ -1915,12 +1904,6 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("DROPS a watcher-less frame on a session that itself negotiated 1.3", async () => {
-      // The invariant that replaced the tolerant v1.2 fallback. That fallback
-      // existed because the tier came from the CLIENT-WIDE version and could
-      // belong to a sibling repo's stream, making a watcher-less frame ordinary
-      // version skew; the skew case now lives in "per-session schema version"
-      // below, where it is accepted because that session really is at 1.2.
-      //
       // Here the delivering session negotiated 1.3 itself, so this host agreed
       // to send `watcher` and a frame without one is malformed. Degrading it to
       // a v1.2 parse would strip the offending shape and accept a payload the
@@ -1960,12 +1943,8 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("DROPS a malformed watcher rather than downgrading it into a v1.2 parse", async () => {
-      // The skew fallback must not become a bypass for the wire contract. A
-      // frame that CARRIES a watcher and still fails v1.3 is malformed - an
-      // unknown `state`, say - and the non-strict v1.2 schema would happily
-      // "rescue" it by stripping the offending field, recording the watcher as
-      // UNKNOWN and accepting a payload the contract exists to reject. Only a
-      // frame with no `watcher` key at all is version skew.
+      // The v1.2 schema strips a malformed watcher and would silently
+      // accept an invalid v1.3 frame as having unknown watcher status.
       const { result, session } = await renderAtMinor(3);
       session.emitFrame(
         v13Snapshot({ state: "degraded-capacity", detail: "over budget" }),
@@ -2173,14 +2152,8 @@ describe("useGitListChangedFilesSubscription", () => {
     }
 
     it("keeps a v1.3 frame's watcher health when the CLIENT-WIDE value reads 1.2", async () => {
-      // The skew direction `tolerantV13Parse` cannot rescue, because the
-      // fallback only ever degrades a v1.3 read DOWN. Here the client-wide
-      // value is already the lower one: repo B reconnected against a rolled-back
-      // host and answers reconciliation first, so repo A - still on 1.3 - has
-      // its frames parsed with the v1.2 schema. That parse STRIPS `watcher`
-      // (asserted directly by "ignores a watcher field arriving on a connection
-      // negotiated at 1.2"), so repo A's degrade notice silently never appears:
-      // the panel claims live updates while the watcher is off.
+      // If repo B reconciles first after a rollback, its client-wide 1.2
+      // would strip repo A's watcher and hide its degraded capacity.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 2 };
 
       const repoB = await renderRepo("/repo-b");
@@ -2209,14 +2182,8 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("accepts a v1.2 frame when the CLIENT-WIDE value reads 1.3", async () => {
-      // The mirror direction, and the one that GUARDS THE DELETION of
-      // `tolerantV13Parse` rather than discriminating on its own: it passes
-      // today only because that fallback degrades a failed v1.3 parse to v1.2.
-      // Once delivery reads the delivering session it passes for the right
-      // reason - repo B's frame is parsed with the v1.2 schema because repo B
-      // negotiated 1.2 - which is what makes the fallback safe to remove.
-      // Without either, the required `watcher` fails the parse and the frame is
-      // dropped: repo B's changeset freezes until it reconnects.
+      // Repo B negotiated 1.2. Requiring repo A's 1.3 watcher would drop
+      // B's snapshots and updates, leaving its changeset stale.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 3 };
 
       const repoA = await renderRepo("/repo-a");
@@ -2233,11 +2200,8 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("scopes rich-slot ownership to the repo asking, not to the client", async () => {
-      // The failure this closes has no fallback to soften it. The ownership
-      // read used to take NO arguments at all while its caller is worktree-
-      // scoped, so repo A at >= 1.1 disabled repo B's unary query - and with
-      // B's own session at 1.0 the stream does not write B's rich slot either.
-      // Both writers off: that panel has no writer at all.
+      // Repo B's 1.0 stream cannot fill its rich slot. Disabling B's unary
+      // query based on repo A's 1.1 stream would leave B without a writer.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 1 };
 
       const repoA = await renderRepo("/repo-a");
@@ -2269,14 +2233,8 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("hands the rich slot back when the stream terminates", async () => {
-      // A terminated stream will never write the slot again, so the unary
-      // query has to take it back. The client-wide value used to do this by
-      // itself: closing a session removes it from `ownedSessions` and
-      // reconciles the method's version away, leaving no owner. Reading the
-      // entry's own session instead loses that for free - `StreamSession.close`
-      // does NOT clear its negotiated version (only `resetForReconnect` does),
-      // so a closed session keeps answering with the minor it last negotiated
-      // and the slot stays disabled with nothing left to fill it.
+      // Closing a session can leave its negotiated minor intact. Hand the rich
+      // slot back to the unary query when the stream terminates.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 1 };
       const repo = await renderRepo("/repo-a");
       repo.session.negotiatedSchemaVersion = { major: 1, minor: 1 };
@@ -2293,9 +2251,6 @@ describe("useGitListChangedFilesSubscription", () => {
       );
       await waitFor(() => expect(ownership.result.current).toBe(true));
 
-      // Fatal domain frame -> `markTerminal`. Reconciliation drops the
-      // client-wide value the same way it always did; the entry must not go on
-      // answering from the session it just closed.
       // Reconciliation drops the client-wide value as the session leaves
       // `ownedSessions`, which happens DURING the close - so it is already gone
       // by the time anything re-reads. Setting it afterwards would leave the
@@ -2346,15 +2301,9 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("does not answer a TERMINATED stream from a live sibling's version", async () => {
-      // Clearing the closed session and its stamp is not enough on its own: the
-      // fallback below them is the client-wide value, and with repo B still
-      // live at >= 1.1 that value is not empty - it is B's. Repo A would go on
-      // reporting the stream owns its rich slot, with A's stream dead and no
-      // way to refill it.
-      //
-      // The single-repo case hides this, because reconciliation empties the
-      // client-wide value when the only session closes. A sibling keeps it
-      // populated, which is exactly the skew this PR is about.
+      // Closing the last session clears the client-wide version. A live
+      // sibling keeps it populated, so falling back to it would leave
+      // repo A's slot with no writer.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 1 };
       const repoA = await renderRepo("/repo-a");
       repoA.session.negotiatedSchemaVersion = { major: 1, minor: 1 };
@@ -2386,15 +2335,10 @@ describe("useGitListChangedFilesSubscription", () => {
     });
 
     it("publishes this session's version at OPEN, before any frame", async () => {
-      // The snapshot was already correct on read - `entrySchemaVersion` asks the
-      // live session first - but nothing asked it. The entry channel only fires
-      // on delivery, and `subscribeMethodSupport` fires only when the
-      // CLIENT-WIDE value changes: with repo A already holding it at 1.1,
-      // reconciliation keeps answering with A, so repo B negotiating 1.0 moves
-      // nothing. B's hook kept its stale pre-handshake `true` until B's first
-      // frame - and during a slow initial git scan that is a long time to sit
-      // with the unary query disabled and a v1.0 stream that will never write
-      // the rich slot.
+      // Repo A keeps the client-wide version at 1.1, so repo B opening at
+      // 1.0 won't trigger a method-support change. Waiting for B's first
+      // frame would disable its unary query during a slow Git scan even
+      // though a 1.0 stream never writes the rich slot.
       mockWsStreamClient.methodSchemaVersion = { major: 1, minor: 1 };
       const repoA = await renderRepo("/repo-a");
       repoA.session.negotiatedSchemaVersion = { major: 1, minor: 1 };

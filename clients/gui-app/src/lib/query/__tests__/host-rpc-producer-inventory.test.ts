@@ -37,42 +37,34 @@ const CONDITION_RETRY_FALSE_PRODUCERS = [
 const NONCONDITION_RETRY_CALLSITES = [
   {
     path: "lib/host/compatibility-state.ts",
-    method: "host.status",
     pattern: /retry:\s*\(failureCount,\s*error\)[\s\S]*?retryDelay:\s*0/,
   },
   {
     path: "components/chat/segments/autonomous-resume-segment.tsx",
-    method: "workspace.readFile",
     pattern: /method:\s*"workspace\.readFile"[\s\S]*?retry:\s*false/,
   },
   {
     path: "hooks/agent/use-agent-plan-query.ts",
-    method: "agent.gui.getPlan",
     pattern: /method:\s*"agent\.gui\.getPlan"[\s\S]*?retry:\s*false/,
   },
   {
     path: "hooks/git/use-git-capabilities-query.ts",
-    method: "git.getCapabilities",
     pattern: /method:\s*"git\.getCapabilities"[\s\S]*?retry:\s*false/,
   },
   {
     path: "hooks/snapshots/use-snapshot-diff-query.ts",
-    method: "snapshots.readSnapshotDiff",
     pattern: /method:\s*"snapshots\.readSnapshotDiff"[\s\S]*?retry:\s*false/,
   },
   {
     path: "hooks/host/provider-rate-limit-query-options.ts",
-    method: "host.getRateLimitUsage",
     pattern: /retry:\s*false/,
   },
   {
     path: "hooks/host/use-host-rate-limit-usage-query.ts",
-    method: "host.getRateLimitUsage",
     pattern: /method:\s*"host\.getRateLimitUsage"[\s\S]*?retry:\s*false/,
   },
   {
     path: "hooks/epic/use-task-delete-worktree-candidates-query.ts",
-    method: "worktree.listAllForHost",
     pattern: /"worktree\.listAllForHost"[\s\S]*?retry:\s*false/,
   },
 ] as const;

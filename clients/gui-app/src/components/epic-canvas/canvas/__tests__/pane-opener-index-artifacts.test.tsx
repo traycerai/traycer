@@ -122,7 +122,6 @@ function optionNames(): string[] {
   return screen.queryAllByRole("option").map((option) => option.textContent);
 }
 
-/** The root search's rows, each shown as its category and title. */
 function rootRowTitles(): string[] {
   return optionNames().map((name) => name.replace(/^Artifacts →/, ""));
 }

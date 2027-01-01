@@ -1,3 +1,11 @@
+import { listActivity } from "@/lib/list-reads";
+import type { DirectoryRead } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type { ListRead } from "@traycer/protocol/common/list-read";
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
 import type {
   SandboxSetupApproval,
   SandboxSetupServerResult,
@@ -60,6 +68,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { TeamComputerInstallTokenResult } from "@traycer-clients/shared/host-client/team-computer-install";
 import type { TeamComputerReleaseResult } from "@traycer-clients/shared/host-client/team-computer-release";
@@ -116,6 +128,7 @@ import type {
   SandboxCreateFetchResult,
   SandboxDestroyGuard,
   SandboxListFetchResult,
+  SandboxListSend,
   SandboxCancelWakeFetchResult,
   SandboxLifecycleVerbFetchResult,
   SandboxVerbFetchResult,
@@ -234,6 +247,7 @@ import {
   loggableIpcError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   recordAuthServerTime,
   recordRotatedBearer,
@@ -320,10 +334,8 @@ export interface ChosenSignIn {
  * longer the live one — the request would go out under a bearer from a
  * different era than the answer is meant for.
  *
- * A distinct type rather than a bare `Error` so a caller can tell it apart
- * from a transport failure if it ever needs to; today every caller treats it
- * the same way, which is the correct one: no answer, retain what you have,
- * and let the refresh the new era triggers for itself provide the real one.
+ * This distinct error lets callers retain the last answer until the new
+ * era refreshes it.
  */
 export class SupersededAuthEraError extends Error {
   constructor() {
@@ -345,26 +357,9 @@ export class SupersededUserCheckError extends Error {
   }
 }
 
-// Stored-session recovery backoff bounds (see `sessionRecoveryTimer`).
+// Both recovery loops can block remote host discovery until verification.
 const SESSION_RECOVERY_INITIAL_DELAY_MS = 1_000;
 const SESSION_RECOVERY_MAX_DELAY_MS = 30_000;
-/**
- * The steady-state ceiling once the local plane has been admitted.
- *
- * The 30s ceiling above was chosen when a failure to validate meant the user
- * was LOCKED OUT: re-probing hard was the only way to let them back into the
- * app, so the cost was worth it. Each probe is up to
- * `AUTH_FETCH_MAX_ATTEMPTS` (3) `/api/v3/user` requests, so that ceiling is
- * ~5.7 requests/minute sustained forever against a server we already know is
- * unreachable.
- *
- * Once `unverified` is projected that justification is gone - the user is
- * already in the app, working against local disk - and the loop's job narrows
- * to noticing when the network comes back. Five minutes does that at roughly a
- * tenth of the traffic. The early ramp is deliberately unchanged: a short blip
- * still recovers in seconds, which is what the fast ramp is for.
- */
-const SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS = 300_000;
 
 /** Backoff for rereading main's session while this window does not know it. */
 const MAIN_AUTHORITY_RETRY_INITIAL_MS = 500;
@@ -525,11 +520,8 @@ export const AUTH_ERROR_SESSION_EXPIRED = "session-expired";
 export const AUTH_ERROR_SIGNED_OUT_EVERYWHERE = "signed-out-everywhere";
 
 /**
- * Stable error identifier emitted when AuthnV3 rejects (or the network fails
- * for) a token delivered through the OAuth callback during an active sign-in
- * attempt. Distinct from `AUTH_ERROR_SESSION_EXPIRED` so the signed-out auth
- * surface can render "Sign-in failed - please try again" copy instead of the
- * "Session expired" copy that belongs to the stored-token-rehydration path.
+ * Report interactive validation or network failure as a failed sign-in.
+ * Session expiry describes a stored credential.
  */
 export const AUTH_ERROR_SIGN_IN_FAILED = "sign-in-failed";
 
@@ -586,14 +578,12 @@ export const AUTH_ERROR_STORE_UNAVAILABLE = "store-unavailable";
 export { AUTH_ERROR_DISK_FULL };
 
 /**
- * Record of the single in-flight sign-in attempt. Device flow is now the only
- * interactive login, so there is one completion channel and one stale guard:
- * the monotonically-increasing `epoch`. A finalizer (the device poll result, or
- * the expiry timeout) only acts while `activeAttempt?.epoch` still matches the
- * epoch it captured, so a superseded attempt's late result is dropped. The
- * `abortController` is aborted on supersede/sign-out/dispose; `deviceSession` is
- * the main-process poll handle, cancelled on supersede so no ~10-minute poll
- * leaks and nudged (`pollNow`) on the browser-return signal.
+ * Device and link-code sign-ins share one active attempt and increasing
+ * epoch. A poll result or expiry timeout can act only while its captured
+ * epoch matches `activeAttempt?.epoch`. Drop late results after supersession.
+ * Superseding, signing out or disposing aborts `abortController`.
+ * Cancel the main-process `deviceSession` on supersession to avoid leaking
+ * a ~10-minute poll. The browser-return signal nudges it via `pollNow`.
  */
 interface Attempt {
   readonly epoch: number;
@@ -725,21 +715,10 @@ interface ProvisionalValidationPending {
  * caller must stay silent; `failed` means this attempt was still current and a
  * real failure was projected through `applyFailure`, so the global sign-in
  * error is already showing and a caller must not add a second message.
- * Collapsing them into a boolean is what let a genuine validation or
- * persistence failure be reported to callers as somebody else's attempt.
  */
 type TokenApplicationOutcome = "applied" | "superseded" | "failed";
 
-/**
- * The link flow's terminal result for a token finalization.
- *
- * Three outcomes, three answers, and `failed` is the one worth naming: it is a
- * REAL failure of this attempt - an empty token, a rejected persist, or
- * validation that was rejected or unreachable - which `applyTokenInternal` has
- * already projected as the global sign-in error. It comes back as its own kind
- * rather than as a code verdict because "that code is invalid or expired" is
- * the wrong sentence for a network blip after the desktop approved.
- */
+/** See {@link LinkLoginSignInResult} for failures the UI already shows. */
 function linkResultForTokenApplication(
   outcome: TokenApplicationOutcome,
 ): LinkLoginSignInResult {
@@ -1100,8 +1079,7 @@ function retentionUnclassified(
  *     never the raw bearer string), and
  *   - a `RequestContextProvider` boundary that host/runtime/shared-core
  *     consumers subscribe to. The provider is the SOLE runtime auth surface
- *     past the boundary; the legacy `getToken()` / `onTokenChange(...)`
- *     pair has been retired in favour of `RequestContext` snapshots.
+ *     past the boundary.
  *
  * Interactive tokens are validated against AuthnV3 before being projected
  * as `signed-in`; startup may project a stored session provisionally from
@@ -1109,10 +1087,9 @@ function retentionUnclassified(
  * returns the FULL `AuthenticatedUser` so the minted `RequestContext`
  * carries the same identity shape that host-minted contexts already carry.
  *
- * Interactive sign-in is the OAuth 2.0 Device Authorization Grant (RFC 8628):
- * `signIn()` opens the browser to the device-approval page and the shell's
- * main-process controller polls `/device/token`; the terminal `authorized`
- * result is finalized through `applyTokenInternal`.
+ * `signIn()` opens the RFC 8628 approval page while the shell polls
+ * `/device/token`. Both device and link-code sign-ins finalize authorized
+ * tokens through `applyTokenInternal`.
  *
  * Two distinct failure paths drive distinct `lastError` codes so the UI
  * copy can match the flow the user was actually in:
@@ -1135,6 +1112,7 @@ export class AuthService
   private readonly runnerHost: IRunnerHost;
   private readonly tokenStore: AuthTokenStore;
   private readonly contextProvider: DefaultRequestContextProvider;
+  private readonly sandboxLists: ListCheckReader;
   private readonly listeners = new Set<AuthListener>();
   private readonly errorListeners = new Set<AuthErrorListener>();
   private readonly cloudAuthorizationRevokedListeners = new Set<
@@ -1157,8 +1135,8 @@ export class AuthService
   /** Status to restore when a relayed attempt fails over a live session. */
   private relayedAttempt: DesktopAuthAttempt | null = null;
   /**
-   * The sign-in save still in flight, plus the pair it displaced. Sign-out
-   * of that save must not delete a different account the file moved to.
+   * Account and token of the pending save. Sign-out must leave a different
+   * account's file intact.
    */
   private pendingSignIn: PendingSignIn | null = null;
   /** Account presentation to resume when a sign-in attempt ends. */
@@ -1258,7 +1236,6 @@ export class AuthService
   private currentSubscription: SubscriptionStatus | null = null;
   private lastError: string | null = null;
   private callbackDisposable: Disposable | null = null;
-  // Owned-watcher subscription (tokenStore.subscribe); disposed on dispose().
   private tokenStoreChangeDisposable: Disposable | null = null;
   private signInStorageRevision = 0;
   private signInStorageChangeDisposable: Disposable | null = null;
@@ -1305,22 +1282,16 @@ export class AuthService
   // session never carries a dead token into a live host call. Constructed in the
   // constructor; armed on every bearer (re)assignment, stopped on sign-out.
   private readonly refreshScheduler: ProactiveRefreshScheduler;
-  // Teardown hooks for the OS-wake refresh listeners, released in `dispose()`.
   private readonly wakeDisposers: Array<() => void> = [];
   private disposed = false;
+  private readonly disposal = new AbortController();
   // Monotonically increasing counter used to tag every sign-in attempt, so a
   // finalizer (device poll result / expiry timeout) can detect that a newer
   // `signIn()` has superseded the attempt it captured and drop its stale result.
   private nextEpoch: number = 0;
-  // Monotonic identity-transition generation, bumped by every transition this
-  // service initiates (`signIn` / `signOut` / `dispose`) and re-checked after
-  // each await of the sign-in finalization tail (token save, local
-  // provisioning) and of `start()`'s rehydration. Complements the attempt
-  // epoch rather than replacing it: the epoch fences replayed/superseded
-  // results of the SAME interactive flow, but it is consumed before the
-  // save/provision awaits, so only this generation can see a `signOut()` or
-  // newer `signIn()` that lands inside that window - the newer transition
-  // always wins over the already-started finalization.
+  // Identity transitions supersede pending sign-ins and startup reads.
+  // After saving, check this generation for sign-out or disposal and the
+  // attempt epoch for superseded results.
   private identityGeneration: number = 0;
   // Advances at the one commit site whenever the live account changes, local,
   // projected or reconciled, signed out included; a token rotation leaves it.
@@ -1440,13 +1411,9 @@ export class AuthService
    * explained from that mirror, long after the toast that announced the loss
    * (and the transient `lastError` behind it) is gone.
    *
-   * The cause is PASSED, never read back from `lastError`. It used to be
-   * inferred from it, on the claim that every latching site had just called
-   * `setLastError`; the cross-window revoke intake had not. It carries a
-   * bearer and nothing else, so a window told by a sibling that the account
-   * was refused classified itself `session-rejected` and advised signing in
-   * again to an account that cannot. A site that does not know the cause says
-   * `ended-elsewhere`.
+   * Pass the cause explicitly. A sibling may send only a bearer, so
+   * inferring the cause from lastError could suggest signing in again
+   * to an unavailable account. Use `ended-elsewhere` when unknown.
    */
   private setSessionRecoveryTerminallyRejected(loss: CloudVerdictLoss): void {
     this.sessionRecoveryTerminallyRejected = loss !== "unreachable";
@@ -1513,6 +1480,9 @@ export class AuthService
 
   constructor(options: AuthServiceOptions) {
     this.runnerHost = options.runnerHost;
+    this.sandboxLists =
+      this.runnerHost.sandboxListTransport?.inProcess?.reader ??
+      new ListCheckReader({ count: BASE_COUNT, bytes: BASE_TOTAL_BYTES });
     this.tokenStore = new AuthTokenStore(options.runnerHost.tokenStore);
     // A host-only token is minted only with a sign-in authn has confirmed.
     options.runnerHost.hostTokens.bindSignIn((userId) =>
@@ -1521,6 +1491,8 @@ export class AuthService
     this.contextProvider = new DefaultRequestContextProvider({
       origin: "renderer",
     });
+    this.contextProvider.onChange(() => this.sandboxLists.clear());
+    this.contextProvider.onBearerRotated(() => this.sandboxLists.clear());
     this.refreshScheduler = createProactiveRefreshScheduler<number>({
       getToken: () => this.currentBearer,
       revalidate: () => this.forceRefresh(),
@@ -1559,14 +1531,14 @@ export class AuthService
     this.wakeDisposers.push(
       onWakeReconnect(() => {
         this.refreshScheduler.notifyResumed();
-        this.nudgeSessionRecoveryOnWake();
+        this.retrySessionRecovery("wake:network-returned");
         this.nudgeProvisionalValidationOnWake();
       }),
     );
     try {
       const resume = this.runnerHost.onSystemResumed(() => {
         this.refreshScheduler.notifyResumed();
-        this.nudgeSessionRecoveryOnWake();
+        this.retrySessionRecovery("wake:network-returned");
         this.nudgeProvisionalValidationOnWake();
       });
       this.wakeDisposers.push(() => resume.dispose());
@@ -1761,9 +1733,10 @@ export class AuthService
    * Re-validates the bearer through AuthnV3 because the bridge persists only
    * the narrow profile - `RequestContext` minting needs the full
    * `AuthenticatedUser` to keep identity shape consistent with host-minted
-   * contexts. A `network-error` or `rejected` outcome is silent: the source
-   * window already validated end-to-end, so a transient outage on this side
-   * must not log the user out.
+   * contexts. A `rejected` or `network-error` result must not sign a live
+   * session out. Two exceptions: the session holds a token main discarded, or,
+   * on a network error, main has verified another account, which then replaces
+   * it and is shown unverified.
    *
    * Generation fence: capture before any await; drop the projection if a local
    * mutation or reconcile moved the live identity while validation was in flight.
@@ -2157,6 +2130,9 @@ export class AuthService
         return;
       }
       if (stored === null || stored.token.length === 0) {
+        // No sign-in can use it, and the one that wrote it can have ended while
+        // no page of the app was open.
+        void clearProvisionalSessionSnapshot(this.runnerHost.secureStorage);
         useAuthStore.getState().noteNoStoredCredentials();
         return;
       }
@@ -2502,10 +2478,6 @@ export class AuthService
     // Same user, but not necessarily the same PERSON-FACING identity: the
     // provisional apply painted the CACHED snapshot, and a name, avatar or
     // team membership changed since the last launch is only in the verdict.
-    // Without this the header, the mobile drawer, the home hero and the
-    // share picker's team list all stayed one launch behind, and nothing
-    // else on this path ever corrected them - `commitSubscriptionStatus`
-    // above writes the entitlement alone.
     this.reprojectSameUserIdentity(user);
     this.cacheValidatedIdentity(user);
   }
@@ -2631,21 +2603,13 @@ export class AuthService
    * The one spend-capable re-establishment path for a stored-but-stale session,
    * shared by startup rehydration, the background recovery loop, and the
    * reconcile (via recovery) when the file's access token no longer validates.
-   * Runs the locked `rotate` (the one spend, under the file lock in main), then
-   * either mints a fresh signed-in session from the rotated/adopted pair or
-   * projects a UI-only signed-out. TERMINAL outcomes (a genuine refresh
-   * rejection, a standing sign-out, an account switch) settle the recovery
-   * loop; TRANSIENT ones (lock-busy, a sibling's still-landing spend, network,
-   * a store fault) schedule a backoff retry so no blip ever latches
-   * signed-out. The credentials file is NEVER deleted here - only explicit
-   * sign-out destroys it (settled decision / H1).
+   * Rotate under the file lock in main. A verified session ends recovery.
+   * Transient failures can leave local work available while recovery backs
+   * off. A terminal rejection stops retries without deleting the file.
    *
-   * Stand-down invariant: every caller enters with NO live bearer, so a
-   * bearer observed after any await means a competing path (the watcher
-   * adopting an externally-written session mid-flight) already established a
-   * session - one that may belong to a DIFFERENT user and does not bump the
-   * identity generation the `stillWanted` fences watch. Applying or clearing
-   * anything past that point would clobber it, so every gate checks both.
+   * Stand down if stillWanted fails or a verified session has arrived.
+   * A watcher can adopt a different account without changing the identity
+   * generation. An unverified bearer must still allow recovery.
    *
    * `startGeneration` is set by startup alone, whose caller holds the boot
    * screen until this resolves: it paints as soon as the rotation answers, and
@@ -2851,19 +2815,13 @@ export class AuthService
         // verdict about an account whose identity block is still on disk and
         // whose epics are still on it.
         //
-        // The deciding argument was enforceability: gating the renderer deletes
-        // nothing. The host serves local-homed epics with zero `/api/v3/user`
-        // calls and the CLI reads the same files, so refusing to render them
-        // inconveniences the legitimate owner and protects nobody. Cloud
-        // surfaces stay gated by `authorizesCloudCapability`; the file stays
-        // kept, which was never in question.
+        // The host and CLI can still read local files without authn. Keep
+        // the file and gate cloud work through authorizesCloudCapability.
         //
         // The error is TERMINAL, not an expiry: re-authenticating as the same
         // account cannot succeed. `AUTH_ERROR_ACCOUNT_UNAVAILABLE` is what keeps
         // the copy off "sign in again", and it must reach a surface that renders
-        // under `unverified` - see `SignInErrorMessage` and the toast bridge,
-        // both of which were keyed on `signed-out` until this arm started
-        // holding.
+        // under `unverified`.
         this.setLastError(AUTH_ERROR_ACCOUNT_UNAVAILABLE);
         this.applyUnverifiedSession({ ...stored, desktopAvatar: null });
         this.setSessionRecoveryTerminallyRejected("account-unavailable");
@@ -2923,13 +2881,8 @@ export class AuthService
    * `/api/v3/user` verdict. No method on this class issues a request to authn
    * on a caller's behalf without first clearing this gate.
    *
-   * Stated as a gate rather than as "the one place a cloud bearer is read",
-   * which would be the tidier claim and is false: {@link fetchUserSessions}
-   * clears the gate and then takes its token from
-   * {@link captureLiveSessionAuthority}, because its repair path needs the whole
-   * authority object to fence a rotation on. A rule about where the token comes
-   * from would have to carve that out; a rule about what every caller must clear
-   * does not.
+   * `fetchUserSessions` checks here before taking the full authority
+   * needed to guard a repair rotation.
    *
    * `unverified` holds a real bearer, read off this machine's disk. That token
    * is the right credential for local, host-served work - the host serves
@@ -2939,14 +2892,8 @@ export class AuthService
    * check is not an authorization: it answers "is a string present", which is
    * true for a token revoked an hour ago.
    *
-   * WHY THIS IS A METHOD AND NOT A GUARD AT EACH CALLER: eight of the nine
-   * callers were unreachable before this change. Admitting the local plane
-   * mounted the app shell (`root-route-components.tsx#isStandalone`) and the
-   * settings surfaces (`settings-layout.tsx`) under `unverified`, which is what
-   * put `devices-sessions-panel`, the hosts panel and
-   * `HostCredentialProvisionProvider` in front of a user holding no verdict.
-   * The reachability arrived with the admission, so the refusal lives at one
-   * decision point rather than as nine copies that can drift apart.
+   * Settings are reachable while unverified. Centralize the check so
+   * individual panels cannot diverge.
    *
    * DELIBERATELY NOT GATED: every read that serves the auth machinery's OWN
    * recovery - the work of turning `unverified` back into `signed-in` - plus the
@@ -2985,14 +2932,10 @@ export class AuthService
       return;
     }
     const delayMs = this.sessionRecoveryDelayMs;
-    // Read at each scheduling rather than latched: the ceiling relaxes as soon
-    // as the local plane is admitted, and tightens again if that session is
-    // ever cleared, without this loop having to be restarted.
-    const maxDelayMs =
-      useAuthStore.getState().status === "unverified"
-        ? SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS
-        : SESSION_RECOVERY_MAX_DELAY_MS;
-    this.sessionRecoveryDelayMs = Math.min(delayMs * 2, maxDelayMs);
+    this.sessionRecoveryDelayMs = Math.min(
+      delayMs * 2,
+      SESSION_RECOVERY_MAX_DELAY_MS,
+    );
     this.sessionRecoveryAttempt += 1;
     if (trigger !== "recovery:store-unavailable") {
       appLogger.info("[auth] stored-session recovery scheduled", {
@@ -3018,18 +2961,9 @@ export class AuthService
         if (this.disposed || useAuthStore.getState().status !== "unverified") {
           return;
         }
-        // REPLACE, never `scheduleSessionRecovery`. The probe that is settling
-        // right now has almost always already armed its own ordinary backoff -
-        // it schedules on the way out of each failure arm, which happens
-        // BEFORE its promise resolves and therefore before this `finally`. So
-        // by the time we get here `sessionRecoveryTimer` is non-null, and
-        // `scheduleSessionRecovery`'s first line returns early: the wake was
-        // recorded, honoured, and then silently dropped, leaving the user
-        // `unverified` for up to the full ceiling.
-        //
-        // Resetting `sessionRecoveryDelayMs` does not rescue it either. The
-        // live timeout captured its delay when it was armed; the field only
-        // decides what the NEXT arming waits.
+        // A failed probe can arm backoff before this finally runs. Replace
+        // the pending timer because scheduling would skip it and resetting
+        // the delay cannot change a timeout already armed.
         this.replaceScheduledSessionRecovery("wake:deferred-during-probe");
       });
     }, delayMs);
@@ -3044,11 +2978,6 @@ export class AuthService
    * because it is single-armed by design: its `sessionRecoveryTimer !== null`
    * guard is what stops overlapping ticks, and a wake path is precisely the
    * caller that must not be deduplicated against a pending tick.
-   *
-   * A separate method rather than a flag on `scheduleSessionRecovery` so the
-   * distinction is a thing a reader (and a test) can hold: "arm if idle" and
-   * "arm instead of whatever is pending" are different requests, and the one
-   * bug this closes was written as the first while meaning the second.
    */
   private replaceScheduledSessionRecovery(trigger: string): void {
     if (this.disposed) {
@@ -3063,22 +2992,13 @@ export class AuthService
   }
 
   /**
-   * Network-returned nudge for a session holding the local plane.
-   *
-   * `online` / OS-resume is the precise event the recovery loop spends its
-   * whole life polling FOR, so hearing it directly is strictly better than
-   * waiting out a backoff step. It is also what makes the relaxed
-   * `SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS` ceiling affordable: the long
-   * ceiling covers the case where nothing announces the network's return,
-   * while this covers the common case where something does - so a user who
-   * regains connectivity upgrades to a real session in about a second rather
-   * than sitting at `unverified` for up to five minutes.
+   * On request, on `online` or on OS resume, retry from the one-second floor.
    *
    * Scoped to `unverified` deliberately. A signed-in session's wake handling
    * is the refresh scheduler's job (above), and a signed-out one has nothing
    * to recover.
    */
-  private nudgeSessionRecoveryOnWake(): void {
+  retrySessionRecovery(trigger: "wake:network-returned" | "manual"): void {
     if (this.disposed) {
       return;
     }
@@ -3101,7 +3021,7 @@ export class AuthService
     }
     // Re-arm from the FLOOR: the accumulated backoff describes how long authn
     // was unreachable, which is exactly the history this event invalidates.
-    this.replaceScheduledSessionRecovery("wake:network-returned");
+    this.replaceScheduledSessionRecovery(trigger);
   }
 
   /** Disarm the loop and reset the backoff - the session state is settled. */
@@ -3143,7 +3063,7 @@ export class AuthService
     const delayMs = this.provisionalValidationDelayMs;
     this.provisionalValidationDelayMs = Math.min(
       delayMs * 2,
-      SESSION_RECOVERY_ADMITTED_MAX_DELAY_MS,
+      SESSION_RECOVERY_MAX_DELAY_MS,
     );
     this.provisionalValidationTimer = AuthService.scheduleTimeout(() => {
       this.provisionalValidationTimer = null;
@@ -3514,11 +3434,8 @@ export class AuthService
   /**
    * Tail of {@link runSessionRecovery}, once `validateToken` has answered.
    *
-   * Extracted for the same reason as {@link adoptRecoveredStoredSession}: the
-   * recovery tick has to stay under the complexity ceiling, and the two
-   * pending-undo re-checks here are branches it cannot afford inline. They
-   * live together because they answer one question at two exits - whether the
-   * pair this tick read is still the pair the store means to serve.
+   * After validation, recheck for pending undo before admitting local work
+   * or rotating credentials. An undo can start while validation is in flight.
    */
   private async applyRecoveryValidationOutcome(
     stored: StoredCredentials,
@@ -3574,8 +3491,7 @@ export class AuthService
 
   /**
    * Tail of {@link runSessionRecovery} for a stored session the server just
-   * called valid: confirm the file still holds it, then sign in. Extracted so
-   * the recovery tick stays under the complexity ceiling.
+   * called valid: confirm the file still holds it, then sign in.
    */
   private async adoptRecoveredStoredSession(
     stored: StoredCredentials,
@@ -3739,14 +3655,14 @@ export class AuthService
   }
 
   /**
-   * Primary (and only) interactive sign-in: the OAuth 2.0 Device Authorization
-   * Grant (RFC 8628). `beginAttempt` first supersedes any in-flight attempt (a
+   * OAuth 2.0 Device Authorization Grant (RFC 8628).
+   * `beginAttempt` first supersedes any in-flight attempt (a
    * stalled retry the user is abandoning) - aborting it and cancelling its
    * main-process device poll - so a stale poll resolving later is dropped by
    * epoch. The shell's privileged process owns `/device/authorize` + the
    * `/device/token` poll loop (CORS-safe, survives renderer close/sleep); the
-   * terminal `authorized` outcome arrives via `session.onResult` and converges
-   * on the SAME `applyTokenInternal` tail a rehydrated token uses. Sign-in
+   * terminal `authorized` outcome arrives via `session.onResult` and uses
+   * the same `applyTokenInternal` as link-code sign-in. Sign-in
    * completes from the poll alone - the browser-return deep link only nudges the
    * poll to fire sooner (see `handleReturnSignal`) and never delivers a token.
    */
@@ -4073,11 +3989,10 @@ export class AuthService
       accountId === null
         ? this.tokenStore
             .delete(authnBaseUrl, expectedToken)
-            .then<AccountCredentialDeletion | { kind: "unscoped" }>(
-              (outcome) =>
-                outcome === "kept"
-                  ? { kind: "kept", credentials: null }
-                  : { kind: "unscoped" },
+            .then<AccountCredentialDeletion | { kind: "unscoped" }>((outcome) =>
+              outcome === "kept"
+                ? { kind: "kept", credentials: null }
+                : { kind: "unscoped" },
             )
         : this.tokenStore.deleteIfAccount(
             accountId,
@@ -4204,6 +4119,9 @@ export class AuthService
     if (this.currentProfile === null && clearUnclassified) {
       this.clearUiSession();
     }
+    // The website leaves for its sign-in page only once the store is known to
+    // be empty.
+    if (isWebApp()) useAuthStore.getState().noteNoStoredCredentials();
   }
 
   private clearPendingSignIn(token: string): void {
@@ -4264,9 +4182,8 @@ export class AuthService
    * cross-user). Same-user refresh rotates the existing context's lease in
    * place and is observably silent on the provider - the rotated bearer is
    * picked up the next time a transport reads its injected bearer source,
-   * which is the same lease object. (Deliberately not spelled
-   * `ctx.credentials.getBearerToken()`: that reach is lint-fenced outside the
-   * two transport files, and a doc that spells a banned shape teaches it.)
+   * which is the same lease object. Lint restricts direct bearer reads
+   * through context credentials.
    */
   getRequestContextProvider(): RequestContextProvider {
     return this.contextProvider;
@@ -4388,13 +4305,9 @@ export class AuthService
    * The INBOUND half of {@link onCloudAuthorizationRevoked}: another window
    * lost its cloud verdict, and this one holds the same bearer.
    *
-   * Without it a demotion was strictly window-local. Main withdrew its own
-   * verification and republished an unchanged snapshot, so every sibling's
-   * store stayed `signed-in` and kept spending the refused bearer on cloud
-   * work until it happened to revalidate. The demotion is the same act the
-   * originating window performed, so it runs through the same method - the
-   * local plane is kept, the proactive scheduler is stopped, and on a shell
-   * with no local plane it lands signed-out rather than admitted-but-empty.
+   * Use the same demotion as the originating window so siblings stop
+   * spending the refused bearer and stop the scheduler. Keep local work
+   * available on shells with a local host. Other shells show signed-out.
    *
    * FENCED to the bearer, for the reason main fences its own copy: windows'
    * IPC is unordered, so this can arrive after a sibling's fresh sign-in, and
@@ -4523,9 +4436,6 @@ export class AuthService
   /**
    * Re-validates the current authenticated session against AuthnV3.
    *
-   * Same as `revalidateCurrentToken` semantics from the legacy raw-token
-   * surface, but operates on the active `RequestContext` boundary:
-   *
    *   - `valid` (no refresh)  → reprojects the latest identity; the lease
    *                             keeps its bearer.
    *   - `valid` with refresh  → rotates the existing context's credential
@@ -4533,10 +4443,8 @@ export class AuthService
    *                             provider's `onChange`), persists the new
    *                             token, and emits a session snapshot for
    *                             persistence callers.
-   *   - `rejected`            → aborts the current context, clears the
-   *                             persisted bearer, surfaces
-   *                             `AUTH_ERROR_SESSION_EXPIRED`, and projects
-   *                             signed-out.
+   *   - `rejected`            → validation failed. The UI may still
+   *                             show an unverified local session.
    *   - `network-error`       → leaves auth state untouched; a transient
    *                             outage must not log the user out.
    *   - `superseded`          → stale under a live context (overtaken, or
@@ -4717,24 +4625,15 @@ export class AuthService
    */
   async fetchAuthenticatedUser(): Promise<AuthenticatedUser | null> {
     const outcome = await this.revalidateCurrentContext();
-    // `null` (no live context) or `rejected` (revalidate already signed out) →
-    // no user; the panel renders its signed-out/empty state, not an error.
     if (outcome === null || outcome.kind === "rejected") {
       return null;
     }
     if (outcome.kind === "valid") {
       return outcome.user;
     }
-    // A stale answer describes a credential that is no longer the live one,
-    // so there is no user to show from it - and "no user" would be cached as
-    // the live account's answer. Throw so the query asks again, against the
-    // live credential.
     if (outcome.kind === "superseded") {
       throw new SupersededUserCheckError();
     }
-    // `network-error`: a transient outage that did NOT sign the user out. Throw
-    // so TanStack Query surfaces a retryable error on the panel (refresh button)
-    // instead of a misleading "no subscription" empty state.
     throw new Error("Couldn't reach Traycer to load your subscription.");
   }
 
@@ -4768,14 +4667,12 @@ export class AuthService
    * from the `onChange` emission for a transition-driven refresh, or
    * {@link currentAuthEra} for an ambient one.
    */
-  async fetchRegisteredHosts(era: AuthEra): Promise<RegisteredHostList | null> {
-    // THE ISSUE-TIME CREDENTIAL CHECK, and it lives here because this is where
-    // the credential is read. Every previous attempt to fence this refresh put
-    // the check one layer up — on the memo, on the commit — and each time the
-    // request still went out under a bearer belonging to somebody else,
-    // because the layer doing the checking never saw which credential the
-    // fetch would actually use.
-    //
+  async fetchRegisteredHosts(
+    era: AuthEra,
+    trigger: DirectoryRead | void,
+  ): Promise<RegisteredHostList | null> {
+    // Check at the credential read. A commit check alone cannot prevent
+    // sending a request under another account.
     // `era` names the credential era this refresh was ISSUED FOR; the pair
     // below is the era the live bearer actually belongs to, written together
     // in `commitLiveCredential`. If they disagree, this call is about to send
@@ -4836,9 +4733,21 @@ export class AuthService
       inFlight.era.identity === era.identity &&
       inFlight.era.credentialGeneration === era.credentialGeneration
     ) {
+      if (typeof trigger === "object") trigger.joined();
+      listActivity.count(
+        typeof trigger === "object"
+          ? "registry-directory:ring"
+          : (trigger ?? "registry-directory:reconcile"),
+        "join",
+        1,
+      );
       return inFlight.request;
     }
-    const request = this.performFetchRegisteredHosts(bearer, era);
+    const request = this.performFetchRegisteredHosts(
+      bearer,
+      era,
+      trigger ?? "registry-directory:reconcile",
+    );
     this.registeredHostsInFlight = { bearer, era, request };
     try {
       return await request;
@@ -4875,8 +4784,9 @@ export class AuthService
   private async performFetchRegisteredHosts(
     bearer: string,
     era: AuthEra,
+    read: DirectoryRead,
   ): Promise<RegisteredHostList | null> {
-    const result = await this.runnerHost.listRegisteredHosts(bearer);
+    const result = await this.runnerHost.listRegisteredHosts(bearer, read);
     if (result.kind === "unauthorized") {
       return null;
     }
@@ -4931,9 +4841,7 @@ export class AuthService
     // Clears {@link cloudBearer}'s gate before taking a token from anywhere
     // else. This method cannot READ its bearer from that accessor - the repair
     // path below needs the whole `LiveSessionAuthority` to fence its rotation
-    // on - but it is a cloud product read like the eight that do, and the
-    // panel that drives it mounts under `unverified` since the settings
-    // surfaces were admitted.
+    // on. The settings panel can mount while unverified.
     //
     // Refusing here also keeps an unverified session out of the REPAIR, which
     // spends a single-use refresh rotation. That spend belongs to the recovery
@@ -5109,12 +5017,6 @@ export class AuthService
   async mintLinkLoginCode(
     signal: AbortSignal,
   ): Promise<MintLinkLoginCodeFetchResult> {
-    // Gated on the VERDICT, not on a non-null bearer. `this.currentBearer !==
-    // null` was a correct verdict check when this was written - on `main` a
-    // present bearer meant a confirmed one, because no other state existed.
-    // `unverified` is exactly that other state, so OUR change falsified this
-    // gate rather than this gate failing to meet our policy. See
-    // {@link cloudBearer}.
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
@@ -5190,14 +5092,12 @@ export class AuthService
     return this.runnerHost.attachTaskEnvironment(bearer, request);
   }
 
-  /** One call to a task move route on traycer-server. */
   async taskMove(call: TaskMoveCall): Promise<TaskMoveResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unavailable" };
     return this.runnerHost.taskMove(bearer, call);
   }
 
-  /** One call to a bot's connector settings on traycer-server. */
   async botConnectorSettings(
     request: BotConnectorSettingsRequest,
   ): Promise<BotConnectorSettingsResult> {
@@ -5221,6 +5121,19 @@ export class AuthService
     const bearer = this.cloudBearer();
     if (bearer === null) return { kind: "unauthorized" };
     const result = await this.runnerHost.skillsRequest(bearer, route, body);
+    this.refuseAnotherAccount(expectedUserId);
+    return result;
+  }
+
+  async a2aReviewRequest(
+    route: A2aReviewRoute,
+    body: object,
+    expectedUserId: string,
+  ): Promise<A2aReviewRequestResult> {
+    this.refuseAnotherAccount(expectedUserId);
+    const bearer = this.cloudBearer();
+    if (bearer === null) return { kind: "unauthorized" };
+    const result = await this.runnerHost.a2aReviewRequest(bearer, route, body);
     this.refuseAnotherAccount(expectedUserId);
     return result;
   }
@@ -5351,14 +5264,52 @@ export class AuthService
     );
   }
 
-  async listSandboxes(): Promise<SandboxListFetchResult> {
+  /** Only the account query negotiates list checks. Resolve the live bearer
+   * after proxy preparation, including on recovery, without exposing it to
+   * the query or retaining it alongside a list. */
+  beginSandboxListQuery(userId: string | null) {
+    const transport = this.runnerHost.sandboxListTransport;
+    if (!transport || userId === null) return null;
+    const initial = this.cloudBearer();
+    if (initial === null) return null;
+    const stored = transport.inProcess?.capture(userId, initial);
+    const chosen = this.chosenSignIn();
+    const credentialGeneration = this.getCredentialGeneration();
+    const sameSignIn = () =>
+      userId === chosen.userId && this.signInCurrent(chosen);
+    const current = () =>
+      (stored === undefined || stored()) &&
+      sameSignIn() &&
+      this.getCredentialGeneration() === credentialGeneration &&
+      this.cloudBearer() !== null;
+    return {
+      reader: this.sandboxLists,
+      userId,
+      credentialGeneration,
+      current,
+      rotated: () =>
+        sameSignIn() && this.getCredentialGeneration() > credentialGeneration,
+      prepare: () => transport.prepare(),
+      send: (id: number, request: Omit<SandboxListSend, "bearer">) => {
+        const bearer = this.cloudBearer();
+        if (bearer === null || !current()) return null;
+        return transport.send(id, { ...request, bearer });
+      },
+      finish: transport.finish.bind(transport),
+    };
+  }
+
+  async listSandboxes(read: ListRead | void): Promise<SandboxListFetchResult> {
     const bearer = this.cloudBearer();
     if (bearer === null) {
       return { kind: "unauthorized" };
     }
     const chosen = this.chosenSignIn();
-    const result = await this.runnerHost.listSandboxes(bearer);
-    return this.signInCurrent(chosen) ? result : { kind: "unauthorized" };
+    const result = await this.runnerHost.listSandboxes(bearer, read);
+    if (this.signInCurrent(chosen)) return result;
+    if (result.kind === "ok")
+      listActivity.count(read ?? "sandbox-query:user-action", "discard", 1);
+    return { kind: "unauthorized" };
   }
 
   async getSandboxCosts(
@@ -5579,6 +5530,7 @@ export class AuthService
    */
   private advanceIdentityGeneration(): void {
     this.identityGeneration += 1;
+    this.sandboxLists.clear();
     this.releaseStaleQueuedForceRefresh();
     for (const { listener } of Array.from(
       this.voiceCallStandingRegistrations,
@@ -6187,7 +6139,6 @@ export class AuthService
         generation,
       );
     }
-    // Only `network-error` remains — the valid/rejected arms returned above.
     appLogger.warn("[auth] current session revalidation hit network error", {});
     return outcome;
   }
@@ -6206,7 +6157,6 @@ export class AuthService
       this.demoteLiveSessionOnTerminalVerdict(currentToken, "session-rejected");
       return Promise.resolve({ kind: "rejected" });
     }
-    // The access token is stale/expired: run the locked rotate (the spend).
     appLogger.warn("[auth] current session access token stale; rotating", {});
     return this.rotateLiveSession(currentUserId, currentToken, generation);
   }
@@ -6215,9 +6165,8 @@ export class AuthService
    * Same-user rotation of the LIVE session (reactive 401 path): run the locked
    * `rotate`, rotate the credential lease in place on success (observably silent
    * on the provider), and hand back the fresh identity outcome so callers that
-   * need the full user (the subscription panel) still get it. Terminal outcomes
-   * clear the UI session (never the file, except `refresh-rejected` which also
-   * surfaces "session expired").
+   * need the full user (the subscription panel) still get it. See
+   * {@link applyLiveRotateOutcome} for rejection handling.
    */
   private async rotateLiveSession(
     userId: string,
@@ -6334,16 +6283,9 @@ export class AuthService
         this.applyProvisionalPostRotateOutcome(revalidated, pending);
         return revalidated;
       }
-      // The FRESHLY-ROTATED token is itself rejected. Nothing here changed
-      // session state before this fix, so the store stayed `signed-in` on a
-      // bearer authn had just refused: `cloudBearer()` kept handing it out,
-      // attach-grant mints stayed enabled, and the scheduler stayed armed.
-      //
-      // Startup has always handled the same post-rotate verdict correctly (see
-      // `rotateStoredSession`'s tail). This is the live path reaching the same
-      // state and doing nothing about it - the third intake path that failed to
-      // hold the plane, and the reason all of them were enumerated rather than
-      // fixed one at a time.
+      // Authn rejected the newly rotated token. Without the demotion the store
+      // stays signed-in and `cloudBearer()` keeps handing out the refused
+      // token.
       this.setLastError(AUTH_ERROR_SESSION_EXPIRED);
       this.demoteLiveSessionOnTerminalVerdict(pair.token, "session-rejected");
       return { kind: "rejected" };
@@ -6432,9 +6374,10 @@ export class AuthService
    * Applies a same-user `rotate` outcome to the LIVE session (shared by the
    * reactive and proactive paths). On a live pair it rotates the credential lease
    * in place - observably silent on the provider, so host-runtime / cache state
-   * survives - and re-arms the scheduler. Terminal outcomes clear the UI session
-   * only (the file is destroyed solely by explicit sign-out). Synchronous: the
-   * caller has already re-checked identity currency after the rotate await.
+   * survives - and re-arms the scheduler. Callers check identity after the
+   * rotate await and reconcile file changes. Account and credential
+   * rejections withdraw cloud access while preserving local work where
+   * available.
    */
   private applyLiveRotateOutcome(
     rotated: TokenRotateResult,
@@ -6522,15 +6465,8 @@ export class AuthService
   }
 
   /**
-   * The ordinary mid-session expiry: a signed-in user editing local work whose
-   * refresh authn rejects with a verdict about the TOKEN. This arm used to
-   * a signed-out projection - it produced a real
-   * `signed-out`, redirecting the shell out from under the work and firing
-   * `useAuthIdentityTransition`'s destructive arm (which PURGES account-scoped
-   * persisted state; reading positions are deleted from disk). The
-   * stored-session path has always treated the identical verdict as
-   * credential-scoped and held the plane, so the two disagreed about the same
-   * outcome.
+   * Keep local work available on shells with a local host so a refresh
+   * rejection does not interrupt editing. Other shells return to sign-in.
    *
    * The bearer in hand is the right one to hold on: the REFRESH token is what
    * was rejected, the access token keeps its own TTL, and it is the credential
@@ -6586,11 +6522,8 @@ export class AuthService
   }
 
   /**
-   * UI-only sign-out: abort the live context + project signed-out WITHOUT
-   * touching the shared credentials file (only explicit user intent destroys it,
-   * settled decision). Used by every automatic failure path; the watch
-   * re-adopts if a sibling rotation later lands. `retired` only when the file
-   * shows the identity is gone; every other fault is `unclassified`.
+   * Clear the UI session without touching the shared credentials file.
+   * The watcher can adopt a later rotation from another window.
    */
   private clearUiSession(): void {
     this.applySignedOut("unclassified", false);
@@ -6809,12 +6742,8 @@ export class AuthService
     if (!current()) {
       return;
     }
-    // Adoption-time fence re-check (synchronous — no interleave between it
-    // and the projection below): the entry fence can pass BEFORE a
-    // superseding finalization even begins its undo, since this reconcile
-    // was triggered by that very write's watcher echo. If an undo registered
-    // while validation was in flight, this pass adopts nothing and the
-    // recovery loop finishes the delete first.
+    // The watcher may have started this pass before the write was marked
+    // for undo. Recheck after validation so recovery can delete it first.
     if (this.pendingUndoTokens.size > 0) {
       this.scheduleSessionRecovery("reconcile:pending-undo");
       return;
@@ -6831,12 +6760,11 @@ export class AuthService
   }
 
   /**
-   * Projects a reconcile's access-only validation result onto the UI session
-   * (never writes/spends itself). Same-user → rotate the lease in place
-   * (host-runtime / cache state survives); signed-out→present or account
-   * switch → full signed-in projection; network blip → leave the live session
-   * intact; invalid/expired → UI-only sign-out plus a recovery-loop handoff
-   * (the loop owns the locked rotate that can revive the stored session).
+   * Reconcile without writing or rotating through the store. For a verified
+   * session with the same user, adopt a valid token in place to preserve
+   * host and cache state. Other valid results project signed-in. A network
+   * failure retries a verified session in place. Otherwise try to keep local
+   * work available and schedule recovery, which owns any locked rotation.
    */
   private applyReconciledOutcome(
     stored: StoredCredentials,
@@ -7076,19 +7004,12 @@ export class AuthService
       await this.requestReconcile();
       return;
     }
-    // `superseded` here adopts a sibling's rotation without spending; `deleted`/
-    // `user-mismatch`/`tombstoned`/`refresh-rejected-account` clear the UI
-    // session (no resurrection); `refresh-rejected-credential` is the genuine
-    // expiry and DEMOTES to `unverified` rather than clearing, so the local
-    // plane survives a mid-session expiry; transient outcomes leave the bearer
-    // for the reactive path. Identical handling to the reactive rotate.
     this.applyLiveRotateOutcome(rotated, expected, "proactive");
   }
 
   /**
-   * Shared token-application tail. Invoked by the device-flow finalizer with a
-   * minted `{ token, refreshToken }` pair. Validates against AuthnV3, then on
-   * `valid` persists, provisions the local CLI, and projects signed-in; a
+   * Device and link-code sign-ins share this finalizer. Validate against
+   * AuthnV3, persist a valid pair, then project signed-in. A
    * `rejected`/`network-error` outcome surfaces `AUTH_ERROR_SIGN_IN_FAILED` so
    * the header sign-in surface renders "Sign-in failed - please try again"
    * instead of the "Session expired" copy that belongs to the rehydration path.
@@ -7105,10 +7026,7 @@ export class AuthService
     if (this.disposed) {
       return "superseded";
     }
-    // Captured before the first await. The attempt epoch is consumed before
-    // the save/provision awaits below, so this generation is the only fence
-    // that can drop the finalization once a `signOut()` / newer `signIn()`
-    // interleaves with them.
+    // Capture before validation and recheck with the epoch after saving.
     const generation = this.identityGeneration;
     if (token.length === 0) {
       if (!this.isAttemptCurrent(expectedOAuthEpoch)) {
@@ -7154,8 +7072,6 @@ export class AuthService
       // owner gate reads, written BEFORE we flip signed-in (which enables host
       // RPCs) - so on a brand-new sign-in the owner is pinned before the first
       // connection, closing the UNAUTHORIZED race that would burn refresh tokens.
-      // (This subsumes the old best-effort `ensureLocalProvisioning`/`cliLogin`
-      // seed, which would now be a second, unsynchronized writer to the same file.)
       //
       // The attempt stays ACTIVE through this durable write — it is consumed
       // only after the post-save fence below passes. The fence must cover the
@@ -7213,9 +7129,7 @@ export class AuthService
         fact: this.localCredentialRemoval,
         generation,
       });
-      // Terminal success of an interactive device-flow attempt (this method's
-      // only caller is `finalizeDeviceResult`). Passive token restores use a
-      // different path and deliberately never count as sign-ins.
+      // Count device and link-code sign-ins. Exclude passive restores.
       Analytics.getInstance().track(AnalyticsEvent.SignInSucceeded, null);
       return "applied";
     }
@@ -7704,6 +7618,7 @@ export class AuthService
       return;
     }
     this.disposed = true;
+    this.disposal.abort();
     this.advanceIdentityGeneration();
     this.refreshScheduler.stop();
     this.clearProvisionalValidationRetry();
@@ -7847,7 +7762,10 @@ export class AuthService
    * what used to be the terminal loop lands a sample.
    */
   private async validateToken(token: string): Promise<ValidationOutcome> {
-    const outcome = await this.runnerHost.validateAuthTokenIdentity(token);
+    const outcome = await this.runnerHost.validateAuthTokenIdentity(
+      token,
+      this.disposal.signal,
+    );
     if (outcome.kind !== "network-error") {
       recordAuthServerTime(outcome.serverTime);
     }
@@ -7880,7 +7798,6 @@ export class AuthService
     profileOverride: AuthProfile | undefined,
     cleanContinuation: CleanCredentialContinuation | null,
   ): void {
-    this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
     this.applySessionProjection(bearerToken, user, profileOverride, {
       entitlement: "commit",
       cleanContinuation,
@@ -7915,11 +7832,9 @@ export class AuthService
    * stored tier may be stale for anyone whose subscription changed since their
    * last session; `null` is the documented not-yet-known state.
    *
-   * Everything else is deliberately shared, the broadcast included: the
-   * provisional session is genuinely live in this renderer, and it is the ONE
-   * announcement of it. `settleProvisionalSession`'s `valid` branch commits
-   * the entitlement alone rather than re-entering here, so no subscriber sees
-   * a second transition for an identity that never changed.
+   * Broadcast the provisional session immediately. For the same user, the
+   * valid verdict updates entitlement and calls `reprojectSameUserIdentity`.
+   * Changed identity fields can trigger another snapshot.
    *
    * Broadcasting a deferred-entitlement session is safe by CONSTRUCTION, not
    * by luck: `AuthSessionSnapshot` is `{ status, token, profile,
@@ -7937,6 +7852,9 @@ export class AuthService
     if (this.disposed) {
       return;
     }
+    // The provisional session too: an emptied store ends only the session of an
+    // account remembered here.
+    this.rememberLocalPreferenceAccount(user.user.id, user.user.email);
     // Read BEFORE anything commits: `false` means this call is a PROMOTION
     // into a verified session (from `unverified`, `signing-in` or
     // `signed-out`), rather than a re-validation of one that already held a
@@ -7971,12 +7889,8 @@ export class AuthService
     // auth read those listeners can reach must already hold its
     // post-transition value by the time the announcement goes out.
     //
-    // These two assignments used to sit at the END of this method. That left
-    // `currentBearer` holding the OUTGOING account's token while the incoming
-    // account's mandatory refresh was being issued — the refresh whose entire
-    // job is to load the new account fetched with the old one's credential,
-    // and then committed those rows under the new identity, which by then had
-    // caught up enough to pass the commit guard.
+    // Set both fields first so a synchronous hosts read sees the new
+    // account and passes the identity check before dispatch.
     //
     // The rotate branch needs it just as much: `rotateCurrentBearer` notifies
     // its own listeners, and they are entitled to the same guarantee.
@@ -7989,11 +7903,8 @@ export class AuthService
     // `announceSessionVerified()` call at the end of this method, which is
     // what actually loads the directory for those transitions.
     this.commitLiveCredential(bearerToken, profile, cleanContinuation);
-    // The window the note above describes, named for the fetch layer: from
-    // here until the store reads `signed-in`, a cloud read the listeners
-    // issue for the incoming era is refused without a request, and on a
-    // promotion the verdict edge below asks it again. See
-    // `isProjectingVerdictFor`.
+    // Mark a pending promotion so the host directory treats a deferred
+    // read as not asked until the refresh after the store commit.
     this.verdictProjectionIdentity = heldVerdict ? null : profile.userId;
     try {
       if (entitlement === "commit") {
@@ -8203,11 +8114,7 @@ export class AuthService
    * because the failure it prevents is invisible from here — nothing about
    * these two lines shows that somebody is about to fetch.
    *
-   * The store projection (`useAuthStore`) stays where it is, AFTER the
-   * announcement — but not because nothing reads it there. This comment used
-   * to claim "no synchronous listener path reads auth state from there", and
-   * that claim is FALSE. It is stated as a correction rather than deleted
-   * because it is the specific artifact that let a real defect through:
+   * The following calls run synchronously before the store update.
    *
    *   `setSignedIn` announces synchronously -> `HostRuntime` ->
    *   `directory.refreshForEra(era)` -> the auth-bound fetcher ->
@@ -8215,20 +8122,14 @@ export class AuthService
    *
    * every step of which runs BEFORE its first `await`. That last call reads
    * `useAuthStore.getState().status`, which is still pre-transition here — so
-   * the transition-driven hosts refresh is refused on every sign-in that moves
-   * the status INTO `signed-in`, and the directory stays empty until the ~60s
-   * registry poll covers for it. (A cross-user A->B switch is unaffected: the
-   * status reads `signed-in` on both sides of it, which is why this was only
-   * ever visible on a cold start or an `unverified` promotion.)
+   * a refresh during promotion can be refused until the store commits.
+   * Without another refresh, discovery could wait for the next poll.
+   * An already verified session can pass the status check.
    *
-   * The FIX taken is not this ordering: `applySignedIn` announces the verdict
-   * through `announceSessionVerified()` as its last act, after the store
-   * commit, and the directory refresh rides that instead. Moving the store
-   * projection above the context calls would be the deeper fix and was
-   * deliberately not taken — zustand notifies synchronously, so it would let
-   * components observe `signed-in` while `HostClient` still holds the outgoing
-   * context, which is a worse class of bug than a delayed directory. If anyone
-   * takes that on, it wants its own ticket.
+   * On promotion, `announceSessionVerified()` triggers another refresh
+   * after the store commit. Keep the store update after the context calls
+   * because Zustand notifies synchronously. Otherwise components could see
+   * signed-in while HostClient still has the outgoing context.
    *
    * What IS true of the position: `currentBearer` and `currentProfile` must be
    * committed first regardless, because the fetch layer's era check reads them
@@ -8391,11 +8292,8 @@ export class AuthService
   }
 
   /**
-   * Projects a terminal sign-in FAILURE. UI-only: the credentials file is NOT
-   * touched (only explicit sign-out destroys it). The paths that reach here
-   * failed validation BEFORE any `signIn` wrote the file, so there is nothing to
-   * clean up; a pre-existing file is left for the watch / next launch to
-   * reconcile (H1: an automatic failure never deletes the shared file).
+   * Report sign-in failure without changing existing credentials. The
+   * watcher or next launch can reconcile them.
    */
   private applyFailure(error: string): void {
     if (this.disposed) {
@@ -8584,11 +8482,6 @@ export class AuthService
    * Project a stored session we could NOT get a verdict for into the
    * `unverified` state, so the renderer admits the local, disk-served plane.
    *
-   * This is the whole point of the state: the host already serves local-homed
-   * epics with zero `/api/v3/user` calls, but the renderer used to park the
-   * user on `AuthLandingPage` until a validation SUCCEEDED - so data sitting
-   * on their own disk was unreachable whenever authn was.
-   *
    * What it deliberately does NOT do:
    *  - It does not settle the recovery loop. This is a holding state, not a
    *    resolution; the caller arms recovery and a later success upgrades it
@@ -8634,14 +8527,8 @@ export class AuthService
     // remote alternative is closed by the same state: `cloudAuthorized` gates
     // the attach-grant mint (`host-messenger.ts`), so an unverified session
     // cannot attach a remote host either. Admitting here would mount and route
-    // into an app with neither plane - `admitsLocalPlane` says yes on status
-    // alone, and every one of its ~24 consumers would inherit that yes.
-    //
-    // Refused at the PRODUCER rather than at those consumers, so the
-    // invariant `admitsLocalPlane` already documents - an admitted session has
-    // something to serve - is true by construction rather than re-derived 24
-    // times. The caller arms recovery either way, so authn returning still
-    // upgrades this to a real `signed-in` through `applySignedIn`.
+    // into an app with neither plane. Refuse here because consumers rely
+    // on status alone. This still allows callers to arm recovery.
     if (!this.shellServesLocalPlane()) {
       appLogger.info(
         "[auth] declining the unverified projection: this shell has no local plane",
@@ -8670,12 +8557,8 @@ export class AuthService
    * Demote the LIVE session on a terminal server verdict, taking the identity
    * from the live profile rather than the credentials file.
    *
-   * Shared by every live-path intake that can land on a terminal verdict, which
-   * is the point: three of them existed and only one held the plane. Each was
-   * found separately, and they were the same defect — an intake path
-   * that reaches a rejection and leaves the store `signed-in` on a credential
-   * the server has refused. Adding a fourth caller should mean calling this,
-   * not re-deriving it.
+   * Every live path that reaches a terminal verdict calls this, so none stays
+   * signed-in on a refused credential.
    *
    * `bearerToDemoteOnto` is the credential the plane keeps running on. It is a
    * parameter rather than a re-read of `currentBearer` because the post-rotate
@@ -8715,13 +8598,8 @@ export class AuthService
    * The case this exists for is a terminal, server-issued CREDENTIAL verdict on
    * the live rotation path (`applyLiveRotateOutcome`'s
    * `refresh-rejected-credential`):
-   * authn has said this refresh token is dead, which is a fact about the token
-   * and not about the person or their disk. Before this existed that arm called
-   * a signed-out projection, producing a real `signed-out` - which redirected the
-   * shell out from under someone editing local work AND made
-   * `useAuthIdentityTransition` run its destructive arm, purging account-scoped
-   * persisted state (reading positions are deleted from disk outright). That
-   * was the defect.
+   * authn has said this refresh token is dead, which says nothing about the
+   * owner's right to keep working on local files.
    *
    * Deliberately bypasses {@link applyUnverifiedSession}'s live-session guard
    * rather than weakening it, because the two callers mean opposite things by
@@ -8762,7 +8640,7 @@ export class AuthService
     // live-path intake that reaches a refresh-rejected / account-rejected
     // verdict demotes through this method. The stored-session paths set the
     // latch beside their own `applyUnverifiedSession`; without it here, the
-    // next `online` or resume event passed `nudgeSessionRecoveryOnWake`'s
+    // next `online` or resume event passed `retrySessionRecovery`'s
     // guard and re-spent the credential authn had just refused - and, with
     // the access token still inside its TTL after a PROACTIVE rejection,
     // that recovery could promote the session back to `signed-in` and restart
@@ -8894,7 +8772,6 @@ export class AuthService
     return !withdrawn && this.currentProfile?.displayCachedAvatar !== true;
   }
 
-  /** A terminal revocation marks this account's live removal fact revoked. */
   private markTerminalRevocation(
     terminalRevocation: true | undefined,
     accountId: string,
@@ -8985,17 +8862,9 @@ export class AuthService
       live.identity.userId === identity.userId &&
       !live.credentials.isReleased;
     if (canRetainLiveContext) {
-      // WITHDRAW THE VERDICT. This is the half of `setUnverified` that
-      // retention cannot inherit by rotating, and the line above - "only the
-      // verdict, the store and the scheduler move" - described an intent the
-      // code did not carry out: the verdict was the one thing that did not
-      // move. The mint branch below asserts `cloudAuthorized: false` at
-      // construction; an in-place rotation moves the bearer alone, so the
-      // retained context kept the `true` it was signed in with and
-      // `buildBearerHeadersFromContext` kept minting headers from it - for
-      // precisely the background timers, mount effects and detached promises
-      // no surface gate reaches, which is why the verdict lives on the context
-      // at all.
+      // Rotation alone leaves cloud authorization unchanged. Withdraw it on
+      // the context so background requests outside UI checks cannot build
+      // headers from the refused credential.
       //
       // Ordered before `rotateCurrentBearer` on this file's COMMIT BEFORE EMIT
       // rule: that call notifies its listeners synchronously and they are

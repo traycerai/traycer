@@ -1,4 +1,6 @@
 import { installFakeWebLocks } from "@/lib/persist/test-support/fake-web-locks";
+import { fileNodeAttrs } from "@/lib/composer/__tests__/file-attachment-fixtures";
+import { promptWithFileContent } from "@/lib/composer/file-attachments";
 import { describe, expect, it, onTestFinished as afterCase } from "vitest";
 import { recordMapStorageKey } from "@/lib/persist/keys";
 import {
@@ -21,6 +23,62 @@ import {
 
 describe("per-account task drafts (phone / localStorage path)", () => {
   installPhoneDraftFixture();
+
+  it.each(["file", "literal text"])(
+    "saves stale typing alongside a concurrent edit containing %s",
+    async (kind) => {
+      const locks = installFakeWebLocks();
+      afterCase(locks.restore);
+      const first = await loadPhoneModules();
+      signInVerified(first.useAuthStore, ACCT_A, EMAIL_A);
+      const composer = first.composerMod.useComposerDraftStore;
+      composer.getState().setSnapshot(ADDRESS, typed("base"), null);
+      await saved();
+      const original =
+        first.composerMod.readComposerDraftSnapshot(ADDRESS).draftId;
+      if (original === null) throw new Error("Missing original draft");
+      const sibling = await loadPhoneModules();
+      signInVerified(sibling.useAuthStore, ACCT_A, EMAIL_A);
+      expect(
+        sibling.composerMod.readComposerDraftSnapshot(ADDRESS).draftId,
+      ).toBe(original);
+      const latest =
+        kind === "file"
+          ? promptWithFileContent("base", fileNodeAttrs({}))
+          : typed("fileAttachment");
+      composer.getState().setSnapshot(ADDRESS, latest, null);
+      await saved();
+      const edit = typed("stale typing");
+      sibling.composerMod.useComposerDraftStore
+        .getState()
+        .setSnapshot(ADDRESS, edit, null);
+      await saved();
+      const reopened = await loadPhoneModules();
+      signInVerified(reopened.useAuthStore, ACCT_A, EMAIL_A);
+      expect(
+        reopened.composerMod.readComposerDraftSnapshot(ADDRESS),
+      ).toMatchObject({
+        draftId: original,
+        content: kind === "file" ? latest : edit,
+      });
+      const store = reopened.composerMod.useComposerDraftStore;
+      store.getState().clearDraft(ADDRESS);
+      store
+        .getState()
+        .fenceAndDetachSubmittedDraft(ADDRESS, original, "host-1");
+      store.getState().completeSubmittedDraftDelete(original);
+      await saved();
+      const restored = await loadPhoneModules();
+      signInVerified(restored.useAuthStore, ACCT_A, EMAIL_A);
+      const recovered = restored.composerMod.readComposerDraftSnapshot(ADDRESS);
+      if (kind === "file") {
+        expect(recovered.content).toEqual(edit);
+        expect([null, original]).not.toContain(recovered.draftId);
+      } else {
+        expect(recovered.draftId).toBeNull();
+      }
+    },
+  );
 
   it.each([
     "typing",

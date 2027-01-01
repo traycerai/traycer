@@ -8,6 +8,8 @@
 import {
   chatLinkSchema,
   type ChatLink,
+  taskLinkSchema,
+  type TaskLink,
 } from "@traycer-clients/shared/platform/chat-link";
 import {
   addToBotLinkSchema,
@@ -19,7 +21,12 @@ import {
 } from "@/lib/notifications/payload";
 import type { NotificationChimeEventType } from "@/lib/notifications/notification-chime";
 import {
+  commentNoticeOf,
+  type CommentNotice,
+} from "@/lib/notifications/comment-notice";
+import {
   parseHostNotificationChatSender,
+  parseKnownHostNotificationPayload,
   type HostNotificationChatSender,
 } from "@traycer/protocol/host/notifications/payloads";
 
@@ -50,6 +57,9 @@ export interface NotificationActivationEnvelopeV1 {
    * mark without the row; `null` for a batch, a row that says nothing, and
    * an envelope from a build before senders. */
   readonly sender: HostNotificationChatSender | null;
+  /** What a comment's notification says in the app, so a relayed toast reads
+   * as the row does. Absent for a batch and for anything but a comment. */
+  readonly comment?: CommentNotice;
   /** The person a push was sent to: the first 16 hex characters of their user
    * id's SHA-256. `null` for a notification the app shows itself, and for a
    * push from before they named one. */
@@ -62,6 +72,7 @@ export function buildNotificationActivationEnvelope(input: {
   readonly chimeEventType: NotificationChimeEventType;
   readonly originHostId: string | null;
   readonly sender: HostNotificationChatSender | null;
+  readonly comment?: CommentNotice | null;
 }): NotificationActivationEnvelopeV1 {
   return {
     kind: ENVELOPE_KIND,
@@ -71,8 +82,15 @@ export function buildNotificationActivationEnvelope(input: {
     chimeEventType: input.chimeEventType,
     originHostId: input.originHostId,
     sender: input.sender,
+    ...envelopeComment(input.comment ?? null),
     recipient: null,
   };
+}
+
+function envelopeComment(
+  comment: CommentNotice | null,
+): Pick<NotificationActivationEnvelopeV1, "comment"> {
+  return comment === null ? {} : { comment };
 }
 
 /** The v1 decoder accepts in-flight global activations from older apps.
@@ -93,6 +111,7 @@ export function feedIdFromEnvelopeFeed(
 export type ParsedNotificationActivationPayload =
   | { readonly kind: "v1"; readonly envelope: NotificationActivationEnvelopeV1 }
   | { readonly kind: "legacy"; readonly payload: NotificationPayload }
+  | { readonly kind: "taskLink"; readonly link: TaskLink }
   | { readonly kind: "chatLink"; readonly link: ChatLink }
   | { readonly kind: "connectorLink"; readonly link: AddToBotLink }
   | { readonly kind: "unknown" };
@@ -142,6 +161,9 @@ function parseEnvelopeV1(
     chimeEventType,
     originHostId,
     sender: parseHostNotificationChatSender(value),
+    ...envelopeComment(
+      commentNoticeOf(parseKnownHostNotificationPayload(value.comment)),
+    ),
     recipient: typeof value.recipient === "string" ? value.recipient : null,
   };
 }
@@ -181,6 +203,8 @@ export function parseNotificationActivationPayload(
   }
   const legacy = parseNotificationPayload(value);
   if (legacy !== null) return { kind: "legacy", payload: legacy };
+  const task = taskLinkSchema.safeParse(value);
+  if (task.success) return { kind: "taskLink", link: task.data };
   const chat = chatLinkSchema.safeParse(value);
   if (chat.success) return { kind: "chatLink", link: chat.data };
   const connector = addToBotLinkSchema.safeParse(value);

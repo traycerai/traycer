@@ -1,8 +1,7 @@
 import { EncryptStorage } from "encrypt-storage";
 
 /**
- * Renderer-side replacement for the keychain-backed `safeStorage` token
- * store. Mirrors how the Traycer web UI persists credentials: AES on
+ * The renderer's `secureStorage` avoids keychain prompts and IPC with AES on
  * top of `window.localStorage`, with the encryption key bundled into the
  * shipped renderer JS at build time via Vite's `import.meta.env`.
  *
@@ -12,16 +11,8 @@ import { EncryptStorage } from "encrypt-storage";
  *   - Frustrates trivial copy-paste exfiltration (e.g. screen-share leaks).
  *   - DOES NOT defend against malware running as the same OS user - that
  *     attacker can read both the ciphertext (from Chromium's local storage
- *     on disk) and the bundled key (`grep`-able inside the asar). The
- *     macOS Keychain we replaced was the only mechanism that gave us
- *     offline-disk-theft protection, and it cost us a scary password
- *     prompt on every unsigned-build first-launch.
- *
- * In exchange we get:
- *   - No keychain prompts, on any OS.
- *   - No Electron `safeStorage` / IPC dance for credential I/O - the
- *     renderer reads/writes its own `localStorage` directly.
- *   - Parity with how the Traycer web UI persists its credentials.
+ *     on disk) and the key in the asar. Anyone with both files can also
+ *     decrypt the data offline.
  */
 const FALLBACK_KEY = "traycer-desktop-default-secret";
 
@@ -69,19 +60,8 @@ function getEncryptStorage(): EncryptStorage {
       encAlgorithm: "AES",
       // `ISecureStorage.get` returns exactly the string `set` was handed -
       // this adapter stores opaque strings and every caller parses its own.
-      //
-      // encrypt-storage defaults this to `false`, and then `getItem`
-      // JSON-parses whatever it decrypted. For a JWT (the legacy token slots)
-      // the parse throws and the raw string comes back, so the default LOOKED
-      // correct for years. Hand it a value that happens to BE valid JSON and
-      // it returns an object instead - which `readEncryptedItem` below reports
-      // as `null`, because a non-string cannot be the string it promised. A
-      // stored value silently reads as absent, with no throw and no log.
-      //
-      // That is not hypothetical: it is exactly what happened to the auth
-      // provisional-session snapshot (a JSON object, written and then never
-      // readable), and it cost a whole boot optimisation with no error
-      // anywhere. Parsing is the caller's business; this layer moves strings.
+      // Default JSON parsing leaves JWTs alone but converts JSON objects
+      // and numbers to non-strings, which readEncryptedItem treats as absent.
       doNotParseValues: true,
     });
   }

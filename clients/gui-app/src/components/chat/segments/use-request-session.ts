@@ -186,15 +186,9 @@ function asksForSomething(
 }
 
 /**
- * The message a waiting approval answers, for the card that holds the turn: it
- * has no stamp of its own. The one message that asks for something among those
- * the running turn had when the approval went up, its first and any steered in
- * before, as the host reads it for a request's card.
- *
- * `null` where there are more. Also `null` unless the host recorded the
- * approval under the running turn (a helper's goes under the turn that launched
- * it), and while a sub-agent of an earlier turn still runs, which can ask inside
- * this one. A judged call has no record until the judge hands it to the person.
+ * Use the sole asking message present when the host recorded the approval
+ * for the running turn, including steered messages. Return null without a
+ * matching record or while a helper from an earlier turn still runs.
  */
 export function useRunningTurnMessage(approvalId: string): string | null {
   const store = useCardSession();

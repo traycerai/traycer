@@ -18,8 +18,7 @@
  * this places into arrives already holding the signage and the storey names
  * that were laid down first ({@link OfficeLabelSpace}), because a name tag
  * landing on a room's plate is the same defect as a name tag landing on
- * another name, and for three rounds of feedback it was the one this module's
- * own collision pass could not see.
+ * another name.
  */
 import {
   officeScreenLabelBaseline,
@@ -63,9 +62,7 @@ export interface OfficePlacedNameTag {
  * How far a displaced tag drops per attempt.
  *
  * DERIVED, not chosen: it is the height of the box a tag reserves, so one
- * attempt is exactly enough to clear the neighbour that displaced it. It was
- * a literal `11` for a 10px face - the halo's top pixel and nothing else -
- * which left a lifted tag's outline painting into the outline above it.
+ * attempt clears a tag on the same baseline, including its outline.
  */
 export const NAME_TAG_LINE_HEIGHT =
   officeScreenLabelLineHeight(OFFICE_LABEL_FONT_PX);

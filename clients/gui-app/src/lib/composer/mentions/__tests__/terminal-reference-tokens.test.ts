@@ -124,10 +124,9 @@ describe("terminal reference tokens", () => {
   });
 
   it("emits attrs the protocol serializer renders as a terminal reference", () => {
-    // The GUI's contextType string and the protocol enum are declared
-    // independently. Pin the seam from both ends: an attachment that drifted
-    // off `ContextType.Terminal` would fall through the serializer's switch to
-    // `default:` and reach the coding agent as a bare label with no terminal id.
+    // The GUI string and protocol enum are independent. A mismatch sends the
+    // serializer down its default path and leaves the agent a label without a
+    // terminal id.
     const attachment = mentionAttachmentFromSuggestion(TERMINAL_ENTRY);
     if (attachment === null) throw new Error("expected a terminal attachment");
     const attrs = mentionAttrsFromAttachment(attachment);

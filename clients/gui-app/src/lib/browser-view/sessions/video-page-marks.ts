@@ -17,7 +17,6 @@ export type PagePicture =
   | { readonly by: "owed" }
   | { readonly by: "named"; readonly rtpTimestamp: number };
 
-/** No host names pictures here: the viewer counts. */
 export const COUNTED_PAGE_PICTURE: PagePicture = { by: "counted" };
 const OWED: PagePicture = { by: "owed" };
 

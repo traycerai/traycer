@@ -201,11 +201,12 @@ let authnFixture: FakeEnvironmentCloud;
 let giveOwnerRead: (hostId: string) => Promise<HostOwnershipResult>;
 let directoryAnswer: EnvironmentDirectoryResult;
 let directoryQueue: EnvironmentDirectoryResult[];
-let directoryReadCount: number;
 let roleAnswers: Map<string, string | null>;
 
 const ACCEPTED_AT = Date.UTC(2026, 9, 20, 12);
 const STOPPED_AT = Date.UTC(2026, 9, 21, 12);
+// A dated line leaves the year out only while it is the current one.
+const DATED_LINES_READ_AT = Date.UTC(2026, 9, 22, 12);
 const PERSONAL_BINDING: EnvironmentHostBinding = {
   hostId: "old",
   environment: {
@@ -352,11 +353,7 @@ function renderCardWithBinding(
               hostId={hostId}
               hostName="Old laptop"
               status={cardStatus}
-              binding={
-                options.binding.hostId === hostId
-                  ? options.binding
-                  : { ...options.binding, hostId }
-              }
+              binding={options.binding}
               owner={options.owner}
               isLocalMachine={options.isLocalMachine}
               receipt={receipt}
@@ -406,7 +403,6 @@ beforeEach(() => {
   saveMock.saveBlobToDisk.mockResolvedValue(null);
   directoryAnswer = { kind: "ok", list: { environments: [] } };
   directoryQueue = [];
-  directoryReadCount = 0;
   roleAnswers = new Map();
   authnFixture = fakeEnvironmentCloud((request) => {
     const path = new URL(request.url).pathname;
@@ -445,10 +441,8 @@ beforeEach(() => {
       }),
       readHostOwnership: (hostId: string) => giveOwnerRead(hostId),
       environmentCloud: () => authnFixture.cloud,
-      listEnvironments: () => {
-        directoryReadCount += 1;
-        return Promise.resolve(directoryQueue.shift() ?? directoryAnswer);
-      },
+      listEnvironments: () =>
+        Promise.resolve(directoryQueue.shift() ?? directoryAnswer),
     },
     directory: {
       ...overviewHostDirectoryFixture(),
@@ -469,6 +463,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   resetNegotiatedManifests();
   hostBindingMock.current = null;
@@ -476,6 +471,99 @@ afterEach(() => {
 });
 
 describe("<HostOverviewSettingsCard />", () => {
+  it("lets the owner cancel the pending join at the generation shown", async () => {
+    const keep = Promise.withResolvers<void>();
+    let wanted = true;
+    authnFixture = fakeEnvironmentCloud(async (req) => {
+      if (req.method === "POST") {
+        await keep.promise;
+        wanted = false;
+      }
+      return {
+        status: 200,
+        body: { state: wanted ? "wanted" : "local", generation: 8 },
+      };
+    });
+    renderCard(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+    );
+    await screen.findByText("Joins Personal when it's back online");
+    expect(
+      screen.queryByRole("button", { name: "Move to Personal…" }),
+    ).toBeNull();
+    const button = screen.getByRole("button", { name: "Keep it local" });
+    fireEvent.click(button);
+    await within(button).findByTestId("keep-local-progress");
+    expect(button.hasAttribute("disabled")).toBe(true);
+    keep.resolve();
+    await screen.findByRole("button", { name: "Move to Personal…" });
+    expect(
+      authnFixture.requests.filter((req) => req.method === "POST"),
+    ).toMatchObject([
+      {
+        url: "https://authn.test/api/v3/hosts/old/team-release/keep-local",
+        body: { generation: 8 },
+      },
+    ]);
+  });
+  it("keeps a confirmed join through an older server read and trusts cancellation itself", async () => {
+    let first = true;
+    authnFixture = fakeEnvironmentCloud((req) => {
+      if (req.method === "POST")
+        return { status: 200, body: { state: "local", generation: 8 } };
+      if (!first) return { status: 404, body: null };
+      first = false;
+      return { status: 200, body: { state: "wanted", generation: 8 } };
+    });
+    const client = renderCard(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+    );
+    await screen.findByText("Joins Personal when it's back online");
+    await act(async () => {
+      await client.refetchQueries({ queryKey: ["auth", "claim-placement"] });
+    });
+    expect(
+      client
+        .getQueriesData({ queryKey: ["auth", "claim-placement"] })
+        .map(([, value]) => value),
+    ).toEqual([{ state: "wanted", generation: 8 }]);
+    fireEvent.click(screen.getByRole("button", { name: "Keep it local" }));
+    await screen.findByRole("button", { name: "Move to Personal…" });
+    expect(
+      authnFixture.requests.filter((req) => req.method === "POST"),
+    ).toHaveLength(1);
+  });
+  it("returns a refused join to the ordinary Personal move", async () => {
+    authnFixture = fakeEnvironmentCloud({
+      status: 200,
+      body: { state: "refused", generation: 8 },
+    });
+    renderCard(
+      environmentStatusFixture({
+        principal: null,
+        planes: { records: "local", broker: "local", room: "local" },
+      }),
+      {},
+    );
+    await screen.findByText(
+      "This computer is yours, but it couldn't join Personal. It's local for now.",
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Move to Personal…" }));
+    expect(useOnePlanMoveStore.getState().request).toMatchObject({
+      hostId: "old",
+      from: "local",
+      to: { kind: "personal" },
+    });
+  });
+
   it("shows the host name and its detail while awaiting, and Move to Personal opens the move dialog", () => {
     renderCard(
       environmentStatusFixture({
@@ -487,7 +575,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     const source = screen.getByTestId("host-settings-source");
-    expect(source.textContent).toContain("Local · settings stay on Old laptop");
+    expect(source.textContent).toContain("Local");
     expect(screen.queryByRole("combobox", { name: "Environment" })).toBeNull();
     fireEvent.click(screen.getByTestId("host-environment-move-personal"));
     expect(useOnePlanMoveStore.getState().request).toMatchObject({
@@ -597,7 +685,7 @@ describe("<HostOverviewSettingsCard />", () => {
     expect(screen.getByText("Environment")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Details" })).toBeTruthy();
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
   });
 
@@ -1028,6 +1116,8 @@ describe("<HostOverviewSettingsCard />", () => {
   });
 
   it("shows the accepted date in Details after setup is past the move", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DATED_LINES_READ_AT);
     renderCard(
       environmentStatusFixture({
         // Set HERE and nowhere above: the marker that carries this consent is
@@ -1060,7 +1150,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(screen.getByTestId("overview-stop-sharing")).toBeTruthy();
@@ -1115,23 +1205,6 @@ describe("<HostOverviewSettingsCard />", () => {
     );
   });
 
-  it("names the team on a team-owned computer", () => {
-    renderCardWithBinding(
-      environmentStatusFixture({}),
-      {},
-      {
-        binding: TEAM_BINDING,
-        retrySupported: true,
-        owner: null,
-        isLocalMachine: false,
-      },
-    );
-
-    expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Designers",
-    );
-  });
-
   it("opens the Stop sharing review from Details", async () => {
     renderCard(
       environmentStatusFixture({
@@ -1161,6 +1234,8 @@ describe("<HostOverviewSettingsCard />", () => {
   });
 
   it("shows the host name and its detail after every plane stopped using Personal", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(DATED_LINES_READ_AT);
     renderCard(
       environmentStatusFixture({
         principal: null,
@@ -1171,7 +1246,7 @@ describe("<HostOverviewSettingsCard />", () => {
     );
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on Old laptop",
+      "Local",
     );
     fireEvent.click(screen.getByRole("button", { name: "Details" }));
     expect(

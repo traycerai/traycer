@@ -12,8 +12,7 @@ import {
  * failure on the far side - and the two are NOT interchangeable: one is fixed
  * by re-dialing or moving off a pin, the other only by reading what the host
  * said. Presenting an answered refusal as an offline machine names a remedy on
- * the wrong box and hides the one fact that could point at a cause, which is
- * the defect the panels' empty states were rewritten to stop making.
+ * the wrong box and hides the one fact that could point at a cause.
  *
  * It lives here rather than in either panel because BOTH the git-diff panel
  * and the file-tree panel read the same bindings call, and two surfaces that

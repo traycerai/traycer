@@ -36,18 +36,14 @@ import {
 /**
  * `chat.subscribe@1.31`: `artifact` on a `tool_call` block and on its
  * `tool_call.completed` event - the manifest an inline `traycer_render_inline`
- * artifact showed. A direct structural clone of `chat-subscribe-mcp-app-freeze.test.ts`
- * for this key, extended with the manifest's own size guards.
+ * artifact showed. Include the manifest's size limits.
  *
  * PROJECTION, not tolerance: every line below `1.31` binds a hand-frozen block
  * and event that do not declare the key, so a frame carrying it parses there
  * with the key gone and everything else intact - on each channel a body
  * reaches a peer on (the tail, a `range` response, `blockDelta`). `1.30`
- * (the html/canvas/file artifact-KIND line) is frozen the same way: it is
- * where `contentBlockSchemaPreHtml` / `openContentBlockSchemaPreHtml`, which
- * used to bind the live `tool_call` schema BY REFERENCE, were repointed to the
- * newly-frozen `toolCallBlockSchemaPreArtifact` so they do not silently gain
- * this key.
+ * allows html, canvas and file kinds but still needs the pre-stamp tool
+ * call schema to keep the artifact key off that line.
  */
 
 const SHA = "c".repeat(64);

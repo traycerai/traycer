@@ -108,91 +108,31 @@ const MULTI_MAJOR_STREAM_REGISTRY = defineVersionedStreamRpcRegistry({
 
 describe("validateVersionedStreamRpcRegistry", () => {
   it("pins the latest minor of every line in hostStreamRpcRegistry", () => {
-    // This branch's three status minors re-minted ABOVE the mainline's
-    // delta-seed minor (@1.3): durability @1.4, promotion @1.5, s5 pass @1.6.
-    // Mainline's own `epic.subscribe` work landed as a new MAJOR (@2.0), so it
-    // does not move this number.
     expect(hostStreamRpcRegistry["epic.subscribe"][1].latestMinor).toBe(6);
-    // The same re-mint rule on the chat line: mainline's @1.9 (Antigravity
-    // anchors and delivery placement) stays frozen as staging shipped it,
-    // provider fallback took @1.10 above it, the shell host on a resume
-    // trigger and the queued managed-command item took @1.11 above that,
-    // draft-image bridging took @1.12, and this branch's auto-mode line
-    // re-minted above THAT at @1.13 - its fourth renumber. The port-forward
-    // surface (the agent's forwards on the snapshot, `portForwardsChanged`,
-    // and the queue item that reports one going `interrupted`) took @1.14.
-    // Host-owned accepted-message delivery took @1.15. The approval card's
-    // judge-reason tier took @1.16. The sender host on `send` /
-    // `editUserMessage` and on the queued prompt item took @1.17. The model-routing
-    // receipt (`providerNotice.receipt`) and the queue's `pausedReason` took @1.18;
-    // the skeleton-resume open claim and retained-prefix count took @1.19.
-    // The Claude-parity surfaces took @1.20. The Command Code harness id took
-    // @1.21 (the released minors froze the row context without it). The
-    // open-harness-id line, which reopens every heard-from harness leaf to a
-    // string, took @1.22. A tool call's `mcpApp` stamp (an MCP App a tool
-    // rendered) took @1.23. The queued prompt's `signInParked` mark took
-    // @1.28. The html / canvas / file artifact operation kinds re-minted
-    // above it at @1.30. A tool call's `artifact` stamp (an inline
-    // `traycer_render_inline` artifact's manifest) took @1.31, canvas
-    // annotations @1.32, and every artifact kind on an accumulated-change
-    // tag @1.33.
-    //
     // RESTATED rather than derived, deliberately: this file is the
     // change-detector for the line set, so deriving it from the registry would
     // assert the registry against itself.
-    // @1.3 adds the optional `readOnly` mark for a body served from a
-    // root-inline fragment; @1.2 remains frozen for older peers. @1.4 adds
-    // the seed coverage receipt, @1.5 the optional chain position, @1.6
-    // the client's minimum published-position request, @1.7 its question for
-    // the records of earlier documents, @1.8 what it placed again of them,
-    // @1.9 the export identity guard and @1.10 records that could not be read.
+    expect(hostStreamRpcRegistry["epic.state.subscribe"][2].latestMinor).toBe(
+      2,
+    );
     expect(hostStreamRpcRegistry["artifact.subscribe"][1].latestMinor).toBe(10);
     expect(hostStreamRpcRegistry["canvas.subscribe"][1].latestMinor).toBe(1);
-    // @1.50 carries the sandbox a tool call created; @1.51 shells on another
-    // host; @1.52 a send's quoted person message; @1.53 a bot's reaction stamp;
-    // @1.54 the requests an agent raises; @1.55 the previous-run retirement hold;
-    // @1.56 the host half of reactions, with no schema of its own; @1.57
-    // external messages and replies; @1.58 connector proposals; @1.59 a send's
-    // next steps; @1.60 held records; @1.61 skill changes; @1.62 trigger proposals;
-    // @1.63 access and publication; @1.64 the revisioned chat history fact;
-    // @1.65 a steer with other settings ends the turn; the active turn names `midTurnSettings`;
-    // @1.66 forwards on any port from 1; @1.67 a Codex chat's goal; @1.68 a waiting trigger card;
-    // @1.69 the delivery's sender, @1.70 a secret request answered by the app's save;
-    // @1.71 a send's `spoken`, and the same mark on a queued prompt;
-    // @1.72 Focused view's own index.
-    // @1.73 a bounded index suffix on the snapshot.
-    // @1.74 a tool call's post, quiet line, answered message and webhook card.
-    // @1.75 the text before the first snapshot.
-    // @1.76 outside activity in the index and reading on replies.
-    // @1.77 opening rows from the owner’s other computers.
-    // @1.78 worker answers on the original arrival.
-    // @1.79 confirms unchanged ranges of a running turn.
-    // @1.80 reads the outcome of an earlier send.
-    // @1.81 carries provider usage.
+    expect(
+      hostStreamRpcRegistry["epic.index.exportSelection"][1].latestMinor,
+    ).toBe(2);
     // @1.82 carries relayed permissions.
-    // @1.83 adds ordered record updates.
-    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(83);
-    // @1.6 added the `viewer` intent on the open request; @1.7 added the
-    // `viewer` client frame; @1.8 added the `viewers` server frame.
+    // @1.84 lets an edit keep its comments.
+    expect(hostStreamRpcRegistry["chat.subscribe"][1].latestMinor).toBe(84);
     expect(hostStreamRpcRegistry["terminal.subscribe"][1].latestMinor).toBe(8);
     expect(hostStreamRpcRegistry["browser.screencast"][2].latestMinor).toBe(17);
     // @1.1 carries the resume cursor that lets a reconnect skip the catch-up.
     expect(hostStreamRpcRegistry["worktree.changed"][1].latestMinor).toBe(1);
-    // @1.10 adds the bot's description and @1.11 the external conversation
-    // of a thread to chat-record rows; @1.12 states each row's transfer
-    // watermark and has every `remove` name the whole chat identity; @1.13
-    // states when each chat's first message was accepted; @1.14 adds positive
-    // evidence of writing without a known time; @1.15 adds the required parent
-    // kind; @1.16 adds `evicted` and the stamp of the list without agents.
     expect(
       hostStreamRpcRegistry["host.chatRecords.subscribe"][1].latestMinor,
     ).toBe(16);
-    // @1.1 adds optional creator attribution to environment-owned chat rows,
-    // @1.2 each row's `publicId`.
     expect(
       hostStreamRpcRegistry["environment.chats.subscribe"][1].latestMinor,
     ).toBe(2);
-    // @1.3 carries `chatTier` on failed-frame chat-turn holders.
     expect(hostStreamRpcRegistry["worktree.deleteByPath"][1].latestMinor).toBe(
       3,
     );
@@ -200,7 +140,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
       hostStreamRpcRegistry["notifications.subscribe"][1].latestMinor,
     ).toBe(2);
     // The host feed's @1.9 carries copy deltas, @1.10 per-severity summaries,
-    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.16 adds `connector.request.ended`, @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
+    // @1.11 `request.opened` and @1.12 `bot.service` and `bot.told`; cloudFeed @1.17 adds `team.computer.claimed`, @1.16 adds `connector.request.ended`, @1.15 adds those two and `connector.approved`, @1.14 adds `setup.image.failed` and `setup.proposal.sent`, @1.13 adds the two task move kinds, @1.12 `a2a.review.pending`, @1.11 `a2a.review.decided`, @1.10 `request.opened`, @1.9
     // collaboration notices, @1.8 its read-only retirement widening and @1.7
     // its feedback-only widening.
     expect(
@@ -209,9 +149,7 @@ describe("validateVersionedStreamRpcRegistry", () => {
     expect(
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1]
         .latestMinor,
-    ).toBe(16);
-    // @1.1 carries the in-flight `opening` list and the session identity;
-    // `simulator.stream` is still on the @1.0 it opened with.
+    ).toBe(17);
     expect(hostStreamRpcRegistry["simulator.sessions"][1].latestMinor).toBe(1);
     expect(hostStreamRpcRegistry["simulator.stream"][1].latestMinor).toBe(0);
   });
@@ -513,20 +451,9 @@ describe("stream compatibility", () => {
     expect(fromLegacySide).toEqual({ ok: true });
   });
 
-  /**
-   * A retained MAJOR is not a retained released contract.
-   *
-   * This is the negative twin of the test above. Same shape - a multi-major
-   * side meeting a frozen peer pinned at `1.0` - except the retained major-1
-   * line has DELETED its `v1.0` registration while keeping the line alive at
-   * `1.1`. `highestSharedMajor` still answers 1, so before this guard both
-   * release oracles went green while the runtime rejected that peer at
-   * subscribe time: the handshake selects a concrete `{major, minor}`, and
-   * `1.0` was no longer installed to select.
-   *
-   * That gap is the whole reason the oracles exist, so it has to fail HERE,
-   * loudly, at the layer that is supposed to catch it before release.
-   */
+  // highestSharedMajor still returns 1 without a v1.0 registration.
+  // Both release checks must reject the gap before a peer pinned to 1.0
+  // fails at subscribe time, when the handshake selects a concrete minor.
   it("refuses a peer pinned to a released minor the retained major line no longer installs", () => {
     const registryMissingV10 = defineVersionedStreamRpcRegistry({
       "handshake.subscribe": {
@@ -633,11 +560,8 @@ describe("stream compatibility", () => {
     ]);
   });
 
-  // Regression guard for the release-v1.1.0 RC incident: chat.subscribe
-  // bumped to a new major (dropping the v1.0 registration entirely) and broke
-  // every host still running host-v1.0.0. Fixed by keeping chat.subscribe on
-  // major 1 and shipping the background-items controls as additive minors, so a
-  // current app must still bridge to a host that only advertises 1.0.
+  // Keep chat.subscribe's background controls additive on major 1 so
+  // host-v1.0.0 can still connect with chat.subscribe@1.0.
   it("bridges chat.subscribe@1.3 to a host still on chat.subscribe@1.0 (host-v1.0.0)", () => {
     const currentManifest = buildStreamManifest(
       hostStreamRpcRegistry,
@@ -656,10 +580,8 @@ describe("stream compatibility", () => {
     );
     expect(fullConnection.ok).toBe(true);
 
-    // Mirrored host-role check: host-v1.0.0 itself, running this same check
-    // from its own (older) side against a 1.2 client's manifest, must reach the
-    // same verdict - the host's own subscribe-time compatibility gate runs with
-    // `selfRole: "host"`, not "client".
+    // The host's subscribe-time gate checks compatibility as `host`.
+    // Both sides must agree.
     const fullConnectionAsHost = checkStreamCompatibility(
       hostStreamRpcRegistry,
       hostV100Manifest,

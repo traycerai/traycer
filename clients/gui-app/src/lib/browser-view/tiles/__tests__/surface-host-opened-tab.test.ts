@@ -161,16 +161,8 @@ describe("hostOpenedTabSuppressReason", () => {
     expect(isEpicSurfaceVisible(EPIC)).toBe(false);
   });
 
-  // transcript-record-fingerprint-memo Fix 2, must-NOT-change control: this
-  // set is surface PLACEMENT within this renderer, not "is the epic on
-  // screen", and stays that way even though `epic-parking.ts` and
-  // `cross-window-epic-visibility.ts` now fold window visibility into their
-  // OWN checks. If someone later "simplifies" that by folding document
-  // visibility into THIS set instead, a placed pane in a minimized/backgrounded
-  // window would report itself hidden here too, and an agent-opened browser
-  // tab would silently never surface as a PiP float - it would just never
-  // appear, where today it is waiting as a float once the user restores the
-  // window.
+  // Keep pane placement while minimized. A suppressed PiP counts as handled,
+  // so hiding the pane here would lose the float even after restore.
   it("does not fold document (window) visibility into surface placement, so a placed pane in a hidden document still arms the PiP float", () => {
     const originalVisibilityState = document.visibilityState;
     const viewTabId = "view-doc-hidden-control";
@@ -196,8 +188,7 @@ describe("hostOpenedTabSuppressReason", () => {
         'folding document visibility into the shared placement set would return "pip-epic-hidden" here and silently drop an agent-opened PiP tab while the window is merely minimized',
       ).not.toBe("pip-epic-hidden");
     } finally {
-      // In `finally`, so a failed assertion above cannot leave the placement
-      // standing for a later test that expects the epic hidden.
+      // Clear placement even if the assertion fails so later tests start hidden.
       setEpicSurfaceVisibility(EPIC, viewTabId, false);
       Object.defineProperty(document, "visibilityState", {
         configurable: true,
@@ -333,7 +324,6 @@ describe("surfaceHostOpenedTab", () => {
 
     surface({ source: "agent" });
 
-    // Grouped beside its sibling rather than splitting off a browser pane.
     expect(panes()).toHaveLength(1);
     expect(panes()[0]?.id).toBe(paneId);
     expect(tileCount()).toBe(2);
@@ -345,8 +335,7 @@ describe("surfaceHostOpenedTab", () => {
 
     surface({ source: "agent" });
 
-    // The pane opener is a split someone already made, so the browser tab
-    // replaces the blank rather than adding a second pane beside it.
+    // The blank pane already represents a user split.
     expect(panes()).toHaveLength(1);
     expect(panes()[0]?.id).toBe(paneId);
     expect(tileCount()).toBe(1);

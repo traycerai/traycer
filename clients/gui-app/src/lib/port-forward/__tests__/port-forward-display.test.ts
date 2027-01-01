@@ -118,9 +118,6 @@ describe("keyedPortForwardEventsNewestFirst", () => {
     expect(keyByEvent.get(second)).toBe(
       after.find((k) => k.event === second)?.key,
     );
-    // Falsification: swapping the occurrence count to count from the newest
-    // end (or reversing before assigning) would change `first`'s or
-    // `second`'s key here even though neither event moved in the input.
     const afterKeys = after.map((k) => k.key);
     expect(new Set(afterKeys).size).toBe(3);
   });

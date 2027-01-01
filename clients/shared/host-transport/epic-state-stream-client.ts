@@ -52,11 +52,13 @@ import {
   epicStateSubscribeServerFrameSchemaV111,
   epicStateSubscribeServerFrameSchemaV20,
   epicStateSubscribeServerFrameSchemaV21,
+  epicStateSubscribeServerFrameSchemaV22,
   epicStateSubscribeV10,
   epicStateSubscribeV20,
   epicStateSubscribeV21,
   type EpicStateLaneCursorV20,
   type EpicStateSubscribeServerFrameV21,
+  type EpicStateSubscribeServerFrameV22,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import type { EpicArtifactPair } from "@traycer/protocol/host/epic/artifact-pair";
 import type { EpicLaneCursor } from "@traycer/protocol/host/epic/lane-cursor";
@@ -80,6 +82,7 @@ export interface EpicStateTaskSelection {
 const STATE_V2_FRAMES_BY_MINOR = [
   epicStateSubscribeServerFrameSchemaV20,
   epicStateSubscribeServerFrameSchemaV21,
+  epicStateSubscribeServerFrameSchemaV22,
 ] as const;
 
 const STATE_V1_FRAMES_BY_MINOR = [
@@ -132,7 +135,9 @@ export interface EpicStateStreamCallbacks {
    * a snapshot would have to claim a `basis` that is not true.
    */
   readonly onTrustChanged: (frame: EpicStateTrustChangedFrame) => void;
-  readonly onV2Frame?: (frame: EpicStateSubscribeServerFrameV21) => void;
+  readonly onV2Frame?: (
+    frame: EpicStateSubscribeServerFrameV21 | EpicStateSubscribeServerFrameV22,
+  ) => void;
   readonly onNegotiatedMajor?: (major: number | null) => void;
   readonly onRedeclare?: () => void;
   readonly onConnectionStatus: StatusChangeHandler;
@@ -279,9 +284,8 @@ export class EpicStateStreamClient {
       return;
     }
     if (version?.major !== 1) return;
-    // `@1.8` first: it accepts a cancelled status and preserves markdown body
-    // metadata and whole comment anchors. Trying an older schema first can
-    // reject new values or silently strip metadata.
+    // Only legacy parsing tries the newest schema first. Older schemas
+    // can reject cancelled status or strip markdown metadata and anchors.
     const parsed =
       this.requiredVersion === undefined
         ? parseLegacyStateFrame(envelope)

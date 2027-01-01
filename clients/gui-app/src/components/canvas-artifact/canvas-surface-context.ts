@@ -16,7 +16,6 @@ export interface CanvasArtifactFixture {
 export const FixtureContext = createContext<CanvasArtifactFixture | null>(null);
 /** Dev proof and tests bind the same editor without acquiring a live task lease. */
 export const CanvasArtifactFixtureProvider = FixtureContext.Provider;
-/** The frame-message track can install board link, error and hit-test handlers. */
 export const CanvasFrameEventsContext = createContext<CanvasFrameEvents | null>(
   null,
 );

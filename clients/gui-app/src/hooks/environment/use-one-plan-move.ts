@@ -1,3 +1,8 @@
+import {
+  afterPlacement,
+  retirePlacementRead,
+} from "@/lib/query/placement-read";
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useCallback, useEffect } from "react";
 import {
   queryOptions,
@@ -29,7 +34,10 @@ import type {
   EnvironmentMoveExecuteResponse,
   EnvironmentMoveProfileSignInChoice,
 } from "@traycer/protocol/host/environment/move-contracts";
-import type { EnvironmentMoveProfileResult } from "@traycer/protocol/host/environment-schemas";
+import type {
+  EnvironmentStatusResponseV14,
+  EnvironmentMoveProfileResult,
+} from "@traycer/protocol/host/environment-schemas";
 import { resolveHostName } from "@/components/settings/host-scope/host-scope-model";
 import type { HostScopeStatus } from "@/components/settings/host-scope/host-scope-status";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -44,6 +52,7 @@ import {
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
+import { useEnvironmentStatusQuery } from "@/hooks/environment/use-environment-status-lifecycle";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { requestFleetRefresh } from "@/lib/host/fleet-refresh";
@@ -168,13 +177,7 @@ export interface OnePlanMoveReading {
   readonly target: OnePlanMoveTarget;
 }
 
-/**
- * authn's plan for this move (`move-plan`), from the host's own snapshot
- * (`live`) or from the team's stored settings (`stored`). Read afresh per
- * opening and never refetched on its own: the review shows this one answer
- * until Confirm finds it stale.
- */
-export function useOnePlanMovePlanQuery(args: {
+interface PlanRead {
   readonly hostId: string;
   readonly client: HostClient<HostRpcRegistry> | null;
   readonly direction: MoveDirection;
@@ -182,9 +185,54 @@ export function useOnePlanMovePlanQuery(args: {
   readonly source: "live" | "stored";
   readonly isThisHost: boolean;
   readonly opening: number;
-  readonly enabled: boolean;
-}): UseQueryResult<OnePlanMoveReading> {
+  readonly reviewing: boolean;
+}
+
+// First start's applying stage waits for its first received snapshot. Older
+// hosts can keep reporting that stage after the store has finished the work.
+export function setupFinishedApplying(
+  status: EnvironmentStatusResponseV14,
+): boolean {
+  return (
+    status.setup?.stage === "applying" &&
+    status.setup.state === "running" &&
+    status.moveDestination === null &&
+    (status.move === null || status.move.state === "done") &&
+    status.pendingUploads.length === 0 &&
+    status.receivedRevision !== null &&
+    status.desiredRevision === status.receivedRevision &&
+    status.appliedRevision === status.receivedRevision &&
+    status.items.every((item) => item.status !== "pending")
+  );
+}
+
+function useSourceSetup(args: PlanRead) {
+  const { hostId, client, source } = args;
+  const supported = useHostMethodSupport(hostId, "environment.status");
+  const status = useEnvironmentStatusQuery(hostId, {
+    client,
+    options: {
+      enabled: args.reviewing && source === "live" && supported === true,
+      poll: true,
+    },
+  });
+  const liveStatus = status.isEnabled && status.isSuccess ? status.data : null;
+  const applying =
+    status.isEnabled &&
+    (status.isLoading ||
+      (liveStatus?.setup?.state === "running" &&
+        !setupFinishedApplying(liveStatus)));
+  return { liveStatus, applying };
+}
+
+/**
+ * authn's plan for this move (`move-plan`), from the host's own snapshot
+ * (`live`) or from the team's stored settings (`stored`). A live source can
+ * still be applying its previous move when this review opens.
+ */
+export function useOnePlanMovePlanQuery(args: PlanRead) {
   const { hostId, client, direction, targetTeamId, source, isThisHost } = args;
+  const { liveStatus, applying } = useSourceSetup(args);
   const cloud = useEnvironmentCloud();
   const viewerId = useCloudChatViewerId();
   const authorized = useAuthStore((state) =>
@@ -215,7 +263,7 @@ export function useOnePlanMovePlanQuery(args: {
       retry: false,
     },
   });
-  return useQuery(
+  const planQuery = useQuery(
     // The key names the viewer and the exact host read for this opening.
     // eslint-disable-next-line @tanstack/query/exhaustive-deps
     queryOptions<OnePlanMoveReading>({
@@ -254,8 +302,11 @@ export function useOnePlanMovePlanQuery(args: {
           target,
         };
       },
-      enabled:
-        args.enabled &&
+      // A status transition must never retry a failed plan. Its explicit
+      // stale/error handlers own the next read.
+      enabled: (query) =>
+        query.state.status !== "error" &&
+        !applying &&
         cloud !== null &&
         viewerId.length > 0 &&
         authorized &&
@@ -267,6 +318,63 @@ export function useOnePlanMovePlanQuery(args: {
       refetchOnReconnect: false,
     }),
   );
+  const checking = useReviewSnapshot({
+    client: source === "live" ? client : null,
+    queryKey,
+    planQuery,
+    status: applying ? null : liveStatus,
+  });
+  const loading = applying || checking;
+  return {
+    planQuery,
+    loading: planQuery.isPending || loading,
+    reviewReady:
+      planQuery.isSuccess && planQuery.fetchStatus === "idle" && !loading,
+  };
+}
+
+function useReviewSnapshot(input: {
+  readonly client: HostClient<HostRpcRegistry> | null;
+  readonly queryKey: readonly unknown[];
+  readonly planQuery: UseQueryResult<OnePlanMoveReading>;
+  readonly status: EnvironmentStatusResponseV14 | null;
+}): boolean {
+  const { client, queryKey, planQuery, status: liveStatus } = input;
+  // Sample again after planning and when the source applies another
+  // revision. A status poll with identical revisions costs no snapshot.
+  const snapshot = planQuery.data?.target.sourceSnapshot;
+  const check = useHostQuery<HostRpcRegistry, "host.effectiveSettings.read">({
+    client,
+    method: "host.effectiveSettings.read",
+    params: {},
+    cacheKeyIdentity: [
+      ...queryKey,
+      "review",
+      planQuery.data?.plan.planId,
+      liveStatus?.sharingGeneration,
+      liveStatus?.receivedRevision,
+      liveStatus?.appliedRevision,
+      liveStatus?.setup?.state,
+    ],
+    options: {
+      enabled:
+        liveStatus !== null &&
+        !!snapshot &&
+        planQuery.isSuccess &&
+        !planQuery.isFetching,
+      gcTime: 0,
+      retry: false,
+    },
+  });
+  const sourceChanged =
+    check.isEnabled &&
+    check.isSuccess &&
+    check.data.snapshotHash !== snapshot?.snapshotHash;
+  const reread = planQuery.refetch;
+  useEffect(() => {
+    if (sourceChanged) void reread({ cancelRefetch: false });
+  }, [sourceChanged, reread]);
+  return (check.isEnabled && check.isLoading) || sourceChanged;
 }
 
 function refreshMoveOverrides(
@@ -278,9 +386,11 @@ function refreshMoveOverrides(
     if (id === null) continue;
     const queryKey = hostOverrideQueryKeys.environment(id);
     // Invalidation alone can join a first read started before the commit.
-    void queries
-      .cancelQueries({ queryKey })
-      .then(() => queries.invalidateQueries({ queryKey }));
+    for (const query of queries.getQueryCache().findAll({ queryKey })) {
+      void afterPlacement(query, () =>
+        queries.invalidateQueries({ queryKey: query.queryKey, exact: true }),
+      );
+    }
   }
 }
 
@@ -288,7 +398,11 @@ function refreshMoveOverrides(
  * A fresh closed verdict can retire a move on its own. Following a commit
  * also needs settled placement.
  */
-export function useMoveVerdict(move: OnePlanMoveIntent, userId: string) {
+export function useMoveVerdict(
+  move: OnePlanMoveIntent,
+  userId: string,
+  enabled: boolean,
+) {
   const cloud = useEnvironmentCloud();
   const queries = useQueryClient();
   const receipt = useQuery(
@@ -297,7 +411,7 @@ export function useMoveVerdict(move: OnePlanMoveIntent, userId: string) {
     queryOptions<OnePlanMoveVerdict>({
       queryKey: onePlanMoveKeys.verdict(userId, move.hostId, move.acceptanceId),
       meta: signInReadMeta(userId, null),
-      enabled: cloud !== null,
+      enabled: enabled && cloud !== null,
       queryFn: async () =>
         cloud === null
           ? { kind: "waiting" }
@@ -324,6 +438,7 @@ export function useMoveVerdict(move: OnePlanMoveIntent, userId: string) {
 }
 
 export interface OnePlanMoveConfirm {
+  readonly attemptId: string;
   readonly isCurrent: () => boolean;
   readonly onDispatch: (acceptanceId: string) => boolean;
   readonly reading: OnePlanMoveReading;
@@ -428,9 +543,9 @@ export function useOnePlanMoveConfirmMutation(args: {
     OnePlanMoveConfirm,
     ConfirmPress
   >(
-    () => ({
+    ({ attemptId }) => ({
       cloud: source === null ? null : source(),
-      attemptId: crypto.randomUUID(),
+      attemptId,
     }),
     {
       mutationKey: onePlanMoveKeys.confirm(),
@@ -549,9 +664,12 @@ async function resolveAmbiguousClaimAcceptance(input: {
     }
   }
   if (!cloud.onOriginSignIn()) return { kind: "conflict" };
-  await queryClient.cancelQueries(
-    { predicate: isPlacementCacheQuery },
-    { revert: true },
+  await Promise.all(
+    queryClient
+      .getQueryCache()
+      .findAll({ predicate: isPlacementCacheQuery })
+      .map(retirePlacementRead)
+      .filter((drain) => drain !== undefined),
   );
   const placementFence = new Map<string, PlacementQueryBaseline>();
   for (const query of queryClient.getQueryCache().getAll()) {
@@ -639,7 +757,7 @@ function useRefreshAfterMove(): (hostId: string) => void {
   return useCallback(
     (hostId: string) => {
       noteHostMembershipChanged(hostId);
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       void queryClient.invalidateQueries({
@@ -650,8 +768,6 @@ function useRefreshAfterMove(): (hostId: string) => void {
           queryKey: hostEnvironmentBindingQueryKey(hostId, userId),
         });
       void invalidateEnvironmentReads(queryClient, [
-        "environment.list",
-        "environment.host.list",
         "host.effectiveSettings.read",
       ]);
       refreshComputerPlacementReads(queryClient, hostId);

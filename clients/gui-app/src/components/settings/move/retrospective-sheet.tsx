@@ -1,10 +1,6 @@
-/**
- * Past-tense inventory of what an earlier version already shared. Closing
- * records no consent; `Got it` records acknowledgement. Shown and
- * acknowledged are two timestamps, written by the parent through
- * `environment.review.record`; shown is recorded once the inventory it shows
- * has loaded, never for a sheet still loading.
- */
+// Record shown once the inventory loads and acknowledged only on `Got it`.
+// Closing gives no consent. The parent writes both via
+// `environment.review.record`.
 import { useEffect, useRef, type ReactNode } from "react";
 import {
   RETROSPECTIVE_APPLIED_ON,
@@ -81,17 +77,9 @@ export function RetrospectiveSheet(props: {
   readonly onOpenChange: (open: boolean) => void;
   readonly onShown: () => void;
   readonly onAcknowledged: () => void;
-  /**
-   * `Move to Personal` under what is still on this computer; `null` hides it
-   * on a computer that runs a team's settings, which has nothing of the
-   * person's to move. The list stays.
-   */
+  // Team-owned computers keep the list but have no personal settings to move.
   readonly onMoveToPersonal: (() => void) | null;
-  /**
-   * `Stop using Personal on this computer`; `null` hides it, once the
-   * computer has stopped (or its planes cannot say it still shares), leaving
-   * `Got it` alone.
-   */
+  // Hide Stop unless the planes still indicate sharing.
   readonly onStopSharing: (() => void) | null;
 }): ReactNode {
   const { open, inventoryReady, onShown } = props;
@@ -249,11 +237,8 @@ function SharedInUseList(props: {
   );
 }
 
-/**
- * A link to the page an item lives on. The sheet is mounted app-wide and
- * outlives navigation, so the link closes it first: the page it opens is
- * otherwise left under the sheet.
- */
+// Close first. This app-wide sheet survives navigation and would cover the
+// destination.
 function SharedInUseLink(props: {
   readonly item: SharedInUseItem;
   readonly onClose: () => void;

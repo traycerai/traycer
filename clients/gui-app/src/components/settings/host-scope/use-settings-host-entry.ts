@@ -57,6 +57,7 @@ type HostEntryOutcome =
   | { readonly kind: "abandon"; readonly hostId: string };
 
 interface HostEntryReads {
+  readonly placedOutsidePersonal: (hostId: string) => boolean;
   /** A read of the host's configuration, or of who runs it, failed. */
   readonly failed: boolean;
   /**
@@ -201,6 +202,15 @@ export function useHostEntryResolution(
   };
   const unplaced = place.member === undefined && !place.awaited;
   return {
+    placedOutsidePersonal: (hostId) => {
+      // The picker can also give a silent computer a Local row.
+      const answer = status.statuses.get(hostId);
+      return (
+        !!answer &&
+        (answer.principal?.kind === "team" ||
+          status.picker.localRows.some((row) => row.hostId === hostId))
+      );
+    },
     retryStatus: own.state === "failed" && unplaced ? retry : null,
     failed: refusal === "failed" || (!own.unread && place.failed),
     retry,

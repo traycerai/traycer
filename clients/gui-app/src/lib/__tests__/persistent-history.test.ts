@@ -71,11 +71,6 @@ function readPersisted(windowId: string): PersistedSnapshot | null {
   return { entries, index };
 }
 
-/**
- * Builds a stack on a fresh window via real navigation. The shell override seeds
- * the first entry; each `push` appends one. Returns the branded history with the
- * cursor at the last entry.
- */
 function seedStack(
   windowId: string,
   entries: ReadonlyArray<string>,
@@ -144,6 +139,33 @@ describe("createPersistentMemoryHistory", () => {
     });
   });
 
+  it("moves saved old task addresses to /task, keeping the cursor and leaving filters for their account", () => {
+    const filtered = "/epics?historyQuery=private";
+    window.localStorage.setItem(
+      storageKey("window-a"),
+      JSON.stringify({
+        entries: [
+          "/epics/epic-a/tab-a?focusArtifactId=a",
+          filtered,
+          "/epics/epic-b/tab-b",
+        ],
+        index: 2,
+        account: "account-a",
+      }),
+    );
+
+    const history = createPersistentMemoryHistory(null, "window-a");
+
+    expect(controllerOf(history).getEntries()).toEqual([
+      "/task/epic-a/tab-a?focusArtifactId=a",
+      "/epics",
+      "/task/epic-b/tab-b",
+    ]);
+    expect(controllerOf(history).getIndex()).toBe(2);
+    // No account is bound yet, so the stack on disk, filters and all, waits.
+    expect(readPersisted("window-a")?.entries).toContain(filtered);
+  });
+
   it("keeps search from a newly arriving shell History link", () => {
     const externalHref =
       "/epics?historyQuery=shared-link&historyScope=messages&campaign=keep#incoming";
@@ -160,7 +182,7 @@ describe("createPersistentMemoryHistory", () => {
   it("treats bare landing as an explicit shell override", () => {
     window.localStorage.setItem(
       storageKey("window-a"),
-      JSON.stringify({ entries: ["/epics/epic-a/tab-a"], index: 0 }),
+      JSON.stringify({ entries: ["/task/epic-a/tab-a"], index: 0 }),
     );
 
     const history = createPersistentMemoryHistory("/", "window-a");
@@ -171,36 +193,36 @@ describe("createPersistentMemoryHistory", () => {
   it("keeps explicit epic initial routes as shell overrides", () => {
     window.localStorage.setItem(
       storageKey("window-a"),
-      JSON.stringify({ entries: ["/epics/epic-a/tab-a"], index: 0 }),
+      JSON.stringify({ entries: ["/task/epic-a/tab-a"], index: 0 }),
     );
 
     const history = createPersistentMemoryHistory(
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
       "window-a",
     );
 
-    expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+    expect(history.location.pathname).toBe("/task/epic-b/tab-b");
   });
 
   it("restores remembered history for the current window when no shell route is provided", () => {
     window.localStorage.setItem(
       storageKey("window-a"),
-      JSON.stringify({ entries: ["/epics/epic-a/tab-a"], index: 0 }),
+      JSON.stringify({ entries: ["/task/epic-a/tab-a"], index: 0 }),
     );
     window.localStorage.setItem(
       storageKey("window-b"),
-      JSON.stringify({ entries: ["/epics/epic-b/tab-b"], index: 0 }),
+      JSON.stringify({ entries: ["/task/epic-b/tab-b"], index: 0 }),
     );
 
     const history = createPersistentMemoryHistory(null, "window-b");
 
-    expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+    expect(history.location.pathname).toBe("/task/epic-b/tab-b");
   });
 
   it("does not read global remembered history when the window id is unavailable", () => {
     window.localStorage.setItem(
       "traycer-gui-app:last-route",
-      JSON.stringify({ entries: ["/epics/epic-a/tab-a"], index: 0 }),
+      JSON.stringify({ entries: ["/task/epic-a/tab-a"], index: 0 }),
     );
 
     const history = createPersistentMemoryHistory(null, null);
@@ -210,7 +232,7 @@ describe("createPersistentMemoryHistory", () => {
 
   it("uses explicit shell routes only once so reload keeps the current draft route", () => {
     const firstBoot = createPersistentMemoryHistory(
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "window-a",
     );
     firstBoot.push("/draft/draft-a", {
@@ -220,7 +242,7 @@ describe("createPersistentMemoryHistory", () => {
     });
 
     const reload = createPersistentMemoryHistory(
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "window-a",
     );
 
@@ -232,7 +254,7 @@ describe("createPersistentMemoryHistory", () => {
       "/draft/draft-a",
       "window-a",
     );
-    firstBoot.push("/epics/epic-a/tab-a", {
+    firstBoot.push("/task/epic-a/tab-a", {
       __TSR_index: 1,
       key: "epic-a",
       __TSR_key: "epic-a",
@@ -240,7 +262,7 @@ describe("createPersistentMemoryHistory", () => {
 
     const reload = createPersistentMemoryHistory("/draft/draft-a", "window-a");
 
-    expect(reload.location.pathname).toBe("/epics/epic-a/tab-a");
+    expect(reload.location.pathname).toBe("/task/epic-a/tab-a");
   });
 
   it("uses explicit landing routes only once so reload keeps later navigation", () => {
@@ -300,18 +322,15 @@ describe("createPersistentMemoryHistory", () => {
   });
 
   it("preserves the full remembered stack and cursor on a cold restore whose shell override matches the current entry", () => {
-    // Simulates the Bug 2 cold restore: a full quit wiped sessionStorage (so the
-    // consumed-marker is absent and the override applies), and main derives the
-    // initial route from the SAME snapshot the stack was persisted under - so the
-    // override equals the persisted current entry. The deep back/forward history
-    // must survive rather than collapse to a single entry.
+    // Quitting clears the session marker. Main derives the override from
+    // the saved snapshot, so matching it must preserve the whole stack.
     const entries = [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
       "/draft/draft-a",
-      "/epics/epic-c/tab-c",
+      "/task/epic-c/tab-c",
       "/draft/draft-b",
-      "/epics/epic-d/tab-d",
+      "/task/epic-d/tab-d",
       "/draft/552a2b55",
     ];
     window.localStorage.setItem(
@@ -332,18 +351,14 @@ describe("createPersistentMemoryHistory", () => {
   });
 
   it("appends the shell override and truncates forward history when it differs from the current entry", () => {
-    // Cursor sits back-deep in the stack; the override is a route not equal to
-    // the current entry. It is treated like a fresh navigation: forward entries
-    // are dropped, the override is appended, and back history up to the previous
-    // current entry survives.
     window.localStorage.setItem(
       storageKey("window-a"),
       JSON.stringify({
         entries: [
-          "/epics/epic-a/tab-a",
-          "/epics/epic-b/tab-b",
-          "/epics/epic-c/tab-c",
-          "/epics/epic-d/tab-d",
+          "/task/epic-a/tab-a",
+          "/task/epic-b/tab-b",
+          "/task/epic-c/tab-c",
+          "/task/epic-d/tab-d",
         ],
         index: 1,
       }),
@@ -353,8 +368,8 @@ describe("createPersistentMemoryHistory", () => {
     const controller = controllerOf(history);
 
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
       "/draft/draft-z",
     ]);
     expect(controller.getIndex()).toBe(2);
@@ -362,12 +377,9 @@ describe("createPersistentMemoryHistory", () => {
   });
 
   it("caps an oversized remembered stack around the cursor when the override matches the current entry", () => {
-    // A legacy/oversized persisted stack (200 entries) whose cursor is the tail.
-    // The matching override keeps the full stack, then `capStackInPlace` bounds
-    // it to MAX_ENTRIES around the cursor without dropping the current entry.
     const oversized = Array.from(
       { length: 200 },
-      (_unused, i) => `/epics/epic-${i}/tab-${i}`,
+      (_unused, i) => `/task/epic-${i}/tab-${i}`,
     );
     const current = oversized[oversized.length - 1];
     window.localStorage.setItem(
@@ -385,51 +397,44 @@ describe("createPersistentMemoryHistory", () => {
 
   it("seeds the override alone on a fresh window with nothing remembered", () => {
     const history = createPersistentMemoryHistory(
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "window-a",
     );
     const controller = controllerOf(history);
 
-    expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+    expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
     expect(controller.getIndex()).toBe(0);
   });
 
-  // The mobile app's whole persistence contract, stated as behavior rather than
-  // as trust in the two null-window early returns that implement it. A refusal
-  // is easy to relax by accident - a default window id, a "harmless" per-install
-  // key - and nothing else in this file would notice.
+  // A default window id or per-install key would persist mobile history.
   describe("a null window is the session-scoped mobile stack", () => {
     it("writes nothing while the session navigates", () => {
       const history = createPersistentMemoryHistory(null, null);
-      history.push("/epics/epic-a/tab-a");
+      history.push("/task/epic-a/tab-a");
       history.push("/settings/general");
       history.push("/history");
 
       const controller = controllerOf(history);
-      // The stack is REAL - this is not passing because nothing happened.
       expect(controller.getIndex()).toBe(3);
       expect(controller.getEntries()).toEqual([
         "/",
-        "/epics/epic-a/tab-a",
+        "/task/epic-a/tab-a",
         "/settings/general",
         "/history",
       ]);
-      // Not "no last-route key" - NO key. A write under any name is a write
-      // that a later cold start could learn to read.
+      // Any storage key could leak history across launches.
       expect(window.localStorage.length).toBe(0);
       expect(window.sessionStorage.length).toBe(0);
     });
 
     it("starts the next launch with nothing behind it", () => {
       const first = createPersistentMemoryHistory(null, null);
-      first.push("/epics/epic-a/tab-a");
+      first.push("/task/epic-a/tab-a");
       first.push("/settings/general");
       expect(controllerOf(first).getIndex()).toBe(2);
 
-      // A cold launch: the shell builds a second history from the same
-      // arguments. It must not inherit the first one's stack - a restored one
-      // would hand the launch's first back swipe a surface from the last
-      // sitting.
+      // A cold launch without a window ID needs a fresh stack so the first
+      // back swipe can't open a previous session.
       const next = createPersistentMemoryHistory(null, null);
       const controller = controllerOf(next);
 
@@ -439,15 +444,13 @@ describe("createPersistentMemoryHistory", () => {
       expect(next.canGoBack()).toBe(false);
     });
 
-    // The contrast that makes the two cases above mean something: the SAME
-    // constructor, one argument different, does remember.
     it("still restores a window that has an id", () => {
       const first = createPersistentMemoryHistory(null, "window-a");
-      first.push("/epics/epic-a/tab-a");
+      first.push("/task/epic-a/tab-a");
 
       const next = createPersistentMemoryHistory(null, "window-a");
 
-      expect(next.location.pathname).toBe("/epics/epic-a/tab-a");
+      expect(next.location.pathname).toBe("/task/epic-a/tab-a");
     });
   });
 });
@@ -455,7 +458,7 @@ describe("createPersistentMemoryHistory", () => {
 describe("getHistoryController", () => {
   it("brands persistent histories and exposes a controller", () => {
     const history = createPersistentMemoryHistory(
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "window-a",
     );
 
@@ -472,25 +475,25 @@ describe("getHistoryController", () => {
 describe("PersistentHistoryController", () => {
   it("reports the live stack and cursor", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/draft-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/draft-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
     ]);
     expect(controller.getIndex()).toBe(2);
   });
 
   it("derives canGoBack/canGoForward from the cursor over the stack", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
-      "/epics/epic-c/tab-c",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
+      "/task/epic-c/tab-c",
     ]);
     const controller = controllerOf(history);
 
@@ -508,9 +511,9 @@ describe("PersistentHistoryController", () => {
 
   it("keeps the current entry's identity when a prune collapses it into an earlier duplicate", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/dead-draft",
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
     ]);
     const controller = controllerOf(history);
     const currentKey = readEntryKeyOf(history.location.state);
@@ -518,20 +521,17 @@ describe("PersistentHistoryController", () => {
     const changed = controller.prune((href) => href === "/draft/dead-draft");
 
     expect(changed).toBe(true);
-    expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+    expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
     expect(controller.getIndex()).toBe(0);
-    // The prune is load-free, so the router's cached location keeps carrying
-    // the CURRENT entry's key. The collapsed survivor must carry the same one
-    // - a survivor wearing the earlier duplicate's key would strand everything
-    // filed against the cached identity.
+    // Pruning skips a load, so keep the current key the router cached.
     expect(controller.getEntryKeys()).toEqual([currentKey]);
   });
 
   it("prunes dead non-current entries and remaps the cursor", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/dead-draft",
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
@@ -539,25 +539,25 @@ describe("PersistentHistoryController", () => {
 
     expect(changed).toBe(true);
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
     ]);
     expect(controller.getIndex()).toBe(1);
-    expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+    expect(history.location.pathname).toBe("/task/epic-b/tab-b");
   });
 
   it("never prunes the current entry, even when it is dead", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
-    // Current is `/epics/epic-b/tab-b`; predicate marks every entry dead.
+    // Current is `/task/epic-b/tab-b`; predicate marks every entry dead.
     const changed = controller.prune(() => true);
 
     expect(changed).toBe(true);
-    expect(controller.getEntries()).toEqual(["/epics/epic-b/tab-b"]);
+    expect(controller.getEntries()).toEqual(["/task/epic-b/tab-b"]);
     expect(controller.getIndex()).toBe(0);
     expect(controller.canGoBack()).toBe(false);
     expect(controller.canGoForward()).toBe(false);
@@ -565,8 +565,8 @@ describe("PersistentHistoryController", () => {
 
   it("returns false and changes nothing when no entry is dead", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
@@ -574,101 +574,97 @@ describe("PersistentHistoryController", () => {
 
     expect(changed).toBe(false);
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
     ]);
     expect(controller.getIndex()).toBe(1);
   });
 
   it("re-stamps __TSR_index contiguously so later go(n) lands correctly", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/dead-1",
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
       "/draft/dead-2",
-      "/epics/epic-c/tab-c",
+      "/task/epic-c/tab-c",
     ]);
     const controller = controllerOf(history);
 
     controller.prune((href) => href.startsWith("/draft/dead"));
 
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
-      "/epics/epic-c/tab-c",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
+      "/task/epic-c/tab-c",
     ]);
     expect(controller.getIndex()).toBe(2);
 
-    // `prune` is load-free, so it does not refresh the history's cached
-    // `location` (only a real `notify` does). The re-stamped, contiguous
-    // `__TSR_index` lives in the internal states array and surfaces through
-    // `getLocation()` on the next real navigation - exactly what a later
-    // `go(n)` relies on. Walking the stack proves each position is re-stamped
-    // to its array index.
+    // Pruning leaves the cached location alone. Navigate to expose each
+    // restamped __TSR_index that go(n) depends on.
     history.back();
     expect(controller.getIndex()).toBe(1);
-    expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+    expect(history.location.pathname).toBe("/task/epic-b/tab-b");
     expect(history.location.state.__TSR_index).toBe(1);
 
     history.back();
     expect(controller.getIndex()).toBe(0);
-    expect(history.location.pathname).toBe("/epics/epic-a/tab-a");
+    expect(history.location.pathname).toBe("/task/epic-a/tab-a");
     expect(history.location.state.__TSR_index).toBe(0);
 
     history.go(2);
     expect(controller.getIndex()).toBe(2);
-    expect(history.location.pathname).toBe("/epics/epic-c/tab-c");
+    expect(history.location.pathname).toBe("/task/epic-c/tab-c");
     expect(history.location.state.__TSR_index).toBe(2);
   });
 
   it("keeps __TSR_index contiguous when a push follows a load-free prune", () => {
-    // Current is `/epics/epic-a/tab-a` at index 1.
+    // Current is `/task/epic-a/tab-a` at index 1.
     const history = seedStack("window-a", [
       "/draft/dead-back",
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
     ]);
     const controller = controllerOf(history);
 
     // Drop the dead BACK entry: the cursor shifts 1 → 0. `prune` is load-free,
     // so TanStack's cached `location` still reports `__TSR_index` 1.
     controller.prune((href) => href === "/draft/dead-back");
-    expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+    expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
     expect(controller.getIndex()).toBe(0);
 
     // Push WITHOUT an intervening real navigation. TanStack derives the pushed
     // `__TSR_index` from the stale cached location (1) → would stamp 2; the
     // restamp-on-push corrects it to the true tail index (1).
-    history.push("/epics/epic-b/tab-b");
+    history.push("/task/epic-b/tab-b");
     expect(controller.getIndex()).toBe(1);
-    expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+    expect(history.location.pathname).toBe("/task/epic-b/tab-b");
     expect(history.location.state.__TSR_index).toBe(1);
 
     history.back();
-    expect(history.location.pathname).toBe("/epics/epic-a/tab-a");
+    expect(history.location.pathname).toBe("/task/epic-a/tab-a");
     expect(history.location.state.__TSR_index).toBe(0);
   });
 
   it("persists the pruned stack (and respects the cap)", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/dead-draft",
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
     controller.prune((href) => href === "/draft/dead-draft");
 
     expect(readPersisted("window-a")).toEqual({
-      entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+      entries: ["/task/epic-a/tab-a", "/task/epic-b/tab-b"],
       index: 1,
     });
   });
 
   it("notifies controller subscribers on prune and on navigation", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/dead-draft",
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
@@ -678,13 +674,12 @@ describe("PersistentHistoryController", () => {
     history.back();
     expect(onChange).toHaveBeenCalledTimes(1);
 
-    history.push("/epics/epic-c/tab-c");
+    history.push("/task/epic-c/tab-c");
     expect(onChange).toHaveBeenCalledTimes(2);
 
     controller.prune((href) => href === "/draft/dead-draft");
     expect(onChange).toHaveBeenCalledTimes(3);
 
-    // A no-op prune does not fire.
     controller.prune(() => false);
     expect(onChange).toHaveBeenCalledTimes(3);
 
@@ -695,9 +690,9 @@ describe("PersistentHistoryController", () => {
 
   it("prune is load-free: it never touches history.notify or history subscribers", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/draft/dead-draft",
-      "/epics/epic-b/tab-b",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
@@ -717,28 +712,24 @@ describe("PersistentHistoryController", () => {
 
   it("preserves the bare-`/` non-persistence rule across navigation", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
     ]);
 
     expect(readPersisted("window-a")).toEqual({
-      entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+      entries: ["/task/epic-a/tab-a", "/task/epic-b/tab-b"],
       index: 1,
     });
 
-    // Navigating onto the bare landing must not clobber the remembered route.
     history.push("/");
 
     expect(readPersisted("window-a")).toEqual({
-      entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+      entries: ["/task/epic-a/tab-a", "/task/epic-b/tab-b"],
       index: 1,
     });
   });
 
-  // `/when-you-quit` is a transient signed-out surface reached only by
-  // the desktop's "Settings…" command while signed out. Persisting it would
-  // reopen the app on that card at the next launch, exactly the failure the
-  // bare-`/` rule above already prevents for the landing route.
+  // Reopening on a transient signed-out Settings card would lose the route.
   it("does not persist /when-you-quit, mirroring the bare-`/` rule", () => {
     const history = seedStack("window-a", ["/settings/general"]);
 
@@ -767,40 +758,33 @@ describe("PersistentHistoryController", () => {
   });
 
   it("collapses an adjacent duplicate created by an in-place replace (no dead back step)", () => {
-    // Mirrors the overlay bug: an overlay entry is PUSHED onto the same path it
-    // sits over, then its search flag is cleared via `replace`, leaving an entry
-    // byte-identical to the one behind it. Cursor sits on that entry, with a
-    // forward entry ahead.
+    // Clearing the overlay flag can recreate the previous href.
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
-      "/epics/epic-b/tab-b?settingsOverlay=true",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
+      "/task/epic-b/tab-b?settingsOverlay=true",
       "/settings/general",
     ]);
     const controller = controllerOf(history);
 
-    // Back onto the overlay entry, then strip the flag in place.
     history.back();
     expect(controller.getIndex()).toBe(2);
 
-    history.replace("/epics/epic-b/tab-b");
+    history.replace("/task/epic-b/tab-b");
 
-    // The redundant duplicate is dropped; the forward entry shifts down.
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
       "/settings/general",
     ]);
     expect(controller.getIndex()).toBe(1);
-    expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+    expect(history.location.pathname).toBe("/task/epic-b/tab-b");
 
-    // Proof the dead step is gone: one `go(-1)` lands on a DIFFERENT href.
     history.back();
     expect(controller.getIndex()).toBe(0);
-    expect(history.location.pathname).toBe("/epics/epic-a/tab-a");
+    expect(history.location.pathname).toBe("/task/epic-a/tab-a");
     expect(history.location.state.__TSR_index).toBe(0);
 
-    // And the shifted forward entry kept a contiguous `__TSR_index`.
     history.go(2);
     expect(controller.getIndex()).toBe(2);
     expect(history.location.pathname).toBe("/settings/general");
@@ -808,13 +792,10 @@ describe("PersistentHistoryController", () => {
   });
 
   it("collapses an adjacent duplicate AHEAD created by an in-place replace (no dead forward step)", () => {
-    // Mirrors a cold-load redirect: the current entry is replaced with a path
-    // that already sits ONE STEP AHEAD in the stack (e.g. the guard
-    // replacing a restored overlay entry with the tab route it redirects to,
-    // when that tab route was already the next persisted entry).
+    // A cold-load redirect can replace the current href with the next one.
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b?settingsOverlay=true",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b?settingsOverlay=true",
       "/settings/general",
     ]);
     const controller = controllerOf(history);
@@ -824,44 +805,37 @@ describe("PersistentHistoryController", () => {
 
     history.replace("/settings/general");
 
-    // The forward duplicate is dropped; the cursor stays on the (now sole)
-    // settings entry instead of leaving a dead forward step ahead of it.
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/settings/general",
     ]);
     expect(controller.getIndex()).toBe(1);
     expect(controller.canGoForward()).toBe(false);
     expect(history.location.pathname).toBe("/settings/general");
 
-    // Proof the dead step is gone: canGoForward is false, so a `go(1)` at the
-    // boundary is a guarded no-op in the app's `goForward` helper - but the
-    // controller-level state itself must already reflect no forward entry.
+    // A guarded goForward could hide a duplicate still in the controller.
     expect(controller.getEntries().length).toBe(2);
   });
 
   it("keeps the replacement state (not the collapsed neighbour's) on a behind-collapse", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
-      "/epics/epic-b/tab-b?settingsOverlay=true",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
+      "/task/epic-b/tab-b?settingsOverlay=true",
     ]);
     const controller = controllerOf(history);
 
-    // Record the OLD state key of the entry the collapse will merge into.
     history.back();
     const oldNeighbourKey = history.location.state.key;
     history.forward();
     expect(controller.getIndex()).toBe(2);
 
-    history.replace("/epics/epic-b/tab-b");
+    history.replace("/task/epic-b/tab-b");
 
-    // The neighbour was dropped and the just-replaced entry survived: the
-    // surviving location carries the state THIS replace minted, not the old
-    // neighbour's - matching the location TanStack caches after a replace.
+    // Keep the state minted by replace so it matches TanStack's cache.
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
     ]);
     expect(controller.getIndex()).toBe(1);
     expect(history.location.state.key).not.toBe(oldNeighbourKey);
@@ -870,10 +844,10 @@ describe("PersistentHistoryController", () => {
 
   it("restamps __TSR_index contiguously after an ahead-collapse", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b?settingsOverlay=true",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b?settingsOverlay=true",
       "/settings/general",
-      "/epics/epic-c/tab-c",
+      "/task/epic-c/tab-c",
     ]);
     const controller = controllerOf(history);
 
@@ -883,9 +857,9 @@ describe("PersistentHistoryController", () => {
     history.replace("/settings/general");
 
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
       "/settings/general",
-      "/epics/epic-c/tab-c",
+      "/task/epic-c/tab-c",
     ]);
     expect(controller.getIndex()).toBe(1);
 
@@ -893,7 +867,7 @@ describe("PersistentHistoryController", () => {
     // `__TSR_index` would land `go(n)` on the wrong array position.
     history.go(1);
     expect(controller.getIndex()).toBe(2);
-    expect(history.location.pathname).toBe("/epics/epic-c/tab-c");
+    expect(history.location.pathname).toBe("/task/epic-c/tab-c");
     expect(history.location.state.__TSR_index).toBe(2);
 
     history.back();
@@ -903,21 +877,19 @@ describe("PersistentHistoryController", () => {
   });
 
   it("collapses duplicates on BOTH sides of a single replace", () => {
-    // Current entry sits between two neighbours that both become identical to
-    // it once replaced - the whole run must collapse to a single entry.
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
-      "/epics/epic-a/tab-a",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
+      "/task/epic-a/tab-a",
     ]);
     const controller = controllerOf(history);
 
     history.back();
     expect(controller.getIndex()).toBe(1);
 
-    history.replace("/epics/epic-a/tab-a");
+    history.replace("/task/epic-a/tab-a");
 
-    expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+    expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
     expect(controller.getIndex()).toBe(0);
     expect(controller.canGoBack()).toBe(false);
     expect(controller.canGoForward()).toBe(false);
@@ -926,100 +898,97 @@ describe("PersistentHistoryController", () => {
 
   it("persists the collapsed stack after an ahead-deduping replace", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b?historyOverlay=true",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b?historyOverlay=true",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
     history.back();
     expect(controller.getIndex()).toBe(1);
 
-    history.replace("/epics/epic-b/tab-b");
+    history.replace("/task/epic-b/tab-b");
 
     expect(readPersisted("window-a")).toEqual({
-      entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+      entries: ["/task/epic-a/tab-a", "/task/epic-b/tab-b"],
       index: 1,
     });
   });
 
   it("persists the collapsed stack after a deduping replace", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
-      "/epics/epic-b/tab-b?historyOverlay=true",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
+      "/task/epic-b/tab-b?historyOverlay=true",
     ]);
 
-    history.replace("/epics/epic-b/tab-b");
+    history.replace("/task/epic-b/tab-b");
 
     expect(readPersisted("window-a")).toEqual({
-      entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+      entries: ["/task/epic-a/tab-a", "/task/epic-b/tab-b"],
       index: 1,
     });
   });
 
   it("leaves a non-duplicating replace in place", () => {
     const history = seedStack("window-a", [
-      "/epics/epic-a/tab-a",
-      "/epics/epic-b/tab-b",
+      "/task/epic-a/tab-a",
+      "/task/epic-b/tab-b",
     ]);
     const controller = controllerOf(history);
 
     // Replacing with a path different from the neighbour must NOT collapse.
-    history.replace("/epics/epic-c/tab-c");
+    history.replace("/task/epic-c/tab-c");
 
     expect(controller.getEntries()).toEqual([
-      "/epics/epic-a/tab-a",
-      "/epics/epic-c/tab-c",
+      "/task/epic-a/tab-a",
+      "/task/epic-c/tab-c",
     ]);
     expect(controller.getIndex()).toBe(1);
-    expect(history.location.pathname).toBe("/epics/epic-c/tab-c");
+    expect(history.location.pathname).toBe("/task/epic-c/tab-c");
   });
 
   it("does not collapse the first entry on replace (nothing behind it)", () => {
-    const history = seedStack("window-a", ["/epics/epic-a/tab-a"]);
+    const history = seedStack("window-a", ["/task/epic-a/tab-a"]);
     const controller = controllerOf(history);
 
     // Index 0 has no entry behind it; a replace to the same path is a plain
     // in-place rewrite, never a collapse.
-    history.replace("/epics/epic-a/tab-a");
+    history.replace("/task/epic-a/tab-a");
 
-    expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+    expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
     expect(controller.getIndex()).toBe(0);
   });
 
   it("caps the persisted stack at MAX_ENTRIES", () => {
     const history = createPersistentMemoryHistory(
-      "/epics/epic-0/tab-0",
+      "/task/epic-0/tab-0",
       "window-a",
     );
     for (let i = 1; i <= 120; i++) {
-      history.push(`/epics/epic-${i}/tab-${i}`);
+      history.push(`/task/epic-${i}/tab-${i}`);
     }
 
     const persisted = readPersisted("window-a");
     if (persisted === null) throw new Error("expected persisted stack");
     expect(persisted.entries.length).toBe(100);
     // The most-recent entry is retained at the capped cursor.
-    expect(persisted.entries[persisted.index]).toBe("/epics/epic-120/tab-120");
+    expect(persisted.entries[persisted.index]).toBe("/task/epic-120/tab-120");
   });
 
   it("persists the ACTUAL current entry when the stack overflows and the cursor is back-deep", () => {
-    // Regression for the persist-cap mismatch: the in-memory stack is now
-    // bounded at push time, so the cursor can never sit outside the retained
-    // window. Walking to the oldest retained entry must persist THAT entry, not
-    // a tail-anchored slice that silently dropped the user's location.
+    // Capping at push time must preserve even the oldest retained location
+    // when persisting a cursor far from the tail.
     const history = createPersistentMemoryHistory(
-      "/epics/epic-0/tab-0",
+      "/task/epic-0/tab-0",
       "window-a",
     );
     for (let i = 1; i <= 120; i++) {
-      history.push(`/epics/epic-${i}/tab-${i}`);
+      history.push(`/task/epic-${i}/tab-${i}`);
     }
     const controller = controllerOf(history);
     expect(controller.getEntries().length).toBe(100);
 
-    // Back all the way to the oldest retained entry.
     history.go(-(controller.getEntries().length - 1));
     expect(controller.getIndex()).toBe(0);
     const current = controller.getEntries()[0];
@@ -1034,16 +1003,14 @@ describe("PersistentHistoryController", () => {
   describe("adjacent-duplicate collapse on prune", () => {
     it("collapses entries that become adjacent duplicates after a dead-entry prune (split -> close -> prune)", () => {
       const focusedTab =
-        "/epics/epic-a/tab-a?focusPaneId=3f92d763&focusTileInstanceId=54fbf184";
-      const splitPane = "/epics/epic-a/tab-a?focusPaneId=c2bd4f75";
+        "/task/epic-a/tab-a?focusPaneId=3f92d763&focusTileInstanceId=54fbf184";
+      const splitPane = "/task/epic-a/tab-a?focusPaneId=c2bd4f75";
 
       // Splitting an empty pane pushes a pane-only entry.
       const history = seedStack("window-a", [focusedTab, splitPane]);
       const controller = controllerOf(history);
 
-      // Closing that pane re-derives the same fallback focus as the original
-      // tab, so its push lands on an href byte-identical to `focusedTab` -
-      // but it is not yet ADJACENT to it (the pane-only entry sits between).
+      // Closing the pane restores focus. The pane entry separates the repeats.
       history.push(focusedTab);
       expect(controller.getEntries()).toEqual([
         focusedTab,
@@ -1052,8 +1019,6 @@ describe("PersistentHistoryController", () => {
       ]);
       expect(controller.getIndex()).toBe(2);
 
-      // The eager liveness pruner kills the now-dead pane-only entry, which
-      // makes the two `focusedTab` entries adjacent.
       const changed = controller.prune((href) => href === splitPane);
 
       expect(changed).toBe(true);
@@ -1065,20 +1030,20 @@ describe("PersistentHistoryController", () => {
 
     it("keeps back/forward free of dead clicks across a collapsed pair (current is the LATER duplicate)", () => {
       const history = seedStack("window-a", [
-        "/epics/epic-z/tab-z",
-        "/epics/epic-a/tab-a",
+        "/task/epic-z/tab-z",
+        "/task/epic-a/tab-a",
         "/draft/dead-pane",
       ]);
       const controller = controllerOf(history);
 
       // Land back on a duplicate of an earlier entry, with a dead entry
       // between them.
-      history.push("/epics/epic-a/tab-a");
+      history.push("/task/epic-a/tab-a");
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-z/tab-z",
-        "/epics/epic-a/tab-a",
+        "/task/epic-z/tab-z",
+        "/task/epic-a/tab-a",
         "/draft/dead-pane",
-        "/epics/epic-a/tab-a",
+        "/task/epic-a/tab-a",
       ]);
       expect(controller.getIndex()).toBe(3);
 
@@ -1086,36 +1051,32 @@ describe("PersistentHistoryController", () => {
 
       expect(changed).toBe(true);
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-z/tab-z",
-        "/epics/epic-a/tab-a",
+        "/task/epic-z/tab-z",
+        "/task/epic-a/tab-a",
       ]);
       expect(controller.getIndex()).toBe(1);
       expect(controller.canGoBack()).toBe(true);
       expect(controller.canGoForward()).toBe(false);
 
-      // A real back step must land on a genuinely different location, not a
-      // dead click that only moves the cursor.
       history.back();
       expect(controller.getIndex()).toBe(0);
-      expect(history.location.pathname).toBe("/epics/epic-z/tab-z");
+      expect(history.location.pathname).toBe("/task/epic-z/tab-z");
       expect(history.location.state.__TSR_index).toBe(0);
 
       history.go(1);
       expect(controller.getIndex()).toBe(1);
-      expect(history.location.pathname).toBe("/epics/epic-a/tab-a");
+      expect(history.location.pathname).toBe("/task/epic-a/tab-a");
       expect(history.location.state.__TSR_index).toBe(1);
     });
 
     it("collapses when the current entry is the EARLIER of two adjacent duplicates", () => {
       const history = seedStack("window-a", [
-        "/epics/epic-a/tab-a",
+        "/task/epic-a/tab-a",
         "/draft/dead-forward",
-        "/epics/epic-a/tab-a",
+        "/task/epic-a/tab-a",
       ]);
       const controller = controllerOf(history);
 
-      // Step back onto the first occurrence; the duplicate and the dead
-      // entry are now forward history.
       history.go(-2);
       expect(controller.getIndex()).toBe(0);
 
@@ -1124,7 +1085,7 @@ describe("PersistentHistoryController", () => {
       );
 
       expect(changed).toBe(true);
-      expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+      expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
       expect(controller.getIndex()).toBe(0);
       expect(controller.canGoBack()).toBe(false);
       expect(controller.canGoForward()).toBe(false);
@@ -1132,32 +1093,30 @@ describe("PersistentHistoryController", () => {
 
     it("persists the collapsed stack", () => {
       const history = seedStack("window-a", [
-        "/epics/epic-a/tab-a",
+        "/task/epic-a/tab-a",
         "/draft/dead-pane",
       ]);
-      history.push("/epics/epic-a/tab-a");
+      history.push("/task/epic-a/tab-a");
 
       const controller = controllerOf(history);
       controller.prune((href) => href === "/draft/dead-pane");
 
       expect(readPersisted("window-a")).toEqual({
-        entries: ["/epics/epic-a/tab-a"],
+        entries: ["/task/epic-a/tab-a"],
         index: 0,
       });
     });
 
     it("returns true for a collapse-only prune when no entry is dead but the stack already has adjacent duplicates", () => {
-      // Simulates a legacy persisted stack seeded directly (bypassing the
-      // push/replace collapse guards), already carrying an adjacent
-      // duplicate pair unrelated to any dead entry.
+      // Seed storage directly to bypass push and replace deduplication.
       window.localStorage.setItem(
         storageKey("window-a"),
         JSON.stringify({
           entries: [
-            "/epics/epic-a/tab-a",
-            "/epics/epic-x/tab-x",
-            "/epics/epic-x/tab-x",
-            "/epics/epic-b/tab-b",
+            "/task/epic-a/tab-a",
+            "/task/epic-x/tab-x",
+            "/task/epic-x/tab-x",
+            "/task/epic-b/tab-b",
           ],
           index: 3,
         }),
@@ -1166,21 +1125,20 @@ describe("PersistentHistoryController", () => {
       const history = createPersistentMemoryHistory(null, "window-a");
       const controller = controllerOf(history);
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-a/tab-a",
-        "/epics/epic-x/tab-x",
-        "/epics/epic-x/tab-x",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-x/tab-x",
+        "/task/epic-x/tab-x",
+        "/task/epic-b/tab-b",
       ]);
       expect(controller.getIndex()).toBe(3);
 
-      // Nothing is dead - the collapse alone must still report a change.
       const changed = controller.prune(() => false);
 
       expect(changed).toBe(true);
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-a/tab-a",
-        "/epics/epic-x/tab-x",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-x/tab-x",
+        "/task/epic-b/tab-b",
       ]);
       expect(controller.getIndex()).toBe(2);
     });
@@ -1190,9 +1148,9 @@ describe("PersistentHistoryController", () => {
         storageKey("window-a"),
         JSON.stringify({
           entries: [
-            "/epics/epic-a/tab-a",
-            "/epics/epic-a/tab-a",
-            "/epics/epic-a/tab-a",
+            "/task/epic-a/tab-a",
+            "/task/epic-a/tab-a",
+            "/task/epic-a/tab-a",
           ],
           index: 1,
         }),
@@ -1205,7 +1163,7 @@ describe("PersistentHistoryController", () => {
       const changed = controller.prune(() => false);
 
       expect(changed).toBe(true);
-      expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+      expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
       expect(controller.getIndex()).toBe(0);
       expect(controller.canGoBack()).toBe(false);
       expect(controller.canGoForward()).toBe(false);
@@ -1213,8 +1171,8 @@ describe("PersistentHistoryController", () => {
 
     it("is a no-op when no entry is dead and no adjacent duplicates exist", () => {
       const history = seedStack("window-a", [
-        "/epics/epic-a/tab-a",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-b/tab-b",
       ]);
       const controller = controllerOf(history);
 
@@ -1222,8 +1180,8 @@ describe("PersistentHistoryController", () => {
 
       expect(changed).toBe(false);
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-a/tab-a",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-b/tab-b",
       ]);
       expect(controller.getIndex()).toBe(1);
     });
@@ -1232,73 +1190,70 @@ describe("PersistentHistoryController", () => {
   describe("adjacent-duplicate collapse on pushState", () => {
     it("does not create a duplicate entry when the pushed href matches the cursor's entry", () => {
       const history = seedStack("window-a", [
-        "/epics/epic-a/tab-a",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-b/tab-b",
       ]);
       const controller = controllerOf(history);
 
-      history.push("/epics/epic-b/tab-b");
+      history.push("/task/epic-b/tab-b");
 
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-a/tab-a",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-b/tab-b",
       ]);
       expect(controller.getIndex()).toBe(1);
-      expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+      expect(history.location.pathname).toBe("/task/epic-b/tab-b");
       expect(history.location.state.__TSR_index).toBe(1);
 
       expect(readPersisted("window-a")).toEqual({
-        entries: ["/epics/epic-a/tab-a", "/epics/epic-b/tab-b"],
+        entries: ["/task/epic-a/tab-a", "/task/epic-b/tab-b"],
         index: 1,
       });
     });
 
     it("does not create a duplicate entry when pushing the same href as the very first entry", () => {
-      const history = seedStack("window-a", ["/epics/epic-a/tab-a"]);
+      const history = seedStack("window-a", ["/task/epic-a/tab-a"]);
       const controller = controllerOf(history);
 
-      history.push("/epics/epic-a/tab-a");
+      history.push("/task/epic-a/tab-a");
 
-      expect(controller.getEntries()).toEqual(["/epics/epic-a/tab-a"]);
+      expect(controller.getEntries()).toEqual(["/task/epic-a/tab-a"]);
       expect(controller.getIndex()).toBe(0);
       expect(history.location.state.__TSR_index).toBe(0);
     });
 
     it("does not create a duplicate when pushing onto a truncated tail at a mid-stack index", () => {
       const history = seedStack("window-a", [
-        "/epics/epic-a/tab-a",
-        "/epics/epic-b/tab-b",
-        "/epics/epic-c/tab-c",
+        "/task/epic-a/tab-a",
+        "/task/epic-b/tab-b",
+        "/task/epic-c/tab-c",
       ]);
       const controller = controllerOf(history);
 
-      // Walk back to the middle entry, then push its own href again - the
-      // forward entry gets truncated as usual, and the push must land on the
-      // (now-tail) existing entry rather than duplicating it.
       history.back();
       expect(controller.getIndex()).toBe(1);
 
-      history.push("/epics/epic-b/tab-b");
+      history.push("/task/epic-b/tab-b");
 
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-a/tab-a",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-b/tab-b",
       ]);
       expect(controller.getIndex()).toBe(1);
       expect(controller.canGoForward()).toBe(false);
-      expect(history.location.pathname).toBe("/epics/epic-b/tab-b");
+      expect(history.location.pathname).toBe("/task/epic-b/tab-b");
       expect(history.location.state.__TSR_index).toBe(1);
     });
 
     it("still pushes a new entry when the href differs from the cursor's entry", () => {
-      const history = seedStack("window-a", ["/epics/epic-a/tab-a"]);
+      const history = seedStack("window-a", ["/task/epic-a/tab-a"]);
       const controller = controllerOf(history);
 
-      history.push("/epics/epic-b/tab-b");
+      history.push("/task/epic-b/tab-b");
 
       expect(controller.getEntries()).toEqual([
-        "/epics/epic-a/tab-a",
-        "/epics/epic-b/tab-b",
+        "/task/epic-a/tab-a",
+        "/task/epic-b/tab-b",
       ]);
       expect(controller.getIndex()).toBe(1);
     });
@@ -1330,7 +1285,6 @@ describe("History filters follow the account that saved them", () => {
       : null;
   }
 
-  /** A window's stack saved under `accountId`, its cursor on the filtered entry. */
   function saveFilteredStack(windowId: string, accountId: string): void {
     bindAccount(accountId);
     const history = seedStack(windowId, [FILTERED, TAIL]);
@@ -1388,7 +1342,7 @@ describe("History filters follow the account that saved them", () => {
     bindAccount(null);
 
     const history = createPersistentMemoryHistory(null, "window-a");
-    history.push("/epics/epic-a/tab-a");
+    history.push("/task/epic-a/tab-a");
 
     expect(readPersisted("window-a")).toEqual({
       entries: [FILTERED, TAIL],
@@ -1450,7 +1404,7 @@ describe("History filters follow the account that saved them", () => {
   it("keeps held filters aligned when capping an oversized persisted marked stack", () => {
     bindAccount(null);
     const oversized = Array.from({ length: 105 }, (_unused, i) =>
-      i === 102 ? FILTERED : `/epics/epic-${i}/tab-${i}`,
+      i === 102 ? FILTERED : `/task/epic-${i}/tab-${i}`,
     );
     window.localStorage.setItem(
       storageKey("window-a"),

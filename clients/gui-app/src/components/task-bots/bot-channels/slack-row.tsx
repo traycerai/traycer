@@ -58,7 +58,6 @@ function useSlackName(props: ServiceProps) {
   return { editor, handle, status: editor.pending ?? status };
 }
 
-/** Slack among a bot's channels. */
 export function SlackServiceRow(props: ServiceProps): ReactNode {
   const { state } = props;
   const { editor, handle, status } = useSlackName(props);
@@ -106,19 +105,19 @@ export function SlackServiceRow(props: ServiceProps): ReactNode {
       below={
         <>
           {editor.refusal}
-          {entry ??
-            (under ? (
-              <div className="flex flex-wrap items-center gap-2 empty:hidden">
-                {buttons}
-                {phone ? waysOn : null}
-              </div>
-            ) : null)}
+          {under && !code.asked ? (
+            <div className="mb-2 flex flex-wrap items-center gap-2 last:mb-0 empty:hidden">
+              {buttons}
+              {phone ? waysOn : null}
+            </div>
+          ) : null}
+          {entry}
         </>
       }
     >
       <div className="flex items-center gap-1.5 empty:hidden">
-        {under || entry !== null ? null : buttons}
-        {phone || entry !== null ? null : waysOn}
+        {under || code.asked ? null : buttons}
+        {phone || code.asked ? null : waysOn}
         <SlackRowEnd
           {...props}
           locked={props.removeLocked}
@@ -131,7 +130,6 @@ export function SlackServiceRow(props: ServiceProps): ReactNode {
   );
 }
 
-/** What can be done about the row's line, as words. */
 export function SlackRowButtons({
   slack,
   state,
@@ -167,7 +165,7 @@ export function SlackRowButtons({
 export function SlackWaysOn(props: {
   readonly slack: SlackRow;
   readonly state: SlackRowState;
-  readonly onEnterCode: () => void;
+  readonly onEnterCode: (() => void) | null;
   readonly locked: boolean;
   readonly cancelLocked: boolean;
 }): ReactNode {
@@ -185,7 +183,6 @@ export function SlackWaysOn(props: {
   );
 }
 
-/** The row's "⋯" and ✕. */
 function SlackRowEnd({
   slack,
   state,

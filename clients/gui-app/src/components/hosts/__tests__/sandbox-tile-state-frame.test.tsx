@@ -282,7 +282,7 @@ function renderFrame(inFlight: ReactNode) {
   const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
       {inFlight}
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>
@@ -302,7 +302,7 @@ function renderClosedFrame(withWake: boolean) {
   const tree = (): ReactNode => (
     <QueryClientProvider client={queryClient}>
       {withWake ? wakeInFlight() : null}
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <p data-testid="tile-closed-message">
           This sandbox is permanently closed.
         </p>
@@ -323,7 +323,7 @@ function renderChatFrame() {
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <SandboxTileStateFrame chat={{ epicId: "epic-1", chatId: "chat-1" }}>
+      <SandboxTileStateFrame staysOpen>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>,
@@ -448,12 +448,10 @@ describe("<SandboxTileStateFrame />", () => {
         state: "suspended",
       });
       const probe = sandboxReplyProbe(mocks.binding.auth.listSandboxes, [row]);
-      const chat =
-        kind === "runtime chat" ? { epicId: "epic-1", chatId: "chat-1" } : null;
       render(
         <QueryClientProvider client={new QueryClient()}>
           {probe.measure(
-            <SandboxTileStateFrame chat={chat}>
+            <SandboxTileStateFrame staysOpen={kind === "runtime chat"}>
               <textarea data-testid="tile-body" />
             </SandboxTileStateFrame>,
           )}
@@ -758,6 +756,27 @@ describe("<SandboxTileStateFrame />", () => {
       expect(screen.getByRole("button", { name: "Close tab" })).toBe(closeTab);
     },
   );
+
+  it("explains a lost seat on the frozen tile without blaming the balance", () => {
+    setSandboxEntry("suspended", true);
+    frozenOnThePersonsOwnSandbox();
+    mocks.list = {
+      sandboxes: [
+        sandboxSummaryFixture({
+          id: "sbx_1",
+          hostId: HOST_ID,
+          state: "suspended",
+          frozen: true,
+          frozenAt: 1,
+          payerTeamId: "former",
+        }),
+      ],
+    };
+    renderFrame(null);
+    const text = screen.getByTestId("sandbox-tile-overlay").textContent;
+    expect(text).toContain("The team no longer pays");
+    expect(text).not.toMatch(/out of credits|credits ran out/i);
+  });
 
   it("overlays a frozen sandbox with the frozen line and its destroy date, and offers no wake", () => {
     const frozenAt = new Date(2026, 9, 9, 12).getTime();
@@ -1160,7 +1179,7 @@ describe("<SandboxTileStateFrame />", () => {
       render(
         <QueryClientProvider client={client}>
           {probe.measure(
-            <SandboxTileStateFrame chat={null}>
+            <SandboxTileStateFrame staysOpen={false}>
               <textarea data-testid="tile-body" />
             </SandboxTileStateFrame>,
           )}
@@ -1478,7 +1497,7 @@ describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", 
     render(
       <QueryClientProvider client={queryClient}>
         <OpenedTileWake />
-        <SandboxTileStateFrame chat={null}>
+        <SandboxTileStateFrame staysOpen={false}>
           <textarea data-testid="tile-body" />
         </SandboxTileStateFrame>
       </QueryClientProvider>,
@@ -1519,7 +1538,6 @@ describe("<SandboxTileStateFrame /> on a row that advertises capacity waiting", 
 });
 
 describe("<SandboxTileStateFrame /> while the host lists catch up with a wake", () => {
-  /** The directory says `state`; the sandbox's own row says `rowState`. */
   function setRowAheadOfDirectory(
     state: HostSandboxState,
     frozen: boolean,
@@ -1639,7 +1657,7 @@ describe("<SandboxTileStateFrame /> over a page drawn natively", () => {
     const queryClient = new QueryClient();
     const tree = (paneId: string): ReactNode => (
       <QueryClientProvider client={queryClient}>
-        <SandboxTileStateFrame chat={null}>
+        <SandboxTileStateFrame staysOpen={false}>
           <NativePageTile paneId={paneId} />
         </SandboxTileStateFrame>
       </QueryClientProvider>

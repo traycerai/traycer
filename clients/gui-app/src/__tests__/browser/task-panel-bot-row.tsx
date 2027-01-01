@@ -57,7 +57,7 @@ import {
 } from "@/lib/registries/epic-session-registry";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
-import { EnvironmentSheetsHost } from "@/components/settings/move/environment-sheets-host";
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import type { LocalHostSnapshot } from "@traycer-clients/shared/platform/runner-host";
 import type { HostOwnershipResult } from "@traycer-clients/shared/host-client/host-ownership";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
@@ -880,9 +880,6 @@ function labelledBot(id: string): ChatProjection {
   });
 }
 
-// Two of the bots, and the set-aside bot's two older threads (no stated
-// kind), carry a reason while the task's chats are updated: the status lane's
-// result names them unchecked or set aside, on this host.
 /** What the surface's bot is doing, from the product's own activity store. */
 function seedSurfaceBot(): void {
   SESSION.store.setState({
@@ -1857,11 +1854,6 @@ function connectorBindingAnswer(
   }
 }
 
-/**
- * The bot's connector settings as the server answers them for a bot whose
- * Slack is not connected yet, on a server without the trigger descriptors
- * route, so the dialog draws Channels and no Triggers.
- */
 function connectorAnswer(
   request: BotConnectorSettingsRequest,
 ): BotConnectorSettingsResult {
@@ -2286,7 +2278,7 @@ export function BotRowFixture(): ReactNode {
           {CONNECT_RUNNER === null && discord === null ? null : (
             <UnifiedConnectorConnectMount />
           )}
-          {SETTINGS_LOCAL ? <EnvironmentSheetsHost /> : null}
+          {SETTINGS_LOCAL ? <OnePlanMoveDialog /> : null}
           {WITH_SETTINGS_DIALOG ? (
             <EpicViewTabContext value={VIEW_TAB_ID}>
               <BotConnectorSettingsClientContext value={CONNECTOR_CLIENT}>

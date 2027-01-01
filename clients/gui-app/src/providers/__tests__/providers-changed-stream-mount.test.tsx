@@ -1,3 +1,9 @@
+import { providersListQueryKey } from "@/lib/query-keys";
+import { observeProfileUsageRetirements } from "@/lib/rate-limits/observe-profile-usage-retirements";
+import {
+  retireProfileUsage,
+  retireProfileUsageForRecord,
+} from "@/lib/rate-limits/retire-profile-usage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -248,6 +254,136 @@ describe("<ProvidersChangedStreamMount />", () => {
     providersMountStreamState.hostId = "host-A";
     providersMountStreamState.hasClient = true;
   });
+
+  it.each(["local", "removed", "updated"])(
+    "clears both the saved alias and the current Antigravity profile on %s retirement",
+    (event) => {
+      const client = createAppQueryClient();
+      const stop = observeProfileUsageRetirements(client);
+      const key = (profileId: string) =>
+        hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+          "host-A",
+          "agent.gui.listModels",
+          { harnessId: "antigravity", profileId, workingDirectory: null },
+        );
+      const profile = {
+        profileId: "work",
+        kind: "managed",
+        aliases: ["older-pin"],
+        credentialHome: {
+          homeAddress: "home",
+          bindingVersion: 1,
+          materialRevision: 1,
+        },
+      };
+      const list = providersListQueryKey("host-A");
+      client.setQueryData(list, {
+        providers: [{ providerId: "antigravity", profiles: [profile] }],
+      });
+      for (const id of ["work", "older-pin", "other"])
+        client.setQueryData(key(id), ["old"]);
+      const observer = new QueryObserver(client, {
+        queryKey: key("older-pin"),
+        staleTime: Infinity,
+        queryFn: () => new Promise<string[]>(() => {}),
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+      try {
+        if (event === "local")
+          retireProfileUsageForRecord(client, "host-A", "antigravity", "work");
+        else if (event === "removed")
+          client.setQueryData(list, {
+            providers: [],
+            removedProfiles: [
+              {
+                providerId: "antigravity",
+                profileId: "work",
+                aliases: ["older-pin"],
+              },
+            ],
+          });
+        else
+          client.setQueryData(list, {
+            providers: [
+              {
+                providerId: "antigravity",
+                profiles: [
+                  {
+                    ...profile,
+                    aliases: [],
+                    credentialHome: {
+                      ...profile.credentialHome,
+                      bindingVersion: 2,
+                      materialRevision: 2,
+                    },
+                  },
+                ],
+              },
+            ],
+          });
+        expect(client.getQueryData(key("work"))).toBeUndefined();
+        expect(observer.getCurrentResult().data).toBeUndefined();
+        expect(client.getQueryData(key("other"))).toEqual(["old"]);
+      } finally {
+        unsubscribe();
+        stop();
+        client.clear();
+      }
+    },
+  );
+
+  it.each(["change", "local", "reconnect"] as const)(
+    "removes previous Antigravity models before a replacement read on %s",
+    async (event) => {
+      const client = createAppQueryClient();
+      const key = (hostId: string, profileId: string | null) =>
+        hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+          hostId,
+          "agent.gui.listModels",
+          {
+            harnessId: "antigravity",
+            workingDirectory: null,
+            ...(profileId ? { profileId } : {}),
+          },
+        );
+      const active = key("host-A", null);
+      const inactive = key("host-A", "other");
+      client.setQueryData(active, ["old"]);
+      client.setQueryData(inactive, ["other"]);
+      client.setQueryData(key("host-B", null), ["elsewhere"]);
+      const held = Promise.withResolvers<string[]>();
+      const observer = new QueryObserver(client, {
+        queryKey: active,
+        staleTime: Infinity,
+        queryFn: () => held.promise,
+      });
+      const refreshed = Promise.withResolvers<void>();
+      const unsubscribe = observer.subscribe((result) => {
+        if (result.isSuccess && result.data[0] === "new") refreshed.resolve();
+      });
+      try {
+        renderProvidersChangedStreamMount(client);
+        act(() => {
+          if (event === "local")
+            retireProfileUsage(client, "host-A", "antigravity", "ambient");
+          else if (event === "change")
+            providersMountStreamState.opened[0]?.emitChanged("antigravity");
+          else providersMountStreamState.opened[0]?.emitStatus("open", null);
+        });
+        expect(observer.getCurrentResult().data).toBeUndefined();
+        expect(client.getQueryData(inactive)).toEqual(
+          event === "local" ? ["other"] : undefined,
+        );
+        expect(client.getQueryData(key("host-B", null))).toEqual(["elsewhere"]);
+        held.resolve(["new"]);
+        await refreshed.promise;
+        expect(observer.getCurrentResult().data).toEqual(["new"]);
+      } finally {
+        unsubscribe();
+        client.clear();
+      }
+    },
+  );
 
   it("invalidates only the captured host's provider scopes, and only the changed provider's catalogs, on changed", async () => {
     const queryClient = createAppQueryClient();

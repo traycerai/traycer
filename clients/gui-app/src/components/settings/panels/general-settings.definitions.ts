@@ -1,4 +1,5 @@
 import { modLabel } from "@/lib/keybindings/platform";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   alwaysAvailable,
   isAgentFeedbackRowAvailable,
@@ -13,9 +14,12 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
  * The composer's steering chord, and the only General copy that is
  * platform-derived. The row's label and description are built from it here, so
  * the result a search shows and the row it lands on print the same chord; the
- * panel imports it too, for the switch's accessible name.
+ * panel names its switch by that label. Read per call: the website's flag, which
+ * decides whether an iPhone counts as a Mac, is set after this file loads.
  */
-export const MOD_ENTER_LABEL = `${modLabel()}+Enter`;
+function modEnterLabel(): string {
+  return `${modLabel()}+Enter`;
+}
 
 export const GENERAL = defineSettingsSection("general", {
   page: {
@@ -82,8 +86,13 @@ export const GENERAL = defineSettingsSection("general", {
     group: "chatComposer",
     search: { anchor: "general-voice-input" },
     label: "Voice input",
-    description:
-      "Dictate prompts with the mic button or its shortcut. The microphone opens only while you are dictating, and turning this off closes it. Audio never leaves this device.",
+    // A getter, so it answers after the shell's entry has set its flag.
+    get description(): string {
+      const audio = isWebApp()
+        ? "Audio is sent to your computer to be written down."
+        : "Audio never leaves this device.";
+      return `Dictate prompts with the mic button or its shortcut. The microphone opens only while you are dictating, and turning this off closes it. ${audio}`;
+    },
     availableWhen: isVoiceInputRowAvailable,
     keywords: ["dictation", "dictate", "speech", "microphone", "mic", "audio"],
   },
@@ -112,8 +121,12 @@ export const GENERAL = defineSettingsSection("general", {
     kind: "row",
     group: "chatComposer",
     search: { anchor: "general-steer-on-mod-enter" },
-    label: `Steer with ${MOD_ENTER_LABEL}`,
-    description: `While a turn is running on a supported harness, ${MOD_ENTER_LABEL} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`,
+    get label(): string {
+      return `Steer with ${modEnterLabel()}`;
+    },
+    get description(): string {
+      return `While a turn is running on a supported harness, ${modEnterLabel()} sends the composer text as a same-turn steering message that jumps the queue. Plain Enter keeps queueing, except in a bot's or a thread's chat outside Detailed view, where Enter steers too.`;
+    },
     availableWhen: alwaysAvailable,
     keywords: [
       "steer",
@@ -137,11 +150,8 @@ export const GENERAL = defineSettingsSection("general", {
     keywords: ["steer", "interrupt", "end turn", "confirm", "don't ask again"],
   },
 
-  // One group for everything about running agents. Each of its rows used to
-  // have a heading and a card of its own (Running agents, When you quit
-  // Traycer, Worktrees, Experimental), which drew four borders around four
-  // settings. Every row is gated on its own, and the branch prefix is drawn in
-  // every shell, so the group never renders empty.
+  // Availability varies by row. The branch prefix renders in every shell,
+  // keeping the group visible even when other rows are unavailable.
   agents: {
     kind: "group",
     search: { anchor: "general-agents" },
@@ -169,11 +179,9 @@ export const GENERAL = defineSettingsSection("general", {
       "suspend",
     ],
   },
-  // Machine-local, so it lives here rather than under a host scope: it has to
-  // work before any host is installed and with no local host. Signed out this
-  // page is not reachable; the full card renders on its own at
-  // `/when-you-quit`. The row shows the chosen mode's own sentence as its
-  // `status`, so this description is what search reads.
+  // Machine-local (works before any host is installed); signed out, it renders
+  // standalone at `/when-you-quit`. The row displays the chosen mode's status
+  // sentence, so `description` is for settings search.
   hostLifecycle: {
     kind: "row",
     group: "agents",
@@ -198,9 +206,8 @@ export const GENERAL = defineSettingsSection("general", {
       "no local host",
     ],
   },
-  // The same setting drawn as a card of its own at `/when-you-quit`, the one
-  // page a signed-out desktop can reach. It has no entry: settings search does
-  // not exist there, and signed in the row above is where a result lands.
+  // Signed out, the standalone card at `/when-you-quit` has no settings
+  // search. Signed in, search results land on the hostLifecycle row.
   hostLifecycleCard: {
     kind: "group",
     search: { contributesTo: "hostLifecycle" },
@@ -250,6 +257,16 @@ export const GENERAL = defineSettingsSection("general", {
       "When off, one press deletes the bot for good and removes its triggers and channels.",
     availableWhen: alwaysAvailable,
     keywords: ["delete", "remove", "confirm", "don't ask again"],
+  },
+  askBeforeDeletingInnerWorktrees: {
+    kind: "row",
+    group: "agents",
+    search: { anchor: "general-ask-before-deleting-inner-worktrees" },
+    label: "Ask before deleting a worktree inside another one",
+    description:
+      "When off, deleting a worktree in Settings also deletes the ones inside it, even when work in them would be lost.",
+    availableWhen: alwaysAvailable,
+    keywords: ["delete", "nested", "confirm", "always allow"],
   },
   closeMigrationWindowWhenDone: {
     kind: "row",

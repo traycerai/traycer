@@ -36,7 +36,6 @@ const host = vi.hoisted(() => ({
       { id: "traycer", available: false },
     ],
   },
-  /** Whether Claude's models have been answered by the host. */
   claudeModelsLoaded: true,
   toolbar: null as ComposerToolbarStore | null,
   /** Each composer's toolbar store, in the order they first rendered. */
@@ -47,11 +46,8 @@ const host = vi.hoisted(() => ({
   /** The sandbox's own Traycer list: `undefined` while it loads. */
   cloudModels: undefined as ReadonlyArray<string> | undefined,
   cloudFetching: false,
-  /** Whether the composer body draws the real model picker, whose chip a test reads. */
   renderPicker: true,
-  /** Whether the directory has a row for the composer's host. */
   directoryNamesHost: true,
-  /** The host's Traycer list, by slug and chip label. */
   traycerHostModels: [{ slug: "traycer-default", label: "traycer-default" }],
   startTask: vi.fn(),
   submit: vi.fn(),
@@ -164,8 +160,6 @@ vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
     profileId,
 }));
 
-// The editor and toolbar chrome are held by their own suites; the body hands
-// back the real toolbar store the composer built and the edit handler.
 vi.mock("@/components/home/composer/composer-body", async () => {
   const { HarnessModelPicker } =
     await import("@/components/home/pickers/harness-model-picker");
@@ -419,6 +413,10 @@ import {
   type StagedSandboxTarget,
 } from "@/stores/composer/staged-sandbox-store";
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
 // The person's own pick, as their last run left it.
 const PICK: ChatRunSettings = {
   ultracode: false,
@@ -506,6 +504,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -627,7 +626,6 @@ describe("a landing composer that is not on screen, with a sandbox staged", () =
       expect(toolbarOf(0).getState().catalog.keepsUnavailablePick).toBe(true),
     );
 
-    // The composer on screen adopted its reroute; the hidden one did not.
     expect(draftSettings(firstDraft)?.harnessId).toBe("claude");
     expect(draftSettings(hiddenDraft)).toBe(hiddenBefore);
     expect(draftSettings(hiddenDraft)?.harnessId).toBe("traycer");
@@ -637,7 +635,6 @@ describe("a landing composer that is not on screen, with a sandbox staged", () =
     );
     expect(pickedRunSettings(hidden).model).toBe(hidden.selection.modelSlug);
 
-    // It comes on screen and into focus with the stage still up.
     view.rerender(
       twoComposers(firstDraft, hiddenDraft, { active: true, onScreen: true }),
     );

@@ -11,8 +11,6 @@ function box(x: number, y: number): CommGraphEdgeBox {
 
 describe("commGraphEdgeEndpoints", () => {
   it("meets the facing sides when one node is to the right", () => {
-    // The defect this replaces: fixed bottom→top anchors sent a horizontal edge
-    // out of the bottom of its source and looped it back over the node.
     const endpoints = commGraphEdgeEndpoints(box(0, 0), box(500, 0));
 
     expect(endpoints.sourcePosition).toBe(Position.Right);

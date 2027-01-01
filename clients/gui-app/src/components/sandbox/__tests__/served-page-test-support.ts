@@ -8,6 +8,13 @@ import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving/artif
 import type { CanvasScroll } from "@/lib/sandbox/canvas-bridge";
 
 const artifactServerCalls: ArtifactServing.ArtifactServerOptions[] = [];
+const servers: ArtifactServing.ArtifactServer[] = [];
+
+export function latestServer(): ArtifactServing.ArtifactServer {
+  const server = servers.at(-1);
+  if (!server) throw new Error("missing mount");
+  return server;
+}
 
 /**
  * The `vi.mock` factory's body: a thin spy over the real server. The frame
@@ -21,6 +28,7 @@ export function spiedArtifactServing(
     constructor(options: ArtifactServing.ArtifactServerOptions) {
       artifactServerCalls.push(options);
       super(options);
+      servers.push(this);
     }
   }
   return { ...actual, ArtifactServer: SpyArtifactServer };
@@ -33,6 +41,7 @@ export function installServedPageHooks(): void {
   afterEach(() => {
     cleanup();
     artifactServerCalls.length = 0;
+    servers.length = 0;
     vi.useRealTimers();
   });
 }
@@ -40,6 +49,7 @@ export function installServedPageHooks(): void {
 export function runnerHost(): IRunnerHost {
   const bridge: SandboxArtifactBridge = {
     policySource: "traycer-sandbox:",
+    workerServing: null,
     artifactOrigin: ({ artifactId }) =>
       `traycer-sandbox://artifact-${artifactId}`,
     register: () => Promise.resolve(),
@@ -64,7 +74,11 @@ export function runnerHost(): IRunnerHost {
 }
 
 export const readSpan = () =>
-  Promise.resolve({ unavailable: "missing" } as const);
+  Promise.resolve({
+    bytes: new Uint8Array(),
+    totalBytes: 0,
+    mediaType: "text/html",
+  });
 
 export async function advance(ms: number): Promise<void> {
   await act(async () => {
@@ -144,7 +158,26 @@ export interface ServedPage {
 
 /** Plays the newest mount's document in `iframe`. */
 export function pageIn(iframe: HTMLIFrameElement): ServedPage {
-  const mount = artifactServerCalls.at(-1);
+  return playPage(iframe, artifactServerCalls.at(-1));
+}
+
+/** Concurrent boards can complete out of order. */
+export function boardPageIn(
+  iframe: HTMLIFrameElement,
+  path: string,
+): ServedPage {
+  return playPage(
+    iframe,
+    artifactServerCalls.findLast(({ manifest }) =>
+      Object.hasOwn(manifest.files, path),
+    ),
+  );
+}
+
+function playPage(
+  iframe: HTMLIFrameElement,
+  mount: ArtifactServing.ArtifactServerOptions | undefined,
+): ServedPage {
   const nonce = mount?.document.nonce;
   const frameWindow = iframe.contentWindow;
   if (nonce === undefined || frameWindow === null)

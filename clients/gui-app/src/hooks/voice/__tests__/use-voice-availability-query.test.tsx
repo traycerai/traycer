@@ -251,4 +251,61 @@ describe("useVoiceAvailabilityQuery", () => {
     await waitFor(() => expect(result.current.data?.available).toBe(true));
     expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(2);
   });
+
+  it.each([true, false])(
+    "asks again after failed reads, with growing pauses, until the answer is %s",
+    async (available) => {
+      vi.useFakeTimers();
+      // The app retries a failed read once by default.
+      queryClient.setDefaultOptions({
+        queries: { queryKeyHashFn: hashAppQueryKey, retry: 1 },
+      });
+      try {
+        fake.getVoiceAvailability.mockRejectedValue(new Error("unreachable"));
+        const { result } = renderHook(() => useVoiceAvailabilityQuery(true), {
+          wrapper,
+        });
+        const passes = async (ms: number): Promise<number> => {
+          await act(() => vi.advanceTimersByTimeAsync(ms));
+          return fake.getVoiceAvailability.mock.calls.length;
+        };
+        expect(await passes(0)).toBe(1);
+        expect(await passes(4_900)).toBe(1);
+        expect(await passes(200)).toBe(2);
+        expect(await passes(9_800)).toBe(2);
+        expect(await passes(200)).toBe(3);
+        // An hour without the server: a pause is never over five minutes, and
+        // most are that long.
+        const afterAnHour = await passes(3_600_000);
+        expect(afterAnHour).toBeGreaterThanOrEqual(3 + 12);
+        expect(afterAnHour).toBeLessThanOrEqual(3 + 17);
+
+        fake.getVoiceAvailability.mockResolvedValue({
+          kind: "ok",
+          available,
+          voiceSelection: null,
+        });
+        const answered = await passes(300_000);
+        expect(result.current.data?.available).toBe(available);
+        expect(await passes(3_600_000)).toBe(answered);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it("does not ask again by itself after the server refused the sign-in", async () => {
+    vi.useFakeTimers();
+    try {
+      fake.getVoiceAvailability.mockResolvedValue({ kind: "unauthorized" });
+      const { result } = renderHook(() => useVoiceAvailabilityQuery(true), {
+        wrapper,
+      });
+      await act(() => vi.advanceTimersByTimeAsync(3_600_000));
+      expect(result.current.isError).toBe(true);
+      expect(fake.getVoiceAvailability).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

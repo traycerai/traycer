@@ -24,6 +24,7 @@ import {
   APP_FONT_WAIT_LIMIT_MS,
   waitForAppFonts,
 } from "@/lib/wait-for-app-fonts";
+import { setMessageButtonPositionFromLocation } from "./chat-tree-fixture-session";
 
 /**
  * The real `ChatMessages` on the legacy line, for the counterexamples of
@@ -415,7 +416,7 @@ export function Fixture() {
       assistantStarts: windowedOnly,
       finishTurn: windowedOnly,
     };
-    // Production's other remount paths, on the legacy line only: the tile
+    // Production's other remount paths: the tile
     // unmounts in one commit and mounts in a later one (eviction, close and
     // reopen), or a structural move flushes the live capture first.
     Object.assign(window.__chatScrollProbe, {
@@ -520,6 +521,7 @@ export function Fixture() {
 const container = document.querySelector("#root");
 if (container === null) throw new Error("probe root missing");
 const root = createRoot(container);
+setMessageButtonPositionFromLocation();
 // The app renders only once its font is ready, so the fixture does too.
 void waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS).then(() => {
   // Imported only on its own line: that module opens a session store at load.

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../scripts/test-home";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
@@ -28,8 +29,7 @@ async function main(): Promise<void> {
   ) {
     throw new Error("The disposable manifest locations do not match");
   }
-  process.env.HOME = root;
-  process.env.USERPROFILE = root;
+  useHome(root);
   process.env.DEV_DESKTOP_SLOT = `restoreproof-${id}`;
   const now = new Date().toISOString();
   await writeCliManifest("dev", {

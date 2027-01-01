@@ -100,9 +100,6 @@ vi.mock("@/providers/team-removal-tile-closer", () => ({
 vi.mock("@/components/layout/voice/call-outcome-notice", () => ({
   CallOutcomeNotice: () => null,
 }));
-vi.mock("@/providers/claimed-computer-notifier", () => ({
-  ClaimedComputerNotifier: () => null,
-}));
 vi.mock("@/components/layout/dialogs/window-host-modal-host", () => ({
   WindowHostModalHost: () => null,
 }));
@@ -114,9 +111,6 @@ vi.mock("@/hooks/epics/use-cloud-epic-tasks-query", () => ({
 }));
 vi.mock("@/hooks/epic/use-epic-record-viewed-mutation", () => ({
   useEpicRecordViewed: () => ({ mutate: () => undefined }),
-}));
-vi.mock("@/components/onboarding/onboarding-page", () => ({
-  OnboardingPage: () => <div data-testid="onboarding-page-stub" />,
 }));
 vi.mock("@/components/epic-canvas/epic-shell", () => ({
   EpicShell: () => <div data-testid="epic-shell" />,

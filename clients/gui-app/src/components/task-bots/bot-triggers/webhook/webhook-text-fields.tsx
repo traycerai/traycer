@@ -6,7 +6,6 @@ import { Textarea } from "@/components/ui/textarea";
 const NAME_MAX = 80;
 const INSTRUCTION_MAX = 2_000;
 
-/** A webhook's name, and what the bot does with each request. */
 export function WebhookTextFields(props: {
   readonly text: WebhookText;
   readonly readOnly: boolean;

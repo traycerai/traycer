@@ -3,7 +3,7 @@
  * public id and whose row the task's list lacks: its row is read, the listed
  * chat's chip replaces the host's, and the row stays while that chip shows.
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
@@ -120,8 +120,9 @@ afterEach(() => {
 });
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <EpicSessionContext.Provider value={session}>
           {props.children}

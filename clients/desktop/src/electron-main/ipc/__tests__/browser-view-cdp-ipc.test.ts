@@ -308,10 +308,8 @@ function makeBridge() {
     safeSendToWindow: vi.fn(),
     fanOut: vi.fn(),
     resolveSenderWindowId: vi.fn(() => "window-1"),
-    // The jar-plane registry is built during registration (H10), so a bridge
-    // double now has to answer for the host snapshot it subscribes to and the
-    // auth session its bearer comes from. Nothing here dials: no stream is
-    // opened unless a renderer asks for one.
+    // Registration reads the host snapshot and subscribes to host and auth
+    // session changes for the registry before the renderer requests a stream.
     options: {
       authnBaseUrl: "https://authn.test",
       host: {
@@ -445,14 +443,8 @@ describe("native browser tab IPC", () => {
     expect(captured.webPreferencesRequests).toEqual([]);
   });
 
-  // The renderer-facing CDP dispatch and ensure-tab invoke channels
-  // (`browserViewElectronTabCdpDispatch`, `browserViewEnsureTab`) were
-  // deleted under H10 - the jar/CDP plane moved into main's own
-  // `browser-sessions` owner, which calls the manager directly rather than
-  // crossing IPC. What is left to pin here is that `BrowserViewManager`
-  // still exposes `dispatchElectronTabCdp` / `ensureTab` with the same
-  // signatures, so it drives them directly instead of through a deleted
-  // sender-scoped handler.
+  // Main’s browser-sessions owner calls the manager directly. These mock
+  // calls check the manager signatures without going through IPC.
   it("dispatches a curated command with its logical frame target", async () => {
     const { BrowserViewManager } =
       await import("../../browser-view/browser-view-manager");

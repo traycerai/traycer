@@ -15,6 +15,7 @@ import type {
   WorktreeIntent,
   WorktreeWorkspaceSummaryV14,
 } from "@traycer/protocol/host/worktree-schemas";
+import { buildEnvironmentClient } from "@/lib/environment/__tests__/environment-test-support";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   useWorktreeIntentStagingStore,
@@ -22,11 +23,18 @@ import {
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
 
-// Isolate the dialog's prefill + save-target logic: mock the set-repo-scripts
-// mutation and the listAllForHost query so no QueryClient/host client is
-// needed, and exercise the real staging store + the real shared modal.
+// Keep the real staging store and modal. Record writes at the mutation
+// boundary so a host switch can check both the payload and the client.
+type Versions = Record<string, { major: number; minor: number } | false | null>;
+
 const mocks = vi.hoisted(() => ({
-  setRepoScriptsMutate: vi.fn<(variables: unknown, options: unknown) => void>(),
+  setRepoScriptsMutate:
+    vi.fn<
+      (
+        variables: unknown,
+        client: WorktreeScriptsContext["hostClient"],
+      ) => Promise<{ updated: boolean }> | undefined
+    >(),
   setRepoBranchPrefixMutate:
     vi.fn<(variables: unknown, options: unknown) => void>(),
   // Flips a test's `mutateAsync` to reject, exercising the dialog's failed-save
@@ -49,8 +57,9 @@ const mocks = vi.hoisted(() => ({
           }
         | undefined;
       readonly isSuccess: boolean;
+      readonly error: Error | null;
     }
-  >(() => ({ data: undefined, isSuccess: false })),
+  >(() => ({ data: undefined, isSuccess: false, error: null })),
   // The source-branch scripts read. Defaults to "settled, no committed scripts"
   // so most tests fall through to summary.scripts exactly as the create path does.
   // The dialog now fetches this via `worktree.listByWorkspacePaths` v1.1; the
@@ -64,6 +73,19 @@ const mocks = vi.hoisted(() => ({
       readonly isError: boolean;
     }
   >(() => ({ data: { scripts: null }, isSuccess: true, isError: false })),
+  // What the host negotiated per method. Nothing listed is an older host.
+  versions: {
+    current: ((): Versions => ({}))(),
+  },
+  // `worktree.getRepoScripts`, called only while the dialog has it enabled.
+  readRepoScripts: vi.fn<
+    (params: unknown) => {
+      readonly data:
+        | { readonly scripts: WorktreeEntryScripts | null }
+        | undefined;
+      readonly isLoading: boolean;
+    }
+  >(),
   // Captures the git ref the dialog requests in its `scriptRefs` point-read, so
   // tests can pin that the SOURCE branch (new) / checkout branch is read - not
   // just that the query fired.
@@ -75,13 +97,20 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
   useHostSupportsMethod: () => mocks.supportsSetRepoBranchPrefix.current,
 }));
 
+vi.mock("@/hooks/host/use-host-negotiated-method-version", () => ({
+  useHostNegotiatedMethodVersion: (_client: unknown, method: string) =>
+    method in mocks.versions.current ? mocks.versions.current[method] : false,
+}));
+
 vi.mock("@/hooks/worktree/use-worktree-set-repo-scripts-mutation", () => ({
-  useWorktreeSetRepoScriptsFor: () => ({
+  useWorktreeSetRepoScriptsFor: (
+    client: WorktreeScriptsContext["hostClient"],
+  ) => ({
     mutate: mocks.setRepoScriptsMutate,
-    // The dialog now drives its success state off `mutateAsync`'s promise; route
-    // it through the same spy so the per-target call assertions still hold.
+    // Share the spy so per-target assertions cover the async save too.
     mutateAsync: (variables: unknown) => {
-      mocks.setRepoScriptsMutate(variables, undefined);
+      const pending = mocks.setRepoScriptsMutate(variables, client);
+      if (pending) return pending;
       return mocks.rejectSave.current
         ? Promise.reject(new Error("save failed"))
         : Promise.resolve({ updated: mocks.scriptsUpdated.current });
@@ -118,11 +147,13 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         readonly ref: string;
       }>;
     };
+    readonly options: { readonly enabled: boolean };
   }) => {
-    // The source-branch preview rides `worktree.listByWorkspacePaths` v1.1 as a
-    // point-read (`scriptRefs: [{ workspacePath, ref }]` -> `scriptsAtRefs`).
-    // Adapt the single-ref `readScriptsAtRef` fixture into that response shape so
-    // the existing per-test fixtures keep working unchanged.
+    if (opts.method === "worktree.getRepoScripts") {
+      return opts.options.enabled
+        ? mocks.readRepoScripts(opts.params)
+        : { data: undefined, isLoading: false };
+    }
     if (opts.method === "worktree.listByWorkspacePaths") {
       // The preview is a pure point-read: it must list NO workspaces (empty
       // `workspacePaths`) and carry the scripts read on `scriptRefs`. Fail loudly
@@ -162,7 +193,12 @@ vi.mock("@/hooks/host/use-host-query", () => ({
         isError: result.isError,
       };
     }
-    return mocks.listAllForHost();
+    const listing = mocks.listAllForHost();
+    return {
+      ...listing,
+      dataUpdatedAt: listing.data === undefined ? 0 : 1,
+      isPending: !listing.isSuccess && listing.error === null,
+    };
   },
 }));
 
@@ -205,6 +241,27 @@ function render(ui: ReactNode) {
 
 function osScript(value: string): WorktreeEntryScripts["setup"] {
   return { default: value, macos: null, windows: null, linux: null };
+}
+
+const initialWorktreeScripts = {
+  updatedAt: 0,
+  setup: { ...osScript("make setup"), linux: "linux only" },
+  teardown: osScript("make clean"),
+};
+
+const hostLoading = { data: undefined, isLoading: true };
+const hostFailed = { data: undefined, isLoading: false };
+const hostAnswers = (scripts: WorktreeEntryScripts | null) => ({
+  data: { scripts },
+  isLoading: false,
+});
+
+function answerListing(scripts: WorktreeEntryScripts | null): void {
+  mocks.listAllForHost.mockReturnValue({
+    data: { worktrees: [{ worktreePath: "/wt/a", scripts }] },
+    isSuccess: true,
+    error: null,
+  });
 }
 
 function summaryWith(
@@ -314,22 +371,46 @@ const IN_EPIC_CONTEXT: WorktreeScriptsContext = {
   regenerateBranchNameForWorkspace: () => null,
 };
 
+function onComputer(hostId: string): WorktreeScriptsContext {
+  return {
+    ...IN_EPIC_CONTEXT,
+    stagingKey: {
+      surface: "owner",
+      hostId,
+      epicId: IN_EPIC_CONTEXT.epicId,
+      ownerId: "chat-1",
+      ownerKind: "chat",
+    },
+    hostClient: buildEnvironmentClient({ hostId, handlers: {} }).client,
+  };
+}
+
 function renderDialog(
   context: WorktreeScriptsContext,
   summary: WorktreeWorkspaceSummaryV14,
 ) {
   const onOpenChange = vi.fn();
-  render(
+  let shownSummary = summary;
+  const dialog = (current: WorktreeScriptsContext) => (
     <TooltipProvider>
       <WorktreeScriptsDialog
         open
         onOpenChange={onOpenChange}
-        target={{ workspacePath: WORKSPACE, summary }}
-        context={context}
+        target={{ workspacePath: WORKSPACE, summary: shownSummary }}
+        context={current}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   );
-  return { onOpenChange };
+  const { rerender } = render(dialog(context));
+  return {
+    onOpenChange,
+    rerender: () => rerender(dialog(context)),
+    refreshTo: (next: WorktreeWorkspaceSummaryV14) => {
+      shownSummary = next;
+      rerender(dialog(context));
+    },
+    moveTo: (next: WorktreeScriptsContext) => rerender(dialog(next)),
+  };
 }
 
 function applyRepoPrefixOverride(): void {
@@ -353,8 +434,6 @@ function setupDefaultField(): HTMLTextAreaElement {
 }
 
 function saveScriptsButton(): HTMLElement {
-  // One footer action for the whole dialog (independent of Branch naming's
-  // Apply): it persists scripts and branch-prefix changes together.
   return screen.getByRole("button", { name: "Save" });
 }
 
@@ -367,11 +446,10 @@ describe("<WorktreeScriptsDialog />", () => {
     mocks.scriptsUpdated.current = true;
     mocks.supportsSetRepoBranchPrefix.current = true;
     mocks.repoBranchPrefixUpdated.current = true;
+    mocks.versions.current = {};
+    mocks.readRepoScripts.mockReset();
     mocks.listAllForHost.mockReset();
-    mocks.listAllForHost.mockReturnValue({
-      data: undefined,
-      isSuccess: false,
-    });
+    answerListing(null);
     mocks.readScriptsAtRef.mockReset();
     mocks.readScriptsAtRef.mockReturnValue({
       data: { scripts: null },
@@ -383,6 +461,86 @@ describe("<WorktreeScriptsDialog />", () => {
   afterEach(() => {
     cleanup();
   });
+
+  it.each(["pending", "cached"])(
+    "never saves the other computer's draft at the same path with a %s list",
+    (state) => {
+      answerListing(initialWorktreeScripts);
+      const { moveTo } = renderDialog(onComputer("host-a"), summaryWith(null));
+      fireEvent.change(setupDefaultField(), {
+        target: { value: "private to A" },
+      });
+      const next = onComputer("host-b");
+      if (state === "pending") {
+        mocks.listAllForHost.mockReturnValue({
+          data: undefined,
+          isSuccess: false,
+          error: null,
+        });
+        moveTo(next);
+        expect(screen.queryByLabelText("Setup script (Default)")).toBeNull();
+      }
+      answerListing({ setup: osScript("setup B"), teardown: osScript("") });
+      moveTo(next);
+      fireEvent.click(saveScriptsButton());
+      expect(mocks.setRepoScriptsMutate).not.toHaveBeenCalled();
+      expect(setupDefaultField().value).toBe("setup B");
+      fireEvent.change(setupDefaultField(), { target: { value: "edit B" } });
+      fireEvent.click(saveScriptsButton());
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][1]).toBe(next.hostClient);
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+        setup: { default: "edit B" },
+      });
+    },
+  );
+
+  it("keeps a pending save on the first computer without confirming it on the next", async () => {
+    const save = Promise.withResolvers<{ updated: boolean }>();
+    mocks.setRepoScriptsMutate.mockReturnValueOnce(save.promise);
+    const first = onComputer("host-a");
+    answerListing(initialWorktreeScripts);
+    const { moveTo, onOpenChange } = renderDialog(first, summaryWith(null));
+    fireEvent.change(setupDefaultField(), {
+      target: { value: "private to A" },
+    });
+    fireEvent.click(saveScriptsButton());
+    answerListing({ setup: osScript("setup B"), teardown: osScript("") });
+    moveTo(onComputer("host-b"));
+    await act(async () => {
+      save.resolve({ updated: true });
+      await save.promise;
+    });
+    expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+    expect(mocks.setRepoScriptsMutate.mock.calls[0][1]).toBe(first.hostClient);
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(setupDefaultField().value).toBe("setup B");
+    expect(screen.queryByText("Saved")).toBeNull();
+  });
+
+  it.each([
+    { kind: "new branch", intent: stagedWorktreeIntent(null) },
+    { kind: "checkout", intent: stagedCheckoutIntent() },
+  ])(
+    "does not carry staged $kind edits to another computer at the same path",
+    ({ intent }) => {
+      const next = { ...STAGING_KEY, hostId: "host-b" };
+      const store = useWorktreeIntentStagingStore.getState();
+      store.setIntent(STAGING_KEY, intent);
+      store.setIntent(next, intent);
+      const { moveTo } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+      fireEvent.change(setupDefaultField(), {
+        target: { value: "private to A" },
+      });
+      moveTo({ ...PRE_CREATE_CONTEXT, stagingKey: next });
+      expect(setupDefaultField().value).toBe("");
+      fireEvent.click(saveScriptsButton());
+      expect(
+        useWorktreeIntentStagingStore.getState().intentByKey[
+          worktreeStagingKeyString(next)
+        ],
+      ).toEqual(intent);
+    },
+  );
 
   it("stages onto the worktree intent (no setRepoScripts) for a staged new worktree", () => {
     useWorktreeIntentStagingStore
@@ -450,6 +608,8 @@ describe("<WorktreeScriptsDialog />", () => {
       workspacePath: "/wt/a",
       setup: { default: "make build" },
     });
+    expect(variables).not.toHaveProperty("openedWith");
+    expect(variables).not.toHaveProperty("requireWorktreeRoot");
   });
 
   it("writes the source repo's env via setRepoScripts(source) in Local mode", () => {
@@ -491,7 +651,210 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
   });
 
-  it("prefills from the staged override for a new worktree", () => {
+  it("waits for the first listing before offering to replace a saved Setup", () => {
+    mocks.listAllForHost.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      error: null,
+    });
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    expect(screen.getByRole("status").textContent).toContain("Loading scripts");
+    expect(screen.queryByLabelText("Setup script (Default)")).toBeNull();
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+
+    answerListing(initialWorktreeScripts);
+    rerender();
+    expect(setupDefaultField().value).toBe("make setup");
+  });
+
+  it("keeps the draft through a successful listing that briefly omits this worktree", () => {
+    answerListing(initialWorktreeScripts);
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    const field = setupDefaultField();
+    fireEvent.change(field, { target: { value: "draft" } });
+    mocks.listAllForHost.mockReturnValue({
+      data: { worktrees: [] },
+      isSuccess: true,
+      error: null,
+    });
+    rerender();
+    expect(setupDefaultField()).toBe(field);
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
+    answerListing(initialWorktreeScripts);
+    rerender();
+    expect(setupDefaultField().value).toBe("draft");
+  });
+
+  it("keeps typed Setup when a refresh fails after a good listing", () => {
+    answerListing(initialWorktreeScripts);
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "bun i" } });
+    mocks.listAllForHost.mockReturnValue({
+      data: {
+        worktrees: [{ worktreePath: "/wt/a", scripts: initialWorktreeScripts }],
+      },
+      isSuccess: false,
+      error: new Error("offline"),
+    });
+    rerender();
+    expect(setupDefaultField().value).toBe("bun i");
+    fireEvent.click(saveScriptsButton());
+    expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+      setup: { default: "bun i", linux: "linux only" },
+      teardown: { default: "make clean" },
+    });
+  });
+
+  it("keeps Branch naming available after a failed first listing and opens the scripts on recovery", () => {
+    mocks.listAllForHost.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      error: new Error("offline"),
+    });
+    const { rerender } = renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn't load this worktree's scripts.",
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByLabelText("Setup script (Default)")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    expect(
+      screen.getByRole("button", { name: "Close" }).hasAttribute("disabled"),
+    ).toBe(false);
+    enableCustomPrefixAndType("topic");
+    expect(screen.getByDisplayValue("topic")).toBe(
+      screen.getByLabelText("Prefix"),
+    );
+    answerListing(initialWorktreeScripts);
+    rerender();
+    expect(setupDefaultField().value).toBe("make setup");
+    expect(screen.getByDisplayValue("topic")).toBe(
+      screen.getByLabelText("Prefix"),
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("uses the checkout scripts for a worktree missing from a successful listing", () => {
+    mocks.listAllForHost.mockReturnValue({
+      data: { worktrees: [] },
+      isSuccess: true,
+      error: null,
+    });
+    renderDialog(
+      IN_EPIC_CONTEXT,
+      summaryWith({
+        setup: osScript("primary"),
+        teardown: osScript(""),
+        updatedAt: 0,
+      }),
+    );
+    expect(setupDefaultField().value).toBe("primary");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("opens with cached source scripts after a failed refresh", () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: initialWorktreeScripts },
+      isSuccess: false,
+      isError: true,
+    });
+    renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    expect(setupDefaultField().value).toBe("make setup");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the source scripts when a background refresh fails", () => {
+    useWorktreeIntentStagingStore
+      .getState()
+      .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+    const data = { scripts: initialWorktreeScripts };
+    mocks.readScriptsAtRef.mockReturnValue({
+      data,
+      isSuccess: true,
+      isError: false,
+    });
+    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "make build" } });
+
+    mocks.readScriptsAtRef.mockReturnValue({
+      data,
+      isSuccess: false,
+      isError: true,
+    });
+    rerender();
+    fireEvent.click(saveScriptsButton());
+
+    expect(
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
+        ?.entries[0],
+    ).toMatchObject({
+      scripts: {
+        setup: { default: "make build", linux: "linux only" },
+        teardown: { default: "make clean" },
+      },
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each([
+    { branch: "new", intent: stagedWorktreeIntent(null), editFirst: false },
+    { branch: "checkout", intent: stagedCheckoutIntent(), editFirst: false },
+    { branch: "new", intent: stagedWorktreeIntent(null), editFirst: true },
+    { branch: "checkout", intent: stagedCheckoutIntent(), editFirst: true },
+  ])(
+    "keeps commands after a failed $branch branch read recovers (already typed: $editFirst)",
+    ({ intent, editFirst }) => {
+      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, intent);
+      mocks.readScriptsAtRef.mockReturnValue({
+        data: undefined,
+        isSuccess: false,
+        isError: true,
+      });
+      const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+      expect(screen.getByRole("alert")).toBeTruthy();
+      expect(setupDefaultField().value).toBe("");
+      const editSetup = () =>
+        fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+      if (editFirst) editSetup();
+
+      mocks.readScriptsAtRef.mockReturnValue({
+        data: undefined,
+        isSuccess: false,
+        isError: false,
+      });
+      rerender();
+      if (editFirst) {
+        expect(setupDefaultField().value).toBe("mine");
+        expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+      }
+      mocks.readScriptsAtRef.mockReturnValue({
+        data: { scripts: initialWorktreeScripts },
+        isSuccess: true,
+        isError: false,
+      });
+      rerender();
+
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(setupDefaultField().value).toBe(editFirst ? "mine" : "make setup");
+      expect(screen.getByDisplayValue("make clean")).toBeTruthy();
+      if (!editFirst) editSetup();
+      fireEvent.click(saveScriptsButton());
+      expect(
+        useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING]
+          ?.entries[0],
+      ).toMatchObject({
+        scripts: {
+          setup: { default: "mine", linux: "linux only" },
+          teardown: { default: "make clean" },
+        },
+      });
+    },
+  );
+
+  it("keeps edits to a staged override when the source branch read settles", () => {
     useWorktreeIntentStagingStore.getState().setIntent(
       STAGING_KEY,
       stagedWorktreeIntent({
@@ -500,9 +863,26 @@ describe("<WorktreeScriptsDialog />", () => {
       }),
     );
 
-    renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
-
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: undefined,
+      isSuccess: false,
+      isError: false,
+    });
+    const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
     expect(setupDefaultField().value).toBe("echo staged");
+    fireEvent.change(setupDefaultField(), { target: { value: "echo edited" } });
+    mocks.readScriptsAtRef.mockReturnValue({
+      data: { scripts: null },
+      isSuccess: true,
+      isError: false,
+    });
+    rerender();
+    fireEvent.click(saveScriptsButton());
+    const staged =
+      useWorktreeIntentStagingStore.getState().intentByKey[KEY_STRING];
+    expect(staged?.entries[0]).toMatchObject({
+      scripts: { setup: { default: "echo edited" } },
+    });
   });
 
   it("prefills from the SOURCE branch's committed scripts for a new worktree (not the primary checkout)", () => {
@@ -575,18 +955,56 @@ describe("<WorktreeScriptsDialog />", () => {
     expect(screen.getByRole("alert")).toBeTruthy();
   });
 
-  it("prefills from the worktree's own env for an existing worktree", () => {
-    mocks.listAllForHost.mockReturnValue({
-      data: {
-        worktrees: [
+  it.each(["C:/folder", "C:/folder/"])(
+    "preserves the selected worktree's scripts when editing %s on Windows",
+    (worktreePath) => {
+      useWorktreeIntentStagingStore.getState().setIntent(STAGING_KEY, {
+        entries: [
           {
-            worktreePath: "/wt/a",
-            scripts: { setup: osScript("echo wt-own"), teardown: osScript("") },
+            kind: "import",
+            workspacePath: WORKSPACE,
+            worktreePath,
+            repoIdentifier: null,
+            isPrimary: true,
           },
         ],
-      },
-      isSuccess: true,
-    });
+      });
+      const own = {
+        setup: osScript("echo setup"),
+        teardown: osScript("echo clean"),
+      };
+      const main = {
+        setup: osScript("echo main"),
+        teardown: osScript("echo main clean"),
+        updatedAt: 0,
+      };
+      mocks.listAllForHost.mockReturnValue({
+        data: {
+          worktrees: [
+            { worktreePath: "C:\\Folder", scripts: main },
+            { worktreePath: "C:\\folder", scripts: own },
+          ],
+        },
+        error: null,
+        isSuccess: true,
+      });
+      renderDialog(PRE_CREATE_CONTEXT, summaryWith(main));
+
+      const setup = setupDefaultField();
+      fireEvent.change(setup, { target: { value: setup.value + "!" } });
+      fireEvent.click(saveScriptsButton());
+
+      expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+      expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+        workspacePath: worktreePath,
+        setup: osScript("echo setup!"),
+        teardown: own.teardown,
+      });
+    },
+  );
+
+  it("prefills from the worktree's own env for an existing worktree", () => {
+    answerListing({ setup: osScript("echo wt-own"), teardown: osScript("") });
 
     renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
 
@@ -613,6 +1031,271 @@ describe("<WorktreeScriptsDialog />", () => {
       expect(save.hasAttribute("disabled")).toBe(false);
     },
   );
+
+  it.each<{ version: string; versions: Versions }>([
+    { version: "not offered", versions: {} },
+    {
+      version: "not known yet",
+      versions: { "worktree.getRepoScripts": null },
+    },
+    {
+      version: "setRepoScripts 1.1 alone",
+      versions: { "worktree.setRepoScripts": { major: 1, minor: 1 } },
+    },
+  ])("saves as before on a host with the read $version", ({ versions }) => {
+    mocks.versions.current = versions;
+    answerListing(initialWorktreeScripts);
+    renderDialog(IN_EPIC_CONTEXT, summaryWith(null));
+    fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+    fireEvent.click(saveScriptsButton());
+    expect(mocks.readRepoScripts).not.toHaveBeenCalled();
+    const [variables] = mocks.setRepoScriptsMutate.mock.calls[0];
+    expect(variables).not.toHaveProperty("openedWith");
+    expect(variables).not.toHaveProperty("requireWorktreeRoot");
+  });
+
+  it("shows Local's scripts when its summary arrives after opening", () => {
+    const { refreshTo } = renderDialog(PRE_CREATE_CONTEXT, {
+      ...summaryWith(null),
+      resolvedAt: null,
+    });
+    refreshTo(summaryWith(initialWorktreeScripts));
+    expect(setupDefaultField().value).toBe("make setup");
+    expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+  });
+
+  it.each<{
+    opened: string;
+    versions: Versions;
+    later: Versions[string];
+  }>([
+    { opened: "older", versions: {}, later: { major: 1, minor: 0 } },
+    {
+      opened: "newer",
+      versions: { "worktree.getRepoScripts": { major: 1, minor: 0 } },
+      later: false,
+    },
+  ])(
+    "keeps the rules it opened with on the $opened host",
+    ({ opened, versions, later }) => {
+      mocks.versions.current = versions;
+      mocks.readRepoScripts.mockReturnValue(hostAnswers(null));
+      const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+      mocks.versions.current = { "worktree.getRepoScripts": later };
+      rerender();
+      fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+      fireEvent.click(saveScriptsButton());
+      const [variables] = mocks.setRepoScriptsMutate.mock.calls[0];
+      expect(Object.hasOwn(variables as object, "openedWith")).toBe(
+        opened === "newer",
+      );
+    },
+  );
+
+  describe("on a host that reads the scripts for the window", () => {
+    const hostScripts = {
+      setup: osScript("host setup"),
+      teardown: osScript("host clean"),
+    };
+    const mainScripts = {
+      updatedAt: 0,
+      setup: osScript("main setup"),
+      teardown: osScript("main clean"),
+    };
+    const closeButton = () => screen.getByText("Close", { selector: "button" });
+
+    beforeEach(() => {
+      mocks.versions.current = {
+        "worktree.getRepoScripts": { major: 1, minor: 0 },
+      };
+      mocks.readRepoScripts.mockReturnValue(hostLoading);
+    });
+
+    it("never asks for a new worktree", () => {
+      useWorktreeIntentStagingStore
+        .getState()
+        .setIntent(STAGING_KEY, stagedWorktreeIntent(null));
+      renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+      expect(mocks.readRepoScripts).not.toHaveBeenCalled();
+    });
+
+    describe.each([
+      {
+        target: "Local",
+        path: WORKSPACE,
+        requireWorktreeRoot: false,
+        note: "Couldn't load this folder's scripts.",
+        // `listed` is this target's own scripts in the app's list.
+        open: (listed: typeof initialWorktreeScripts | null) => {
+          const dialog = renderDialog(PRE_CREATE_CONTEXT, summaryWith(listed));
+          return {
+            ...dialog,
+            relist: (next: typeof initialWorktreeScripts | null) =>
+              dialog.refreshTo(summaryWith(next)),
+          };
+        },
+      },
+      {
+        target: "a worktree",
+        path: "/wt/a",
+        requireWorktreeRoot: true,
+        note: "Couldn't load this worktree's scripts.",
+        open: (listed: typeof initialWorktreeScripts | null) => {
+          answerListing(listed);
+          const dialog = renderDialog(
+            IN_EPIC_CONTEXT,
+            summaryWith(mainScripts),
+          );
+          return {
+            ...dialog,
+            relist: (next: typeof initialWorktreeScripts | null) => {
+              answerListing(next);
+              dialog.rerender();
+            },
+          };
+        },
+      },
+    ])("$target", ({ path, requireWorktreeRoot, note, open }) => {
+      it.each([
+        { answer: hostScripts, shown: "host setup" },
+        { answer: null, shown: "" },
+      ])(
+        "shows what the host answered, not the list: $shown",
+        ({ answer, shown }) => {
+          mocks.readRepoScripts.mockReturnValue(hostAnswers(answer));
+          open(initialWorktreeScripts);
+          expect(mocks.readRepoScripts).toHaveBeenLastCalledWith({
+            workspacePath: path,
+            requireWorktreeRoot,
+          });
+          expect(setupDefaultField().value).toBe(shown);
+          expect(screen.queryByRole("alert")).toBeNull();
+        },
+      );
+
+      it("shows the list's scripts at once while the host is reading", () => {
+        open(initialWorktreeScripts);
+        expect(setupDefaultField().value).toBe("make setup");
+        expect(screen.queryByRole("status")).toBeNull();
+        fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+        expect(saveScriptsButton().hasAttribute("disabled")).toBe(false);
+      });
+
+      it("waits for the host when the list has none", () => {
+        open(null);
+        expect(screen.getByRole("status").textContent).toContain(
+          "Loading scripts",
+        );
+        expect(screen.queryByLabelText("Setup script (Default)")).toBeNull();
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+
+      it("shows the list's scripts without a note when the read fails", () => {
+        mocks.readRepoScripts.mockReturnValue(hostFailed);
+        open(initialWorktreeScripts);
+        expect(setupDefaultField().value).toBe("make setup");
+        expect(screen.queryByRole("alert")).toBeNull();
+      });
+
+      it("says so when the read fails and the list has none, and still saves", () => {
+        mocks.readRepoScripts.mockReturnValue(hostFailed);
+        open(null);
+        expect(screen.getByRole("alert").textContent).toContain(note);
+        expect(setupDefaultField().value).toBe("");
+        fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+        fireEvent.click(saveScriptsButton());
+        expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+          workspacePath: path,
+          requireWorktreeRoot,
+          openedWith: { setup: osScript(""), teardown: osScript("") },
+          setup: osScript("mine"),
+        });
+      });
+
+      it.each([
+        { answer: hostScripts, shown: "host setup" },
+        { answer: null, shown: "" },
+      ])(
+        "moves an untouched form to the host's answer: $shown",
+        ({ answer, shown }) => {
+          const { relist, onOpenChange } = open(initialWorktreeScripts);
+          mocks.readRepoScripts.mockReturnValue(hostAnswers(answer));
+          relist(initialWorktreeScripts);
+          expect(setupDefaultField().value).toBe(shown);
+          expect(saveScriptsButton().hasAttribute("disabled")).toBe(true);
+          fireEvent.click(closeButton());
+          expect(onOpenChange).toHaveBeenCalledWith(false);
+        },
+      );
+
+      it("keeps typed text when the answer arrives, and saves against what was shown", () => {
+        const { relist, onOpenChange } = open(initialWorktreeScripts);
+        fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+        mocks.readRepoScripts.mockReturnValue(hostAnswers(hostScripts));
+        relist(initialWorktreeScripts);
+        expect(setupDefaultField().value).toBe("mine");
+        fireEvent.click(closeButton());
+        expect(onOpenChange).not.toHaveBeenCalled();
+        fireEvent.click(saveScriptsButton());
+        expect(mocks.setRepoScriptsMutate.mock.calls[0][0]).toMatchObject({
+          workspacePath: path,
+          requireWorktreeRoot,
+          openedWith: {
+            setup: initialWorktreeScripts.setup,
+            teardown: initialWorktreeScripts.teardown,
+          },
+          setup: { default: "mine", linux: "linux only" },
+        });
+      });
+
+      it("empties nothing when the list drops the scripts while the host is reading", () => {
+        const { relist } = open(initialWorktreeScripts);
+        relist(null);
+        expect(setupDefaultField().value).toBe("make setup");
+      });
+
+      it("empties nothing when an answer goes missing again", () => {
+        mocks.readRepoScripts.mockReturnValue(hostAnswers(hostScripts));
+        const { relist } = open(null);
+        mocks.readRepoScripts.mockReturnValue(hostFailed);
+        relist(null);
+        expect(setupDefaultField().value).toBe("host setup");
+      });
+
+      it("keeps the text and the window when the save is refused", async () => {
+        mocks.readRepoScripts.mockReturnValue(hostAnswers(hostScripts));
+        mocks.scriptsUpdated.current = false;
+        const { onOpenChange } = open(null);
+        fireEvent.change(setupDefaultField(), { target: { value: "mine" } });
+        await userEvent.setup().click(saveScriptsButton());
+        expect(mocks.setRepoScriptsMutate).toHaveBeenCalledTimes(1);
+        expect(screen.queryByRole("button", { name: "Saved" })).toBeNull();
+        expect(setupDefaultField().value).toBe("mine");
+        fireEvent.click(closeButton());
+        expect(onOpenChange).not.toHaveBeenCalled();
+      });
+    });
+
+    it("keeps waiting on a Local summary that hasn't loaded", () => {
+      renderDialog(PRE_CREATE_CONTEXT, {
+        ...summaryWith(null),
+        resolvedAt: null,
+      });
+      expect(screen.getByRole("status").textContent).toContain(
+        "Loading scripts",
+      );
+    });
+
+    it("keeps a prefix typed before the scripts arrive", () => {
+      const { rerender } = renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));
+      enableCustomPrefixAndType("topic");
+      const prefix = screen.getByLabelText("Prefix");
+      mocks.readRepoScripts.mockReturnValue(hostAnswers(hostScripts));
+      rerender();
+      expect(setupDefaultField().value).toBe("host setup");
+      expect(screen.getByDisplayValue("topic")).toBe(prefix);
+    });
+  });
 
   it("renders scripts, then Branch naming, and titles the dialog Repository settings", () => {
     renderDialog(PRE_CREATE_CONTEXT, summaryWith(null));

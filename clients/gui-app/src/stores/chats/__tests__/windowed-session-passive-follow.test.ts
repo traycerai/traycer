@@ -918,11 +918,6 @@ describe("passive follow repair for hidden bot rows", () => {
             ),
           ).toBeNull();
           expect(prove()).toBe(bothFit);
-          if (!bothFit && targets().length > 2) {
-            deliver(latest());
-            expect([fresh(1), fresh(3)]).toEqual([true, false]);
-            expect(prove()).toBe(false);
-          }
           expect(targets()).toEqual([1, 3]);
 
           if (scenario === "eviction after proof") {

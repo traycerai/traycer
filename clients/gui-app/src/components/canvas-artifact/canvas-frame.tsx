@@ -16,7 +16,12 @@ import {
   type ReactNode,
 } from "react";
 import { TilePageFindContext } from "@/components/epic-canvas/tile-find/tile-page-find-context";
-import { UnreachablePageStandIn } from "@/components/html-artifact/artifact-pages-frame";
+import {
+  ReadAheadContext,
+  useReadDeadline,
+} from "@/components/html-artifact/use-awaited-read";
+import { AwaitedPage } from "@/components/html-artifact/awaited-page";
+import type { DocumentRead } from "@/components/sandbox/sandbox-frame";
 import type { ArtifactManifestEntry } from "@/lib/sandbox/artifact-serving";
 import { BoardImages } from "./canvas-board-images";
 import {
@@ -91,7 +96,10 @@ export interface CanvasFrameEvents {
   readonly onSource?: (path: string, source: SandboxSource | null) => void;
   readonly onDoubleClick?: (path: string, element: CanvasElement) => void;
   readonly onBridge: (path: string, bridge: SandboxBridgeHost | null) => void;
-  readonly onStatus: (path: string, status: SandboxStatus) => void;
+  readonly onStatus: (
+    path: string,
+    status: SandboxStatus | "unavailable" | "slow",
+  ) => void;
   readonly onEditPointer: (
     path: string,
     point: { readonly x: number; readonly y: number },
@@ -140,6 +148,20 @@ export interface CanvasFrameEvents {
     fullscreenBoard: string | null,
   ) => ReactNode;
 }
+/** A preload and a page waiting on media have no visible notice deadline
+ * to release their place. Neither should show an error for taking too long. */
+function needsSlotDeadline(
+  read: DocumentRead | null,
+  preloading: boolean,
+): boolean {
+  return preloading ? read !== null : read === "arrived";
+}
+
+function LoadingBoard({ release }: { readonly release: () => void }) {
+  useReadDeadline(0, "admitted", release);
+  return null;
+}
+
 const NO_PERMISSIONS = [] as const;
 const noop = (): void => undefined;
 
@@ -266,9 +288,9 @@ export function CanvasBoardFrame({
   const adoptedDocument = useRef(false);
   const [remountEpoch, setRemountEpoch] = useState(0);
   const presentedEpoch = useRef(remountEpoch);
-  // A board has no page port, so a page whose bytes did not arrive reaches it
-  // as a crash. The frame is then blank and stays so until it is remounted.
   const [crashed, setCrashed] = useState(false);
+  const preloading = use(ReadAheadContext);
+  const [read, setRead] = useState<DocumentRead | null>(null);
   const navigate = useCallback((): void => {
     latestNavigation.current = navigation;
     const bridge = bridgeRef.current;
@@ -339,8 +361,6 @@ export function CanvasBoardFrame({
   }, []);
   useEffect(() => events?.onReloadable?.(path, reload), [events, path, reload]);
   const connectionAway = useMaybeEpicStore(isConnectionAway, false);
-  // Whether the connection was away since the board was last loaded again for
-  // that.
   const hadBreak = useRef(false);
   useEffect(() => {
     bridgeRef.current?.setConnectionAway(connectionAway);
@@ -429,12 +449,15 @@ export function CanvasBoardFrame({
   const onStatus = useCallback(
     (status: SandboxStatus) => {
       if (status === "ready") {
+        setRead(null);
         void bridgeRef.current?.setMode(mode);
         void bridgeRef.current?.setCovered(covered);
         imagesRef.current?.showAll();
         navigate();
         setCrashed(false);
       }
+      // The frame's own notice stands: no board is on its way.
+      if (status === "unsupported") setRead(null);
       if (status === "crashed") setCrashed(true);
       updateSearchedPage.current?.();
       events?.onStatus(path, status);
@@ -539,9 +562,27 @@ export function CanvasBoardFrame({
   );
   return (
     <>
-      {crashed ? (
-        <UnreachablePageStandIn
-          onRetry={() => setRemountEpoch((epoch) => epoch + 1)}
+      {needsSlotDeadline(read, preloading) && !crashed ? (
+        <LoadingBoard release={() => events?.onStatus(path, "slow")} />
+      ) : null}
+      {crashed || (read !== null && read !== "arrived") ? (
+        <AwaitedPage
+          page={JSON.stringify([
+            path,
+            source.kind === "artifact"
+              ? source.manifest.files[source.entryPath]?.sha256
+              : null,
+          ])}
+          reader={source.kind === "artifact" ? source.readSpan : null}
+          failed={read === "failing"}
+          final={crashed || read === "unreachable"}
+          onBoardUnavailable={
+            crashed ? undefined : () => events?.onStatus(path, "unavailable")
+          }
+          onRetry={() => {
+            setCrashed(false);
+            setRemountEpoch((epoch) => epoch + 1);
+          }}
         />
       ) : null}
       {failedImages === null ? null : (
@@ -560,6 +601,7 @@ export function CanvasBoardFrame({
         height={null}
         onSize={onSize}
         onStatus={onStatus}
+        onDocumentRead={setRead}
         onRequestTeardown={noop}
         displayMode={fullscreen ? "fullscreen" : "inline"}
         pageNavigation={null}

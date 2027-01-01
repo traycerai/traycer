@@ -10,23 +10,12 @@
  * `EpicWriteCommandTransportUnavailableError` when it is null, BEFORE calling
  * `send`.
  *
- * The worker's sender answered `null` unconditionally, so the gate refused
- * every command and `send` was never reached. Every write a worker-hosted
- * runtime enqueued - rename, delete, reparent, epic title - sat in `queued`
- * forever. That is the whole app's write path, and it survived a green tree.
+ * Writes cannot pass this gate while the sender reports a null host.
  *
  * ## Why a green tree missed it
  *
- * Every existing suite asserted the ENQUEUE outcome - that a command id is
- * minted, that the record appears, that the projection carries the optimistic
- * overlay - and the queue answers all of that locally, before the gate. **No
- * suite anywhere asserted DELIVERY**: that the gate was passed, that `send`
- * ran, that main's handler received the command. A defect living strictly
- * between "enqueued" and "delivered" was therefore invisible to the entire
- * population, and the suites that did fail (rename hooks, sidebar commits)
- * read as async-conversion premise drift rather than as one broken seam.
- *
- * That gap is what this suite closes: it asserts the leg nothing else watched.
+ * Command IDs, records and optimistic overlays are local. Check delivery
+ * on main to prove the command passed the gate.
  */
 import { describe, expect, it } from "vitest";
 import type { EpicWriteCommandIntent } from "../../epic-write-command";
@@ -119,8 +108,7 @@ describe("a write command enqueued on the worker reaches main", () => {
     expect(commandId).not.toBeNull();
     await settle(rig.handle);
 
-    // 1. DELIVERY - the leg nothing else watched. Under the null-host gate this
-    // list was empty: the queue refused before `send` and main never heard.
+    // 1. Check delivery on main.
     expect(rig.received).toHaveLength(1);
     expect(rig.received[0].commandId).toBe(commandId);
     expect(rig.received[0].intent).toEqual({
@@ -165,10 +153,7 @@ describe("a write command enqueued on the worker reaches main", () => {
       .writeCommands.find((candidate) => candidate.commandId === commandId);
     if (record === undefined) throw new Error("the command record vanished");
     expect(record.state).toBe("committed");
-    // NARROWED on the union rather than reached through it: `hostId` exists
-    // only on the `committed` arm, so `resolution?.hostId` does not compile -
-    // and the throw states which arm was expected, which a non-null assertion
-    // would not.
+    // Only a committed resolution carries hostId.
     const resolution = record.resolution;
     if (resolution === null || resolution.kind !== "committed") {
       throw new Error(
@@ -177,11 +162,8 @@ describe("a write command enqueued on the worker reaches main", () => {
     }
     expect(resolution.hostId).toBe(ANSWERING_HOST);
 
-    // On the absence case there is deliberately no runtime pin: `hostId` is a
-    // REQUIRED field of `RuntimeWorkerBootstrap`, so "the worker has no host
-    // id" is not a state this suite can construct. The type is the pin for it,
-    // and that is the stronger of the two - a runtime assertion would only
-    // catch a null that the compiler now refuses to produce.
+    // RuntimeWorkerBootstrap requires hostId, ruling out an absent ID in typed
+    // callers.
     rig.handle.dispose();
   });
 });

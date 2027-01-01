@@ -43,9 +43,6 @@ export type CommandGroupId =
 /**
  * Runtime context a source sees when asked to emit its items. Built
  * fresh on every palette open / query change so sources stay pure.
- *
- * `focusedComposerKind` is stubbed to `null` in this phase - the
- * composer-scoped source wires it up later.
  */
 export interface CommandContext {
   readonly pathname: string;
@@ -63,19 +60,6 @@ export interface CommandContext {
 
 export type FocusedComposerKind = "landing" | "chat-tile";
 
-/**
- * One selectable row in the palette. Sources emit these; the
- * dispatcher runs them. Any item whose `actionId !== null` routes
- * through `dispatchAction(id, router)` so shortcuts and the palette
- * never get out of sync - the single source of truth for what the
- * action does stays inside `src/lib/keybindings/`.
- *
- * Items whose `subpage !== null` push a new cmdk page onto the
- * palette's internal stack on select; `run` is ignored in that
- * case. Used by the composer source's "Switch model" / "Switch
- * provider" / "Select PC" items so users drill one level into a
- * picker without leaving the palette.
- */
 /** Parent bot presentation metadata for a thread row in the pane opener. */
 export interface OpenerChatParentMeta {
   /** Resolved parent bot chat id, or `null` when the parent bot is unavailable. */
@@ -105,6 +89,11 @@ export interface OpenerChatRowMeta {
   readonly parentBot: OpenerChatParentMeta | null;
 }
 
+/**
+ * One selectable palette row. Route action IDs through dispatchAction so
+ * keybindings and the palette share behavior. Selecting a subpage pushes
+ * it onto the cmdk stack and ignores run.
+ */
 export interface CommandItem {
   readonly id: string;
   readonly label: string;
@@ -221,10 +210,8 @@ export interface CommandSubpage {
 }
 
 /**
- * Item handler. Synchronous or asynchronous; the dispatcher awaits
- * the returned promise (if any) before closing the palette and
- * recording the use. Throwing is treated as "the action failed" -
- * dispatch logs + swallows so the palette can't crash the shell.
+ * The dispatcher awaits the handler and records only successful uses.
+ * Errors propagate after cleanup. Items with keepOpen skip closing.
  */
 export type CommandRun = (ctx: CommandContext) => void | Promise<void>;
 
@@ -242,9 +229,7 @@ export interface CommandSource {
 
 /**
  * A React-aware source. `useItems` is a hook - follows the rules of
- * hooks, must always be called unconditionally. The registry lists
- * these separately so the palette aggregator can call each hook
- * exactly once per render.
+ * hooks and must run unconditionally in `useCommandItems`.
  */
 export interface ReactCommandSource {
   readonly id: string;

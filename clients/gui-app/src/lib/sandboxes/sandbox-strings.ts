@@ -1,6 +1,6 @@
 /**
- * Every user-facing sandbox string the redesign's spec fixes, spelled once.
- * Shared by the pickers, setup line, hover card and Settings › Sandboxes.
+ * The pickers, setup line, hover card and Settings › Sandboxes share these
+ * sandbox strings.
  *
  * Amounts are millicredits; a credit is a dollar, so a price reads `$0.12`.
  */
@@ -83,7 +83,11 @@ export function sandboxStoppedUnexpectedly(code: string | null): boolean {
 /** A configuration as copy reads it: Personal, or a team by its name. */
 export type SandboxConfigurationCopy =
   | { readonly kind: "personal" }
-  | { readonly kind: "team"; readonly teamName: string };
+  | {
+      readonly kind: "team";
+      readonly teamName: string;
+      readonly paysForOwn?: true;
+    };
 
 /** `Personal`, or the team's name. */
 export function configurationLabel(
@@ -277,16 +281,61 @@ export function usesCreditsClause(
     : `uses ${teamPossessive(configuration.teamName)} credits`;
 }
 
+/** A new sandbox is not paid by the account that was asked to; `null` is a team the app cannot name. */
+export function payerUnconfirmedLine(
+  asked: SandboxConfigurationCopy | null,
+  payer: SandboxConfigurationCopy | null,
+): string {
+  if (asked?.kind === "personal") {
+    const credits =
+      payer === null ? "uses a team's credits" : usesCreditsClause(payer);
+    return `Your account couldn't be confirmed as the payer. This sandbox ${credits}.`;
+  }
+  const team = asked === null ? "The team" : asked.teamName;
+  const credits =
+    payer === null ? "uses another team's credits" : usesCreditsClause(payer);
+  return `${team} couldn't be confirmed as the payer. This sandbox ${credits}.`;
+}
+
+/** Beside a failed sandbox's Retry; `null` is a team the app cannot name. */
+export function requestedSandboxPayerLine(
+  credits: SandboxConfigurationCopy | null,
+): string {
+  const uses =
+    credits === null ? "uses a team's credits" : usesCreditsClause(credits);
+  return `This sandbox was already requested and ${uses}. Open the terminal again to start it.`;
+}
+
+/** Whose credits a Retry draws on; `null` is a team the app cannot name. */
+export function retryPayerLine(
+  credits: SandboxConfigurationCopy | null,
+): string {
+  return credits === null
+    ? "Retry uses a team's credits."
+    : `Retry ${usesCreditsClause(credits)}.`;
+}
+
 /**
  * The cost line: `$0.12 an hour while awake · uses Acme's credits`, or with
- * a size that grows, `$0.14–$1.44 an hour while awake · …`.
+ * a size that grows, `$0.14–$1.44 an hour while awake · …`. `credits` is
+ * whose pay; `null` where the app does not know, and the line then says none.
  */
 export function costLine(
   priceMcPerHour: number,
   offer: SandboxPriceOffer | null,
-  configuration: SandboxConfigurationCopy,
+  credits: SandboxConfigurationCopy | null,
 ): string {
-  return `${awakePriceDollars(priceMcPerHour, offer)} an hour while awake · ${usesCreditsClause(configuration)}`;
+  return withCreditsClause(
+    `${awakePriceDollars(priceMcPerHour, offer)} an hour while awake`,
+    credits,
+  );
+}
+
+function withCreditsClause(
+  price: string,
+  credits: SandboxConfigurationCopy | null,
+): string {
+  return credits === null ? price : `${price} · ${usesCreditsClause(credits)}`;
 }
 
 export const UNPRICED_AWAKE_RATE = "Billed by the hour while awake";
@@ -296,9 +345,9 @@ export const UNPRICED_AWAKE_RATE = "Billed by the hour while awake";
  * on the created sandbox's own row.
  */
 export function unpricedCostLine(
-  configuration: SandboxConfigurationCopy,
+  credits: SandboxConfigurationCopy | null,
 ): string {
-  return `${UNPRICED_AWAKE_RATE} · ${usesCreditsClause(configuration)}`;
+  return withCreditsClause(UNPRICED_AWAKE_RATE, credits);
 }
 
 /** Under this, a rate or a cost reads `under $0.01`, never a rounded zero. */
@@ -568,10 +617,13 @@ export function diskOutOfRangeLine(minGb: number, maxGb: number): string {
 }
 
 /** Whose credits pay, as a value: `Your credits`, `Acme's credits`. */
-export function paidFromLabel(configuration: SandboxConfigurationCopy): string {
-  return configuration.kind === "personal"
+export function paidFromLabel(
+  credits: SandboxConfigurationCopy | null,
+): string {
+  if (credits === null) return TEAM_ACCOUNT_UNAVAILABLE;
+  return credits.kind === "personal"
     ? "Your credits"
-    : `${teamPossessive(configuration.teamName)} credits`;
+    : `${teamPossessive(credits.teamName)} credits`;
 }
 
 /** `$0.03`, or `under $0.01` where that would read `$0.00`. */
@@ -699,6 +751,9 @@ function potCreditShortLine(
 }
 
 export const COULDNT_VERIFY_BALANCE = "Couldn't verify your balance.";
+/** The credit check failed, so nothing is known of anyone's balance. */
+export const COULDNT_CHECK_CREDITS =
+  "Traycer couldn't check the credits. Try again in a moment.";
 
 /** `EU Frankfurt doesn't offer 4 vCPU · 16 GB.` */
 export function shapeNotOfferedLine(region: string, shape: string): string {
@@ -752,6 +807,8 @@ export const CHOOSE_ANOTHER_HOST = "Choose another host";
 export function stageFallbackHostLine(hostName: string | null): string {
   return hostName === null ? "Use another host" : `Use ${hostName}`;
 }
+/** Beside `Add credits`, for a person with no computer to fall back to. */
+export const USE_YOUR_OWN_COMPUTER_FREE = "Use your own computer, free";
 export const CHOOSE_A_SMALLER_SHAPE = "Choose a smaller shape";
 export const CHANGE_SHAPE_OR_REGION = "Change shape or region";
 export const OPEN_TERMINAL_INSTEAD = "Open terminal instead";
@@ -840,13 +897,16 @@ export function takingLongerDetail(input: {
   readonly age: string;
   readonly awake: boolean;
   readonly messageWaits: boolean;
-  readonly configuration: SandboxConfigurationCopy;
+  /** Whose credits pay; `null` where the app does not know. */
+  readonly credits: SandboxConfigurationCopy | null;
 }): string {
-  const { step, age, awake, messageWaits, configuration } = input;
+  const { step, age, awake, messageWaits, credits } = input;
   const waits = messageWaits ? " · your message waits" : "";
-  const billing = awake
-    ? awakeChargeClause(configuration, "you")
-    : "nothing is billed until it is awake";
+  const charges =
+    credits === null
+      ? "charges apply while it is awake"
+      : awakeChargeClause(credits, "you");
+  const billing = awake ? charges : "nothing is billed until it is awake";
   return `Last step: ${step}, reported ${age} ago${waits} · ${billing}`;
 }
 
@@ -910,6 +970,54 @@ export function keptByLine(name: string): string {
 }
 export function paidByLine(name: string): string {
   return `Paid by ${name}`;
+}
+/** A team pays for the sandbox, and the app cannot name it. */
+export const TEAM_ACCOUNT_UNAVAILABLE = "Team account unavailable";
+
+/** Who pays for a person's sandbox a team pays for: `Paid by Acme`. */
+export function paidByTeamLine(teamName: string | null): string {
+  return teamName === null ? TEAM_ACCOUNT_UNAVAILABLE : paidByLine(teamName);
+}
+
+/**
+ * What is said of a person's own frozen sandbox that a team pays for. The
+ * team's credits or the person's part of them can have run out, and the row
+ * does not say which, so it names only who pays.
+ */
+export function teamPaysForIt(teamName: string): string {
+  return `${teamName} pays for it`;
+}
+
+/** {@link teamPaysForIt} where nothing beside it says the sandbox is frozen. */
+export function ownSandboxOutOfCreditsLine(teamName: string): string {
+  return `${SANDBOX_OUT_OF_CREDITS} ${teamPaysForIt(teamName)}.`;
+}
+
+/** The person lost their place in the team that pays, so nothing starts it. */
+export const TEAM_NO_LONGER_PAYS_CLAUSE = "The team no longer pays";
+export const TEAM_NO_LONGER_PAYS = `${TEAM_NO_LONGER_PAYS_CLAUSE} for this sandbox. Change who pays to start it again.`;
+export const CHANGE_WHO_PAYS = "Change who pays";
+export const STOP_TO_CHANGE_WHO_PAYS = "Stop the sandbox to change who pays.";
+
+/** What a change of payer does, naming both accounts; `null` is a team the app cannot name. */
+export function changedPayerLine(
+  from: SandboxConfigurationCopy | null,
+  to: SandboxConfigurationCopy,
+): string {
+  const before =
+    from === null ? "the team that paid until now" : accountName(from);
+  return `From now on ${accountName(to)} pays for running time and storage. What was used so far stays on ${before}.`;
+}
+
+function accountName(account: SandboxConfigurationCopy): string {
+  return account.kind === "personal" ? "your own account" : account.teamName;
+}
+
+/** The team and what it pays, as a value: `Acme, for running time and storage`. */
+export function teamPaysValue(teamName: string | null): string {
+  return teamName === null
+    ? TEAM_ACCOUNT_UNAVAILABLE
+    : `${teamName}, for running time and storage`;
 }
 
 // ── Agent sandboxes and Keep ──────────────────────────────────────────────
@@ -982,7 +1090,6 @@ export const LESS_THAN_A_CENT_SO_FAR = "under $0.01 so far";
 /** The sandbox list could not be read; the page and the drawer offer Retry. */
 export const SANDBOX_LIST_FAILED = "Couldn't load your sandboxes.";
 
-/** Today's cost; an amount too small to post reads `so far`, never `$0.00`. */
 export function hoverTodayCost(mc: number): string {
   return `${formatSandboxCost(mc)} today`;
 }
@@ -990,14 +1097,15 @@ export function hoverTodayCost(mc: number): string {
 export function hoverSandboxIdentity(args: {
   readonly shape: string;
   readonly creator: string | null;
+  /** The whole clause: `paid by you`. */
   readonly payer: string | null;
 }): string {
   const parts = ["Sandbox", args.shape];
   if (args.creator !== null) parts.push(`started by ${args.creator}`);
-  if (args.payer !== null) parts.push(`paid by ${args.payer}`);
+  if (args.payer !== null) parts.push(args.payer);
   return parts.join(" · ");
 }
 
 export function hoverAgentIdentity(agent: string, payer: string): string {
-  return `${AGENT_SANDBOX} · created by ${agent} for this task · paid by ${payer}`;
+  return `${AGENT_SANDBOX} · created by ${agent} for this task · ${payer}`;
 }

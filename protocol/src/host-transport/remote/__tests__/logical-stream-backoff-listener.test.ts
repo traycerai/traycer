@@ -2,12 +2,6 @@ import { describe, expect, it } from "vitest";
 import { QosClass } from "../../mux";
 import { LogicalStream, type LogicalStreamPort } from "../logical-stream";
 
-/**
- * A listener told of a backoff is the caller's code. One that throws must not
- * escape into the session's dispatch, where it would end the whole session,
- * nor keep the listeners after it from hearing.
- */
-
 const PORT: LogicalStreamPort = {
   sendStreamFrame: () => undefined,
   closeStream: () => undefined,

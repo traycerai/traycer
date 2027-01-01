@@ -1,10 +1,8 @@
 import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connector-webhooks";
 
-/** What a request without a title of its own is called. */
 const UNTITLED_REQUEST = "Request";
 
-/** What a request says in place of the sender's own words, having none. */
 export const WEBHOOK_REQUEST_NO_TEXT = "No text in this request";
 
 /** Marks that turn the direction of the text after them. */

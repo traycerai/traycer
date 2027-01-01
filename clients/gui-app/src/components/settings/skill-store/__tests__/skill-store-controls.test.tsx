@@ -99,7 +99,7 @@ async function chooseOlderVersion(
   await within(dialog).findByText("This version");
 }
 
-const MEMBER_SETTING_TOOLTIP = "Only admins change this.";
+const MEMBER_SETTING_TOOLTIP = "Only admins and editors change this.";
 
 describe("a skill's setting dropdown follows its reviewer flag alone", () => {
   // An editor may change other settings and is still not a reviewer, and a
@@ -135,9 +135,7 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
       );
 
       await chooseOlderVersion(user, dialog);
-      expect(
-        within(dialog).getByRole("button", { name: "Restore this version" }),
-      ).toBeTruthy();
+      within(dialog).getByRole("button", { name: "Restore this version" });
     },
   );
 
@@ -255,7 +253,7 @@ describe("a skill's setting dropdown follows its reviewer flag alone", () => {
 });
 
 describe("a waiting change on Needs approval", () => {
-  const AN_ADMIN_DECIDES = "An admin decides on these.";
+  const AN_ADMIN_DECIDES = "An admin or editor decides on these.";
 
   it.each([
     {
@@ -290,9 +288,7 @@ describe("a waiting change on Needs approval", () => {
       );
 
       for (const name of ["Review with an agent", "Decline", "Approve"])
-        expect(
-          within(selectionBar()).getByRole("button", { name }),
-        ).toBeTruthy();
+        within(selectionBar()).getByRole("button", { name });
       expect(screen.queryByText(AN_ADMIN_DECIDES)).toBeNull();
     },
   );
@@ -328,12 +324,8 @@ describe("the review of a waiting change", () => {
     await user.click(needsApprovalRowButton(table, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
-    expect(
-      within(review).getByRole("button", { name: "Approve" }),
-    ).toBeTruthy();
-    expect(
-      within(review).getByRole("button", { name: "Decline" }),
-    ).toBeTruthy();
+    within(review).getByRole("button", { name: "Approve" });
+    within(review).getByRole("button", { name: "Decline" });
 
     await user.click(within(review).getByRole("button", { name: "Close" }));
 
@@ -362,13 +354,9 @@ describe("the review of a waiting change", () => {
     await user.click(needsApprovalRowButton(table, "release-notes", false));
     const review = await screen.findByRole("dialog");
 
-    expect(
-      within(review).getByText("Change from Scribe", { exact: false }),
-    ).toBeTruthy();
+    within(review).getByText("Change from Scribe", { exact: false });
     expect(within(review).getByText("Tightened the steps.")).toBeTruthy();
-    expect(
-      within(review).getByText("Waiting for an admin of Acme."),
-    ).toBeTruthy();
+    within(review).getByText("Waiting for an admin or editor of Acme.");
     expect(
       within(review).queryByRole("button", { name: "Approve" }),
     ).toBeNull();

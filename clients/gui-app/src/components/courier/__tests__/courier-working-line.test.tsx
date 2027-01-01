@@ -426,7 +426,7 @@ describe("CourierWorkingLine", () => {
       render(line({ doing: "working", working: false, count: 0, failed: 1 }));
 
       expect(screen.queryByTestId("courier-working-status")).toBeNull();
-      expect(screen.getByRole("button", { name: "1 failed" })).not.toBeNull();
+      screen.getByRole("button", { name: "1 failed" });
     });
 
     it("open one list at a time: the same chip closes it, the other switches", () => {
@@ -438,18 +438,14 @@ describe("CourierWorkingLine", () => {
       expect(working.getAttribute("aria-pressed")).toBe("false");
 
       fireEvent.click(working);
-      expect(
-        screen.getByRole("group", { name: "Workers working" }),
-      ).not.toBeNull();
+      screen.getByRole("group", { name: "Workers working" });
       expect(working.getAttribute("aria-pressed")).toBe("true");
 
       fireEvent.click(failed);
       expect(
         screen.queryByRole("group", { name: "Workers working" }),
       ).toBeNull();
-      expect(
-        screen.getByRole("group", { name: "Workers failed" }),
-      ).not.toBeNull();
+      screen.getByRole("group", { name: "Workers failed" });
       expect(working.getAttribute("aria-pressed")).toBe("false");
       expect(failed.getAttribute("aria-pressed")).toBe("true");
 

@@ -1,15 +1,8 @@
 /**
- * The selection authority's engine (host-lifecycle redesign, D16 / P1.1) - the
- * per-app singleton that owns the connection-evidence kernel and broadcasts
- * the selection tuple plus per-host lease snapshots.
- *
- * The wire/type contract it implements is
- * `./selection-authority-contract.ts` (settled by the P1.0 design review,
- * revision 9); every rule cited as "module header rule N" or "mechanism N"
- * below lives there. This module is the transport-agnostic implementation:
- * plain TS, no Electron, no IPC, no DOM. Desktop mounts it in the main
- * process behind the IPC binding; browser/dev mounts it in the single window
- * behind the in-process adapter.
+ * The per-app singleton owns connection evidence and broadcasts selection
+ * and per-host leases. Rules and mechanisms refer to the wire contract in
+ * `./selection-authority-contract.ts`. Keep the engine transport independent
+ * so it can run behind IPC in desktop main or in the browser/dev window.
  *
  * The target is this computer's local host. The engine tries it first,
  * then eligible remotes in order of compatibility, recent use, route and
@@ -37,6 +30,7 @@ import {
   type HostFleetSource,
   type EditorRecovery,
   type HostLeaseSnapshot,
+  type HostLossReason,
   type HostSignIn,
   type LiveSessionAnnouncement,
   type LocalHostEnsurePort,
@@ -251,13 +245,6 @@ export const LOCAL_ENSURE_RETRY_COOLDOWN_MS = 30_000;
  * Ceiling on ONE in-flight local `ensureReady()` before the engine stops
  * treating it as a reason to keep the local lease usable (B2).
  *
- * `nextDeadline()` had an arm for the cooldown after a FAILED ensure and none
- * for an ensure still running, while the in-flight arm of `deriveLease`
- * reports `connecting` - which is usable. So a `convergeReady()` that never
- * settled held the local lease selectable with no bound at all and made ∅
- * unreachable, which is invariant 6's exact prohibition. Measured: still
- * usable after 30 minutes of clock.
- *
  * Deliberately the same span as {@link LOCAL_EXPECTED_OUTAGE_CEILING_MS}, and
  * not shorter. The two describe the SAME physical event - the local mutation
  * lane is busy, because this engine's own ensure is what busies it - so a
@@ -330,18 +317,9 @@ export const silentAuthorityLog: AuthorityLog = {
  * What the authority DID with one dial report - the complete, closed set of
  * exits from {@link SelectionAuthorityEngineImpl.ingestDial}.
  *
- * It exists because "the refusal streak never reached the threshold" was not
- * answerable from a production log. Six of these seven exits used to be
- * indistinguishable from outside: two logged at `debug` (which the renderer
- * drops in production, where the default level is `info`) and four logged
- * nothing at all. A report that advances no counter and leaves no trace is
- * the same observation as a report that never arrived, and those two have
- * opposite fixes - one is a classification bug in the transport, the other is
- * a missing dial.
- *
- * Exhaustive by construction: `ingestDial` funnels EVERY exit through
- * {@link SelectionAuthorityEngineImpl.recordDialDisposition}, so a new arm
- * added without a disposition fails to compile rather than going dark.
+ * Route every exit through
+ * {@link SelectionAuthorityEngineImpl.recordDialDisposition} so a report
+ * that leaves the counter unchanged can be distinguished from a missing dial.
  */
 export type DialDisposition =
   /** Streak advanced. The only disposition that can ever reach death. */
@@ -452,7 +430,6 @@ interface LiveSessionRecord {
  */
 interface AttachmentRecord {
   readonly incarnationId: string;
-  readonly attachSeq: number;
   readonly sessions: Map<string, LiveSessionRecord>;
   /**
    * `lost` observed before `established` for these ids: the session never
@@ -623,6 +600,7 @@ type QueuedAuthorityEvent =
     }
   | {
       readonly kind: "leases";
+      readonly local: HostLeaseSnapshot | undefined;
       readonly event: SelectionRevisioned<readonly HostLeaseSnapshot[]>;
     }
   | { readonly kind: "reattach"; readonly event: SelectionReattachRequired };
@@ -897,6 +875,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   private pendingDampingDeadline: number | null = null;
   /** In departure order, with the start of each uninterrupted authenticated return. */
   private readonly departures = new Map<string, number | null>();
+  /** Why each departed host was given up. Read only while it is departed. */
+  private readonly departureLosses = new Map<string, HostLossReason>();
   /**
    * The host the cold-start hold is waiting on and when that wait began, or
    * null while the hold is not engaged (see `deriveDesiredEffective`).
@@ -912,15 +892,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
   /**
    * The in-flight local `ensure`, or null (D14).
    *
-   * A TOKEN rather than a boolean, because a boolean cannot say WHOSE ensure is
-   * running. It crossed identity generations: account A's in-flight request
-   * suppressed B's (the flag was still set, so B's derivation refrained from
-   * asking), rendered B's local host `connecting` on the strength of
-   * provisioning nobody had asked for on B's behalf, and then A's completion -
-   * arriving under a mismatched generation - cleared the flag and returned
-   * WITHOUT re-deriving, stranding B with a lease that no longer described
-   * anything. Object identity is the match: only the exact request the engine
-   * is still waiting on may mutate state or commit.
+   * Match by object identity so only the current request can mutate state
+   * or commit. An ensure from another account must never block its successor.
    */
   private localEnsureToken: LocalEnsureToken | null = null;
   /**
@@ -1122,7 +1095,6 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     const incarnationId = this.options.newIncarnationId();
     const attachment: AttachmentRecord = {
       incarnationId,
-      attachSeq: request.attachSeq,
       sessions: new Map<string, LiveSessionRecord>(),
       tombstonedSessionIds: new BoundedIdSet(SESSION_TOMBSTONE_WINDOW),
       seenAttemptIds: new BoundedIdSet(ATTEMPT_DEDUP_WINDOW),
@@ -1413,12 +1385,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * same-version restarts (mechanism 6).
    *
    * Scoped to the attachment because `sessionId` is only unique WITHIN an
-   * incarnation (contract, {@link SelectionSessionEvidence}). Keyed globally,
-   * two windows that both call their connection `"s1"` shared one ordinal, so
-   * a delayed incompatibility probed on window A's long-dead `s1` tied window
-   * B's verdict on its own live `s1` and - latest-received wins on a tie -
-   * flipped B's lease to dead. Nesting the map also removes the last place a
-   * delimiter inside an id could forge a collision.
+   * incarnation (contract, {@link SelectionSessionEvidence}). Nested maps
+   * avoid collisions between windows and between ids containing delimiters.
    */
   private observeSession(
     attachment: AttachmentRecord,
@@ -1482,6 +1450,72 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     );
   }
 
+  private matchesLiveSession(
+    session: LiveSessionRecord,
+    hostId: string,
+    requireAuthenticated: boolean,
+    stopped: ReadonlySet<string> | undefined,
+  ): boolean {
+    return (
+      session.hostId === hostId &&
+      (!requireAuthenticated || session.hostInstanceId !== undefined) &&
+      (typeof session.hostInstanceId !== "string" ||
+        !stopped?.has(session.hostInstanceId))
+    );
+  }
+
+  // Delivery can trail derivation during re-entrant commits. Publish just
+  // the local projection with its own batch, without changing the IPC event.
+  private publishedLocal: HostLeaseSnapshot | undefined;
+  private deliveredLeases:
+    | SelectionRevisioned<readonly HostLeaseSnapshot[]>
+    | undefined;
+
+  get emittedLocalLease() {
+    return this.publishedLocal;
+  }
+
+  // A locality change can leave the delivered vector equal. Keep the
+  // projection from that same derivation without another fleet walk.
+  private derivedLocal: HostLeaseSnapshot | undefined;
+
+  // The lease belongs to the delivered event. Session counts are live at
+  // capture and cannot describe it if a reentrant commit staged a successor.
+  visitLocalSessions(
+    source: "lease" | "clear",
+    visit: (id: string, transport: SelectionTransportKind) => void,
+  ) {
+    const delivered = this.deliveredLeases;
+    const current = delivered?.change === this.leases;
+    const hostId = this.fleet.localHostId;
+    const row =
+      source === "clear" && current ? this.derivedLocal : this.publishedLocal;
+    const matches = row !== undefined && row.hostId === hostId;
+    const result = {
+      row: source === "lease" || matches ? row : undefined,
+      revision: delivered?.revision,
+      counted: current && matches,
+    };
+    if (!result.counted || hostId === null) return result;
+    const evidence = this.evidence.get(hostId);
+    for (const { attachment } of this.reporters.values()) {
+      if (!attachment) continue;
+      for (const [id, session] of attachment.sessions) {
+        if (
+          !this.matchesLiveSession(
+            session,
+            hostId,
+            evidence?.awaitingAuthenticatedSession === true,
+            evidence?.stoppedHostInstanceIds,
+          )
+        )
+          continue;
+        visit(id, session.transportKind);
+      }
+    }
+    return result;
+  }
+
   private hasMatchingLiveSession(
     hostId: string,
     requireAuthenticated: boolean,
@@ -1492,10 +1526,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       if (attachment === null) continue;
       for (const session of attachment.sessions.values()) {
         if (
-          session.hostId === hostId &&
-          (!requireAuthenticated || session.hostInstanceId !== undefined) &&
-          (typeof session.hostInstanceId !== "string" ||
-            !stopped?.has(session.hostInstanceId))
+          this.matchesLiveSession(
+            session,
+            hostId,
+            requireAuthenticated,
+            stopped,
+          )
         ) {
           return true;
         }
@@ -1750,14 +1786,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * The single exit every dial report leaves by, and the whole instrumentation
    * of this path.
    *
-   * ONE REPORT IN, ONE LINE OUT. The question this answers is "a host stopped
-   * answering and never reached `dead` - where did its refusals go?", and that
-   * was previously unanswerable: a dropped, deduplicated or inert report was
-   * byte-identical, in the log, to a report that was never sent. Distinguishing
-   * "the transport classified it as `indeterminate`" from "nothing dialed the
-   * host at all" is the difference between a transport bug and a missing
-   * subscriber, and no amount of reading the code settles which one a given
-   * install hit.
+   * Log each disposition, including dropped and indeterminate reports, so
+   * transport classification errors can be distinguished from missing dials.
    *
    * `streakAfter` is read WITHOUT creating an evidence record
    * (`this.evidence.get`, never `hostEvidence`): the map's emptiness for a host
@@ -1824,11 +1854,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     const stalled = (this.dialStalls.get(hostId) ?? 0) + 1;
     this.dialStalls.set(hostId, stalled);
-    // Exactly at the crossing, not `>=`. A prolonged outage is precisely when
-    // this fires, and it is also when dials are most frequent, so a `>=` here
-    // would warn on EVERY subsequent report and bury the transition it exists
-    // to mark. The counter keeps climbing either way; the `debug` line above
-    // carries each individual report for anyone reading the whole history.
+    // Warn once at the threshold to avoid flooding logs during an outage.
     if (stalled !== CONFIRMED_DEATH_REFUSAL_STREAK) return;
     this.options.log.warn(
       "[selection-authority] dial failures are not advancing the death streak",
@@ -1906,45 +1932,11 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // every earlier one; equal rank means the same session, where
     // latest-received wins.
     //
-    // ORDER ONLY WHEN BOTH SIDES NAME A SESSION. An unanchored verdict is
-    // UNORDERABLE against an anchored one, not beneath it, and the difference
-    // is a D13 hole: a `null` anchor means the relay had no NAME to give -
-    // its own contract says so in capitals - and never that the host is
-    // healthier or staler. Ranking absence at a numeric floor tested that
-    // value anyway, and a rejected handshake is exactly where it bit. Such a
-    // handshake fails BEFORE the transport ready boundary, so it can never
-    // announce the session it would need to out-rank anything; its
-    // `incompatible` verdict therefore arrived unanchored and was dropped
-    // behind a held `compatible` from the session that just died. The host
-    // kept a `compatible` lease against a fresh incompatible answer, and
-    // because the same rejection recurs identically on every retry, nothing
-    // in the compat path could ever dislodge it.
-    //
-    // WHAT REPLACES THE ORDERING WHEN IT CANNOT RUN, as one rule rather than
-    // a truth table: AN UNANCHORED VERDICT MAY NEVER RELAX A GATE, AND MAY
-    // NEVER OUTRANK REAL EVIDENCE. Anchored evidence names a real session
-    // generation, so it always supersedes an unanchored verdict; an
-    // unanchored verdict is admissible only when it is MORE restrictive than
-    // what it meets.
-    //
-    // Both halves are load-bearing and each has its own failure if dropped:
-    //
-    //  - Drop "never relax a gate" and a null-anchored COMPATIBLE clears a
-    //    session-anchored INCOMPATIBLE - relaxing a compatibility gate on a
-    //    verdict that names no session, the one move D13 must never make.
-    //  - Drop "never outrank real evidence" and the mirror strands hosts
-    //    permanently. An outdated host rejected at cold boot stores
-    //    `incompatible` UNANCHORED as its first verdict; the user then
-    //    updates it, it reconnects, and its `compatible` verdict IS anchored
-    //    - so a rule that merely said "the restrictive verdict wins" would
-    //    refuse it, every time, forever. `evidence.compat` is written in
-    //    exactly one place and reset nowhere, so nothing else could clear it:
-    //    escape would be fleet pruning or an app restart.
-    //
-    // The second failure is why the arm below tests `rank === null` (the
-    // INCOMING side) rather than "exactly one side is null". Pinned by T5d,
-    // and the D13 fix above widens its precondition rather than narrowing it,
-    // since that fix deliberately stores unanchored incompatible verdicts.
+    // Compare ranks only when both verdicts name sessions. Handshakes can
+    // fail before ready, so an unanchored rejection can tighten the gate.
+    // An unanchored success cannot clear an anchored incompatibility. A new
+    // anchored verdict can replace an unanchored one in either direction,
+    // allowing a host to recover after an update.
     if (
       current !== null &&
       rank !== null &&
@@ -2183,11 +2175,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    * CLEARS state, so the inheritance it could cause runs in the permissive
    * direction that a live session already justifies.
    *
-   * NOT C4, and must not be read as narrowing it. C4's guard is the
-   * live-session suppression INSIDE `ingestDial`, which decides whether a
-   * refusal is counted for a host the engine still has. This gate sits earlier
-   * and asks a different question - is this host in the fleet at all - and
-   * because it only ever drops more, it cannot narrow a suppression.
+   * Fleet membership is checked before `ingestDial` separately suppresses
+   * refusals for hosts with live sessions.
    */
   private dropsAsOutsideFleet(
     hostId: string,
@@ -2275,6 +2264,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     }
     // The engine's damping state describes the OUTGOING account's hosts.
     this.departures.clear();
+    this.departureLosses.clear();
     this.usableSince.clear();
     this.readySince.clear();
     this.signInHold = null;
@@ -2297,23 +2287,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // mismatch, so nothing it does can reach B.
     this.localEnsureToken = null;
     this.localEnsureExpiresAt = null;
-    // THE OUTGOING SELECTION IS NOT AN INCUMBENT FOR THE INCOMING IDENTITY.
-    //
-    // Everything else here is wiped, but `this.selection` was not - and it is
-    // read by BOTH halves of derivation. Damping treats a non-null
-    // `effectiveHostId` as "something is serving, protect it", so with account
-    // A's host still sitting there, B's first derivation looked like a
-    // FailedOver window: A's host is not B's target, B's target has no
-    // accumulated stability, and the move is therefore HELD - publishing an
-    // account-A host as account B's effective host for up to the full
-    // return-to-target window. The HOLD rule reads the same field and would
-    // hold on A's lease just as happily.
-    //
-    // Clearing it says the true thing: a new identity has no incumbent. The
-    // first derivation is then an ordinary NoHost adoption (immediate, no
-    // window), and `previousEffectiveHostId` on the event is null - which is
-    // also what makes the first-provision toast suppression correct across a
-    // sign-in rather than announcing a "switch" from a stranger's host.
+    // A new identity has no incumbent. Damping and hold must not keep
+    // the previous account's host selected after sign-in. The first
+    // selection event starts with a null `previousEffectiveHostId`.
     this.selection = EMPTY_SELECTION;
     // One transaction: the state batch is staged first and the trigger after
     // it, so the trigger's revision is strictly above every event of the
@@ -2729,15 +2705,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // WHO IS BEING WAITED ON is a question about the LEASES, and is answered
     // first and separately from whether this pass may wait. That split is not
     // tidiness: `coldStartHold` is the record of a restart EPISODE, so its
-    // lifetime has to follow the episode rather than follow the arm. Deciding
-    // both at once destroyed the record whenever the arm happened not to
-    // apply, and a destroyed record is an ARMABLE one - the same still-cycling
-    // host could then be granted a second full window later in the same
-    // episode (cold start holds L, ceiling lapses, R is adopted and clears the
-    // record, R dies, and ∅ with L still restarting arms a fresh 20s wait
-    // while a usable Q sits in the fleet). The record now dies with the
-    // restart itself, so a lapse is permanent for that episode and the NEXT
-    // restart still gets its own window.
+    // lifetime follows the restart. An expired hold must not rearm until the
+    // episode ends, even if a fallback is selected and then fails.
     const targetAwaitedHostId =
       localHostId !== null &&
       this.leaseFor(localHostId, leases)?.status === "restarting-expected"
@@ -3293,10 +3262,18 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         };
   }
 
-  private deriveLeases(now: number): readonly HostLeaseSnapshot[] {
-    return this.fleet.hosts.map((entry) =>
-      this.deriveLease(entry.hostId, entry.kind === "local", now),
-    );
+  private deriveLeases(now: number): {
+    leases: readonly HostLeaseSnapshot[];
+    local: HostLeaseSnapshot | undefined;
+  } {
+    let local: HostLeaseSnapshot | undefined;
+    const leases = this.fleet.hosts.map((entry) => {
+      const isLocal = entry.kind === "local";
+      const lease = this.deriveLease(entry.hostId, isLocal, now);
+      if (isLocal) local = lease;
+      return lease;
+    });
+    return { leases, local };
   }
 
   /**
@@ -3328,27 +3305,9 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       !this.isLocalNeverDialed(localHostId) ||
       this.localOutageStartedAt !== null
     ) {
-      // The THIRD conjunct is the never-dialed arm's guard (F3(c)): a
-      // never-dialed host draws an ensure only while the outage signal is
-      // FALSE at request time.
-      //
-      // Widening to never-dialed made two arms overlap that never could
-      // before. The in-flight-ensure lease arm deliberately outranks the
-      // expected-outage arm - the engine must not render as unusable the very
-      // host it is starting, or provisioning shows the ∅ modal - and that was
-      // safe while the trigger was `dead`-only, because a deliberately cycling
-      // host is never dead. A first-boot host under a deliberate restart has
-      // no dial evidence either, so it read as never-dialed, drew an ensure,
-      // and the in-flight arm then reported `connecting` for a host that was
-      // deliberately down: the D5 hold, defeated.
-      //
-      // Closing it at the SOURCE rather than by re-ranking the arms: a user
-      // restart implies a host that exists and comes back, so never-dialed
-      // plus a deliberate outage needs no provisioning at all - comeback
-      // detection owns that case. Re-ranking would have re-opened
-      // ∅-during-provisioning, and correlating "is this lane mine?" is not
-      // possible: the engine's own ensure busies the same lane, so every test
-      // of "did the outage begin after my request" is true of itself.
+      // Let comeback detection handle restarts of never-dialed hosts.
+      // An ensure would mask the restart as `connecting`. It must outrank the
+      // outage signal because provisioning itself busies the same lane.
       //
       // KNOWN BOUNDED RACE, accepted: a user restart that races an ensure
       // ALREADY in flight keeps the lane signal continuous, so the in-flight
@@ -3421,33 +3380,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (token.hostId !== this.fleet.localHostId) {
-      // THE LOCAL HOST CHANGED UNDER THE REQUEST (A -> B), WITHIN ONE
-      // IDENTITY. Re-enrolment or a PID-metadata change republishes the fleet
-      // at the SAME `identityGeneration`, so `applyFleetSnapshot` swaps
-      // `localHostId` and the generation stamped on this token still matches -
-      // the token's own fencing cannot see this transition, and neither can
-      // the object-identity check above, because nothing retired the token.
-      //
-      // Both outcomes misattribute, in opposite directions:
-      //
-      //  - SUCCESS would credit A with `onHostProvedAlive`, clearing the very
-      //    refusal streak that killed it and RE-CREATING the evidence entry
-      //    `pruneEvidenceOutsideFleet` just deleted. With A's registry row
-      //    still present as a remote, derivation can then select it.
-      //  - FAILURE would arm `localEnsureFailedUntil`, so a provisioning run
-      //    that was about A gates B - which derives B `dead` and puts ∅ in
-      //    front of a user whose new local host was never asked for at all.
-      //
-      // The `hostId !== this.fleet.localHostId` guard inside
-      // `onHostProvedAlive` is NOT this rule: it withholds the
-      // `localProofGeneration` bump, but only after the credit has already
-      // been applied - a guard one step downstream of the damage.
-      //
-      // Clearing the token is part of the fix, not bookkeeping: while it
-      // stands, `requestLocalEnsureIfDown` refuses to start anything, so B
-      // could not ask for its own ensure until A's ceiling lapsed. No
-      // cooldown is armed - the failure describes a host this engine is no
-      // longer pointed at - and the commit re-derives so B may ask at once.
+      // Re-enrolment or PID metadata can change the local host in the same
+      // identity generation. Success could recreate pruned evidence for the old
+      // host before the proof-generation check. Failure would put the new host
+      // on cooldown. Clear and commit so the new host can ask immediately.
       this.localEnsureToken = null;
       this.localEnsureExpiresAt = null;
       this.options.log.warn(
@@ -3499,15 +3435,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         ) {
           this.localEnsureRetryHoldUntil = now + LOCAL_ENSURE_RETRY_COOLDOWN_MS;
         }
-        // F5: STABILITY STARTS AT PROOF OF LIFE, not at the request.
-        // `trackUsability` refreshes the mark on every transaction while the
-        // ensure is in flight, so the last refresh sits at whichever transaction
-        // happened to run last - typically the one that STARTED the request. Left
-        // alone, a 10s provisioning run would have already banked 10s of the
-        // 20s return window against a host that had not yet proved anything,
-        // which is precisely the credit the in-flight refresh exists to deny.
-        // Dropping the mark makes the next `trackUsability` re-stamp it at
-        // completion time.
+        // Stability starts at proof of life. Drop any in-flight credit so the
+        // next `trackUsability` measures from completion.
         this.usableSince.delete(token.hostId);
       }
     } else if (this.localProofGeneration !== token.proofGeneration) {
@@ -3563,9 +3492,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
    *    the threshold. Deliberately non-committal - neither usable-by-proof
    *    nor dead.
    *
-   * `degraded` has no producer in P1.1: it belongs to the reconnect engine
-   * that Phase 4 folds into this module. `dead("removed")` likewise - a
-   * deregistered host leaves the fleet.
+   * No `degraded` producer here. Deregistered hosts leave the fleet.
    */
   private deriveLease(
     hostId: string,
@@ -3595,22 +3522,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       this.localEnsureToken?.hostId === hostId &&
       evidence?.finalStop !== true
     ) {
-      // A LIVE SESSION ANSWERS FROM INSIDE THIS ARM, and it answers `ready`.
-      // The launch-time ensure fires on every cold boot (never-dialed is
-      // trivially true at t=0), and on a machine whose host is already up the
-      // converge is a 30-45s CLI run - lock waits, a registry probe -
-      // that says nothing about the host's ability to serve. Holding the
-      // lease at `connecting` for that whole run held the window narrator's
-      // "Setting up Traycer" over a fully mounted, fully working app, which
-      // is the measured 30-60s "startup" this arm used to cost. A session is
-      // firsthand proof of service (invariant 5) and outranks the engine's
-      // own busywork; when the converge later stops the host for a swap, the
-      // session drops and this arm's non-committal answer below resumes.
-      //
-      // Deliberately INSIDE the arm rather than re-ranking it below the
-      // live-session arm at :2219: both branches here still preempt the
-      // expected-outage arm, which is the F3(c) property the COMPOSITION pin
-      // stands guard over - see the next paragraph.
+      // A live session proves readiness even while ensure spends 30–45s
+      // waiting on locks and probing the registry. If a swap drops the
+      // last session, resume `connecting` until the session deadline or
+      // ensure ends. Both answers precede expected outage.
       if (this.hasLiveSession(hostId)) {
         return { hostId, status: "ready", dead: null };
       }
@@ -3623,27 +3538,12 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // what registry §5 names. A restart the engine did NOT ask for still
       // reaches the arm below and still holds.
       //
-      // WHY NOTHING STAMPED ON THE TOKEN CAN REFINE THIS (F3 completion, and
-      // a refuted design - do not rebuild it). The obvious refinement is to
-      // record the outage signal at mint and yield here when the outage
-      // PREDATED the request, on the grounds that such an outage cannot be
-      // ours. That stamp is provably always false: an ensure is minted from
-      // exactly two arms, and both guarantee a false signal at mint - the
-      // never-dialed arm is guarded on it explicitly (see
-      // `requestLocalEnsureIfDown`), and `dead` is unreachable while
-      // `inExpectedOutage` is true because THIS ORDER puts the outage arm
-      // above every dead arm. The one residue - a ceiling-lapsed outage whose
-      // start is still recorded - has `inExpectedOutage` answering false
-      // anyway, so a yield would change nothing there either.
-      //
-      // The remaining case, an outage that begins AFTER the mint, is the one
-      // the signal genuinely cannot attribute: our own `convergeReady` busies
-      // that lane, so "it started after I asked" is true of ourselves. Ranking
-      // the outage arm first instead resolves it in the direction that hurts,
-      // and it passes every OTHER test in the suite - measured, not assumed.
+      // Neither ensure trigger permits an active outage at request time, so
+      // stamping the signal on the token cannot identify a user restart.
+      // A later outage could be our own `convergeReady` using the same lane.
+      // Putting outages first can pass the other tests while hiding a host.
       // The engine suite's `COMPOSITION: an ensure the ENGINE started
-      // outranks the outage signal it busies` pin is what stands between that
-      // green re-rank and shipping ∅ during provisioning.
+      // outranks the outage signal it busies` guards against showing ∅ here.
       return { hostId, status: "connecting", dead: null };
     }
     if (this.inExpectedOutage(hostId, isLocal, now)) {
@@ -3686,6 +3586,55 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return { hostId, status: "dead", dead: { reason: "offline" } };
     }
     return { hostId, status: "connecting", dead: null };
+  }
+
+  /**
+   * Why a failover gave this host up. Read from the evidence, not the lease:
+   * a local host under the engine's own ensure has a `connecting` lease that
+   * hides what it was lost to.
+   */
+  private lossReason(
+    hostId: string,
+    leases: readonly HostLeaseSnapshot[],
+    now: number,
+  ): HostLossReason {
+    const evidence = this.evidence.get(hostId) ?? emptyHostEvidence();
+    const isLocal = hostId === this.fleet.localHostId;
+    // The effective host can move a pass after the serving peer. By then the
+    // evidence of the loss may be gone.
+    const departed = this.departures.has(hostId)
+      ? this.departureLosses.get(hostId)
+      : undefined;
+    const notLost =
+      departed ?? (this.isUsable(hostId, leases) ? "replaced" : "other");
+    if ((evidence.compat?.incompatibility ?? null) !== null) {
+      return "version_refused";
+    }
+    if (this.hasLiveSession(hostId)) return notLost;
+    if (evidence.finalStop) return "host_stopped";
+    if (evidence.nobodySignedIn) return "signed_out";
+    if (isLocal && this.localEnsureFailedAt(now)) return "local_start_failed";
+    // Both marks outlive the hold they start: only the host answering again,
+    // or the local restart ending, clears them. The engine's own ensure also
+    // sets the local one, and that is no restart.
+    if (
+      evidence.restartEpisodeEndsAt !== null ||
+      (isLocal &&
+        this.localOutageStartedAt !== null &&
+        this.localEnsureToken === null)
+    ) {
+      return "restart_overran";
+    }
+    if (evidence.sessionDeadline !== null && now >= evidence.sessionDeadline) {
+      return "connection_lost";
+    }
+    if (
+      evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK ||
+      this.isAbsentBeforeServing(hostId)
+    ) {
+      return "connections_refused";
+    }
+    return notLost;
   }
 
   /**
@@ -3925,9 +3874,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // engine nothing else wakes that derivation up.
     const ensureRetryHold = this.localEnsureRetryHoldUntil;
     if (ensureRetryHold !== null) consider(ensureRetryHold);
-    // An ensure still running holds the local lease usable, so its ceiling is
-    // a lease change with no new evidence behind it - the same shape as the
-    // cooldown above, and the arm whose absence was B2.
+    // The ensure ceiling can end lease usability without new evidence,
+    // so the deadline itself must wake the engine.
     const ensureCeiling = this.localEnsureExpiresAt;
     if (ensureCeiling !== null) consider(ensureCeiling);
     // The serving peer moves on time too: a computer that stays `ready`
@@ -4035,7 +3983,10 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // ensure from raw evidence - would duplicate the arm order that IS the
     // evidence hierarchy.
     const initialLeases = this.deriveLeases(now);
-    const leases = this.requestLocalEnsureIfDown(initialLeases, now)
+    const { leases, local } = this.requestLocalEnsureIfDown(
+      initialLeases.leases,
+      now,
+    )
       ? this.deriveLeases(now)
       : initialLeases;
     this.trackUsability(leases, now);
@@ -4058,6 +4009,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         !this.departures.has(hostId)
       ) {
         this.departures.set(hostId, null);
+        this.departureLosses.set(hostId, this.lossReason(hostId, leases, now));
       }
     }
     if (returning !== null) {
@@ -4080,6 +4032,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     };
     if (!selectionEquals(selection, this.selection)) {
       const previousEffectiveHostId = this.selection.effectiveHostId;
+      const resolvedCause =
+        returning === null ? resolveCause(cause, selection) : "recovery";
       this.selection = selection;
       this.noteEffective(selection.effectiveHostId);
       if (returning !== null && this.failoverRemoteOrder !== null) {
@@ -4092,20 +4046,32 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
           change: {
             ...selection,
             previousEffectiveHostId,
+            ...(resolvedCause === "failover" &&
+            previousEffectiveHostId !== null &&
+            previousEffectiveHostId !== selection.effectiveHostId
+              ? {
+                  previousEffectiveLoss: this.lossReason(
+                    previousEffectiveHostId,
+                    leases,
+                    now,
+                  ),
+                }
+              : {}),
             servingPeer: selection.servingPeer,
             previousServingPeer: previous.servingPeer,
             noPeerPresentation: selection.noPeerPresentation,
-            cause:
-              returning === null ? resolveCause(cause, selection) : "recovery",
+            cause: resolvedCause,
             ...(returning === null ? {} : { returnedToDepartedHost: true }),
           },
         },
       });
     }
+    this.derivedLocal = local;
     if (!leasesEqual(leases, this.leases)) {
       this.leases = leases;
       this.eventQueue.push({
         kind: "leases",
+        local,
         event: { revision: this.nextRevision(), change: leases },
       });
     }
@@ -4148,6 +4114,8 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return;
     }
     if (queued.kind === "leases") {
+      this.publishedLocal = queued.local;
+      this.deliveredLeases = queued.event;
       for (const listener of Array.from(this.leaseListeners)) {
         this.deliver(() => listener(queued.event), "leasesChanged");
       }

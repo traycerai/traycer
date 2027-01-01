@@ -1,3 +1,4 @@
+import { waitingSends } from "@/lib/host/send-interest";
 import * as setup from "@/hooks/sandboxes/use-sandbox-setup-held";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { VersionedRpcRegistry } from "@traycer/protocol/framework/index";
@@ -28,6 +29,7 @@ import {
   hostTransportKeyFor,
   remoteAwareOwnerIdentity,
 } from "@/lib/host/transport-key";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   authorizesCloudCapability,
   useAuthStore,
@@ -35,8 +37,23 @@ import {
 
 const KEY_SEPARATOR = "\u0000";
 
+// A fallback that connects first on the web can trigger a second handoff
+// while the person is typing.
+function dialOrder(
+  watched: ReadonlySet<string>,
+  preferred: string | null,
+): ReadonlySet<string> {
+  return isWebApp() &&
+    watched.size > 1 &&
+    preferred !== null &&
+    watched.has(preferred)
+    ? new Set([preferred, ...watched])
+    : watched;
+}
+
 /** A computer to watch, with the identity its session is built for. */
 interface WantedWatch {
+  readonly mayStart: boolean;
   readonly key: string;
   readonly row: RemoteHostDirectoryEntry;
 }
@@ -83,6 +100,7 @@ interface ReturnWatchOptions<Registry extends VersionedRpcRegistry> {
 export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   options: ReturnWatchOptions<Registry>,
 ): { readonly dispose: () => void } {
+  const sends = waitingSends(options.directory);
   const held = new Map<
     string,
     {
@@ -173,11 +191,21 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
         watched.add(lease.hostId);
       }
     }
+    const watchKey = (row: RemoteHostDirectoryEntry) =>
+      [remoteAwareOwnerIdentity(row, context.identity.userId), authEpoch].join(
+        KEY_SEPARATOR,
+      );
+    const retainOnly = new Set<string>();
+    sends.addWanted(context.identity.userId, watched, retainOnly);
+    for (const id of retainOnly) {
+      if (watched.has(id)) retainOnly.delete(id);
+      else if (held.has(id)) watched.add(id);
+    }
     observeSandboxSetup(options.directory.snapshot(), offline);
     // The selection already names the account's whole fleet while the rows may
     // still be those of the last launch, which cannot say who is gone since.
     if (options.directory.awaitsFirstListing()) return wanted;
-    for (const hostId of watched) {
+    for (const hostId of dialOrder(watched, snapshot.effectiveHostId)) {
       const row = options.directory.findById(hostId);
       if (
         row === null ||
@@ -186,14 +214,25 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       )
         continue;
       wanted.set(hostId, {
-        key: [
-          remoteAwareOwnerIdentity(row, context.identity.userId),
-          authEpoch,
-        ].join(KEY_SEPARATOR),
+        key: watchKey(row),
+        mayStart: !retainOnly.has(hostId),
         row,
       });
     }
     return wanted;
+  };
+
+  const startMissing = (
+    wanted: ReadonlyMap<string, WantedWatch>,
+    userId: string,
+  ): void => {
+    for (const [hostId, { key, row, mayStart }] of wanted) {
+      if (!mayStart || held.has(hostId)) continue;
+      const session = build(row, userId);
+      if (session === null) continue;
+      held.set(hostId, { key, session });
+      session.start();
+    }
   };
 
   let owner: string | undefined;
@@ -216,14 +255,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       held.delete(hostId);
       watch.session.close();
     }
-    if (context === null) return;
-    for (const [hostId, { key, row }] of wanted) {
-      if (held.has(hostId)) continue;
-      const session = build(row, context.identity.userId);
-      if (session === null) continue;
-      held.set(hostId, { key, session });
-      session.start();
-    }
+    if (context !== null) startMissing(wanted, context.identity.userId);
   };
 
   // Starting a session reports evidence into the kernel, whose change can call
@@ -243,6 +275,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     }
   };
 
+  const releaseSends = sends.subscribe(() => update(false));
   const selection = options.kernel.onChange(() => {
     update(false);
   });
@@ -260,6 +293,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
   return {
     dispose: () => {
       disposed = true;
+      releaseSends();
       selection.dispose();
       readiness();
       directory.dispose();

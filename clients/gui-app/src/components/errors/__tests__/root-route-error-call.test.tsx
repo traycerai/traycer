@@ -29,7 +29,7 @@ beforeEach(() => {
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   useVoiceSessionStore.setState({
     phase: "live",
-    driver: { start: vi.fn(), end, setMuted: vi.fn() },
+    driver: { start: vi.fn(), startLanding: vi.fn(), end, setMuted: vi.fn() },
   });
 });
 

@@ -9,8 +9,6 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 // a browser shows: the window is a modal with its own X, closing it returns
 // the page to the person, the row keeps saying the update is going, a finished
 // run shows its result, and a window never takes the focus from a message box.
-//
-// NOT RUN where it was written (no browser there).
 
 interface ChatMigrationWindowProbe {
   readonly ready: true;

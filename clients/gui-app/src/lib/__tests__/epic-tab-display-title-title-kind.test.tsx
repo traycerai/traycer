@@ -117,7 +117,6 @@ function createFixture(cloudChats: readonly CloudChatSummary[]): Fixture {
   return { handle, queryClient, Wrapper };
 }
 
-/** Puts a record of `chatId` for each of `owners` in the task's record list. */
 function recordChats(
   fixture: Fixture,
   chatId: string,
@@ -285,7 +284,6 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
   );
 
   it("keeps a saved New bot for a cloud-only bot, which has no row in the task", async () => {
-    // The owning computer states the kind and the chat has no title yet.
     const cloudBot: CloudChatSummaryV13 = {
       identity: {
         taskId: EPIC_ID,
@@ -313,7 +311,6 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
       () => useEpicTabDisplayTitle(tabOf("New bot", "chat"), EPIC_ID, null),
       { wrapper: fixture.Wrapper },
     );
-    // The list answers with the untitled cloud row; it changes nothing.
     await waitFor(() => {
       expect(
         fixture.queryClient
@@ -329,10 +326,8 @@ describe("useEpicTabDisplayTitle maps a saved untitled name to its kind's", () =
   });
 
   it("keeps a name a person typed that equals an untitled one, on a row with a title", () => {
-    // The tab belongs to team owner env_team; the row is another owner's, and
-    // a record proves it, so its live title is neither shown nor saved and the
-    // saved name is all that is left. The row's own title is "New thread",
-    // typed by a person, on a bot: the bot's untitled name must not replace it.
+    // A record attributes the row to another owner. Keep the saved name
+    // even though it matches a placeholder, since the bot has a real title.
     const tab: TabNode = {
       ...tabOf("New thread", "chat"),
       titleOwner: { ownerUserId: "env_team", withheld: false },

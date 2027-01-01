@@ -38,12 +38,8 @@ export function LandingTerminalPersistLifecycleBridge(
   const directory = useHostDirectory();
   const drainTombstones = useCallback(() => {
     const pendingKills = useLandingPanelStore.getState().pendingKills;
-    // Narrowed at the predicate, like every other consumer of this mixed list.
-    // A browser tombstone's `sessionId` names the device's shared BROWSER
-    // session, drawn from a namespace `landingTabRefKey` refuses to assume is
-    // disjoint from terminal ids - which is why it carries a `kind` segment at
-    // all. Sending it to `terminal.kill` is the wrong RPC for the record, and
-    // on a collision it kills a live PTY nobody asked to kill.
+    // Browser and terminal session IDs can collide. Filter by kind before
+    // terminal.kill or a browser tombstone could kill a live PTY.
     for (const pending of landingTerminalPendingKills(pendingKills)) {
       const entry = directory.findById(pending.hostId);
       const client =

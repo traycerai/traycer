@@ -223,10 +223,9 @@ describe("projectLocalUpdate — the wire leg is NOT aged by the record leg's ti
   });
 });
 
-// Follow-up: at an equal position, `preferLiveOverRecord`
-// now keeps the WIRE (not the record) when the record is unchanged and has
-// no live holder proof, so a record with no `runningVersion` of its own can't
-// erase the wire's finalizing-record conclusion by winning precedence.
+// The record has no running version. For the same attempt, position and
+// phase, keep the expired wire's finalizing-record conclusion unless the
+// record has fresh proof of a live holder.
 describe("projectLocalUpdate — an unchanged, non-live record at the wire's own position does not erase its finalizing-record conclusion", () => {
   function abandonedVerify(
     overrides: Partial<Extract<HostStatusUpdateOperation, { kind: "attempt" }>>,
@@ -255,7 +254,6 @@ describe("projectLocalUpdate — an unchanged, non-live record at the wire's own
     expect(projection.observation?.source).toBe("selected");
     expect(projection.view.kind).toBe("unknown");
     expect(projection.view.lastKnownKind).toBe("finalizing-record");
-    expect(projection.view.lastKnownKind).not.toBe("verifying");
   });
 
   it("a record whose live holder proof has expired, at the same position, also keeps finalizing-record", () => {
@@ -277,7 +275,6 @@ describe("projectLocalUpdate — an unchanged, non-live record at the wire's own
     expect(projection.observation?.source).toBe("selected");
     expect(projection.view.kind).toBe("unknown");
     expect(projection.view.lastKnownKind).toBe("finalizing-record");
-    expect(projection.view.lastKnownKind).not.toBe("verifying");
   });
 
   it("a fresh live holder proof at the same position stays authoritative — verifying, not finalizing-record", () => {
@@ -300,7 +297,6 @@ describe("projectLocalUpdate — an unchanged, non-live record at the wire's own
     expect(projection.observation?.source).toBe("durable-record");
     expect(projection.view.kind).toBe("unknown");
     expect(projection.view.lastKnownKind).toBe("verifying");
-    expect(projection.view.lastKnownKind).not.toBe("finalizing-record");
   });
 
   it("a newer sequence on the record is authoritative on its own — the wire's conclusion is not swallowed forward", () => {
@@ -318,7 +314,6 @@ describe("projectLocalUpdate — an unchanged, non-live record at the wire's own
     expect(projection.observation?.source).toBe("durable-record");
     expect(projection.view.kind).toBe("unknown");
     expect(projection.view.lastKnownKind).toBe("verifying");
-    expect(projection.view.lastKnownKind).not.toBe("finalizing-record");
   });
 
   it("a different attempt's record is authoritative on its own", () => {
@@ -338,6 +333,5 @@ describe("projectLocalUpdate — an unchanged, non-live record at the wire's own
     expect(projection.observation?.source).toBe("durable-record");
     expect(projection.view.kind).toBe("unknown");
     expect(projection.view.lastKnownKind).toBe("verifying");
-    expect(projection.view.lastKnownKind).not.toBe("finalizing-record");
   });
 });

@@ -77,10 +77,7 @@ export type FreshnessReport = readonly ClassFreshness[];
 
 /**
  * The starting value for a plane nothing has been observed for.
- *
- * A helper rather than a constant because `planeId` and `dataClass` vary, and
- * because getting the initial state wrong in the direction of "clean" is the
- * specific bug the `"unknown"` member exists to prevent.
+ * Starting at `unknown` prevents reporting unobserved data as clean.
  */
 export function unknownFreshness(
   planeId: PlaneId,

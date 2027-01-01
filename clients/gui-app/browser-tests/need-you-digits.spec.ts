@@ -6,6 +6,7 @@ import {
   CURRENT,
   LIST,
   PANE,
+  expectToGoOn,
   jumpEnded,
   next,
   openWindow,
@@ -445,11 +446,7 @@ test.describe("number keys and the open requests", () => {
     await expect(arrow).toBeFocused();
     await pressToAnswer(page, 1, 1, "question-1");
     await page.evaluate(() => window.__needYou.settleSent());
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-2",
-      { timeout: 2_500 },
-    );
+    await expectToGoOn(page, "question-1", "question-2");
     await expect(arrow).toBeFocused();
     await pressToAnswer(page, 2, 1, "question-2");
   });

@@ -386,13 +386,9 @@ describe("DraftRuntimeRegistry", () => {
   });
 
   it("keeps a submission current when only the caret moves after submit", () => {
-    // Under the event-driven contract, `setSnapshot` is only called for real
-    // document mutations (Tiptap's `docChanged`-gated `update`). The old
-    // `setEditable` phantom that re-emitted identical content through
-    // `setSnapshot` can no longer happen: production passes
-    // `setEditable(!disabled, false)` and selection moves go through
-    // `setSelection`. A caret-only path after submit must keep settlement
-    // current; a real document edit still retires the placement.
+    // The editor sends docChanged updates to setSnapshot, which retires
+    // the placement.
+    // Caret moves use setSelection so the submission stays current.
     useLandingDraftStore.getState().createDraftWithId("draft-a", null);
     const runtime = draftRuntimeRegistry.attach("draft-a");
     if (runtime === null) throw new Error("expected keyed draft runtime");
@@ -593,10 +589,8 @@ describe("DraftRuntimeRegistry", () => {
   });
 
   it("selection-only flush after debounce never compares multi-megabyte content", () => {
-    // An earlier pass proved the *synchronous* setSelection path stays cheap; this
-    // advances fake timers through the real 300ms debounce and proves the
-    // *deferred* write also goes through writeSelection / setDraftSelection
-    // without sameJsonContent or a direct content JSON.stringify.
+    // Even after the 300 ms debounce, a selection write must skip both
+    // sameJsonContent and stringifying the document.
     useLandingDraftStore.getState().createDraftWithId("draft-mega", null);
     const runtime = draftRuntimeRegistry.attach("draft-mega");
     if (runtime === null) throw new Error("expected keyed draft runtime");
@@ -2048,7 +2042,6 @@ describe("DraftRuntimeRegistry", () => {
     expect(draftRuntimeRegistry.liveContents()).toEqual([seeded]);
   });
 
-  // Owner ruling for unsent drafts: "Clear them in every window".
   it("drops every runtime when its window hears another window's Clear, writing nothing and rooting no image it held", async () => {
     const main = await DesktopStateTestMain.create();
     try {

@@ -66,8 +66,6 @@ import type { WindowsHandoffRequest } from "../../service/windows-handoff-record
  * isolated real-filesystem tests replace the maintenance child, the service
  * port, the process census and the clock, and use `checkpoint` to inject a
  * crash at any durable boundary.
- *
- * Not reachable from any command yet: ticket 718-7 exposes the engine.
  */
 export type MigrationEngineDeps = {
   readonly homeDir: string;
@@ -229,10 +227,7 @@ export function bootstrapSecurer(
     });
 }
 
-/**
- * Production wiring for the engine. Builds nothing until called; never
- * called by a command in this ticket.
- */
+/** Build production dependencies only when the engine is needed. */
 export function productionMigrationEngineDeps(input: {
   readonly signal: AbortSignal;
   readonly progress: (event: EngineProgress) => void;

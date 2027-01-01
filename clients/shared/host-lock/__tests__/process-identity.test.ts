@@ -98,16 +98,8 @@ describe("getPublishedProcessIdentityVerdict", () => {
     ).resolves.toBe("indeterminate");
   });
 
-  /*
-   * traycerai/traycer#740. A pid.json written by a host that predates
-   * `processStartIdentity` gives this function nothing to compare. The old
-   * code fell back to a wall-clock causality check and could answer
-   * "mismatch"; both consumers read that as positive evidence - the liveness
-   * gate turned it into "dead" and dropped the never-kill shield, and the
-   * reachability predicate turned it into "unreachable" for a host that had
-   * just completed a handshake. There is no fallback now: no operands means
-   * no answer.
-   */
+  // Legacy pid.json lacks a creation stamp. A false mismatch could leave
+  // a live host unprotected from termination or mark it unreachable.
   it("stays indeterminate for a legacy pid.json rather than inventing a mismatch", async () => {
     __setAsyncProcessLivenessReaderForTest(async () => "alive");
     __setAsyncProcessStartIdentityReaderForTest(async () => SAME_IDENTITY);
@@ -141,14 +133,8 @@ describe("getPublishedProcessIdentityVerdict", () => {
 /*
  * `verifyProcessIdentity` backs lock breaking (`cross-process-lock`) and temp
  * sweeping (`owned-temp`), so a wrong "this holder is gone" lets two
- * processes into the same critical section. It used to compare two
- * wall-clock-derived start times with a 5s tolerance, which a `CLOCK_REALTIME`
- * step could push apart for a perfectly live holder.
- *
- * These two rows pin that the timestamp is no longer an input at all, and
- * they fail against the retired implementation in OPPOSITE directions: the
- * first would have read "dead" off the absurd `startedAtMs`, the second would
- * have read "alive-same" off the correct one. Neither can pass by accident.
+ * processes into the same critical section. Clock skew can shift the
+ * derived start time, so compare creation stamps for a live PID.
  */
 describe("verifyProcessIdentity reads the creation stamp, not the timestamp", () => {
   it("verifies a token whose startedAtMs is nonsense but whose stamp matches", () => {
@@ -187,12 +173,9 @@ describe("verifyProcessIdentity reads the creation stamp, not the timestamp", ()
  * rather than a stub: the identity a reader observes for a given process must
  * not move when the wall clock does.
  *
- * The second assertion is the control. `readLiveProcessStartTimeMs` is the
- * derivation this replaced - `Date.now()` minus an elapsed time measured from
- * boot - and it shifts by the full size of the clock step, which is precisely
- * how a healthy WSL2 host came to look like a recycled pid. Keeping both in
- * one test means a future "simplification" of the identity reader back onto a
- * clock-anchored derivation cannot pass.
+ * The derived timestamp is the control. It must move with the clock to
+ * show that the identity reader stayed stable through a real change in
+ * the wall time seen by the test.
  */
 describe("start identity survives a wall-clock step", () => {
   const CLOCK_STEP_MS = 6 * 60 * 60 * 1000;
@@ -232,8 +215,6 @@ describe("probeProcessExistenceWithoutSpawn", () => {
     vi.restoreAllMocks();
   });
 
-  // Errno-style failures, built the way the rest of this codebase does: a
-  // real `Error` plus a `code` property, never a cast.
   function errnoError(code: string): NodeJS.ErrnoException {
     return Object.assign(new Error(`simulated ${code}`), { code });
   }

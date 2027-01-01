@@ -42,8 +42,8 @@ import {
 import type { AppLocalNotificationEntry } from "@/stores/notifications/app-local-notifications-store";
 import type {
   HostNotificationChatSender,
-  HostNotificationCloudEntryV216,
-  HostNotificationsCloudFeedRowV116,
+  HostNotificationCloudEntryV217,
+  HostNotificationsCloudFeedRowV117,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   acceptedNotificationEntity,
@@ -67,6 +67,7 @@ import {
   isConnectorsNotice,
   type NotificationPayload,
 } from "@/lib/notifications/payload";
+import type { CommentNotice } from "@/lib/notifications/comment-notice";
 import { isLiveAnnouncedNotification } from "@/lib/notifications/dropped-notification-kinds";
 import {
   notificationChimeEventTypeForSeverities,
@@ -151,13 +152,13 @@ export function resetNotificationFeedDisplayReceiptsForTests(): void {
 }
 
 export function isResolvedRequestOpenedEntry(
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
 ): boolean {
   return entry.kind === "request.opened" && entry.resolvedAt !== null;
 }
 
 export function requestOpenedIdOfEntry(
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
 ): string | null {
   if (entry.kind !== "request.opened") return null;
   const sourceRef = nonEmptyId(entry.sourceRef);
@@ -287,7 +288,7 @@ function requestIdentityFromRow(
 }
 
 function requestIdentityFromHostEntry(
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
   originHostId: string | null,
 ): RequestNotificationIdentity | null {
   if (entry.kind !== "request.opened") return null;
@@ -299,7 +300,7 @@ function requestIdentityFromHostEntry(
 }
 
 function requestIdentityFromCloudRow(
-  row: HostNotificationsCloudFeedRowV116,
+  row: HostNotificationsCloudFeedRowV117,
 ): RequestNotificationIdentity | null {
   if (row.entry.kind !== "request.opened") return null;
   // Use the unique occurrence id (`row.entryId`), never `row.coalesceKey`
@@ -462,7 +463,7 @@ function singleRelayedRequestOpenedIdentity(
 function feedOccurrenceKey(
   originHostId: string | null,
   coalesceKey: string,
-  entry: HostNotificationCloudEntryV216,
+  entry: HostNotificationCloudEntryV217,
 ): string {
   const payload =
     entry.kind === "agent.stopped" && entry.outcome !== "errored"
@@ -528,6 +529,7 @@ export function displayForwardedForegroundNotification(
     ? createElement(NotificationToastTitle, {
         title: eligible.title,
         body: eligible.body,
+        comment: isSingleRelay(eligible) ? envelopeCommentOf(parsed) : null,
         onOpen,
       })
     : eligible.title;
@@ -558,16 +560,24 @@ function relayedToastLook(
   display: NotificationForegroundDisplay,
   parsed: ParsedNotificationActivationPayload | null,
 ): ToastLook {
-  // A relay without occurrences says it is a batch only by its key.
-  const single =
-    display.feedOccurrences === undefined
-      ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
-      : display.feedOccurrences.length === 1;
-  if (!single) return PLAIN_TOAST;
+  if (!isSingleRelay(display)) return PLAIN_TOAST;
   return toastLook(
     activationRoute(parsed),
     parsed?.kind === "v1" ? parsed.envelope.sender : null,
   );
+}
+
+function isSingleRelay(display: NotificationForegroundDisplay): boolean {
+  // A relay without occurrences says it is a batch only by its key.
+  return display.feedOccurrences === undefined
+    ? display.replaceKey !== NOTIFICATION_BATCH_REPLACE_KEY
+    : display.feedOccurrences.length === 1;
+}
+
+function envelopeCommentOf(
+  parsed: ParsedNotificationActivationPayload | null,
+): CommentNotice | null {
+  return parsed?.kind === "v1" ? (parsed.envelope.comment ?? null) : null;
 }
 
 function eligibleForegroundDisplay(
@@ -772,6 +782,7 @@ async function displayNotificationRowsAwaitNative(
           chimeEventType: content.chimeEventType,
           originHostId: options.originHostId,
           sender: toastChatSender(content),
+          comment: toastComment(content),
         });
   let nativeDisplay: Promise<NotificationShowOutcome>;
   try {
@@ -830,6 +841,11 @@ function toastChatSender(
   content: NotificationToastContent,
 ): HostNotificationChatSender | null {
   return content.single ? (content.row.chatSender ?? null) : null;
+}
+
+/** The comment a toast is about; a batch is about no one comment. */
+function toastComment(content: NotificationToastContent): CommentNotice | null {
+  return content.single ? (content.row.comment ?? null) : null;
 }
 
 /**
@@ -931,6 +947,7 @@ function renderNotificationToast(
     ? createElement(NotificationToastTitle, {
         title: content.title,
         body: content.body,
+        comment: toastComment(content),
         onOpen,
       })
     : content.title;
@@ -1015,6 +1032,7 @@ function activationRoute(
       return parsed.envelope.route;
     case "legacy":
       return parsed.payload;
+    case "taskLink":
     case "chatLink":
     case "connectorLink":
     case "unknown":
@@ -1024,7 +1042,7 @@ function activationRoute(
 
 /** Keep host batching while sharing occurrence receipts with cloud arrivals. */
 export async function displayHostChannelEmission(
-  entries: ReadonlyArray<HostNotificationCloudEntryV216>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV217>,
   target: NotificationDisplayTarget,
   originHostId: string | null,
 ): Promise<void> {
@@ -1033,7 +1051,7 @@ export async function displayHostChannelEmission(
   const rows: MergedNotificationRow[] = [];
   const kept: {
     readonly key: string;
-    readonly entry: HostNotificationCloudEntryV216;
+    readonly entry: HostNotificationCloudEntryV217;
     readonly requestIdentity: RequestNotificationIdentity | null;
   }[] = [];
   for (const entry of entries) {
@@ -1107,7 +1125,7 @@ function settledAsRefused(
 
 /** Cloud copies use the origin's semantic key, never their replica row id. */
 export async function displayCloudSnapshotArrivals(
-  entries: ReadonlyArray<HostNotificationsCloudFeedRowV116>,
+  entries: ReadonlyArray<HostNotificationsCloudFeedRowV117>,
   target: NotificationDisplayTarget,
 ): Promise<void> {
   const focused = readFocusedHostNotificationPresence();
@@ -1182,7 +1200,7 @@ function feedOccurrenceDisplay({
   readonly key: string;
   readonly userId: string | null;
   readonly feedSource: "host" | "cloud";
-  readonly entry: HostNotificationCloudEntryV216;
+  readonly entry: HostNotificationCloudEntryV217;
 }): NotificationFeedOccurrence {
   const content = buildNotificationToastContent([row]);
   const { originHostId } = row;
@@ -1202,6 +1220,7 @@ function feedOccurrenceDisplay({
             chimeEventType: content.chimeEventType,
             originHostId,
             sender: toastChatSender(content),
+            comment: toastComment(content),
           }),
     feedSource,
     originHostId,

@@ -18,6 +18,7 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import type { EpicIndexPosition } from "@traycer/protocol/host/epic/index-subscribe";
 import { SwitcherArtifactsList } from "@/components/epic-canvas/mobile/switcher-artifacts-list";
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { useLeftPanelStore } from "@/stores/epics/left-panel-store";
 import { openSeededArtifactStore } from "@/components/epic-canvas/sidebar/test-support/artifact-tree-store-fixture";
 import type { ArtifactSearchResults } from "@/components/epic-canvas/sidebar/use-artifact-search-results";
@@ -330,6 +331,31 @@ afterEach(() => {
 });
 
 describe("the phone artifact category on the index lane", () => {
+  it("shows the name of a waiting create in the phone list", async () => {
+    rig.lane.upsert([entryOf("present", { kind: "spec" })]);
+    mountList();
+    await screen.findByTestId("switcher-artifact-node-present");
+    const mounted = handle;
+    if (mounted === null) throw new Error("no store");
+    act(() => {
+      mounted.store.setState({
+        indexWrites: {
+          ...NO_INDEX_WRITES,
+          created: new Map([
+            [
+              "waiting",
+              { title: "Waiting spec", parentId: null, committedSeq: 1 },
+            ],
+          ]),
+        },
+      });
+    });
+    const row = screen.getByRole("treeitem", { name: "Waiting spec" });
+    expect(within(row).getByRole("status").textContent).toContain(
+      "Waiting spec",
+    );
+  });
+
   it("keeps the warm whole-list rows and their actions when the task status is held", async () => {
     taskSelection.enabled = true;
     disposeIndexLaneRig();

@@ -1,6 +1,5 @@
-// The configuration, MCP, policy and plans methods answered by authn directly,
-// in the shapes the host's forwarder answered. The history is
-// `configuration-hosts.ts`'s.
+// Adapt direct authn responses for configuration, MCP, policy and plans to the
+// client’s settings interfaces.
 import { z } from "zod";
 import {
   environmentA2aScreeningPolicySchema,
@@ -135,7 +134,10 @@ export async function readConfigurationRevision(
   );
 }
 
-export type ConfigurationItemRouteKind = (typeof ITEM_ROUTE_KINDS)[number];
+// Bot messages stay with the environment, outside the full list read for a move.
+export type ConfigurationItemRouteKind =
+  | (typeof ITEM_ROUTE_KINDS)[number]
+  | "bot_messages";
 
 /**
  * Reads the items of each of `kinds`, one request a kind; one that fails fails
@@ -169,9 +171,10 @@ export async function readConfigurationItemKind(
 ): Promise<EnvironmentConfigurationItemsResponse> {
   const path = `${environmentPath(environmentId)}/items?kind=${encodeURIComponent(kind)}`;
   const answer = await readSettings(cloud, path, capabilities, signal);
-  // An older authn has no route for a newer kind: that kind has no rows, and every
-  // other kind still reads.
+  // A missing kind normally has no rows. For bot messages an empty list means
+  // the switch is on, so keep the refusal that tells Settings to hide it.
   if (
+    kind !== "bot_messages" &&
     answer.status === 400 &&
     errorBodyCode(answer.body) === "kind_not_item_route"
   ) {
@@ -189,7 +192,6 @@ export interface ConfigurationItemPutRefusal {
   readonly refusedAt: "from" | "key" | null;
 }
 
-/** What a write's answer proves about its environment. */
 export interface ConfigurationItemWriteProof {
   /**
    * The revision this write, and nothing else, moved its environment to. Null
@@ -298,7 +300,6 @@ function refusalOf(
     : "key";
 }
 
-/** One row's put or delete. */
 export type ConfigurationItemWrite =
   | {
       readonly method: "PUT";
@@ -588,6 +589,7 @@ export type ConfigurationConnectorServer =
     updatedAt: number | undefined;
     authType: "NO_AUTH" | "PAT" | "OAUTH" | null;
     managedGithub?: AuthnMcpServer["managedGithub"];
+    omittedFromComputers?: true;
     oauthConnected: boolean;
     oauthPresent: boolean;
     ownCredential: boolean;
@@ -600,7 +602,7 @@ async function readMcpServers(
 ): Promise<AuthnMcpServer[]> {
   const answer = await readSettings(
     cloud,
-    `${environmentPath(environmentId)}/mcp-servers`,
+    `${environmentPath(environmentId)}/mcp-servers?include=delivery`,
     [GITHUB_CONNECT_CAPABILITY],
     null,
   );
@@ -634,6 +636,9 @@ export async function listConfigurationMcpServers(
         ...(server.managedGithub === undefined
           ? {}
           : { managedGithub: server.managedGithub }),
+        ...(server.omittedFromComputers && {
+          omittedFromComputers: true as const,
+        }),
         oauthPresent: server.credentials.oauth.present,
         oauthConnected: isMcpServerOAuthConnected(server),
         ownCredential: hasMcpServerOwnCredential(server),

@@ -58,7 +58,9 @@ export function MediaArtifactContent(props: {
   readonly guard: ArtifactObjectGuard | null;
 }) {
   const runnerHost = useRunnerHostOrNull();
-  const bridge = runnerHost?.sandboxArtifacts ?? null;
+  const native = runnerHost?.sandboxArtifacts ?? null;
+  // A worker answers only the pages on its own site, never this one's player.
+  const bridge = native?.workerServing === null ? native : null;
   const source = useMediaSource(props, bridge !== null);
   if (source === null)
     return objectAccess(props.guard, props.object.sha256) === "refused" ? (
@@ -78,22 +80,13 @@ type MediaSource = "host" | "cloud";
 const PROBE_DEADLINE_MS = 1_000;
 
 /**
- * Where this viewing takes its bytes from, settled once so an object that
- * publishes while it plays keeps its mount.
- *
- * A published object's bytes live in the cloud, and every host mirrors them
- * to its own disk in the background. The player should never wait on that
- * mirror, and never route bytes through a machine whose disk is not the
- * viewer's: relaying spans through another host hands the player base64
- * unary replies under the 30 s remote deadline, which is how a 5 MB recording
- * became unplayable on a bad link. So another machine's host answers with
- * its cloud URL, and this machine's host is asked for one byte: the byte
- * means the file is on its disk and plays from there for free; any other
- * answer, a failed probe, or no answer within {@link PROBE_DEADLINE_MS}
- * means it plays from the cloud this time while the host finishes fetching
- * it for the next. The deadline matters because a host asked for a sha it
- * does not hold starts the fetch and holds the reply up to 3 s before saying
- * so. An unpublished object exists only on its host.
+ * Choose once so publication mid-playback doesn't remount the player.
+ * Without a bridge choose cloud. With a bridge use the host for an
+ * unpublished object. For published objects prefer cloud remotely to
+ * avoid relaying base64 spans under the 30 s unary deadline. Probe only
+ * local disk for one byte. Once access allows the probe, fall back to
+ * cloud on a non-byte answer, failure or {@link PROBE_DEADLINE_MS}.
+ * A missing sha can hold the reply for 3 s during the host fetch.
  */
 function useMediaSource(
   props: {
@@ -206,8 +199,8 @@ function NativeMediaContent(props: {
         shortcuts: [],
       },
     });
-    const mount = mountArtifact(runnerHost, server);
     const artifactId = `media-${sha256}`;
+    const mount = mountArtifact(runnerHost, server, artifactId);
     const url = buildArtifactAddress({
       origin: bridge.artifactOrigin({ artifactId, mountId: mount.mountId }),
       artifactId,

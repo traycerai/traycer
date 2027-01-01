@@ -50,7 +50,7 @@ exports.afterExtract = async function afterExtract(context) {
             env: { ELECTRON_RUN_AS_NODE: "1" },
             encoding: "utf8",
             stdio: "pipe",
-            timeout: 30000,
+            timeout: 120000,
           },
         );
         if (result !== action)

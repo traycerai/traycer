@@ -1,3 +1,5 @@
+import { OpeningStopPressContext } from "../opening-stop-context";
+import { useStopOnlyDock } from "./text-only-allow-list";
 import { ComposerCompositionContext } from "./composer-composition";
 import {
   use,
@@ -190,7 +192,8 @@ export type OpeningComposerPreLive = Pick<
   | "sendDisabledNotice"
   | "activeTurnStatus"
   | "stopDisabled"
->;
+> &
+  Partial<Pick<ChatComposerProps, "onStopTurn" | "queueWhileStopping">>;
 
 /**
  * The dock a new task's chat record owns from before its task opens: the
@@ -210,6 +213,9 @@ export function OpeningChatComposerOwner(props: {
   readonly routeMatches: boolean;
   readonly presented: boolean;
   readonly liveReadOnly: boolean;
+  readonly openingStop?: (() => void) | null;
+  readonly establishing?: boolean;
+  readonly stopping?: boolean;
   readonly composing: boolean;
   readonly children: ReactNode;
 }): ReactNode {
@@ -256,21 +262,50 @@ export function OpeningChatComposerOwner(props: {
     [binding, preLive],
   );
   const preLiveInput = earlyEnded ? null : openingInput;
+  const { openingStop, stopping } = props;
+  const establishingStop = props.establishing ? openingStop : null;
+  const stopOnly = liveInert && !!establishingStop;
+  const dockInert = liveInert && !stopOnly;
+  const input = useMemo<ChatComposerProps | null>(() => {
+    if (!live) return preLiveInput;
+    if (!stopOnly) return live.input;
+    return {
+      ...live.input,
+      activeTurnStatus: stopping ? "stopping" : "running",
+      stopDisabled: !!stopping,
+      onStopTurn: establishingStop,
+      stopsOpening: true,
+    };
+  }, [live, preLiveInput, stopOnly, establishingStop, stopping]);
+  useStopOnlyDock(dock, stopOnly);
   return (
     <OpeningComposerContext value={owner}>
       {props.children}
-      <ComposerDockPane
-        binding={binding}
-        hidden={!props.presented}
-        dockInert={liveInert}
-        rowsInert={liveInert}
-        onDock={setDock}
-        onDockRows={setDockRows}
-        contexts={live?.contexts ?? { ...inherited, topJoin: props.topJoin }}
-        input={props.routeMatches ? (live?.input ?? preLiveInput) : null}
-      />
+      <OpeningStopPressContext
+        value={pressTarget(preLiveInput, input, openingStop)}
+      >
+        <ComposerDockPane
+          binding={binding}
+          hidden={!props.presented}
+          dockInert={dockInert}
+          rowsInert={liveInert}
+          onDock={setDock}
+          onDockRows={setDockRows}
+          contexts={live?.contexts ?? { ...inherited, topJoin: props.topJoin }}
+          input={props.routeMatches ? input : null}
+        />
+      </OpeningStopPressContext>
     </OpeningComposerContext>
   );
+}
+
+function pressTarget(
+  preview: ChatComposerProps | null,
+  input: ChatComposerProps | null,
+  opening: (() => void) | null | undefined,
+): (() => void) | null {
+  if (preview) return preview.onStopTurn;
+  return input?.stopsOpening ? (opening ?? null) : null;
 }
 
 function sameLiveSlot(

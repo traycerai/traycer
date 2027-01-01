@@ -348,10 +348,7 @@ describe("<SessionImportDialog />", () => {
     ];
     hostsMock.activeHostId = "host-a";
 
-    // Reached the way Settings' Host Overview opens this dialog directly on a
-    // machine, not through the switcher — a non-connectable row is refused
-    // there (see the refusal test below), so `initialHostId` is the only path
-    // onto an explicitly-picked host that is not reachable.
+    // Settings can open the dialog directly on an unreachable host.
     renderDialog({ initialHostId: "host-b", onClose: undefined });
 
     await waitFor(() => {

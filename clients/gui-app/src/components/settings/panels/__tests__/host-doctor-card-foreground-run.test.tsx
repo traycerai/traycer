@@ -1,7 +1,3 @@
-// The bridge Doctor card (`host-doctor-card.tsx`), mounted directly rather
-// than through the sheet's `source.kind === "bridge"` branch — this suite is
-// about ONE unit's foreground-run guard, not the down-host scope apparatus
-// around it.
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -148,11 +144,8 @@ function buildLifecycleHost(initial: HostLifecycleView): IHostLifecycleHost {
 }
 
 /**
- * `MockRunnerHost.hostLifecycle` is hardcoded `null` (it cannot express a
- * foreground run), and `hostManagement`/`hostLifecycle` are both read-only on
- * the class. `host-doctor-card.test.tsx`'s own `makeHostWithManagement`
- * already reaches past that with the same trick — override the fields on a
- * fresh object sharing the instance's prototype.
+ * MockRunnerHost has a null lifecycle and readonly lifecycle and management
+ * fields. Override them on a fresh object that shares its prototype.
  */
 function makeHostWithManagementAndLifecycle(
   management: IHostManagement,
@@ -385,12 +378,6 @@ describe("the bridge Doctor card's restart fixes during a foreground run", () =>
     expect(isDisabled(button)).toBe(false);
   });
 
-  // "Register service" (fixAction
-  // "service-install") joins the fixes withheld during a foreground run — see
-  // this file's OWN "GREEN control: a non-restart fix stays enabled with no
-  // reason" test above, which asserts the OPPOSITE for this exact issue and
-  // will need updating once the fix lands (flagged in the report, not
-  // touched here since only new red rows were asked for).
   it("RED: a service-install fix (Register service) is disabled, reasoned, and dispatches nothing", async () => {
     const runDoctorRepairQueued = vi.fn(() =>
       Promise.resolve({ kind: "applied" as const }),
@@ -439,11 +426,8 @@ describe("the bridge Doctor card's restart fixes during a foreground run", () =>
 
 // ---------------------------------------------------------------------------
 // The bridge Doctor card's "Free port and restart?" prompt
-// (host-doctor-card.tsx's `freePortPrompt` ~229-231, rendered by
-// `host-doctor-report-content.tsx` ~104 with `blockedReason={null}` today)
-// must close its Confirm the moment a foreground run starts under it - same
-// class as the restart-fixes tests above, but through the dialog's own `blockedReason` rather than by
-// disabling the fix button before it is ever opened.
+// must disable Confirm if a foreground run starts after the dialog opens.
+// Disabling the original fix button would be too late.
 // ---------------------------------------------------------------------------
 
 describe("the bridge Doctor card's free-port-and-restart prompt during a foreground run", () => {

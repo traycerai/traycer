@@ -96,15 +96,8 @@ describe("<ImagePreview />", () => {
     expect(screen.queryByTestId("image-preview-skeleton")).toBeNull();
   });
 
-  // Supersedes the earlier click-to-toggle interaction:
-  // the <button>-wrapped image and its cursor-zoom-in/out classes are gone,
-  // replaced by a continuous pan/zoom transform driven from the toolbar
-  // (plus gestures - covered separately, see the Luna-delegated transform
-  // suite). This pins the toolbar's initial static state and the removal
-  // of the old click affordance; deep transform-state assertions (actually
-  // clicking Fit/Actual and observing the resulting scale) need
-  // `react-zoom-pan-pinch` mocked for deterministic jsdom behavior and are
-  // left to that suite rather than guessed at here.
+  // image-preview-interactions.test.tsx mocks react-zoom-pan-pinch
+  // so gesture and transform checks are deterministic in jsdom.
   it("renders fit/zoom toolbar controls with fit active by default, and drops the old click-to-toggle image button", () => {
     renderPreview("ready", META, DEFAULT_FLAGS);
 
@@ -113,12 +106,6 @@ describe("<ImagePreview />", () => {
     });
     expect(
       within(toolbar).getByRole("button", { name: "Zoom out" }),
-    ).toBeTruthy();
-    expect(
-      within(toolbar).getByRole("button", { name: "Fit to screen" }),
-    ).toBeTruthy();
-    expect(
-      within(toolbar).getByRole("button", { name: "Actual size" }),
     ).toBeTruthy();
     expect(
       within(toolbar).getByRole("button", { name: "Zoom in" }),

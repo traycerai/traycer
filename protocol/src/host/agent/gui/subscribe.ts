@@ -41,6 +41,7 @@ import {
   CHAT_SUBSCRIBE_PROVIDER_USAGE_MINOR,
   CHAT_SUBSCRIBE_RELAYED_PERMISSION_MINOR,
   CHAT_SUBSCRIBE_RECORDS_MINOR,
+  CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR,
 } from "./chat-subscribe-connector-minors";
 import { CHAT_SUBSCRIBE_HELD_RECORDS_MINOR } from "./chat-subscribe-held-records";
 import { CHAT_SUBSCRIBE_CODEX_GOAL_MINOR, codexGoalSchema } from "./codex-goal";
@@ -91,9 +92,8 @@ import {
 } from "@traycer/protocol/host/bot/schemas";
 /**
  * `chat.subscribe` - versioned streaming-RPC contract for a single host-owned
- * GUI chat session. The LATEST minor is whatever `registry.ts` says it is
- * (this header named a number once, and the number went stale four minors
- * ago); every earlier minor is frozen in this file at the exact shape it
+ * GUI chat session. See `registry.ts` for the latest minor. Each earlier
+ * minor is frozen here at the exact shape it
  * shipped with. Later minors only add to them, so the newest app still
  * bridges to a host that only knows the older ones. Streams have no cross-major downgrade
  * bridge (see `stream-compat.ts`'s `canBridgeStream()`), so once a method
@@ -103,9 +103,7 @@ import {
  * it does not merely add to `1.7`, it replaces the snapshot's embedded
  * transcript with a skeleton plus on-demand ranges. That is a behaviour
  * change selected by version rather than by a flag, and the host serves whole
- * snapshots to anything below it. See `chatSubscribeV18` at the bottom. (It
- * was drafted as `1.7` and re-based when the interview-settlement + Reasonix
- * line took that minor first - see the note above `chatSubscribeV17`.)
+ * snapshots to anything below it. See `chatSubscribeV18`.
  *
  * This stream is intentionally text-frame-only. The existing `epic.subscribe`
  * stream remains responsible for Y.Doc binary updates; chat execution frames
@@ -484,7 +482,6 @@ export type ChatSubscribeOpenRequestV149 = z.infer<
   typeof chatSubscribeOpenRequestSchemaV149
 >;
 
-/** The first `chat.subscribe` minor that carries an open's expectation. */
 export const CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR = 49;
 
 /**
@@ -613,7 +610,6 @@ const chatActionSchemaV110ToV114 = lazySchema(() =>
     "fallback.releaseChoice",
   ]),
 );
-// Frozen action set of `chat.subscribe@1.15` through `@1.52`.
 const chatActionSchemaV115ToV152 = lazySchema(() =>
   z.enum([
     ...chatActionSchemaV110ToV114.options,
@@ -932,9 +928,6 @@ export const backgroundItemSchemaPreCron = lazySchema(() =>
  * A job the model scheduled with the CLI's `CronCreate` tool
  * (`chat.subscribe@1.20`).
  *
- * Its own kind rather than a reused `wakeup`, and the differences are the
- * reason:
- *
  * - **Optional next run (`1.24`).** `scheduledFor` is the CLI's reported
  *   next-fire time, never a host calculation from the schedule. It may be
  *   null when the CLI has not supplied it, it has passed, or the session's
@@ -1154,10 +1147,8 @@ export const chatQueuedManagedCommandItemSchema = lazySchema(() =>
     // Whether the shell this delivery came from is monitoring, so the chip can
     // carry the same watcher glyph its row does.
     //
-    // Nullable and defaulted rather than required even though this line is
-    // unshipped: the queue is DURABLE, so an item written by an earlier build of
-    // this same line must still rehydrate. Absent means "not recorded", which the
-    // chip renders generically - it never stands in for a guessed flag.
+    // Default missing values to null so older durable queue items rehydrate.
+    // Render an unrecorded flag generically instead of guessing.
     monitoring: z.boolean().nullable().default(null),
     // The host the shell runs on when that is not the chat's own host (a shell
     // created through a cross-host dial), so the chip can open the output
@@ -1332,19 +1323,9 @@ export type ChatQueuedTaskOverdueItem = z.infer<
 >;
 
 /**
- * The ask that the environment's main bot curate its shared memory
- * (Tracy Bots, `chat.subscribe@1.35`): the memory tag every bot of the
- * environment reads has passed its ceiling. Queued on the main bot's TRUNK
- * chat, by the host that runs it, and CONTENT-FREE like the task-checkin and
- * task-overdue items: the usage is read from the environment room at
- * dispatch, one item per trunk at a time. `description` is the chip's label
- * and nothing more.
- *
- * Same narrowed status enum and `delivery` / `targetTurnId` pair as the other
- * host-authored arms. A peer below `1.35` is never sent one: the host's
- * per-minor frame projection OMITS it, from the queue and from the queue
- * events alike, as it omits the task-overdue item below `1.27`.
- *
+ * A content-free request for the main bot to curate shared memory over
+ * its limit. `description` labels the chip. Below `1.35`, omit the item
+ * from both the queue and queue events.
  * No host queues one any more, and bots keep no memory. The arm stays because
  * hosts on `1.35` and later may still send one, and a saved `queue.*` event
  * that holds one fails to read as a whole if this arm is missing.
@@ -1842,19 +1823,10 @@ const chatQueuedManagedCommandItemSchemaPreShellHost = lazySchema(() =>
   }),
 );
 
-// NOTE: main's `chatQueuedItemSchemaPreShellHost` /
-// `chatQueueStateSchemaPreShellHost` (pre-shell-host item + LIVE prompt item)
-// are deliberately NOT carried through this merge. They described the lines
-// below `1.11` when `auto` did not exist; now that `auto` sits at `1.13`,
-// every line below `1.11` is pre-`auto` as well, so that pairing describes no
-// line that exists. `chatQueueStateSchemaPreShellHostPreAuto` below replaced
-// all six of its bindings. The managed-command item above survives - `1.6`'s
-// own union and the composed freeze both build on it.
-
 /**
  * Wire-freeze of the queued prompt item as every line from `1.7` through
  * `1.12` ships it: the queued turn's `permissionMode` pre-`auto`, and no
- * `sentFromHostId`, which entered the live item at `1.13`.
+ * `sentFromHostId`, which entered the live item at `1.17`.
  *
  * Hand-frozen field-for-field, NOT `.extend()` off the live item as it once
  * was: that derivation carried every later live key down to the released
@@ -1905,8 +1877,6 @@ const chatQueueStateSchemaPreAuto = lazySchema(() =>
 // Below `1.11` a line has NEITHER the shell host on the queued
 // managed-command item NOR `auto` in the queued turn's settings, so every
 // such line binds this pair rather than either single-dimension freeze above.
-// The two freezes are independent and both apply; binding only one was the
-// merge's live trap, since each side's own freeze looked complete on its own.
 const chatQueuedItemSchemaPreShellHostPreAuto = lazySchema(() =>
   z.union([
     chatQueuedManagedCommandItemSchemaPreShellHost,
@@ -1922,9 +1892,8 @@ const chatQueueStateSchemaPreShellHostPreAuto = lazySchema(() =>
 
 // Wire-freeze copies with the queue item's `sender` swapped for its
 // pre-`inReplyTo` freeze. Bound to the released `chat.subscribe@1.0–1.3`
-// snapshot + `queueChanged` serverFrames. `message` reuses the live
-// `userMessagePayloadSchemaPreCanvas` (unaffected — `inReplyTo` lives on the sender, not
-// the message payload). Hand-frozen, not derived from the live shape.
+// snapshot and `queueChanged` frames. Freeze `message` separately at
+// `userMessagePayloadSchemaPreAnnotation`. `inReplyTo` belongs to the sender.
 const chatQueuedItemSchemaPreInReplyTo = lazySchema(() =>
   z.object({
     queueItemId: z.string(),
@@ -2145,11 +2114,8 @@ export type ChatApprovalReason = z.infer<typeof chatApprovalReasonSchema>;
  * that LOOKS safe to let a released line track live - and is not. A key a
  * released host never emits, on a host→client slot, leaves every consumer of
  * that line reading `undefined` from a field its own types say is always
- * present; `released-baseline-compat.test.ts` classifies that as breaking, and
- * it caught this addition on all seven released minors before it shipped.
- *
- * Do NOT add fields here. Add them to `chatApprovalStateSchema` below, which
- * only the unreleased `1.7`+ lines bind.
+ * present. `released-baseline-compat.test.ts` treats this as breaking.
+ * Do NOT add fields here. Judge fields start at `1.13`.
  */
 export const chatApprovalStateSchemaPreAuto = lazySchema(() =>
   z.object({
@@ -2172,11 +2138,8 @@ export type ChatApprovalStatePreAuto = z.infer<
  * fields, with the reason still the `{ rule, text }` pair. `1.16` adds the
  * reason's `tier` on the live schema below.
  *
- * `1.15` is unreleased and could have taken `tier` in place. It does not, so
- * that a `1.16` client's minor is ahead of a `1.15` host's: that is what puts
- * the older host's frame through this schema and the `null` default, rather
- * than handing the client a frame whose declared type promises a key the wire
- * never carried.
+ * A `1.16` client must recognize a `1.15` host's frame as older to apply
+ * the `null` default. Otherwise the declared type promises a missing key.
  *
  * Do NOT add fields here. Add them to `chatApprovalStateSchema` below.
  */
@@ -2529,11 +2492,8 @@ export type FallbackImpendingPending = z.infer<
  *
  * ## Why it exists
  *
- * The whole point of the grace window is that the user can stop what is about
- * to happen. Before this the frame carried `targetTuple: null` for the entire
- * hold - the host resolved and COMMITTED its destination only after expiry - so
- * the card could say "deciding what to do in 12s" and nothing else. A cancel
- * window that will not say what it is cancelling is a countdown, not a choice.
+ * Users need to see what they can cancel before the host commits a
+ * destination. `targetTuple` stays null until a destination is chosen.
  *
  * ## `impendingAction.target` versus `targetTuple`
  *
@@ -2657,14 +2617,8 @@ export const pendingFallbackSchemaPreUltracode = lazySchema(() =>
      * So `null` means "nothing is coming from this field", never "nothing is
      * happening": in case 2 the chat is mid-wait and `waitDeadline` is non-null.
      *
-     * Required-and-nullable rather than optional: `1.10` is the live line and
-     * the host always sets this key, so `null` is a FACT - one of the two above -
-     * rather than an absence a reader has to distinguish from an older host. It
-     * is deliberately not restated here as "nothing is takeable": that is case 1
-     * alone, and reading it as the meaning of `null` is exactly the collapse the
-     * two cases above exist to prevent. Every
-     * released `1.0`-`1.8` line drops the whole `pendingFallback` container at the
-     * projector's explicit-delete sites, so a nested key never reaches one.
+     * Required since `1.10` so an explicit null differs from an older host's
+     * omission. Below `1.10`, the projector removes all of `pendingFallback`.
      */
     impendingAction: fallbackImpendingActionSchemaPreUltracode.nullable(),
     /**
@@ -2773,30 +2727,31 @@ export type PendingReturn = z.infer<typeof pendingReturnSchema>;
  * key a client must not mine for wire identity. So the card either had this or
  * had to guess, and a guess here re-runs the wrong turn.
  *
- * DEFINED IFF THE HOST WOULD ADMIT A RUNG. The value is present only when the
+ * `lastFailedAttempt` can have no eligible rungs. It appears only when the
  * chat's latest attempt is a terminal failure that passes the same eligibility
  * chain `runManualFallbackRungLocked` walks - it is the latest attempt, nothing
- * is running, no dispatch-holding traversal is live OTHER THAN A GRACE `hold`,
- * and a terminal traversal record counts as a failure only when its settlement
- * notifies failure (D122/D133). Three of those four are host facts a renderer
+ * is running and no traversal holds dispatch except a grace countdown for
+ * this attempt. A settled traversal counts if it notifies failure or was
+ * superseded by a manual rung or settings change without a newer attempt.
+ * The host knows the traversal and dispatch state, which a renderer
  * cannot see without racing, and a client that re-derived them would be a
  * second decider that disagrees on exactly the frames that matter.
  *
- * The `hold` carve-out is deliberate and is the one case where this value and
- * `pendingFallback` are BOTH defined. A hold is the only dispatch-holding state
- * whose purpose is to ask the user a question, and withholding the rungs there
+ * During `hold` and `choosing` (the same countdown with the chooser open),
+ * this value and `pendingFallback` can coexist. A grace countdown holds
+ * dispatch while asking the user about the exact attempt that failed.
+ * Withholding the rungs there
  * made the countdown's answer unreachable from the card - a user who had
  * already fixed the failure by hand could neither say so nor pick a different
  * destination. So a renderer must not treat a live `pendingFallback` as a
  * reason to suppress these affordances; the two surfaces coexist, and the host
  * settles the traversal itself when a rung is actually run. Every other
- * dispatch-holding state (`retrying`, `choosing`, `switching`, `waiting`) still
+ * dispatch-holding state (`retrying`, `switching`, `waiting`) still
  * clears this value.
  *
- * What it deliberately does NOT answer is whether any PARTICULAR rung is
- * available for this failure's reason - that stays the verb's, which answers
- * `rung_unavailable`. The card renders when this value is defined and sends the
- * ids it was given; the verb remains the single authority on the rung itself.
+ * `eligibleRungs` predicts availability at frame time. Send the supplied
+ * ids on click. `chat.fallback.runManualRung` can still return
+ * `rung_unavailable`.
  *
  * DERIVED per frame, never accumulated, and the key is always present on a live
  * frame so an `undefined` VALUE clears a card that is no longer offered - the
@@ -2849,20 +2804,11 @@ export type FallbackWaitDisposition = z.infer<
 /**
  * Whether this chat's failed attempt may be switched (`chat.subscribe@1.10`).
  *
- * HOST-AUTHORED, and it once carried a verdict a renderer could not derive:
- * whether the user's setup named any other destination for the model that
- * failed, decided ONCE when the failure was recorded (walking the user's
- * equivalence groups against live provider catalogs is async, and the DTO is
- * derived synchronously per frame) and stored on the attempt's durable
- * envelope. That verdict existed because the failed-turn card's "Switch…"
- * opened a menu of routing destinations, which could list nothing.
- *
- * It no longer does. "Switch to…" opens the full model picker, and
- * `chat.fallback.runManualRung` validates the target it is handed, so a
- * current host emits only `eligible` (the chat has settings) and `unknown`
- * (it has none) - never `no_destination`. That member stays in the enum
- * because attempts recorded, and hosts built, before the change still carry
- * and send it, and older GUIs still read it.
+ * The full model picker lets `chat.fallback.runManualRung` validate the
+ * target on click. The host reports `eligible` with settings and `unknown`
+ * without them. Keep `no_destination` for stored attempts and older hosts.
+ * Below `1.18`, projection can still send it and remove `switch` when the
+ * older routing menu would be empty.
  *
  * No current GUI reads this value: `eligibleRungs` is the only source of the
  * Switch control (see `lastFailedAttemptSchemaPreUltracode.switchDisposition`).
@@ -2974,14 +2920,8 @@ export const lastFailedAttemptSchemaPreUltracode = lazySchema(() =>
      *
      * ## Why the host has to say this
      *
-     * Four different situations used to render as the same missing button, and
-     * the only thing a card could reason from was `failure.resetsAt` - which is
-     * PRESENT for a boundary beyond the user's cap and ABSENT for one the host
-     * never verified. So the two states a user can actually do something about
-     * (raise the cap; wait for the provider to report a boundary) looked
-     * identical, and the state where a wait is genuinely impossible looked like
-     * the state where it is merely far away.
-     *
+     * `failure.resetsAt` alone cannot distinguish a reset over the user's cap
+     * from an eligible one, or an unverified boundary from an impossible wait.
      * Rendering rule: never infer any of these from the failure payload, and
      * say anything only for a failure whose reason has a reset boundary at all
      * (`REASON_ELIGIBLE_RUNGS` lists `wait` for it). The value is decided from
@@ -2999,19 +2939,10 @@ export const lastFailedAttemptSchemaPreUltracode = lazySchema(() =>
      * Why `switch` is absent from {@link eligibleRungs}, or `eligible` when it is
      * present - {@link fallbackSwitchDispositionSchema}.
      *
-     * A current host emits `eligible` when the chat has settings and `unknown`
-     * when it has none - never `no_destination`: the chooser is the full model
-     * picker, and `chat.fallback.runManualRung` validates the target it is
-     * named. `no_destination` is kept for attempts recorded, and hosts built,
-     * before that change.
-     *
      * The same shape as {@link waitDisposition} and the same invariant, true of
      * old hosts and new: `switch` is in the array iff this is not
      * `no_destination` and the chat has settings to switch from (which is also
      * what removes `retry`).
-     *
-     * No current GUI reads this field. {@link eligibleRungs} is the only source
-     * of the Switch control.
      */
     switchDisposition: fallbackSwitchDispositionSchema,
     /**
@@ -3086,13 +3017,6 @@ const lastFailedAttemptSchemaPreWaitResume = lazySchema(() =>
 // neither may advertise `auto` anywhere - including in a tuple describing
 // where a fallback came FROM or is going TO, which is not the chat's own mode
 // and is a wire value all the same.
-//
-// This was already wrong before the merge and nothing caught it: this branch
-// pinned digests for `1.0`-`1.9` only, and `1.9` predates provider fallback,
-// so no frozen line bound these schemas. Main's `1.10` pin (captured at
-// `320fc0bac`, before `auto` existed anywhere) is what made it fail - 17 paths
-// under `pendingFallback`, `pendingReturn` and `lastFailedAttempt` still
-// reached the live enum.
 const fallbackImpendingActionSchemaPreAuto = lazySchema(() =>
   fallbackImpendingActionSchemaPreUltracode.extend({
     target: chatRunSettingsSchemaPreAuto.nullable(),
@@ -3354,13 +3278,9 @@ export const chatSnapshotSchemaPreUltracode = lazySchema(() =>
     // (`chat.subscribe@1.10`). Same optionality contract as `pendingFallback`,
     // and stripped by the same pre-1.10 projection.
     pendingReturn: pendingReturnSchemaPreUltracode.optional(),
-    // The failed attempt the error card's rungs act on, or absent when the chat
-    // is not in the state those rungs are for at all (`chat.subscribe@1.10`,
-    // D152). NOT "absent when the host would not admit a rung" - that was true
-    // until F6, and `waitDisposition` falsified it: the DTO's job now includes
-    // saying why a rung is WITHHELD, so it is present in exactly the cases where
-    // `eligibleRungs` is missing one. Same optionality contract and the same
-    // pre-1.10 strip as the two above.
+    // The failed attempt behind the card (`chat.subscribe@1.10`). It may
+    // explain a withheld action even when `eligibleRungs` is empty. Same
+    // optionality and pre-1.10 projection as the two fields above.
     lastFailedAttempt: lastFailedAttemptSchemaPreUltracode.optional(),
     // The last CONFIRMED automatic outcome (`chat.subscribe@1.10`, D215). A
     // FOURTH explicit key on the same 1.10 gate and the same pre-1.10 strip.
@@ -3369,9 +3289,7 @@ export const chatSnapshotSchemaPreUltracode = lazySchema(() =>
     // because its whole job is to be readable after the incident's transcript
     // row has left the bounded tail.
     lastFallbackOutcome: lastFallbackOutcomeSchema.optional(),
-    // Current hosts never set it and current clients ignore it; it stays
-    // because a minor on this line cannot remove a key - see
-    // `chatSuggestedPromptSchema`.
+    // Retained for compatibility. See `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
     // The `1.20` live-only estimate, kept in step with the windowed snapshot
     // for the reason `portForwards` is above. No line that binds this shape can
@@ -3450,11 +3368,9 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV113ToV117 = lazySchema(
       // answered, so an absent key CLEARS rather than preserving the last
       // value.
       pendingReturn: pendingReturnSchemaPreUltracode.optional(),
-      // Same rule again (D152). The card must vanish when a replacement lands
-      // or a traversal takes the chat back over, so an absent key CLEARS - a
-      // renderer that kept its last value would offer Retry on a turn that has
-      // since succeeded, which is the exact defect D122 closed on the host
-      // side. Frozen before `1.18`'s `waitResumesAt`.
+      // Absence clears the card when a replacement lands or a traversal takes
+      // over, so the UI cannot offer Retry on a successful turn. This shape
+      // predates `1.18`'s `waitResumesAt`.
       lastFailedAttempt: lastFailedAttemptSchemaPreWaitResume.optional(),
       // The last confirmed automatic outcome (D215). The clearing rule is the
       // same in mechanism and OPPOSITE in timing: an absent key clears, but this
@@ -3480,9 +3396,7 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV118 = lazySchema(() =>
 const chatSubscribeTurnStateChangedServerFrameSchema = lazySchema(() =>
   chatSubscribeTurnStateChangedServerFrameSchemaV118.extend({
     backgroundItems: z.array(backgroundItemSchema).optional(),
-    // Current hosts never set it and current clients ignore it; it stays
-    // because a minor on this line cannot remove a key - see
-    // `chatSuggestedPromptSchema`.
+    // Retained for compatibility. See `chatSuggestedPromptSchema`.
     suggestedPrompt: chatSuggestedPromptSchema.optional(),
   }),
 );
@@ -3536,11 +3450,7 @@ const chatSubscribeTurnStateChangedServerFrameSchemaPreAuto = lazySchema(() =>
  */
 // Parameterised over the command schema for the same reason `blockDelta` is
 // parameterised over its event schema: a frozen bundle and the live one can
-// disagree about the command shape. Only the LIVE `1.6` calls it today - the
-// collapse deleted the frozen `1.6` bundle that was the second caller - so the
-// parameter is momentarily single-use. It stays because the freeze discipline
-// above brings the second caller straight back: the moment `1.6` ships, this
-// frame gets a hand-frozen command schema alongside the live one again.
+// disagree about the command shape. See the `1.51` variant below.
 function managedCommandsChangedServerFrameSchema<
   CommandSchema extends z.ZodType,
 >(commandSchema: CommandSchema) {
@@ -3844,8 +3754,6 @@ function buildChatSubscribeCommonServerFrameSchemas<
         // parses - it never emits a background-stop ack, so `[]` is the correct
         // reading, not a lossy fallback.
         backgroundStopTaskIds: z.array(z.string()).default([]),
-        // The per-line members - see `extraActionAckFields` on the parameter
-        // object above for why they arrive that way and not as members here.
         ...schemas.extraActionAckFields,
       }),
     ),
@@ -4094,12 +4002,8 @@ const chatSubscribeCommonServerFrameSchemasV110 =
     extraActionAckFields: fallbackGraceHoldLeaseFields,
   });
 
-// Frozen common frames bound to `chat.subscribe@1.11` - the tier this merge
-// created. `1.11` is main's shell-host line: the queued managed-command item
-// carries `hostId`, so the queue is NOT the pre-shell-host freeze, but the
-// permission mode is still pre-`auto` because `auto` only arrives at `1.13`.
-// That combination existed on neither side before the merge, which is exactly
-// why it needs its own list rather than an alias of either neighbour.
+// `1.11` adds `hostId` on queued managed commands. It predates both
+// `1.12`'s draft-image ack cause and `1.13`'s `auto` mode.
 const chatSubscribeCommonServerFrameSchemasV111 =
   buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchemaV18,
@@ -4114,15 +4018,8 @@ const chatSubscribeCommonServerFrameSchemasV111 =
     extraActionAckFields: fallbackGraceHoldLeaseFields,
   });
 
-// Frozen common frames bound to `chat.subscribe@1.12` - the tier THIS merge
-// created, for the same reason the merge before it minted `1.11`.
-//
-// `1.12` is main's draft-image line: a rejected attachment ack may carry the
-// typed `cause`, so it is NOT the `1.11` freeze - and the permission mode is
-// still pre-`auto`, because `auto` only arrives at `1.13`. Neither side had
-// that combination: ours had pre-auto without the cause, main's had the cause
-// on a line that knows nothing of `auto`. Aliasing either neighbour would hand
-// a `1.12` peer a frame it cannot parse, in one direction or the other.
+// `1.12` adds a typed `cause` on rejected draft-image acknowledgements
+// but still excludes `auto`. Aliasing either neighbour would break this pair.
 const chatSubscribeCommonServerFrameSchemasV112 =
   buildChatSubscribeCommonServerFrameSchemas({
     message: userMessageSchemaV18,
@@ -4647,15 +4544,11 @@ const chatSubscribeSharedServerFrameSchemasOpenHarnessPreConversation = [
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessPreConversation,
   blockDeltaServerFrameSchema(openRuntimeEventSchemaPreDelivery),
 ];
-// The shared frames `chat.subscribe@1.25` ships: the open-harness common set
-// with the pre-task-checkin queue, over the same `blockDelta`.
 const chatSubscribeSharedServerFrameSchemasOpenHarnessPreTaskCheckin = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessPreTaskCheckin,
   blockDeltaServerFrameSchema(openRuntimeEventSchemaPreDelivery),
 ];
-// The shared frames `chat.subscribe@1.26` ships: the open-harness common set
-// with the pre-task-overdue queue, over the same `blockDelta`.
 const chatSubscribeSharedServerFrameSchemasOpenHarnessPreTaskOverdue = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessPreTaskOverdue,
@@ -4669,16 +4562,12 @@ const chatSubscribeSharedServerFrameSchemasOpenHarness = [
   blockDeltaServerFrameSchema(openRuntimeEventSchemaPreNotApplied),
 ];
 
-// The shared frames `chat.subscribe@1.34` ships: its common set over the same
-// `blockDelta`.
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV134 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV134,
   blockDeltaServerFrameSchema(openRuntimeEventSchemaPreNotApplied),
 ];
 
-// The shared frames shipped at `chat.subscribe@1.35`: its open-harness common
-// set over the same `blockDelta`.
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV135 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV135,
@@ -4701,7 +4590,6 @@ const chatSubscribeSharedServerFrameSchemasOpenHarnessV139 = [
   blockDeltaServerFrameSchema(openRuntimeEventSchemaPreSandboxSetupProposal),
 ];
 
-// The shared frames frozen at `chat.subscribe@1.40`: its matching common set.
 const chatSubscribeSharedServerFrameSchemasOpenHarnessV140 = [
   messageDeliveryChangedServerFrameSchema,
   ...chatSubscribeCommonServerFrameSchemasOpenHarnessV140,
@@ -4909,7 +4797,6 @@ const chatSubscribeClientFrameSchemaOptionsBeforeInterview = [
       taskId: z.string(),
     }),
   ),
-  // Stop every in-flight background item in this chat (the section's "Stop all").
   lazySchema(() =>
     z.object({
       kind: z.literal("stopAllBackgroundItems"),
@@ -5203,8 +5090,8 @@ const [
   fileEditApprovalDecisionClientFrameSchema,
 ] = chatSubscribeClientFrameSchemaMiddleOptions;
 
-// `1.11`'s middle segment: the same fourteen frames in the same order, with the
-// four mode-bearing ones re-bound to the live enum.
+// From `1.13`, preserve the order of all fourteen frames while allowing
+// `auto` in the four that carry a permission mode.
 const chatSubscribeClientFrameSchemaMiddleOptionsLive = [
   stopClientFrameSchema,
   stopBackgroundItemClientFrameSchema,
@@ -5307,18 +5194,9 @@ export const chatSubscribeClientFrameSchemaV16 = lazySchema(() =>
   z.discriminatedUnion("kind", chatSubscribeClientFrameSchemaV16Options),
 );
 
-// Frozen client frame of the `chat.subscribe@1.7`-`@1.9` lines - the `1.6`
-// composition with the interview pair swapped for the enhanced one, and
-// nothing else. Variant order is preserved so the two unions differ only where
-// `1.10` genuinely differs.
-//
-// The `1.6` block above warned that "the next action added to the live client
-// frame must pin `1.6` to its own frozen option list FIRST" - `1.6` already
-// has one (`chatSubscribeClientFrameSchemaV16Options`), and this is the same
-// pin one line up, for the same reason: the compat checker's oracle only
-// guards host->client additions, so a new action appended to the LIVE list
-// would otherwise silently join `1.7`-`1.9` and let a stale or crafted peer of
-// those lines dispatch it.
+// Freeze the `1.7`–`1.9` client options in order. The checker only warns
+// about new client variants, so sharing a later list could let stale or
+// crafted frames dispatch actions outside the negotiated minor.
 const chatSubscribeClientFrameSchemaV17ToV19Options = [
   lazySchema(() =>
     chatSubscribeClientFrameSchemaOptionsBeforeInterview[0].extend({
@@ -5352,11 +5230,6 @@ export const chatSubscribeClientFrameSchemaV17ToV19 = lazySchema(() =>
 
 // The `chat.subscribe@1.10` client frame - the `1.7`-`1.9` composition plus the
 // two fallback grace-hold actions.
-//
-// Frozen pre-`auto`, and the first time this composition has needed its own
-// name: `1.10` and `1.11` were one union until the mode axis split them. The
-// grace-hold pair is all `1.10` adds, so nothing else here differs from the
-// line below it.
 const chatSubscribeClientFrameSchemaOptionsPreAuto = [
   ...chatSubscribeClientFrameSchemaV17ToV19Options,
   fallbackHoldForChoiceClientFrameSchema,
@@ -5368,32 +5241,23 @@ const chatSubscribeClientFrameSchemaOptionsPreAuto = [
  * never the tab's `hostId` - carried on the two turn-starting client frames
  * (`send`, `editUserMessage`) and stamped at send time exactly as
  * `accountContext` is. `null` from web and mobile, from a desktop app whose
- * local host has not published yet, and from every client below `1.13`, whose
- * frozen frames have no such key and whose frames are normalized up through
- * the live schema, which fills the default.
+ * local host has not published yet, and from clients below `1.17`. The
+ * live schema normalizes the absent key to `null`.
  *
  * What it decides: where a routed browser realm born on that turn is placed
  * (the machine the message was sent from, when it is one of the user's hosts
  * and can place a tab natively), and nothing else. It is a client claim; the
  * host checks membership against its own host inventory before dialing.
  *
- * Bound to the live lines (`1.17` through `1.20`; no line after `1.17`
- * changes a client frame) only. Every line from `1.13` through `1.16`
- * keeps the pre-key `send` / `editUserMessage` objects below, and every line
- * below `1.13` its own `send` object above. A new minor although `1.16` is
- * unreleased, for the reason `1.16` itself gives: the minor is what tells a
- * peer whether the key can be present, and the checkpoint gate
- * (`chat-schema-checkpoints.test.ts`) freezes every line but the newest.
+ * The minor signals support. Keep `sentFromHostId` off the send and
+ * edit schemas through `1.16`. It first appears in `1.17`.
  */
 const sentFromHostIdFrameField = {
   sentFromHostId: z.string().nullable().default(null),
 } as const;
 
-// `send` and `editUserMessage` as every line from `chat.subscribe@1.11`
-// through `@1.16` ships them: the `1.10` objects re-bound to the live
-// permission-mode enum, without the sender host `1.17` adds. The live line's
-// objects extend these two, so a later key cannot reach `1.11`–`1.16` except
-// by being added here on purpose.
+// `1.13`–`1.16` allow `auto` without the sender host. Extend these objects
+// for `1.17` so the new key cannot leak into earlier versions.
 const sendClientFrameSchemaPreSentFromHost = lazySchema(() =>
   chatSubscribeClientFrameSchemaV17ToV19Options[0].extend({
     settings: chatRunSettingsSchemaPreUltracode,
@@ -5405,10 +5269,9 @@ const editUserMessageClientFrameSchemaPreSentFromHost = lazySchema(() =>
   }),
 );
 
-// The client frames after the three message frames, shared by every line
-// from `chat.subscribe@1.11` up: the `1.10` composition with the six
-// mode-bearing frames re-bound to the live permission-mode enum. Same frames
-// in the same order; `1.11` is the first line whose client may say `auto`.
+// Preserve `1.10`'s order after the three message frames. Starting at
+// `1.13`, the message frames and middle segment together allow `auto` in
+// six frames.
 const chatSubscribeClientFrameSchemaTailOptionsLive = [
   ...chatSubscribeClientFrameSchemaMiddleOptionsLive,
   interviewAnswerClientFrameSchema,
@@ -5422,8 +5285,8 @@ const chatSubscribeClientFrameSchemaTailOptionsLive = [
   fallbackReleaseChoiceClientFrameSchema,
 ] as const;
 
-// Client frames of `chat.subscribe@1.11` through `@1.14`: no message-delivery
-// acknowledgement (`1.15`), no sender host (`1.17`).
+// `1.13` and `1.14` precede delivery acknowledgement (`1.15`) and the
+// sender host (`1.17`).
 const chatSubscribeClientFrameSchemaOptionsPreMessageDelivery = [
   sendClientFrameSchemaPreSentFromHost,
   deleteMessageSuffixClientFrameSchema,
@@ -5834,9 +5697,7 @@ const chatSubscribeClientFrameSchemaV10 = lazySchema(() =>
       ...ownerActionFrameFields,
       // The one mode slot on this hand-frozen union that does NOT arrive through
       // `chatRunSettingsSchemaPreReasonix`, and so the one that has to name the
-      // frozen enum itself. It read `permissionModeSchema` until `auto` widened
-      // that enum, at which point `1.0` - the most frozen line in the file -
-      // became the only one able to spell a mode invented three lines above it.
+      // frozen enum itself to keep `auto` off `1.0`.
       permissionMode: permissionModeSchemaPreAuto,
     }),
     z.object({
@@ -5953,9 +5814,7 @@ const chatSubscribeTurnStateChangedServerFrameSchemaV11 = lazySchema(() =>
 
 // `1.1`'s shared frames are pinned to the frozen `1.2` set (not the live one)
 // so this frozen contract can never silently absorb a construct added on a
-// later minor - see `chatSubscribeSharedServerFrameSchemasV12` above. This is
-// a pure pin, not a behavior change: until `1.3` added `workflow.*`, the live
-// and frozen sets were byte-identical.
+// later minor. See `chatSubscribeSharedServerFrameSchemasV12` above.
 const chatSubscribeServerFrameSchemaV11 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     chatSubscribeSnapshotServerFrameSchemaV11,
@@ -6182,10 +6041,7 @@ export const chatSubscribeV14 = defineStreamRpcContract({
 // on `activeTurn` (so the renderer can gate Cmd+Enter steering without
 // duplicating the harness capability table) - but PRE-managed-command queue
 // items. Pinned here so `1.6` cannot mutate this released line: the queue stays
-// the plain prompt shape. `turnStateChanged` originally reused the live frame
-// ("retro-pin if a later minor touches background items again") - `1.6`'s
-// command stop-capability field did exactly that, so it now binds the `V15`
-// pin below.
+// the plain prompt shape. The `turnStateChanged` frame also stays frozen.
 //
 // `chat: chatSchemaV15` (not live `chatSchema`) for the same reason `1.4`
 // uses `chatSchemaV14`: a released line must not follow the persistence
@@ -6221,11 +6077,7 @@ const chatSubscribeSnapshotServerFrameSchemaV15 = lazySchema(() =>
   }),
 );
 
-// The retro-pin the `1.5` doc comment above promised: `1.5` originally reused
-// the live `turnStateChanged` frame, which was safe only while nothing
-// touched background items. `1.6`'s command stop-capability field ends that -
-// pinned with the pre-capability item union so the released line cannot
-// observe it.
+// Keep `1.6`'s command stop capability out of `1.5` background items.
 const chatSubscribeTurnStateChangedServerFrameSchemaV15 = lazySchema(() =>
   z.object({
     kind: z.literal("turnStateChanged"),
@@ -6281,45 +6133,14 @@ export const chatSubscribeV15 = defineStreamRpcContract({
 // updates: the snapshot's `heldUpdates` and the `heldUpdatesChanged` frame, the
 // pair that gives `managedCommand.deliverHeld` something to act on. The
 // background-command stop capability (`individualStopUnavailable` on command
-// items, the `stopBackgroundSession` action) rides this same unreleased line.
-//
-// Those last two arrived on a `1.7` opened above a `1.6` that was itself
-// pinned to a hand-written pre-image bundle, so that the live schemas could
-// grow without mutating it. The release collapsed the two: at that point no
-// peer in the field had ever negotiated `1.6` or `1.7`, so a pre-image that
-// froze `1.6` against `1.7` froze it against nothing, and shipping both minors
-// would have announced two negotiable lines where one peer set exists.
-//
-// `host-v1.2.0` then SHIPPED this line, and the note the collapse left behind
-// said exactly what to do next: "the moment `1.6` ships, or the moment a `1.7`
-// opens above it, whichever comes first, this line must be re-pinned to a
-// hand-written pre-image bundle the way `1.4` and `1.5` are above." Both have
-// now happened, and this block is that re-pin. Every schema below is
-// hand-frozen from the `host-v1.2.0` tag.
-//
-// Because that tag is STABLE, `1.6` needs no line-specific fixture: it is an
-// ordinary released baseline. The `protocol-compat` CI workflow resolves it
-// from `git ls-remote` and dumps its surface from the tag, and the local
-// tripwire (`__fixtures__/released-baseline-surface.json`) now carries `1.6`
-// as well. Both read the tag and never the working tree, so neither can be
-// regenerated to green around drift in the schemas below - a red there means
-// freeze the offending sub-schema here. The support floor stays at `1.0.0`
-// with `includeReleaseCandidates: false`; with `1.6` stable there is no longer
-// an RC that would need to look released.
+// items, the `stopBackgroundSession` action) also starts at `1.6`.
+// Freeze against the stable `host-v1.2.0` tag. CI and the local released
+// baseline use tagged surfaces, so fix drift in the offending sub-schema.
+// The support floor stays at `1.0.0` with release candidates excluded.
 // ─── Frozen `chat.subscribe@1.6` shape (pre-settlement + pre-Reasonix) ───
 //
-// The comment above described `1.6` as peerless and therefore safe to leave on
-// the live schemas, on the reading that no released baseline carried a minor
-// above `1.5`. That is not true: the committed
-// `released-baseline-surface.json` (synced by #1385, on `main`) advertises
-// `chat.subscribe` `latestMinor: 6` with a NINETEEN-id harness enum. A shipped
-// client can negotiate `1.6` and strict-decodes exactly those ids, so Reasonix
-// on this line is the same break as Reasonix on `1.5`.
-//
-// This is the re-pinning that comment asked for, on the trigger it named ("the
-// moment a `1.7` opens above it"). Every leaf below is a hand-frozen
-// pre-Reasonix copy of the LIVE shape - `1.6` shipped the full live surface, so
-// these freeze the harness enum ONLY, not the shape.
+// A `1.6` client strictly decodes the nineteen harness IDs in the released
+// baseline. Keep Reasonix off this line, including nested settings.
 const chatQueuedPromptItemSchemaV16 = lazySchema(() =>
   z.object({
     kind: z.literal("prompt").default("prompt"),
@@ -6388,10 +6209,8 @@ const chatSubscribeSnapshotServerFrameSchemaV16 = lazySchema(() =>
   }),
 );
 
-// `turnStateChanged` carries no interview content, so `1.6` and the live line
-// agree on it there. It is pinned regardless - for the reason the `1.5`
-// retro-pin above records, and because `activeTurn.harnessId` DOES differ:
-// `1.6`'s enum has no Reasonix id.
+// Even without interview content, `turnStateChanged` must freeze
+// `activeTurn.harnessId` because `1.6` cannot decode Reasonix.
 const chatSubscribeTurnStateChangedServerFrameSchemaV16 = lazySchema(() =>
   z.object({
     kind: z.literal("turnStateChanged"),
@@ -6429,24 +6248,9 @@ const chatSubscribeServerFrameSchemaV16 = lazySchema(() =>
   ]),
 );
 
-// `clientFrameSchema` is DELIBERATELY the live union, unlike the frozen
-// serverFrame above. `1.6`'s action set is identical to the live one - diffing
-// its clientFrame against the released baseline shows only the deliberate
-// post-freeze enum adds (`reasonix`, `antigravity`) - so nothing is
-// unrepresentable today, and the enum grows on a client→HOST slot, where a
-// wider host is the safe direction.
-//
-// It is not free, though, and the compat checker cannot catch the regression:
-// its oracle only guards host→client additions, so a new action appended to
-// `chatSubscribeClientFrameSchemaOptionsPreCanvas` would silently join this released
-// line and let a stale or crafted `1.6` peer dispatch it. That is exactly why
-// `chatSubscribeClientFrameSchemaV14ToV15` exists below.
-//
-// THEREFORE: the next action added to the live client frame must pin `1.6` to
-// its own frozen option list FIRST. Doing that today means naming the five
-// settings-bearing frames, which the positional destructure above
-// (`const [, deleteMessageSuffixClientFrameSchema, , ...rest] = …`) currently
-// leaves anonymous.
+// Keep the `1.6` action list frozen. A host can accept a wider harness enum,
+// but sharing new actions lets a stale or crafted peer dispatch them. The
+// compatibility checker only warns about new client union variants.
 export const chatSubscribeV16 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 6 } as const,
@@ -6456,34 +6260,14 @@ export const chatSubscribeV16 = defineStreamRpcContract({
 });
 
 /**
- * The same shallow snapshot frame for a peer that negotiated `@1.6`.
- *
- * Opening `1.7` moved the live line, and without this a `1.6` full-chat
- * snapshot — the biggest frame this stream has, 10s–100s of MB — would fall
- * straight into the generic deep parser it was explicitly built to avoid.
- * That is a performance cliff for the entire shipped RC cohort, caused by a
- * change they cannot observe. So the fast path is retained per-line, not
- * per-"is this the newest line".
- *
- * `1.6` lacks interview settlement and browser payload fields, and this schema
- * walks NEITHER history that can carry them: `chat.messages` holds the
- * interview blocks, and `chat.events` holds the same settlement facts as
- * metadata on a durable event. Both are `z.custom(isStructuralRecord)` below,
- * so nothing here validates or strips what is inside either.
- *
- * So this is deliberately paired with `normalizeV16InterviewFieldsInFrame`,
- * which covers both — it delegates the message history to
- * `normalizeV16MessagesInShallowSnapshot` and walks the event log beside it.
- * Callers MUST run it on the whole frame before handing the snapshot to
- * consumers, and the two omissions fail DIFFERENTLY. Omitting the pass
- * entirely leaves consumers reading message fields typed as present that are
- * genuinely missing — the exact hazard the live schema's doc above describes.
- * Pairing this schema with the message pass ALONE repairs the messages and
- * still hands the event log to consumers carrying `1.7` metadata this line
- * cannot express; nothing reads as missing, which is why it went unnoticed.
- *
- * Every bounded envelope field is still validated deeply, against the FROZEN
- * `1.6` shapes, which is what makes this exact rather than merely permissive.
+ * Keep shallow parsing for `1.6` full snapshots, which can run to tens or
+ * hundreds of MB. Validate the bounded envelope against the frozen schema.
+ * The structural checks on `chat.messages` and `chat.events` neither validate
+ * nor strip interview settlement or browser payload fields absent from `1.6`.
+ * Run `normalizeV16InterviewFieldsInFrame` on the whole frame before use.
+ * Skipping normalization leaves expected message fields missing. Running only
+ * `normalizeV16MessagesInShallowSnapshot` leaves `1.7` settlement metadata
+ * in the event log.
  */
 export const chatSubscribeSnapshotServerFrameShallowSchemaV16 = lazySchema(() =>
   z.object({
@@ -6501,14 +6285,8 @@ export const chatSubscribeSnapshotServerFrameShallowSchemaV16 = lazySchema(() =>
 
 // ─── Live `chat.subscribe@1.7` contract ────────────────────────────────────
 //
-// `1.7` carries TWO independent reasons to exist. It is the
-// interview-history line, and it is the line Reasonix rides: `1.6` turned out
-// to be released with a nineteen-id harness enum, so neither the interview
-// fields nor a new harness id could grow on it.
-//
-// Everything the interview work adds is additive and
-// defaulted, and all of it exists so a settled interview can state what
-// actually happened instead of leaving a renderer to infer it:
+// `1.7` adds Reasonix and defaulted interview history so a renderer can
+// show what actually happened on settlement.
 //
 //   - `interviewAnswer.answers[]` and every persisted/streamed answer carry
 //     `selection` — structured provenance for what the user actually picked.
@@ -6527,22 +6305,17 @@ export const chatSubscribeSnapshotServerFrameShallowSchemaV16 = lazySchema(() =>
 // (`projectChatClientFrameForVersion`) — negotiation is the mechanism, not
 // permissive unknown-field parsing.
 //
-// The harness half is the same story in the enum dimension: every
-// harness-bearing leaf on `1.6` is pinned to the nineteen-id set above, and
-// `1.7` and up admit the ids added since (`reasonix`, `antigravity`).
+// `1.6` freezes the nineteen harness IDs. Later lines admit additional IDs
+// such as `reasonix` and `antigravity`.
 //
 // ─── Frozen `chat.subscribe@1.7` shape ─────────────────────────────────────
 //
-// `host-v1.3.0` shipped `1.7`, so the `1.6` block's own rule applies to it
-// verbatim: "the moment a `1.8`/`1.9` opens above it, this line must be
-// re-pinned to a hand-written pre-image bundle". This is that re-pin. It holds
-// back what `1.9` added - delivery placement, through `chatSchemaV18` - and
-// what `1.10` added: the `fallback-wait` background item, the fallback DTO
+// `1.7` excludes `1.9`'s delivery placement and `1.10`'s additions:
+// the `fallback-wait` background item, the fallback DTO
 // keys, the two fallback stream actions (in the ack's action enum and the
 // client union), the grace-hold `actionAck.token`, and the fallback
 // provider-notice kinds and error `failure` (through `contentBlockSchemaV18`
-// and `runtimeEventSchemaPreFallback`). Every other leaf stays the live
-// sub-schema, which is what `1.7` genuinely ships.
+// and `runtimeEventSchemaPreFallback`).
 const chatSubscribeSnapshotServerFrameSchemaV17 = lazySchema(() =>
   z.object({
     kind: z.literal("snapshot"),
@@ -6593,47 +6366,20 @@ export const chatSubscribeV17 = defineStreamRpcContract({
  * (`1.8`, below) has neither array on its snapshot at all. So this is
  * deliberately NOT "the highest minor" — it is "the highest minor with an
  * unbounded snapshot", and it stops moving once later minors are windowed.
- *
- * Renamed from `chatSubscribeLiveSchemaVersion` when the windowed line opened,
- * because "live" had quietly come to mean two things: the newest negotiable
- * line, and the line whose shapes the shallow parse is exact for. `1.8` is
- * registered, so those have already come apart: the newest negotiable line is
- * `1.8` and this stays at `1.7`. The old name invited exactly the edit that
- * would have broken it, since it was declared "next to the live contract so a
- * future line bump cannot miss it". A future line bump MUST miss this one.
  */
 export const chatSubscribeFullSnapshotSchemaVersion =
   chatSubscribeV17.schemaVersion;
 
 // ─── The windowed `chat.subscribe@1.8` contract ────────────────────────────
 //
-// `1.8` stops shipping the transcript with the snapshot. See
-// `subscribe-windowed.ts` for the design; the short version is that today's
-// snapshot embeds the entire persisted chat (20-40 MB on a long one) and every
-// one of the host's ~27 emit sites re-serializes it, so this line replaces that
-// with a bounded snapshot, a row skeleton streamed in chunks, and ranges of
-// bodies fetched on demand.
-//
-// **It is `1.7` plus windowing, not an alternative to it.** This line was
-// drafted as `1.7` while `1.7` was still free, and the number was taken in the
-// meantime by the interview-settlement + Reasonix line. The windowed contract
-// retained that line's interview outcomes, answer selection evidence, saved
-// drafts, detached delivery projection and harness vocabulary while changing
-// transcript delivery. Released bindings now retain their own frozen record,
-// message, event and auxiliary frame shapes. The separate current line carries
-// later additions; sharing a leaf must never grow a released contract.
-//
-// **Version implies behaviour.** There is no `windowed` flag and no
-// full-snapshot mode on this line. Two behaviours behind one version is the
-// arrangement where a host and a client can each believe the other is in the
-// mode it is not; a peer too old for this negotiates `1.7` or below and the
-// host serves it whole snapshots from its own fallback path.
-//
-// That is also why this union is built from scratch rather than by extending
-// `chatSubscribeServerFrameSchemaPreUltracode`: the two lines do not differ by a few added
-// variants, they carry different snapshots. Sharing the aux frames (everything
-// that is not about the transcript) is deliberate and is what keeps the
-// renderer's reducers identical across the two modes.
+// A long chat can reach 20–40 MB. To avoid serializing it at every snapshot,
+// `1.8` sends a bounded snapshot, a chunked row skeleton and bodies on demand.
+// See `subscribe-windowed.ts`. Keep `1.7`'s interview evidence, drafts,
+// outcomes, detached delivery and harness vocabulary.
+// Version alone selects the mode so peers cannot disagree. Serve full
+// snapshots only through `1.7`. The snapshot shapes require separate unions,
+// but shared auxiliary frames let both modes use the same reducers. Freeze
+// shared leaves before extending a later version.
 
 const chatTranscriptWindowSchemaV18 = lazySchema(() =>
   z.object({
@@ -6652,23 +6398,11 @@ const chatTranscriptWindowSchemaV18 = lazySchema(() =>
 );
 
 /**
- * The bounded snapshot.
- *
- * Aux state exactly as `1.7` sends it, with three substitutions and four
- * additions. The substitutions are the transcript itself (`chat` loses its two
- * arrays), the accumulated-changes panel (summaries now, contents on demand -
- * full file bodies were one of the larger byte offenders), and nothing else:
- * every field a renderer already reads keeps its name, its type, and its
- * optionality, because the zero-regression bar is about mixed-version fleets
- * and a reducer that has to branch per line is where that bar gets missed.
- *
- * `backgroundItems` in particular keeps `.optional()` even though every `1.8`
- * host populates it. Its optionality is a capability sentinel on the older
- * lines, and making it required here would fork the one reducer that reads it
- * for no gain.
+ * The bounded `1.8` snapshot omits the transcript arrays and loads file
+ * contents on demand. Keep `1.7`'s auxiliary fields compatible so mixed
+ * versions can share reducers. Even though `1.8` hosts set `backgroundItems`,
+ * its absence signals missing capability on older lines.
  */
-// The pre-placement envelope is fixed; 1.9 binds its own frozen bundle and
-// 1.10 the current message schema.
 const chatWindowedSnapshotSchemaV18 = lazySchema(() =>
   z.object({
     /** The chat record WITHOUT `messages` / `events` — see `chatRecordSchema`. */
@@ -6685,12 +6419,9 @@ const chatWindowedSnapshotSchemaV18 = lazySchema(() =>
       chatFileEditApprovalStateSchemaPreCautious,
     ),
     /**
-     * How many files the chat has touched. The SUMMARIES arrive on their own
-     * chunked frames, for the reason the skeleton never joined the snapshot:
-     * their count is a property of the chat's HISTORY, not of its current state,
-     * and a broad refactor touches thousands. This count is what lets the panel
-     * paint its collapsed header immediately and tell a complete list from a
-     * lossy one when the final chunk lands.
+     * File summaries can number in the thousands, so they arrive in chunks.
+     * The count lets the panel show a collapsed header right away and detect
+     * missing summaries after the final chunk.
      */
     accumulatedFileChangeCount: z.number().int().nonnegative(),
     // Frozen at the arms 1.8 shipped (no `fallback-wait`); the live snapshot
@@ -6713,21 +6444,10 @@ const chatWindowedSnapshotSchemaV18 = lazySchema(() =>
      */
     rowCount: z.number().int().nonnegative(),
     /**
-     * The index revision this snapshot's skeleton corresponds to - see the same
-     * field on the `indexChanged` frame.
-     *
-     * Present on EVERY snapshot, including an aux-only rebroadcast that
-     * restreams no skeleton, and that is the case it is for: it is how a client
-     * holding a same-epoch skeleton learns that deltas were emitted against it
-     * which the client never saw. Without it a lost update-only frame followed
-     * by any number of auxiliary snapshots leaves the client's stale body
-     * looking perfectly current on both sides.
-     *
-     * `null` means the host holds no index for this subscriber and is about to
-     * stream a fresh skeleton - a bootstrap, or a rebuild after a `resnapshot`.
-     * There is nothing to compare against then, and a client that treated it as
-     * a gap would void the window the chunks are about to fill and request
-     * another resnapshot for it, which is a loop.
+     * Include the skeleton's `indexChanged` revision even on auxiliary
+     * snapshots. A missed update can leave epoch and row count unchanged.
+     * `null` signals a fresh skeleton at bootstrap or after `resnapshot`.
+     * With no index to compare, treating it as a gap loops resnapshot requests.
      */
     indexRevision: z.number().int().nonnegative().nullable(),
     /**
@@ -6739,10 +6459,8 @@ const chatWindowedSnapshotSchemaV18 = lazySchema(() =>
     derived: chatTranscriptDerivedSchemaPreSetupPlacement,
   }),
 );
-// The chat record as every pre-`auto` windowed line ships it: `chatRecordSchema`
-// with the settings tuple held to the pre-`auto` enum (`chatSchemaV18` is the
-// live record minus `messages`, `events` and that one leaf). The V18 base
-// inlines the same expression; `1.9` and `1.10` bind this one.
+// Omit both history arrays and retain pre-`auto` settings. `1.8` inlines
+// this same expression.
 const chatRecordSchemaPreAuto = lazySchema(() =>
   chatSchemaV18.omit({
     messages: true,
@@ -6750,28 +6468,17 @@ const chatRecordSchemaPreAuto = lazySchema(() =>
   }),
 );
 
-// The chat record as every windowed line through `1.22` ships it: the live
-// record without `routing` and `opencodeLine`, which first ride `1.23` (the
-// line joined the unreleased lines above it in place). `1.13`-`1.22` include
-// lines the 1.5.1 tags shipped, so they must not follow `chatRecordSchema` by
-// reference (`released-baseline-compat.test.ts` catches the leak).
+// Keep `routing` and `opencodeLine` off released `1.13`–`1.22` records.
+// They first appear in `1.23`.
 const chatRecordSchemaPreRouting = lazySchema(() =>
   chatRecordSchema.omit({ routing: true, opencodeLine: true }),
 );
 
-// Frozen windowed snapshot bound to `chat.subscribe@1.10`: provider fallback
-// on the V18 base, whose `chat`, `queue` and `pendingApprovals` are pre-`auto`
-// because `1.8` binds it and `1.8` shipped in `cli-v1.3.0`. The live shape
-// below re-widens exactly those three.
+// `1.10` adds fallback but keeps chat, queue and approvals pre-`auto`.
 const chatWindowedSnapshotSchemaV110 = lazySchema(() =>
   z.object({
-    // Field-for-field hand copy of the live windowed snapshot in the LIVE KEY
-    // ORDER, from main, with every key `1.11`, `1.12` or `1.13` widened swapped
-    // freeze. Deliberately not `chatWindowedSnapshotSchemaV18.extend(...)`: an
-    // `.extend` appends keys the base lacks, which reorders the shape and moves
-    // the digest `chat-schema-checkpoints.test.ts` pins for this line. That pin
-    // is main's capture of `320fc0bac` - the line as the staging builds shipped
-    // it - so the order is part of the freeze, not a style choice.
+    // Copy the keys in wire order. Extending V18 would append missing fields,
+    // changing the digest pinned by `chat-schema-checkpoints.test.ts`.
     chat: chatRecordSchemaPreAuto,
     access: chatAccessSchema,
     queue: chatQueueStateSchemaPreShellHostPreAuto,
@@ -6785,8 +6492,7 @@ const chatWindowedSnapshotSchemaV110 = lazySchema(() =>
       chatFileEditApprovalStateSchemaPreCautious,
     ),
     accumulatedFileChangeCount: z.number().int().nonnegative(),
-    // Pre-cron: `1.10` through `1.19` inherit this binding, and only the live
-    // snapshot (`1.20`) re-widens it.
+    // Cron starts at `1.20`.
     backgroundItems: z.array(backgroundItemSchemaPreCron).optional(),
     managedCommands: z.array(managedCommandSchema).default([]),
     heldUpdates: z.array(heldManagedCommandUpdateSchema).default([]),
@@ -6802,31 +6508,19 @@ const chatWindowedSnapshotSchemaV110 = lazySchema(() =>
     lastFallbackOutcome: lastFallbackOutcomeSchema.optional(),
   }),
 );
-// Frozen windowed snapshot bound to `chat.subscribe@1.11` - main's shell-host
-// line, which this merge turned into an intervening tier. It re-widens exactly
-// what `1.11` adds over `1.10` (the shell host, on the queued managed-command
-// item and on the resume trigger a tail row can carry) and NOTHING else: its
-// `chat` and `pendingApprovals` stay pre-`auto` by inheritance, because `auto`
-// arrives a minor later.
+// `1.11` adds the shell host to queued commands and tail resume triggers.
+// Chat and approvals stay pre-`auto` through `1.12`.
 const chatWindowedSnapshotSchemaV111 = lazySchema(() =>
   chatWindowedSnapshotSchemaV110.extend({
     queue: chatQueueStateSchemaPreAuto,
     tail: chatTranscriptWindowSchemaPreBrowser,
-    // `pendingFallback` / `pendingReturn` / `lastFailedAttempt` are deliberately
-    // NOT re-widened here: `1.11` is pre-`auto` as well, so it inherits V110's
-    // frozen fallback tuples. Only `1.13` re-widens them.
+    // Inherit the pre-`auto` fallback tuples until `1.13`.
   }),
 );
 
-// Frozen windowed snapshot bound to `chat.subscribe@1.13` - the `auto` line,
-// which the port-forward surface turned into an intervening tier. It is built
-// on the `1.12` tier, not on `1.10`: basing it on `1.10` would silently inherit
-// that line's pre-shell-host `tail` and strip the shell host from the peer.
-//
-// Its queue is the pre-port-forward one and its approval card the pre-tier one.
-// The record, tail and fallback bindings retain the shapes this line shipped.
-// A shared leaf may remain shared only while its serialized shape is unchanged;
-// freeze it here before adding a field on the separate current line.
+// Build `1.13` on the shell-host snapshot to preserve the host on resume
+// triggers. Its queue predates port forwards and its approval card predates
+// tiers. Freeze any shared leaf here before changing its serialized shape.
 const chatWindowedSnapshotSchemaV113 = lazySchema(() =>
   chatWindowedSnapshotSchemaV111.extend({
     chat: chatRecordSchemaPreRouting,
@@ -6836,20 +6530,16 @@ const chatWindowedSnapshotSchemaV113 = lazySchema(() =>
     pendingApprovals: z.array(chatApprovalStateSchemaPreTier),
     tail: chatTranscriptWindowSchemaPreMessageDelivery,
     derived: chatTranscriptDerivedSchemaPreCostEstimated,
-    // Re-widened here and only here: `1.10` froze the fallback tuples pre-`auto`
-    // and `1.11` inherited that freeze, so `1.13` is where a tuple may name the
-    // mode again. The failed attempt binds its pre-`waitResumesAt` freeze,
-    // which `1.14`-`1.17` inherit and only the live line re-widens.
+    // Fallback tuples allow `auto` from `1.13`. The failed attempt stays
+    // without `waitResumesAt` through `1.17`.
     pendingFallback: pendingFallbackSchemaPreUltracode.optional(),
     pendingReturn: pendingReturnSchemaPreUltracode.optional(),
     lastFailedAttempt: lastFailedAttemptSchemaPreWaitResume.optional(),
   }),
 );
 
-// The windowed snapshot as `chat.subscribe@1.14` ships it: `1.13` plus the
-// agent's port forwards and the queue item that reports one going
-// `interrupted`, with the prompt item as it was before `1.17` added the
-// sender host - a binding `1.15` and `1.16` inherit.
+// `1.14` adds port forwards and their interruption queue item. Queued
+// prompts still omit the sender host through `1.16`.
 const chatWindowedSnapshotSchemaV114 = lazySchema(() =>
   chatWindowedSnapshotSchemaV113.extend({
     queue: chatQueueStateSchemaPreSentFromHost,
@@ -6859,20 +6549,16 @@ const chatWindowedSnapshotSchemaV114 = lazySchema(() =>
     portForwards: z.array(chatPortForwardSchemaPreLowPorts).default([]),
   }),
 );
-// The windowed snapshot as `chat.subscribe@1.15` ships it: `1.14` plus the
-// message delivery state and the delivery-aware tail, with the pre-tier card.
-// The tail is the pre-receipt one, which `1.16` and `1.17` inherit and only
-// the live line re-widens.
+// `1.15` adds delivery state and a delivery-aware tail without receipts
+// through `1.17`. The approval card still lacks a tier.
 const chatWindowedSnapshotSchemaV115 = lazySchema(() =>
   chatWindowedSnapshotSchemaV114.extend({
     messageDelivery: chatMessageDeliverySchema.nullable().optional(),
     tail: chatTranscriptWindowSchemaPreReceipt,
   }),
 );
-// The windowed snapshot as `chat.subscribe@1.16` ships it: `1.15` with the
-// approval card re-widened to carry its reason's tier. `.extend` over the
-// existing key keeps its position, so the shape moves by that nested key
-// alone.
+// `1.16` adds the judge reason's tier. Extending an existing key keeps
+// its position.
 const chatWindowedSnapshotSchemaV116 = lazySchema(() =>
   chatWindowedSnapshotSchemaV115.extend({
     pendingApprovals: z.array(chatApprovalStateSchemaPreDisplayFacts),
@@ -6886,14 +6572,9 @@ const chatWindowedSnapshotSchemaV117 = lazySchema(() =>
     queue: chatQueueStateSchemaPrePausedReason,
   }),
 );
-// The windowed snapshot as `chat.subscribe@1.18` ships it: `1.17` with the
-// queue's `pausedReason`, a tail whose notices may carry a settled `receipt`,
-// and a failed attempt that names when its wait would resume
-// (`waitResumesAt`). All three are existing keys, so `.extend` keeps their
-// positions.
-//
-// The tail is the copy `1.18`-`1.20` share: the live tail with the row
-// context's anchor union as the 1.5.0 tags shipped it.
+// `1.18` adds `pausedReason`, notice `receipt` and `waitResumesAt`.
+// Extending existing keys preserves their order. Through `1.20`, tail row
+// anchors stay at the union shipped in 1.5.0.
 const chatWindowedSnapshotSchemaV118 = lazySchema(() =>
   chatWindowedSnapshotSchemaV117.extend({
     queue: chatQueueStateSchemaPreConversation,
@@ -6901,13 +6582,9 @@ const chatWindowedSnapshotSchemaV118 = lazySchema(() =>
     lastFailedAttempt: lastFailedAttemptSchemaPreUltracode.optional(),
   }),
 );
-// The windowed snapshot as `chat.subscribe@1.20` ships it: `1.18` with the
-// approval card's display facts, the cron background kind, and two live-only
-// keys. Both new keys are optional and stripped by name below `1.20`, like
-// `1.10`'s fallback DTOs: absent is "nothing to show", which is also what an
-// older host's silence means.
-//
-// Frozen since `1.21` opened above it; its tail is `1.18`'s, inherited.
+// `1.20` adds approval display facts, cron and two optional keys while
+// keeping `1.18`'s tail. The host leaves `suggestedPrompt` unset and
+// strips `thinkingTokensEstimate` below `1.20`.
 const chatWindowedSnapshotSchemaV120 = lazySchema(() =>
   chatWindowedSnapshotSchemaV118.extend({
     pendingApprovals: z.array(chatApprovalStateSchema),
@@ -6948,9 +6625,8 @@ const chatWindowedSnapshotSchemaV124 = lazySchema(() =>
     backgroundItems: z.array(backgroundItemSchema).optional(),
   }),
 );
-// The live windowed snapshot (`chat.subscribe@1.25`): `1.24` with the queue
-// re-widened to carry the conversation-message item. An existing key, so
-// `.extend` keeps its position.
+// The conversation-message queue item starts at `1.25`. Replacing the
+// queue with `.extend` preserves its position.
 export const chatWindowedSnapshotSchemaPreUltracode = lazySchema(() =>
   chatWindowedSnapshotSchemaV124.extend({
     queue: chatQueueStateSchemaPreUltracode,
@@ -7013,9 +6689,7 @@ const openChatWindowedSnapshotSchemaPreNotificationDigest = lazySchema(() =>
   }),
 );
 
-// The live windowed snapshot (`chat.subscribe@1.39`): `1.38`'s over the live
-// open queue, which may carry a notification-digest item. An existing key, so
-// `.extend` keeps its position.
+// `1.39` adds notification digests without moving the queue key.
 export const openChatWindowedSnapshotSchemaPreUltracode = lazySchema(() =>
   openChatWindowedSnapshotSchemaPreNotificationDigest.extend({
     queue: openChatQueueStateSchemaPreUltracode,
@@ -7099,7 +6773,6 @@ const chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV138 =
     }),
   );
 
-// The live snapshot (`chat.subscribe@1.39`).
 const chatSubscribeWindowedSnapshotServerFrameSchemaOpenHarnessV139 =
   lazySchema(() =>
     z.object({
@@ -7153,43 +6826,25 @@ const chatSubscribeIndexChangedServerFrameSchema = lazySchema(() =>
     ...textFrameFields,
     ...chatReferenceFields,
     /**
-     * The epoch AFTER the change — what subsequent `loadRange`s must carry.
-     *
-     * Unchanged from the previous frame for an `appended` or `updated` change,
-     * because neither renumbers an ordinal: the epoch versions the COORDINATE
-     * SPACE, not the index's content. It advances on `reindexed`, which is
-     * exactly the case where a client's in-flight `range` must be discarded.
+     * Use the post-change epoch for loadRange. Appends and updates keep
+     * ordinals stable. Discard outstanding ranges on reindex, even when
+     * a gap forces a reset within the same epoch.
      */
     epoch: z.number().int().nonnegative(),
     /** Row count after the change, kept in step with the snapshot's field. */
     rowCount: z.number().int().nonnegative(),
     /**
-     * A per-epoch counter of index deltas, incremented by every frame the host
-     * emits and restarted at 0 by the snapshot that seats a fresh index.
+     * A new epoch starts at revision zero. Each logged change batch adds
+     * one. A reindex frame reports the current revision.
      *
      * ## What it makes detectable
      *
-     * The pump is allowed to drop a queued frame on a non-deterministic send
-     * failure while the stream survives, and backpressure compaction drops
-     * queued `indexChanged` frames by design. For an `appended` change the loss
-     * is self-announcing: `rowCount` moves, and the client's own append
-     * accounting notices it.
-     *
-     * An `updated`-only change moves NOTHING observable. Same epoch (an update
-     * renumbers no ordinal), same `rowCount` (it adds no row), and later
-     * same-epoch snapshots retain the existing skeleton rather than restreaming
-     * it. So a lost update-only frame left the client rendering a superseded
-     * body indefinitely - and a visible row's span is protected from eviction,
-     * so the ordinary churn that would have refetched it never fires either.
-     *
-     * A client that sees a gap here re-requests the index instead. Cheap enough
-     * to spend on every frame: one small integer against the alternative of a
-     * transcript that is quietly wrong at one row.
-     *
-     * Deliberately NOT the epoch. The epoch versions the coordinate SPACE, and
-     * conflating "your ordinals moved" with "you missed an edit" would force a
-     * full rebase for a one-row body change - the O(history) frame this whole
-     * line exists to remove.
+     * A missed append changes the row count, but send failures or
+     * backpressure can drop an update without
+     * changing epoch or row count. Same-epoch snapshots reuse the skeleton,
+     * so visible rows protected from eviction could stay stale indefinitely.
+     * Request a fresh index on a gap. A separate counter avoids rebasing all
+     * history for one edit.
      */
     indexRevision: z.number().int().nonnegative(),
     /**
@@ -7336,10 +6991,8 @@ const chatSubscribeRangeServerFrameSchemaPreCommandCode = lazySchema(() =>
   }),
 );
 
-// The same frame as every line below `1.11` ships it. A `range` response
-// carries transcript rows, and a row can carry a resume trigger's
-// `managedCommand` - which `1.11` gave a `hostId`. Frozen for the same reason
-// the snapshot's `tail` is, and bound by `chatSubscribeServerFrameSchemaV110`.
+// On `1.8`–`1.10`, range and snapshot tail schemas ignore the `hostId`
+// the host sends on managed-command resume triggers.
 const chatSubscribeRangeServerFrameSchemaPreShellHost = lazySchema(() =>
   z.object({
     kind: z.literal("range"),
@@ -7428,19 +7081,11 @@ const chatSubscribeServerFrameSchemaV115 = lazySchema(() =>
 );
 
 /**
- * `chat.subscribe@1.16`'s server frames, frozen when `1.17` opened above it
- * and again when `1.18` and `1.20` did.
- *
- * Every arm a later line widens is swapped for its `1.16` copy: the snapshot
- * (the prompt item without its sender host; no `pausedReason`, no notice
- * `receipt`, no `waitResumesAt`; no `suggestedPrompt`, no
- * `thinkingTokensEstimate`, no cron item, no approval display facts),
- * `turnStateChanged` (no `waitResumesAt`, no `suggestedPrompt`, no cron item),
- * `range` (no notice `receipt`), the queue and approval frames, and
- * `blockDelta`'s `approval.requested` (no display facts, `cautious` or
- * `ruleForced`). There is no `thinkingTokens` arm. Other arms retain their
- * published shapes: freeze a shared arm here before extending it on the
- * separate current line.
+ * Freeze shared arms before widening them. `1.16` excludes sender host,
+ * `pausedReason`, `receipt`, `waitResumesAt`, `suggestedPrompt`, cron,
+ * `thinkingTokensEstimate` and the `thinkingTokens` frame. Keep approval
+ * display facts out of snapshots, approval frames and `blockDelta`. The
+ * `approval.requested` event also lacks `cautious` and `ruleForced`.
  */
 const chatSubscribeServerFrameSchemaV116 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7460,15 +7105,10 @@ const chatSubscribeServerFrameSchemaV116 = lazySchema(() =>
 );
 
 /**
- * `chat.subscribe@1.17`'s server frames, frozen when `1.18` opened above it
- * and again when `1.20` did: `1.16`'s with the queued prompt item naming its
- * sender host, on the snapshot and on the queue frames alike.
- *
- * Without the three keys `1.18` added - the queue's `pausedReason` (on the
- * snapshot and on `queueChanged`), a notice's `receipt` (on the tail and on
- * `range`), and the failed attempt's `waitResumesAt` (on the snapshot and on
- * `turnStateChanged`, a freeze `1.13`-`1.16` share) - and with every
- * Claude-parity arm at its `1.16` copy: `1.17` never carried any of them.
+ * `1.17` adds the sender host to queued prompts on snapshots and queue
+ * frames. Keep `1.16`'s approval and thinking shapes. Exclude `pausedReason`
+ * on both queue paths, `receipt` on tail and range, and `waitResumesAt` on
+ * snapshots and `turnStateChanged` until `1.18`.
  */
 const chatSubscribeServerFrameSchemaV117 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7488,10 +7128,8 @@ const chatSubscribeServerFrameSchemaV117 = lazySchema(() =>
 );
 
 /**
- * `chat.subscribe@1.18`'s server frames, frozen when `1.19` and `1.20` opened
- * above it: `1.17`'s with the queue's `pausedReason`, a notice's `receipt` and
- * the failed attempt's `waitResumesAt`, and every Claude-parity arm still at
- * its `1.16` copy - `1.18` never carried any of them.
+ * `1.18` adds `pausedReason`, `receipt` and `waitResumesAt` while keeping
+ * `1.16`'s pre-parity frames.
  */
 const chatSubscribeServerFrameSchemaV118 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7511,10 +7149,8 @@ const chatSubscribeServerFrameSchemaV118 = lazySchema(() =>
 );
 
 /**
- * `chat.subscribe@1.19`'s server frames, frozen when `1.20` opened above it:
- * `1.18`'s with `retainedRows` on a resumed stream's first skeleton chunk, and
- * every Claude-parity arm still at its `1.16` copy - `1.19` never carried any
- * of them.
+ * `1.19` allows `retainedRows` on the first skeleton chunk when a
+ * resume keeps a nonempty prefix. Claude parity starts at `1.20`.
  */
 const chatSubscribeServerFrameSchemaV119 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7534,11 +7170,8 @@ const chatSubscribeServerFrameSchemaV119 = lazySchema(() =>
 );
 
 /**
- * `chat.subscribe@1.20`'s server frames, frozen when `1.21` opened above it:
- * the Claude-parity line as the 1.5.0 tags shipped it. Arm for arm the live
- * union below, except that the snapshot's tail and the `range` response carry
- * the row context those tags shipped
- * (`transcriptRowContextSchemaPreCommandCode`).
+ * `1.20` adds Claude parity. Both the tail and `range` keep the 1.5.0
+ * row context (`transcriptRowContextSchemaPreCommandCode`).
  */
 const chatSubscribeServerFrameSchemaV120 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7559,10 +7192,8 @@ const chatSubscribeServerFrameSchemaV120 = lazySchema(() =>
 );
 
 /**
- * `chat.subscribe@1.21`'s server frames, frozen when `1.23` opened above it:
- * arm for arm the live union below, except that the message bodies - on the
- * snapshot's tail, on a `range` response and on `blockDelta`'s
- * `tool_call.completed` - carry no `mcpApp` stamp.
+ * `1.21` omits `mcpApp` from the snapshot tail, `range` and
+ * `blockDelta`'s `tool_call.completed`.
  */
 const chatSubscribeServerFrameSchemaV121 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7684,10 +7315,9 @@ const chatSubscribeServerFrameSchemaV124 = lazySchema(() =>
 );
 
 /**
- * Frozen 1.25: the bot-conversation line - the user row carries its request
- * and the queue its conversation-message item - with no task-checkin item
- * (`1.26`). Frozen byte for byte since `1.26` opened above it: the snapshot
- * and `queueChanged` bind the four-arm open queue, the rest is `1.26`'s.
+ * `1.25` includes bot-conversation requests on user rows. Its four-arm
+ * open queue includes conversation messages but excludes task check-ins on
+ * both snapshots and `queueChanged`.
  */
 const chatSubscribeServerFrameSchemaV125 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7713,10 +7343,8 @@ const chatSubscribeServerFrameSchemaV125 = lazySchema(() =>
 );
 
 /**
- * Frozen 1.26: the task check-in line - the queue carries its task-checkin
- * item - with no task-overdue item (`1.27`). Frozen byte for byte since
- * `1.27` opened above it: the snapshot and `queueChanged` bind the five-arm
- * open queue, the rest is `1.27`'s.
+ * `1.26` uses the five-arm open queue on snapshots and `queueChanged`.
+ * It adds task check-ins. Task-overdue items start at `1.27`.
  */
 const chatSubscribeServerFrameSchemaV126 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -7742,11 +7370,9 @@ const chatSubscribeServerFrameSchemaV126 = lazySchema(() =>
 );
 
 /**
- * Frozen 1.27: the task-overdue line - the queue may carry its task-overdue
- * item - with no `signInParked` on a queued prompt (`1.28`), and operation
- * blocks and events on the four markdown kinds (`1.30`). Frozen since `1.28`
- * opened above it: the snapshot and `queueChanged` bind the pre-sign-in-park
- * queue, the rest is `1.28`'s.
+ * `1.27` adds task-overdue items on snapshots and `queueChanged`. Prompts
+ * lack `signInParked` until `1.28`. Operation blocks and events keep the
+ * four markdown kinds until `1.30`.
  */
 const chatSubscribeServerFrameSchemaV127 = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -8014,13 +7640,10 @@ const chatSubscribeServerFrameSchemaV139 = lazySchema(() =>
 );
 
 /**
- * The windowed reader union frozen at `chat.subscribe@1.40`: the union
- * above with the snapshot, the `range` response, the three
- * sender-bearing common frames and the `blockDelta` bound to their
- * open-harness copies. The frames a peer DRIVES through - `turnStateChanged`
- * (the active turn, the fallback tuples) and the snapshot's record head - keep
- * the closed enum; see `open-harness-wire.ts`. Every frame the writer builds
- * on this line is assignable to this type; its client parses with this schema.
+ * `1.40` uses the same harness rules as `1.33`. Readers accept open IDs
+ * on history, sender frames and `blockDelta`, while active turns, fallback
+ * tuples and the record head keep the closed enum (`open-harness-wire.ts`).
+ * The reader must accept every frame the writer builds for this minor.
  */
 export const openChatSubscribeWindowedServerFrameSchemaPreUltracode =
   lazySchema(() =>
@@ -8044,27 +7667,13 @@ export type OpenChatSubscribeWindowedServerFrame = z.infer<
 
 // ─── Frozen `chat.subscribe@1.8` shape (pre-fallback) ─────────────────────
 //
-// `1.9` is the windowed line as the `v1.3.x` staging builds shipped it:
-// Antigravity anchors and delivery placement, no provider fallback. It bound
-// the live windowed frames by reference until provider fallback took `1.10`
-// above it, and it holds back exactly what `1.10` adds.
-//
-// The windowed line is the one where "freeze the notice enum" is genuinely
-// THREE bindings, not one: message bodies reach a peer on the snapshot's
-// tail, on a `range` response, AND on a live `blockDelta` upsert. That is
-// round-4 finding F1, and it is why `chatTranscriptWindowSchemaPreFallback` /
-// `chatRangeResponseSchemaPreFallback` exist beside the frozen event union
-// rather than the upsert being frozen alone. Their frozen `rowContext` keeps
-// the Antigravity anchor this line shipped.
-//
-// `chatRecordSchema` needs no FALLBACK freeze: it is `chatSchema` with
-// `messages` and `events` omitted, so no notice kind can reach a `1.9` peer
-// through it. It does need the pre-`auto` one, for its settings tuple.
-//
-// `chat`, `queue` and `pendingApprovals` are the pre-`auto` freezes for the
-// same reason the V18 base carries them: `1.9` is pre-auto, and the `auto`
-// line (`1.13`) re-widens all three. See `chatSubscribeV113`. Byte-stability
-// against what staging shipped is pinned by `chat-schema-checkpoints.test.ts`.
+// `1.9` adds Antigravity anchors and delivery placement. Freeze notices on
+// all three paths to a windowed reader before adding fallback in `1.10`:
+// the snapshot tail, `range` and live `blockDelta` upserts. Keep Antigravity
+// in the frozen row contexts.
+// The record omits messages and events, so notices cannot reach it. Its
+// settings, queue and approvals must still exclude `auto` until `1.13`.
+// `chat-schema-checkpoints.test.ts` pins the serialized shapes.
 const chatWindowedSnapshotSchemaV19 = lazySchema(() =>
   z.object({
     chat: chatRecordSchemaPreAuto,
@@ -8118,13 +7727,9 @@ const chatSubscribeServerFrameSchemaV19 = lazySchema(() =>
 
 // ─── Frozen `chat.subscribe@1.10` shape (pre-`auto`) ──────────────────────
 //
-// `1.10` is provider fallback as mainline minted it. It bound the live windowed
-// frames by reference until the shell host took `1.11`, draft-image bridging
-// took `1.12`, and the `auto` permission mode took `1.13` above them. It holds
-// back what `1.13` adds: the `auto` member on a queued turn's settings and the
-// judge fields on the approval card. Every other arm is the live one - the
-// fallback DTOs, the live `range` and `turnStateChanged`, the live
-// `blockDelta`.
+// `1.10` adds provider fallback. It predates the shell host (`1.11`),
+// draft-image refusal cause (`1.12`) and both `auto` and judge fields
+// (`1.13`).
 const chatSubscribeServerFrameSchemaV110 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchema.extend({
@@ -8180,10 +7785,8 @@ const chatSubscribeServerFrameSchemaV112 = lazySchema(() =>
   ]),
 );
 
-// `chat.subscribe@1.13`'s server frames: everything the live line has except
-// the port-forward surface - no `portForwardsChanged` arm, no
-// `snapshot.portForwards`, and a queue (on the snapshot and on `queueChanged`)
-// that cannot carry the port-forward item.
+// `1.13` excludes `portForwardsChanged`, `snapshot.portForwards` and the
+// port-forward item on both snapshot and `queueChanged`.
 const chatSubscribeServerFrameSchemaV113 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     chatSubscribeWindowedSnapshotServerFrameSchema.extend({
@@ -8201,19 +7804,10 @@ const chatSubscribeServerFrameSchemaV113 = lazySchema(() =>
 );
 
 /**
- * Frozen windowed server frame as `cli-v1.3.0` / `host-v1.3.0` shipped `@1.8`.
- *
- * Against `@1.9`, the difference is delivery placement and the anchor union
- * reachable through `rowContext` on the two arms that carry one: 1.3.0 was cut
- * before Antigravity, so a released `@1.8` peer's `discriminatedUnion` has
- * twenty arms and rejects a frame carrying the twenty-first outright - the
- * whole frame, not the one row.
- *
- * Built from the pre-placement checkpoint (whose message bodies also hold back
- * `@1.10`'s fallback notice kinds and `failure`), overriding the two
- * anchor-bearing arms, plus the turn-state and shared frames `@1.7`-`@1.9`
- * ship. `@1.9` adds Antigravity anchors and delivery placement; `@1.10` adds
- * provider fallback.
+ * `1.8` rejects the entire frame on an unknown anchor. Freeze `rowContext`
+ * on both tail and range at twenty variants, before `1.9` adds Antigravity
+ * and delivery placement. Message bodies also exclude `1.10`'s fallback
+ * notices and `failure`.
  */
 export const chatSubscribeWindowedServerFrameSchemaPreAntigravity = lazySchema(
   () =>
@@ -8332,36 +7926,14 @@ export type ChatSubscribeWindowedClientFrame = z.infer<
 >;
 
 /**
- * The frozen windowed client union for EVERY windowed line below `auto` -
- * today `1.10`, `1.11` and `1.12`.
- *
- * Stated as "every line below" rather than as a list, because the list is the
- * part that has been wrong. Each of those three shared
- * `chatSubscribeWindowedClientFrameSchemaPreUltracode` until the permission mode arrived
- * above it and split them off, and the split is one-directional: every frame
- * here is a strict subset of the live union above, so the resolver's
- * re-parse-through-live normalization stays the no-op its own comment claims.
- *
- * They bind it for one reason, and it is about the CLIENT direction only.
- * `1.11` (main's shell host) widened the server frames; `1.12` (main's
- * hash-only draft images) widened the `actionAck` with a typed refusal
- * `cause`. Neither touched the permission enum. So a settings write or an
- * `activePermissionModeUpdate` saying `auto` accepted on any of them would
- * mint a chat that very line is then refused
- * (`chatSubscribeSupportsPermissionMode`). A line can carry a newer server
- * surface and an older client one; they are separate freezes.
- *
- * Enforcement is two repos wide, and only one side of it can be stated as a
- * list safely. The registry binds this union to each of those minors
- * explicitly. The host used to match them the same way, and that is precisely
- * where it broke: `windowedClientFrameSchemaForVersion`
- * (`chat-stream-resolver.ts`) enumerated `1.10 || 1.11`, so when `auto` moved
- * to `1.13` the newly-pre-auto `1.12` fell through to live and a peer on
- * main's own released line was accepted into a mode its server frames cannot
- * represent - the exact gap that selector exists to close. It now compares
- * against the auto floor instead, so the next line minted below `auto`
- * arrives here with no edit. `1.8`/`1.9` keep their own frozen union ahead of
- * that comparison; those two numbers are released history and cannot move.
+ * Freeze the `1.10`–`1.12` windowed client union independently of server
+ * additions. Shell hosts and draft-image refusal causes do not enable `auto`.
+ * Reject `auto` settings and active mode updates because these clients
+ * cannot represent that mode (`chatSubscribeSupportsPermissionMode`).
+ * Bind each minor explicitly. In `windowedClientFrameSchemaForVersion`,
+ * handle `1.8` and `1.9` separately, then compare against the `auto` floor
+ * so no intermediate minor falls through. Keep these frames a subset of the
+ * current union for the resolver's normalization pass.
  */
 export const chatSubscribeWindowedClientFrameSchemaPreAuto = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -8384,17 +7956,9 @@ export const chatSubscribeWindowedClientFrameSchemaV18ToV19 = lazySchema(() =>
 );
 
 /**
- * The windowed line.
- *
- * **Registered in `hostStreamRpcRegistry`, and that registration IS the
- * switch.** Stream minors are negotiated to the highest the two peers share,
- * so every `1.8`-capable GUI talking to a `1.8`-capable host now lands here;
- * anything older settles on its own minor and is served whole snapshots by the
- * legacy handlers. It was held out of the registry until this contract, the
- * host's windowed producers and the GUI's windowed appliers could land
- * together, because registering it alone would have left both sides
- * negotiating a line neither implements - on the one stream where a broken
- * subscribe means a blank chat.
+ * `hostStreamRpcRegistry` enables windowing at `1.8`. Peers use their highest
+ * shared minor, so both producer and consumer must support windowing before
+ * registration or chats may appear blank. Older peers get full snapshots.
  */
 export const chatSubscribeV18 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8405,30 +7969,10 @@ export const chatSubscribeV18 = defineStreamRpcContract({
 });
 
 /**
- * The windowed line, with Antigravity session anchors and delivery placement -
- * frozen as the `v1.3.x` staging builds shipped it.
- *
- * `@1.8` shipped in 1.3.0 and is frozen at the twenty-arm anchor union; this
- * is the first minor whose `rowContext` may carry an Antigravity anchor and
- * whose notification blocks carry recorded delivery placement. The windowing
- * design and open request are shared by reference; the server and client
- * frames are the frozen pre-fallback bundles, because provider fallback
- * re-minted above this line at `@1.10` rather than folding into it.
- *
- * Streams have no downgrade bridge, so the host must GATE on the negotiated
- * minor: an `@1.8` subscriber gets rows whose `sessionAnchor` is withheld
- * rather than a frame it cannot decode. That projection is
- * `projectChatHistoryForSchemaVersion` in the internal repo's
- * `traycer-host/src/domain/chat/chat-frame-projection.ts`, applied at
- * `emitWindowedFrameToSubscriber` - the same per-minor discipline
- * `chatSubscribeClientFrameSchemaForVersion` already applies in the client
- * direction.
- *
- * A SECOND, independent gate covers the harness id itself:
- * `HARNESS_MINIMUM_CHAT_SUBSCRIBE_MINOR` refuses to serve an Antigravity CHAT
- * below `1.9` at all. The two are not redundant - that one keys on the chat's
- * harness, this one on an anchor that can appear on a row of a chat the peer
- * can otherwise render.
+ * `1.9` adds Antigravity session anchors and notification delivery placement
+ * before fallback. Without a downgrade bridge, the host must independently
+ * refuse Antigravity chats below `1.9` and withhold Antigravity anchors from
+ * otherwise readable rows (`projectChatHistoryForSchemaVersion`).
  */
 export const chatSubscribeV19 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8440,24 +7984,10 @@ export const chatSubscribeV19 = defineStreamRpcContract({
 
 // ─── The `chat.subscribe@1.10` contract (provider fallback) ────────────────
 //
-// `1.9` plus provider fallback. WINDOWED, like `1.8` and unlike everything
-// below it: registering a full-snapshot line above the windowed one would
-// silently move every up-to-date peer back onto whole-transcript snapshots,
-// which is the regression the windowed line exists to remove. So `1.10` binds
-// the windowed frames and `chatSubscribeFullSnapshotSchemaVersion` stays at
-// `1.7`, exactly as its own doc says it must.
-//
-// Frozen pre-`auto` since the `auto` permission mode re-minted above it at
-// `1.13` - on BOTH directions. The server frames are
-// `chatSubscribeServerFrameSchemaV110`; the client frames are
-// `chatSubscribeWindowedClientFrameSchemaPreAuto`, because a settings write or
-// an `activePermissionModeUpdate` accepted here would mint a chat this very
-// line is then refused (`chatSubscribeSupportsPermissionMode`).
-//
-// What this line adds. Everything in the list below is host-gated so a lower
-// peer never observes it; the lease `token` is not, and the paragraph after
-// the list states what holds it back instead:
-//
+// Keep `1.10` windowed. Registering a full-snapshot minor here would send
+// whole transcripts again. Both directions exclude `auto` until `1.13` so a
+// settings write cannot make a chat unreadable to its own client.
+// The host gates these additions below `1.10`.
 //   - the `fallback-wait` background item (a chat parked on a rate-limit
 //     reset), which the host degrades OUT of a `≤1.9` peer's
 //     `backgroundItems` rather than sending;
@@ -8492,15 +8022,9 @@ export const chatSubscribeV19 = defineStreamRpcContract({
 // deep decoder drops it as an unknown key and the shallow/raw paths carry it
 // uninspected. What older lines owe it is tolerance, not stripping.
 //
-// `profileWalkUnprovable` on a row's `rowContext` is the same shape one level
-// down. It is this line's profile attribution refusing a walk, and the frozen
-// lines hold it back with their own copy of the row context
-// (`transcriptRowContextSchemaPreFallback`), which `@1.8`'s pre-Antigravity
-// copy now extends rather than the live schema. The host writes the flag at
-// every minor; a `≤1.9` peer drops the key and falls back to its own walk, as
-// it did before the flag existed. Byte-stability of those two lines - and of
-// this one, since `1.11` took the shell host above it - is pinned by
-// `__tests__/chat-schema-checkpoints.test.ts`.
+// Windowed hosts can send `rowContext.profileWalkUnprovable` even on
+// `1.8` and `1.9`. Those schemas omit the flag, leaving the client's own
+// walk. `chat-schema-checkpoints.test.ts` pins the shapes.
 export const chatSubscribeV110 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: 10 } as const,
@@ -8510,24 +8034,11 @@ export const chatSubscribeV110 = defineStreamRpcContract({
 });
 
 /**
- * The shell-host line, from main.
- *
- * `1.11` adds `hostId` on a resume trigger's `managedCommand`
- * (`autonomousResumeTriggerSchema`) and on the queued managed-command item -
- * the host a shell created through a cross-host dial runs on, so the chat's
- * shell chip can open the output window there. Both are nullable and
- * defaulted, and `null` IS the pre-feature semantic, so neither is host-gated:
- * the host writes the key at every minor, a `<=1.10` peer's decoder drops it as
- * an unknown member of a non-strict object, and a `1.11` client reading a
- * `<=1.10` host's frame treats absence as `null`. What older lines owe it is
- * tolerance, not stripping.
- *
- * It became an INTERVENING FROZEN TIER on the merge. It is not the live line
- * any more - `1.13` is - and it is not a pre-shell-host line either, so it
- * aliases neither neighbour: its queue carries the shell host while its
- * permission mode is still pre-`auto`, and its client frames stay
- * `PreAuto` because a settings write accepted here would mint a chat this very
- * line is then refused.
+ * `1.11` adds `hostId` to queued managed commands and resume triggers so the
+ * chip can open output on the shell's host. Hosts send the nullable field
+ * without version gating. Older decoders ignore it. A missing key defaults
+ * to null, meaning the chat's host. Keep client writes pre-`auto` so a peer
+ * cannot put a chat in a mode it cannot read.
  */
 export const chatSubscribeV111 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8538,11 +8049,7 @@ export const chatSubscribeV111 = defineStreamRpcContract({
 });
 
 /**
- * Main's draft-image line.
- *
- * `1.11` plus draft-image bridging. Two facts ride this one minor, and only the
- * second is a wire change:
- *
+ * `1.12` supports draft images by hash with one wire change.
  *   - the host materializes hash-only draft images into epic attachments at
  *     send, so a client may send content naming an image by hash with no bytes
  *     attached. Nothing on the wire says so; the MINOR is the signal, which is
@@ -8556,11 +8063,8 @@ export const chatSubscribeV111 = defineStreamRpcContract({
  * host's own projection: `projectChatServerFrameForVersion` applies
  * `projectChatActionAckForVersion`, which strips the key below `1.12`.
  *
- * **Still pre-`auto`.** Main shipped this line knowing nothing of the
- * permission mode, so it binds the pre-`auto` client frame and a server frame
- * that is `1.11`'s with the cause added. That combination is this merge's own
- * tier (`chatSubscribeServerFrameSchemaV112`) - it existed on neither side, and
- * aliasing either neighbour would hand a `1.12` peer a frame it cannot parse.
+ * The server adds `cause` to `1.11`'s frames. Both directions still
+ * exclude `auto`, so neither neighbouring contract fits.
  */
 export const chatSubscribeV112 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8582,20 +8086,9 @@ export const chatSubscribeV112 = defineStreamRpcContract({
  * whole-tuple settings replace (`chatRunSettingsStrictSchema`'s WYSIWYG note)
  * and silently end auto on a chat the user set to it.
  *
- * Unlike `1.9`, whose delta is one anchor arm, this line's delta is spread
- * across every frame that carries run settings or an approval card - so `1.8`
- * through `1.12` bind a `PreAuto` queue and approval card. `1.13` first carries
- * auto through its own frozen bindings. The freezes compose: `1.8` is pre-Antigravity, pre-fallback,
- * pre-shell-host, pre-draft-cause AND pre-auto; `1.9` drops pre-Antigravity;
- * `1.10` is pre-shell-host, pre-draft-cause and pre-auto; `1.11` is
- * pre-draft-cause and pre-auto; `1.12` is pre-auto alone.
- *
- * **Renumbered four times** - from `1.10` when main took that minor for
- * provider fallback, from `1.11` when main took THAT one for the shell host,
- * and from `1.12` when main took it for draft-image bridging. The lesson is in
- * the pattern rather than any one move: a long-lived branch does not own an
- * unreleased minor, so nothing may derive this number by counting. Read it off
- * the contract.
+ * Freeze run settings and approvals together on earlier minors, including
+ * the queue. Read the `auto` floor from this contract because unrelated
+ * features can take intervening minors.
  */
 export const chatSubscribeV113 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8613,13 +8106,10 @@ export const chatSubscribeV113 = defineStreamRpcContract({
  * `port-forward` queue item that carries a forward's one notification (it went
  * `interrupted`) into its agent's chat.
  *
- * PROJECTION, not refusal - the opposite call from `1.13`, for the opposite
- * reason. Nothing a `1.13` peer sends back can undo a forward: the row is
- * read-only on this stream and the queue item is host-authored, so an older
- * app simply does not see forwards, and the host's per-minor projection drops
- * the frame, strips the snapshot field and omits the item from the queue and
- * from the queue events. The wake still opens its turn; the old app just shows
- * no chip for it while it waits.
+ * Forward rows are read-only on this stream and the host authors queue
+ * items, so older peers cannot undo a forward here. Below 1.14 omit the
+ * frame, snapshot field, queue item and related queue events. The wake
+ * still opens a turn without a visible queue chip.
  *
  * The client frames are `1.13`'s, unchanged: a forward is stopped over
  * `portForward.stop`, not over this stream.
@@ -8635,10 +8125,8 @@ export const chatSubscribeV114 = defineStreamRpcContract({
 /**
  * Accepted conversation messages retain explicit execution state on the host.
  *
- * Frozen at the pre-tier approval card since `1.16` opened above it
- * (`chatSubscribeServerFrameSchemaV115`), and at the pre-sender-host client
- * frames and queue item since `1.17` did. Its client frames are `1.16`'s,
- * unchanged.
+ * `1.15` predates approval tiers (`1.16`) and sender hosts on client frames
+ * and queued prompts (`1.17`).
  */
 export const chatSubscribeV115 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8660,16 +8148,9 @@ export const chatSubscribeV115 = defineStreamRpcContract({
  * TOLERANCE, not projection. The key is `.nullable().default(null)` inside a
  * non-strict object, so the host writes it at every minor: a `<=1.15` peer's
  * decoder drops it as an unknown member, and a `1.16` client reading a
- * `<=1.15` host's frame fills `null`, which renders no tier line. Nothing is
- * withheld and nothing is refused.
- *
- * A new minor although `1.15` is unreleased, because the minor is what tells
- * a client whether the key can be present. The client frames are `1.15`'s,
- * unchanged: the tier is host-authored.
- *
- * Frozen at the pre-sender-host client frames and queue item since `1.17`
- * opened above it, and at the pre-parity approval cards, events and
- * `turnStateChanged` since `1.20` did (`chatSubscribeServerFrameSchemaV116`).
+ * `<=1.15` host's frame fills `null`, which renders no tier line. The
+ * minor signals decoder support. Client frames stay at `1.15` because
+ * the host decides the tier. Keep the pre-sender-host and pre-parity shapes.
  */
 export const chatSubscribeV116 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8697,17 +8178,10 @@ export const chatSubscribeV116 = defineStreamRpcContract({
  * unknown member; a `1.17` client reading a `<=1.16` host's item fills
  * `null`. Nothing is withheld and nothing is refused.
  *
- * A new minor although `1.16` is unreleased, because the minor is what tells
- * a peer whether the key can be present - and because the checkpoint gate
- * freezes every line but the newest, so adding the key to `1.13`–`1.16` in
- * place moved their captured surfaces.
- *
- * Frozen at the pre-`pausedReason` queue and the pre-receipt message bodies
- * since `1.18` opened above it, and at the pre-parity approval cards, events
- * and `turnStateChanged` since `1.20` did
- * (`chatSubscribeServerFrameSchemaV117`). Its client frames are the live ones:
- * no later line changes a client frame (`1.19`'s resume claim rides the open
- * request, and this line keeps the pre-claim one).
+ * The minor signals support for the key. Checkpoints freeze earlier shapes.
+ * Keep the queue before `pausedReason`, messages before receipts and the
+ * pre-parity cards, events and `turnStateChanged`. The resume claim starts
+ * on `1.19`'s open request.
  */
 export const chatSubscribeV117 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8736,36 +8210,14 @@ export const chatSubscribeV117 = defineStreamRpcContract({
  *     the card's wait would resume, the host's deadline rather than the
  *     provider's boundary, so the card offers the time the press arms.
  *
- * What an old DECODER tolerates: all three keys. Each is
- * `.nullable().optional()` inside a non-strict object, so a `<=1.17` peer's
- * decoder - the frozen `1.13`-`1.17` schemas, which hold none of them, and for
- * `waitResumesAt` the `1.10`-`1.12` ones as well - drops a key it does not
- * know as an unknown member and keeps the row, the queue and the card. A new
- * notice KIND or metadata ARM would instead fail an old peer's whole row,
- * which is why neither is used.
- *
- * What the PRODUCER sends differs by key. `receipt` and `pausedReason` are
- * written at every minor and nothing projects them away, so that tolerance is
- * what a `<=1.17` peer actually exercises: the settled notice degrades to the
- * divider it rendered before, the pill to the generic one. `waitResumesAt` is
- * sent from `1.18` only - the host's per-line projection withholds it below
- * that minor, by name - so a `<=1.17` peer of a current host never receives
- * it and keeps the wait button on the provider's boundary; its decoder's
- * tolerance covers only a producer that did send it.
- *
- * A `1.18` client reading a `<=1.17` host's frame sees the keys absent:
- * `receipt` and `pausedReason` it reads as `null`, and a missing
- * `waitResumesAt` sends the card back to `failure.resetsAt`.
- *
- * Optional rather than defaulted for the `turnProfile` reason (see the keys'
- * own comments): absence means "not recorded", and a defaulted key would be
- * required on every object literal of its type.
- *
- * The client frames are `1.17`'s, unchanged.
- *
- * Frozen at the pre-resume skeleton chunk since `1.19` opened above it, and at
- * the pre-parity approval cards, events and `turnStateChanged` since `1.20`
- * did (`chatSubscribeServerFrameSchemaV118`).
+ * Older decoders ignore these nullable optional keys. A new notice kind
+ * or metadata variant would invalidate an entire row. Defaults would
+ * require keys on object literals. Older clients can drop `receipt` and
+ * `pausedReason` and show a divider and generic pill. Strip `waitResumesAt`
+ * below `1.18` so the button keeps the provider boundary. On older hosts,
+ * read missing receipts and pause reasons as null. For a missing wait
+ * deadline, fall back to `failure.resetsAt`. Keep the pre-resume skeleton
+ * and pre-parity cards, events and turn state.
  */
 export const chatSubscribeV118 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8776,10 +8228,7 @@ export const chatSubscribeV118 = defineStreamRpcContract({
 });
 
 /**
- * Main's model-routing `1.18` plus a resume claim and confirmed prefix.
- *
- * Frozen at the pre-parity approval cards, events and `turnStateChanged`
- * since `1.20` opened above it (`chatSubscribeServerFrameSchemaV119`).
+ * `1.19` adds a resume claim and confirmed prefix before `1.20` parity.
  */
 export const chatSubscribeV119 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8806,16 +8255,11 @@ export const chatSubscribeV119 = defineStreamRpcContract({
  *     `RuntimeApprovalRequest`);
  *   - `ruleForced` on the `approval.requested` runtime event only.
  *
- * PROJECTION, not tolerance - the opposite call from `1.16`'s `tier` and
- * `1.17`'s `sentFromHostId`. Each key is deleted by name for every peer below
- * `1.20`, the frame is dropped whole and a cron item is omitted from
- * `backgroundItems` (`chat-frame-projection.ts`, one `chatSubscribeSupports…`
- * predicate per surface). A new enum value and a new frame kind would fail an
- * older peer's closed decoder outright, so those two could not be tolerated
- * anyway; the keys are stripped as well, for the reason `1.10`'s fallback DTOs
- * are - a card's worth of state sent to a peer that cannot render it is bytes
- * for nothing, and a decoder's leniency is how a field ends up load-bearing on
- * a line that never agreed to carry it.
+ * Below `1.20`, `frame-projection.ts` strips approval additions and the
+ * thinking estimate, drops the thinking frame and omits cron items.
+ * Older closed decoders reject new
+ * frame and enum members. Stripping the other fields saves bandwidth and
+ * prevents clients from depending on unsupported data.
  *
  * It also carries one behaviour with no schema change: a subagent's `text` and
  * `reasoning` blocks may now be emitted parented under its card. A peer below
@@ -8823,12 +8267,8 @@ export const chatSubscribeV119 = defineStreamRpcContract({
  * `< 1.20` projection tier blanks them in place for it rather than dropping
  * them - dropping would renumber the rows that peer plans for itself.
  *
- * Opened above `1.19`: `main` took `1.17` for the sender-host line, `1.18` for
- * the model-routing line and `1.19` for skeleton resume while this line was in
- * flight under each of those numbers in turn - a long-lived branch does not
- * own an unreleased minor. It inherits `1.19`'s open request (the resume
- * claim) and its `retainedRows` chunk; the client frames are `1.17`'s,
- * unchanged: everything above is host-authored.
+ * Keep `1.19`'s resume claim and `retainedRows`. These changes are
+ * host-authored, so client frames stay at `1.17`.
  */
 export const chatSubscribeV120 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8839,25 +8279,15 @@ export const chatSubscribeV120 = defineStreamRpcContract({
 });
 
 /**
- * The first line that may carry a harness added after 1.5.0 (Command Code is
- * the first).
- *
- * `1.21` adds no key, no frame and no enum value of its own. Every shape is
- * `1.20`'s; what differs is which harnesses those shapes may name, and one
- * binding says so in the schema: a row's `rowContext.sessionAnchor`, on the
- * snapshot's tail and on a `range` response, takes the live anchor union here
- * and the 1.5.0 one on `1.9`-`1.20`.
+ * `1.21` first allows post-1.5.0 harnesses such as Command Code. Both the
+ * snapshot tail and `range` widen `rowContext.sessionAnchor` beyond the
+ * 1.5.0 union used from `1.9` through `1.20`.
  *
  * The rest of the harness axis is held by the host, as it was for Reasonix
  * (`1.7`) and Antigravity (`1.9`): a chat whose harness a line cannot name is
  * REFUSED to a subscriber below this minor rather than projected
  * (`minimumChatSubscribeMinorForHarness`), and a row context naming such an
  * anchor inside an otherwise servable chat has the anchor withheld.
- *
- * The open request and the client frames are `1.20`'s, unchanged.
- *
- * Frozen at the pre-MCP-App message bodies since `1.23` opened above it
- * (`chatSubscribeServerFrameSchemaV121`).
  */
 export const chatSubscribeV121 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8868,10 +8298,6 @@ export const chatSubscribeV121 = defineStreamRpcContract({
 });
 
 /**
- * The open-harness-id line: the first on which a client is refused a chat
- * only for a harness it would have to DRIVE, never for one it merely heard
- * from.
- *
  * `1.22` adds no key and no frame. Every leaf a chat names a harness through
  * without the peer acting on it - a user row's or queued prompt's agent
  * `sender`, an assistant row's `sender`, a steer block's `sender`, an event's
@@ -8882,9 +8308,8 @@ export const chatSubscribeV121 = defineStreamRpcContract({
  * per-harness floor therefore binds a `1.22` peer only through the carriers it
  * drives (the chat's settings, its session chains, the active turn, a queued
  * prompt's settings), and a row's session anchor it cannot decode is withheld,
- * never floored: a Claude chat that received one reply from an agent on a
- * harness this peer's enum ends before now opens here. The protocol's twin of
- * that floor is `CHAT_SUBSCRIBE_OPEN_HARNESS_MINOR` in `chat-frame-compat.ts`.
+ * never floored. See `CHAT_SUBSCRIBE_OPEN_HARNESS_MINOR` in
+ * `chat-frame-compat.ts`.
  *
  * The open request and the client frames are `1.21`'s, unchanged: a client
  * still cannot WRITE a harness id the host does not know.
@@ -8933,32 +8358,12 @@ export const chatSubscribeV124 = defineStreamRpcContract({
 });
 
 /**
- * The bot-conversation line (Tracy Bots).
- *
- * `1.25` adds one key and one union member, no frame and no enum value:
- * `conversationRequest` on a user row (`conversationRequestSchema`) - the
- * request a human's message in a bot conversation opened, and whether the
- * bot's trunk has resolved it - and the `conversation-message` queue item
- * (`chatQueuedConversationMessageItemSchema`), one such message waiting on
- * the TRUNK chat's queue to reach the bot.
- *
- * Two different compatibility postures, one per addition, each the posture its
- * nearest precedent took:
- *
- * - The row key is TOLERANCE, like `1.18`'s `pausedReason`: optional in a
- *   non-strict object, bound off every line below `1.25` through the
- *   hand-frozen `userMessageSchemaPreConversation` /
- *   `openUserMessageSchemaPreConversation`, and stripped on decode by a peer
- *   on one of them, which renders the row as the plain user message it is.
- *   The host withholds nothing.
- * - The queue item is PROJECTION, like `1.14`'s port-forward item: every line
- *   below `1.25` binds a hand-frozen three-arm queue union, and the host OMITS
- *   the item - from the queue and from the queue events alike - for every
- *   peer below `1.25` (`chat-frame-projection.ts`), since there is no sibling
- *   shape to degrade it into.
- *
- * The open request and the client frames are `1.24`'s, unchanged. Frozen at
- * the four-arm queue since `1.26` opened above it.
+ * `1.25` adds `conversationRequest` to user rows to track requests and
+ * whether the bot's trunk resolved them. Older readers ignore this optional
+ * key on decode and show the plain message. The host can send it unchanged.
+ * The four-arm queue adds `conversation-message` for delivery to the trunk.
+ * Earlier unions cannot represent it, so omit it from both queue and queue
+ * events below `1.25`.
  */
 export const chatSubscribeV125 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8969,23 +8374,10 @@ export const chatSubscribeV125 = defineStreamRpcContract({
 });
 
 /**
- * The task check-in line (Tracy Bots).
- *
- * `1.26` adds one union member and no key, frame or enum value: the
- * `task-checkin` queue item (`chatQueuedTaskCheckinItemSchema`), a report on
- * the tasks a bot tracks waiting on the TRUNK chat's queue to reach the bot.
- * The host composes it at dispatch from its own records, so the item carries
- * no task ids and several due check-ins coalesce into the one item.
- *
- * PROJECTION, like `1.25`'s conversation-message item and `1.14`'s
- * port-forward item: `1.25` binds the hand-frozen four-arm open queue
- * (`openChatQueueStateSchemaPreTaskCheckin`), every older line its own
- * freeze, and the host OMITS the item - from the queue and from the queue
- * events alike - for every peer below `1.26` (`chat-frame-projection.ts`),
- * since there is no sibling shape to degrade it into.
- *
- * The open request and the client frames are `1.25`'s, unchanged. Frozen at
- * the five-arm queue since `1.27` opened above it.
+ * `1.26` adds `task-checkin` to the trunk queue. The host builds a report
+ * from its records at dispatch, so several due check-ins share one item
+ * without task IDs. Earlier queues cannot represent this fifth variant.
+ * Omit it from both the queue and its events below `1.26`.
  */
 export const chatSubscribeV126 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -8996,24 +8388,11 @@ export const chatSubscribeV126 = defineStreamRpcContract({
 });
 
 /**
- * The task-overdue line (Tracy Bots T14).
- *
- * `1.27` adds one union member and no key, frame or enum value: the
- * `task-overdue` queue item (`chatQueuedTaskOverdueItemSchema`), the nudge
- * that a tracked task's periodic check-in is a whole period late, waiting on
- * the TRUNK chat's queue to reach the bot. The host reads the overdue set
- * from the bot's cloud row at dispatch, so the item carries no task ids and
- * every task found overdue while it waits rides the one item.
- *
- * PROJECTION, like `1.26`'s task-checkin item: `1.26` binds the hand-frozen
- * five-arm open queue (`openChatQueueStateSchemaPreTaskOverdue`), every older
- * line its own freeze, and the host OMITS the item - from the queue and from
- * the queue events alike - for every peer below `1.27`
- * (`chat-frame-projection.ts`), since there is no sibling shape to degrade
- * it into.
- *
- * The open request and the client frames are `1.26`'s, unchanged. Frozen at
- * the pre-sign-in-park queue since `1.28` opened above it.
+ * `1.27` adds `task-overdue` when a periodic check-in is a whole period late.
+ * The host reads the overdue set from the bot's cloud row at dispatch, so a
+ * single trunk item without task IDs covers tasks that become overdue as it
+ * waits. Earlier unions cannot represent it. Omit it from both queue and
+ * queue events below `1.27`.
  */
 export const chatSubscribeV127 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -9032,16 +8411,8 @@ export const chatSubscribeV127 = defineStreamRpcContract({
  * due; the prompt runs when the sign-in returns. It is the one agent-sent
  * item a person may cancel, and the key is what tells the GUI to offer that.
  *
- * TOLERANCE, not projection, like `1.17`'s `sentFromHostId` on the same item:
- * an optional key inside a non-strict object. Every line from `1.17` through
- * `1.27` binds the hand-frozen `chatQueuedPromptItemSchemaPreSignInParked`
- * (its open twin from `1.22`), so a peer on one of them drops the key as an
- * unknown member and shows the prompt as it always did, with no cancel. A
- * `1.28` client reading an older host's item finds no key and reads it as
- * false. Nothing is withheld and nothing is refused.
- *
- * The open request and the client frames are `1.27`'s, unchanged. Frozen at
- * the four markdown kinds since `1.30` opened above it.
+ * Send the optional key without projection. Older prompt schemas ignore it
+ * and show no cancel action. Treat absence on an older host as false.
  */
 export const chatSubscribeV128 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -9114,22 +8485,9 @@ export const chatSubscribeV134 = defineStreamRpcContract({
 });
 
 /**
- * The memory-curation line (Tracy Bots T44b).
- *
- * `1.35` adds one union member and no key, frame or enum value: the
- * `memory-curation` queue item (`chatQueuedMemoryCurationItemSchema`), the
- * ask that the environment's main bot curate the shared memory tag that
- * passed its ceiling, waiting on the main bot's TRUNK chat's queue. The host
- * reads the usage from the environment room at dispatch, so the item carries
- * no content.
- *
- * PROJECTION, like `1.27`'s task-overdue item: `1.32` through `1.34` bind the
- * hand-frozen six-arm open queue (`openChatQueueStateSchemaPreMemoryCuration`),
- * every older line its own freeze, and the host OMITS the item - from the
- * queue and from the queue events alike - for every peer below `1.35`, since
- * there is no sibling shape to degrade it into.
- *
- * The open request and the client frames are `1.34`'s, unchanged.
+ * `1.35` adds the legacy content-free `memory-curation` request. Earlier
+ * unions cannot represent it. Omit it from the queue and queue events below
+ * `1.35`. See `chatQueuedMemoryCurationItemSchema` for stored events.
  */
 export const chatSubscribeV135 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -9177,22 +8535,9 @@ export const chatSubscribeV138 = defineStreamRpcContract({
 });
 
 /**
- * The notification-digest line (Tracy Bots T84).
- *
- * `1.39` adds one union member and no key, frame or enum value: the
- * `notification-digest` queue item (`chatQueuedNotificationDigestItemSchema`),
- * a bounded digest of the person's notification feed waiting on the queue of
- * the personal bot chat that subscribed to it. It carries its rows, composed
- * when the host queues it.
- *
- * PROJECTION, like `1.35`'s memory-curation item: `1.35` through `1.38` bind
- * the hand-frozen seven-arm open queue
- * (`openChatQueueStateSchemaPreNotificationDigest`), every older line its own
- * freeze, and the host OMITS the item - from the queue and from the queue
- * events alike - for every peer below `1.39`, since there is no sibling shape
- * to degrade it into.
- *
- * The open request and the client frames are `1.38`'s, unchanged.
+ * `1.39` adds `notification-digest` to a subscribed personal bot chat. The
+ * host composes the bounded feed rows when queuing the item. Earlier unions
+ * cannot represent it, so omit it from queue and queue events below `1.39`.
  */
 export const chatSubscribeV139 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -11710,9 +11055,28 @@ const chatSubscribeClientFrameSchemaOptionsV171 = [
   ...afterSendV170,
 ] as const;
 
+/**
+ * `1.84`: an edit names the comments of the edited message it keeps. The host
+ * puts their stored records on the new message and ignores an id the message
+ * does not hold. Absent keeps none, which is what every older client means.
+ */
+const [sendV171, deleteV171, editV171, ...afterEditV171] =
+  chatSubscribeClientFrameSchemaOptionsV171;
+const chatSubscribeClientFrameSchemaOptionsV184 = [
+  sendV171,
+  deleteV171,
+  lazySchema(() =>
+    z.object({
+      ...editV171.shape,
+      keptAnnotationIds: z.array(z.string().min(1)).optional(),
+    }),
+  ),
+  ...afterEditV171,
+] as const;
+
 export const chatSubscribeClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    ...chatSubscribeClientFrameSchemaOptionsV171,
+    ...chatSubscribeClientFrameSchemaOptionsV184,
     chatCheckSendSchema,
   ]),
 );
@@ -11769,9 +11133,18 @@ const chatSubscribeWindowedClientFrameSchemaV179 = lazySchema(() =>
     resnapshotClientFrameSchema,
   ]),
 );
-export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+/** The windowed client union `chat.subscribe@1.80` through `@1.82` ship. */
+export const chatSubscribeWindowedClientFrameSchemaV180 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...chatSubscribeWindowedClientFrameSchemaV179.options,
+    chatCheckSendSchema,
+  ]),
+);
+export const chatSubscribeWindowedClientFrameSchema = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...chatSubscribeClientFrameSchemaOptionsV184,
+    loadRangeClientFrameSchema.extend({ request: chatLoadRangeRequestSchema }),
+    resnapshotClientFrameSchema,
     chatCheckSendSchema,
   ]),
 );
@@ -11803,43 +11176,14 @@ export const chatSubscribeV142 = defineStreamRpcContract({
 });
 
 /**
- * 1.43: a Slack message delivered to a bot's session is a user row of its
- * own kind (`slackUserMessageSchema`): its text and images, its Slack author
- * and the files it did not carry. One union arm and no key, frame or enum
- * value elsewhere: the user row (`messageAccepted`, the tail, a range) and the
- * queued prompt item carry it.
- *
- * PROJECTION, like `1.32`'s canvas annotations: `1.42` and every older line
- * bind payload unions without the arm, and the host renders a Slack message
- * for a peer below `1.43` as the plain user message it degrades to
- * (`chat-frame-compat.ts`). The open request and the client frames are
- * `1.42`'s, unchanged.
- *
- * A user row may also say `spoken`, a member's message spoken on a call.
- * Optional, so a peer below 1.43 strips it on decode and reads the row as the
- * plain message it is.
- *
- * A bot's question may say `multiSelect`: several of its options may be
- * picked. Optional, so a peer below 1.43 strips it on decode and draws the
- * question as one pick; `1.42` and every older line bind the assistant row
- * without it (`assistantMessageSchemaPreMultiSelect`).
- *
- * A member's row may say `questionAnswers`, the bot's questions it answers
- * together, and a question's settlement the `requestId` of that row (T167).
- * Both optional, so a peer below 1.43 strips them on decode and draws the
- * row's text and the settled card it always did; `1.42` and every older line
- * bind the rows without them.
- *
- * A member's row may say `repliesTo`, the message of its conversation the
- * member chose to reply to (T166). Optional, so a peer below 1.43 strips it on
- * decode and draws the row without its badge; `1.42` and every older line
- * bind the user row without it.
- *
- * A resume divider's trigger may carry `conversationMessage`, the member's
- * message a bot conversation delivery carried. Defaulted `null`, so a peer
- * below 1.43 drops it on decode and draws the divider it always did; `1.42`
- * and every older line bind the trigger without it
- * (`autonomousResumeTriggerSchemaPreConversationMessage`).
+ * `1.43` adds Slack user messages with text, images, author and omitted files
+ * on `messageAccepted`, tail, ranges and queued prompts. Project these to
+ * plain messages for older peers (`chat-frame-compat.ts`).
+ * Older decoders ignore the optional `spoken` call marker, `multiSelect`,
+ * `questionAnswers`, the settlement's `requestId` and the `repliesTo` target.
+ * They show single-choice questions, text and settled cards without reply
+ * badges. Resume triggers default the delivered `conversationMessage` to null.
+ * Earlier readers ignore it and show the usual divider.
  */
 export const chatSubscribeV143 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -11958,12 +11302,9 @@ export const chatSubscribeV151 = defineStreamRpcContract({
  * and `personWriteChanged`. Optional and reader-only. The open request is
  * 1.49's.
  *
- * `1.51` and every older line bind the frozen tool block and completed event
- * and never carry the person-write keys. The host strips them below 1.52 and
- * for a peer that has not negotiated yet
- * (`CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR`,
- * `CHAT_SUBSCRIBE_PERSON_WRITE_MINOR`); a client reading an older host simply
- * never sees them.
+ * Strip these additions below `1.52` and before negotiation
+ * (`CHAT_SUBSCRIBE_QUOTED_PERSON_MESSAGE_MINOR` and
+ * `CHAT_SUBSCRIBE_PERSON_WRITE_MINOR`). Older hosts omit them.
  */
 export const chatSubscribeV152 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -11980,10 +11321,8 @@ export const chatSubscribeV152 = defineStreamRpcContract({
  * client frames are 1.52's: the person's own reaction is an ordinary send
  * whose content is one `personReaction` node (`host/courier/person-reaction.ts`).
  *
- * `1.52` and every older line bind the frozen tool block and completed event;
- * the host strips the key below 1.53
- * (`CHAT_SUBSCRIBE_PERSON_REACTION_MINOR`), and a client reading an older host
- * simply never sees it.
+ * Strip the key below `1.53` (`CHAT_SUBSCRIBE_PERSON_REACTION_MINOR`).
+ * Older hosts omit it.
  */
 export const chatSubscribeV153 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -12062,15 +11401,9 @@ export const chatSubscribeV158 = defineStreamRpcContract({
 });
 
 /**
- * 1.59: a send to the person's `nextSteps`, the messages it offers the person
- * to send back with one click, on rows in snapshots, tails and ranges and on
- * `tool_call.completed`. Optional and reader-only. The open request and the
- * client frames are 1.58's.
- *
- * `1.58` and every older line bind the frozen tool block and completed event;
- * the host strips the key below 1.59
- * (`CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR`), and a client reading an older
- * host simply never sees it.
+ * `1.59` adds optional, reader-only `nextSteps` for one-click replies on
+ * snapshot, tail and range rows and `tool_call.completed`. Strip it below
+ * `1.59` (`CHAT_SUBSCRIBE_REPLY_NEXT_STEPS_MINOR`). Older hosts omit it.
  */
 export const chatSubscribeV159 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -12106,15 +11439,10 @@ export const chatSubscribeV160 = defineStreamRpcContract({
 });
 
 /**
- * 1.61: `skillChange`, the change an agent made to a skill, on the tool block
- * of the card the host writes for it: on rows in snapshots, tails and ranges
- * and on `tool_call.completed`. Optional and reader-only. The open request and
- * the client frames are 1.60's.
- *
- * `1.60` and every older line bind the frozen tool block and completed event
- * and are sent no such card: the host drops the completion and projection
- * drops the block from rows (`CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`). A client
- * reading an older host simply never sees one.
+ * `1.61` adds optional, reader-only `skillChange` to the host's tool card
+ * and `tool_call.completed`. Below `CHAT_SUBSCRIBE_SKILL_CHANGE_MINOR`, drop
+ * the entire completion and remove the block from snapshot, tail and range
+ * rows. Older hosts send no card.
  */
 export const chatSubscribeV161 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -12210,12 +11538,8 @@ export const chatSubscribeV166 = defineStreamRpcContract({
 });
 
 /**
- * 1.67: a Codex chat's latest goal on the snapshot (`codexGoal`) and
- * `codexGoalChanged` on every change. The open request and the client frames
- * are 1.66's.
- *
- * `1.66` and every older line receive no `codexGoalChanged` frame and strip
- * `codexGoal` off snapshots (`CHAT_SUBSCRIBE_CODEX_GOAL_MINOR`).
+ * `1.67` adds `codexGoal` on Codex snapshots and `codexGoalChanged` on each
+ * change. Omit both below `CHAT_SUBSCRIBE_CODEX_GOAL_MINOR`.
  */
 export const chatSubscribeV167 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -12241,12 +11565,9 @@ export const chatSubscribeV168 = defineStreamRpcContract({
 });
 
 /**
- * 1.69: the delivery names the person who sent the opening (`senderUserId`),
- * on the snapshot's `messageDelivery` and on `messageDeliveryChanged`. The
- * open request and the client frames are 1.68's.
- *
- * `1.68` and every older line are sent the delivery without the key
- * (`CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR`).
+ * `1.69` identifies the opening sender with `senderUserId` on snapshot
+ * `messageDelivery` and `messageDeliveryChanged`. Omit the key below
+ * `CHAT_SUBSCRIBE_DELIVERY_SENDER_MINOR`.
  */
 export const chatSubscribeV169 = defineStreamRpcContract({
   method: "chat.subscribe",
@@ -12425,7 +11746,7 @@ export const chatSubscribeV180 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_SEND_CHECK_MINOR },
   openRequestSchema: chatSubscribeV179.openRequestSchema,
   serverFrameSchema: openChatSubscribeWindowedServerFrameSchemaV180,
-  clientFrameSchema: chatSubscribeWindowedClientFrameSchema,
+  clientFrameSchema: chatSubscribeWindowedClientFrameSchemaV180,
 });
 
 const providerUsageFrames = windowedFramesSinceOutsideActivity(
@@ -12623,6 +11944,13 @@ export type ChatSubscribeWindowedServerFrameV183 = z.infer<
   typeof chatSubscribeWindowedServerFrameSchemaV183
 >;
 
+const recordLoadRangeClientFrameSchema = lazySchema(() =>
+  loadRangeClientFrameSchema.extend({
+    request: chatLoadRangeRequestSchemaV178.extend({
+      heldTurn: z.never().optional(),
+    }),
+  }),
+);
 export const chatSubscribeV183 = defineStreamRpcContract({
   method: "chat.subscribe",
   schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_RECORDS_MINOR },
@@ -12631,11 +11959,24 @@ export const chatSubscribeV183 = defineStreamRpcContract({
   clientFrameSchema: lazySchema(() =>
     z.discriminatedUnion("kind", [
       ...chatSubscribeClientFrameSchemaOptionsV171,
-      loadRangeClientFrameSchema.extend({
-        request: chatLoadRangeRequestSchemaV178.extend({
-          heldTurn: z.never().optional(),
-        }),
-      }),
+      recordLoadRangeClientFrameSchema,
+      resnapshotClientFrameSchema,
+      chatCheckSendSchema,
+      readTurnSchema,
+      releaseTurnSchema,
+    ]),
+  ),
+});
+/** An edit may keep the comments of the message it replaces. */
+export const chatSubscribeV184 = defineStreamRpcContract({
+  method: "chat.subscribe",
+  schemaVersion: { major: 1, minor: CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR },
+  openRequestSchema: chatSubscribeV183.openRequestSchema,
+  serverFrameSchema: chatSubscribeV183.serverFrameSchema,
+  clientFrameSchema: lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      ...chatSubscribeClientFrameSchemaOptionsV184,
+      recordLoadRangeClientFrameSchema,
       resnapshotClientFrameSchema,
       chatCheckSendSchema,
       readTurnSchema,

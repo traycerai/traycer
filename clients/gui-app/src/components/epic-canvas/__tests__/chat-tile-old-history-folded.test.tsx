@@ -17,7 +17,7 @@ import {
 } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { TestEpicSessionWrapper } from "./test-epic-session";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import type { ChatOldHistory } from "@traycer/protocol/host/epic/chat-records";
 import {
   installAnimationDouble,
@@ -41,8 +41,11 @@ import {
   openTile,
   PLAIN,
 } from "./chat-tile-old-history-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 let animations: AnimationDoubles | null = null;
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   animations = installAnimationDouble();
@@ -145,7 +148,7 @@ describe("find in an old chat drawn as a conversation", () => {
 });
 
 describe("her message sent while an old turn is still running", () => {
-  it("waits below the fold as a sent message, and is not drawn in the queue", async () => {
+  it("waits in the queue panel, not in the conversation, whose old rows leave with the fold", async () => {
     hostState.turnRunning = true;
     await openTile({ version: 1, state: "unfolded" }, PLAIN);
     await settleLegendList();
@@ -155,23 +158,12 @@ describe("her message sent while an old turn is still running", () => {
     hostQueuesAndFolds();
     await settleLegendList();
 
-    const fold = await screen.findByTestId("old-history-fold");
-    // The old turn's rows are behind the fold; hers is below it, not in it.
+    // The fold is then the list's only row, which jsdom does not draw; the
+    // browser spec with a rewound chat pins it.
     expect(screen.queryByText("Host chat content")).toBeNull();
-    const row = document.querySelector(herRow());
-    if (row === null) throw new Error("expected her waiting row");
-    expect(fold.contains(row)).toBe(false);
-    // Waiting for the bot reads as the bar on her bubble, not as text.
-    expect(
-      within(row as HTMLElement).getAllByTestId("courier-sending-bar"),
-    ).toHaveLength(1);
-    expect(
-      within(row as HTMLElement)
-        .queryAllByText(/^Sent · waiting for /u)
-        .filter((line) => line.closest(".sr-only") === null),
-    ).toHaveLength(0);
+    expect(document.querySelector(herRow())).toBeNull();
+    const row = screen.getByTestId("queued-message-row");
     expect(row.textContent).toContain("edited queue item");
-    expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
   });
 
   it("is one row, no longer waiting, once the host has stored it, and the old turn stays behind the fold", async () => {
@@ -180,7 +172,6 @@ describe("her message sent while an old turn is still running", () => {
     await settleLegendList();
     hostQueuesAndFolds();
     await settleLegendList();
-    expect(await screen.findByTestId("old-history-fold")).not.toBeNull();
 
     hostState.begunQueuedMessageIds = [HER_MESSAGE_ID];
     act(() => {
@@ -188,7 +179,9 @@ describe("her message sent while an old turn is still running", () => {
     });
     await settleLegendList();
 
+    expect(await screen.findByTestId("old-history-fold")).not.toBeNull();
     expect(document.querySelectorAll(herRow())).toHaveLength(1);
+    expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
     expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     expect(document.querySelector(herRow())?.textContent).toContain(
       "edited queue item",

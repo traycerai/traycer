@@ -167,13 +167,11 @@ function command(
   };
 }
 
-/** The writes' first mutation of a kind, as the readers get it. */
 function drawnTitle(rig: Rig, title: string): string {
   const artifact = entryOf(ARTIFACT, { title }).artifact;
   return drawnIndexArtifact(artifact, rig.overlay.writes()).title;
 }
 
-/** The write's start, which a case that is not about a refusal expects. */
 function begin(
   overlay: LaneWriteOverlay,
   intent: LaneWriteIntent,
@@ -183,7 +181,6 @@ function begin(
   return start;
 }
 
-/** `begin` then `stamp`, as the queue admits a write. */
 function write(rig: Rig, intent: LaneWriteIntent, commandId: string) {
   const start = begin(rig.overlay, intent);
   start.stamp(commandId);
@@ -1518,8 +1515,6 @@ describe("the pins a write holds for evidence", () => {
     const rig = twoWrites();
     const before = rig.holds.released.get(ARTIFACT) ?? 0;
 
-    // The first write commits and stays in the queue's history; the second
-    // is still pending.
     rig.overlay.followCommands([
       committed(renameTo("one"), "c1"),
       command("c2", renameTo("two"), "pending", "sending"),

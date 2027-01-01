@@ -5,7 +5,9 @@ import type {
 import type { ArtifactIndexSession } from "./artifact-index-session";
 import {
   artifactPageRowSightings,
+  artifactCopyPublication,
   confirmedPageArtifacts,
+  drawablePageArtifacts,
   coversRevision,
   type ArtifactPageRowSighting,
 } from "./artifact-page-cache";
@@ -129,6 +131,25 @@ export function readKnownArtifactParents(
     parents.set(answer.row.artifact.id, answer.row.artifact.parentId);
   }
   return parents;
+}
+
+/** Placement from the newest copy still drawable, including while reads are due. */
+export function readDrawableArtifactParents(
+  session: ArtifactIndexSession,
+): ReadonlyMap<string, string | null> {
+  const pages = session.pages?.store.getState();
+  if (pages === undefined) return readKnownArtifactParents(session);
+  const latest = new Map<string, EpicIndexArtifact>();
+  for (const artifact of drawablePageArtifacts(pages.cache)) {
+    const previous = latest.get(artifact.id);
+    if (
+      previous === undefined ||
+      (artifactCopyPublication(artifact) ?? 0) >=
+        (artifactCopyPublication(previous) ?? 0)
+    )
+      latest.set(artifact.id, artifact);
+  }
+  return new Map([...latest].map(([id, artifact]) => [id, artifact.parentId]));
 }
 
 /** A leaf still drawn during a hold needs no nested export offer. */

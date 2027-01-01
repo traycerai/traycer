@@ -35,6 +35,7 @@ function computerRow(
     isDuplicateName: false,
     displayLabel: name,
     kind: "computer",
+    isPersonalComputer: true,
     isStillLocal: false,
     localLabel: null,
     platformLabel: "macOS",
@@ -561,7 +562,6 @@ describe("Hosts list virtualization, search, own settings, and short ids", () =>
     const emptySearch = { query: "", ownOnly: false, localOfflineShown: false };
     const sandboxOnly = present({ ...emptySearch, ...rows });
     expect(sandboxOnly.segmentToggleVisible).toBe(false);
-    expect(sandboxOnly.searchVisible).toBe(false);
     expect(
       sandboxOnly.virtualItems.flatMap((item) =>
         item.kind === "host" ? [item.host.hostId] : [],
@@ -582,36 +582,17 @@ describe("Hosts list virtualization, search, own settings, and short ids", () =>
     ).toBe(false);
   });
 
-  it("hides Search hosts at 8 rows and restores focus after clearing at 9", () => {
-    const eight = present({
-      envHosts: manyComputers(8),
-      stillLocalHosts: [],
-      query: "",
-      ownOnly: false,
-      localOfflineShown: false,
-    });
-    expect(eight.searchVisible).toBe(false);
-    renderPane(eight, {
-      query: "",
-      ownOnly: false,
-      reveal: null,
-      onQueryChange: () => undefined,
-      onOwnOnlyChange: () => undefined,
-      onShowLocalOffline: () => undefined,
-    });
-    expect(screen.queryByTestId("hosts-search-input")).toBeNull();
-    cleanup();
-
+  it("keeps Search hosts for a short list and restores focus after clearing", () => {
     const onQueryChange = vi.fn();
-    const nineHosts = manyComputers(9);
+    const hosts = manyComputers(2);
     const search = (query: string): ReactElement =>
-      computerPane(nineHosts, query, null, onQueryChange);
+      computerPane(hosts, query, null, onQueryChange);
     const view = render(search(""));
     const input = screen.getByRole("textbox", { name: "Search hosts" });
-    fireEvent.change(input, { target: { value: "Computer h008" } });
-    expect(onQueryChange).toHaveBeenCalledWith("Computer h008");
+    fireEvent.change(input, { target: { value: "Computer h001" } });
+    expect(onQueryChange).toHaveBeenCalledWith("Computer h001");
 
-    view.rerender(search("Computer h008"));
+    view.rerender(search("Computer h001"));
     const clear = screen.getByRole("button", { name: "Clear search" });
     act(() => clear.focus());
     fireEvent.click(clear);

@@ -25,7 +25,6 @@ export function HtmlArtifactVersionPicker({
   return <ArtifactVersionPicker version={version} kind={HTML_VERSIONS} />;
 }
 
-/** The same version list, as a row of the phone's "More actions" menu. */
 export function HtmlArtifactVersionMenuItem({
   version,
 }: {

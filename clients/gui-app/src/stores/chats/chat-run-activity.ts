@@ -50,7 +50,16 @@ export function resolvedTurnStatus(
   >,
   turnStatus: ComposerTurnStatus,
 ): ComposerTurnStatus {
-  if (state.heldStop) return "stopping";
+  const held = state.heldStop;
+  if (
+    held &&
+    !(
+      held.opening?.target.sentDraftId &&
+      state.activeTurn &&
+      state.activeTurn.userMessageId !== held.messageId
+    )
+  )
+    return "stopping";
   if (state.pendingTurn) return turnStatus ?? "running";
   if (state.queueTurnContinuity) return turnStatus ?? "running";
   return resolvedHostTurnStatus(state, turnStatus);

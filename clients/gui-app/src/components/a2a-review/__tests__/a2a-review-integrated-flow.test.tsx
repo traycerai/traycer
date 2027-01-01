@@ -15,12 +15,10 @@
  * a recording stub of the notification host, and the feed's answer to each is
  * a frame the test delivers.
  *
- * Cited, not retested: the feed merge rules and the 1.11 / 1.12 server
- * behaviour (03: `notification-feed-merge.test.ts`, the protocol's
- * `a2a-review-pending.test.ts`) and the queue internals
- * (`a2a-review-queue-dialog*.test.tsx`, `a2a-review-selection.test.ts`).
- * What this file adds is the continuity. The stores are module singletons,
- * so the current and the older client run one after the other.
+ * See `notification-feed-merge.test.ts` and `a2a-review-pending.test.ts` for
+ * feed merging and version support, and `a2a-review-queue-dialog*.test.tsx`
+ * and `a2a-review-selection.test.ts` for queue behavior. Run clients in
+ * sequence because the stores are module singletons.
  */
 import {
   QueryClient,
@@ -67,11 +65,11 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV111,
-  hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
   visibleHostNotificationKinds,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import type {
-  HostNotificationsCloudFeedRowV116,
+  HostNotificationsCloudFeedRowV117,
   HostNotificationsCloudFeedSummary,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
@@ -253,7 +251,7 @@ const pendingRow = (
   pendingCount: number,
   revision: number,
   readAt: number | null,
-): HostNotificationsCloudFeedRowV116 => ({
+): HostNotificationsCloudFeedRowV117 => ({
   entryId,
   originHostId: CLOUD_ORIGIN,
   coalesceKey: `a2a-review-queue:${ENV}`,
@@ -277,7 +275,7 @@ const pendingRow = (
   presentation: { epicTitle: null, chatTitle: null },
 });
 
-const ordinaryRow = (): HostNotificationsCloudFeedRowV116 => ({
+const ordinaryRow = (): HostNotificationsCloudFeedRowV117 => ({
   entryId: "entry-done",
   originHostId: mockLocalHostEntry.hostId,
   coalesceKey: "agent.stopped:chat-cloud",
@@ -304,7 +302,7 @@ const ordinaryRow = (): HostNotificationsCloudFeedRowV116 => ({
 });
 
 function summaryOf(
-  rows: ReadonlyArray<HostNotificationsCloudFeedRowV116>,
+  rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>,
 ): HostNotificationsCloudFeedSummary {
   return {
     totalCount: rows.length,
@@ -326,7 +324,7 @@ function summaryOf(
  */
 interface FeedWorld {
   version: number;
-  rows: HostNotificationsCloudFeedRowV116[];
+  rows: HostNotificationsCloudFeedRowV117[];
   clock: number;
 }
 
@@ -334,22 +332,22 @@ const feedWorld: FeedWorld = { version: 0, rows: [], clock: 1_000 };
 
 const PENDING_KIND = "a2a.review.pending";
 
-function resetFeedWorld(rows: HostNotificationsCloudFeedRowV116[]): void {
+function resetFeedWorld(rows: HostNotificationsCloudFeedRowV117[]): void {
   feedWorld.version = 1;
   feedWorld.rows = rows;
   feedWorld.clock = 1_000;
 }
 
 /** A change the cloud makes on its own (a new count, a decided group): the next version. */
-function cloudChanges(rows: HostNotificationsCloudFeedRowV116[]): void {
+function cloudChanges(rows: HostNotificationsCloudFeedRowV117[]): void {
   feedWorld.version += 1;
   feedWorld.rows = rows;
 }
 
 function withReadAt(
-  row: HostNotificationsCloudFeedRowV116,
+  row: HostNotificationsCloudFeedRowV117,
   readAt: number,
-): HostNotificationsCloudFeedRowV116 {
+): HostNotificationsCloudFeedRowV117 {
   return { ...row, entry: { ...row.entry, readAt } };
 }
 
@@ -395,7 +393,7 @@ function deliverFeed(client: FeedClient, minor: 11 | 12): void {
   );
   const schema =
     minor === 12
-      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV116
+      ? hostNotificationsCloudFeedSubscribeServerFrameSchemaV117
       : hostNotificationsCloudFeedSubscribeServerFrameSchemaV111;
   const frame = schema.parse({
     kind: "snapshot",
@@ -544,7 +542,7 @@ function pendingNotification(): HTMLElement {
 }
 
 beforeEach(async () => {
-  // The window's real sign-in on 05's harness, before the clock is faked.
+  // Sign in on the real window harness before faking the clock.
   await setUpQueueTest();
   vi.useFakeTimers();
   focusManager.setFocused(true);
@@ -666,7 +664,6 @@ describe("a team's review queue, from the notice to the last decision", () => {
       { environmentId: ENV, reviewIds: ["r-001"] },
     ]);
     expect(dialogText()).toContain("Please run the migration.");
-    boundary.answers.push("read");
 
     fireEvent.click(checkboxOf("r-001"));
     fireEvent.click(checkboxOf("r-002"));
@@ -693,7 +690,7 @@ describe("a team's review queue, from the notice to the last decision", () => {
     expect(checkboxOf("r-003").getAttribute("aria-checked")).toBe("false");
     expect(decideButton("approve", 2)).toBeTruthy();
 
-    // 3. Bulk approval: message 1 was rejected by another admin first.
+    // 3. Bulk approval: message 1 was rejected by another reviewer first.
     fireEvent.change(screen.getByLabelText(/^Comment/), {
       target: { value: "Batch note." },
     });
@@ -733,7 +730,7 @@ describe("a team's review queue, from the notice to the last decision", () => {
     fireEvent.click(screen.getByTestId("a2a-review-queue-tab-decided"));
     await settle(50);
     const outcomes = screen.getByTestId("a2a-review-queue-decided").textContent;
-    expect(outcomes).toContain("Already rejected by another admin");
+    expect(outcomes).toContain("Already rejected by another reviewer");
     expect(outcomes).toContain("Approved and queued for delivery");
     expect(dialogText()).not.toContain("OTHER-ADMIN-PRIVATE-NOTE");
     cloudChanges([pendingRow("pending-3", 1, 3, null)]);
@@ -776,7 +773,7 @@ describe("a team's review queue, from the notice to the last decision", () => {
       true,
     );
     expect(boundary.answers).toEqual(
-      expect.arrayContaining(["decide", "list", "read"]),
+      expect.arrayContaining(["decide", "list"]),
     );
   });
 

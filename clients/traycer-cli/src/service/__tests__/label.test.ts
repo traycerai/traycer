@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { homedir } from "node:os";
+import { homedir } from "node:os"; // home-use homedir read expected tilde abbreviation
 import { describe, expect, it } from "vitest";
 import {
   serviceLabelFor,
@@ -99,13 +99,11 @@ describe("the release stamp's install identity matches what the CLI registers", 
   // reimplementing `environmentSubdir` here, which would pin this test to a
   // copy of the logic instead of to the logic.
   function asHomeRelative(absolute: string): string {
-    return absolute.startsWith(homedir())
-      ? `~${absolute.slice(homedir().length)}`
+    return absolute.startsWith(homedir()) // home-use homedir read expected tilde abbreviation
+      ? `~${absolute.slice(homedir().length)}` // home-use homedir read expected tilde abbreviation
       : absolute;
   }
 
-  // Driven off the table's own keys so a target added there without a
-  // derivation check here cannot slip through as an untested row.
   const targets: readonly Environment[] = ["production", "staging"];
 
   it("covers exactly the shipped release targets", () => {

@@ -111,10 +111,8 @@ describe("landing browser open reservations", () => {
   /**
    * The snapshot's identity is stable while MEMBERSHIP is unchanged.
    *
-   * It publishes on every reserve and every release, which for a device that
-   * was already held - or is still held after one of its asks leaves - hands
-   * every consumer a fresh array for identical contents. The panel's mount list
-   * is memoised on it, so that is churn in the one place this promises not to.
+   * The panel memoizes its mount list by snapshot identity, so another hold on
+   * the same device must not invalidate it.
    */
   it("keeps one snapshot identity while membership does not change", () => {
     const view = renderHook(() => useLandingBrowserOpenReservations());

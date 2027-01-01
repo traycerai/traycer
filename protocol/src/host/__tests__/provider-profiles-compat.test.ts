@@ -335,11 +335,8 @@ describe("providers.list latest -> v2.0 downgrade strips profiles[]", () => {
     // Latest major carries profiles[]; the path from latest → v2.0 must strip
     // them. The major is spelled out because `downgradeResponseAcrossMajors`
     // resolves it at the type level, so it cannot be read off the registry at
-    // runtime - it has to be bumped by hand every time a new major opens
-    // (v5.0, v6.0, v7.0 and v8.0 were each frozen by a release; v9.0 is the
-    // newest line and is not released yet). The latest major also carries
-    // `nativeCapabilities` and `native`, which this downgrade strips alongside
-    // `profiles`.
+    // runtime. Update it by hand for each major. The downgrade also
+    // strips nativeCapabilities and native.
     const downgraded = downgradeResponseAcrossMajors(
       hostRpcRegistry["providers.list"],
       10,
@@ -965,12 +962,7 @@ describe("providers.setEnabled@2.1 (profile rename/remove/recolor)", () => {
 });
 
 describe("acknowledgeAmbientDrift profileAction (rides the unreleased @2.1)", () => {
-  // No frozen-@2.1 rejection case and no @2.1->@2.2 upgrade case here on
-  // purpose: `acknowledgeAmbientDrift` widened the SAME unreleased `@2.1`
-  // union the other profileActions ride (the released surface, host-v1.0.0,
-  // negotiates `providers.setEnabled@2.0`), so there is no older @2.x peer
-  // schema to freeze against - the @2.0/@1.0 cases above already cover every
-  // released-peer path.
+  // acknowledgeAmbientDrift shares the 2.1 profileAction union.
   it("the @2.1 request schema accepts acknowledgeAmbientDrift with no profileId", () => {
     expect(
       providersSetEnabledRequestSchemaV21.safeParse({

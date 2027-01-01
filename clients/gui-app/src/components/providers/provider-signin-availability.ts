@@ -7,6 +7,7 @@ import {
   providerPackPreparingLabel,
   type ProviderPackPreparing,
 } from "@/components/providers/provider-pack-readiness";
+import { isWebApp } from "@/lib/mobile-app";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { providerKeyTab } from "@/components/settings/panels/provider-settings-tabs";
 
@@ -148,24 +149,16 @@ export function providerHostBlockLabel(
  * Whether this provider can actually be signed in from a real terminal, rather
  * than through a headless browser-OAuth child.
  *
- * ONE helper, five consumers (this module's two exports, the composer re-auth
- * banner's `deriveLoginOptions`, the picker's `resolveCreateProfileGate`, and
- * the picker's setup CTA via `resolveProviderTerminalSetup`) so a surface
- * cannot drift into offering the headless button for a provider the host will
- * refuse, or the terminal one for a provider it cannot open.
+ * Share the host's terminal capability check so callers can distinguish
+ * terminal login from headless OAuth.
  *
  * It reads `terminalLogin` ALONE. The command the terminal runs is host-owned
  * (the host's `CliProfile.terminalLaunchArgs`), not `oauthArgs`: `oauthArgs`
  * is the HEADLESS command, and the providers whose sign-in lives inside their
  * own TUI (Qwen, Droid, OMP, OpenCode) ship `terminalLogin` with
  * `oauthArgs: null` precisely so a client that predates this field never
- * offers them a headless button. Requiring `oauthArgs` here - which this
- * helper once did, when Copilot and Reasonix were the only terminal-login
- * providers and both happened to carry one - hid the terminal button for
- * exactly those four. Every consumer's own `oauthArgs` branch is therefore
- * ordered AFTER this check, never before it: a terminal-login provider with
- * `oauthArgs: null` must not fall into a "no browser sign-in, use its CLI"
- * sentence when Traycer can open that CLI for the user.
+ * offers them a headless button. Check terminal support before OAuth so
+ * a null headless command never hides an available terminal login.
  *
  * The `!== null && !== undefined` spelling is load-bearing, not defensive
  * noise, though not for the reason it is tempting to assume. An old host's
@@ -252,34 +245,17 @@ export function providerCanStartProfileOauth(
  * parsed through its own frozen schema and then filled by the 9.1 -> 9.2
  * bridge. The key cannot arrive absent.
  *
- * It was reachable, briefly, when these markers were added to the already
- * released 9.1 IN PLACE. A 9.1 client and a 9.1 host agree on the version, and
- * the response decoders skip the parse entirely on that agreement
- * (`rpc-codec.ts` / `ws-rpc-client.ts`, `clientCanonical.minor <=
- * hostCanonical.minor`), returning the payload by cast - so no schema and no
- * bridge ran, and a reader that trusted this type was trusting a promise the
- * wire did not keep. The fix was the version, not a defensive type: giving the
- * markers their own minor is what puts that host's payload back through a
- * schema. If you are ever tempted to widen a released line in place again, this
- * is what it costs.
+ * Give new markers a new minor. Matching versions can skip decoding and
+ * bridging, so widening a released line could leave keys absent.
  */
 export function providerLoginIsRemoteSafe(
   loginCapability: ProviderCliState["loginCapability"] | undefined,
 ): boolean {
   if (loginCapability === null || loginCapability === undefined) return false;
   if (loginCapability.codePaste !== null) return true;
-  // Reads the marker and nothing else. The `--device-auth` inference this
-  // replaced now lives on the 9.1 -> 9.2 upgrade bridge (`registry.ts`), which
-  // is where a fact about OLD hosts belongs; a host that models the key answers
-  // for itself.
-  // `Boolean(...)`, not `!== null`. Under the declared type the two are
-  // identical; they differ only on an ABSENT key, where `!== null` is `true`
-  // and this is `false`. Absence is unreachable today - that is what the 9.2
-  // line bought - but the fast path that made it reachable still exists, and
-  // the two spellings fail in opposite directions. Refusing a sign-in that
-  // would have worked costs a click; offering one that cannot complete strands
-  // the user, so the safe reading is kept even where it is currently
-  // indistinguishable.
+  // Only the 9.1 -> 9.2 bridge infers this marker from --device-auth.
+  // Boolean also rejects a missing marker. Accepting one via !== null
+  // could offer a sign-in the user cannot finish.
   return Boolean(loginCapability.remoteSafe);
 }
 
@@ -296,27 +272,24 @@ export function providerLoginIsRemoteSafe(
  *  2. On a local host, open only if the child does not already open one.
  *     Opening the same URL twice double-opens a consent page on one `state`.
  *
- * `selfOpensBrowser` replaced `userCode !== null` as the answer to (2), and
- * the swap was forced by a measured counterexample rather than by tidiness.
- * The old premise - "device-auth children do not open a browser, so the GUI
- * must" - held for Codex and Grok and was FALSE for Kimi, which runs a
- * device-code flow and opens the browser itself. The moment the host keyed
- * Kimi device-auth, every local Kimi sign-in opened a second consent tab.
- *
- * The same docblock used to name Claude and Antigravity together as children
- * that "may already open a browser". Claude does. Antigravity's server would
- * as well, and the host switches that off, so the consent link it prints is
- * one the GUI has to open. One proxy, wrong in both directions; the fact now
- * travels per provider, and the host is the one that knows it.
+ * Device codes do not imply browser ownership. Kimi and Grok open their
+ * own browsers, while Codex leaves that to the GUI. Claude opens its own
+ * browser too. The host suppresses the Antigravity server's browser launch
+ * where possible and sets the marker when it cannot.
  *
  * An absent or null marker means "not known to open its own browser", so this
  * returns true and the user gets a tab. That is the fail-safe direction: a
  * duplicate tab is a nuisance, a missing one is a dead end.
+ *
+ * On the website the answer is always false: the URL arrives long after the
+ * click, and a browser opens a tab only shortly after one. The waiting step's
+ * "Open browser" button is the click.
  */
 export function shouldAutoOpenLoginUrl(
   isLocalHost: boolean,
   loginCapability: ProviderCliState["loginCapability"] | undefined,
 ): boolean {
+  if (isWebApp()) return false;
   if (!isLocalHost) return true;
   return (loginCapability?.selfOpensBrowser ?? null) === null;
 }
@@ -361,16 +334,8 @@ export function providerStartLoginFailureMessage(
 /**
  * WHY sign-in is unavailable, or null when it is available.
  *
- * The tooltip used to be one hardcoded sentence - "Sign in requires a local
- * host with browser sign-in available" - shown for every reason the button was
- * disabled. On a local host, which is most of them, that sentence is simply
- * false, and it is the same misdirection class `providerCliNotFoundMessage`
- * exists to kill: a user reads a precondition they already satisfy and has
- * nowhere to go.
- *
- * Derived from the same facts the boolean is, and the boolean is now derived
- * from THIS - so the affordance and its explanation cannot disagree about
- * whether sign-in is possible, which is how the stale sentence survived.
+ * Derive the button's availability from this hint so they agree. A generic
+ * local-host requirement would misdirect users already on a local host.
  */
 export function providerSignInUnavailableHint(
   state: ProviderCliState,
@@ -439,18 +404,11 @@ export function providerSignInUnavailableReason(
   // Which providers those are is the HOST's table, invisible from here, so the
   // only honest client-side reading of a non-null argv is "the host declares a
   // headless path". An argv that is empty AND inert is refused by the host with
-  // its own error, which is where that judgement belongs - a client-side
-  // `length === 0` guess instead hid the button, disabled Create profile, and
-  // stripped the reauth banner's OAuth option, with no way for the user to
-  // discover why.
+  // its own error. The client cannot infer that from the argument count.
   if (oauthArgs === null) {
     // A permanent property of the provider, so it outranks the situational
     // reasons below: telling this user to switch hosts would waste their time.
-    // Unreachable today for profile-capable providers (they all ship
-    // oauthArgs) and for zero-profile hosts the profile section returns null
-    // before calling this — kept accurate so a future call site is not wrong.
-    // "Above" is intentionally gone: the API key field lives on the tab
-    // {@link keyTabLabel} names, not above this hint.
+    // Point to the tab named by keyTabLabel when a key field exists.
     const name = providerDisplayName(state.providerId);
     if (state.providerId === "traycer") {
       return {

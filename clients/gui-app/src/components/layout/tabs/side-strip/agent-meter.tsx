@@ -1,6 +1,9 @@
 import { useCallback, type ReactNode } from "react";
 import type { AgentActivityCoverage } from "@/lib/agent-activity";
-import { useMeterStatusAnimation } from "@/lib/animation/status-animation-clock";
+import {
+  STATUS_ANIMATION_PULSE_CADENCE_MS,
+  useStatusAnimation,
+} from "@/lib/animation/status-animation-clock";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
 import { cn } from "@/lib/utils";
 import type { RailBadgeKind } from "./rail-badge-kind";
@@ -24,7 +27,6 @@ export interface SideTabLiveAgents {
   readonly coverage: AgentActivityCoverage;
 }
 
-/** The most pips a meter draws; the rest become "+N". */
 const METER_MAX_PIPS = 4;
 /** The breathing pips' 1.6 s period and stagger, so a run of them reads as a wave. */
 const BREATHE_CYCLE_MS = 1600;
@@ -88,7 +90,11 @@ function MeterPipDot(props: {
     },
     [slot],
   );
-  const ref = useMeterStatusAnimation(write, clearPipOpacity);
+  const ref = useStatusAnimation(
+    write,
+    clearPipOpacity,
+    STATUS_ANIMATION_PULSE_CADENCE_MS,
+  );
   return (
     <span
       ref={breathing ? ref : undefined}
@@ -115,10 +121,6 @@ const ATTENTION_PIP: Readonly<Record<MeterAttention, MeterPip>> = {
   failed: "failed",
 };
 
-/**
- * "2 running, 1 background, waiting for you" - the meter's accessible name.
- * A floor says "2+ running", the account row's "N+" language.
- */
 function sideTabMeterLabel(
   agents: SideTabLiveAgents,
   attention: MeterAttention | null,

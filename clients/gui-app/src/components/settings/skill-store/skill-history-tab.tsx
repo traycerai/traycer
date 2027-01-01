@@ -113,7 +113,6 @@ export function SkillHistoryTab(props: {
   );
 }
 
-/** Why "Restore this version" is off on the skill; null while it is offered. */
 function restoreUnavailable(
   skill: ListedSkill,
   locked: string | null,
@@ -384,10 +383,6 @@ function OpenInChat(props: { readonly agent: SavedByAgent }): ReactNode {
   );
 }
 
-/**
- * What the chosen entry did to the skill, with "Restore this version" beside
- * it where `restore` allows.
- */
 function ChosenEntry(props: {
   readonly environmentId: string;
   readonly skillId: string;
@@ -475,11 +470,6 @@ function EntryComparison(props: {
   );
 }
 
-/**
- * History stays on the version restored from; the new one lands on top.
- * Where the skill turns it off it is drawn off and says why
- * (`unavailableAria`), and restores nothing.
- */
 function RestoreStopsFollowingDialog(props: {
   readonly personal: boolean;
   readonly pending: boolean;
@@ -532,6 +522,11 @@ function RestoreStopsFollowingDialog(props: {
   );
 }
 
+/**
+ * Keep the chosen source version selected when a restore adds a new entry.
+ * An unavailable action must explain why and refuse the restore even when
+ * it uses aria-disabled to remain focusable.
+ */
 function RestoreThisVersion(props: {
   readonly environmentId: string;
   readonly skill: ChangeableSkill;
@@ -555,8 +550,8 @@ function RestoreThisVersion(props: {
   const reason =
     props.unavailable ??
     (data === undefined ? null : props.whyNameRefused(data.name));
-  // A skill that turns restoring off, or no longer needs the notice, closes
-  // the confirmation.
+  // If eligibility changes, dismiss the confirmation unless a restore
+  // is pending.
   const showConfirm =
     confirmTarget !== null &&
     (restore.isPending || (props.confirmStopsFollowing && reason === null));

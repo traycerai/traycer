@@ -30,9 +30,6 @@ export function TerminalQuoteControl(props: TerminalQuoteControlProps) {
         "absolute z-20 rounded-md shadow-lg",
         props.anchor.placement === "above" && "-translate-y-full",
       )}
-      // Both offsets and the width cap come from the anchor: it is the one
-      // place that knows where the selection starts and how much pane is left
-      // beside it (see `terminalSelectionAnchor`).
       style={{
         top: props.anchor.top,
         left: props.anchor.left,

@@ -15,7 +15,7 @@ import {
 // RESPONSE alone: the projection is `{ ...rawAuth, status: "authenticated" }`,
 // so the badge, label and detail stay as the probe read them and no identity is
 // invented. Kimi has no managed profiles, so `profiles` is `[]`. `providers.list`
-// keeps the raw `configured`. No protocol schema or version changed.
+// keeps the raw `configured`.
 //
 // Static on purpose: this is the wire body as a host sends it, so a change to
 // either side that drifts from it shows up here.

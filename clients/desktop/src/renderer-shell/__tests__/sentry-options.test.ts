@@ -18,7 +18,6 @@ const STACK_LINE = "    at secretPlan (/srv/secret/launch.ts:3:7)";
 const TWO_LINE_TEXT = `could not load\n${STACK_LINE}`;
 // A stack parser that reads the first line takes what follows "at " for a file.
 const PLACE_TEXT = "no space left at /srv/hidden/plan";
-// The first begins the second.
 const SHORT_TEXT = "the plan";
 const LONG_TEXT = `${SHORT_TEXT} for the hidden launch`;
 

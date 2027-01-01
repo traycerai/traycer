@@ -144,11 +144,8 @@ describe("useHostQueries condition cadence", () => {
   });
 
   it("leaves the client's own retry in place for a condition reader that opts out", async () => {
-    // The same contract `useHostQuery` answers, through the other helper that
-    // builds these options: `retry: false` belongs to the BRANDED poller,
-    // whose episode re-asks on its error lanes. A reader that opts out owns no
-    // episode, so no lane can recover it - it keeps the app client's ordinary
-    // retry, the only recovery it has left.
+    // Opting out removes the poller's recovery paths, leaving the app
+    // client's normal retry as the only recovery.
     const fixture = createConditionHostQueriesFixture();
 
     renderHook(
@@ -173,9 +170,8 @@ describe("useHostQueries condition cadence", () => {
       hostRpcMethod: "speech.getModelStatus",
     });
     const clientRetry = fixture.queryClient.getDefaultOptions().queries?.retry;
-    // The client's own retry has to be something a forced `retry: false` is
-    // NOT, or this case would pass on the very option it exists to forbid -
-    // and something at all, or it would hold of any override.
+    // A false default would mask a forced false. Require a defined policy
+    // so the equality check proves inheritance.
     expect(clientRetry).not.toBe(false);
     expect(clientRetry).not.toBeUndefined();
     expect(query.options.retry).toBe(clientRetry);
@@ -200,15 +196,9 @@ function queryForMethod(queryClient: QueryClient, method: string): Query {
 }
 
 /**
- * The plural helper over a CONDITION-policy method, on the app's own query
- * client, whose real retry default is what an opted-out reader must keep.
- *
- * Its own client rather than `createHostQueriesFixture`'s: that one installs
- * `retry: false` as the client default, which is the same value the defect
- * forces onto the query, so no assertion written against it could tell an
- * inherited `false` from a forced one. A bare `new QueryClient()` configures
- * no default at all (`getDefaultOptions().queries?.retry` is `undefined`),
- * which is why the case guards against both before it compares.
+ * Use the app client. The shared fixture disables retries and a bare
+ * QueryClient leaves the default undefined, so neither proves inheritance
+ * of the real policy.
  */
 function createConditionHostQueriesFixture(): {
   readonly client: HostClient<HostRpcRegistry>;

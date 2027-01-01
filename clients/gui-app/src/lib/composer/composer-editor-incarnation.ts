@@ -12,7 +12,6 @@ export interface ComposerEditorIncarnation {
   readonly [composerEditorIncarnationBrand]: true;
 }
 
-/** Allocate an incarnation token for an editor lifecycle owner. */
 export function createComposerEditorIncarnation(): ComposerEditorIncarnation {
   const created: ComposerEditorIncarnation = {
     [composerEditorIncarnationBrand]: true,

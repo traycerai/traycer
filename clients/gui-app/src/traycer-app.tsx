@@ -1,8 +1,9 @@
 import { WindowReloadProvider } from "@/components/layout/bridges/window-reload-provider";
 import { CallController } from "@/components/layout/voice/call-controller";
-import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends";
+import { PendingSandboxSendsDriver } from "@/components/sandboxes/pending-sandbox-sends-driver";
 import { ThemeEditorHost } from "@/components/settings/themes/theme-editor-host";
 import { ChatUsageDialog } from "@/components/chat/chat-usage-dialog";
+import { TaskSpendLimitDialog } from "@/components/task-bots/task-spend-limit-dialog";
 import { RoleChangeNotices } from "@/components/chat-role-change/role-change-notices";
 import { PersistentBrowserGuestHost } from "@/components/epic-canvas/browser-guest/persistent-browser-guest-host";
 import { AppUpdateToastController } from "@/components/layout/bridges/app-update-toast-controller";
@@ -49,6 +50,7 @@ import { HostCredentialProvisionProvider } from "@/providers/host-credential-pro
 import { SettingsEnvironmentPickPersistLifecycleBridge } from "@/providers/settings-environment-pick-persist-lifecycle-bridge";
 import { AccountPreferencesGate } from "@/providers/account-preferences-gate";
 import { EpicCanvasPersistLifecycleBridge } from "@/providers/epic-canvas-persist-lifecycle-bridge";
+import { AppDataPersonMount } from "@/providers/app-data-person-mount";
 import { ViewReplicaLifecycleMount } from "@/providers/view-replica-lifecycle-mount";
 import { HistoryLocalContributionMount } from "@/providers/history-local-contribution-mount";
 import { AppLocalNotificationsPersistLifecycleBridge } from "@/providers/app-local-notifications-persist-lifecycle-bridge";
@@ -69,6 +71,8 @@ import { NotificationsSessionProvider } from "@/providers/notifications-session-
 import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { WorktreeChangedStreamMount } from "@/providers/worktree-changed-stream-mount";
 import { LandingDraftMirrorMount } from "@/hooks/drafts/use-landing-draft-mirror";
+import { AccountSettingsSyncMount } from "@/hooks/account-settings/use-account-settings-sync";
+import { CloudDraftCopiesMount } from "@/hooks/drafts/use-cloud-draft-copies";
 import { PoolDraftsIngestMount } from "@/hooks/drafts/use-pool-drafts";
 import {
   ProfileUsageRetirementsMount,
@@ -159,12 +163,8 @@ export interface TraycerAppProps {
   readonly runnerHost: IRunnerHost;
   readonly registry: HostRpcRegistry;
   /**
-   * Remote-host fetcher forwarded into the GUI-owned
-   * `HostDirectoryService`. Production shells pass `null` so the shared
-   * stubbed `fetchRemoteHosts` is used; the dev runner
-   * (`gui-app-dev`) injects a custom fetcher so zero/one/many scenario
-   * fixtures drive the mounted picker/list without depending on the
-   * removed `IRunnerHost.remoteHosts` surface.
+   * A shell can supply a remote host fetcher for development or fixtures.
+   * Pass null to use the host runtime's default fetcher.
    */
   readonly remoteFetcher: RemoteHostFetcher | null;
   readonly initialRoute?: string | null;
@@ -182,12 +182,6 @@ export interface TraycerAppProps {
 
 /**
  * Public shell-agnostic entry point for the Traycer GUI.
- *
- * Mounts the documented provider stack - outer to inner -
- *   RunnerHostProvider → QueryClientProvider → ThemeProvider →
- *   TooltipProvider → HostRuntimeProvider → HostCompatibilityProvider →
- *   auth-scoped lifecycle providers → RunnerHostBridges →
- *   HostReadinessControllerProvider → RouterProvider → Toaster.
  *
  * Concrete shells (Electron, Capacitor, gui-app-dev preview) construct a
  * `IRunnerHost` at bootstrap and pass it alongside the shared
@@ -370,10 +364,13 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                   <PendingSandboxSendsDriver />
                   <CallController />
                   <ViewReplicaLifecycleMount />
+                  <AppDataPersonMount />
                   <HistoryLocalContributionMount />
                   <HostStreamProvider>
                     <ProfileUsageRetirementsMount />
                     <PoolDraftsIngestMount />
+                    <AccountSettingsSyncMount />
+                    <CloudDraftCopiesMount />
                     <CloudDraftChangesMount />
                     <HostScopeReady scope="default-host">
                       <WorktreeChangedStreamMount />
@@ -390,11 +387,8 @@ function TraycerAuthenticatedRuntime(props: TraycerAuthenticatedRuntimeProps) {
                               another computer listens on that computer's
                               own provider changes. */}
                     <ProvidersChangedStreamMount />
-                    {/* Above the shell split on purpose: the setup
-                              renders through `StandaloneShell`, not `AppShell`, so a
-                              mount inside the app shell left the setup's Import button
-                              with no run handle to call. This is the lowest node both
-                              shells share that still has the host stream. */}
+                    {/* Both StandaloneShell setup and AppShell need the
+                      import controller where the host stream is available. */}
                     <SessionImportRunController />
                     <EnvironmentArmScopeMount />
                     <UnifiedConnectorConnectMount />
@@ -431,10 +425,8 @@ interface TraycerAppRuntimeSurfaceProps {
 }
 
 function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
-  // The host-readiness gate now lives INSIDE the router (around the routed
-  // page, in `RootComponent`'s `HostReadyGate`), so `RouterProvider` mounts
-  // unconditionally here. That keeps the root-route bridges - the menu command
-  // listener and the dialog host - alive while the host is still being set up.
+  // Keep the menu command listener and dialog host mounted during host
+  // setup by gating the routed page inside the router.
   return (
     <>
       <RunnerHostBridges />
@@ -452,13 +444,11 @@ function TraycerAppRuntimeSurface(props: TraycerAppRuntimeSurfaceProps) {
       <HistoryPruneProvider router={props.router} />
       <LaunchRouter router={props.router} launchSurface={props.launchSurface} />
       {/*
-        Ticket 12's chat cost line: mounted ONCE app-wide (not per-tab) since
-        the tab strip's "Usage" context-menu item can target any open chat's
-        `hostId`, which may differ from the active host - needs
-        `useHostClientForHostId`, so it lives inside `HostRuntimeProvider`
-        rather than beside `ReportIssueDialogHost` (which sits outside it).
+        Mount once inside HostRuntimeProvider. Usage can target a chat
+        on another host, so it needs useHostClientForHostId.
       */}
       <ChatUsageDialog />
+      <TaskSpendLimitDialog />
       <RoleChangeNotices />
     </>
   );

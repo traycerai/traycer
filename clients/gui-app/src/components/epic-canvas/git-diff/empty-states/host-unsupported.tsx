@@ -1,9 +1,41 @@
 import { AlertCircle } from "lucide-react";
+import { useSystemTabModalActions } from "@/stores/tabs/use-system-tab-modal";
+import { useHostEntryResolution } from "@/components/settings/host-scope/use-settings-host-entry";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
 import { createReportIssueContext } from "@/lib/report-issue-context";
 
-export function HostUnsupported(props: { readonly reason: string }) {
+function UpdateHostButton({ hostId }: { readonly hostId: string }) {
+  const { openSettings } = useSystemTabModalActions();
+  const { outcome } = useHostEntryResolution(hostId);
+  return (
+    <Button
+      variant="outline"
+      size="sm"
+      className="w-fit"
+      disabled={outcome === null}
+      onClick={() => {
+        // An unplaced host would send Updates to the previous selection.
+        const target =
+          outcome?.kind === "complete" ? outcome.host.hostId : null;
+        openSettings({
+          section: "host",
+          resetToGeneral: false,
+          tab: target === null ? null : "updates",
+          draft: null,
+          hostId: target,
+        });
+      }}
+    >
+      Update Traycer Host
+    </Button>
+  );
+}
+
+export function HostUnsupported(props: {
+  readonly reason: string;
+  readonly hostId: string | null;
+}) {
   return (
     <div className="flex min-h-0 flex-1 flex-col items-stretch bg-background p-4">
       <div
@@ -18,9 +50,9 @@ export function HostUnsupported(props: { readonly reason: string }) {
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" className="w-fit" asChild>
-            <a href="#update-host">Update Traycer Host</a>
-          </Button>
+          {props.hostId === null ? null : (
+            <UpdateHostButton hostId={props.hostId} />
+          )}
           <ReportIssueAction
             context={createReportIssueContext({
               title: "Git panel unavailable",

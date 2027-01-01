@@ -5,6 +5,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  MODEL_KEY_ROW_PREFIX,
   moveCredentialHandoffSchema,
   moveDirectionSchema,
   moveOperationSchema,
@@ -276,18 +277,23 @@ export async function recordOnePlanMoveAcceptance(
   request: OnePlanMoveAcceptanceRequest,
 ): Promise<OnePlanMoveAcceptance> {
   const { plan } = request;
+  const keys = (request.keptRowIds ?? []).map((id) => "keep:" + id);
+  for (const id of plan.choosableRowIds ?? []) {
+    if (
+      id.startsWith(MODEL_KEY_ROW_PREFIX) &&
+      !request.keptRowIds?.includes(id)
+    )
+      keys.push("keep:shared:" + id);
+  }
   const answer = await sendSettings(
     cloud,
     "POST",
     hostMovePath(hostId, "move-acceptances"),
     {
       ...targetBody(request.target),
-      ...(request.keptRowIds?.length
+      ...(keys.length
         ? {
-            keyChoices: request.keptRowIds.map((id) => ({
-              key: `keep:${id}`,
-              choice: "stays",
-            })),
+            keyChoices: keys.map((key) => ({ key, choice: "stays" })),
           }
         : {}),
       expectedPlanHash: plan.planHash,

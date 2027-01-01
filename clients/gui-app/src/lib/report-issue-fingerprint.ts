@@ -12,12 +12,9 @@ export interface ReportIssueFingerprintInputV1 {
 }
 
 /**
- * Reduces a raw stack trace to an ordered list of frame identifiers (function
- * names only - no file paths, line/column numbers, or absolute paths), so the
- * SAME defect fingerprints identically across app versions and platforms
- * whose bundling shifts line numbers. Returns `null` for a missing/empty
- * stack; anonymous frames collapse to `"<anonymous>"` rather than being
- * dropped, so frame *position* still contributes to the family.
+ * Group stacks by ordered function names so path and line changes across
+ * builds do not split a family. Keep anonymous frame positions and return
+ * `null` when no frames are available.
  */
 export function normalizeStackFamily(stack: string | null): string | null {
   if (stack === null) return null;
@@ -61,15 +58,10 @@ function djb2(input: string): string {
 }
 
 /**
- * Computes the versioned `fp:v1:<hash>` fingerprint (C8). Identity is
- * error code + operation + causal provider/harness + typed subtype ONLY - the
- * parts that survive a fix. Stack shape does NOT enter this hash at all: a
- * one-frame refactor must never re-identify a defect. The normalized stack
- * family is exposed as a separate `stackFamily` field on the serialized
- * diagnostics (see `report-issue-draft-context.ts`) for maintainer-side
- * sub-clustering, never folded into identity. App/host versions and platform
- * are also NOT inputs here - they are facets, attached as separate Sentry
- * tags, never part of identity.
+ * The `fp:v1:<hash>` identity uses subtype, error code, operation and causal
+ * provider. Keep stack families separate for subgrouping so refactoring a
+ * frame cannot change identity. App and host versions and platform are
+ * Sentry tags for filtering.
  */
 export function computeReportIssueFingerprintV1(
   input: ReportIssueFingerprintInputV1,

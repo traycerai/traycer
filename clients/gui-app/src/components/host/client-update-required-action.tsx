@@ -8,9 +8,10 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
 import { Button } from "@/components/ui/button";
 import { traycerInfo } from "@traycer-clients/shared/platform/traycer-info";
-import { getMobileAppPlatform, isMobileApp } from "@/lib/mobile-app";
+import { getMobileAppPlatform, isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { mobileStoreUpdateNote } from "@/components/host/client-update-copy";
 import { useDesktopAppUpdates } from "@/hooks/runner/use-desktop-app-updates";
 import { useUpdateCheckOnBlockingMount } from "@/components/host/use-update-check-on-blocking-mount";
@@ -38,12 +39,8 @@ import type {
  * THE remedy for a host that refused this client at its compatibility-epoch
  * gate: update THIS app.
  *
- * Every arm below leads somewhere that can actually produce a newer build.
- * That is the whole design constraint, and it is why this is not simply the
- * header's update button in a bigger size: this surface is BLOCKING, so an
- * affordance that quietly renders nothing (which the header button correctly
- * does whenever the updater is idle) would leave a user staring at a dialog
- * that names a problem and offers no way out. There is always a link.
+ * This dialog blocks the app. An idle updater can hide the header
+ * action, but the dialog still needs a usable way to get a newer build.
  *
  * What it deliberately never offers: Update host (the host is the newer leg by
  * construction, so re-installing it cannot help and would suggest the user is
@@ -164,23 +161,25 @@ export function ClientUpdateRequiredAction(props: {
   if (recovery.data?.route === "restart-to-clear-staged") {
     return (
       <>
-        <p
-          className="w-full text-left text-xs text-muted-foreground"
-          data-testid="client-update-required-staged-note"
-        >
-          {recovery.data.stagedVersion === null
-            ? "An update is already downloaded and will install the next time you quit Traycer - but it is still too old for this host. "
-            : `Traycer ${recovery.data.stagedVersion} is already downloaded and will install the next time you quit - but it is still too old for this host. `}
-          Quit and reopen Traycer to let it apply, then this dialog will offer
-          the next step. If you would rather install a newer build by hand, quit
-          Traycer first.
-        </p>
+        <HostUpdateStatusText>
+          <p
+            className="w-full text-left text-xs text-muted-foreground"
+            data-testid="client-update-required-staged-note"
+          >
+            {recovery.data.stagedVersion === null
+              ? "An update is already downloaded and will install the next time you quit Traycer - but it is still too old for this host. "
+              : `Traycer ${recovery.data.stagedVersion} is already downloaded and will install the next time you quit - but it is still too old for this host. `}
+            Quit and reopen Traycer to let it apply, then this dialog will offer
+            the next step. If you would rather install a newer build by hand,
+            quit Traycer first.
+          </p>
+        </HostUpdateStatusText>
         <ReleasesPageButton />
       </>
     );
   }
 
-  return renderUpdateFallback(snapshot, bridge);
+  return renderUpdateFallback(snapshot, bridge, hostAllowsRcRecovery);
 }
 
 /**
@@ -202,13 +201,14 @@ export function ClientUpdateAction(): ReactNode {
     openInstallGuidance,
   });
   if (cachedUpdateAction !== null) return cachedUpdateAction;
-  return renderUpdateFallback(snapshot, bridge);
+  return renderUpdateFallback(snapshot, bridge, false);
 }
 
 /** Where every update action lands once the updater holds nothing to install. */
 function renderUpdateFallback(
   snapshot: DesktopAppUpdateSnapshot,
   bridge: DesktopAppUpdatesBridge | null,
+  hostAllowsRcRecovery: boolean,
 ): ReactNode {
   // THE MOBILE SHELL. Every desktop arm above needs the updater bridge (or a
   // recovery plan, which is bridge-gated), so a Capacitor build always falls
@@ -216,9 +216,8 @@ function renderUpdateFallback(
   // cannot act on: mobile builds ship through the stores, not GitHub. There
   // is no store URL this repository can vouch for across lanes (internal
   // testing installs update through the TestFlight app / Play opt-in track),
-  // so the remedy names the shell's own store. A `null` platform is the
-  // mobile stream's dev browser tab, which belongs to neither store and gets
-  // the neutral sentence.
+  // so the remedy names the shell's own store. A `null` platform gets the
+  // neutral sentence.
   if (isMobileApp()) {
     return (
       <p
@@ -233,7 +232,8 @@ function renderUpdateFallback(
   // A BROWSER TAB: no updater bridge and not the installed app. The page is
   // the build, so loading it again is the update; a download page would offer
   // a desktop install to someone who asked for neither.
-  if (bridge === null) return <BrowserReloadButton />;
+  if (bridge === null)
+    return <BrowserReloadButton preview={hostAllowsRcRecovery} />;
 
   if (snapshot.status === "checking") {
     return (
@@ -355,9 +355,11 @@ function renderCachedUpdateAction(input: {
       // failed install is explained here.
       return (
         <>
-          <p role="alert" className="w-full text-xs text-muted-foreground">
-            {snapshot.errorMessage}
-          </p>
+          <HostUpdateStatusText>
+            <p role="alert" className="w-full text-xs text-muted-foreground">
+              {snapshot.errorMessage}
+            </p>
+          </HostUpdateStatusText>
           {button}
         </>
       );
@@ -374,7 +376,36 @@ function isInstallOffered(snapshot: DesktopAppUpdateSnapshot): boolean {
   );
 }
 
-function BrowserReloadButton(): ReactNode {
+function BrowserReloadButton({
+  preview,
+}: {
+  readonly preview: boolean;
+}): ReactNode {
+  if (preview && isWebApp()) {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("release") === "rc")
+      return (
+        <p className="text-ui-sm">
+          Try another computer or try again when a newer preview is available.
+        </p>
+      );
+    url.searchParams.set("release", "rc");
+    return (
+      <div className="flex flex-col items-start gap-2">
+        <p className="text-ui-sm">
+          For 7 days, this browser will use available previews even after you
+          sign out.
+        </p>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => window.location.assign(url.href)}
+        >
+          Open preview
+        </Button>
+      </div>
+    );
+  }
   return (
     <Button
       type="button"
@@ -426,20 +457,12 @@ function ReleasesPageButton(): ReactNode {
  * `1.3.0` hotfix branched off a pre-epoch line is newer by every version
  * comparison and still does not clear a floor of 2.
  *
- * `null` IS INSUFFICIENT, and this inverts what this function used to do. Its
- * predecessor read `minimumKnownClientAppVersion === null` as "the host named
- * no minimum, so anything satisfies it" - a reasonable reading of a field the
- * host might decline to fill, and a catastrophic one now that epoch-only policy
- * leaves that field permanently null. Here `null` means something different:
+ * A null candidate epoch cannot establish compatibility. It means
  * the candidate's GENERATION could not be established - an unstamped feed, an
  * unparseable one, or a build reached by electron-updater's deep-validation
  * fallback rather than the one the release gate proved. Offering an
  * unknown-generation build as the remedy for a compatibility rejection restarts
  * the app straight back into the same rejection, so the answer is no.
- *
- * The cost of being wrong is asymmetric and points the same way: a needless
- * trip to the releases page is an inconvenience, an install that changes
- * nothing is a converging-on-nothing loop.
  */
 function updateSatisfiesRequirement(
   latestCompatibilityEpoch: number | null,

@@ -24,16 +24,9 @@ import {
 } from "./host-rpc";
 
 /**
- * Every provider's state, profiles included, as the host holds it now.
- *
- * No version floor, deliberately. A host from before profiles existed
- * (`providers.list` below 4.0) is upgraded with `profiles: []` and reads as
- * holding none, and a floor would be the way to tell the two apart - but a
- * floor is matched within ONE major, and this method has opened a new major
- * four times. Naming today's major would refuse hosts on 7.x and 8.x that
- * list their profiles correctly, and would refuse a NEWER host the day the
- * next major opens, where the negotiated downgrade serves this read fine.
- * The commands that change anything name their own floors.
+ * A version floor matches one major and can reject compatible hosts. Read
+ * without one, accepting that `providers.list` replies before 4.0 upgrade to
+ * `profiles: []` and look empty. Mutations can specify a floor when needed.
  */
 export async function readProviderStates(): Promise<
   readonly ProviderListState[]
@@ -224,14 +217,8 @@ export async function readListedProfile(
 }
 
 /**
- * The `<provider>` argument of the `traycer profile` commands: a harness id as
- * `traycer agent create --harness` takes it (`claude`), or the provider id
- * (`claude-code`).
- *
- * Whether the provider HAS profiles is not decided here. The host refuses a
- * profile mutation for a provider without them, and the CLI prints that
- * refusal rather than keeping a third copy of the list the host and the GUI
- * already hold.
+ * Accept a harness id or provider id. Let the host decide profile support
+ * on mutation and display its refusal to avoid duplicating the support list.
  */
 export function parseProviderArgument(value: string): ProviderId {
   const providerId = providerIdFromHarnessOrProviderName(value.trim());
@@ -269,12 +256,8 @@ export function isAmbientProfileId(profileId: string): boolean {
 }
 
 /**
- * Text from the host, made safe to print in a terminal line. A profile label,
- * an account email and a provider's refusal reason are all written by someone
- * else - a label can arrive with a profile copied from another machine - and
- * a newline or an escape sequence in one would split a table row or drive the
- * terminal. Control characters are shown as `\xNN` / `\uNNNN`; anything else
- * is unchanged. Structured (`--json`) output keeps the original value.
+ * Untrusted host text can split rows or control the terminal. Escape controls
+ * as `\xNN` or `\uNNNN` for human output. Keep raw values in structured JSON.
  */
 export function printable(text: string): string {
   return text.replace(

@@ -63,8 +63,6 @@ describe("adversarial: canonicalisation on untouched entries", () => {
     const entry = (await readCliConfig()).shell.entries.find(
       (e) => e.path === "/bin/zsh",
     );
-    // Contract wants the redundant deviation canonicalised to null on any write.
-    // Actual: only the touched entry is canonicalised, so this one survives.
     expect(entry?.args).toBeNull();
   });
 
@@ -103,9 +101,7 @@ describe("adversarial: hostile config content is tolerated (no crash)", () => {
       },
       envOverrides: {},
     });
-    // loadEffective resolves without throwing.
     await expect(loadEffectiveShellConfig()).resolves.toBeDefined();
-    // removeShell filters by path, so BOTH duplicate rows are dropped in one call.
     const result = await removeShell("/opt/x/sh");
     expect(result.removed).toBe(true);
     expect((await readCliConfig()).shell.entries).toEqual([]);
@@ -267,14 +263,12 @@ describe("adversarial: legacy seeding seams", () => {
       shell: { path: null, args: ["-i", "-l"], entries: [] },
       envOverrides: {},
     });
-    // Resolution: path falls back to the default, args come from the middle rung,
-    // synthesised is false (args is non-null).
+    // Explicit args override the family default even when the path falls back.
     expect(await loadEffectiveShellConfig()).toEqual({
       path: "/bin/zsh",
       args: ["-i", "-l"],
       synthesised: false,
     });
-    // A mutation must not crash and must not seed (path is null).
     await setShell("/bin/cat", null);
     expect((await readCliConfig()).shell.entries).toEqual([]);
   });
@@ -291,7 +285,6 @@ describe("adversarial: legacy seeding seams", () => {
     });
     await setShell("/bin/cat", null); // triggers seeding logic
     const cfg = await readCliConfig();
-    // The existing entry must be preserved; the legacy mirror must NOT overwrite it.
     expect(cfg.shell.entries).toContainEqual({
       path: "/bin/bash",
       args: ["-x"],

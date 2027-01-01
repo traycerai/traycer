@@ -19,9 +19,7 @@ export const hostRestartRequestSchema = lazySchema(() =>
 /**
  * The v1.0 busy explanation: the one live count the drain projection could
  * state. The count deliberately excludes the working-agent and running-PTY
- * deny signals, so a host refusing for those reasons answered `0` — which the
- * dialog then rendered as "0 sessions are still working", a contradiction in
- * front of the user. v1.1 exists to close that gap.
+ * deny signals, so the host can refuse a restart with a count of zero.
  */
 export const hostRestartBusyVerdictV10Schema = lazySchema(() =>
   z.object({
@@ -67,9 +65,8 @@ export const hostRestartBusyVerdictV11Schema = lazySchema(() =>
  * v1.2 verdict: the v1.1 count + blockers, plus a typed `busyBreakdown`.
  *
  * `busyBreakdown: null` means the host did not say how the total splits —
- * NOT that every component is zero. `blockers` is unchanged: a v1.2 host
- * still names the boolean deny signals, and a v1.1 host still upgrades them
- * to `null`.
+ * the components need not be zero. Upgrading v1.1 sets busyBreakdown to
+ * null and preserves blockers. Only v1.0 omits the blockers key.
  *
  * FROZEN at the V1 breakdown: this is what `host.restart` @1.2 shipped. The
  * unversioned name stays bound to it so existing importers keep compiling

@@ -117,7 +117,6 @@ async function signInStoredCredentials(
   );
 }
 
-/** The exact `/api/v3/user` payload shape `okWithProfile()` uses in the sibling suite, parameterized. */
 function authenticatedUserRawPayload(
   userId: string,
   subscriptionStatus: SubscriptionStatus,
@@ -207,13 +206,7 @@ function validSnapshotEnvelope(
   };
 }
 
-/**
- * A local variant of {@link authenticatedUserRawPayload} that parameterizes
- * `user.name`, for A5/A6 below - the same-user re-projection pins. A separate
- * function rather than a new parameter on the shared helper, so every
- * existing call site of `authenticatedUserRawPayload` / `authenticatedUser` /
- * `okWithUser` keeps working unchanged.
- */
+/** Vary the name for same-user profile updates. */
 function authenticatedUserRawPayloadWithName(
   userId: string,
   subscriptionStatus: SubscriptionStatus,
@@ -300,11 +293,7 @@ interface RawTeam {
   readonly slug: string;
 }
 
-/**
- * A local variant of {@link authenticatedUserRawPayload} that parameterizes
- * `teamSubscriptions`, for the reorder-vs-change check on
- * `reprojectSameUserIdentity`'s teams comparison.
- */
+/** Vary team membership separately from team order. */
 function authenticatedUserRawPayloadWithTeams(
   userId: string,
   subscriptionStatus: SubscriptionStatus,
@@ -614,7 +603,6 @@ describe("AuthService provisional boot session", () => {
       expect(emissions).toBe(1);
 
       await service.start();
-      // The provisional apply's own projection.
       expect(emissions).toBe(2);
 
       deferred.resolve(await okWithUser("user-1", "PRO"));
@@ -657,15 +645,11 @@ describe("AuthService provisional boot session", () => {
       restoreFetch = installFetch(() => deferred.promise);
 
       await service.start();
-      // The provisional paint shows the CACHED (snapshot) name.
       expect(useAuthStore.getState().profile?.userName).toBe("Old Name");
 
       deferred.resolve(await okWithUserNamed("user-1", "FREE", "New Name"));
       await flush();
 
-      // THE REDDENING ONE - today the same-user `valid` branch only commits
-      // the subscription and re-writes the snapshot; it never re-projects
-      // profile/context metadata/teams, so this stays "Old Name".
       expect(useAuthStore.getState().profile?.userName).toBe("New Name");
     });
 
@@ -684,8 +668,6 @@ describe("AuthService provisional boot session", () => {
       const before = useAuthStore.getState().profile;
       const teamsBefore = useAuthStore.getState().shareableTeams;
 
-      // Same user, same name, same subscription tier - nothing differs from
-      // what the provisional paint already committed.
       deferred.resolve(await okWithUserNamed("user-1", "FREE", "Stable Name"));
       await flush();
 
@@ -696,11 +678,7 @@ describe("AuthService provisional boot session", () => {
       expect(useAuthStore.getState().shareableTeams).toBe(teamsBefore);
     });
 
-    // `reprojectSameUserIdentity`'s `unchanged` check (auth-service.ts
-    // :3820-3828) compares `shareableTeams` INDEX-BY-INDEX, and
-    // `projectShareableTeams` preserves server order verbatim - so the same
-    // team set returned in a different order reads as "changed" and fires a
-    // spurious re-projection (and, in production, `Analytics.identify`).
+    // Comparing by index would re-project on a reorder and repeat analytics.
     it("A7: THE REDDENING ONE - same teams in a different order is treated as unchanged", async () => {
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
@@ -723,7 +701,6 @@ describe("AuthService provisional boot session", () => {
         "team-b",
       ]);
 
-      // Same two teams, reversed order, everything else identical.
       deferred.resolve(
         await okWithUserTeams("user-1", "FREE", [
           { id: "team-b", slug: "beta" },
@@ -732,9 +709,6 @@ describe("AuthService provisional boot session", () => {
       );
       await flush();
 
-      // Red today - the index compare finds index 0 and 1 both changed and
-      // calls `setSignedIn`, replacing both objects even though the set is
-      // identical.
       expect(useAuthStore.getState().shareableTeams).toBe(teamsBefore);
       expect(useAuthStore.getState().profile).toBe(profileBefore);
     });
@@ -756,7 +730,6 @@ describe("AuthService provisional boot session", () => {
       await service.start();
       const teamsBefore = useAuthStore.getState().shareableTeams;
 
-      // The same two teams, PLUS a third - a real change, not a reorder.
       deferred.resolve(
         await okWithUserTeams("user-1", "FREE", [
           { id: "team-a", slug: "alpha" },
@@ -766,8 +739,7 @@ describe("AuthService provisional boot session", () => {
       );
       await flush();
 
-      // Green both sides - without this, deleting the teams comparison
-      // outright would also make pin A7 pass.
+      // A7 alone would pass if the teams comparison were missing.
       expect(useAuthStore.getState().shareableTeams).not.toBe(teamsBefore);
       expect(
         useAuthStore.getState().shareableTeams.map((team) => team.teamId),
@@ -795,7 +767,6 @@ describe("AuthService provisional boot session", () => {
     it("B5: no snapshot key at all", async () => {
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
-      // No snapshot seeded.
       await assertRefusesToTheAwaitedPath(service);
     });
 
@@ -844,15 +815,7 @@ describe("AuthService provisional boot session", () => {
       await assertRefusesToTheAwaitedPath(service);
     });
 
-    // Two guards can refuse a mismatched account, and BOTH compare against the
-    // credentials file's id rather than against each other: the envelope's
-    // `userId`, and - after the payload is parsed - the payload's own
-    // `user.id`. B10 above names "someone-else" in both, so it trips both at
-    // once and can isolate neither; removing either guard leaves the other to
-    // refuse (verified - ablating the envelope check alone reddens nothing).
-    //
-    // So each fixture below must make exactly one of the two DISAGREE with the
-    // credentials while the other AGREES.
+    // Mismatch one ID at a time. Either check alone can reject B10.
 
     it("B10a: only the envelope check can refuse - the envelope names another account while its payload agrees with the credentials file", async () => {
       const { service, host } = makeService();
@@ -860,8 +823,6 @@ describe("AuthService provisional boot session", () => {
       seedSnapshot(host, {
         schemaVersion: authenticatedUserResponseRecordV100.schemaVersion,
         userId: "user-2",
-        // Agrees with the credentials file, so the post-parse id check cannot
-        // fire and the envelope check is the only guard left.
         user: authenticatedUser("user-1", "FREE"),
       });
       await assertRefusesToTheAwaitedPath(service);
@@ -891,6 +852,34 @@ describe("AuthService provisional boot session", () => {
   });
 
   describe("C - what happens after the verdict", () => {
+    it.each([
+      { session: "unverified", cached: false },
+      { session: "provisional", cached: true },
+    ])(
+      "$session desktop session retries within 30 s after a long outage without a wake event",
+      async ({ cached }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeService();
+        await signInStoredCredentials(host, "user-1", "persisted-token");
+        if (cached) seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+        restoreFetch();
+        restoreFetch = installFetch(() => status(503));
+
+        const started = service.startWithMainSession(unverifiedMainSession);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        await started;
+        expect(useAuthStore.getState().status).toBe(
+          cached ? "signed-in" : "unverified",
+        );
+        expect(service.currentSubscriptionStatus()).toBeNull();
+
+        restoreFetch();
+        restoreFetch = installFetch(() => okWithUser("user-1", "PRO"));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
+
     it("C13: a network-error verdict leaves the provisional session live with entitlement unknown, and a later successful revalidation commits it without a second announcement", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
@@ -2127,7 +2116,6 @@ describe("AuthService provisional boot session", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(useAuthStore.getState().profile?.displayCachedAvatar).toBe(true);
 
-      // Sign-out fails because credential deletion throws.
       host.tokenStore.deleteIfAccount = () =>
         Promise.reject(new Error("disk read-only"));
       await expect(service.signOut()).resolves.toBe(false);
@@ -2557,18 +2545,9 @@ describe("AuthService provisional boot session", () => {
       expect(useAuthStore.getState().profile?.userName).toBe("Fresh Name");
     });
 
-    // The defect this pins: rotating with the rejected session still installed
-    // made a TRANSIENT rotate failure terminal, because the rotate and every
-    // recovery tick stand down for a session that is already settled. Cleared
-    // first, the rotate runs.
-    //
-    // What "not stranded" looks like changed when `unverified` arrived. A
-    // transient outcome (`lock-busy` here) no longer ends `signed-out`: the
-    // transient arm of `applyRotateOutcome` holds the local plane `unverified`
-    // and arms the recovery loop at its 1s floor. That state holds NO verdict,
-    // so the stand-down guards (`hasVerifiedSession`, deliberately not
-    // `hasLiveBearer`) let the next tick run - which is the retry a stranded
-    // session never gets, and the assertion below that carries the pin.
+    // Clear the rejected session before rotating. A verified session blocks
+    // rotation and recovery. After lock-busy, the retry at the 1 s floor
+    // shows that an unverified bearer still allows recovery.
     it("C14: a rejected verdict clears the session BEFORE rotating, so a transient rotate outcome holds the local plane unverified with recovery armed rather than stranding a dead session", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
@@ -2611,28 +2590,9 @@ describe("AuthService provisional boot session", () => {
       expect(useAuthStore.getState().status).toBe("unverified");
     });
 
-    // Pins: a background settle straggling from an aborted provisional boot
-    // cannot disturb the state an interactive sign-in FAILURE already
-    // established (no rotate call, `AUTH_ERROR_LAUNCH_FAILED` stays put).
-    //
-    // What carries it: `signIn()` bumps `identityGeneration` as its very first
-    // statement, before it can even reach the launch failure, and
-    // `applyInteractiveFailure` -> `applySignedOut()` nulls the live bearer.
-    // Either fence alone already makes `settleProvisionalSession`'s entry
-    // checks (`shouldStopStartFlow`'s generation compare, and separately
-    // `currentBearerIs(stored.token)`) refuse the stale verdict - three
-    // independent guards catch this one stimulus.
-    //
-    // What this does NOT pin: `start()`'s own `settlesInBackground` guard
-    // (`if (!settlesInBackground) { this.starting = false; }` in the
-    // `finally`). Reverting it to an unconditional `this.starting = false`
-    // leaves this test green - none of the three guards above depend on
-    // `starting`/`authResolvedDuringStart` for this particular recipe. That
-    // guard is defence-in-depth for what `authResolvedDuringStart` is
-    // documented to mean elsewhere, not something this recipe can isolate:
-    // doing so would need the device flow to land the exact bearer already on
-    // disk, which is contrived enough to be pinning the fixture rather than
-    // the behaviour. Do not read this test as covering that guard.
+    // Sign-in advances identityGeneration before launch. This alone can
+    // block the stale result, so the test cannot isolate the
+    // startSettlesInBackground guard in start().
     it("C15: an interactive sign-in that fails at launch fences off the background settle, so a later rejected verdict does not further disturb the launch-failure state", async () => {
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
@@ -2664,10 +2624,6 @@ describe("AuthService provisional boot session", () => {
       expect(service.getLastError()).toBe(AUTH_ERROR_LAUNCH_FAILED);
     });
 
-    // `revalidateCurrentContextOnce`'s same-user `valid` arm (auth-service.ts
-    // :2303-2316) is the exact predicate A5/A6 pin at BOOT, unapplied at the
-    // mid-session revalidation this reactive 401 path drives. It commits
-    // subscription status only and never calls `reprojectSameUserIdentity`.
     it("C16: a mid-session same-user valid verdict re-projects a profile that changed since the last projection", async () => {
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
@@ -2690,24 +2646,13 @@ describe("AuthService provisional boot session", () => {
       const outcome = await service.revalidateCurrentContext();
       expect(outcome?.kind).toBe("valid");
 
-      // THE REDDENING ONE - today this arm only commits the subscription
-      // status, so this stays "Old Name" instead of picking up the changed
-      // display name.
       expect(useAuthStore.getState().profile?.userName).toBe("New Name");
     });
 
     it("C19: the re-projection also moves the SERVICE's own profile copy, not just the store's", async () => {
-      // C16 pins the store; this pins the other half of the same write. The
-      // service keeps `currentProfile` beside `currentBearer` as one live
-      // credential pair, and `getCurrentSessionSnapshot()` - the persistence
-      // boundary the windows bridge projects to every other window - reads the
-      // profile from THERE, not from the store. Left behind, it is also
-      // self-perpetuating: the rotation path re-commits `this.currentProfile`
-      // verbatim, so every later refresh re-writes the stale name.
-      //
-      // Asserted through the snapshot rather than the store for the reason C18
-      // gives about its own read: the store says "New Name" under the bug, so
-      // an assertion there is green either way.
+      // The windows bridge reads the service snapshot and rotation reuses
+      // currentProfile. Both can retain a stale name even after the store
+      // updates.
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
       seedSnapshot(
@@ -2776,15 +2721,8 @@ describe("AuthService provisional boot session", () => {
     });
 
     it("C18: a mid-session same-user re-projection also PERSISTS, so the next launch does not repaint the old identity", async () => {
-      // C16 pins the projection; this pins the durable half, and the store
-      // write alone is not it. `applySignedIn` is the only other writer of
-      // this snapshot and this path deliberately avoids it, so on this branch
-      // nothing else persists anything: the next launch paints the cached
-      // identity again, and if that launch's validation takes the accepted
-      // network-error path (C13) the stale name and avatar stand for the whole
-      // session. `settleProvisionalSession` pairs the projection and the write
-      // for exactly this reason; the live-revalidation path had only the first
-      // half.
+      // If the next launch accepts a network error, a stale snapshot can
+      // supply the wrong name and avatar for the whole session.
       const { service, host } = makeService();
       await signInStoredCredentials(host, "user-1", "persisted-token");
       seedSnapshot(
@@ -2813,10 +2751,7 @@ describe("AuthService provisional boot session", () => {
         throw new Error("expected a provisional snapshot to have been written");
       }
       const decoded: unknown = JSON.parse(raw);
-      // Read through the SNAPSHOT rather than the store: the store already
-      // says "New Name" under the bug (C16 made sure of that), so asserting
-      // there would be green either way. The persisted name is the only thing
-      // the next launch reads.
+      // The next launch reads the snapshot. The store alone can be correct.
       const envelope = z
         .object({
           userId: z.string(),
@@ -2845,9 +2780,7 @@ describe("AuthService provisional boot session", () => {
       const outcome = await service.revalidateCurrentContext();
       expect(outcome?.kind).toBe("valid");
 
-      // CONTROL, green both sides - what stops pin C16 being satisfied by an
-      // unconditional write, which would fire one `Analytics.identify` per
-      // revalidation instead of only when identity actually moved.
+      // A fresh reference would mean another write and identify call.
       expect(useAuthStore.getState().profile).toBe(before);
     });
 
@@ -2952,6 +2885,15 @@ describe("AuthService provisional boot session", () => {
       expect(host.secureStorageEntries.has(SNAPSHOT_KEY)).toBe(true);
 
       await service.signOut();
+      expect(host.secureStorageEntries.has(SNAPSHOT_KEY)).toBe(false);
+    });
+
+    it("a start with no stored sign-in deletes the snapshot", async () => {
+      const { service, host } = makeService();
+      seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+
+      await service.start();
+
       expect(host.secureStorageEntries.has(SNAPSHOT_KEY)).toBe(false);
     });
 

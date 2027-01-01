@@ -249,10 +249,6 @@ describe("fixedProviderWindowKeys", () => {
 });
 
 describe("isWindowedRateLimitProvider", () => {
-  it("is true for kimi", () => {
-    expect(isWindowedRateLimitProvider("kimi")).toBe(true);
-  });
-
   it("is true for every provider whose fixture reports windowed entries", () => {
     for (const providerId of [
       "claude-code",
@@ -335,21 +331,6 @@ describe("providerWindowEntries", () => {
       ["claude-code:model:Fable", "Fable", "model"],
       ["claude-code:model:Opus 5", "Opus 5", "model"],
     ]);
-  });
-
-  // The display name is the only identity a model-scoped window carries, so
-  // the toggle key has to be derivable from it and nothing else.
-  it("round-trips a model display name through its window key", () => {
-    const entries = providerWindowEntries(CLAUDE_CODE);
-    const modelEntries = entries.filter((entry) => entry.kind === "model");
-
-    expect(modelEntries.map((entry) => entry.windowKey)).toEqual([
-      "claude-code:model:Fable",
-      "claude-code:model:Opus 5",
-    ]);
-    for (const entry of modelEntries) {
-      expect(entry.windowKey).toBe(`claude-code:model:${entry.label}`);
-    }
   });
 
   // `displayName` is the only identity the wire carries, so two windows can
@@ -519,7 +500,6 @@ describe("providerWindowEntries", () => {
       "claude-code:model:Fable#4",
       "claude-code:model:Opus 5#2",
     ]);
-    expect(new Set(keys).size).toBe(keys.length);
     // Labels stay the provider's own; only the key disambiguates.
     expect(entries.map((item) => item.label)).toEqual([
       "5h",

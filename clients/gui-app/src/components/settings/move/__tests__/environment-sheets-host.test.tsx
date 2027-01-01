@@ -1,3 +1,4 @@
+import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -129,8 +130,6 @@ function review(shownAt: number | null): EnvironmentReviewResponseV12 {
 }
 
 interface Reads {
-  readonly status: number;
-  readonly review: number;
   readonly recorded: string[];
 }
 
@@ -173,18 +172,14 @@ function thisComputerAnswering(
   status: EnvironmentStatusResponseV14,
   shownAt: number | null,
 ): Reads {
-  const reads: { status: number; review: number; recorded: string[] } = {
-    status: 0,
-    review: 0,
+  const reads: Reads = {
     recorded: [],
   };
   const handlers: MockHandlerMap<HostRpcRegistry> = {
     "environment.status": () => {
-      reads.status += 1;
       return status;
     },
     "environment.review": () => {
-      reads.review += 1;
       return review(shownAt);
     },
     "environment.review.record": (request) => {
@@ -213,6 +208,7 @@ function renderHost(): void {
           new QueryClient({ defaultOptions: { queries: { retry: false } } })
         }
       >
+        <OnePlanMoveDialog />
         <EnvironmentSheetsHost />
       </QueryClientProvider>
     </RunnerHostProvider>,
@@ -263,7 +259,7 @@ describe("<EnvironmentSheetsHost /> show-once", () => {
       });
       renderHost();
 
-      expect(await screen.findByTestId("retrospective-sheet")).toBeTruthy();
+      await screen.findByTestId("retrospective-sheet");
       await waitFor(() => expect(reads.recorded).toEqual(["shown"]));
       expect(useRetrospectiveSheetStore.getState().target).toEqual({
         hostId: "old",
@@ -386,12 +382,10 @@ describe("<EnvironmentSheetsHost /> hand-offs from the retrospective sheet", () 
       await screen.findByTestId("retrospective-move-to-personal"),
     );
 
-    expect(
-      await screen.findByRole("dialog", {
-        name: /^Move .+ to Personal$/u,
-        description: "Reading what this move changes…",
-      }),
-    ).toBeTruthy();
+    await screen.findByRole("dialog", {
+      name: /^Move .+ to Personal$/u,
+      description: "Reading what this move changes…",
+    });
     expect(useOnePlanMoveStore.getState().request).toEqual({
       hostId: "old",
       from: "local",
@@ -409,7 +403,7 @@ describe("<EnvironmentSheetsHost /> hand-offs from the retrospective sheet", () 
 
     fireEvent.click(await screen.findByTestId("retrospective-stop-sharing"));
 
-    expect(await screen.findByTestId("stop-sharing-sheet")).toBeTruthy();
+    await screen.findByTestId("stop-sharing-sheet");
     await waitFor(() => {
       expect(useRetrospectiveSheetStore.getState().open).toBe(false);
     });

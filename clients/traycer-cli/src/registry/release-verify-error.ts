@@ -1,9 +1,7 @@
 import { ReleaseVerifyError } from "@traycer-clients/shared/release-verify/errors";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
 
-// A shared release check's refusal becomes the CliError the CLI has always
-// thrown for it: the same code, message and details, exit 1. Anything else is
-// returned as it is.
+// Map release refusals to CliError with exit 1. Preserve other errors.
 export function toCliError(error: unknown): unknown {
   if (!(error instanceof ReleaseVerifyError)) return error;
   return cliError({

@@ -10,8 +10,14 @@ import {
   projectChatServerFrameForVersion,
   type ProjectedChatSubscribeServerFrame,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
+import { BUDGET_PLANE_IDS } from "@traycer-clients/shared/replica-runtime";
+import { CHAT_WINDOWS_SOFT_LIMIT_BYTES } from "@/stores/replica-memory/budget-limits";
+import { getProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import { FakeStreamClient } from "@traycer-clients/shared/host-transport/__testing__/fake-stream-client";
-import { ChatStreamClient } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import {
+  ChatStreamClient,
+  type ChatStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/chat-stream-client";
 import {
   createChatSessionStore,
   HYDRATION_REQUEST_TIMEOUT_MS,
@@ -46,6 +52,7 @@ import {
   type HostTranscript,
   type OldTurnDelivery,
 } from "./held-records-host-fixture";
+import { emitLegacySnapshot } from "./chat-session-test-support";
 import { inIndex } from "./chat-transcript-views-harness";
 import { chatOf, snapshotOf } from "./focused-exchange-chat-fixtures";
 
@@ -54,6 +61,9 @@ interface StreamHarness extends HeldRecordsPort {
     frame: Parameters<HeldRecordsPort["deliverRange"]>[0],
   ): ProjectedChatSubscribeServerFrame;
   readonly deliverBrokenRange: HeldRecordsPort["deliverRange"];
+  readonly deliverLegacySnapshot: () => void;
+  readonly reconnect: () => void;
+  readonly replaceStream: () => void;
 }
 
 /**
@@ -64,6 +74,7 @@ interface StreamHarness extends HeldRecordsPort {
 function createStreamHarness(minor: number): StreamHarness {
   const fake = new FakeStreamClient(false);
   let parsedOmissionFor: string | undefined;
+  let streamCallbacks: ChatStreamCallbacks | undefined;
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: "host-viewport",
@@ -75,6 +86,7 @@ function createStreamHarness(minor: number): StreamHarness {
     wakeTransport: null,
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
     streamClientFactory: (epicId, chatId, callbacks) => {
+      streamCallbacks = callbacks;
       const client = new ChatStreamClient({
         wsStreamClient: fake,
         epicId,
@@ -97,6 +109,8 @@ function createStreamHarness(minor: number): StreamHarness {
         sameTurnSteeringProtocolSupported: () =>
           client.sameTurnSteeringProtocolSupported(),
         draftBlobBridgeSupported: () => client.draftBlobBridgeSupported(),
+        focusedIndexProtocolSupported: () =>
+          client.focusedIndexProtocolSupported(),
         heldRecordsLine: () => client.heldRecordsLine(),
         requestTranscriptRange: (request) =>
           client.requestTranscriptRange(request),
@@ -104,7 +118,7 @@ function createStreamHarness(minor: number): StreamHarness {
       };
     },
   });
-  const session = fake.sessions[0];
+  let session = fake.sessions[0];
   session.negotiatedSchemaVersion = { major: 1, minor };
   session.emitStatus("open");
   const negotiated = { major: 1, minor };
@@ -116,13 +130,38 @@ function createStreamHarness(minor: number): StreamHarness {
   return {
     handle,
     requests: (): readonly ChatLoadRangeRequest[] =>
-      session
-        .framesOfKind("loadRange")
+      fake.sessions
+        .flatMap((stream) => stream.framesOfKind("loadRange"))
         .map((frame) => chatLoadRangeRequestSchema.parse(frame.request)),
     deliverSnapshot: emit,
     deliverSkeleton: emit,
     deliverIndexChanged: emit,
     deliverRange: emit,
+    reconnect: () => {
+      session.emitStatus("reconnecting");
+      session.emitStatus("open");
+    },
+    replaceStream: () => {
+      handle.store.getState().retryKeepingTranscript();
+      expect(fake.sessions).toHaveLength(2);
+      session = fake.sessions[1];
+      session.negotiatedSchemaVersion = negotiated;
+      session.emitStatus("open");
+    },
+    deliverLegacySnapshot: () => {
+      if (streamCallbacks === undefined) throw new Error("Expected callbacks");
+      emitLegacySnapshot(
+        streamCallbacks,
+        {
+          epicId: "epic-viewport",
+          chatId: "chat-viewport",
+          userId: "owner-viewport",
+          hostId: "host-viewport",
+          snapshotHostId: "host-viewport",
+        },
+        { pendingFallback: undefined, pendingReturn: undefined },
+      );
+    },
     deliverBrokenRange: (frame) => {
       const { recordTags, ...range } = frame.range;
       // Leave the turn whole so accepting this answer would seat it.
@@ -324,7 +363,7 @@ function revisitAfterEviction(host: HostTranscript, minor: number) {
 
 const BELOW_HELD_LINE = HELD_LINE - 1;
 
-describe("scrolling while viewport requests are pending", () => {
+describe("scrolling a windowed chat", () => {
   const coveringReadMs = 750;
   const settleMs = 100;
 
@@ -365,6 +404,123 @@ describe("scrolling while viewport requests are pending", () => {
         isOrdinalSeated(state().transcriptWindow, ordinal),
     };
   }
+
+  const row = (at: number) => ({ fromOrdinal: at, toOrdinal: at + 1 });
+
+  function cachedChat(fromOrdinal: number) {
+    const opened = openChat("focused", CHAT_SUBSCRIBE_FOCUSED_INDEX_MINOR);
+    const { harness, chat, report, ranges, seated } = opened;
+    const page = { fromOrdinal, toOrdinal: 16 };
+    report({ ...page, runs: [page] });
+    expect(ranges()).toEqual([[fromOrdinal, 15]]);
+    harness.deliverRange(hostHeldAnswer(chat, harness.requests()[0]));
+    expect(seated(fromOrdinal)).toBe(true);
+    report(null);
+
+    // Charge the pool for another window without allocating its bytes.
+    const { accountant } = getProcessMemoryRuntime();
+    const pool = BUDGET_PLANE_IDS.chatWindows;
+    const holder = "primer:cached-rows";
+    accountant.settle(pool, holder, CHAT_WINDOWS_SOFT_LIMIT_BYTES);
+    try {
+      accountant.reconcile(pool);
+    } finally {
+      accountant.release(pool, holder);
+    }
+    expect(seated(fromOrdinal)).toBe(false);
+    return { ...opened, state: harness.handle.store.getState };
+  }
+
+  // Each placeholder disappears as soon as its body arrives. The resulting
+  // report names just the next gap, with no intervening timer.
+  function reportElevenGaps() {
+    const opened = cachedChat(0);
+    for (let at = 0; at < 11; at++) {
+      if (at > 0 && !opened.seated(at - 1)) break;
+      opened.report({ ...row(at), runs: [row(at)] });
+    }
+    return opened;
+  }
+
+  it("yields after ten cached pages and keeps reads unsettled until the next gap is filled", () => {
+    const { seated, state, ranges } = reportElevenGaps();
+    expect(seated(9)).toBe(true);
+    expect(seated(10)).toBe(false);
+    expect(state().transcriptReadsSettled).toBe(false);
+    vi.advanceTimersByTime(0);
+    expect(seated(10)).toBe(true);
+    expect(state().transcriptReadsSettled).toBe(true);
+    expect(ranges()).toEqual([[0, 15]]);
+  });
+
+  it.each([
+    { source: "cache", fromOrdinal: 0 },
+    { source: "stream", fromOrdinal: 1 },
+  ])(
+    "reads the older page from the $source after the tenth restore",
+    ({ fromOrdinal }) => {
+      const { harness, chat, report, seated, ranges } = cachedChat(fromOrdinal);
+      for (let at = 10; at > 1; at--) report({ ...row(at), runs: [row(at)] });
+      // The first continuous Focused view also asks for the page above it.
+      report(row(1));
+      expect(seated(1)).toBe(true);
+      expect(seated(0)).toBe(false);
+      expect(ranges()).toEqual([[fromOrdinal, 15]]);
+      vi.advanceTimersByTime(0);
+      if (fromOrdinal === 1) {
+        expect(ranges()).toEqual([
+          [1, 15],
+          [0, 0],
+        ]);
+        harness.deliverRange(hostHeldAnswer(chat, harness.requests()[1]));
+      }
+      expect(seated(0)).toBe(true);
+    },
+  );
+
+  it.each([
+    { how: "is lost", change: "reconnect" },
+    { how: "is replaced", change: "replaceStream" },
+  ] as const)(
+    "leaves the pending read to the next snapshot when the connection $how",
+    ({ change }) => {
+      const { harness, chat, report, ranges } = cachedChat(1);
+      for (let at = 10; at > 1; at--) report({ ...row(at), runs: [row(at)] });
+      report(row(1));
+      harness[change]();
+      vi.advanceTimersByTime(0);
+      expect(ranges()).toEqual([[1, 15]]);
+      const next = snapshotOf(chat, 220);
+      harness.deliverSnapshot(
+        inIndex("focused", {
+          ...next,
+          snapshot: { ...next.snapshot, transcriptEpoch: 2 },
+        }),
+      );
+      harness.deliverSkeleton(
+        hostSkeleton(chat, 2, { fromOrdinal: 0, toOrdinal: 240 }),
+      );
+      expect(ranges().slice(1)).toEqual([[0, 0]]);
+    },
+  );
+
+  it("settles its reads when the next host sends the whole chat", () => {
+    const { harness, state } = reportElevenGaps();
+    expect(state().transcriptReadsSettled).toBe(false);
+    harness.deliverLegacySnapshot();
+    expect(state().transcriptDerived).toBeNull();
+    expect(state().transcriptReadsSettled).toBe(true);
+  });
+
+  it("cancels the pending cache restore on disposal", () => {
+    const { harness, seated, state, ranges } = reportElevenGaps();
+    expect(seated(10)).toBe(false);
+    harness.handle.dispose();
+    const disposed = state();
+    vi.advanceTimersByTime(0);
+    expect(state()).toBe(disposed);
+    expect(ranges()).toEqual([[0, 15]]);
+  });
 
   it.each([
     ["detailed", BELOW_HELD_LINE],

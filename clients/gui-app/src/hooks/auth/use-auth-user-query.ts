@@ -9,6 +9,7 @@ import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useAuthService } from "@/lib/host";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
+import { isWebApp } from "@/lib/mobile-app";
 
 export function authUserQueryOptions(
   auth: AuthService,
@@ -20,9 +21,8 @@ export function authUserQueryOptions(
     meta: signInReadMeta(userId, null),
     queryFn: () => auth.fetchAuthenticatedUser(),
     enabled,
-    // Refetch on focus so a credit spend made elsewhere shows up on return; no
-    // polling - the panel's refresh button covers in-session changes.
-    refetchOnWindowFocus: true,
+    // A top-up in another tab can finish while the cached balance is fresh.
+    refetchOnWindowFocus: isWebApp() ? "always" : true,
   });
 }
 
@@ -32,8 +32,16 @@ export function authUserQueryOptions(
  * cache - never the auth store, which keeps only its narrow projections.
  */
 export function useAuthUser(): UseQueryResult<AuthenticatedUser | null> {
+  return useAuthUserWhen(true);
+}
+
+// A screen with its own initial verification can observe later updates
+// without starting a competing user read when it mounts.
+export function useAuthUserWhen(
+  enabled: boolean,
+): UseQueryResult<AuthenticatedUser | null> {
   const auth = useAuthService();
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  return useQuery(authUserQueryOptions(auth, signedIn, userId));
+  return useQuery(authUserQueryOptions(auth, signedIn && enabled, userId));
 }

@@ -152,7 +152,6 @@ function WorkWidgetControls(props: {
 
 const MUTED_TEXT = "text-ui-sm text-muted-foreground";
 
-/** What the widget can show right now: a refusal, a wait, or its figures. */
 function WorkWidgetState(props: {
   readonly widget: FactoryWorkWidgetConfig;
   readonly metrics: WorkWidgetMetrics;

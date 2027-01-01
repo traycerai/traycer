@@ -5,7 +5,6 @@ import { useCloneSourceProjection } from "@/hooks/chats/use-clone-source-listing
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
 import { useChatTitleKindForProjection } from "@/lib/bots-in-tasks/use-chat-title-kind";
 
-/** The chat a notice stands for: its task, the view tab it shows in, and its id. */
 export interface NoticeChat {
   readonly epicId: string;
   readonly tabId: string;

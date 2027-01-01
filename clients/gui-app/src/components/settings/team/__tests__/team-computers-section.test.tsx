@@ -33,8 +33,17 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { subscribeSignInReadsReask } from "@/lib/auth/sign-in-moves";
-import { dashboardRunnerHost } from "@/components/settings/host-scope/__tests__/host-access-test-support";
+import {
+  fakeEnvironmentCloud,
+  dashboardRunnerHost,
+} from "@/components/settings/host-scope/__tests__/host-access-test-support";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { environmentStatusFixture } from "@/lib/environment/__tests__/environment-test-support";
+import {
+  hasActiveMoveForHost,
+  reconcileHostPlacement,
+  useSettingsEnvironmentPickStore,
+} from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import { SettingsSaveSignInEndedError } from "@/lib/environment/settings-save-follow";
@@ -210,7 +219,6 @@ async function openClaimDialog(user: UserEvent) {
   return screen.findByRole("dialog");
 }
 
-/** A claim pressed, then its dialog closed by Escape while the claim is out. */
 async function closeClaimWhilePending() {
   const pending = Promise.withResolvers<TeamComputerReleaseResult>();
   releaseTeamComputer.mockReturnValue(pending.promise);
@@ -434,6 +442,130 @@ describe("TeamComputersSection", () => {
 
     const row = await screen.findByRole("listitem");
     expect(within(row).getByText(hostName)).toBeTruthy();
+  });
+
+  it("leaves an unresolved move intact when a claim is rejected", async () => {
+    const { harness } = mountSection(
+      ENVIRONMENT_ID,
+      "editor",
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const cloud = fakeEnvironmentCloud((req) =>
+      req.method === "GET"
+        ? { status: 200, body: { personalAt: 7 } }
+        : { status: 409, body: null },
+    );
+    vi.spyOn(harness.auth, "environmentCloud").mockReturnValue(cloud.cloud);
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: "Claim this computer" });
+    const dialog = await openClaimDialog(user);
+    await within(dialog).findByRole("radio", {
+      name: /^Personal/,
+      checked: true,
+    });
+    const hostId = "host-computer-a";
+    const picks = useSettingsEnvironmentPickStore.getState();
+    const act = picks.tryStartMove(hostId, CURRENT_USER);
+    if (act === null) throw new Error("Expected the first move to start");
+    try {
+      await user.click(
+        within(dialog).getByRole("button", { name: "Claim this computer" }),
+      );
+      await within(dialog).findByRole("alert");
+      expect(
+        hasActiveMoveForHost(
+          useSettingsEnvironmentPickStore.getState(),
+          hostId,
+          CURRENT_USER,
+        ),
+      ).toBe(true);
+    } finally {
+      picks.finishMoveAttempt(hostId, act);
+    }
+  });
+
+  it("offers Personal by default and claims only the generation on offer", async () => {
+    const { harness } = mountSection(
+      ENVIRONMENT_ID,
+      "editor",
+      `handle-${ENVIRONMENT_ID}`,
+    );
+    const offer = Promise.withResolvers<void>();
+    const cloud = fakeEnvironmentCloud(async (req) => {
+      if (req.method === "GET") {
+        await offer.promise;
+        return { status: 200, body: { personalAt: 7 } };
+      }
+      return { status: 204, body: null };
+    });
+    vi.spyOn(harness.auth, "environmentCloud").mockReturnValue(cloud.cloud);
+    const user = userEvent.setup();
+    await screen.findByRole("button", { name: "Claim this computer" });
+    const dialog = await openClaimDialog(user);
+    const confirm = within(dialog).getByRole("button", {
+      name: "Claim this computer",
+    });
+    expect(confirm.hasAttribute("disabled")).toBe(true);
+    expect(
+      within(confirm).getByTestId("team-computer-claim-progress"),
+    ).toBeTruthy();
+    offer.resolve();
+    expect(
+      await within(dialog).findByRole("radio", {
+        name: /^Personal/,
+        checked: true,
+      }),
+    ).toBeTruthy();
+    expect(confirm.hasAttribute("disabled")).toBe(false);
+    expect(
+      within(confirm).queryByTestId("team-computer-claim-progress"),
+    ).toBeNull();
+    await user.click(within(dialog).getByRole("radio", { name: /^Local/ }));
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    const reopened = await openClaimDialog(user);
+    await within(reopened).findByRole("radio", {
+      name: /^Personal/,
+      checked: true,
+    });
+    await user.click(
+      within(reopened).getByRole("button", { name: "Claim this computer" }),
+    );
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(cloud.requests.filter((req) => req.method === "POST")).toMatchObject(
+      [
+        {
+          url: "https://authn.test/api/v3/hosts/host-computer-a/team-release",
+          body: { environmentId: ENVIRONMENT_ID, personalAt: 7 },
+        },
+      ],
+    );
+    expect(releaseTeamComputer).not.toHaveBeenCalled();
+    const picks = useSettingsEnvironmentPickStore.getState();
+    const owner = { act: picks.acts, hostId: "host-computer-a" };
+    expect(
+      reconcileHostPlacement(
+        owner,
+        { kind: "team", environmentId: ENVIRONMENT_ID },
+        environmentStatusFixture({ sharingGeneration: 7 }),
+        () => true,
+      ),
+    ).toBe(false);
+    expect(
+      reconcileHostPlacement(
+        owner,
+        { kind: "local", hostId: owner.hostId, hostName: "Studio" },
+        environmentStatusFixture({ sharingGeneration: 8 }),
+        undefined,
+      ),
+    ).toBe(false);
+    expect(
+      reconcileHostPlacement(
+        owner,
+        { kind: "personal" },
+        environmentStatusFixture({ sharingGeneration: 9 }),
+        () => true,
+      ),
+    ).toBe(true);
   });
 
   it("lets a team member claim a computer after confirming", async () => {

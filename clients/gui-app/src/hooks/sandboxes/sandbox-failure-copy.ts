@@ -23,6 +23,7 @@ import {
 import { formatCreditsRequired } from "@/lib/sandboxes/sandbox-pricing";
 import {
   TEAM_CREDITS_DONT_COVER_AN_HOUR,
+  ownSandboxOutOfCreditsLine,
   teamSandboxOutOfCreditsLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import {
@@ -39,7 +40,6 @@ export class SandboxOperationError extends Error {
   }
 }
 
-/** `shape_not_offered`'s `reason`, in words. */
 const SHAPE_REASON_COPY: Record<string, string> = {
   "os-not-offered": "That operating system isn't offered yet.",
   "region-not-offered": "That region isn't offered for this size.",
@@ -142,6 +142,22 @@ export function sandboxFailureMessage(failure: SandboxControlFailure): string {
   );
 }
 
+/**
+ * Why a change of who pays did not go through. The server says whose account
+ * was refused and why, so its sentence comes first. An answer that did not
+ * confirm the change leaves it unknown.
+ */
+export function sandboxPayerChangeFailureMessage(
+  failure: SandboxControlFailure,
+): string {
+  if (failure.kind === "network-error")
+    return "Couldn't confirm the change. Check who pays, then try again.";
+  return (
+    (failure.kind === "refused" ? serverSentence(failure) : null) ??
+    sandboxFailureMessage(failure)
+  );
+}
+
 /** {@link sandboxFailureMessage}, or `null` where it could not say why. */
 export function sandboxFailureReason(
   failure: SandboxControlFailure,
@@ -174,32 +190,53 @@ export function sandboxFailureReason(
       return failure.message !== null && failure.message.length > 0
         ? failure.message
         : "Every team sandbox is full; ask an admin to add one.";
+    // A code this build has no sentence for can come with the server's own.
     default:
-      return REFUSAL_COPY.get(failure.code) ?? null;
+      return REFUSAL_COPY.get(failure.code) ?? serverSentence(failure);
   }
+}
+
+function serverSentence(
+  failure: Extract<SandboxControlFailure, { readonly kind: "refused" }>,
+): string | null {
+  return failure.message === null || failure.message.length === 0
+    ? null
+    : failure.message;
 }
 
 /** Where ownership is unknown, nobody can buy and there is no name. */
 export interface SandboxFailureReader {
   readonly buysTeamCredits: boolean;
   readonly teamName: string | null;
+  /** The team pays for the reader's own sandbox. */
+  readonly paysForOwn: boolean;
 }
 
-/** Someone who cannot buy the credits is never told to add them. */
+/**
+ * Someone who cannot buy the credits is never told to add them. A refusal the
+ * server words itself (a spending limit, a seat waiting on payment) names no
+ * purchase, so its sentence stays.
+ */
 export function sandboxFailureMessageFor(
   failure: SandboxControlFailure,
   message: string,
   reader: SandboxFailureReader,
 ): string {
-  if (reader.buysTeamCredits || failure.kind !== "refused") return message;
-  if (failure.code === SANDBOX_REFUSAL_CODE_FROZEN) {
-    return reader.teamName !== null && reader.teamName.length > 0
+  if (failure.kind !== "refused") return message;
+  const frozen = failure.code === SANDBOX_REFUSAL_CODE_FROZEN;
+  const named = reader.teamName !== null && reader.teamName.length > 0;
+  if (frozen && reader.paysForOwn && named)
+    return ownSandboxOutOfCreditsLine(reader.teamName);
+  if (reader.buysTeamCredits) return message;
+  if (frozen) {
+    return named
       ? teamSandboxOutOfCreditsLine(reader.teamName)
       : SANDBOX_OUT_OF_CREDITS;
   }
   const teamCreditRefusal =
     failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT &&
     failure.creditSource === "team" &&
+    (failure.message === null || failure.message.length === 0) &&
     failure.reason !== "unverified" &&
     failure.reason !== "unsupported-subscription";
   return teamCreditRefusal ? TEAM_CREDITS_DONT_COVER_AN_HOUR : message;

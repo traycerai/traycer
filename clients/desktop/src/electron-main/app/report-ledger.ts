@@ -7,7 +7,7 @@ import {
 import { log } from "./logger";
 
 /**
- * Install-local report ledger (T3.5).
+ * Install-local report ledger.
  *
  * Lives under `userData` (per install, not per account). Never renderer
  * localStorage: `lib/persist/wipe.ts` sweeps every `traycer-gui-app:` key on
@@ -301,7 +301,7 @@ export function recordFiledReport(
   }
   return applyMutation((state, nowMs) => {
     // De-dupe by reportId: a retry that somehow re-reports delivered must not
-    // double-insert. (Normal retries reuse the same reportId under T2.)
+    // double-insert. Normal retries reuse the same reportId.
     if (state.reports.some((entry) => entry.reportId === reportId)) {
       return state;
     }
@@ -316,10 +316,8 @@ export function recordFiledReport(
  * Install-local occurrence info for the dialog's "Nth time on this install"
  * copy. Returns null when this fingerprint has never been sighted here.
  *
- * Awaits the mutation queue first so a fire-and-forget sighting scheduled by
- * freezeEvidence is visible to a read that follows the freeze await (ticket
- * 07's evidence strip). Without this, the strip can race and show the
- * pre-sighting count on first open.
+ * Wait for the mutation queue so reads after awaiting `freezeEvidence`
+ * include its fire-and-forget sighting even on first open.
  */
 export async function getFingerprintOccurrence(
   fingerprint: string,

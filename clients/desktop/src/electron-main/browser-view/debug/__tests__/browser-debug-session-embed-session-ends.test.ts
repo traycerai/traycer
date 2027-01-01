@@ -34,7 +34,6 @@ interface EmbedTab {
   readonly addEmbed: () => void;
 }
 
-/** A ready session on a page that embeds one page of another process. */
 async function embedTab(): Promise<EmbedTab> {
   const harness = createHarness();
   const browserDebugger = harness.webContents.debugger;
@@ -168,18 +167,6 @@ describe("BrowserDebugSession an embed whose session ends", () => {
     expect(tab.movesTo()).toEqual([undefined, "embed-session-1", undefined]);
   });
 
-  it("sends a move to the page around the embed when the session ends while it is set up", async () => {
-    const tab = await embedTab();
-    const enabling = tab.leaveUnanswered("Page.enable", "embed-session-1");
-    const moved = tab.move();
-    await enabling;
-
-    tab.removeEmbed("embed-session-1");
-    await moved;
-
-    expect(tab.movesTo()).toEqual([undefined]);
-  });
-
   it("sets up a new embed with the same frame id after one whose setup never finished", async () => {
     const tab = await embedTab();
     const enabling = tab.leaveUnanswered("Page.enable", "embed-session-1");
@@ -187,6 +174,7 @@ describe("BrowserDebugSession an embed whose session ends", () => {
     await enabling;
     tab.removeEmbed("embed-session-1");
     await moved;
+    expect(tab.movesTo()).toEqual([undefined]);
     tab.browserDebugger.emitMessage(
       "Page.frameDetached",
       { frameId: "embed" },

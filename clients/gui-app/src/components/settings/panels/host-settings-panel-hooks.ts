@@ -49,12 +49,9 @@ interface NowClock {
 }
 
 /**
- * The time a `useNowMs` reader last saw. A read while unsubscribed that is a
- * whole interval old takes the time again, which is what a tick would have
- * done; a read while subscribed is the last tick's, as before. A subscription
- * ticks first one interval after the time it holds was taken, as a clock that
- * had kept ticking would have, so the reading is never older than one
- * interval, also when it is shown again within one. Until that first tick it
+ * Refresh unsubscribed samples at least one interval old. Schedule the
+ * first tick from the sample time so resubscribing cannot extend its life.
+ * Until that tick the clock
  * keeps `startVisibleInterval`'s window contract too: no tick while the window
  * is hidden, and one at once when it is shown again, after which the interval
  * runs from there.

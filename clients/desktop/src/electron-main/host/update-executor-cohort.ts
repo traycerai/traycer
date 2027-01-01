@@ -7,15 +7,6 @@
  * service SUBSTRATE, the CLI's on the install PLATFORM — and Ticket 07 cuts
  * them over independently.
  *
- * The original reason given here was that the CLI's `eligible` arm was typed
- * `Exclude<HostInstallPlatform, "darwin">` and so could not represent this
- * executor's platform. That is no longer true: Ticket 05 widened that arm (the
- * exclusion had made darwin unrepresentable even with the cohort mocked, so the
- * path could not be covered at all). The separation is still correct; the
- * type-level reason for it is not, and a stale reason is worse than none —
- * it invites someone to "fix" the duplication once they notice the premise
- * no longer holds.
- *
  * The shipped branch is static `shadow/disabled` for every owner. There is no
  * environment toggle, no setter, and no runtime switch: Ticket 07 is the only
  * authorized cutover point, and a fence that a test or a support flag can flip

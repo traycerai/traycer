@@ -1,3 +1,5 @@
+import type { SandboxListTransport } from "@traycer-clients/shared/host-client/sandbox-control";
+import type { ListRead } from "@traycer/protocol/common/list-read";
 import type {
   RemoteMcpLoginRequest,
   RemoteMcpLoginResult,
@@ -35,6 +37,10 @@ import type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+import type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import type { EnvironmentDirectoryResult } from "@traycer-clients/shared/host-client/environment-directory";
 import type { SandboxCatalogueReadinessRequest } from "@traycer/protocol/host/sandbox-control";
 import type { HostListResponse } from "@traycer/protocol/host/host-status";
@@ -89,6 +95,7 @@ import type {
   NotificationForegroundDisplay,
   NotificationShowOutcome,
   ServiceRegistrationOk,
+  TraycerRemovalCheck,
   TraycerUninstallResult,
   FreePortAndRestartInput,
   FreePortAndRestartResult,
@@ -97,6 +104,7 @@ import type {
   IHostTray,
   IFileDropHost,
   FleetRefreshOutcome,
+  FileSaveRequest,
   IFileSaveHost,
   IHostLifecycleHost,
   IMigrationHost,
@@ -138,7 +146,6 @@ import type {
   DisplaySnapshot,
   DisplayTopology,
   FileDownloadUrlInput,
-  FileSaveInput,
   FileSaveResult,
   HostKeyPinMismatch,
   InstalledFont,
@@ -169,7 +176,10 @@ export type {
 
 import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthIdentityValidationResult } from "@traycer-clients/shared/auth/auth-validation-types";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import type {
+  DirectoryRead,
+  HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import type {
   ListUserSessionsFetchResult,
   MintHostCredentialFetchResult,
@@ -287,6 +297,7 @@ export interface DesktopPreloadBridge {
   readonly authnBaseUrl: string;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl?: string;
+  readonly webAppBaseUrl?: string;
   // Runtime redirect_uri from main (dev loopback). Empty string when the build
   // uses the compile-time custom-scheme redirect (staging/prod).
   readonly authRedirectUri: string;
@@ -294,8 +305,13 @@ export interface DesktopPreloadBridge {
   readonly sentryRendererDsn: string;
   validateAuthTokenIdentity(
     token: string,
+    requestId: string,
   ): Promise<AuthIdentityValidationResult>;
-  listRegisteredHosts(bearerToken: string): Promise<DesktopHostListFetchResult>;
+  cancelAuthTokenValidation(requestId: string): Promise<void>;
+  listRegisteredHosts(
+    bearerToken: string,
+    read: ListRead | "arrival" | void,
+  ): Promise<DesktopHostListFetchResult>;
   updateHostVersionPolicy(
     bearerToken: string,
     hostId: string,
@@ -329,7 +345,11 @@ export interface DesktopPreloadBridge {
   rebuildSandboxSetup: SandboxSetupBuildCalls["rebuildSandboxSetup"];
   cancelSandboxSetupBuild: SandboxSetupBuildCalls["cancelSandboxSetupBuild"];
   useSandboxSetupBuild: SandboxSetupBuildCalls["useSandboxSetupBuild"];
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult>;
+  readonly sandboxListTransport?: SandboxListTransport;
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult>;
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult>;
   saveAutoPolicy(
     bearerToken: string,
@@ -349,6 +369,11 @@ export interface DesktopPreloadBridge {
     route: SkillsRoute,
     body: object,
   ): Promise<SkillsRequestResult>;
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult>;
   getSandboxCosts(
     bearerToken: string,
     timezone: string | null,
@@ -453,8 +478,6 @@ export interface DesktopPreloadBridge {
     bearerToken: string,
     environmentId: string,
   ): Promise<EnvironmentProvidersFetchResult>;
-  // Credentials-file token store (tech plan §3): an IPC client of the main
-  // `FileTokenStore`. Replaces the renderer-local encrypt-storage token slots.
   tokenStore: ITokenStore;
   hostTokens: HostTokensBridgeSurface;
   listUserSessions(bearerToken: string): Promise<ListUserSessionsFetchResult>;
@@ -558,11 +581,9 @@ export interface DesktopPreloadBridge {
   menu: DesktopMenuBridge;
   appUpdates: DesktopAppUpdatesBridge;
   globalShortcuts: DesktopGlobalShortcutsBridge;
-  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
+  // main.tsx reads the next three bridges before load. The host uses none.
   desktopState: DesktopStateBridge;
-  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
   undeliveredSends: UndeliveredSendsBridge;
-  /** Read by `main.tsx` before the app loads; nothing in the host uses it. */
   landingSends: LandingSendsBridge;
   support: DesktopSupportBridge;
   windows: DesktopWindowsBridge;
@@ -604,7 +625,7 @@ export interface DesktopFileDropsBridge {
   }): Promise<string>;
   copyTemporaryFiles(paths: readonly string[]): Promise<readonly string[]>;
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
-  saveFile(input: FileSaveInput): Promise<FileSaveResult | null>;
+  saveFile(input: FileSaveRequest): Promise<FileSaveResult | null>;
   openSavedFile(path: string): Promise<void>;
   downloadUrl(input: FileDownloadUrlInput): Promise<FileSaveResult | null>;
 }
@@ -641,6 +662,7 @@ export interface DesktopHostManagementBridge extends Pick<
     force: boolean,
   ): Promise<MutationOutcome<InstallVersionOk>>;
   uninstallHost(input: { readonly all: boolean }): Promise<HostUninstallResult>;
+  checkTraycerRemoval(): Promise<TraycerRemovalCheck>;
   uninstallTraycer(): Promise<TraycerUninstallResult>;
   getRemovalState(): Promise<HostRemovalState>;
   clearRemoval(): Promise<void>;
@@ -1040,11 +1062,13 @@ export interface DesktopRunnerHostOptions {
  * process environment, so it is already a plain string when we read it here.
  */
 export class DesktopRunnerHost implements IRunnerHost {
+  readonly sandboxListTransport?: SandboxListTransport;
   readonly remoteMcpLogin?: (
     request: RemoteMcpLoginRequest,
   ) => Promise<RemoteMcpLoginResult>;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
+  readonly webAppBaseUrl: string | null;
   readonly environmentTransport = fetchEnvironmentTransport;
   readonly relayBaseUrl: string;
   readonly poolBaseUrl: string;
@@ -1054,6 +1078,9 @@ export class DesktopRunnerHost implements IRunnerHost {
   // The renderer's own clipboard takes images, and where a MIME type defeats
   // it the main-process nativeImage bridge picks the write up.
   readonly canCopyImages: boolean = true;
+  // The main process grants the app's own frame `clipboard-read`
+  // (`ALLOWED_PERMISSIONS` in `electron-main/app/security.ts`).
+  readonly readsClipboardQuietly: boolean = true;
 
   readonly secureStorage: ISecureStorage;
   readonly tokenStore: ITokenStore;
@@ -1120,12 +1147,16 @@ export class DesktopRunnerHost implements IRunnerHost {
 
   constructor(options: DesktopRunnerHostOptions) {
     this.bridge = options.bridge;
+    if (this.bridge.sandboxListTransport)
+      this.sandboxListTransport = this.bridge.sandboxListTransport;
     if (options.bridge.remoteMcpLogin)
       this.remoteMcpLogin = options.bridge.remoteMcpLogin;
     this.signInUrl = options.signInUrl;
     this.authnBaseUrl = options.bridge.authnBaseUrl;
     this.relayBaseUrl = options.bridge.relayBaseUrl;
     this.poolBaseUrl = options.bridge.poolBaseUrl ?? "";
+    const webAppBaseUrl = options.bridge.webAppBaseUrl ?? "";
+    this.webAppBaseUrl = webAppBaseUrl === "" ? null : webAppBaseUrl;
     this.hasLocalHost = options.bridge.localHostCapability !== "none";
     this.windows = options.bridge.windows;
     this.menu = options.bridge.menu;
@@ -1219,16 +1250,14 @@ export class DesktopRunnerHost implements IRunnerHost {
       },
     };
 
-    // Credentials-file token store (tech plan §3): the auth token store now
-    // round-trips through Electron main - it is the single machine-local
-    // credentials file owned by `FileTokenStore` (lock + WAL), shared with the
-    // CLI and read by the host, reached here over IPC. The old renderer-local
-    // encrypted-localStorage token slots are retired (their migration is §6).
+    // IPC reaches main's FileTokenStore, which owns the lock and WAL for
+    // the credentials file shared with the CLI and read by the host.
     this.tokenStore = options.bridge.tokenStore;
     this.hostTokens = createDesktopHostTokenSource(options.bridge.hostTokens);
 
     this.notifications = {
       systemSettings: this.bridge.notifications.systemSettings,
+      browserPermission: null,
       show: (
         title,
         body,
@@ -1379,19 +1408,39 @@ export class DesktopRunnerHost implements IRunnerHost {
     return this.bridge.getRegisteredUrlSchemes(schemes);
   }
 
-  validateAuthTokenIdentity(
+  async validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult> {
-    return this.bridge.validateAuthTokenIdentity(token);
+    const requestId = crypto.randomUUID();
+    const result = this.bridge.validateAuthTokenIdentity(token, requestId);
+    const cancel = (): void => {
+      void this.bridge.cancelAuthTokenValidation(requestId);
+    };
+    if (signal?.aborted === true) cancel();
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      return await result;
+    } finally {
+      signal?.removeEventListener("abort", cancel);
+    }
   }
 
   verifyHostKey(hostId: string, code: string): Promise<boolean> {
     return this.platform.hostKeyPin.verify(hostId, code);
   }
 
-  async listRegisteredHosts(bearerToken: string): Promise<HostListFetchResult> {
+  async listRegisteredHosts(
+    bearerToken: string,
+    read: DirectoryRead | void,
+  ): Promise<HostListFetchResult> {
     const fence = this.adoptedListingFenceSeq;
-    const result = await this.bridge.listRegisteredHosts(bearerToken);
+    const result = await this.bridge.listRegisteredHosts(
+      bearerToken,
+      typeof read === "object" ? "arrival" : read,
+    );
+    if (typeof read === "object" && "joined" in result && result.joined)
+      read.joined();
     if (result.kind !== "ok") return result;
     if (typeof result.adoptedInFleetRevision === "number") {
       this.adoptedListings.set(result.response, {
@@ -1587,8 +1636,11 @@ export class DesktopRunnerHost implements IRunnerHost {
       turnOnCount,
     );
 
-  listSandboxes(bearerToken: string): Promise<SandboxListFetchResult> {
-    return this.bridge.listSandboxes(bearerToken);
+  listSandboxes(
+    bearerToken: string,
+    read: ListRead | void,
+  ): Promise<SandboxListFetchResult> {
+    return this.bridge.listSandboxes(bearerToken, read);
   }
 
   listEnvironments(bearerToken: string): Promise<EnvironmentDirectoryResult> {
@@ -1626,6 +1678,13 @@ export class DesktopRunnerHost implements IRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return this.bridge.skillsRequest(bearerToken, route, body);
+  }
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return this.bridge.a2aReviewRequest(bearerToken, route, body);
   }
 
   getSandboxCosts(
@@ -2036,6 +2095,7 @@ function buildDesktopHostManagement(
         }),
     installVersion: (pin, force) => managementBridge.installVersion(pin, force),
     uninstallHost: (input) => managementBridge.uninstallHost(input),
+    checkTraycerRemoval: () => managementBridge.checkTraycerRemoval(),
     uninstallTraycer: () => managementBridge.uninstallTraycer(),
     getRemovalState: () => managementBridge.getRemovalState(),
     clearRemoval: () => managementBridge.clearRemoval(),
@@ -2110,7 +2170,6 @@ function isEphemeralDropPath(filePath: string): boolean {
 function buildDesktopFileSave(bridge: DesktopFileDropsBridge): IFileSaveHost {
   return {
     saveFile: (request) => bridge.saveFile(request),
-    // The native dialog writes the file the user named.
     saveRoute: "download" as const,
     openSavedFile: (path) => bridge.openSavedFile(path),
     // The save dialog already writes the file the user named, so there is no
@@ -2130,13 +2189,7 @@ function buildDesktopFileDrops(bridge: DesktopFileDropsBridge): IFileDropHost {
       const resolved = await Promise.all(
         files.map(async (file) => {
           const existingPath = bridge.getPathForFile(file);
-          // A stable on-disk path (Finder drag) is pasted as-is so the agent
-          // sees the user's real file. But macOS stages drag-promised files -
-          // notably the floating screenshot thumbnail - under an ephemeral
-          // `…/TemporaryItems/…screencaptureui_…` path that the OS reclaims
-          // moments after the drag. Pasting that path lets the terminal program
-          // read it only after it is gone. Since the drop carries the File's
-          // bytes, materialize them into a durable temp copy instead.
+          // Preserve the original path when the file will outlive the drag.
           if (existingPath.length > 0 && !isEphemeralDropPath(existingPath)) {
             return existingPath;
           }

@@ -2,19 +2,9 @@
  * Client-side detector for a wrong LOCAL system clock, built from samples the
  * client already collects — no probe requests of its own.
  *
- * The incident it exists for: a machine rebooted with its wall clock 7h ahead
- * (the RTC's UTC value read as local time, w32tm never synced). Every 15-minute
- * bearer then reads as hours expired against `Date.now()`, so the stream's
- * pre-dial gate revalidates, authn — whose clock is correct — answers "valid",
- * the same token is re-dialed, and the no-progress bound takes the session
- * terminal. Nothing in that loop names the actual cause, and fixing the clock
- * recovers nothing because terminal sessions never re-dial.
- *
- * The load-bearing fact from that incident is that the client↔authn HTTPS path
- * worked THROUGHOUT — that is precisely why the loop made no progress. So authn
- * responses are a trustworthy server-time reference exactly when host
- * connections are down, which is what makes an opportunistic detector possible
- * at all.
+ * A fast clock can make a valid bearer look expired. Authn responses supply
+ * server time even when host dials fail, so the stream can pause before
+ * counting another failed retry and resume when the clock is corrected.
  *
  * Lives in `shared/` beside the host-transport layer rather than in any one
  * client: the stream transport consumes the verdict to park a session, the GUI
@@ -98,13 +88,9 @@ export function clockCanMakeValidBearersLookExpired(
  * separate from the tracker class so consumers cannot feed samples into it and
  * test doubles stay trivial.
  *
- * There is deliberately exactly ONE boolean here, and it is the narrow causal
- * one. A plain "is the clock wrong" convenience used to sit beside it, and
- * every park gate reached for it — which is precisely the bug
- * {@link clockCanMakeValidBearersLookExpired} exists to prevent. Surfacing
- * consumers (banners) read {@link currentState} and key on
- * `verdict === "skewed"` themselves, which keeps the wrong predicate out of
- * reach at a park site rather than merely documented against.
+ * Expose only the fast-clock predicate so callers cannot accidentally park
+ * on a slow clock. Banners check `currentState().verdict === "skewed"` for
+ * either direction.
  */
 export interface ServerClockSkewSignal {
   currentState(): ServerClockState;
@@ -427,9 +413,7 @@ function roundToOneDecimal(value: number): string {
 }
 
 /**
- * The reason string a stream session carries when the clock — not the
- * credential — is why it cannot connect. Replaces the fabricated "client
- * resumed from suspension" copy that misdiagnosed this incident in the UI.
+ * Explain that correcting the clock can restore authentication.
  */
 export function clockSkewStreamReason(state: ServerClockState): string {
   const offsetMs = state.offsetMs;

@@ -7,11 +7,9 @@ export interface InterviewOptionDetailsDisclosure {
 }
 
 /**
- * A row's disclosure state for its `?`. A click or tap pins the details
- * inline; hover still previews them through the button's tooltip, which a
- * Radix tooltip can never open from a touch pointer. Not gated on pointer
- * type on purpose - one path to keep true. Own module because
- * `react-refresh/only-export-components` rejects a hook in a component file.
+ * Radix skips hover previews for touch pointers. Use the same click
+ * handler to pin details inline for clicks and taps. The hook lives
+ * here to satisfy `react-refresh/only-export-components`.
  */
 export function useInterviewOptionDetailsDisclosure(): InterviewOptionDetailsDisclosure {
   const regionId = useId();

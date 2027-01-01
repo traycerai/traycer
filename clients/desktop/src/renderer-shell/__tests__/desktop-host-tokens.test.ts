@@ -688,11 +688,7 @@ describe("desktop host-token source across windows asking for different host pro
       signIn: (userId) => main.signInKey(userId),
       signInEndsAt: (userId) => main.signInEndsAt(userId),
       obtain: async (userId, hostId, fresh, expectedEra, owner) => {
-        const asked: unknown = owner;
-        const observed =
-          typeof asked === "object" && asked !== null
-            ? Reflect.get(asked, "observed")
-            : undefined;
+        const observed = owner?.observed;
         // Main's own owner object: its records are keyed by that identity.
         const askOwner =
           typeof observed === "string" ? { hostId, observed } : null;

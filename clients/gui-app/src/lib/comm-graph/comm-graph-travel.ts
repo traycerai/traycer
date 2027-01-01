@@ -8,10 +8,8 @@
  * So the pulse names its own endpoints (`fromAgentId`/`toAgentId`) and this
  * decides, per edge, whether that runs with the path or against it.
  *
- * PURE because jsdom cannot render SVG motion: a component test can assert the
- * animation element exists and which way it was told to go, but never that
- * anything moved. The direction decision is therefore kept here where it can be
- * tested on its own terms, and the edge only spends the answer.
+ * Keep direction independently testable because jsdom cannot render SVG
+ * motion.
  */
 import type {
   CommGraphPulse,

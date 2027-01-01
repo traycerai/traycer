@@ -47,7 +47,6 @@ function listEnvironments(
   );
 }
 
-/** How often what reads the team's feed as the account of now is told. */
 function watchFeed(): () => number {
   const onAttached = vi.fn();
   onTestFinished(

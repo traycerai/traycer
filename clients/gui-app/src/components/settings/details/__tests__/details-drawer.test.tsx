@@ -171,13 +171,9 @@ describe("the drawer's reader scopes", () => {
     // could not carry this case's host status.
     openDrawer(harness, { kind: "host_settings", key: "k-1" }, "Settings");
 
-    expect(
-      await screen.findByRole("button", { name: "Open dev-box" }),
-    ).toBeTruthy();
-    expect(screen.getByRole("tab", { name: "Status" })).toBeTruthy();
-    expect(
-      screen.getByRole("tab", { name: "Export diagnostics" }),
-    ).toBeTruthy();
+    await screen.findByRole("button", { name: "Open dev-box" });
+    screen.getByRole("tab", { name: "Status" });
+    screen.getByRole("tab", { name: "Export diagnostics" });
     expect(screen.queryByRole("tab", { name: "History" })).toBeNull();
   });
 
@@ -205,8 +201,8 @@ describe("the drawer's reader scopes", () => {
     expect(
       screen.getByText("Your changes and their current status."),
     ).toBeTruthy();
-    expect(screen.getByText("set · applied")).toBeTruthy();
-    expect(screen.getByText(`Me · ${formatted(AT)}`)).toBeTruthy();
+    screen.getByText("set · applied");
+    screen.getByText(`Me · ${formatted(AT)}`);
   });
 
   it("shows the full history with no scope note, newest status as the change line", async () => {
@@ -238,8 +234,8 @@ describe("the drawer's reader scopes", () => {
     await user.click(screen.getByRole("tab", { name: "History" }));
 
     expect(screen.queryByText(/Your changes/)).toBeNull();
-    expect(screen.getByText("sync · applied")).toBeTruthy();
-    expect(screen.getByText(`Traycer · ${formatted(AT - DAY)}`)).toBeTruthy();
+    screen.getByText("sync · applied");
+    screen.getByText(`Traycer · ${formatted(AT - DAY)}`);
   });
 
   it("prints no Unknown or unknown for an actor or a time the app does not have", async () => {
@@ -267,14 +263,12 @@ describe("the drawer's reader scopes", () => {
     });
     openDrawer(harness, { kind: "variable", key: "FOO" }, "FOO");
 
-    expect(await screen.findByText("Applied on 1 host")).toBeTruthy();
-    expect(screen.getByText(`Last change ${formatted(AT)}`)).toBeTruthy();
-    expect(screen.getByText("Applied")).toBeTruthy();
+    await screen.findByText("Applied on 1 host");
+    screen.getByText(`Last change ${formatted(AT)}`);
+    screen.getByText("Applied");
     expect(document.body.textContent).not.toMatch(/unknown/i);
   });
 
-  // NEW-145-20: the line under "Now" read "windows-test-machine · 15:06" — a
-  // host name and a time with nothing to say which they were.
   it("labels the change line and leaves out a time the app does not have", async () => {
     const harness = mountTeamPage(poolSource("admin"), {
       "environment.history": () =>
@@ -432,7 +426,7 @@ describe("the drawer after a sign-in move", () => {
     await userEvent
       .setup()
       .click(await screen.findByRole("tab", { name: "History" }));
-    expect(await screen.findByText(`Me · ${formatted(AT)}`)).toBeTruthy();
+    await screen.findByText(`Me · ${formatted(AT)}`);
     const historyRequests = harness.cloudRequests.filter((request) =>
       new URL(request.url).pathname.endsWith("/history"),
     );
@@ -482,8 +476,8 @@ describe("the all-secrets drawer", () => {
     );
     openDrawer(harness, { kind: "secret", key: "" }, "Secrets");
 
-    expect(await screen.findByText("Applied on 1 host")).toBeTruthy();
-    expect(screen.getByText("worker")).toBeTruthy();
+    await screen.findByText("Applied on 1 host");
+    screen.getByText("worker");
     expect(screen.queryByText("dev-box")).toBeNull();
   });
 
@@ -566,7 +560,7 @@ describe("the subject's own controls", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(
       "Couldn't load details.Retry",
     );
-    expect(screen.getByTestId("own-controls")).toBeTruthy();
+    screen.getByTestId("own-controls");
   });
 
   it("shows nothing extra when the subject has none", async () => {
@@ -891,7 +885,7 @@ describe("the Secrets header's Details", () => {
     });
     openDrawer(harness, { kind: "secret", key: "sec-cleanup" }, "Secrets");
 
-    expect(await screen.findByText(line)).toBeTruthy();
+    await screen.findByText(line);
   });
 
   it("shows only sandbox status for one removed secret and retries its cleanup", async () => {
@@ -963,12 +957,10 @@ describe("the Secrets header's Details", () => {
       within(row as HTMLElement).getByRole("button", { name: "Details" }),
     );
 
-    expect(
-      await screen.findByText(/worker couldn't delete its copy/),
-    ).toBeTruthy();
-    expect(screen.getByText("Version 2")).toBeTruthy();
-    expect(screen.getByText("Removed from 0 hosts")).toBeTruthy();
-    expect(screen.getByText("worker")).toBeTruthy();
+    await screen.findByText(/worker couldn't delete its copy/);
+    screen.getByText("Version 2");
+    screen.getByText("Removed from 0 hosts");
+    screen.getByText("worker");
     expect(screen.queryByText("dev-box")).toBeNull();
     expect(screen.queryByText("laptop")).toBeNull();
     expect(harness.paramsOf("environment.history")).toContainEqual({
@@ -1033,8 +1025,8 @@ describe("the Secrets header's Details", () => {
       within(row as HTMLElement).getByRole("button", { name: "Details" }),
     );
 
-    expect(await screen.findByText(/Cleanup requested/)).toBeTruthy();
-    expect(screen.getByText("Removed from 0 hosts")).toBeTruthy();
+    await screen.findByText(/Cleanup requested/);
+    screen.getByText("Removed from 0 hosts");
     expect(screen.queryByRole("button", { name: /Open / })).toBeNull();
   });
 
@@ -1082,7 +1074,7 @@ describe("the Secrets header's Details", () => {
     });
     openDrawer(harness, { kind: "secret", key: "sec-recent" }, "RECENT");
 
-    expect(await screen.findByText("Destroyed")).toBeTruthy();
+    await screen.findByText("Destroyed");
     expect(harness.paramsOf("environment.secrets.versions")).toEqual([]);
   });
 
@@ -1157,11 +1149,6 @@ describe("a history-reported unused setting", () => {
   });
 });
 
-/**
- * NEW-154-25: the member subject used to reuse the host-apply summary, so a
- * member's drawer read "No hosts yet" — a host claim about a person. Q3 takes
- * the host out of a pending removal's line.
- */
 describe("a member's Now", () => {
   it("names the role, since when and who changed it, not what hosts did", async () => {
     const harness = mountTeamPage(poolSource("admin"), {
@@ -1185,9 +1172,7 @@ describe("a member's Now", () => {
       "Member details",
     );
 
-    expect(
-      await screen.findByText(`Editor since ${formatted(AT)}, changed by Ada`),
-    ).toBeTruthy();
+    await screen.findByText(`Editor since ${formatted(AT)}, changed by Ada`);
     expect(screen.queryByText("No hosts yet")).toBeNull();
     expect(screen.queryByText("Applied on 1 host")).toBeNull();
     // The summary already carries the time and the actor.
@@ -1212,7 +1197,7 @@ describe("a member's Now", () => {
       "Member details",
     );
 
-    expect(await screen.findByText("Applied on 1 host")).toBeTruthy();
+    await screen.findByText("Applied on 1 host");
     expect(screen.queryByText(/since/)).toBeNull();
   });
 
@@ -1254,7 +1239,7 @@ describe("a member's Now", () => {
     });
     openDrawer(harness, { kind: "member", key: "u-2" }, "Member details");
 
-    expect(await screen.findByText("Removing")).toBeTruthy();
+    await screen.findByText("Removing");
     expect(screen.queryByText(/waiting for/)).toBeNull();
     expect(screen.queryByText("No hosts yet")).toBeNull();
     expect(screen.queryByRole("button", { name: "Open dev-box" })).toBeNull();
@@ -1299,7 +1284,7 @@ describe("a member's Now", () => {
 
     // The delivery summary, as every keyless subject reads, and no claim that
     // a person is on their way out.
-    expect(await screen.findByText("Applied on 1 host")).toBeTruthy();
+    await screen.findByText("Applied on 1 host");
     expect(screen.queryByText("Removing")).toBeNull();
     expect(document.body.textContent).not.toContain("since");
   });
@@ -1399,8 +1384,8 @@ describe("the drawer and a computer with Remote access off", () => {
     });
     openDrawer(harness, { kind: "variable", key: "FOO" }, "FOO");
 
-    expect(await screen.findByText("1 not applied on garage-pc")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Open garage-pc" })).toBeTruthy();
+    await screen.findByText("1 not applied on garage-pc");
+    screen.getByRole("button", { name: "Open garage-pc" });
     expect(
       harness.cloudRequests.filter((request) =>
         new URL(request.url).pathname.endsWith("/hosts"),

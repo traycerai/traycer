@@ -17,7 +17,6 @@ import {
 } from "./table-tools";
 import { FIRST_ROW_INDEX, type TableRows } from "./use-table-rows";
 
-/** Over a table: its search, filter and grouping, with a chip for each tick under them. */
 export function TableRowsTools<Row>(props: {
   readonly table: TableRows<Row>;
   readonly searchLabel: string;
@@ -63,7 +62,6 @@ export function TableRowsTools<Row>(props: {
 
 const NONE_ALWAYS: ReadonlySet<string> = new Set();
 
-/** A table's rows, under their headings while it is grouped, or that none match. */
 export function TableRowsBody<Row>(props: {
   readonly table: TableRows<Row>;
   readonly columns: TableColumns;

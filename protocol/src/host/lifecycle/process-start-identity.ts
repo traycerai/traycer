@@ -16,11 +16,7 @@
  * positively wrong* answer: "this pid was recycled onto an unrelated
  * process".
  *
- * That was not a theoretical risk. It is the mechanism behind
- * traycerai/traycer#740, where the same false verdict simultaneously made a
- * host answering a WebSocket handshake in 8ms report as unreachable AND
- * dropped the "never auto-restart a host whose process still exists" guard
- * that exists to stop exactly that outcome.
+ * A false mismatch can bypass the guard against restarting a live host.
  *
  * ### The rule
  *
@@ -35,11 +31,7 @@
  * | macOS | `p_starttime` as printed by `ps -o lstart=` | a `timeval` stored at fork, only ever formatted |
  * | Windows | process `CreationTime` | a FILETIME stored at creation, only ever formatted |
  *
- * macOS and Windows record an absolute realtime instant, which sounds like it
- * should drift - it does not, because it is *stored*, not re-derived. A clock
- * step changes what "now" means; it does not rewrite a value already written
- * down. Linux records a boot-relative tick count, which needs the boot id to
- * stay comparable across a reboot.
+ * Linux tick counts restart at boot, so comparisons need the boot id.
  *
  * ### Why the format lives in the protocol package
  *
@@ -62,8 +54,7 @@
  * {@link compareProcessStartIdentity} (or {@link compareObservedProcessStart})
  * and never parse the payload - its shape is a per-platform implementation
  * detail that may change, and the only question anyone is entitled to ask of
- * it is whether two tokens are the same process. The one parse, of a Windows
- * token for a denied read, lives in this module beside the format.
+ * it is whether two tokens refer to the same process.
  */
 export type ProcessStartIdentity = string;
 
@@ -217,25 +208,10 @@ export function compareProcessStartIdentity(
  * Split a token into its platform tag and its **canonical** payload, or
  * `null` if it is not a well-formed token.
  *
- * Validation and comparison have to agree on what "the same token" means, and
- * they did not: {@link isProcessStartIdentity} accepts any payload that
- * *would* normalize to something non-empty, while the comparison was over raw
- * bytes. A writer that stored probe output directly instead of going through
- * `formatToken` therefore produced a token that passed validation yet
- * compared as `"different"` — and `ps -o lstart=` pads single-digit days, so
- * `darwin:Sun Jul  6 12:00:00 2026` and `darwin:Sun Jul 6 12:00:00 2026` are
- * one process differing by one space.
- *
- * `"different"` is the single answer that authorises a caller to treat a live
- * pid as an impostor, so a spurious one is the exact false verdict this
- * module was written to eliminate — reintroduced through the back door by
- * formatting rather than by the clock. Normalizing here closes it for every
- * writer, present and future, instead of relying on each one remembering to
- * call `formatToken`.
- *
- * The tag is compared separately and never normalized into the payload: tags
- * that disagree mean a record has travelled between machines, which is a
- * reason to know less, not to conclude a pid was recycled.
+ * Normalize payloads for both validation and comparison. Otherwise padding
+ * from `ps -o lstart=` can make a live process appear to have reused a pid.
+ * Keep platform tags exact. Mismatched tags imply an unknown identity,
+ * never evidence of pid reuse.
  */
 function splitToken(
   value: ProcessStartIdentity,
@@ -353,15 +329,7 @@ export function parseWindowsDeniedReadFallbackOutput(
  * to the local fields and printed as the offset, so subtracting the text's own
  * offset recovers the exact UTC instant - across a DST change too, and
  * whichever bias WMI chose, since the fields and the offset were produced
- * together. Measured on Windows Server in the New Zealand zone, across its
- * 2026-09-27 change (review round 1): `Get-WmiObject` printed every process at
- * the zone's STANDARD bias, daylight time in force or not, so a process born
- * in daylight time reads as a local time the zone skips; `ToDmtfDateTime` over
- * the CIM `DateTime` printed the daylight bias for the same process. Both
- * parse here to the one instant, and so does the converted `DateTime`'s
- * `ToUniversalTime()`: the converted value is not an hour off either. The raw
- * text is read because it needs no local-time conversion on either side, not
- * because a conversion would be wrong.
+ * together. Reading raw text avoids a local-time conversion.
  */
 export function parseWindowsWmiCreationDate(dmtf: string): number | null {
   const match =

@@ -14,8 +14,6 @@ describe("deriveCollabUser", () => {
   });
 
   it("picks different colors for different stable ids (in the usual case)", () => {
-    // Two unrelated identities - the palette has 12 buckets so a
-    // collision is possible but vanishingly unlikely on this pair.
     const alice = deriveCollabUser({
       userName: "Alice",
       email: "alice@example.com",

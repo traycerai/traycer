@@ -17,6 +17,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { toast } from "sonner";
 import userEvent from "@testing-library/user-event";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
@@ -30,7 +31,7 @@ import {
 } from "@/stores/epics/new-conversation-modal-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useNewConversationModalOpenStore } from "@/stores/epics/new-conversation-modal-open-store";
-import type { CanvasBox } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
 import { useAnchoredDraftStore } from "@/stores/comments/anchored-draft-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { CanvasEditingOverlay } from "../canvas-editing-overlay";
@@ -46,10 +47,12 @@ import {
   BOARD_PATH,
   disposeBridges,
   pendingSaves,
+  canvasCommentView,
   canvasElement,
   quotedSelection,
   realBridge,
   registryServing,
+  LOSSES_OF_THE_RIGHT_TO_WRITE,
 } from "./canvas-edit-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
@@ -57,7 +60,10 @@ import {
   chatProjection,
   coolAllEpics,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
-import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
+import {
+  EpicSessionContext,
+  getOpenEpicRegistry,
+} from "@/lib/registries/epic-session-registry";
 import { useLastFocusedChatStore } from "@/stores/chat/last-focused-chat-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -86,7 +92,7 @@ interface AttachInput {
 }
 interface Outside {
   readonly attach: Mock<
-    (input: AttachInput) => Promise<CanvasAnnotationRecord>
+    (input: AttachInput) => Promise<CanvasAnnotationRecord | null>
   >;
   readonly reveal: Mock<(chatId: string) => void>;
   readonly source: { current: { kind: "text"; text: string } | null };
@@ -142,16 +148,28 @@ let stage: HTMLElement | null = null;
 /** What the mounted overlay reads its board and the canvas view from. */
 let registry = new CanvasFrameRegistry();
 
-/** The main part of the button, which names the one bot the task holds. */
 const SEND_TO_CHAT_ONE = { name: /^Send to\s*Chat one$/ };
 const CHOOSE_WHO = { name: "Choose who to send to" };
 
-/** A task holding one bot, the recipient every pick below names. */
 const CHAT_ONE: ChatProjection = chatProjection("chat-1", {
   chatKind: "bot",
   title: "Chat one",
   hostId: SCOPE.hostId,
 });
+
+/** The app's client for the mounted overlay. */
+let queryClient = new QueryClient();
+
+/** A canvas view on `page`, for a canvas that places the board on its first. */
+function viewOfPage(page: string) {
+  return {
+    ...canvasCommentView(false, () => undefined, []),
+    page,
+    placedBoards: new Map([
+      [BOARD_PATH, { page: "first", frame: { x: 0, y: 0, w: 1, h: 1 } }],
+    ]),
+  };
+}
 
 function mountOverlay() {
   return mountOverlayOver([CHAT_ONE]);
@@ -208,13 +226,12 @@ function mountOverlayOver(chats: ReadonlyArray<ChatProjection>) {
       resolveOutsideReference: () => null,
     },
   });
+  queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
   render(
     <EpicSessionContext.Provider value={task}>
-      <QueryClientProvider
-        client={
-          new QueryClient({ defaultOptions: { queries: { retry: false } } })
-        }
-      >
+      <QueryClientProvider client={queryClient}>
         <CanvasEditingOverlay
           scope={SCOPE}
           tileId="canvas-tile-1"
@@ -488,6 +505,7 @@ describe("a change that only the registry tells", () => {
         scope={SCOPE}
         boardPath={BOARD_PATH}
         registry={registry}
+        revisions={new LiveBoardRevisions(registry)}
         hideAction
         pointerInPage={false}
         onPick={() => undefined}
@@ -520,6 +538,15 @@ describe("attaching a selected range to a chat", () => {
     await waitFor(() => {
       expect(outside.reveal).toHaveBeenCalledWith("chat-1");
       expect(screen.queryByRole("menuitem", { name: "Chat one" })).toBeNull();
+    });
+  }
+  /** Puts each card in its chat's draft, where the app looks for one unsent. */
+  function attachIntoDrafts(): void {
+    outside.attach.mockImplementation((input) => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return Promise.resolve(input.record);
     });
   }
   function attachedRecord(): CanvasAnnotationRecord {
@@ -571,12 +598,7 @@ describe("attaching a selected range to a chat", () => {
     // The attached card lives in the chat's composer draft; the bar remembers
     // it so a second send moves the card instead of adding another. Working in
     // the draft box (a press outside the bar) must not make the bar forget.
-    outside.attach.mockImplementation((input) => {
-      useComposerDraftStore
-        .getState()
-        .addBrowserAnnotation(input.address, input.record);
-      return Promise.resolve(input.record);
-    });
+    attachIntoDrafts();
     mountOverlay();
     select(LITERAL);
     await screen.findByRole("button", SEND_TO_CHAT_ONE);
@@ -616,6 +638,24 @@ describe("attaching a selected range to a chat", () => {
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat("chat-1"))]
         ?.browserAnnotations,
     ).toHaveLength(1);
+  });
+
+  // The bar is only hidden meanwhile: it alone knows where the card went.
+  it("still knows where it sent the card once the board has gone off show and come back", async () => {
+    attachIntoDrafts();
+    mountOverlay();
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    await addToChat();
+
+    act(() => registry.setView(viewOfPage("second")));
+    act(() => registry.setView(viewOfPage("first")));
+    await chooseChatOneFromList();
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenCalledTimes(2);
+    });
+    expect(outside.attach).toHaveBeenCalledOnce();
   });
 
   it("screenshots the window only once the list is gone and the selection chrome is hidden", async () => {
@@ -869,6 +909,30 @@ describe("the selection bar and its keyboard", () => {
     expect(useCanvasSelectionStore.getState().selection?.textRange).toBeNull();
   });
 
+  it("selects nothing where Shift+Enter is answered after the board has gone off show", async () => {
+    const bridge = mountOverlay();
+    let answer: (element: CanvasElement) => void = () => undefined;
+    vi.spyOn(bridge, "literalAncestor").mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    select(LITERAL);
+    await screen.findByRole("button", SEND_TO_CHAT_ONE);
+    fireEvent.keyDown(shield(), { key: "Enter", shiftKey: true });
+    // As with the canvas turned to another of its pages.
+    act(() => registry.setView(viewOfPage("second")));
+
+    await act(() => {
+      answer(SECTION);
+      return Promise.resolve();
+    });
+
+    expect(useCanvasSelectionStore.getState().selection?.element.tid).toBe(
+      LITERAL.element.tid,
+    );
+  });
+
   it("clears the selection when the ancestor is the page body", async () => {
     const bridge = mountOverlay();
     vi.spyOn(bridge, "literalAncestor").mockResolvedValue(
@@ -960,5 +1024,165 @@ describe("sending a selected range to a new bot", () => {
     expect(
       screen.getByRole("button", { name: "New bot" }).hasAttribute("disabled"),
     ).toBe(true);
+  });
+});
+
+describe("giving the attached element an id", () => {
+  const WITHOUT_ID = quotedSelection("Hello big world", 6, 9, {
+    tid: null,
+    tagName: "p",
+    marker: 0,
+  });
+  const ASKED = {
+    selection: WITHOUT_ID,
+    edit: { kind: "insert-tid-only" },
+  };
+  const CHAT_TWO = chatProjection("chat-2", {
+    chatKind: "bot",
+    title: "Chat two",
+    hostId: SCOPE.hostId,
+  });
+  const variablesAsked = () => pendingSaves.map((save) => save.variables);
+
+  /** The overlay with the element picked, for a person who may edit it. */
+  function mountForEditor(chats: ReadonlyArray<ChatProjection>): void {
+    mountOverlayOver(chats);
+    const task = getOpenEpicRegistry().peek(SCOPE.epicId);
+    if (task === null) throw new Error("the task is not open");
+    act(() => task.store.setState({ permissionRole: "editor" }));
+    select(WITHOUT_ID);
+  }
+
+  const attachEnded = () =>
+    waitFor(() => {
+      expect(queryClient.isMutating()).toBe(0);
+    });
+
+  async function sendToChatOne(): Promise<void> {
+    await userEvent.click(await screen.findByRole("button", SEND_TO_CHAT_ONE));
+  }
+
+  async function sendToNewBot(): Promise<void> {
+    recordNegotiatedHostManifest(SCOPE.hostId, {
+      "epic.createChat": { major: 1, minor: 5 },
+    });
+    await userEvent.click(await screen.findByRole("button", CHOOSE_WHO));
+    await userEvent.click(screen.getByRole("menuitem", { name: "New bot" }));
+  }
+
+  it("asks for it once the comment is in the chat's input", async () => {
+    mountForEditor([CHAT_ONE]);
+
+    await sendToChatOne();
+    await attachEnded();
+
+    expect(variablesAsked()).toEqual([ASKED]);
+  });
+
+  it("asks for it once the comment is in the new bot's draft", async () => {
+    mountForEditor([CHAT_ONE]);
+
+    await sendToNewBot();
+    await attachEnded();
+
+    expect(readNewConversationAnnotations(SCOPE.epicId)).toHaveLength(1);
+    expect(variablesAsked()).toEqual([ASKED]);
+  });
+
+  it.each([
+    {
+      reason: "the account changed before the comment reached the chat",
+      attach: () => Promise.resolve(null),
+    },
+    {
+      reason: "the picture was refused",
+      attach: () =>
+        Promise.reject(new Error("The selected region could not be attached.")),
+    },
+  ])("asks for none when $reason", async ({ attach }) => {
+    outside.attach.mockImplementation(attach);
+    mountForEditor([CHAT_ONE]);
+
+    await sendToChatOne();
+    await attachEnded();
+
+    expect(outside.attach).toHaveBeenCalledOnce();
+    expect(variablesAsked()).toEqual([]);
+  });
+
+  it.each(LOSSES_OF_THE_RIGHT_TO_WRITE)(
+    "asks for none when $loss while the comment is on its way",
+    async ({ lose }) => {
+      const toasts = [vi.spyOn(toast, "error"), vi.spyOn(toast, "warning")];
+      mountForEditor([CHAT_ONE]);
+      const task = getOpenEpicRegistry().peek(SCOPE.epicId);
+      if (task === null) throw new Error("the task is not open");
+      outside.attach.mockImplementation((input) => {
+        lose(task);
+        return Promise.resolve(input.record);
+      });
+
+      await sendToChatOne();
+      await attachEnded();
+
+      expect(outside.attach).toHaveBeenCalledOnce();
+      expect(variablesAsked()).toEqual([]);
+      for (const shown of toasts) expect(shown).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it("asks for none when the account changed before the comment reached the new bot's draft", async () => {
+    const captureRegion = vi.fn(() => {
+      useAuthStore.getState().setSignedOut();
+      return Promise.resolve(new ArrayBuffer(1));
+    });
+    outside.capture.current = { captureRegion };
+    mountForEditor([CHAT_ONE]);
+
+    await sendToNewBot();
+    await waitFor(() => {
+      expect(captureRegion).toHaveBeenCalledOnce();
+    });
+    await attachEnded();
+
+    expect(readNewConversationAnnotations(SCOPE.epicId)).toEqual([]);
+    expect(variablesAsked()).toEqual([]);
+  });
+
+  it("still moves the same comment to another chat once the element has its id", async () => {
+    outside.attach.mockImplementation((input) => {
+      useComposerDraftStore
+        .getState()
+        .addBrowserAnnotation(input.address, input.record);
+      return Promise.resolve(input.record);
+    });
+    mountForEditor([CHAT_ONE, CHAT_TWO]);
+    await sendToChatOne();
+    await attachEnded();
+    const commentsIn = (chatId: string) =>
+      useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(chatId))]
+        ?.browserAnnotations ?? [];
+    const attached = commentsIn("chat-1");
+    expect(attached).toHaveLength(1);
+
+    // What the edit hook does as the id reaches the file and the page.
+    const store = useCanvasSelectionStore.getState();
+    act(() => {
+      store.updateTid(SCOPE.artifactId, BOARD_PATH, 0, "tid-given");
+      const picked = useCanvasSelectionStore.getState().selection;
+      if (picked === null) throw new Error("nothing is picked");
+      registry.update(BOARD_PATH, { sha256: "sha-with-id" });
+      store.replace(picked, { ...picked, servedSha256: "sha-with-id" });
+    });
+    await userEvent.click(screen.getByRole("button", CHOOSE_WHO));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Chat two" }));
+
+    await waitFor(() => {
+      expect(outside.reveal).toHaveBeenLastCalledWith("chat-2");
+    });
+    expect(commentsIn("chat-1")).toEqual([]);
+    expect(commentsIn("chat-2")).toEqual(attached);
+    expect(outside.attach).toHaveBeenCalledOnce();
   });
 });

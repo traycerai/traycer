@@ -1,11 +1,3 @@
-/**
- * Settings as the modal over a split, on a window wider than a phone with the
- * modal's host mounted. A split restored with an epic on the left and Settings
- * on the right, with the epic focused, drops the pane (the split collapses to
- * the epic) without opening anything, and the Settings the person opens
- * afterwards resets its unsaved Rules edit when it closes. Opening and closing
- * it leaves a split's focused empty pane focused.
- */
 vi.mock("@/components/settings/settings-modal-content", () => ({
   SettingsModalContent: () => <div data-testid="settings-body-probe" />,
 }));
@@ -83,7 +75,7 @@ function buildRouter(initialPath: string) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-route" />,
   });
   return createRouter({
@@ -95,7 +87,6 @@ function buildRouter(initialPath: string) {
 const EMPTY_PANE_RATIO = 0.37;
 const EPIC_FOCUS_QUERY = "?focusedAt=7";
 
-/** An epic on the left of a split whose empty right pane has the focus. */
 function restoreSplitWithAnEmptyFocusedPane(): string {
   const tabId = useEpicCanvasStore.getState().openEpicTab("epic-a", "A");
   const epic = { kind: "epic" as const, id: tabId };

@@ -64,7 +64,6 @@ import {
  */
 const OAUTH_AUTO_POLL_MS = 1_500;
 
-/** The live attempt a waiting panel is rendered from. */
 type LiveAttempt = {
   readonly attemptId: string;
   readonly authorizationUrl: string;
@@ -559,15 +558,8 @@ export function ProviderModelProviderConnectDialog(props: {
     );
   }, [applyResult, attempt, cancelAuth, entry.id, forgetAttempt, providerId]);
 
-  // Three mutually exclusive bodies, resolved as statements rather than nested
-  // ternaries inside the JSX: the surface a live attempt owns is not a variant
-  // of the form, it replaces it.
-  //
-  // The empty case is reachable again, and means something different than it
-  // used to. Synthesis moved host-side, so this file no longer invents a
-  // plain-key choice for a row that arrived without methods - an empty
-  // `choices` now means the HOST offered nothing for this provider, which is
-  // worth saying rather than rendering a picker with no options in it.
+  // The host supplies sign-in methods. Explain an empty list instead
+  // of inventing a key option. A live attempt replaces the form.
   let body: ReactNode;
   if (choices.length === 0) {
     body = (
@@ -626,8 +618,6 @@ export function ProviderModelProviderConnectDialog(props: {
       >
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            {/* The provider's own mark, so the dialog and the row it came from
-             * name the same thing the same way. */}
             <ModelProviderMark
               id={entry.id}
               configDeclaredCustom={entry.configDeclaredCustom}
@@ -810,10 +800,7 @@ function CredentialField(props: {
         font="mono"
         size="sm"
       />
-      {/* No env-var name any more: that came from `credentialKey`, which went
-          with the classifier that decided which providers could be given a key
-          at all. The destination is still worth stating - it is what makes this
-          tab and the provider's own CLI interchangeable. */}
+      {/* Name the destination because the provider's CLI shares it. */}
       <p className="text-ui-xs text-muted-foreground">
         Stored by {props.providerLabel}. It is never shown again.
       </p>
@@ -871,12 +858,10 @@ function PromptField(props: {
  * The code some `auto` flows ask the user to READ off this screen and type into
  * the browser, lifted out of the instructions and given a field of its own.
  *
- * The instructions stay above it verbatim rather than being replaced: they are
- * the provider's own wording for a flow Traycer does not otherwise understand,
- * and this only promotes the one fragment that has to be transcribed. When
- * nothing code-shaped can be lifted (see `extractConfirmationCode`), this
- * renders nothing and the prose is all there is - which is exactly what the
- * panel showed before.
+ * Keep the provider's instructions above the field, subject to redactLogText.
+ * Extract the code from the original text so redaction and truncation cannot
+ * change the value to transcribe. If extractConfirmationCode finds no code,
+ * omit the field.
  */
 function ConfirmationCodeField(props: {
   readonly code: string | null;
@@ -923,11 +908,9 @@ function ConfirmationCodeField(props: {
 }
 
 /**
- * The panel a live OAuth attempt owns.
- *
- * Both arms show the provider's own `instructions` verbatim when it sent any -
- * it is the only honest copy for a flow Traycer does not otherwise understand,
- * and paraphrasing it would invent steps.
+ * Both flows show the provider's instructions after redaction and length
+ * limits. Keep the provider's wording because paraphrasing an unfamiliar
+ * sign-in flow could invent steps.
  */
 function OauthWaitingPanel(props: {
   readonly attempt: LiveAttempt;

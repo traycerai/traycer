@@ -1,13 +1,4 @@
-/**
- * History-navigation core library — the pure logic layer behind in-app
- * back/forward navigation. No UI, no provider mounting, no keybinding wiring;
- * the input surfaces and the prune-lifecycle ticket consume these.
- *
- * The controller surface itself (`getHistoryController`,
- * `PersistentHistoryController`) lives in `@/lib/persistent-history` and is
- * re-exported here so dependents can import the whole feature from
- * `@/lib/history-navigation`.
- */
+/** Pure history navigation helpers and the shared persistent controller. */
 export {
   getHistoryController,
   type PersistentHistoryController,
@@ -21,11 +12,7 @@ export {
   useHistoryNavState,
   type HistoryNavState,
 } from "@/lib/history-navigation/use-history-nav-state";
-export {
-  isHistoryEntryDead,
-  parseEpicTabHref,
-  type ParsedEpicTabHref,
-} from "@/lib/history-navigation/liveness";
+export { isHistoryEntryDead } from "@/lib/history-navigation/liveness";
 export {
   isHistoryEntryEligible,
   findEligibleOffset,

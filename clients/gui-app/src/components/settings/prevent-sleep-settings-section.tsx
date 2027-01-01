@@ -17,14 +17,8 @@ export function PreventSleepSettingsSection(): ReactNode {
       })),
     );
 
-  // The only consumer of this setting is `PreventSleepController`, which holds
-  // an OS power-save blocker through the desktop power bridge -
-  // `resolveDesktopPowerBridge` returns null in the mobile app, so the toggle
-  // would persist a preference nothing can act on and the device would sleep
-  // anyway. Hide it there.
-  //
-  // The row alone, like `VoiceSettingsSection`: the panel draws the Agents
-  // group it sits in, which holds other rows in every shell.
+  // Mobile has no desktop power bridge to honor this preference. Hide
+  // just this row because the Agents group has other settings.
   if (!GENERAL.definitions.preventSleep.availableWhen(availability))
     return null;
 

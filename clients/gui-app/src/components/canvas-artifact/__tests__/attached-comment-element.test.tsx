@@ -54,8 +54,13 @@ vi.mock("@/lib/sandbox/artifact-serving", async (importOriginal) => {
   return spiedArtifactServing(await importOriginal());
 });
 
-const CHANGED = "This element was changed or removed";
-const HIDDEN = "This element is hidden right now";
+/** What the reader is told, and as what kind of notice. */
+const CHANGED = {
+  type: "error",
+  title: "This element was changed or removed",
+};
+const NOT_FOUND = { type: "info", title: "Couldn't find this element" };
+const HIDDEN = { type: "error", title: "This element is hidden right now" };
 /** Where the second paragraph of `BOARD_HTML` starts, and its selector. */
 const OFFSET = BOARD_HTML.indexOf("<p>Two");
 const SELECTOR = "main > p:nth-of-type(2)";
@@ -284,7 +289,9 @@ function notices(): unknown[] {
   return toast
     .getHistory()
     .slice(toastsBefore)
-    .map((shown) => ("title" in shown ? shown.title : null));
+    .map((shown) =>
+      "title" in shown ? { type: shown.type, title: shown.title } : null,
+    );
 }
 
 const selection = () => useCanvasSelectionStore.getState().selection;
@@ -366,6 +373,10 @@ describe("finding the element of an attached comment on its board", () => {
     await pass(page, 100);
 
     expect(page.scrolls()).toEqual([scenario.locator]);
+    // The page watches the sight of one element, the one an open comment is on.
+    expect(page.asked("traycer/canvas/element-box")).toContainEqual(
+      scenario.locator,
+    );
     expect(selection()).toMatchObject({
       artifactId: ARTIFACT_ID,
       boardPath: BOARD,
@@ -396,12 +407,14 @@ describe("finding the element of an attached comment on its board", () => {
   it.each([
     {
       left: "another element with other words at its place",
+      notice: NOT_FOUND,
       drawn: [paragraph({ text: "Other words" })],
       attached: attachedParagraph({}),
       servedSha256: REVISION,
     },
     {
       left: "a row with the same words that changed places with it",
+      notice: NOT_FOUND,
       drawn: [
         paragraph({ marker: BOARD_HTML.indexOf("<p>One") }),
         paragraph({ selector: FIRST_SELECTOR }),
@@ -411,33 +424,45 @@ describe("finding the element of an attached comment on its board", () => {
     },
     {
       left: "an equal row that stands where its deleted row was",
+      notice: NOT_FOUND,
       drawn: [paragraph({})],
       attached: attachedParagraph({}),
       servedSha256: OTHER_REVISION,
     },
     {
       left: "an equal element with another Traycer id at its place",
+      notice: CHANGED,
       drawn: [paragraph({ tid: "bob" })],
       attached: attachedParagraph({ tid: "ada" }),
       servedSha256: REVISION,
     },
     {
       left: "an equal element where the comment's revision is unknown",
+      notice: NOT_FOUND,
       drawn: [paragraph({})],
       attached: attachedParagraph({}),
       servedSha256: null,
     },
     {
       left: "an element only placed under an HTML id, in a changed file",
+      notice: NOT_FOUND,
       drawn: [paragraph({ selector: "#people > p" })],
       attached: attachedParagraph({ selector: "#people > p" }),
       servedSha256: OTHER_REVISION,
     },
     {
       left: "its HTML id on an element with other words, in a changed file",
+      notice: CHANGED,
       drawn: [
         paragraph({ selector: "#two", htmlId: "two", text: "Other words" }),
       ],
+      attached: attachedParagraph({ selector: "#two", elementId: "two" }),
+      servedSha256: OTHER_REVISION,
+    },
+    {
+      left: "an equal element that has lost its HTML id, in a changed file",
+      notice: CHANGED,
+      drawn: [paragraph({})],
       attached: attachedParagraph({ selector: "#two", elementId: "two" }),
       servedSha256: OTHER_REVISION,
     },
@@ -449,22 +474,22 @@ describe("finding the element of an attached comment on its board", () => {
     expect(notices()).toEqual([]);
 
     await pass(page, 600);
-    expect(notices()).toEqual([CHANGED]);
+    expect(notices()).toEqual([scenario.notice]);
 
     await pass(page, 1_500);
-    expect(notices()).toEqual([CHANGED]);
+    expect(notices()).toEqual([scenario.notice]);
     expect(page.scrolls()).toEqual([]);
     expect(selection()).toBeNull();
   });
 
-  it("says an element the page has no box for was changed or removed", async () => {
+  it("says an element the page has no box for can't be found", async () => {
     const { page } = await openBoard([paragraph({})]);
     page.boxesNothing = true;
 
     press(attachedParagraph({}), REVISION);
     await pass(page, 2_500);
 
-    expect(notices()).toEqual([CHANGED]);
+    expect(notices()).toEqual([NOT_FOUND]);
     expect(page.scrolls()).toEqual([]);
     expect(selection()).toBeNull();
   });
@@ -477,13 +502,13 @@ describe("finding the element of an attached comment on its board", () => {
     await pass(page, 800);
     expect(notices()).toEqual([]);
     await pass(page, 1_200);
-    expect(notices()).toEqual([CHANGED]);
+    expect(notices()).toEqual([NOT_FOUND]);
     const tries = page.scrolls().length;
     expect(tries).toBeGreaterThan(1);
 
     await pass(page, 3_000);
     expect(page.scrolls()).toHaveLength(tries);
-    expect(notices()).toEqual([CHANGED]);
+    expect(notices()).toEqual([NOT_FOUND]);
     expect(selection()).toBeNull();
   });
 
@@ -511,7 +536,7 @@ describe("finding the element of an attached comment on its board", () => {
 
       expect(page.scrolls()).toHaveLength(1);
       expect(selection()).toBeNull();
-      expect(notices()).toEqual([CHANGED]);
+      expect(notices()).toEqual([NOT_FOUND]);
     },
   );
 

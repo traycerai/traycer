@@ -27,12 +27,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
  * F11. `withManualRungAnchor` (`rendered-messages.ts`)
  * resolves `manualRungAnchorSegmentId` over the WHOLE turn's segments, so a
  * turn that fails, gets steered, and only then reaches its real terminal error
- * still gets ONE recovery group rather than one per split row. Nothing
- * exercised a turn that actually splits before this file.
- *
- * "Over the whole turn" is a claim about the INPUT, not about running before
- * the split - an earlier version of this comment said the latter and was
- * wrong. `planAssistantTurnRows` splits first and the rows are built;
+ * still gets one recovery group. `planAssistantTurnRows` splits first.
  * `withManualRungAnchor` then runs last, after the completion and run-state
  * passes, and rebuilds the ordered whole-turn segment list from those finished
  * rows with `assistantTurnSegments`. That ordering is why the first assertion
@@ -221,12 +216,8 @@ describe("F11: manualRungAnchorId over a turn that splits", () => {
     // carries the anchor" could just mean the turn never split at all.
     expect(assistantRows).toHaveLength(2);
 
-    // Read WITHOUT `?.` deliberately, and not only to satisfy the linter:
-    // `toHaveLength(2)` above has already failed the test if either row is
-    // missing, so the chain could never short-circuit - and on the first
-    // assertion it was actively harmful, because `undefined?.x` is `undefined`
-    // and would have satisfied `.toBeUndefined()` vacuously for a row that did
-    // not exist. Dropping it converts that silent pass into a failure.
+    // Use direct reads after checking length. Optional chaining could
+    // let a missing row satisfy toBeUndefined.
     const [preSteerRow, postSteerRow] = assistantRows;
     expect(preSteerRow.manualRungAnchorId).toBeUndefined();
     expect(postSteerRow.manualRungAnchorId).toBe("err-terminal");
@@ -238,10 +229,7 @@ describe("F11: manualRungAnchorId over a turn that splits", () => {
     expect(anchored).toHaveLength(1);
   });
 
-  // POSITIVE CONTROL for the fixture above: the SAME turn, steer removed,
-  // still produces exactly one anchor on the terminal error. Without this,
-  // "one anchor" in the split case could also be what a fixture that failed
-  // to actually split gives you by accident.
+  // An unsplit turn also yields one anchor, so verify the split above.
   it("positive control: the same turn with no steer still names exactly one anchor, on the terminal error", () => {
     const assistant = {
       ...assistantMessage("turn-unsplit", 2000),
@@ -256,9 +244,6 @@ describe("F11: manualRungAnchorId over a turn that splits", () => {
       (row) => row.role === "assistant",
     );
     expect(assistantRows).toHaveLength(1);
-    // Same reasoning as the split case: guarded by the length assertion above,
-    // and `noUncheckedIndexedAccess` is off in this workspace, so the index
-    // read is already typed non-nullish.
     expect(assistantRows[0].manualRungAnchorId).toBe("err-terminal-u");
   });
 
@@ -281,15 +266,9 @@ describe("F11: manualRungAnchorId over a turn that splits", () => {
       (row) => row.role === "assistant",
     );
     expect(assistantRows).toHaveLength(1);
-    // Same reasoning as the positive control above: guarded by the length
-    // assertion, and `noUncheckedIndexedAccess` is off in this workspace.
+    // Length guards the direct read.
     //
-    // Falsification: delete the
-    // `if (segment.code === QUEUE_PAUSED_AFTER_ERROR_CODE) continue;` guard in
-    // `manualRungAnchorSegmentId` and this must go red - with the guard gone,
-    // the queue-paused block becomes eligible as `lastCandidate` too, and
-    // being LAST in iteration order it would win, landing the anchor on
-    // "err-queue-paused-only" instead.
+    // The final queue-paused error must not displace the earlier anchor.
     expect(assistantRows[0].manualRungAnchorId).toBe("err-pre-only");
     expect(assistantRows[0].manualRungAnchorId).not.toBe(
       "err-queue-paused-only",
@@ -474,7 +453,6 @@ describe("routingSettledNoticeId projection", () => {
         },
       ],
     });
-    // Precondition: the fixture actually split into two rows.
     expect(rows).toHaveLength(2);
     const [hopOne, hopTwo] = rows;
     expect(hopOne.manualRungAnchorId).toBeUndefined();
@@ -617,16 +595,8 @@ vi.mock("@/components/chat/fallback/open-fallback-settings", () => ({
   useOpenFallbackSettings: () => () => undefined,
 }));
 
-/**
- * `useFallbackModelLabels` alone, kept real everywhere else in the module - see
- * `chat-messages-fallback.test.tsx`'s copy of this double for the argument.
- *
- * This file is about WHERE the recovery group anchors, not about what it says:
- * it counts Retry buttons and asserts nothing on a model string. The double is
- * here only so the real resolver's TanStack queries do not demand a
- * `QueryClientProvider` this suite has no other use for, so a pass-through is
- * the whole of it.
- */
+// Anchor tests count Retry buttons. Stub model labels to avoid queries
+// that would need a QueryClientProvider.
 vi.mock(
   "@/components/chat/fallback/fallback-identity",
   async (importOriginal) => {
@@ -712,13 +682,7 @@ describe("F11: exactly one recovery group reaches the document for a split turn"
       </>,
     );
 
-    // Falsification: change `withManualRungAnchor`
-    // to stamp `manualRungAnchorSegmentId(row.segments)` on EACH assistant row
-    // instead of resolving over `assistantTurnSegments(rows)` first. Predicted:
-    // TWO rows carry an anchor (the pre-steer row picks its own last
-    // candidate, `err-pre`), and this becomes `toHaveLength(2)`. If it does
-    // NOT redden, the fixture above did not actually split - re-check
-    // `assistantRows.length` before trusting this arm.
+    // Per-row anchors would give both halves of the split turn a Retry.
     expect(screen.getAllByRole("button", { name: "Retry" })).toHaveLength(1);
   });
 });
@@ -848,7 +812,6 @@ describe("the settled routing card, mounted", () => {
         },
       ],
     });
-    // Precondition: two rows, one per turn.
     expect(rows).toHaveLength(2);
     const { container } = renderMounted(
       <>
@@ -976,9 +939,7 @@ describe("the settled routing card, mounted", () => {
 
       expect(screen.queryByTestId("routing-settled-card")).toBeNull();
       expect(screen.queryByTestId("routing-receipt")).toBeNull();
-      // The notice's own row...
       expect(screen.getByText(SETTLED_TITLE)).toBeTruthy();
-      // ...and the plain error card, its message and its Retry.
       const errorCard = container.querySelector("[data-failure-presentation]");
       expect(errorCard).not.toBeNull();
       expect(

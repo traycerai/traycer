@@ -1,3 +1,4 @@
+import type { SubscribeWriteObserver } from "@traycer/protocol/host-transport/remote/stream-codec";
 import {
   ChatRecordTransfer,
   type RecordStreamFrame,
@@ -64,6 +65,7 @@ import {
   supportsAutoPermissionMode,
   supportsInterviewSettlementActions,
   type ProjectedChatSubscribeClientFrame,
+  chatSubscribeSupportsEditComments,
   chatSubscribeSupportsSendCheck,
   chatSubscribeSupportsSecretSaved,
 } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
@@ -92,7 +94,7 @@ const recordKinds: ReadonlySet<string> = new Set<
 ]);
 
 /**
- * Typed handlers for a `chat.subscribe@1.1` session. The GUI chat store binds
+ * Typed handlers for a `chat.subscribe` session. The GUI chat store binds
  * these directly into Zustand so raw stream envelopes do not leak into React.
  */
 export interface ChatStreamCallbacks {
@@ -318,12 +320,8 @@ export interface ChatStreamCallbacks {
 
   // ─── The windowed line (`chat.subscribe@1.8`) ─────────────────────────────
   //
-  // REQUIRED, not optional, and that is the point. These fire only on a
-  // negotiated windowed line - so while `chatSubscribeV18` sat unregistered, a
-  // consumer that omitted them would have compiled fine and then, the day the
-  // line went live (it now is), silently dropped every hydration response and
-  // rendered a chat that never fills in. A required member turns that into a
-  // compile error at the one moment it is still cheap to fix.
+  // Require these callbacks so missing windowed hydration handlers fail at
+  // compile time instead of silently leaving a chat empty.
 
   /**
    * The BOUNDED snapshot. A different shape from `onSnapshot`'s, not a variant
@@ -534,6 +532,7 @@ export interface ChatStreamOpenExpectation {
  * not at all.
  */
 export type ChatStreamClientOptions = {
+  readonly onSubscribeWritten?: SubscribeWriteObserver | undefined;
   readonly wsStreamClient: IStreamClient<HostStreamRpcRegistry>;
   readonly epicId: string;
   readonly chatId: string;
@@ -646,6 +645,8 @@ export class ChatStreamClient {
         expected: expectation.expected,
       };
     };
+    if (options.onSubscribeWritten)
+      paramsProvider.onSubscribeWritten = options.onSubscribeWritten;
     const { pinned } = expectation;
     this.session = openChatSubscribeSession(
       options.wsStreamClient,
@@ -736,13 +737,8 @@ export class ChatStreamClient {
    * `TerminalStreamClient`'s per-frame version read.
    */
   sameTurnSteeringProtocolSupported(): boolean {
-    // THIS session's negotiated version, not the client-wide one. Every open
-    // chat tab is its own `chat.subscribe` session, and the client-wide
-    // accessor reports whichever of them reconciliation reached first - so a
-    // tab talking to a <=1.4 host could be told steering is supported because a
-    // sibling tab negotiated 1.5. That gates a SEND, not a parse: the message
-    // would be injected into a host that predates the ordering policy, which is
-    // the exact failure this guard exists to prevent.
+    // The client-wide accessor may report a sibling tab's 1.5 handshake.
+    // That could send steering to a <=1.4 host that lacks the ordering rule.
     const version = this.session.getNegotiatedSchemaVersion();
     return version !== null && version.major === 1 && version.minor >= 5;
   }
@@ -870,13 +866,18 @@ export class ChatStreamClient {
    * every host that has ever connected, and a gate built on it would read
    * "cannot carry auto" everywhere, including on hosts that carry it fine.
    *
-   * It is also per-SESSION and not per-host, for the reason
-   * {@link sameTurnSteeringProtocolSupported} gives: every open chat tab
-   * negotiates its own line, so there is no host-wide answer to read even in
-   * principle.
+   * Tabs can negotiate different versions. See
+   * {@link sameTurnSteeringProtocolSupported}.
    */
   autoPermissionModeProtocolSupported(): boolean {
     return supportsAutoPermissionMode(
+      this.session.getNegotiatedSchemaVersion(),
+    );
+  }
+
+  /** Whether an edit sent on THIS session may keep the message's comments. */
+  editCommentsProtocolSupported(): boolean {
+    return chatSubscribeSupportsEditComments(
       this.session.getNegotiatedSchemaVersion(),
     );
   }
@@ -889,9 +890,8 @@ export class ChatStreamClient {
    * Whether THIS session's negotiated line publishes why its queue is paused
    * (`queue.pausedReason`, `chat.subscribe@1.18`).
    *
-   * Asked of the session for the reason {@link autoPermissionModeProtocolSupported}
-   * gives: `chat.subscribe` is a stream method, so the unary manifest cannot
-   * answer it. A host on an older line still writes the transcript's
+   * Read the session version because the unary manifest cannot answer for
+   * this stream. A host on an older line still writes the transcript's
    * queue-pause notice and sends no reason, so the notice is the only place
    * that line's user learns why the queue stopped - which is what the answer
    * decides.
@@ -1034,17 +1034,9 @@ export class ChatStreamClient {
    * its shape, so a legacy snapshot fails the windowed parse and a windowed
    * one fails the legacy parse. Guessing wrong silently drops every snapshot.
    *
-   * `>= 8` mirrors the host's `chatSubscribeSupportsWindowedTranscript` rather
-   * than pinning `1.8` exactly, so the two sides state one rule. Note it can
-   * only ever be true AT `1.8` in this build - negotiation picks the highest
-   * minor both peers know, and this client knows no higher - so a future `1.9`
-   * with its own union must revisit the parse below, not just this predicate.
-   *
-   * The bound was `>= 7` while this line was drafted as `1.7`. `1.7` shipped as
-   * the interview-settlement line instead - a FULL-snapshot line - so leaving
-   * the bound where it was would route every live snapshot into the windowed
-   * union, where it fails to parse and is dropped in silence. A renumber moves
-   * this predicate, not only the contract.
+   * 1.8 is the first windowed minor, matching the host's
+   * `chatSubscribeSupportsWindowedTranscript`. If the union changes, revisit
+   * both this threshold and the parser. 1.7 still uses full snapshots.
    */
   private isOnWindowedLine(): boolean {
     const version = this.session.getNegotiatedSchemaVersion();
@@ -1057,8 +1049,7 @@ export class ChatStreamClient {
    * The shared frames (`blockDelta`, `turnStateChanged`, the approval and
    * restore families, …) reach the SAME callbacks the legacy line uses,
    * because they are the same schemas - `chatSubscribeSharedServerFrameSchemas`
-   * builds both unions' members. Only the five transcript frames are new, and
-   * only the `snapshot` differs in shape between the lines.
+   * builds both unions' members. The `snapshot` shape differs by line.
    */
   private handleWindowedFrame(envelope: StreamFrameEnvelope): void {
     const parsed =
@@ -1449,14 +1440,9 @@ export class ChatStreamClient {
       // history arrays are checked structurally - same trust domain as the
       // blockDelta frames that stream the identical content.
       //
-      // FULL-SNAPSHOT-LINE ONLY: the deep schemas' compatibility defaults
-      // (`imageResolutions: []`, `serviceTier: null`, ...) are what
-      // up-convert a down-negotiated host's pre-image messages; the
-      // structural check skips them, so a 1.6 snapshot taken shallow would
-      // hand the GUI assistant messages missing fields it types as present
-      // (`imageResolutions.map` throws). Down-negotiated hosts predate
-      // full-chat-on-subscribe, so their snapshots are the small ones the
-      // deep parse below always handled.
+      // Pre-1.6 snapshots must fall through both shallow paths to get deep
+      // defaults like `imageResolutions: []` and `serviceTier: null`. Without
+      // them the GUI can throw on `imageResolutions.map`.
       const shallow =
         chatSubscribeSnapshotServerFrameShallowSchema.safeParse(envelope);
       if (shallow.success) {
@@ -1518,10 +1504,6 @@ export class ChatStreamClient {
       // `messageAccepted` has an arm too, but defensively: its `message` binds
       // `userMessageSchema`, so a parsed frame cannot hold an assistant
       // message with interview blocks.
-      //
-      // That set was DERIVED from the outbound projector's case list rather
-      // than recalled - see the function's own comment, which also says why
-      // that is a heuristic and not a completeness proof.
       normalizeV16InterviewFieldsInFrame(frame);
     }
     switch (frame.kind) {
@@ -1654,8 +1636,7 @@ export class ChatStreamClient {
       default: {
         // Adding a new ChatSubscribeServerFrame kind to the schema without wiring it
         // here is a compile-time error rather than a silent no-op that leaves
-        // the renderer stale with no diagnostic. `heldUpdatesChanged` was added
-        // without this arm present, so nothing would have caught the omission.
+        // the renderer stale with no diagnostic.
         const _exhaustive: never = frame;
         void _exhaustive;
         return;

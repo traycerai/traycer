@@ -242,9 +242,7 @@ const ARTIFACT_KIND_HOVER_CLASSES: Readonly<
 };
 
 /**
- * Operation glyph ported from the old VS Code webview
- * `operation-status-indicator`: create→`+` (green), update→dot (amber),
- * delete→`−` (red). A fixed 20px badge - an inherently-sized chrome element,
+ * The operation badge has its own intrinsic size (`size-5`),
  * so the literal `size-*` is intentional (not a layout surface).
  */
 function ArtifactOperationBadge(props: {
@@ -966,13 +964,9 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
     hasHost: true,
   });
 
-  // Drag source (mirrors the sidebar): the card opens its artifact in the
-  // canvas. Identity is present only when a host is bound (`activeHostId`);
-  // `enabled` reuses the `canOpen` gate (live artifact + host + not deleted).
-  // The surrounding Epic surface supplies the exact owning view tab; the
-  // shared hook owns the occurrence-unique drag id (C3) and identity payload. The card
-  // attaches `setNodeRef` + `listeners` to the whole header row (no
-  // `attributes`).
+  // Share the open gate. The Epic surface supplies the owning view tab and
+  // the hook supplies the occurrence-unique drag id and payload. Bind only
+  // `setNodeRef` and the pointer listeners to the whole header.
   const {
     isDraggable: canDrag,
     setNodeRef: dragRef,
@@ -991,7 +985,6 @@ function ArtifactCardSegmentContent(props: MarkdownArtifactCardSegmentProps) {
   });
 
   const openArtifact = (event: MouseEvent<HTMLButtonElement>): void => {
-    // Re-check the raw conditions so the host id narrows to a non-null string.
     if (isDeleted || live === null) return;
     openTile(
       {

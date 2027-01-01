@@ -74,6 +74,16 @@ import {
 } from "./a2a-review-dialog-fixture";
 
 // The host, the environment list and the window's width the desk reads are the fixture's.
+// These cases exercise a known personal computer's RPC responses. A failed
+// lookup followed by a team refusal uses the separate sign-in fallback.
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({
+    data: { hosts: [{ hostId: HOST_ID, owner: { kind: "user", id: VIEWER } }] },
+    isLoading: false,
+    isError: false,
+  }),
+}));
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", async () => {
   const state = await import("./a2a-review-dialog-state");
   return { useHostClientForHostId: () => state.hostClient.current };
@@ -688,25 +698,33 @@ describe("A2aReviewQueueDialogHost", () => {
   });
 
   describe("the states in place of the desk", () => {
-    it.each([
-      ["not_admin", "You're not an admin of this environment."],
-      [
-        "not_personal_host",
-        "This is a team computer. Open the queue on your own computer to review messages.",
-      ],
-    ] as const)(
-      "answers a %s refusal of the list with its copy and no actions",
-      async (reason, copy) => {
-        resetQueue([reviewSummary("r1", {})]);
-        queue.list = () => ({ status: "refused", reason });
-        installHost(queue);
-        openQueue();
+    it("answers a not_admin refusal of the list with its copy and no actions", async () => {
+      resetQueue([reviewSummary("r1", {})]);
+      queue.list = () => ({ status: "refused", reason: "not_admin" });
+      installHost(queue);
+      openQueue();
 
-        expect(await screen.findByText(copy)).toBeTruthy();
-        expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
-        expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
-      },
-    );
+      expect(
+        await screen.findByText(
+          "You're not an admin or editor of this environment.",
+        ),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
+      expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
+    });
+
+    it("shows the computer refusal without asking the reviewer to move", async () => {
+      resetQueue([reviewSummary("r1", {})]);
+      queue.list = () => ({ status: "refused", reason: "not_personal_host" });
+      installHost(queue);
+      openQueue();
+
+      expect(
+        await screen.findByText("This computer can’t review messages for you."),
+      ).toBeTruthy();
+      expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
+      expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
+    });
 
     it("drops the desk for the not-admin copy when a decision is refused", async () => {
       await openDeskAndRead(three());
@@ -717,7 +735,7 @@ describe("A2aReviewQueueDialogHost", () => {
       await flush();
 
       expect(
-        screen.getByText("You're not an admin of this environment."),
+        screen.getByText("You're not an admin or editor of this environment."),
       ).toBeTruthy();
       expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
       expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
@@ -869,7 +887,9 @@ describe("every opening reads the queue afresh", () => {
     });
 
     expect(
-      await screen.findByText("You're not an admin of this environment."),
+      await screen.findByText(
+        "You're not an admin or editor of this environment.",
+      ),
     ).toBeTruthy();
     expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
     expect(dialogText()).not.toContain("FIRST-OPENING-BODY");

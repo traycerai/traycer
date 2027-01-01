@@ -113,19 +113,9 @@ export function selectUnaryPeerVersion(
 }
 
 /**
- * Whether a connection's advertised version for the required method clears the
- * floor. `undefined` - the host does not advertise the method at all - does
- * not, and neither does a different major: a major is a break, so "higher"
- * across one is not the same capability.
- *
- * A host whose canonical entry sits on a HIGHER major also fails, and that is
- * fail-closed rather than a gap. Such a peer may still serve the caller's
- * major through the same-major downgrade, but its manifest entry carries only
- * the canonical `{ major, minor }` - the minor it would serve on the older
- * major is not in it - so there is no evidence here that the floor is met, and
- * a floor exists precisely because guessing is what went wrong.
- *
- * Shared by both transports so the local and remote answers cannot drift.
+ * Both transports require evidence of the same major and at least the
+ * requested minor. An absent entry fails. Even a higher canonical major
+ * cannot show which minor a downgrade to the required major would serve.
  */
 export function negotiatedVersionMeetsRequirement(
   negotiated: SchemaVersion | undefined,
@@ -266,15 +256,10 @@ export class HostRpcError extends Error {
 }
 
 /**
- * A pre-send refusal: this connection's handshake does not meet the floor the
- * caller attached to the request.
- *
- * Extends `HostRpcError` so it is non-retryable by construction - the retrying
- * messenger only retries `RetryableTransportError`, and retrying is exactly
- * wrong here, since a redial reaches the same downgraded host. Callers that
- * have their own copy for this condition (`epic.listTasks`' withdrawn-verdict
- * error, the composer's inline create refusal) catch this specific type rather
- * than matching on `code`, which several unrelated paths also produce.
+ * Refuse before sending when the handshake misses the requested floor.
+ * A retry may reach the same incompatible host, so this `HostRpcError`
+ * is non-retryable. Catch the class for method-specific messages because
+ * other failures share its code.
  */
 export class HostMethodVersionUnsatisfiedError extends HostRpcError {
   readonly requirement: RequiredHostMethodVersion;
@@ -384,17 +369,11 @@ export class IdempotencyKeyUnsupportedError extends HostTransportFailureError {
 
 export class RetryableTransportError extends HostTransportFailureError {
   /**
-   * This retryability was earned by a NEGOTIATED KEY rather than by proof that
-   * nothing was dispatched.
-   *
-   * The two grounds are not interchangeable and the difference decides what a
-   * retry is allowed to do. A pre-dispatch failure is safe to replay however
-   * the next connection is configured, because the host never saw the call. A
-   * post-send failure is safe only for as long as the host is deduplicating
-   * the key - so a replay of one must itself be keyed, which is what
-   * `HostRequestOptions.replayMustBeKeyed` carries into the next attempt.
-   *
-   * Defaulted nowhere: every construction states its ground, because a
+   * True when replay depends on negotiated key deduplication. Once true,
+   * `HostRequestOptions.replayMustBeKeyed` must stay set for the episode.
+   * A pre-send failure or a shutdown refusal before method entry does
+   * not by itself require a key, but neither clears an earlier requirement.
+   * Every construction must state its grounds because
    * `false` assumed by omission would silently license exactly the unkeyed
    * replay this field exists to prevent.
    */
@@ -417,15 +396,9 @@ export class RetryableTransportError extends HostTransportFailureError {
 
 export class HostRequestAbortedError extends HostTransportFailureError {
   /**
-   * Whether the request may already have reached the host before its
-   * authority was aborted: the frame had been sent on this connection, or an
-   * earlier attempt of the same retry episode was sent and its answer lost.
-   * An abort stops the caller from WAITING for the answer; it does not recall
-   * a request the host may already be running, so a caller that reports
-   * outcomes must not read a dispatched abort as "nothing happened".
-   *
-   * Stated at every construction, never defaulted, for the reason
-   * `RetryableTransportError.replaySafetyFromKey` gives.
+   * Always specify whether this attempt was sent or an earlier one in the
+   * episode lost its reply after dispatch. Abort stops waiting but cannot
+   * recall work the host may already be running.
    */
   readonly mayHaveDispatched: boolean;
 
@@ -472,11 +445,8 @@ export function markUpdateRestartRefusedBeforeEntry<
 }
 
 /**
- * Records that `error` ended a request that had already been sent, for the
- * failure shapes whose class alone cannot say so: a session that closes or
- * goes terminally fatal with the request pending, a corrupt or undecodable
- * answer, a per-stream fatal after the request. Each arrives as a plain
- * `HostRpcError`, the same class a host refusal arrives as.
+ * Mark failures after dispatch, including a pending close, fatal stream
+ * failure or unreadable answer. They can share a class with host refusals.
  */
 export function markMayHaveReachedHost(error: HostRpcError): void {
   reachedHostFailures.add(error);
@@ -509,26 +479,16 @@ export function markNeverSent(error: HostRpcError): void {
 }
 
 /**
- * Whether the request this failure ended may have reached the host, so the
- * host may have run it: a caller reporting the outcome of a non-idempotent
- * request must not say it was not done.
+ * A true result means the host may have run the request. Never report
+ * non-execution for a non-idempotent call after uncertain dispatch.
+ * This includes failures marked by markMayHaveReachedHost, dispatched
+ * aborts, dropped keyed sends and unattested transport failures, even
+ * from an earlier attempt.
  *
- * True for a failure marked by {@link markMayHaveReachedHost}, an abort after
- * dispatch, a keyed request dropped after it was sent, and a transport failure
- * nothing attested (the ambiguous post-send drop, and every retry episode
- * whose earlier attempt was sent). It leans true wherever the transport cannot
- * attest either way.
- *
- * False means one of two things, and the second is not "did not run": the
- * transport attests the request never reached the host (a pre-send abort, an
- * unkeyed retryable failure, a failure the host attested, a refusal from
- * {@link transportFailureBeforeSend}, a failure marked by
- * {@link markNeverSent}), or the host answered with its own
- * error envelope. A host error can follow the method's run (a partial
- * failure, a result rejected after the resolver completed, a response too
- * large to send), and whether one did is the method's contract, judged by
- * the caller from the error's code; the transport cannot know. Any value
- * that is not a `HostRpcError` reads false too.
+ * False alone cannot prove non-execution. It covers known pre-send failures,
+ * values outside `HostRpcError` and the host's own error envelopes.
+ * A method can fail partway through or finish before its result is rejected
+ * or exceeds the response limit. Interpret the code using its contract.
  */
 export function mayHaveReachedHost(error: unknown): boolean {
   if (!(error instanceof HostRpcError)) return false;
@@ -544,15 +504,8 @@ export function mayHaveReachedHost(error: unknown): boolean {
 }
 
 /**
- * Failures that are the HOST's own answer: the error envelope of a response
- * frame, marked where the session builds it. Every other `HostRpcError` a
- * session rejects with is unmarked, whether this side raised it before
- * dispatch (a version floor it refuses, a refusal it remembers for the
- * connection, a degrade it answers locally, a request it cannot project or
- * enqueue) or the request had already been sent (an answer it could not
- * read, a fatal that ended the pending request, a post-send transport
- * failure). Many share the class, and often the code, of an answer. Keyed by
- * identity, like `reachedHostFailures`.
+ * Mark response-frame error envelopes by identity. Local failures before
+ * or after dispatch can share the host answer's class and code.
  */
 const targetAnswers = new WeakSet<HostRpcError>();
 
@@ -562,28 +515,18 @@ export function markTargetAnswer(error: HostRpcError): void {
 }
 
 /**
- * Whether `error` is a marked response-frame error envelope: the host's own
- * answer to the request. `false` says only that it is not one - never that the
- * request was not sent; `mayHaveReachedHost` answers that. A caller that must
- * not read a failure this side met as "the host said no" - a keyed resend of a
- * request that may already have run there - asks this rather than the class or
- * the code.
+ * True for the host's own error envelope. A false result says nothing
+ * about dispatch. A keyed resend may have run despite a local failure.
  */
 export function isTargetAnswer(error: unknown): boolean {
   return error instanceof HostRpcError && targetAnswers.has(error);
 }
 
 /**
- * A refusal decided before any frame of this attempt was written.
- *
- * A `HostTransportFailureError` with null `fatalDetails` reads as having
- * reached the host: that shape is the unattested post-send drop. Non-null
- * `fatalDetails` is the not-reached shape. These details are minted here,
- * not copied off a host frame, because this attempt never left and there is
- * no frame. `retryable` stays absent, so the refusal is not retried. An
- * earlier attempt of the same episode is a different error; the retry
- * messenger wraps this one when that earlier attempt was sent, and the
- * wrapper is what reads as uncertain.
+ * This attempt wrote no frame. Supply local, non-null fatal details to
+ * distinguish the refusal from an unattested drop. Omit `retryable` to
+ * prevent retry. If an earlier attempt was sent, the retry messenger
+ * wraps this error so the episode's outcome stays uncertain.
  */
 export function transportFailureBeforeSend(details: {
   readonly message: string;

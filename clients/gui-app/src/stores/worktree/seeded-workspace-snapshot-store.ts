@@ -11,14 +11,9 @@ import {
  * component-local `seededWorkspaceState` into an externally-readable slot,
  * keyed by the SAME `WorktreeStagingKey` the staged intent uses.
  *
- * The picker's `workspaceSeed` prop is a static snapshot from when the
- * dialog opened; edits (add/remove/"Make primary") only ever updated that
- * component-local state, invisible to the dialog's own submit handler -
- * which read `readStagedWorktreeIntent(stagingKey) ?? props.workspaceSeed`
- * directly, missing any edit to a folder that never got a STAGED intent
- * entry (a non-git folder, never auto-seeded). Reading this snapshot at
- * submit closes that gap without ever writing a synthetic staged entry
- * merely to carry the primary flag.
+ * Read the snapshot at submit. The initial workspaceSeed misses edits to
+ * folders without staged intents, such as non-git folders. This also keeps
+ * the primary flag without manufacturing a staged entry.
  *
  * Transient (never persisted) - matches the staging store's own scratch
  * slots for these same keys (see `isTransientStagingOwnerId`).

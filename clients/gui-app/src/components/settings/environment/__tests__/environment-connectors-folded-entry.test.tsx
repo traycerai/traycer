@@ -43,11 +43,7 @@ import {
   settled,
   startedOAuthAuthnServer,
 } from "./environment-connectors-plain-row-support";
-import { hostMcpServer, reachableHost } from "./mcp-skills-test-support";
-import {
-  windowHostBoundary,
-  type TeamPageHarness,
-} from "./team-configuration-test-support";
+import { type TeamPageHarness } from "./team-configuration-test-support";
 import {
   connectorsNamed,
   connectorNamed,
@@ -164,7 +160,7 @@ function mountLinear(page: Page): {
   const declared = () => (stored.signedIn ? signedInEntry : emptyEntry);
   const harness = mountEnvPage({
     servers: () => (stored.entry ? [declared()] : []),
-    hostServers: [hostMcpServer("on-this-computer", [])],
+    hostServers: [],
     revision: () => "1",
     mcpServers: () => ({
       servers: stored.entry
@@ -299,7 +295,6 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
   ] as const)(
     "draws the page as without it, for a service with $service",
     async ({ bot, github, rows }) => {
-      windowHostBoundary.hostId = reachableHost.hostId;
       // Named by hand, so a row of its own would show under another name.
       const { harness, stored } = mountLinear({
         name: "work-linear",
@@ -314,13 +309,6 @@ describe("the empty tools entry a cancelled sign-in leaves", () => {
       };
 
       await open();
-      // The line that shows while the environment has no connectors.
-      await screen.findByText(
-        (_content, element) =>
-          element?.textContent ===
-          "1 server on this computer only, not in Acme · See it on Codex ▸ MCP",
-      );
-      await settled(harness);
       const without = drawnPage();
       expect(
         without.rows.map((row) => [

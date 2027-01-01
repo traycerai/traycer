@@ -68,6 +68,7 @@ import {
   menuOf,
   waitForOffer,
 } from "./connector-list-test-support";
+import { epicPathname } from "@/lib/routes";
 
 const opened = vi.hoisted(() => ({
   tabs: vi.fn(),
@@ -170,7 +171,6 @@ const PERSONAL_ENVIRONMENTS = {
   ],
 };
 
-/** Settings asked to open at Webhook. */
 function openSettingsAtWebhook(): void {
   armSettingsOpenIntent({
     section: "mcp-servers",
@@ -352,7 +352,6 @@ async function searchbox(): Promise<HTMLElement> {
   return screen.getByRole("searchbox", { name: "Search connectors" });
 }
 
-/** What the open picker offers, in order. */
 async function offered(): Promise<string[]> {
   const dialog = await screen.findByRole("dialog", {
     name: "Which bot should get the webhook?",
@@ -665,7 +664,10 @@ describe("Webhook in Connectors", () => {
     const tabId = useEpicCanvasStore
       .getState()
       .openEpicTab(TASK, "Launch plan");
-    const page = await mountPage("editor", `/epics/${TASK}/${tabId}`);
+    const page = await mountPage(
+      "editor",
+      epicPathname({ epicId: TASK, tabId }),
+    );
     page.show();
     await userEvent.click(await webhookTile());
 

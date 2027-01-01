@@ -152,7 +152,7 @@ export function AddSkillDialog(props: {
     environmentId,
     repoInput: search.link,
     scanResult: search.result,
-    blocked: busy || search.searching || drop !== null,
+    blocked: busy || search.searching || drop?.kind === "skill",
     latestRead: latestReadRef,
     rescan: search.find,
   });

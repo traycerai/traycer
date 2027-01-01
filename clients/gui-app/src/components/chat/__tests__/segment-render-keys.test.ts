@@ -38,6 +38,15 @@ describe("distinctRenderKeys", () => {
     ]);
   });
 
+  it("tells repeats apart by their address", () => {
+    expect(
+      distinctRenderKeys([
+        { id: "x", kind: "tool", address: "a:x" },
+        { id: "x", kind: "tool", address: "b:x" },
+      ]),
+    ).toEqual([key("tool", "x"), key("tool", "b:x")]);
+  });
+
   it("keeps an item's key when an earlier sibling sharing its id is removed", () => {
     const before = distinctRenderKeys([
       { id: "x", kind: "tool" },

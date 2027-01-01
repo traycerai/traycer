@@ -1,5 +1,6 @@
 import { useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { LazyMotion, domAnimation } from "motion/react";
 import type { InterviewQuestion } from "@traycer/protocol/persistence/epic/schemas";
 import type {
@@ -29,24 +30,91 @@ import {
 } from "@/components/sample-workspace/sample-workspace-scene";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { lowerSurfaceFrame } from "@/lib/chat/chat-lower-scroll-budget";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
+import { createPageQueryClient } from "./page-query-client";
 import "@/lib/theme-applier";
 import "@/index.css";
 
 /**
  * A BOT'S FOCUSED CHAT WITH AN OPEN QUESTION, in real Chrome: shell output
- * waiting on the question draws no Message queue block above the card.
+ * waiting on the question draws no Message queue block above the card, and
+ * people's waiting messages are listed there, in a list that scrolls.
  *
  * The queue goes through the real `splitWaitingPersonSends` into the real
  * `ChatLowerDock` (with `useChatDockChrome` and `lowerSurfaceFrame`), over a
  * real `CourierQuestionCard` and composer shell under the Courier skin.
  * `?view=detailed` keeps the whole queue, as the Detailed view does, and
- * `?paused=1` holds the queue paused. `browser-tests/focused-view-no-queue
+ * `?paused=1` holds the queue paused. `?people=<n>` queues n long messages, every
+ * second one a teammate's, among the shell output. `browser-tests/focused-view-no-queue
  * .spec.ts` drives it.
  */
 const params = new URLSearchParams(window.location.search);
 const FOCUSED = params.get("view") !== "detailed";
 const PAUSED = params.get("paused") === "1";
+const PEOPLE = Number(params.get("people") ?? "0");
+
+const VIEWER_ID = "viewer";
+const TEAMMATE_ID = "teammate";
+const resolveMember = (userId: string) =>
+  userId === TEAMMATE_ID
+    ? { userId, displayName: "Priya Shah", avatarUrl: null }
+    : null;
+useAuthStore.setState({
+  status: "signed-in",
+  profile: { userId: VIEWER_ID, userName: "Sam", email: "sam@example.com" },
+  contextMetadata: { userId: VIEWER_ID, username: "Sam" },
+});
+
+function personMessage(index: number): OpenChatQueuedItem {
+  return {
+    kind: "prompt",
+    queueItemId: `queue-person-${String(index)}`,
+    messageId: `message-person-${String(index)}`,
+    message: {
+      kind: "user",
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              {
+                type: "text",
+                text: `Message ${String(index)}: when you get to the checkout test, please also look at why the retry banner stays on the page after the payment goes through, because two customers wrote in about it this week.`,
+              },
+            ],
+          },
+        ],
+      },
+      browserAnnotations: [],
+    },
+    sender: {
+      type: "user",
+      userId: index % 2 === 0 ? TEAMMATE_ID : VIEWER_ID,
+    },
+    settings: {
+      ultracode: false,
+      harnessId: "claude",
+      model: "claude-sonnet-4-5",
+      permissionMode: "supervised",
+      reasoningEffort: null,
+      serviceTier: null,
+      agentMode: "regular",
+      profileId: null,
+    },
+    accountContext: { type: "PERSONAL" },
+    sentFromHostId: null,
+    delivery: "next_turn",
+    status: "pending",
+    targetTurnId: null,
+    steerRequest: null,
+    fallbackReason: null,
+    createdAt: 10 + index,
+    updatedAt: 10 + index,
+  };
+}
 
 function shellOutput(
   id: string,
@@ -74,6 +142,7 @@ const PAUSED_ITEMS: ReadonlyArray<OpenChatQueuedItem> = [
 const WAITING_ITEMS: ReadonlyArray<OpenChatQueuedItem> = [
   shellOutput("shell-a", 1, "pending"),
   shellOutput("shell-b", 2, "pending"),
+  ...Array.from({ length: PEOPLE }, (_, index) => personMessage(index + 1)),
 ];
 
 const QUESTION: InterviewQuestion = {
@@ -141,6 +210,7 @@ export function FocusedViewNoQueueFixture(): ReactElement {
     backgroundHasContent: false,
     sandboxesHasContent: false,
     queueItemCount: split.panel.items.length,
+    queueFolded: chrome.queueRegion.folded,
   });
   return (
     <CourierSkinContext value={FOCUSED}>
@@ -168,6 +238,7 @@ export function FocusedViewNoQueueFixture(): ReactElement {
                 folded={chrome.folded}
                 dockOrder={chrome.dockOrder}
                 hotspots={chrome.hotspots}
+                queueRegion={chrome.queueRegion}
                 backgroundItems={[]}
                 runningManagedCommandCount={0}
                 heldManagedCommandCount={0}
@@ -248,7 +319,11 @@ if (container === null) throw new Error("probe root missing");
 createRoot(container).render(
   <LazyMotion features={domAnimation}>
     <TooltipProvider>
-      <FocusedViewNoQueueFixture />
+      <QueryClientProvider client={createPageQueryClient()}>
+        <PersonMembersContext value={resolveMember}>
+          <FocusedViewNoQueueFixture />
+        </PersonMembersContext>
+      </QueryClientProvider>
     </TooltipProvider>
   </LazyMotion>,
 );

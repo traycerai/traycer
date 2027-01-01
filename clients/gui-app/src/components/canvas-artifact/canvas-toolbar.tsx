@@ -22,7 +22,10 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import type { CanvasTool } from "./canvas-model";
+import {
+  preserveFocusOnCanvasMenuClose,
+  type CanvasTool,
+} from "./canvas-model";
 import type { CanvasSeenViewport } from "./canvas-seen-viewport";
 
 const NAVIGATION_TOOLS = [
@@ -55,7 +58,6 @@ export interface CanvasZoomModel {
   readonly onZoom: (zoom: number) => void;
 }
 
-/** The pages and tools pill floating at the canvas's top left. */
 export function CanvasToolbar(props: {
   readonly viewOnly: boolean;
   readonly pages: ReactNode;
@@ -86,7 +88,6 @@ export function CanvasToolbar(props: {
   );
 }
 
-/** Comments and the zoom menu at the top right. */
 export function CanvasViewControls(props: {
   readonly viewOnly: boolean;
   readonly commenting?: boolean;
@@ -143,7 +144,10 @@ function ZoomMenu(props: {
           <ChevronDown />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
+      <DropdownMenuContent
+        onCloseAutoFocus={preserveFocusOnCanvasMenuClose}
+        align="end"
+      >
         <CanvasZoomItems zoom={zoom} />
         {props.viewOnly ? null : (
           <>
@@ -242,7 +246,10 @@ function ShapeTools(props: {
             <ChevronDown />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="start">
+        <DropdownMenuContent
+          onCloseAutoFocus={preserveFocusOnCanvasMenuClose}
+          align="start"
+        >
           {SHAPE_TOOLS.map(({ tool, label, key, icon: Icon }) => (
             <DropdownMenuItem key={tool} onSelect={() => props.onTool(tool)}>
               <Icon />

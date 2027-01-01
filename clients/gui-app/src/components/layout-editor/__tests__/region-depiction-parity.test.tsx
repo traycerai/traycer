@@ -7,6 +7,7 @@ import { cleanup, render } from "@testing-library/react";
 import { isValidElement, type ElementType, type ReactNode } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 import { ChatAccumulatedChangesPanel } from "@/components/chat/chat-accumulated-changes-panel";
+import { QueuedMessageHeader } from "@/components/chat/queued-message-surface";
 import { ActiveAgentsHeader } from "@/components/chat/chat-active-agents-panel";
 import { BackgroundItemsHeader } from "@/components/chat/chat-background-items-panel";
 import { ChatDockCompactChip } from "@/components/chat/chat-dock-compact-chip";
@@ -66,8 +67,8 @@ const DEPICTION_FILE = path.join(EDITOR_DIR, "region-depiction.tsx");
 /**
  * How a region is drawn, and against which values.
  *
- * `values` is `null` for the shipped defaults; the six dock rows name both
- * of their sizes, because a chip and a full row are two different real
+ * `values` is `null` for the shipped defaults; the six dock rows and
+ * the Message queue name both of their sizes, because a chip and a full row are two different real
  * components and a table naming one would leave the other unguarded.
  */
 type ParityCase =
@@ -151,6 +152,13 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
         "depictTranscriptDisclosure draws from ReasoningSegment's own classes rather than through it, because the real row reads its open state from a per-chat store a picture must not mount",
     },
   ],
+  messageButtons: [
+    {
+      kind: "own-markup",
+      reason:
+        "The real actions need a live message and hover target. The picture only illustrates their position.",
+    },
+  ],
   timestamps: [
     {
       kind: "own-markup",
@@ -197,6 +205,12 @@ const REGION_PARITY: Readonly<Record<RegionId, ReadonlyArray<ParityCase>>> = {
   goal: [
     realLeaf(ChatDockCompactChip, CHIP_MODULE, AS_CHIP),
     realLeaf(CodexGoalRow, "@/components/chat/chat-codex-goal-panel", AS_FULL),
+  ],
+  messageQueue: [
+    realLeaf(ChatDockCompactChip, CHIP_MODULE, { size: "chip" }),
+    realLeaf(QueuedMessageHeader, "@/components/chat/queued-message-surface", {
+      size: "full",
+    }),
   ],
   attachImage: [
     realLeaf(
@@ -375,7 +389,7 @@ describe("the depictions drawn from their own markup", () => {
    * identity check above, and the only way to make that pass is to declare it
    * here - which moves this list and fails again, in front of a reviewer.
    */
-  it("are the six the module declares, and no more", () => {
+  it("are limited to the declared exceptions", () => {
     const ownMarkup = LAYOUT_REGION_IDS.filter((regionId) =>
       REGION_PARITY[regionId].some(
         (parityCase) => parityCase.kind === "own-markup",
@@ -383,6 +397,7 @@ describe("the depictions drawn from their own markup", () => {
     );
     expect([...ownMarkup].sort()).toEqual([
       "contextUsage",
+      "messageButtons",
       "mic",
       "resourceMonitor",
       "thinking",

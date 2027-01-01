@@ -1,12 +1,3 @@
-/**
- * Behavioural coverage for `createMemoryAccountant`.
- *
- * The cases that a naive implementation is most likely to get wrong:
- * settle replaces rather than adds; reclaiming zero latches
- * `"over-protected"` and a second reconcile must NOT retry the hook;
- * pressure is computed from holders after the hook returns, not from the
- * hook's claimed `reclaimedBytes`.
- */
 import { describe, expect, it, vi } from "vitest";
 import type { RuntimeEnvironment } from "../runtime-environment";
 import {
@@ -107,7 +98,6 @@ describe("createMemoryAccountant", () => {
     expect(usage.settledBytes).toBe(25);
     expect(usage.provisionalBytes).toBe(0);
     expect(usage.holderCount).toBe(1);
-    // A second settle of 25 is still 25, not 50.
     accountant.settle("p", "h", 25);
     expect(accountant.snapshot().planes[0].settledBytes).toBe(25);
   });

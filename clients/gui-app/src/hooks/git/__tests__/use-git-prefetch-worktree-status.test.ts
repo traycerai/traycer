@@ -77,7 +77,6 @@ describe("useGitPrefetchWorktreeStatus", () => {
       includeSubmodules: false,
     });
 
-    // Verify cache is populated using the same key structure
     const key = gitQueryKeys.listChangedFiles(
       hostId,
       runningDir,
@@ -154,7 +153,6 @@ describe("useGitPrefetchWorktreeStatus", () => {
       ignoreWhitespace,
     });
 
-    // Client should not be called if data is already in cache
     expect(hostBClient.request).not.toHaveBeenCalled();
   });
 

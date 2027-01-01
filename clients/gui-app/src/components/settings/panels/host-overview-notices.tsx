@@ -11,20 +11,9 @@ import { HostOverviewOperationCard } from "@/components/settings/panels/host-ove
 import { ComputerNeededActions } from "@/components/host/computer-needed-actions";
 
 /**
- * The strip between the Overview's header and its tab bar: what is happening
- * to this host right now, on every tab.
- *
- * Top to bottom and only while each applies: the offline notice (with "Start
- * a sandbox" and "Connect a computer" under it while `computerNeeded`), the update
- * card (the host's own report), a failed update attempt and the account's wait
- * on open work. At rest
- * it draws nothing, so a healthy, current host's header sits directly on the
- * tab bar. There is only ever one wait on screen: the panel withholds the
- * account's once the host reports a wait of its own.
- *
- * Every piece is resolved by the panel - the page owns the queries, the
- * mutations and the dialogs these controls open - and arrives here as the
- * props of the component that draws it, or `null` where the page withholds it.
+ * Keep notices below the tabs so the bar stays put across hosts. The panel
+ * owns queries, mutations and dialogs. It withholds the account wait when
+ * the host reports its own to avoid duplicate notices.
  */
 export interface HostOverviewNoticesProps {
   readonly previousAccount?: ReactNode;
@@ -100,7 +89,7 @@ export function HostOverviewNotices(
     // now) are the page's only ones with deadlines. On a phone the page
     // scrolls as one, and this scrolls with the header.
     <div
-      className="flex shrink-0 flex-col gap-2 px-5 pb-3"
+      className="flex shrink-0 flex-col gap-2 px-5 pt-3"
       data-testid="host-overview-notices"
     >
       {props.previousAccount}

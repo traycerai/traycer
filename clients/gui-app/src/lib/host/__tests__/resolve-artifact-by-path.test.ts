@@ -55,10 +55,8 @@ describe("fetchResolveArtifactByPath", () => {
       .mockResolvedValueOnce({ artifact: { artifactId: "a1", kind: "spec" } });
     const args = makeArgs(queryClient, request);
 
-    // First click: the path is not yet an artifact.
     expect(await fetchResolveArtifactByPath(args)).toBeNull();
-    // The artifact is minted moments later; the second click must re-request
-    // (the null was evicted) rather than serving the stale cached null.
+    // Evict the miss so the next click can discover a new artifact.
     expect(await fetchResolveArtifactByPath(args)).toEqual({
       artifactId: "a1",
       kind: "spec",

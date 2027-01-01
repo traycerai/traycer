@@ -8,6 +8,7 @@ import {
 } from "@/lib/chats/cloud-chat-deletions";
 import type { BotListStatus } from "./task-rail-context";
 import { createContext, useMemo } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import {
   useCloudChatHasCloudAuthorization,
@@ -21,7 +22,10 @@ import type {
 } from "@/stores/epics/open-epic/types";
 import { changedRows } from "@/stores/epics/open-epic/runtime/changed-rows";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import { cloudChatRowKey } from "@/lib/chats/unified-chat-list";
 import {
   chatOnHostKey,
@@ -69,7 +73,6 @@ export function useTeammateThreadsOfOwnBots(epicId: string): ThreadsOfOwnBots {
 
 const NO_KEYS: ReadonlySet<string> = new Set();
 
-/** What the keys of a chat's record are made of. */
 function sameRecordKeys(left: ChatProjection, right: ChatProjection): boolean {
   return left.userId === right.userId && left.hostId === right.hostId;
 }
@@ -124,10 +127,10 @@ function makeRecordedChatKeysReader(
   };
 }
 
-/** The same set until a chat is added or removed: a new title makes no new one. */
+/** Title edits preserve the set. With no task, follow no chats. */
 function useRecordedChatKeys(taskId: string): ReadonlySet<string> {
   const select = useMemo(() => makeRecordedChatKeysReader(taskId), [taskId]);
-  return useMaybeEpicStore(select, NO_KEYS);
+  return useMaybeEpicStoreWhen(select, NO_KEYS, taskId.length > 0);
 }
 
 export function useTaskCloudChats(
@@ -158,6 +161,45 @@ export const TaskSearchCloudChatsContext = createContext<
   ReadonlyArray<CloudChatSummaryV14>
 >([]);
 
+/**
+ * What a reader that waits for one source of the list has of it. `settled`
+ * includes a source nobody is asking, which brings no rows.
+ */
+type SourceAnswer = "settled" | "waiting" | "unreadable";
+
+function sourceAnswer(source: {
+  readonly awaited: boolean;
+  readonly troubled: boolean;
+}): SourceAnswer {
+  if (source.troubled) return "unreadable";
+  return source.awaited ? "waiting" : "settled";
+}
+
+/** A read that is not running, as with no computer to ask, is not awaited. */
+function cloudListAnswer(
+  query: Pick<UseQueryResult, "isLoading" | "isError" | "failureCount">,
+  legacy: boolean,
+): SourceAnswer {
+  return sourceAnswer({
+    awaited: query.isLoading,
+    troubled: legacy
+      ? false
+      : query.isError || (query.isLoading && query.failureCount > 0),
+  });
+}
+
+function teamStreamAnswer(team: {
+  readonly settled: boolean;
+  readonly interrupted?: boolean;
+  readonly discoveryFailed: boolean;
+}): SourceAnswer {
+  return sourceAnswer({
+    awaited: !team.settled,
+    troubled:
+      team.discoveryFailed || (!team.settled && team.interrupted === true),
+  });
+}
+
 // A missing answer is different from an empty list. Read the rows and
 // their status together, including the independently arriving team arm.
 export function useRailTeammates(
@@ -180,6 +222,10 @@ export function useRailTeammates(
         ? s.poolChatList.chats
         : null,
     null,
+  );
+  const poolFailed = useMaybeEpicStore(
+    (s) => pool && s.epicId === epicId && s.chatRecordListFailed,
+    false,
   );
   const query = useCloudChatList({
     client,
@@ -205,6 +251,10 @@ export function useRailTeammates(
     (pool ? poolRows !== null : query.isSuccess || legacy)
   )
     status = "complete";
+  const list = pool
+    ? sourceAnswer({ awaited: poolRows === null, troubled: poolFailed })
+    : cloudListAnswer(query, legacy);
+  const teamStream = teamStreamAnswer(team);
   // A disabled query or a refused refresh can retain the previous data.
   // The team arm is separately authorized and can answer before the viewer.
   const rows = useMemo(() => {
@@ -233,5 +283,5 @@ export function useRailTeammates(
     () => teammateThreadsOfOwnBots(rows, recorded),
     [rows, recorded],
   );
-  return { bots, threads, status, rows };
+  return { bots, threads, status, rows, list, teamStream };
 }

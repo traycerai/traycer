@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useState } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
 import { useStore } from "zustand";
+import { shallow } from "zustand/shallow";
 import {
   useDraftRestoreRetryRevision,
   type ChatRestoreDraftTarget,
 } from "@/hooks/chats/use-chat-restore-draft-target";
-import { selectRestorableSetupInterruption } from "@/stores/chats/chat-session-selectors";
+import {
+  selectRestorableSetupInterruption,
+  type RestorableSetupInterruption,
+} from "@/stores/chats/chat-session-selectors";
 import {
   setupFailedRestorationAwaitsCustody,
+  type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
@@ -53,12 +59,8 @@ import { mergedIntoDraft } from "./use-chat-message-delivery-restore-driver";
  *
  * Already-restored events are tracked by `eventId` so a stale snapshot or a
  * `setup.failed` echoed across reconnects does not re-restore a draft the
- * user may have edited. The ref is keyed per `nodeId`/`chatId` so opening
- * the same chat again starts with a fresh dedupe set. That guard carries more
- * weight on the windowed line, where the interruption is not an event the
- * client can watch arrive once but a VALUE re-delivered on every snapshot -
- * `eventId` is then the only thing distinguishing "a new failure" from "the
- * same failure, restated".
+ * user may have edited. Windowed snapshots can repeat an interruption. Use its
+ * eventId to recognize replays for this handle.
  *
  * An event is marked handled only once the restore is decided. Three waits
  * leave it unmarked, to be asked again: the target composer cannot take a
@@ -74,32 +76,46 @@ interface ChatSetupFailureRestoreDriverOptions {
   readonly draftTarget: ChatRestoreDraftTarget;
 }
 
+type SetupInterruptionFacts = Pick<
+  ChatSessionState,
+  "events" | "transcriptDerived" | "transcriptWindow" | "setupFacts"
+>;
+
+/**
+ * Reads the interruption from a session, and answers with the same object while
+ * it stays the same one. Followed by itself, and not by the log it is read
+ * from: that would draw the chat's whole tile again for every piece of a reply.
+ */
+function setupInterruptionReader(): (
+  state: ChatSessionState,
+) => RestorableSetupInterruption | null {
+  let last: {
+    readonly facts: SetupInterruptionFacts;
+    readonly interruption: RestorableSetupInterruption | null;
+  } | null = null;
+  return (state) => {
+    const facts: SetupInterruptionFacts = {
+      events: state.events,
+      transcriptDerived: state.transcriptDerived,
+      transcriptWindow: state.transcriptWindow,
+      setupFacts: state.setupFacts,
+    };
+    if (last !== null && shallow(last.facts, facts)) return last.interruption;
+    const interruption = replaceEqualDeep(
+      last === null ? null : last.interruption,
+      selectRestorableSetupInterruption(facts),
+    );
+    last = { facts, interruption };
+    return interruption;
+  };
+}
+
 export function useChatSetupFailureRestoreDriver(
   options: ChatSetupFailureRestoreDriverOptions,
 ): void {
   const { handle, draftTarget } = options;
-  const events = useStore(handle.store, (state) => state.events);
-  // Memoize the fold: the legacy selector creates a new object on each
-  // read, and tagged sessions can advance setup without publishing a row.
-  const transcriptDerived = useStore(
-    handle.store,
-    (state) => state.transcriptDerived,
-  );
-  const setupFacts = useStore(handle.store, (state) => state.setupFacts);
-  const transcriptWindow = useStore(
-    handle.store,
-    (state) => state.transcriptWindow,
-  );
-  const interruption = useMemo(
-    () =>
-      selectRestorableSetupInterruption({
-        events,
-        transcriptDerived,
-        transcriptWindow,
-        setupFacts,
-      }),
-    [events, transcriptDerived, transcriptWindow, setupFacts],
-  );
+  const selectInterruption = useMemo(() => setupInterruptionReader(), []);
+  const interruption = useStore(handle.store, selectInterruption);
   // Subscribed only so the effect asks again once the take settles; the
   // effect reads the store itself before deciding.
   const awaitsCustody = useStore(
@@ -112,11 +128,8 @@ export function useChatSetupFailureRestoreDriver(
   const retryRevision = useDraftRestoreRetryRevision();
   // Dedupe set is keyed alongside the chat-session handle so opening a
   // fresh chat on the same nodeId doesn't inherit the previous chat's
-  // already-handled eventIds. Storing the bound handle in `useState` and
-  // resetting on render-time prop change is the React 19 idiomatic way
-  // to reset derived state without an effect (the runtime restarts the
-  // render after the in-render `setState`, so the rest of the hook reads
-  // the fresh `Set`).
+  // already-handled eventIds. Reset during render so the effect sees
+  // the fresh set immediately.
   const [dedupe, setDedupe] = useState<{
     readonly handle: ChatSessionStoreHandle;
     readonly ids: Set<string>;
@@ -151,15 +164,8 @@ export function useChatSetupFailureRestoreDriver(
     dedupe.ids.add(eventId);
     store.takeSetupFailedRestoration(interruption.messageId);
     if (restored !== "restored") return;
-    // A path-less setup failure (the generic `SETUP_AWAIT_FAILED` catch-all,
-    // which carries no `workspacePath`) produces NO setup card - the deriver
-    // can't anchor a card without a workspace - so this toast is the only
-    // failure feedback, restoring the parity the old failure banner provided.
-    // It fires only after a restoration that landed here, so a
-    // historical path-less failure replayed on a cold snapshot open or a driver
-    // remount - where the one-shot restore slot is already consumed - does not
-    // re-announce a stale failure. Path-ful failures render an inline failure
-    // card, so they need no toast.
+    // A failure without a workspace path has no inline card. Toast only after
+    // restoring here so a replay cannot repeat the warning.
     if (
       interruption.eventType === "setup.failed" &&
       (interruption.workspacePath === null ||

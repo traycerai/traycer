@@ -147,9 +147,7 @@ describe("desktop store-key custody", () => {
   it("bounds the ledger by (user, host) pair, not by blob count - another host's digest survives a busy host filling its own pair", async () => {
     // The cap is a file-size bound over PAIRS, not a shared FIFO over blobs:
     // one busy host wrapping 65 times for its own pair must not spend the
-    // room of a DIFFERENT host's single digest - that was the old shared
-    // 64-entry FIFO's bug (64 re-wraps from one host evicted every other
-    // host).
+    // room of a different host's single digest.
     const otherHostBlob = wrapStoreKey(`${RAW_KEY}-other-host`, USER_A, HOST_B);
     if (otherHostBlob === null) throw new Error("expected a wrap");
 

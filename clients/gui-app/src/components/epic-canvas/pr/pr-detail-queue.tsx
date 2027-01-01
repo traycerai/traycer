@@ -119,12 +119,8 @@ export function PrDetailQueue(
 /**
  * The caveat on the queue's own completeness, as an icon rather than a line.
  *
- * It used to be a full-width warning-toned row at the foot of the card, which
- * made the least urgent thing on the page the brightest: the eye landed on a
- * caveat about the derivation before it reached the thing that actually needs
- * a decision. The fact still has to be reachable - a queue derived from a
- * capped window can be wrong by omission - but it belongs where a reader goes
- * looking for provenance, not in their way.
+ * Capped windows can omit feedback. Keep the caveat available without
+ * drawing attention away from decisions.
  */
 const QUEUE_WINDOW_NOTE =
   "Derived from the last 20 activity items and first 50 checks — older feedback may exist on GitHub.";

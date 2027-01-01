@@ -1,3 +1,5 @@
+@layer theme, base, xyflow, components, utilities;
+
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
@@ -318,7 +320,7 @@
 }
 
 /* The side strip's meter: `SideTabMeter` drives `[data-pip][data-breathing="true"]`
-   opacity at 20 Hz from `lib/animation/status-animation-clock.ts` rather than
+   opacity from the shared clock in `lib/animation/status-animation-clock.ts` rather than
    a compositor CSS animation, which otherwise submits every display refresh
    and holds a one-frame-behind Viz state after a long main-thread task. Do not
    add `animation:` back to `[data-pip]`. */
@@ -421,7 +423,10 @@
   .connector-actions:has(
     > [data-connector-count]:only-child,
     > [data-connector-count]:first-child
-      + :is([data-connector-menu], [data-connector-add])
+      + :is([data-connector-menu], [data-connector-add]):last-child,
+    > [data-connector-count]:first-child
+      + [data-connector-add]
+      + [data-connector-menu]:last-child
   ) {
   display: grid;
   --add-width: 5.5rem;
@@ -590,18 +595,15 @@
   inset-inline: 1rem;
 }
 
-/* A bubble's actions show in a capsule at its right
-   (`courier-bubble-actions.tsx`), beside the reading column where the bubble
-   reaches its edge, and out of its row. A row of a bot's conversation and the
-   list's item around it contain their paint; their clip reaches 9rem past
-   their box, growing with the text as the capsule does, so the capsule is
-   drawn whole while every row stays contained. The item of the
+/* A row and its list item contain their paint. The clip reaches past the
+   bubble by enough for actions on either edge, or by the width of the
+   actions beside it (set by CourierActionRoom). The item of the
    row the pointer, a key's focus or an open menu is in stands over the rows
    around it, so a capsule taller than its bubble draws over them; it steps
    back only once the capsule's 100ms fade-out is over. */
 [data-courier-row-box] > [data-row-key],
 [data-chat-transcript] div:has(> [data-courier-row-box]) {
-  overflow-clip-margin: 9rem;
+  overflow-clip-margin: var(--courier-action-clip, 1.5rem);
 }
 
 [data-chat-transcript] div:has(> [data-courier-row-box]) {
@@ -1176,15 +1178,6 @@
    dropdowns and hover cards hold real controls and must stay hit-testable. */
 [data-radix-popper-content-wrapper]:has(> [data-slot="tooltip-content"]) {
   pointer-events: none;
-}
-
-/* Attachment previews stay on one compact, independently scrollable row. */
-[data-composer-attachment-strip] {
-  scrollbar-width: none;
-}
-
-[data-composer-attachment-strip]::-webkit-scrollbar {
-  display: none;
 }
 
 .working-text-shimmer {
@@ -1766,6 +1759,26 @@ html[data-chips-as-twins]
 }
 
 /*
+ * The website on a touch screen: an iPhone's browser zooms in on a text box
+ * under 16px and never back out. The `text-ui` steps follow the person's text
+ * size, 15px by default, so none of them reaches it by itself. Outside any
+ * layer, so it wins over those utilities. `data-web-app` is on the root element
+ * of the website alone: the phone app caps the zoom instead.
+ */
+@media (pointer: coarse) {
+  html[data-web-app]
+    :is(
+      input,
+      textarea,
+      select,
+      [contenteditable="true"],
+      [contenteditable=""]
+    ) {
+    font-size: max(16px, 1em);
+  }
+}
+
+/*
  * Device safe-area insets, named once so no surface ever writes a raw `env()`.
  *
  * The phone shell runs with `viewport-fit=cover`, so the web view spans the
@@ -1782,13 +1795,14 @@ html[data-chips-as-twins]
 
   /*
    * Soft-keyboard inset, in the same spirit as the env() reads above: named
-   * once, 0 everywhere except the one shell that drives it. The installed
+   * once, 0 everywhere except the two shells that drive it. The installed
    * mobile app runs the iOS keyboard in overlay mode (`resize: none`) and its
    * native bridge writes the height here from `keyboardWillShow` - which
    * fires BEFORE the keyboard animates, so the safe-height tokens below can
-   * glide in sync with it instead of jumping after it. Android and every
-   * browser resize their own viewport for the keyboard, so `100dvh` already
-   * shrinks and this stays 0.
+   * glide in sync with it instead of jumping after it. iPhone browsers
+   * overlay it too, and the website measures it there
+   * (`startBrowserKeyboardInset`). Android resizes the viewport for the
+   * keyboard, so `100dvh` already shrinks and this stays 0.
    */
   --keyboard-inset: 0px;
 
@@ -2338,23 +2352,6 @@ html[data-chips-as-twins]
     background: transparent;
   }
 
-  /* `@pierre/trees` scroll surface. The global `*::-webkit-scrollbar`
-     rule above is `!important`, so Pierre's own non-important
-     `width: var(--trees-scrollbar-gutter)` loses and the bar renders at
-     the 4px app default. Re-thin it by out-specifying that rule against
-     Pierre's stable data attributes (works regardless of DOM nesting).
-     `scrollbar-measure` is Pierre's hidden width-probe element - match
-     it too so the reserved gutter equals the real bar. */
-  [data-file-tree-virtualized-scroll]::-webkit-scrollbar,
-  [data-file-tree-scrollbar-measure]::-webkit-scrollbar {
-    width: 2px !important;
-    height: 2px !important;
-  }
-  [data-file-tree-virtualized-scroll]::-webkit-scrollbar-thumb {
-    border: 0 !important;
-    background-clip: padding-box !important;
-  }
-
   /* xterm draws its own slider div rather than a native scrollbar, so the
      `::-webkit-scrollbar-thumb` rule above never reaches it. Width and colors
      are matched where xterm accepts them (options + ITheme); the radius has
@@ -2495,17 +2492,36 @@ html[data-chips-as-twins]
      `tab-strip-item.tsx`) still fits the close control whole beside the
      icon, the title giving up its room. A `min-width: 7rem` container gate
      here predated shrink-to-fit and hid the close on every shrunk tab. */
-  .group\/tab:hover .header-tab-title {
-    padding-inline-end: calc(1.25rem + var(--spacing) * 1.5);
+  @media (hover: hover) {
+    .group\/tab:hover .header-tab-title {
+      padding-inline-end: calc(1.25rem + var(--spacing) * 1.5);
+    }
+
+    .group\/tab:hover .header-tab-trailing-slot {
+      width: 1.25rem;
+      opacity: 1;
+    }
+
+    .group\/tab:hover .header-tab-close-button {
+      pointer-events: auto;
+    }
   }
 
-  .group\/tab:hover .header-tab-trailing-slot {
-    width: 1.25rem;
-    opacity: 1;
-  }
+  /* With no hover, the selected tab carries the close control: showing it
+     under a finger instead makes Safari keep the tap's click back. */
+  @media (hover: none) {
+    .group\/tab[aria-selected="true"] .header-tab-title {
+      padding-inline-end: calc(1.25rem + var(--spacing) * 1.5);
+    }
 
-  .group\/tab:hover .header-tab-close-button {
-    pointer-events: auto;
+    .group\/tab[aria-selected="true"] .header-tab-trailing-slot {
+      width: 1.25rem;
+      opacity: 1;
+    }
+
+    .group\/tab[aria-selected="true"] .header-tab-close-button {
+      pointer-events: auto;
+    }
   }
 
   .header-tab-label[data-leader-visible="true"] .header-tab-title {

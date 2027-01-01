@@ -3,12 +3,16 @@ import {
   type ChatSessionState,
   type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
-import { getChatSessionRegistry } from "@/lib/registries/chat-session-registry";
+import {
+  getChatSessionHandleHostId,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
 import { reconcileStoreSubscriptions } from "@/lib/registries/reconcile-store-subscriptions";
 
 const CHAT_REGISTRY = getChatSessionRegistry();
 
 export interface ChatTurnCompletion {
+  readonly hostId: string | null;
   readonly epicId: string;
   readonly chatId: string;
   readonly chatTitle: string | null;
@@ -74,7 +78,8 @@ function turnInputsChanged(prev: ChatRunInputs, next: ChatRunInputs): boolean {
     prev.runStatus !== next.runStatus ||
     prev.connectionStatus !== next.connectionStatus ||
     prev.queue !== next.queue ||
-    (prev.activeTurn === null) !== (next.activeTurn === null)
+    // One turn can follow another on a different agent with no idle between.
+    prev.activeTurn?.harnessId !== next.activeTurn?.harnessId
   );
 }
 
@@ -98,6 +103,7 @@ function subscribeHandleCompletions(
     notifyState = result.state;
     if (result.completed) {
       onComplete({
+        hostId: getChatSessionHandleHostId(handle),
         epicId: state.epicId,
         chatId: state.chatId,
         chatTitle: state.chat?.title ?? null,

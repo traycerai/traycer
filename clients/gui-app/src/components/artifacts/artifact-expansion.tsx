@@ -73,24 +73,9 @@ function openFindBox(surface: HTMLElement | null): HTMLElement | null {
  * working, its selection and viewport carry over, and its page is not
  * reloaded.
  *
- * It replaces a `Dialog` whose content was a SECOND copy of the surface,
- * re-mounted with its wiring cut - the html frame's copy was built with
- * `commenting={false}`, `onBridge={null}` and no `toolbarControls`, the canvas
- * copy with `frameEvents={null}` and `awareness={null}` - so the expanded view
- * silently lost comments, presence, the version picker and everything else the
- * tile had passed in. One instance has nothing to forward and nothing to
- * drift.
- *
- * A NATIVE MODAL `<dialog>`, raised with `showModal()`. That is what keeps the
- * modality the copy-in-a-Dialog had: the browser makes the rest of the
- * document inert, which takes it out of the accessibility tree and out of
- * sequential focus navigation, so Tab cycles inside the surface in both
- * directions and a screen reader cannot wander behind it. The alternative was
- * a hand-written focus traversal, which is both weaker and bespoke; Radix's
- * `FocusScope` and `aria-hidden` are not dependencies here, and this surface
- * cannot borrow the Dialog primitive without re-mounting the children it
- * exists to keep. `showModal()` also promotes WITHOUT moving the element,
- * which matters because moving an artifact's iframe reloads its document.
+ * Native `showModal()` makes the rest of the document inert, keeping keyboard
+ * focus and screen readers inside. It raises the surface without moving the
+ * iframe, which would reload its document.
  *
  * A confirmation behind a modal would be unreachable. `overlay-owner.ts`
  * ends expansion for approvals and outside dialogs. An interview can wait
@@ -302,9 +287,6 @@ export function ArtifactExpansion(props: {
     // raised while it sat there invisibly - so it YIELDS, and the claim's own
     // `exit` lowers it. That is the same path a blocker takes, and it moves no
     // focus: focusing into a hidden pane would reactivate it.
-    //
-    // `expanded` implies a claim is held (`expand` sets it only after one is
-    // taken), so this reaches exactly the surfaces that are up.
     if (onScreen || claimRef.current === null) return;
     yieldFullscreen();
   }, [onScreen]);

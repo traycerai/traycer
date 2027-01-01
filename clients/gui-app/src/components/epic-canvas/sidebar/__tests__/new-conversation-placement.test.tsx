@@ -140,13 +140,13 @@ function stagedIntent(): WorktreeIntent | undefined {
   return useWorktreeIntentStagingStore.getState().intentByKey[STAGING_KEY_ID];
 }
 
-// The G4 toast, mocked so these tests assert the modal's decision to fire it
-// (and with what label) rather than sonner's internals. The staging store
-// itself stays REAL below (unlike the landing composer's wiring suite) - the
-// modal's `readStagedWorktreeIntent`/`clearForAllHosts` calls are exercised
-// against it directly.
+// Mock the toast to check its label. Keep staging real to exercise
+// reading the intent and clearing it across hosts.
 const toastMocks = vi.hoisted(() => ({
   toastRepointedStagingReset: vi.fn<(hostLabel: string) => void>(),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
 }));
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
@@ -281,12 +281,7 @@ const testState = vi.hoisted(() => ({
   pinIsPinned: { current: false },
   /** The host the person picked for the task's next bot, if any. */
   pinSelection: { current: null as string | null },
-  /**
-   * Whether `effective` answered the placement (no override, no pin in force,
-   * no session-host default in force) - the ONLY state a derivation move
-   * re-points (G4). Independent of `pinIsPinned` on purpose: a modal resting
-   * on the Epic's host is unpinned AND not following.
-   */
+  /** Session-host placement can be unpinned without following effective. */
   followsEffective: { current: true },
   ownerPending: { current: false },
   /** The Epic's placement memory write - what a create RECORDS. */
@@ -404,6 +399,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -2939,12 +2935,8 @@ describe("new-conversation modal shares the composer's placement semantics", () 
   });
 
   it("keeps the workspace picker selectable on the RESOLVED host and seeds from it", () => {
-    // The request is unnamed (`hostId: null`) and the
-    // placement resolves it to host-a through the Epic's tiers. The picker
-    // and the seed used to key on the raw request field, so they browsed and
-    // seeded from the app-wide host while the create went to host-a. An
-    // unnamed request must still expose the Epic-local placement callback so
-    // the user can switch hosts before submitting.
+    // This unnamed request resolves to the session host. Browse and seed
+    // there and expose the placement callback for switching before submit.
     testState.placement.current = {
       resolvedHostId: "host-session",
       client: {

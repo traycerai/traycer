@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../service/windows-start-evidence";
 import { traycerDataRoot } from "@traycer/protocol/config/data-root";
 import {
   advanceParkSequenceWithCapability,
@@ -27,6 +28,7 @@ import {
 } from "../installer/install";
 import { reportBoundedWait } from "../runner/bounded-wait-progress";
 import { CLI_ERROR_CODES, cliError } from "../runner/errors";
+import type { RestartTargetHost } from "@traycer-clients/shared/host-lock/restart-target";
 import type { WithCliUpdateContenderOptions } from "./update-contender";
 import {
   nonterminalCliAttemptError,
@@ -54,9 +56,12 @@ import {
   forceStopExactTeardownProcess,
   removeHostPidMetadataIfUnchanged,
   requestCooperativeShutdown,
+  requestRemovalShutdown,
+  type CooperativeShutdownOutcome,
 } from "../service/platforms/desktop-agent-shutdown";
 import {
   epochMicrosNow,
+  forceWindowsRemovalTarget,
   killSupervisedHostTree,
   readWindowsServiceTaskAbsent,
   type WindowsServiceController,
@@ -118,6 +123,7 @@ import {
 } from "./service-supervisor-relaunch";
 import type { HostStartOrigin } from "./lifecycle-origin";
 import type {
+  BeforeCooperativeCommit,
   DesktopRegistrationTakeover,
   HostShutdownMode,
   InstallServiceOptions,
@@ -263,6 +269,37 @@ export async function uninstallHostServiceWithAttempt(
     requireCliUpdateMutationCapability(capability, contenderOptions);
   await withServiceMutationAuthority(verify, () =>
     controller.uninstall(options),
+  );
+}
+
+/** A forced removal targets only the originally identified process. */
+export async function forceStopRemovalTarget(
+  label: ServiceLabel,
+  target: HostTeardownProcess,
+  verify: () => Promise<void>,
+): Promise<void> {
+  await verify();
+  if (process.platform === "win32") {
+    await forceWindowsRemovalTarget(
+      label,
+      target.pid,
+      target.startIdentity,
+      verify,
+    );
+  } else if (!(await forceStopExactTeardownProcess(target, verify))) {
+    throw incompleteTeardownEvidence();
+  }
+}
+
+/** Stops the host for a removal. A host with anything open refuses. */
+export async function stopHostForRemoval(
+  verify: () => Promise<void>,
+  environment: Environment,
+  expectedHost: RestartTargetHost,
+  beforeCommit: BeforeCooperativeCommit,
+): Promise<CooperativeShutdownOutcome> {
+  return withServiceMutationAuthority(verify, () =>
+    requestRemovalShutdown(environment, expectedHost, beforeCommit),
   );
 }
 
@@ -562,21 +599,6 @@ export async function withParkPreservingServiceTeardown(
   }
 }
 
-export async function forceStopRecordedTeardownProcesses(
-  capability: UpdateMutationCapability,
-  options: WithCliUpdateContenderOptions,
-  retained: readonly HostTeardownProcess[],
-): Promise<void> {
-  const verify = (): Promise<void> =>
-    requireCliUpdateMutationCapability(capability, options);
-  for (const process of retained) {
-    await requireCliUpdateMutationCapability(capability, options);
-    if (!(await forceStopExactTeardownProcess(process, verify))) {
-      throw incompleteTeardownEvidence();
-    }
-  }
-}
-
 export async function serviceTeardownSettled(
   label: ServiceLabel,
   operation: "stop" | "disable",
@@ -601,7 +623,6 @@ function serviceTeardownIncomplete(label: ServiceLabel): Error {
   });
 }
 
-/** Final-actuator facade for a restart. */
 export async function restartHostServiceWithAttempt(
   capability: UpdateMutationCapability,
   contenderOptions: WithCliUpdateContenderOptions,
@@ -748,20 +769,32 @@ async function startRetryingUnacknowledged(
   } catch (error) {
     if (!isUnacknowledgedSpawn(error)) throw error;
     reportBoundedWait("checking whether the host service started");
+    const observation = await afterUnacknowledgedStart(
+      capability,
+      controller,
+      label,
+      shutdownMode,
+    );
+    if (
+      error instanceof WindowsStartEvidenceTimeout &&
+      observation.kind === "unknown"
+    )
+      error.retry = "withheld";
     return confirmStartOrRetry(
-      await afterUnacknowledgedStart(
-        capability,
-        controller,
-        label,
-        shutdownMode,
-      ),
+      observation,
       async () => {
         reportBoundedWait("starting the host service again");
         // Retried on a positive read that nothing runs, so a host published
         // after that read is not the first start's: a stop's confirmed host
         // holds this launch too (`service/stop-target.ts`).
         rearmStopTarget();
-        await startOnce();
+        try {
+          await startOnce();
+        } catch (retryError) {
+          if (retryError instanceof WindowsStartEvidenceTimeout)
+            retryError.retry = "retried";
+          throw retryError;
+        }
       },
       error,
     );
@@ -1014,10 +1047,14 @@ async function runWithHostStartAdoption(
     }
     if (onAcknowledged === undefined) return lease;
     return {
+      get hostSpawned() {
+        return lease.hostSpawned === true;
+      },
       cancel: lease.cancel,
       waitForSpawn: async () => {
         const supervisorPid = await lease.waitForSpawn();
         if (typeof supervisorPid === "number") onAcknowledged(supervisorPid);
+        return supervisorPid;
       },
     };
   }, start);
@@ -1061,10 +1098,8 @@ async function spawnedOrAlreadyRunning(
   }
 }
 
-/** How often a registration looks for a supervisor that needs no grant. */
 const RUNNING_SUPERVISOR_POLL_MS = 250;
 
-/** Final-actuator facade for the Desktop-to-CLI service takeover. */
 export async function takeoverDesktopRegistrationWithAttempt(
   capability: UpdateMutationCapability,
   contenderOptions: WithCliUpdateContenderOptions,

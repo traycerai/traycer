@@ -1,25 +1,11 @@
 /**
  * Coverage for the router-optional fix.
  *
- * Sprint 04 made `RootDndProvider` router-REQUIRED by calling the tear-off flow
- * from inside it: that flow reaches `useRouterState`, which THROWS without a
- * router where `useNavigate` only warns. Four tests broke and the cause hid
- * across two certifications. Sprint 05 moved the flow into `TabDetachOwner`,
- * mounted in the ROUTE tree, so the router requirement is satisfied by WHERE it
- * renders rather than by a runtime check - a placement fact cannot be dormant.
- *
- * These tests cover the three things that fix needs and that a green suite did
- * not previously imply:
- *
- *   S2.1  the provider renders with NO router at all
- *   S2.6  the channel is POPULATED when the owner mounts under a router
- *   S2.8  `null` (no owner) and `{ isAvailable: false }` (owner says no) are
- *         DISTINCT, so a missing owner cannot masquerade as an unavailable one
- *
- * S2.7 is NOT covered here, and deliberately not dressed up as covered. It
- * requires a real header-tab drag released below the strip - `channel !== null`
- * proves publication, never consumption, and every test in this file would stay
- * green if the provider stopped reading the channel entirely.
+ * Keep useRouterState in TabDetachOwner under the router. It throws without
+ * one, whereas useNavigate only warns. RootDndProvider must work without a
+ * router and distinguish a missing owner from an unavailable one. Publication
+ * alone cannot prove that a drag consumes the channel. That takes a real
+ * header-tab drag released below the strip.
  *
  * The provider-light half lives in `app-shell-lifecycle-bridges.test.tsx`,
  * which passes with no detach stub at all - if a stub is ever needed there
@@ -262,6 +248,7 @@ function driveTearOffToPoint(view: RenderResult): TearOffDrag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId,
       clientX: startX + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 5,
       clientY: startY,
@@ -269,6 +256,7 @@ function driveTearOffToPoint(view: RenderResult): TearOffDrag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId,
       clientX: startX,
       clientY: releaseY,
@@ -280,6 +268,7 @@ function driveTearOffToPoint(view: RenderResult): TearOffDrag {
 function releaseTearOff(drag: TearOffDrag): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: drag.startX,
       clientY: drag.releaseY,
@@ -433,11 +422,8 @@ describe("tab detach channel wiring", () => {
   });
 
   it("S2.9 - a tear-off with no detach owner warns and falls through safely", async () => {
-    // The diagnostic added for the missing-owner case. Before it, a tear-off
-    // released below the strip with no owner mounted did NOTHING, silently -
-    // indistinguishable from a gesture the user aborted. This drives the same
-    // real drag S2.7 does, so it fails if the provider stops reaching the
-    // channel or the branch stops logging.
+    // Drive a real tear-off to distinguish a missing owner from a silent
+    // cancellation.
     resetTabDetachHandler();
     const warn = vi
       .spyOn(appLogger, "warn")
@@ -507,9 +493,6 @@ describe("tab detach channel wiring", () => {
   });
 
   it("S2.1 - the provider renders without a RouterProvider", () => {
-    // The regression this sprint exists to fix: `RootDndProvider` went from
-    // router-optional to router-REQUIRED. Rendering it bare must not throw and
-    // its children must appear.
     const { getByTestId } = render(
       <QueryClientProvider client={queryClient()}>
         <RootDndProvider>

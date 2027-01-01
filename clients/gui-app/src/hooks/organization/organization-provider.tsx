@@ -36,6 +36,7 @@ import {
   readProcessHostRpcTierPlan,
 } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { mayHaveReachedHost } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useAuthService, useHostClient } from "@/lib/host";
 import {
   readServingTierHostId,
@@ -59,7 +60,13 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { answersShown } from "@/lib/query/answers-shown";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import {
+  keepDroppedBotsOrdering,
+  storedBotsOrdering,
+  useLeftPanelStore,
+} from "@/stores/epics/left-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { rememberBotOrders } from "@/stores/task-bots/bot-order-memory-store";
 import {
@@ -467,6 +474,11 @@ export function OrganizationProvider({
       readonly command: OrganizationCommand;
       readonly userId: string | null;
       readonly hostId: string | null;
+      /**
+       * Called when the command ends with no answer; returns whether the
+       * computer took it all the same, so that nothing is told as failed.
+       */
+      readonly noAnswer: (() => boolean) | null;
     }) => {
       organizationPreflight(client, variables.userId, "organization.command")();
       if (client.getActiveHostId() !== variables.hostId)
@@ -478,6 +490,14 @@ export function OrganizationProvider({
     options: {
       mutationKey: organizationKeys.command(),
       onError: (error, variables) => {
+        // A command with no answer that the computer took all the same has
+        // not failed.
+        if (
+          mayHaveReachedHost(error) &&
+          variables.noAnswer !== null &&
+          variables.noAnswer()
+        )
+          return;
         // A Bots-order save the pool refused is told as the host tells the
         // same outcome, which it records as a failure: a conflict as one, any
         // other refusal with its own words. A request that never got an
@@ -500,11 +520,14 @@ export function OrganizationProvider({
   });
   const { mutateAsync } = mutation;
   const sendCommand = useCallback(
-    async (sent: OrganizationCommand): Promise<void> => {
+    async (
+      sent: OrganizationCommand,
+      noAnswer: (() => boolean) | null,
+    ): Promise<void> => {
       const current = lifecycle.current;
       if (current !== null && !current.failuresInitialized)
         current.commandsBeforeBaseline.add(sent.commandId);
-      await mutateAsync({ command: sent, userId, hostId });
+      await mutateAsync({ command: sent, userId, hostId, noAnswer });
       if (
         client.getRequestContextUserId() !== userId ||
         client.getActiveHostId() !== hostId
@@ -515,23 +538,42 @@ export function OrganizationProvider({
   );
   const command = useCallback(
     (action: OrganizationCommandAction): Promise<void> =>
-      sendCommand({ commandId: crypto.randomUUID(), action }),
+      sendCommand({ commandId: crypto.randomUUID(), action }, null),
     [sendCommand],
   );
+  // A saved drop keeps the task in Custom across later changes to the default.
+  useLayoutEffect(
+    () =>
+      edits.onDropKept((save) => {
+        keepDroppedBotsOrdering(save.taskId, save.orderingAtDrop);
+      }),
+    [edits],
+  );
   const saveBotOrder = useCallback(
-    (taskId: string, shown: BotOrderShown, entries: ReadonlyArray<string>) => {
+    (
+      taskId: string,
+      shown: BotOrderShown,
+      entries: ReadonlyArray<string>,
+      sorted: boolean,
+    ) => {
       const save: BotOrderSave = {
         taskId,
         commandId: crypto.randomUUID(),
         version: shown.version,
         entries,
         shownBefore: shown.entries,
+        orderingAtDrop: storedBotsOrdering(
+          useLeftPanelStore.getState(),
+          taskId,
+        ),
+        sorted,
       };
       if (!edits.begin(save)) return null;
       void sendBotOrder({
         save,
         edits,
         send: sendCommand,
+        newestView: () => queryClient.getQueryData<OrganizationView>(key),
         viaPool: () =>
           readServingTierHostId(
             "organization.command",
@@ -542,7 +584,7 @@ export function OrganizationProvider({
       });
       return save;
     },
-    [client, edits, sendCommand],
+    [client, edits, sendCommand, queryClient, key],
   );
   // A dropped order is held only while its task is shown, and the saves'
   // reads stop with the provider.
@@ -733,42 +775,79 @@ function toastOrganizationFailure(
 }
 
 /**
- * Sends one Bots-order save and releases it at its answer, as the save
- * lifecycle in `organization-bot-order-edits.ts` says. The pool shows nothing
- * of a save, so any answer of its, taken or refused, is followed by one read
- * of the task's order, and the save is released once that read settles.
+ * Sends one Bots-order save and ends it as the save lifecycle in
+ * `organization-bot-order-edits.ts` says. The pool shows nothing of a save, so
+ * any answer of its, taken or refused, is followed by one read of the task's
+ * order, and the save is released once that read settles and the page has
+ * heard its answer.
  * `viaPool` says whether the pool takes the command; read before the send and
  * again at the answer, either saying so is enough. A save the host took is
- * kept for its failure.
+ * kept for its failure and released by the view that shows it; one it refused
+ * is released here. A send that ended with no answer, where the computer may
+ * still have the save, is told apart from a refusal, and everything decided
+ * at its end, the notice and what becomes of the save, is read from one view:
+ * `newestView`, the one the cache holds, which the page may not have drawn
+ * yet. The pool's save ends after its read, so it reads that view again then.
+ * A save the host took is handed that view too: what came of a save is never
+ * read from a view the page drew before it.
  */
 async function sendBotOrder(input: {
   readonly save: BotOrderSave;
   readonly edits: BotOrderEdits;
-  readonly send: (command: OrganizationCommand) => Promise<void>;
+  readonly send: (
+    command: OrganizationCommand,
+    noAnswer: () => boolean,
+  ) => Promise<void>;
+  readonly newestView: () => OrganizationView | undefined;
   readonly viaPool: () => boolean;
 }): Promise<void> {
   const { save, edits } = input;
   const sentToPool = input.viaPool();
+  // Filled at the send's end with no answer. `newest` is the one view all
+  // that is decided there is read from.
+  const noAnswer: { ended: boolean; newest: OrganizationView | undefined } = {
+    ended: false,
+    newest: undefined,
+  };
   let taken = true;
   try {
-    await input.send({
-      commandId: save.commandId,
-      action: {
-        kind: "botOrder",
-        taskId: save.taskId,
-        expectedVersion: save.version,
-        entries: [...save.entries],
+    await input.send(
+      {
+        commandId: save.commandId,
+        action: {
+          kind: "botOrder",
+          taskId: save.taskId,
+          expectedVersion: save.version,
+          entries: [...save.entries],
+        },
       },
-    });
+      () => {
+        noAnswer.ended = true;
+        noAnswer.newest = input.newestView();
+        return edits.shownTaken(save.commandId, noAnswer.newest);
+      },
+    );
   } catch {
+    // `send` also throws for a save the computer took once the account or
+    // the computer changed. That reads as refused here, and forgets nothing:
+    // the same change resets the saves.
     taken = false;
   }
   if (sentToPool || input.viaPool()) {
     await edits.read(save.taskId).catch(() => undefined);
+    // The page hears of the read's answer in a later turn. The held order
+    // goes once it has, so the served order that takes its place is the
+    // answer's, never the one from before the drop.
+    await answersShown();
+    if (taken) edits.kept(save);
+    // The pool's save ends here, after its read.
+    noAnswer.newest = input.newestView();
   } else if (taken) {
-    edits.acknowledged(save);
+    edits.acknowledged(save, input.newestView());
+    return;
   }
-  edits.release(save);
+  if (noAnswer.ended) edits.unanswered(save, noAnswer.newest);
+  else edits.release(save);
 }
 
 /**

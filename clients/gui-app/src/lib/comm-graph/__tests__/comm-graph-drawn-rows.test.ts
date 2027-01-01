@@ -9,10 +9,8 @@ import {
 import type { CommGraphEvent } from "@/lib/comm-graph/comm-graph-events";
 import { live } from "@/lib/comm-graph/__tests__/held-stretch-fixture";
 
-/** So many rows fill the reader's view. */
 const VIEW = 20;
 
-/** Rows numbered `from` to `to`, one at each time. */
 function rowsAt(from: number, to: number): CommGraphEvent[] {
   return Array.from({ length: to - from + 1 }, (_, index) =>
     live(`row-${from + index}`, from + index, from + index),

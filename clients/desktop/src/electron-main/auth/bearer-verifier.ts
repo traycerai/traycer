@@ -114,7 +114,6 @@ export function createDesktopBearerVerifier(
   let keys: ReadonlyMap<string, KeyObject> | null = null;
   let fetchedAtMs = 0;
   let lastAttemptAtMs = Number.NEGATIVE_INFINITY;
-  /** Whether the most recent fetch ATTEMPT failed - see {@link resolveKey}. */
   let lastAttemptFailed = false;
   /** The fetch attempt still running, which every concurrent refresh awaits. */
   let inFlight: Promise<void> | null = null;

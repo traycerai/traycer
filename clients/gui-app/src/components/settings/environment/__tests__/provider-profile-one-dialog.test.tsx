@@ -150,9 +150,7 @@ describe("a Personal profile's one dialog", () => {
       within(editor).getByRole("button", { name: "Switch account" }),
     );
 
-    expect(
-      await screen.findByRole("dialog", { name: "Add a profile" }),
-    ).toBeTruthy();
+    await screen.findByRole("dialog", { name: "Add a profile" });
     expect(screen.queryByRole("dialog", { name: "Edit profile" })).toBeNull();
   });
 
@@ -536,9 +534,6 @@ describe("a Personal profile's one dialog", () => {
       expect(drawn).toEqual([
         profileTriggerName("Work", false),
         "dialog",
-        // Edit closes before the removal confirmation opens; after Remove, Work never returns.
-        profileTriggerName("Work", false),
-        "dialog",
         profileTriggerName("Home", false),
       ]);
     },
@@ -664,9 +659,7 @@ describe("a Personal profile's one dialog", () => {
       "disabled",
       true,
     );
-    expect(
-      within(dialog).getByRole("switch", { name: "Allow agents to use Work" }),
-    ).toBeTruthy();
+    within(dialog).getByRole("switch", { name: "Allow agents to use Work" });
     expect(within(dialog).queryByRole("button", { name: "Close" })).toBeNull();
     expect(document.activeElement).toBe(dialog);
     await userEvent.keyboard("{Escape}");

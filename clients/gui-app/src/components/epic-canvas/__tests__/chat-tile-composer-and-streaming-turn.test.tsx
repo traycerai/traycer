@@ -1,4 +1,9 @@
 import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
   CHAT_ADDRESS,
   CHAT_ARTIFACT,
   EPIC_ID,
@@ -87,6 +92,16 @@ import {
   trustedMarkupSpy,
   viewport,
 } from "./chat-tile-test-support";
+import { cloneChatOnHostSwitch } from "@/lib/commands/actions/clone-chat-on-host-switch";
+import { createCloneSettingsReader } from "@/lib/commands/actions/clone-settings-read";
+import { listedCloneComputer } from "../renderers/__tests__/listed-clone-wire-test-support";
+import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
+import {
+  bindAccountPreferences,
+  boundAccountPreferences,
+} from "@/lib/persist/preference-storage";
+import { createChatRequestSchemaV16 } from "@traycer/protocol/host/epic/unary-schemas";
+
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import {
   type ChatQueuedItem,
@@ -95,7 +110,7 @@ import {
   type ChatApprovalState,
   type ChatRunSettings,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   act,
   fireEvent,
@@ -166,9 +181,11 @@ import {
 } from "@/stores/worktree/worktree-intent-staging-store";
 import { agentGuiListHarnessesV91 } from "@traycer/protocol/host/agent/gui/contracts";
 import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
 
   describe("the workspace selector's owner-active guard", () => {
     function sendFromComposer(): void {
@@ -535,6 +552,111 @@ describe("<ChatTile />", () => {
       });
     },
   );
+
+  it("sends the first message of an unnamed Traycer clone on the viewer's default", async () => {
+    const viewer = "owner-1";
+    const preferences = boundAccountPreferences();
+    const target = listedCloneComputer(HOST_ID, viewer);
+    const queryClient = new QueryClient();
+    bindAccountPreferences({ accountId: viewer, legacyEmail: null });
+    onTestFinished(() => {
+      useComposerRunSettingsStore.getState().resetForTests();
+      queryClient.clear();
+      target.requester.dispose();
+      target.spine.dispose();
+      bindAccountPreferences(preferences);
+    });
+    const source = {
+      owner: "another-person",
+      settings: {
+        ...QUEUED_SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:" + birch.teamId,
+      },
+    };
+    // The viewer has also used that model on Birch, but now picks Atlas.
+    useComposerRunSettingsStore
+      .getState()
+      .setGlobalRunSettings(target.hostId, source.settings, 1);
+    installPayers(HOST_ID, birch);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+    installResolvedToolbarCatalog();
+    harnessCatalogTestState.harnesses = [
+      {
+        ...harnessCatalogRow({
+          id: "traycer",
+          supportedPermissionModes: ["supervised"],
+        }),
+        models: [modelCatalogRow("traycer", "queued-model")],
+      },
+    ];
+    composerProvidersTestState.traycerProfileScope = "personal-and-seats";
+    composerProvidersTestState.providers = [];
+    const stop = new AbortController();
+    const done = Promise.withResolvers<void>();
+    const cancel = cloneChatOnHostSwitch({
+      epicId: EPIC_ID,
+      tabId: "tab-1",
+      sourceChatId: "source",
+      sourceOwnerUserId: source.owner,
+      sourceHostId: "source-host",
+      sourceTitle: "Build",
+      targetHostId: target.hostId,
+      directory: target.directory,
+      // With the source offline the listing reveals only its harness.
+      readRetryTuple: () => Promise.reject(new Error("Source offline")),
+      listedFallback: {
+        harnessSummary: source.settings.harnessId,
+        viewer: { userId: viewer, generation: currentViewerGeneration() },
+        queryClient,
+        onDefaults: vi.fn(),
+      },
+      sourceReadDeadline: { signal: stop.signal, expiresAt: Infinity },
+      readCloneHostSettings: createCloneSettingsReader(
+        queryClient,
+        viewer,
+        stop.signal,
+      ),
+      signInUnchanged: () => true,
+      globalClient: target.spine,
+      createChat: (request, callbacks) => {
+        void target.requester
+          .request("epic.createChat", createChatRequestSchemaV16.parse(request))
+          .then(callbacks.onSuccess, callbacks.onError);
+      },
+      onProfileFallbackToAmbient: vi.fn(),
+      onPermissionModeUnsupported: vi.fn(),
+      onHistoryUnavailable: vi.fn(),
+      onCloneCreated: () => done.resolve(),
+      onCloneFailed: () => done.reject(new Error("clone refused")),
+      navigateNestedFocus: null,
+    });
+    onTestFinished(() => {
+      cancel();
+      stop.abort();
+    });
+    await done.promise;
+    expect(target.requests).toHaveLength(2);
+    const { settings } = createChatRequestSchemaV16.parse(target.requests[1]);
+    expect(settings).toMatchObject({
+      harnessId: "traycer",
+      model: "queued-model",
+    });
+    if (!settings) throw new Error("Missing clone settings");
+    await openHydratedChat({ ...BLANK_CHAT, settings });
+    await sendDraft();
+    expect(
+      chatHarness.sent.filter((frame) => frame.kind === "send"),
+    ).toMatchObject([
+      {
+        settings: { harnessId: "traycer", profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      },
+    ]);
+    expect(settings.profileId).toBeNull();
+  });
 
   it("sends a blank chat with its saved Work account when Terminal is signed in", async () => {
     installResolvedToolbarCatalog();
@@ -1137,69 +1259,189 @@ describe("<ChatTile />", () => {
     expect(frame.turnId).toBe("turn-1");
   });
 
-  it("draws a new task's Stop live and inert until the chat's own snapshot is in, then stops through the chat", async () => {
-    registerInitialChatHandoff({
-      hostId: HOST_ID,
+  it("keeps the running turn's live Stop while a draft behind it is cancelling", async () => {
+    const { showSentDraft, markSentDraftDelivered, stopOpening } =
+      await import("@/stores/epics/initial-chat-handoff-store");
+    const { queuedPrompt } =
+      await import("@/stores/chats/__tests__/reaction-store-harness");
+    const target = {
       userId: "owner-1",
+      hostId: HOST_ID,
       epicId: EPIC_ID,
       chatId: CHAT_ARTIFACT.id,
-      content: INITIAL_HANDOFF_CONTENT,
-      settings: INITIAL_HANDOFF_SETTINGS,
-      worktreeIntent: null,
-      placement: null,
-      opensNewTask: true,
-      messageId: "msg-test",
-      clientActionId: "cai-test",
-      createdAt: 1,
-    });
+      sentDraftId: "other-draft",
+      messageId: "queued-b",
+      clientActionId: "action-b",
+    };
     chatHarness.installDeferred();
     renderChatTile();
     await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
     const callbacks = chatHarness.callbacks();
-    for (const status of ["open", "reconnecting", "open"] as const) {
-      act(() => callbacks.onConnectionStatus(status, null, null, null));
-      const opening = await screen.findByTestId("chat-stop-button");
-      expect(opening.hasAttribute("disabled")).toBe(false);
-      expect(opening.closest("[inert]")).not.toBeNull();
-      fireEvent.click(opening);
-      expect(chatHarness.sent.filter((frame) => frame.kind === "stop")).toEqual(
-        [],
-      );
-    }
-
-    act(() => emitChatSnapshot(callbacks, "owner", [], null));
-    await waitForChatTileLoaded();
     act(() => {
-      chatHarness.callbacks().onTurnStateChanged({
-        kind: "turnStateChanged",
-        hasBinaryPayload: false,
-        epicId: EPIC_ID,
-        chatId: CHAT_ARTIFACT.id,
-        runStatus: "running",
-        activeTurn: {
-          agentMode: "regular",
-          sameTurnSteeringSupported: false,
-          turnId: "turn-1",
-          status: "running",
-          harnessId: "claude",
-          model: "haiku",
-          profileId: null,
-          userMessageId: "message-1",
-          startedAt: 2,
-          updatedAt: 2,
-          reasoningEffort: null,
-          serviceTier: null,
-        },
+      callbacks.onConnectionStatus("open", null, null, null);
+      emitChatSnapshotWithMessages({
+        callbacks,
+        access: "owner",
+        queueItems: [
+          queuedPrompt({
+            messageId: target.messageId,
+            userId: target.userId,
+            content: INITIAL_HANDOFF_CONTENT,
+            status: "pending",
+          }),
+        ],
+        settings: null,
+        messages: [],
+        activeTurn: runningActiveTurn(),
       });
     });
-    const live = screen.getByTestId("chat-stop-button");
-    expect(live.closest("[inert]")).toBeNull();
-    fireEvent.click(live);
-
-    expect(
-      chatHarness.sent.filter((frame) => frame.kind === "stop"),
-    ).toHaveLength(1);
+    const before = await screen.findByRole("button", { name: "Stop" });
+    act(() => {
+      showSentDraft({
+        ...target,
+        draftId: target.sentDraftId,
+        content: INITIAL_HANDOFF_CONTENT,
+        settings: INITIAL_HANDOFF_SETTINGS,
+        worktreeIntent: null,
+      });
+      markSentDraftDelivered(target.sentDraftId);
+      stopOpening(target);
+    });
+    expect(chatHarness.sent).toMatchObject([
+      { kind: "queueCancel", queueItemId: "queue-queued-b" },
+    ]);
+    expect(screen.getByRole("button", { name: "Stop" })).toBe(before);
+    fireEvent.click(before);
+    expect(chatHarness.sent).toMatchObject([
+      { kind: "queueCancel" },
+      { kind: "stop", turnId: runningActiveTurn().turnId },
+    ]);
   });
+
+  it.each([
+    "pending",
+    "preparing",
+    "successor",
+    "mismatch",
+    "late ack",
+  ] as const)(
+    "keeps a new task Stop on its first message (%s)",
+    async (scenario) => {
+      useComposerDraftStore.setState({ drafts: {} });
+      registerInitialChatHandoff({
+        hostId: HOST_ID,
+        userId: "owner-1",
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        content: INITIAL_HANDOFF_CONTENT,
+        settings: INITIAL_HANDOFF_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: true,
+        messageId: "msg-test",
+        clientActionId: "cai-test",
+        createdAt: 1,
+      });
+      chatHarness.installDeferred();
+      renderChatTile();
+      await waitFor(() => expect(chatHarness.streamCreations()).toBe(1));
+      const callbacks = chatHarness.callbacks();
+
+      act(() => callbacks.onConnectionStatus("open", null, null, null));
+      const snapshot = () =>
+        emitChatSnapshotWithMessages({
+          callbacks,
+          access: "owner",
+          queueItems: [],
+          settings: null,
+          messages: [],
+          activeTurn: null,
+          messageDelivery: {
+            messageId: "msg-test",
+            revision: 1,
+            worktreeIntent: null,
+            state: {
+              phase: scenario === "preparing" ? "preparing" : "pending",
+            },
+          },
+        });
+      if (scenario === "preparing") act(snapshot);
+      const button = await screen.findByRole("button", { name: "Stop" });
+      expect(button.closest("[inert]")?.tagName).toBeUndefined();
+      fireEvent.pointerDown(button);
+      fireEvent.click(button);
+      expect(
+        useInitialChatHandoffStore
+          .getState()
+          .openingStops.map(({ stop }) => stop.target.messageId),
+      ).toEqual(["msg-test"]);
+      expect(
+        screen
+          .getByRole("button", { name: "Stopping" })
+          .hasAttribute("disabled"),
+      ).toBe(true);
+      const stops = () =>
+        chatHarness.sent.filter((frame) => frame.kind === "stop");
+      expect(stops()).toHaveLength(0);
+      if (scenario !== "preparing") {
+        act(() =>
+          callbacks.onConnectionStatus("reconnecting", null, null, null),
+        );
+        act(() => callbacks.onConnectionStatus("open", null, null, null));
+        act(snapshot);
+      }
+      const turn = (userMessageId: string, turnId: string) =>
+        act(() =>
+          callbacks.onTurnStateChanged({
+            kind: "turnStateChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            runStatus: "running",
+            activeTurn: {
+              ...runningActiveTurn(),
+              status: "starting",
+              userMessageId,
+              turnId,
+            },
+          }),
+        );
+      if (scenario === "successor") {
+        turn("message-1", "other");
+        expect(stops()).toHaveLength(0);
+        return;
+      }
+      turn("msg-test", "provisional");
+      expect(stops().map((frame) => frame.turnId)).toEqual(["provisional"]);
+      const first = stops()[0].clientActionId;
+      if (scenario === "late ack" || scenario === "mismatch") {
+        const mismatch = scenario === "mismatch";
+        turn(mismatch ? "msg-test" : "message-1", "next");
+        act(() =>
+          callbacks.onActionAck({
+            kind: "actionAck",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            clientActionId: first,
+            action: "stop",
+            status: mismatch ? "rejected" : "accepted",
+            reason: mismatch ? "turn changed" : null,
+            code: mismatch ? "TURN_MISMATCH" : null,
+            backgroundStopTaskIds: [],
+            token: null,
+          }),
+        );
+        if (!mismatch)
+          fireEvent.click(screen.getByRole("button", { name: "Stop" }));
+        expect(stops().map((frame) => frame.turnId)).toEqual([
+          "provisional",
+          "next",
+        ]);
+        expect(stops()[1].clientActionId).not.toBe(first);
+      }
+    },
+  );
 
   it("names the step the running turn is in on a bot's working line, from the turn's own blocks", async () => {
     renderChatTile();

@@ -1,3 +1,5 @@
+import { useClaimPlacementRead } from "@/hooks/auth/use-team-computers";
+import { ClaimPlacementRow } from "@/components/settings/team/claim-placement-row";
 import { useHostSelectionKey } from "@/components/settings/environment/configuration-source";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import { OwnSettingsLabel } from "@/components/settings/environment/host-value-source";
@@ -8,6 +10,7 @@ import {
   Blocks,
   ChevronRight,
   GitBranch,
+  MemoryStick,
   Terminal,
   type LucideIcon,
 } from "lucide-react";
@@ -29,6 +32,8 @@ import {
   EnvironmentKindIcon,
   HostOverviewRow,
 } from "@/components/settings/panels/host-overview-row";
+import { formatSandboxDate } from "@/lib/sandboxes/sandbox-row-lines";
+import { useSampledNow } from "@/lib/relative-time";
 import { HostCostRow } from "@/components/settings/panels/host-cost-row";
 import { HostStaysOnRow } from "@/components/settings/panels/host-stays-on-row";
 import type { OverviewDegradeReason } from "@/components/settings/panels/host-overview-model";
@@ -84,6 +89,8 @@ export interface HostOverviewMainTabProps {
   readonly environmentName: string;
   readonly isTeamEnvironment: boolean;
   readonly isLocalSettingsHost: boolean;
+  /** Opens the settings of a still-local computer seen from Personal. */
+  readonly onOpenOwnSettings: (() => void) | null;
   readonly retryInventory: (() => void) | null;
   readonly sandbox: HostScopeSandbox | null;
   /** What the host has different from its environment; `null` while not known. */
@@ -113,17 +120,19 @@ export interface HostOverviewUpdatesTabProps {
   readonly showPackageManagerHint: boolean;
 }
 
-/**
- * One page for a computer and a sandbox. A row that only one of them can
- * answer (Cost) is absent for the other; nothing else differs.
- */
 export function HostOverviewMainTab(
   props: HostOverviewMainTabProps,
 ): ReactNode {
   const serviceConfirms = useOsServiceConfirms(props.service);
+  const local = props.isLocalSettingsHost && props.sandbox === null;
+  const claim = useClaimPlacementRead(props.hostId, local);
   return (
     <HostOverviewTabSections>
-      {props.isLocalSettingsHost && props.sandbox === null ? (
+      {local &&
+      !claim.isLoading &&
+      (claim.data === undefined ||
+        claim.data === null ||
+        claim.data.state === "local") ? (
         <LocalUpgradeCard hostId={props.hostId} hostName={props.hostName} />
       ) : null}
       <HostOverviewAttention
@@ -212,14 +221,27 @@ function HostSettingsLinks(props: HostOverviewMainTabProps): ReactNode {
 
   return (
     <section className="flex min-w-0 flex-col">
-      <h3
+      <div
         className={cn(
-          "wrap-anywhere px-1 font-semibold text-ui-xs text-muted-foreground",
+          "flex min-w-0 items-center justify-between gap-3 px-1",
           compact ? "mb-1" : "mb-1.5",
         )}
       >
-        Settings for {props.hostName}
-      </h3>
+        <h3 className="min-w-0 wrap-anywhere font-semibold text-ui-xs text-muted-foreground">
+          Settings for {props.hostName}
+        </h3>
+        {props.onOpenOwnSettings === null ? null : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="host-open-own-settings"
+            onClick={props.onOpenOwnSettings}
+          >
+            Open this host’s settings
+          </Button>
+        )}
+      </div>
       <div className="divide-y divide-border/40 overflow-clip rounded-lg border border-border/60 bg-card/40">
         {props.environmentId !== null && !props.isLocalSettingsHost ? (
           <>
@@ -349,6 +371,7 @@ function HostOverviewCoreCard(props: HostOverviewMainTabProps): ReactNode {
         isLocalMachine={props.scope.host?.isLocalMachine ?? false}
         sandbox={props.sandbox}
       />
+      <ProgramStatus sandbox={props.sandbox} />
       <SandboxCoreRows sandbox={props.sandbox} />
       {props.retryInventory === null ? null : (
         <div
@@ -378,6 +401,70 @@ function HostOverviewCoreCard(props: HostOverviewMainTabProps): ReactNode {
         >{`${props.duplicateNameCount} hosts share this name`}</p>
       ) : null}
     </div>
+  );
+}
+
+function ProgramStatus({
+  sandbox,
+}: {
+  readonly sandbox: HostScopeSandbox | null;
+}): ReactNode {
+  if (
+    sandbox?.state !== "suspended" ||
+    sandbox.lifecycleFromRegistry ||
+    sandbox.cachedListOnly ||
+    sandbox.summary?.programState === undefined ||
+    (sandbox.summary.programState === "saved" &&
+      typeof sandbox.summary.programsUntil !== "number")
+  )
+    return null;
+  return <SleepingPrograms sandbox={sandbox.summary} />;
+}
+
+function SleepingPrograms(props: {
+  readonly sandbox: NonNullable<HostScopeSandbox["summary"]>;
+}): ReactNode {
+  const now = useSampledNow();
+  const { programsUntil, programState, destroyAt } = props.sandbox;
+  let status = "Files only";
+  let detail = "Paused programs and unsaved work are lost.";
+  if (
+    programState === "saved" &&
+    typeof destroyAt === "number" &&
+    destroyAt === programsUntil &&
+    destroyAt <= now
+  ) {
+    status = "Deletion due";
+    detail = "Scheduled deletion also removes files.";
+  } else if (programState === "pending") {
+    status = "Saving programs…";
+    detail = "If programs can’t resume, unsaved work is lost.";
+  } else if (
+    programState === "saved" &&
+    typeof programsUntil === "number" &&
+    programsUntil > now
+  ) {
+    status = `Programs kept until ${formatSandboxDate(programsUntil, true)}`;
+    detail =
+      programsUntil === destroyAt
+        ? "Scheduled deletion also removes files."
+        : "After that, only files are kept.";
+  }
+  return (
+    <HostOverviewRow
+      row={HOST_OVERVIEW.definitions.sleepingProgramsRow}
+      icon={
+        <MemoryStick
+          className="size-4 shrink-0 text-muted-foreground"
+          aria-hidden
+        />
+      }
+    >
+      <div className="flex flex-col gap-1 text-end">
+        <span className="font-medium text-foreground">{status}</span>
+        <span className="text-ui-xs">{detail}</span>
+      </div>
+    </HostOverviewRow>
   );
 }
 
@@ -415,7 +502,7 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
 }): ReactNode {
   const upgradeCardShown = useLocalUpgradeCardShown(props.hostId);
   const statusText = props.isLocalSettingsHost
-    ? `Local · settings stay on ${props.hostName}`
+    ? "Local"
     : props.environmentName;
 
   let control: ReactNode = null;
@@ -469,6 +556,12 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
     }
   }
 
+  const content = (
+    <>
+      <span className="min-w-0 wrap-anywhere">{statusText}</span>
+      {control}
+    </>
+  );
   return (
     <div className="shrink-0" data-testid="host-settings-source">
       <HostOverviewRow
@@ -482,8 +575,11 @@ function HostEnvironmentOfflineOrSandboxRow(props: {
           />
         }
       >
-        <span className="min-w-0 wrap-anywhere">{statusText}</span>
-        {control}
+        {props.isLocalSettingsHost && !props.isSandbox ? (
+          <ClaimPlacementRow hostId={props.hostId}>{content}</ClaimPlacementRow>
+        ) : (
+          content
+        )}
       </HostOverviewRow>
     </div>
   );

@@ -2,12 +2,9 @@
  * A draft-aware byte source for surfaces that render an image a composer is
  * still holding.
  *
- * The epic and chat fetchers answer for a SENT image - the epic doc's
- * attachments map, `epic.readChatAttachment` on the tile's host. Neither can
- * answer for a draft image that has not been sent yet: the chat fetcher does
- * reach this window's image partition as its last leg, but the EPIC fetcher has
- * no local leg at all, so a hash a composer minted moments ago renders blank on
- * the surfaces wired to it even in the very window that minted it.
+ * A fresh paste may exist only in this window. The chat fetcher can read
+ * local images, but the artifact host may have no copy and the epic
+ * fetcher has no composer-store fallback.
  *
  * `resolveDraftImageBytes` is the missing source. It is composed with an
  * existing fetcher rather than replacing one, because a composer's document can
@@ -27,12 +24,8 @@ import { resolveDraftImageBytes } from "@/lib/drafts/resolve-draft-image-bytes";
 /**
  * A fetcher that asks draft custody FIRST and falls back to `base`.
  *
- * Draft-first, and the order is not a preference: `useEpicImageFetcher`'s
- * legacy arm is a WAITING read - an artifact image whose bytes are still
- * replicating must resolve when they land rather than read as missing - so a
- * draft leg placed after it would never run for a hash the epic will never
- * hold. The wait is correct for what that fetcher is for and fatal as a
- * predecessor.
+ * The epic fetcher polls while the host reports `downloading`. Checking
+ * draft custody first avoids delaying a local hit behind those retries.
  *
  * The composed source gets its OWN cache namespace. Its bytes can come from
  * this window's image partition, which is not the subject `base.scopeKey`

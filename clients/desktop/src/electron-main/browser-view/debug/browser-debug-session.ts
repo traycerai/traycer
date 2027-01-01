@@ -1,3 +1,4 @@
+import { recordFrameTap } from "../manager/browser-view-popup-gesture";
 import { guestCdpResult } from "@traycer/protocol/host/browser/connector-guest-policy";
 import type { MouseInputEvent, Point, WebFrameMain } from "electron";
 import { config } from "../../../config";
@@ -104,8 +105,7 @@ interface BrowserDebugSessionOptions {
   /**
    * Whether a click on a file input should open NO OS picker right now. True
    * while nobody can see the tab: the picker is window-modal over the app and
-   * only a person can close it, so one an agent's click raised on a hidden tab
-   * sat there until someone noticed (traycerai/traycer#2420). False while the
+   * only a person can close it. False while the
    * tab is on screen, where the person at the tile still gets the picker.
    */
   readonly interceptFileChooser: () => boolean;
@@ -507,6 +507,12 @@ export class BrowserDebugSession {
     this.documentEnds.delete(sessionId);
   }
 
+  private documentEnd(sessionId: string | undefined): AbortSignal {
+    const end = this.documentEnds.get(sessionId) ?? new AbortController();
+    this.documentEnds.set(sessionId, end);
+    return end.signal;
+  }
+
   /**
    * Waits for an answer until the document it is asked of is gone: Chromium
    * then never answers a touch, nor a wheel turn.
@@ -515,11 +521,9 @@ export class BrowserDebugSession {
     answer: Promise<T>,
     sessionId: string | undefined,
   ): Promise<T> {
-    const end = this.documentEnds.get(sessionId) ?? new AbortController();
-    this.documentEnds.set(sessionId, end);
     return untilEnded(
       answer,
-      end.signal,
+      this.documentEnd(sessionId),
       NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
     );
   }
@@ -1737,9 +1741,28 @@ export class BrowserDebugSession {
               plan.isPaired,
             );
             const sent = Promise.all(
-              steps.map((step) =>
-                this.sendToTab(method, { ...params, ...step }, plan.sessionId),
-              ),
+              steps.map((step) => {
+                // The frame can open its window before the lift answers.
+                const live =
+                  step.type === touchInput.type
+                    ? this.touchGestures.takeFrameTap(touchInput, plan)
+                    : undefined;
+                const end = this.documentEnd(plan.sessionId);
+                const revoke =
+                  live === undefined
+                    ? undefined
+                    : recordFrameTap(
+                        this.webContents,
+                        () => !end.aborted && live(),
+                      );
+                const answer = this.sendToTab(
+                  method,
+                  { ...params, ...step },
+                  plan.sessionId,
+                );
+                if (revoke !== undefined) void answer.catch(revoke);
+                return answer;
+              }),
             );
             this.touchFrames.noteWent(rawTouchInput);
             this.balanceFingerCount(plan, steps, mappedPoints[0]);

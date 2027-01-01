@@ -10,47 +10,24 @@ import { z } from "zod";
  * No module owning PROCESS-SCOPED state may be value-reachable from the worker
  * entry.
  *
- * This is the third member of one class. `appHostCredentialMintFlow` was the
- * first: a module-scoped single-flight whose app-wideness is guaranteed by
- * module identity, so a worker importing it gets a second COPY of its state
- * rather than a second reference to one. `active-remote-sessions`' process-wide
- * `RemoteSession` cache was the second - it is why the socket never moved.
- * `process-memory-accountant`'s `let processRuntime` is the third, and 4e
- * closed it by INVERTING the dependency rather than by moving the module -
- * which is why this file walks two entries rather than one.
+ * Separate worker module instances would duplicate appHostCredentialMintFlow's
+ * single flight, the RemoteSession cache and the process memory accountant.
  *
  * Every one of them is invisible to an in-process suite, because in-process the
  * "worker" shares the module instance and there is exactly one copy. No
  * behavioural test can find these; only the import graph can.
  *
- * A RATCHET, and today it holds the set at ZERO with an EMPTY allowlist -
- * which is stronger than the allowlist this started with. WHICH REASON holds
- * it there changed at the flip, and reading the old one out of this header is
- * how a future edit talks itself into a re-coupling: the entry DOES import the
- * composition root now (`installEpicRuntimeCore`), so `epic-replica-runtime.ts`
- * is squarely inside this graph and the walk is not small any more. It holds at
- * zero because 4e INVERTED the accounting dependency - the runtime receives an
- * `EpicRuntimeAccountingPort` through its options and no longer names
- * `process-memory-accountant` by module identity, so that import stays on main
- * in `process-backed-accounting-port.ts`.
- *
- * So this pin is load-bearing every day rather than on some future commit. It
- * reds on any change that re-couples the worker's graph to a process-scoped
- * module: re-importing the accountant, or reaching `active-remote-sessions` or
- * the mint flow from anything the composition pulls in. The allowlist stays
- * EMPTY rather than pre-loaded, because an entry naming a chain the graph does
- * not have makes the anti-rot check below assert nothing - a failing test
- * describing nothing.
+ * The worker includes installEpicRuntimeCore. Inject EpicRuntimeAccountingPort
+ * to keep the accountant import in the main-thread adapter.
+ * Keep the allowlists empty to flag known process singletons in the
+ * composition.
  */
 const WORKER_DIR = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   "..",
 );
-// SEVEN, not six: worker → runtime → open-epic → epics → stores → src →
-// gui-app → clients. At six this landed on `gui-app`, so every `@/` specifier
-// resolved to a path that does not exist, the walk never left this directory,
-// and the pin passed while seeing nothing. Caught by ablating it - a value
-// import of the accountant from the entry stayed GREEN.
+// Ascend seven levels to clients. Stopping at gui-app breaks both aliases and
+// can leave the traversal blind to forbidden imports.
 const CLIENTS_DIR = path.join(
   WORKER_DIR,
   "..",
@@ -71,24 +48,15 @@ const HOST_REGISTRY = path.join(PROTOCOL_DIR, "src", "host", "registry.ts");
 const ENTRY = path.join(WORKER_DIR, "epic-runtime-worker-entry.ts");
 
 /**
- * The second entry, and the one 4e actually moved.
- *
- * `epic-replica-runtime.ts` is reachable from `ENTRY` today (entry ->
- * `install-epic-runtime-core` -> `epic-runtime-composition` -> here), so this
- * walk no longer covers ground the first one misses. It is kept because it
- * ISOLATES the module 4e changed: before 4e this file value-imported
- * `process-memory-accountant` directly, and a regression re-adding that import
- * reds here naming the RUNTIME rather than naming the whole entry graph -
- * which is the difference between a diagnosis and a symptom.
+ * Walk the reachable runtime separately so a regression in its imports points
+ * directly to the runtime.
  */
 const RUNTIME_ENTRY = path.join(WORKER_DIR, "..", "epic-replica-runtime.ts");
 
 /**
  * Known process-scoped modules, each with the chain that reaches it.
  *
- * Emptied by 4e, which inverts the runtime's accounting dependency so
- * `epic-replica-runtime.ts` stops reaching for the singleton by module
- * identity.
+ * The runtime receives its accountant through a port.
  */
 const ALLOWED: ReadonlyMap<string, string> = new Map();
 
@@ -113,10 +81,6 @@ const PER_THREAD_OK: readonly string[] = [];
  *
  * `import type X`, and a braced clause whose specifiers are ALL `type`, emit
  * nothing - so they create no module instance and cannot fork a singleton.
- * A walker that counts them reports four false positives here on day one
- * (`negotiated-manifest-registry`, `remote-session`, `ws-rpc-client`,
- * `ws-stream-client` are all type-only reachable), which is how a pin teaches
- * people to ignore it.
  */
 function valueImportSpecs(source: string): string[] {
   const specs: string[] = [];
@@ -349,30 +313,16 @@ function walk(entry: string): GraphWalk {
 }
 
 /**
- * The runtime entry's allowlist. SEPARATE from {@link ALLOWED}, which covers
- * the worker entry — and, since 4f, **also empty**.
- *
- * It held one entry: `active-remote-sessions`, reached because
- * `StaleHostBindingAuthorityError` was DECLARED inside
- * `host-binding-authority-registry.ts`, a module that value-imports the
- * process-wide `RemoteSession` cache. `epic-write-command.ts` read none of that
- * registry's members — 0 of its 2 structural exports — and imported the module
- * only to `instanceof` that one class. 4f moved the class to an import-free
- * leaf (`host-binding-authority-error.ts`), which cut the chain while keeping
- * `instanceof` exactly as sharp.
- *
- * Both allowlists are now empty, which is the gate. Keeping it empty is
- * the point: an entry here is a singleton with permission to ship.
+ * Keep the runtime allowlist empty too. Import StaleHostBindingAuthorityError
+ * from its dependency-free leaf for instanceof checks. Importing the registry
+ * would pull in the process-wide RemoteSession cache.
  */
 const RUNTIME_ALLOWED: ReadonlyMap<string, string> = new Map();
 
 describe("the epic replica runtime's value-import graph", () => {
   it("no longer reaches the process memory accountant - 4e's inversion, pinned", () => {
-    // Before 4e this walk found `process-memory-accountant` one hop out, via
-    // `ensureProcessMemoryRuntime(environment)` in the runtime's constructor.
-    // The accountant is now supplied as `options.accounting`, so the module
-    // that moves into the worker no longer names the singleton at all and the
-    // import lives on main, in `process-backed-accounting-port.ts`.
+    // Supply options.accounting from main to keep its singleton out of the
+    // worker.
     const found = walk(RUNTIME_ENTRY).stateful;
     const detail = [...found.keys()]
       .filter((file) => !RUNTIME_ALLOWED.has(file))
@@ -401,14 +351,6 @@ describe("the epic replica runtime's value-import graph", () => {
 });
 
 describe("the worker entry's value-import graph", () => {
-  // The pin's own liveness, asserted BEFORE anything it concludes.
-  //
-  // This pin once passed while seeing nothing: `CLIENTS_DIR` was one `..`
-  // short, landing on `gui-app` instead of `clients`, so every `@/` specifier
-  // resolved to a path that does not exist, `resolveSpec` answered `null`, the
-  // walk never left this directory, and "no forbidden module found" was true
-  // and worthless. The ablation that should have reddened it stayed GREEN.
-  //
   // A graph pin that resolves nothing is indistinguishable from a clean graph,
   // so the resolver's own success is the thing to assert. Both halves matter:
   // the anchor check fails loudly and exactly on a path change, and the

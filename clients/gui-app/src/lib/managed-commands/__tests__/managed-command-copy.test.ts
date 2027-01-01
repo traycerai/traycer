@@ -19,9 +19,7 @@ describe("managed command naming", () => {
   });
 
   it("drops the separator when a shell carries no description", () => {
-    // The " · " promises a name after it. One guard, here, so no surface has
-    // to remember to write its own - which is how the resource monitor ended
-    // up with a second spelling of this title.
+    // Share one title rule so every surface omits the dangling separator.
     expect(managedCommandTitle({ description: "", monitoring: true })).toBe(
       "Monitor",
     );
@@ -33,7 +31,6 @@ describe("managed command naming", () => {
     expect(managedCommandTitle({ description: "   ", monitoring: true })).toBe(
       "Monitor",
     );
-    // A description with edges keeps its middle, trimmed.
     expect(
       managedCommandTitle({
         description: "  deploy watcher ",
@@ -66,7 +63,6 @@ describe("restart card copy", () => {
         monitoring: false,
       }),
     ).toBe("Restarted Shell · db migration");
-    // No dangling "· " when there is no name to follow it.
     expect(
       managedCommandRestartTitle({ description: "", monitoring: true }),
     ).toBe("Restarted Monitor");

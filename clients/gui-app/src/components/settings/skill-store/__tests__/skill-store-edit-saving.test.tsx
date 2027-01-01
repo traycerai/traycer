@@ -44,6 +44,29 @@ describe("editing a skill's text on the page", () => {
     return FILES["SKILL.md"].replace("name: notes", `name: ${name}`);
   }
 
+  it.each(["notes", '"notes"'])(
+    "saves a body edit when the name %s has a trailing YAML comment",
+    async (name) => {
+      const shell = takingSaves(shellOfNotes());
+      const text = named(`${name} # keep this name`);
+      shell.addVersion(
+        "notes-v1",
+        { ...FILES, "SKILL.md": text },
+        { name: "notes" },
+      );
+      const user = userEvent.setup();
+      const dialog = await openNotes(shell, user);
+      await typeInto(user, dialog, "SKILL.md", "More.");
+
+      expect(whyOff(dialog)).toBeNull();
+      await user.click(save(dialog));
+      await findNotice("Saved");
+      expect(shell.writes()).toMatchObject([
+        { kind: "edit", base: "notes-v1" },
+      ]);
+    },
+  );
+
   it.each([
     {
       name: "deploy",

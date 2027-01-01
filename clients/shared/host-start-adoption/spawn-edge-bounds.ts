@@ -313,10 +313,8 @@ export const WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS = 15_000;
  * (`readWindowsTaskOwnership`): the `/Query /XML`, then the name lookup for a
  * principal that reads back as a name - 10s + 15s = 25s.
  *
- * The caller's own SID is not a term: an install reads it once, in front of
- * its install edge, and every ownership read it makes after the edge uses
- * that answer rather than asking `whoami` again (10s). A failed read stays
- * failed for the install, so a present task refuses as unconfirmed.
+ * An install reads the caller's SID before its edge and reuses that answer
+ * for `/Create` and `/Run`, without another `whoami` (10s).
  */
 export const WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS =
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS + WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS;
@@ -369,10 +367,13 @@ export const WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS =
   WINDOWS_RUN_SPAWN_EDGE_BOUND_MS;
 
 /**
- * The latest Windows `installService` RETURNS after its install edge: a verify
- * that fails returns one poll late and then reads the task's Last Run Result -
- * 125s + 0.25s + 10s = 135.25s. It is the one call that returns later than
- * every launch bound, so the grant bound below is sized by it.
+ * The first Windows install attempt after its install edge: a verify
+ * that fails returns one poll late and reads the task's Last Run Result
+ * for a total of 125s + 0.25s + 10s = 135.25s.
+ *
+ * The one-time retry when replacing a CLI 2.0.0 launcher gets no extra
+ * grant time. Its separate `/End` ownership check, stop and second `/Run`
+ * can outlast the grant, leaving the new launcher for the next start.
  */
 export const WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS =
   WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS +
@@ -393,9 +394,11 @@ const LAUNCHER_CLI_COLD_START_MS = 10_000;
 /**
  * CLI cold starts between the OS manager launching the service launcher and
  * the supervisor consuming its grant. Desktop's `inject-host-launch-agent.cjs`
- * and the Windows VBS take four: `host capabilities --has service-label`,
+ * and the Windows VBS of CLI 2.0.0 take four:
+ * `host capabilities --has service-label`,
  * `host capabilities --has host-start-adoption-v2`, `host adoption-nonce`, and
- * `host start` itself. `buildHostStartLauncherScript` takes two with a current
+ * `host start` itself. The Windows VBS takes two with a current CLI, three
+ * with an older one. `buildHostStartLauncherScript` takes two with a current
  * CLI, and five when its definition meets an older one: its first question
  * gets a no before those four. The bound stays at four, because a cold start
  * already counts for far more than a packaged CLI needs.
@@ -430,8 +433,7 @@ export const SUPERVISOR_SPAWN_ACK_MARGIN_MS = 10_000 + 2 * PUBLISHER_CHECK_MS;
 /**
  * The longest any controller call holds its grant's clock after its first
  * edge (where the grant is published, `service/spawn-edge.ts`): the max over
- * every path's launch of the supervisor that consumes the grant, and over the
- * one return that comes later than every launch.
+ * the supervisor launch and controller return bounds across all paths.
  *
  *   macOS install (install edge, bootout + drain,      184s  the max
  *     reload race)
@@ -486,13 +488,9 @@ export function finiteDurationMs(name: string, value: number): number {
  * not chosen - the longest a controller call holds the grant's clock after
  * publishing it, plus what a launcher takes to consume it.
  *
- * It was 60s through cli-v1.3.0 and 130s from #2097, then 175.25s, set by the
- * Windows install; the macOS install now outlasts it because its `bootout`
- * waits for the old job to exit (up to the job's `ExitTimeOut`), twice on the
- * reload race. Two things grew it before that.
- * The Windows install's gated `/Create` reads ownership again after the install
- * edge and runs inside its budget. The install's `/Run` gate read comes after
- * that edge too. So the Windows install's return outlasts every launch.
+ * The macOS reload race can wait twice for `bootout` up to `ExitTimeOut`.
+ * That exceeds even the Windows install return, which includes ownership
+ * reads at the `/Create` and `/Run` gates after the install edge.
  *
  * A longer window used to cost something: a proof whose publisher died refused
  * every nonce-less launch until it expired, so widening the window widened
@@ -502,7 +500,8 @@ export function finiteDurationMs(name: string, value: number): number {
  * publisher's grant can wait for its child, and how long a proof whose cancel
  * failed can outlive its lease.
  *
- * A lease can outlive the window, by at most `SUPERVISOR_SPAWN_ACK_MARGIN_MS`.
+ * In the timer model below a lease can outlive the window by at most
+ * `SUPERVISOR_SPAWN_ACK_MARGIN_MS`.
  * The ack wait starts when the controller call returns - no earlier than the
  * launch it requested, and at most the bound above after the edge - so it
  * ends by bound + launch margin + ack margin = this window + the ack margin.
@@ -542,14 +541,12 @@ export function finiteDurationMs(name: string, value: number): number {
  * its grant (`withdrawServiceSpawnEdge`) and waits for no acknowledgement;
  * it also returns by 55s.
  *
- * The Linux install once ran `loginctl enable-linger` AFTER its launch and
- * returned 30s later, ending its lease at 142s; the linger call now runs in
- * front of the install edge.
- *
  * These are TIMER-MODEL bounds - every awaited timeout at its ceiling - for a
- * call holding its own capability. Two things sit outside them, and both can
+ * call holding its own capability. Three things sit outside them, and all can
  * only make a call end LATER - the safe direction the next paragraph
  * describes:
+ *   - The one-time Windows retry after replacing a CLI 2.0.0 launcher.
+ *     The Windows install row covers the first attempt only.
  *   - Untimed local work: file writes, authority re-checks against a held
  *     lock, each child's exit after its timeout fires (one that ignores the
  *     timeout's SIGTERM is SIGKILLed `PROCESS_TIMEOUT_KILL_GRACE_MS`, 2s,
@@ -583,8 +580,7 @@ export const HOST_START_ADOPTION_MAX_AGE_MS = finiteDurationMs(
  * supervisor to acknowledge its spawn: 40s + 36s = 76s. The call returns at or
  * after the launch, so this has to cover the whole launcher and the
  * supervisor's own spawn - and never be shorter than the launch margin the
- * window above already grants. It was 30s: a launch the window admitted could
- * miss it, and the parent then cancelled a child it had just started.
+ * window above already grants, or the parent may cancel a valid launch.
  */
 export const HOST_START_ADOPTION_ACK_WAIT_MS = finiteDurationMs(
   "HOST_START_ADOPTION_ACK_WAIT_MS",

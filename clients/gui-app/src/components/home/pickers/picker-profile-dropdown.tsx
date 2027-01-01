@@ -19,6 +19,7 @@ import {
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
+  isTraycerAccountRow,
   listOffersSignIns,
   profileCommitId,
   removedProfilesForProvider,
@@ -39,7 +40,7 @@ interface PickerProfileDropdownProps {
   readonly localPinLabel?: string | null;
   readonly computerName?: string | null | undefined;
   readonly onSelectProfile: (profileId: string | null) => void;
-  readonly onCreateProfile: () => void;
+  readonly onCreateProfile: (() => void) | null;
   readonly onManageProfiles: () => void;
   readonly onSignInProfile: ((profileId: string | null) => void) | null;
   readonly createProfileDisabled: boolean;
@@ -62,7 +63,8 @@ interface PickerProfileDropdownProps {
 /** Picker-only opt-in boundary: Settings never mounts this component. */
 export function PickerProfileDropdown(props: PickerProfileDropdownProps) {
   const providerId = guiHarnessIdToProviderId(props.providerId);
-  if (providerId === null) {
+  // Who pays for a Traycer chat is no login, with no sign-in and no limits.
+  if (providerId === null || props.profiles.some(isTraycerAccountRow)) {
     return (
       <PickerProfileDropdownView
         props={props}
@@ -136,14 +138,7 @@ function ProfileUsagePickerProfileDropdown({
  * Account identity is compared structurally, unresolved included: two
  * `identity === null` rows (or two resolved rows with no `accountUuid` /
  * `email` key) are the SAME row seen twice, not two independently queried
- * hosts that happen to both be unresolved. The guard used to demand a resolved
- * identity whenever the run target was explicit - back when the rail's
- * visible rows came from the app-wide default host and the dropdown's from
- * the tab host, so a null on each side proved nothing. That cross-host join no
- * longer exists, and keeping the requirement made every tab-bound picker drop
- * usage for the whole dropdown as soon as ONE profile's identity had not
- * resolved yet - a state the same picker on the landing page (`null` target)
- * always rendered through.
+ * hosts that happen to both be unresolved.
  */
 function resolveHostConsistentUsageProfiles(
   visibleProfiles: ReadonlyArray<ProviderProfile>,

@@ -4,7 +4,7 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { Check, Paintbrush, Pencil, Trash2 } from "lucide-react";
+import { Paintbrush, Pencil, Trash2 } from "lucide-react";
 import type { WorktreeHostEntryV12 } from "@traycer/protocol/host/worktree-schemas";
 import { HistoryTaskOrganizationMenu } from "@/components/organization/task-organization-menu";
 import { ContextMenuItem } from "@/components/ui/context-menu";
@@ -20,7 +20,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { useHistoryTitleRename } from "@/components/epics/history-title-rename";
-import { cn } from "@/lib/utils";
 import {
   historyRowTimeLabel,
   type HistoryItem,
@@ -70,39 +69,11 @@ export const EpicsListRow = memo(function EpicsListRow(
   const toggleSelection = () => {
     if (canDeleteItem) onToggleSelection(item.epicId);
   };
-  const selectionCheckbox = (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={false}
-      aria-disabled={!canDeleteItem}
-      aria-label={`Select ${displayTitle}`}
-      data-testid="epics-list-row-select"
-      className={cn(
-        "flex size-4 items-center justify-center rounded-sm border border-border bg-background text-transparent opacity-0 transition-[border-color,background-color,color,opacity] outline-none hover:border-foreground focus-visible:opacity-100 focus-visible:ring-2 focus-visible:ring-ring/50 active:border-foreground active:press-scrim",
-        canDeleteItem
-          ? "cursor-pointer group-hover/list-row:opacity-100"
-          : "cursor-not-allowed group-hover/list-row:opacity-50 focus-visible:opacity-50",
-      )}
-      onClick={canDeleteItem ? toggleSelection : blockPress}
-    >
-      <Check className="size-3" />
-    </button>
-  );
   return (
     <HistoryTaskRow
       item={item}
       timeLabel={historyRowTimeLabel(item, props.sort)}
-      selectionControl={
-        canDeleteItem ? (
-          selectionCheckbox
-        ) : (
-          <Tooltip>
-            <TooltipTrigger asChild>{selectionCheckbox}</TooltipTrigger>
-            <TooltipContent>{deleteDisabledTooltip}</TooltipContent>
-          </Tooltip>
-        )
-      }
+      selectionControl={null}
       renderInteractionTarget={(describedBy) => (
         <HistoryRowLink
           item={item}

@@ -726,8 +726,7 @@ function forgetRowsAroundSavedPlace(
 
 /** Holds a list command's promise open until the test settles it, so the
  *  test - not real timing - decides when the command's own settle loop
- *  continues. Module scope: both the "list still holds a command" tests
- *  and a visibility-handoff test below share this one definition. */
+ *  continues. */
 function holdListCommands() {
   const settlers: Array<() => void> = [];
   return {
@@ -811,7 +810,6 @@ function fireScrollTopWithoutFlush(scrollTop: number): void {
   });
 }
 
-/** Dispatch a keydown with target inside the keyboard-scroll scope. */
 function dispatchKeyInScope(key: string): void {
   const scrollNode = getScrollNode();
   scrollNode.dispatchEvent(
@@ -1078,8 +1076,7 @@ function weaveSetupCardAbove(
 /**
  * Selects the last (most recent) turn on the minimap rail via keyboard - End
  * to move the active index to the last item, then Enter to select it. The
- * rail is a single hit-target button, not a per-item button, so this is the
- * equivalent of the old per-item click. A frame must be awaited between the
+ * rail is a single button. A frame must be awaited between the
  * two keydowns: `setActiveIndex` from End is still in flight when Enter's own
  * `onKeyDown` closure is captured, so firing both synchronously reads the
  * PRE-End `activeItem` (null) and no-ops.
@@ -1098,10 +1095,8 @@ interface RenderChatMessagesOptions {
   readonly courierSkin?: boolean;
   readonly messages: ReadonlyArray<ChatMessageModel>;
   /**
-   * Tab-key half of the dual-key identity. Prefer this over a
-   * separate `instanceId` when a test only cares about the cache key - the
-   * production path keys everything by `instanceId` now (scrollStateKey was
-   * dropped as a redundant prop).
+   * Prefer `scrollStateKey` for tests that only vary the tab cache key.
+   * It supplies the production `instanceId` when none is given.
    */
   readonly scrollStateKey?: string;
   readonly instanceId?: string;
@@ -1183,7 +1178,6 @@ interface ChatMessagesRenderState {
     | null;
 }
 
-/** Synthetic dual-key identity for tests. */
 function makeTestIdentity(
   tileInstanceId: string,
   epicId: string,
@@ -1192,7 +1186,6 @@ function makeTestIdentity(
   return { tileInstanceId, epicId, chatId };
 }
 
-/** Default harness identity (epic-1 / task-1) for call sites that only vary the tile key. */
 function makeDefaultTestIdentity(
   tileInstanceId: string,
 ): ChatTabPersistenceIdentity {
@@ -1202,8 +1195,8 @@ function makeDefaultTestIdentity(
 /**
  * The mutable slice `rerenderWith` patches, with every default applied.
  *
- * Extracted from `renderChatMessages` rather than inlined there: each `??` is
- * a branch, and the harness was already at the complexity ceiling.
+ * Keep defaults separate to limit `renderChatMessages` complexity.
+ * Each `??` counts as a branch.
  */
 function initialRenderState(
   options: RenderChatMessagesOptions,
@@ -2185,13 +2178,28 @@ describe("ChatMessages scroll policy", () => {
 
     // The list pads its content end for a frame when the DOM lags the size it
     // laid out; an End inside that padding paints an empty viewport.
-    it("takes End to the list's content end while it holds padding past it", async () => {
+    it("uses the content end for End and Space while the list has padding", async () => {
+      const useLatch = followLatchModule.useChatTimelineFollowLatch;
+      const steps: followLatchModule.ChatTimelineReaderGesture[] = [];
+      const spy = vi
+        .spyOn(followLatchModule, "useChatTimelineFollowLatch")
+        .mockImplementation((ref, following, hasRows, options) =>
+          useLatch(ref, following, hasRows, {
+            ...options,
+            onReaderGesture(gesture) {
+              if (gesture.stepPx !== undefined) steps.push(gesture);
+              options.onReaderGesture?.(gesture);
+            },
+          }),
+        );
+      onTestFinished(() => spy.mockRestore());
       const PAD_PX = 80;
       renderChatMessages({
         messages: makeTranscript(20),
         scrollStateKey: "kbd-end-inside-pad",
       });
       await settleLegendList();
+      await enterFreeScrollingAwayFromEnd();
       const scrollNode = getScrollNode();
       const domEnd = maxScrollTopFor(scrollNode);
       const list = legendListRefHolder.current;
@@ -2206,9 +2214,6 @@ describe("ChatMessages scroll policy", () => {
       );
       if (content === null) throw new Error("content container is missing");
       content.style.paddingBottom = `${PAD_PX}px`;
-      act(() => {
-        scrollNode.scrollTop = 0;
-      });
 
       const end = new KeyboardEvent("keydown", {
         key: "ArrowDown",
@@ -2222,6 +2227,23 @@ describe("ChatMessages scroll policy", () => {
 
       expect(end.defaultPrevented).toBe(true);
       expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
+      expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+
+      // Moving even the last pixel waits for a scroll report.
+      scrollNode.scrollTop -= 1;
+      act(() => dispatchKeyInScope(" "));
+      expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
+      expect(scrollNode.dataset.scrollMode).toBe("free-scrolling");
+
+      // Another Space here moves nothing and gets no scroll report.
+      act(() => dispatchKeyInScope(" "));
+      expect(scrollNode.scrollTop).toBe(domEnd - PAD_PX);
+      expect(steps).toMatchObject([
+        { stepPx: domEnd - PAD_PX },
+        { keyEndScrollTop: domEnd - PAD_PX },
+        { keyEndScrollTop: domEnd - PAD_PX },
+      ]);
+      expect(scrollNode.dataset.scrollMode).toBe("following-end");
     });
 
     it("leaves a macOS command-arrow chord to a custom keybinding", async () => {
@@ -2387,9 +2409,6 @@ describe("ChatMessages scroll policy", () => {
         },
       );
 
-      // A toward-end key that moves the view is decided by its scroll report,
-      // as on main: one that lands the reader on the strict bottom leaves
-      // them free until that report comes, and the report re-attaches them.
       it("re-attaches a free reader a toward-end step lands at the strict bottom at its scroll report, not before", async () => {
         const messages = makeCompletedTranscript(20);
         renderChatMessages({
@@ -2418,17 +2437,12 @@ describe("ChatMessages scroll policy", () => {
       });
     });
 
-    // Class 1 (fix witness: RED on main, GREEN on the fix).
-    //
     // A standing scrollbar press (pointerdown with the scroll node itself
     // as target - the scrollbar-interaction shape `handleTranscriptPointerDown`
     // reads) at the strict bottom, then a toward-end key that moves nothing
-    // there, then the press's own drag away from the end. On main, the
-    // no-op key wipes the press's arm (`readerGestureArm` returns null
-    // while `continuesFollow` holds), so the drag that follows has no arm
-    // and reads as layout-owned: it gets corrected straight back to the
-    // end. The fix preserves the press's arm through a key that cannot
-    // move the view, so the drag is read as the press's own departure.
+    // there, then the press's own drag away from the end. The key must
+    // preserve the press's arm or the drag looks like layout movement
+    // and gets corrected back to the end.
     describe("a standing scrollbar press survives a toward-end key that moves nothing", () => {
       async function pressHeldAtStrictBottom(
         scrollStateKey: string,
@@ -2531,36 +2545,48 @@ describe("ChatMessages scroll policy", () => {
           configurable: true,
           value: scrollBy,
         });
-        return { scrollNode, scrollBy };
+        const writes = vi.spyOn(scrollNode, "scrollTop", "set");
+        writes.mockClear();
+        return { scrollNode, scrollBy, writes };
       }
 
-      it("pages by seven eighths of the viewport, smoothly, and Shift+Space pages back", async () => {
-        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+      it("steps by seven eighths of the viewport at once in either direction", async () => {
+        const { scrollNode, scrollBy, writes } = await freeReaderWithScrollBy();
         const step = Math.floor(scrollNode.clientHeight * 0.875);
-        expect(step).toBeGreaterThan(0);
-
         const down = pressSpace(scrollNode, { shiftKey: false });
         expect(down.defaultPrevented).toBe(true);
-        expect(scrollBy).toHaveBeenLastCalledWith({
-          top: step,
-          behavior: "smooth",
-        });
+        expect(scrollNode.scrollTop).toBe(step);
 
         pressSpace(scrollNode, { shiftKey: true });
-        expect(scrollBy).toHaveBeenLastCalledWith({
-          top: -step,
-          behavior: "smooth",
-        });
+        expect(scrollNode.scrollTop).toBe(0);
+        expect(writes.mock.calls).toEqual([[step], [0]]);
+        expect(scrollBy).not.toHaveBeenCalled();
+      });
+
+      it("clamps Space and Shift+Space at the two ends", async () => {
+        const { scrollNode, scrollBy, writes } = await freeReaderWithScrollBy();
+        const end = maxScrollTopFor(scrollNode);
+        scrollNode.scrollTop = end - 20;
+        writes.mockClear();
+        pressSpace(scrollNode, { shiftKey: false });
+        expect(writes.mock.calls).toEqual([[end]]);
+
+        scrollNode.scrollTop = 20;
+        writes.mockClear();
+        pressSpace(scrollNode, { shiftKey: true });
+        expect(writes.mock.calls).toEqual([[0]]);
+        expect(scrollBy).not.toHaveBeenCalled();
       });
 
       it("is left to a button inside the transcript", async () => {
-        const { scrollNode, scrollBy } = await freeReaderWithScrollBy();
+        const { scrollNode, scrollBy, writes } = await freeReaderWithScrollBy();
         const button = document.createElement("button");
         scrollNode.appendChild(button);
 
         const event = pressSpace(button, { shiftKey: false });
 
         expect(event.defaultPrevented).toBe(false);
+        expect(writes).not.toHaveBeenCalled();
         expect(scrollBy).not.toHaveBeenCalled();
       });
     });
@@ -3489,10 +3515,8 @@ describe("ChatMessages scroll policy", () => {
 
   describe("H3 free-scrolling ownership: real gestures resume follow; programmatic scrolls do not", () => {
     it("a REAL subsequent near-end gesture still restores follow after a suppressed programmatic scroll settles", async () => {
-      // Free-scrolling suffix removal is no longer a suppress path
-      // (case a is none; case b forces following-end). Minimap navigation is
-      // still a free-scrolling programmatic landing that sets
-      // suppressFollowRestoreRef - use that to pin the companion contract.
+      // Minimap navigation lets us exercise a programmatic landing
+      // while the reader stays in free-scrolling mode.
       const messages = makeTranscript(28);
       renderChatMessages({
         messages,
@@ -5532,15 +5556,10 @@ describe("ChatMessages scroll policy", () => {
       const movedRowTop = movedScrollTop - LEGEND_LIST_HEADER_PX + viewOffset;
 
       const originalScrollToIndex = list.scrollToIndex.bind(list);
-      // States each phase change explicitly rather than inferring it from a
-      // count: measurement first arrives at a position that is itself still
-      // wrong, and only settles on the SECOND reissue. Not a raw count of
-      // `positionAtIndex` reads, which other consumers (viewability, the
-      // minimap, ...) make many of regardless of this restore, and which
-      // would flip the fakes off before the loop's own first settle even
-      // finishes; `scrollToIndex` is only ever called by a
-      // navigation/restore issuing a command, so this phase is reacting to
-      // this loop specifically, not causing anything itself.
+      // Advance the phase on restore commands. Viewability and the minimap
+      // also read `positionAtIndex`, so counting reads would finish the
+      // fake measurements before the first settle. The row position is
+      // still wrong on the first reissue and settles on the second.
       let measurementPhase: "estimate" | "moved" | "settled" = "estimate";
       const scrollToIndexSpy = vi
         .spyOn(list, "scrollToIndex")
@@ -5580,15 +5599,9 @@ describe("ChatMessages scroll policy", () => {
           await settleLegendList();
         }
 
-        // On main, and on a fix whose held-still check does not actually
-        // compare the two readings, this must read `movedScrollTop` (900):
-        // the one-shot position check agreed with the write that landed
-        // there, against a reading indistinguishable from a real
-        // half-measured one, and the restore retired for good one placement
-        // early. The real fix requires the saved row's position to have
-        // held still since the previous settle before the landing check may
-        // speak, so it keeps re-issuing through BOTH wrong readings above
-        // and only then lands at the row's real, settled position.
+        // The write matches the moving row at 900px. Require the row's
+        // position to hold still across settles or the restore stops there
+        // one placement early.
         expect(getScrollNode().scrollTop).toBe(expectedScrollTop);
         expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       } finally {
@@ -5690,18 +5703,9 @@ describe("ChatMessages scroll policy", () => {
           await settleLegendList();
         }
 
-        // On a guard that only checks `=== null` (this predicate's state
-        // before the fix), the "unmeasured" phase's `undefined` reading is
-        // stored as the previous position, and the NEXT settle's
-        // `Math.abs(wrongRowTop - undefined)` is `NaN` - `NaN > 64` is
-        // `false` - so the row reads as held still one placement early, the
-        // one-shot landing check agrees with the write that landed there,
-        // and the restore accepts at `wrongScrollTop` (0) instead of
-        // deferring until a real position arrives. The fix requires the
-        // reading itself to be finite before it may anchor a comparison at
-        // all, so it keeps re-issuing through the unmeasured and wrong
-        // phases above and only then lands at the row's real, settled
-        // position.
+        // Both positions must be finite. Subtracting `undefined` gives
+        // `NaN`, so `NaN > 64` is false and a moving row would appear
+        // stable one placement early, accepting the write at 0.
         expect(getScrollNode().scrollTop).toBe(expectedScrollTop);
         expect(getScrollNode().dataset.scrollMode).toBe("free-scrolling");
       } finally {
@@ -6795,11 +6799,6 @@ describe("ChatMessages scroll policy", () => {
   // -------------------------------------------------------------------------
   // -------------------------------------------------------------------------
   // Send-anchor validated convergence (root cause: send undershoot).
-  // The engine now shares the settle/re-issue helper, writes
-  // settledTimelineAnchorRef ONLY on a validated landing, fails safe to
-  // free-scrolling + pill on exhaustion, and repairs anchor-position drift
-  // BEFORE the reveal pass's overflow early-return.
-  //
   // jsdom-blind (declared): the ANIMATED-vs-INSTANT visual undershoot mid-
   // flight (smooth scroll physically not arrived when rows remeasure) is not
   // reproducible here - the shared scrollTo shim applies offsets
@@ -7108,13 +7107,9 @@ describe("ChatMessages scroll policy", () => {
     });
 
     it("hydration catch-up survives MANY anchor-absent messages transitions before the anchor arrives (live pass S5 round 2, confirmed defect)", async () => {
-      // Live evidence: a reopen can replay dozens of incremental `messages`
-      // reference changes (onSnapshot + a burst of backfill/append events)
-      // in well under 2 seconds, all before the saved anchor's own commit
-      // ever lands. An earlier version of this fix counted every
-      // anchor-absent transition as a bounded "attempt" (20) and disarmed
-      // itself long before the anchor showed up - this reproduces that
-      // exact shape: 25 distinct anchor-absent commits, THEN the anchor.
+      // A reopen can deliver dozens of backfill and append events in
+      // under two seconds. Exceed the old 20-attempt limit to catch a
+      // restore giving up before the anchor arrives.
       const fullMessages = makeCompletedTranscript(200);
       const anchorIndex = 20;
       const anchorId = fullMessages[anchorIndex]?.id ?? null;
@@ -7399,27 +7394,17 @@ describe("ChatMessages scroll policy", () => {
         const preMoveScrollTop = getScrollNode().scrollTop;
         expect(preMoveScrollTop).toBe(parkedAt);
 
-        // RED-ON-BASELINE: `restoreChatTabState` is exactly what a
-        // same-commit replacement's render-time state initializer calls
-        // (`ChatMessagesInner`'s `restoredTabState` useState initializer) -
-        // React runs it during render, which happens BEFORE ANY commit-phase
-        // effect, including the currently-mounted fiber's own unmount
-        // cleanup. Nothing has unmounted yet here, so whatever
-        // `restoreChatTabState` returns right now is exactly what the
-        // type-swap rerender below will read. Without a pre-mutation flush,
-        // that is still the harness/cache-miss default following-end seed,
-        // not the live 360px position currently on screen - the audit's own
-        // `initialize:stale` probe finding, reproduced directly.
+        // A replacement reads `restoreChatTabState` in its render-time
+        // initializer, before the old fiber's unmount cleanup. Without a
+        // pre-mutation flush it would read the default following-end seed.
         const staleRestore = restoreChatTabState(
           identity,
           messages.map((message) => message.id),
         );
         expect(staleRestore.mode).toBe("following-end");
 
-        // The fix: a structural-mutation action creator (drag/split-wrap/
-        // dissolve/tear-off) calls this exact primitive, synchronously,
-        // BEFORE its own `set()` - simulated here immediately before the
-        // type-swap rerender that stands in for that `set()`.
+        // Flush synchronously before a canvas change can remount the
+        // chat. The parent type swap stands in for the store update.
         flushChatTabViewportHandoff([instanceId]);
         const freshRestore = restoreChatTabState(
           identity,
@@ -7428,11 +7413,6 @@ describe("ChatMessages scroll policy", () => {
         expect(freshRestore.mode).toBe("free-scrolling");
         expect(freshRestore.anchorMessageId).not.toBeNull();
 
-        // A REAL same-commit remount: the div -> section type change and the
-        // replacement's render-time restore both happen inside this one
-        // `rerender` call - React never lets the old fiber's commit-phase
-        // cleanup run before this call's render phase (including the new
-        // fiber's state initializer) has already completed.
         rerender(
           <KeyedParentChatMessages
             parentTag="section"
@@ -7651,13 +7631,8 @@ describe("ChatMessages scroll policy", () => {
         expect(getScrollNode().scrollTop).toBe(
           measuredAnchorTop + LEGEND_LIST_HEADER_PX - savedViewOffset,
         );
-        // RED-ON-BASELINE: before threading an explicit `animated` param
-        // through `navigateToMessage`, this call hardcoded `animated: true`,
-        // which LegendList translates to `behavior: "smooth"` - a reader
-        // would see the transcript visibly scroll to the resolved anchor
-        // instead of painting there directly. A restore is not a user
-        // navigation; every call this retry produced must request
-        // `behavior: "auto"` (LegendList's instant/non-animated path).
+        // A restore must paint at the anchor without visibly scrolling.
+        // Every retry needs LegendList's instant `auto` behavior.
         expect(callsOnScrollNode.length).toBeGreaterThan(0);
         expect(
           callsOnScrollNode.every((call) => call.behavior === "auto"),
@@ -12753,48 +12728,14 @@ describe("ChatMessages scroll policy", () => {
   });
 
   describe("fix-top-level-task-tab-scroll-restoration: visibility handoff", () => {
-    // Root cause (ticket fix-top-level-task-tab-scroll-restoration):
-    // `TopLevelTabHost` keeps a background top-level pane mounted and hides
-    // it with `display:none` (top-level-tab-host.tsx's `surfaceClassName`).
-    // The CURRENT hosted-chat plane (`StableTileSurfaceHost`) does not itself
-    // use
-    // `display:none` - its record is `visibility:hidden` so its own box
-    // survives - but `tile-surface-geometry-coordinator.ts`'s shared
-    // ResizeObserver reacts to the placeholder SLOT (still living in the
-    // now-`display:none` original pane) reporting a zeroed
-    // `getBoundingClientRect()`, and applies that zero rect as the hosted
-    // record's inline `width`/`height` (`stable-tile-surface-host.tsx`'s
-    // `applyRectToElement`). The still-mounted `ChatMessages`/LegendList
-    // therefore observes a genuinely 0x0 scroll container while hidden -
-    // the exact "0x0 measuring surface" hazard `PaneVisibilityContext`'s own
-    // doc comment describes, reached via the geometry coordinator rather
-    // than a `display:none` directly on the scroll node itself. jsdom has no
-    // layout engine and its global `ResizeObserver` mock never invokes its
-    // callback (`__tests__/test-browser-apis.ts`), and this suite's own
-    // `installLegendListViewportMetrics` shim reads every dimension from
-    // element ROLE, never from CSS/inline style - so driving that real
-    // CSS/ResizeObserver/geometry-coordinator chain end to end cannot
-    // reproduce the loss in this environment (`stable-tile-surface-host.
-    // test.tsx` already owns that plane's own DOM-attribute-level coverage).
-    // This test instead forces the same terminal, mechanism-independent
-    // symptom directly: a real browser also resets a scroll container's
-    // `scrollTop` synchronously, in the SAME commit an ancestor goes
-    // `display:none`/0x0, before any effect can read a coherent position -
-    // see `hooks/scroll/use-scroll-restoration.ts`'s own doc comment, which
-    // already documents and solves this exact hazard for the native-div and
-    // bundle-diff tile bodies via a continuously-mirrored ref.
+    // A background top-level pane uses `display:none`, so its placeholder
+    // can report a zero rect. The hosted tile keeps its last usable rect
+    // while hidden. jsdom has no layout and the mock ResizeObserver never
+    // fires. Force zero height and scrollTop directly to check that a
+    // collapse before the hide effect cannot erase the saved position.
     it("hidden permanent close does not overwrite the published handoff with zero geometry; new-instance reopen restores it", async () => {
-      // `persistCurrentScroll`'s ordinary (non-restore-pending) branch used
-      // to call `captureLiveChatTabScrollSnapshot()` UNCONDITIONALLY on
-      // every unmount, including a permanent close of a tab that has been
-      // hidden (and therefore geometry-zeroed via the real production chain
-      // documented above) for a while. That live read would silently
-      // resolve to row-zero/clamped garbage and overwrite the durable
-      // coordinate the hide-time handoff had already published correctly.
-      // Simulate the "already zeroed" symptom directly (scoped
-      // `clientHeight` override on the scroll node, matching the same
-      // terminal-symptom-injection approach used above for `scrollTop`)
-      // through a genuine close and reopen under a brand-new instance id.
+      // Reading the collapsed box on unmount would overwrite the durable
+      // hide-time handoff with a clamped row-zero position.
       const messages = makeCompletedTranscript(200);
       const anchorIndex = 50;
       const savedViewOffset = 24;
@@ -12933,14 +12874,9 @@ describe("ChatMessages scroll policy", () => {
     });
 
     it("a retained chat whose box survived concealment is not re-scrolled on show (free-reading)", async () => {
-      // A same-pane tab switch conceals the chat with `visibility:hidden`
-      // (`use-mounted-pane-tabs.ts`) and its hosted record keeps its rect, so
-      // the list keeps its box and its `scrollTop` the whole time. Replaying
-      // the saved anchor over that undisturbed list is what made every inner
-      // tab switch visibly jump: LegendList re-resolves unmeasured rows from
-      // an average-size snapshot while a scroll is in flight, lands on an
-      // estimated layout, and converges back over several frames. The show
-      // handoff must recognise the intact box and issue nothing.
+      // An intact box keeps its `scrollTop`. Replaying the anchor can
+      // make the list jump as LegendList estimates unmeasured rows and
+      // converges over several frames.
       const messages = makeCompletedTranscript(200);
       const anchorIndex = 20;
       const savedViewOffset = 24;
@@ -13511,26 +13447,9 @@ describe("ChatMessages scroll policy", () => {
     });
 
     it("a scroll immediately followed by hide publishes the new position, not the previous mirror", async () => {
-      // The mirror capture must run SYNCHRONOUSLY inside `handleScroll`,
-      // never scheduled onto a SECOND, app-owned animation frame on top of
-      // whatever LegendList's own scroll/position bookkeeping already
-      // needs. `fireScrollTopWithoutFlush` (investigated directly, not
-      // just assumed) proves that bookkeeping - `getState().scroll`,
-      // `positionAtIndex`, and the rendered-window bounds
-      // `viewportAnchorMessageId` searches - is not internally
-      // self-consistent immediately after a raw `scrollTop` write in this
-      // harness: `handleScroll` itself does not run until LegendList's own
-      // processing has had at least one frame, and reading ANYTHING (mirror
-      // OR a live DOM read, guarded or not) before that frame risks
-      // resolving to the wrong row rather than failing safely - a
-      // library-internal scheduling floor this component cannot bypass by
-      // itself, distinct from the app-level throttle this change removes.
-      // `fireScrollTopAndFlush` gives exactly that one required frame; this
-      // test hides IMMEDIATELY after it, with zero ADDITIONAL settle, to
-      // prove the app no longer needs a SECOND frame on top of the one
-      // LegendList itself needs (the throttled version this change replaces
-      // scheduled its own capture for that second frame, which a hide
-      // arriving before it fired would miss entirely).
+      // In this harness, give LegendList one frame to report the scroll and
+      // reconcile positions. An earlier read can pick the wrong row. Capture
+      // the mirror in `handleScroll` because a hide can beat a second frame.
       const messages = makeCompletedTranscript(200);
       const initialIndex = 20;
       const initialOffset = 24;
@@ -14299,11 +14218,8 @@ describe("ChatMessages scroll policy", () => {
       rerenderMessages(hydratedMessages);
       await settleLegendList();
 
-      // Resolve the cancelled replay's held command so nothing is left
-      // pending at the unmount below. It cannot affect the outcome either
-      // way - the hide cancelled that loop, and the request's landing goes
-      // through `scrollToOffset`, which this hold does not cover - and that
-      // was confirmed by running this test with and without it.
+      // Resolve the cancelled replay before unmount so nothing remains
+      // pending. The hold excludes the request's `scrollToOffset`.
       act(() => {
         held.settleAll();
       });
@@ -14379,12 +14295,8 @@ describe("ChatMessages scroll policy", () => {
           expect(getScrollNode().scrollTop).toBe(0);
           expect(onScrollRequestSettled).not.toHaveBeenCalled();
 
-          // Settle the held command now, with the list concealed and its
-          // box already collapsed. Settling it here - not leaving it held
-          // to the end of the test - is the whole point: an unsuspended
-          // loop (M1: delete `suspendScrollRequestLandingForCollapse()`'s
-          // call in the hide branch) reissues right here, writing onto the
-          // concealed node; the fix's already-torn-down loop does nothing.
+          // Settle after collapse while still hidden. An unsuspended loop
+          // would reissue here and write to the concealed node.
           act(() => {
             held.settleOldest();
           });
@@ -14457,12 +14369,9 @@ describe("ChatMessages scroll policy", () => {
 
           await hideWithCollapsedScrollBox(rerenderWith);
 
-          // The row hydrates while this landing sits pending-but-unissued
-          // and the tile is concealed by its own collapsed hide. M1
-          // (delete the hide-time suspension) leaves this landing
-          // `pending`, so the `listRows` re-attempt effect below issues it
-          // right here, writing onto the collapsed box - this assertion is
-          // where that mutant goes red.
+          // The request is still unissued when its row hydrates. Without
+          // suspension the `listRows` effect could write to the collapsed
+          // box before the tile is shown.
           rerenderWith({ messages: full });
           await settleLegendList();
           expect(scrollToOffsetSpy).not.toHaveBeenCalled();
@@ -14510,12 +14419,8 @@ describe("ChatMessages scroll policy", () => {
           await hideWithCollapsedScrollBox(rerenderWith);
           expect(onScrollRequestSettled).not.toHaveBeenCalled();
 
-          // First settle: on main (no suspension) this is the measured
-          // `reissues-while-hidden=1` write - `validate()` reads the box's
-          // collapsed `scrollTop` (0, forced by the hide), mismatches the
-          // target, and `reissue()` calls `scrollToOffset` again, right
-          // here, while still hidden. The fix's already-cancelled loop
-          // does nothing.
+          // The first settle must do nothing. A live loop would see
+          // `scrollTop` at zero and reissue on the collapsed box.
           act(() => {
             held.settleOldest();
           });
@@ -14523,14 +14428,9 @@ describe("ChatMessages scroll policy", () => {
           expect(held.callCount()).toBe(1);
           expect(onScrollRequestSettled).not.toHaveBeenCalled();
 
-          // Second settle: on main this is where the reissue's own write
-          // (just landed above) now matches, `validate()` passes, and the
-          // terminal `onSettledValid` callback fires - reporting `landed`
-          // and clearing `pendingScrollRequestLandingRef` WHILE STILL
-          // HIDDEN. That is the defect that makes write-suppression alone
-          // insufficient: the show's re-issue branch below would then find
-          // nothing pending. The fix never created a second held command
-          // to settle, so this is a no-op.
+          // The second settle catches a reissue that matches its own
+          // write and reports `landed` while hidden. That would clear
+          // the pending request before show could resume it.
           act(() => {
             held.settleOldest();
           });
@@ -15931,11 +15831,8 @@ describe("ChatMessages scroll policy", () => {
       );
       const { rerenderMessages } = first;
       rerenderMessages(partialMessages);
-      // Simulate the static maintainScrollAtEnd configuration moving the
-      // viewport to the new (post-growth) bottom with zero reader input -
-      // demonstrably past the OLD, pre-growth issued target, exactly the
-      // false positive this test pins. Race it the
-      // same way a genuine reader-motion race is proven in the tests above.
+      // Simulate passive movement to the new bottom after growth, past
+      // the issued target, while the command is still in flight.
       const scrollNode = getScrollNode();
       for (let frame = 0; frame < 8; frame += 1) {
         act(() => {

@@ -30,6 +30,12 @@ export const CourierRowAuthorsContext = createContext<ReadonlyMap<
  */
 export const CourierTeamChatContext = createContext(false);
 
+/**
+ * Whether the chat below belongs to another person, as its tile says; `false`
+ * where no tile says, or while its owner is not known.
+ */
+export const CourierTeammateChatContext = createContext(false);
+
 /** The bot chat a conversation transcript belongs to, or `null` outside one. */
 export const CourierChatIdContext = createContext<string | null>(null);
 

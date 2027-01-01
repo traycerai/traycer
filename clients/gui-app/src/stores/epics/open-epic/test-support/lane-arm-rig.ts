@@ -34,7 +34,6 @@ import {
 const EPIC_ID = "epic-lane-authority-replacement";
 
 export interface LaneRigOptions {
-  /** Explicit, exactly as the sibling open-cycle suite's rig: no default. */
   readonly unaries: EpicLaneUnaries;
 }
 

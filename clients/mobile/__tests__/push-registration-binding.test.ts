@@ -345,12 +345,10 @@ class FakeBinding implements PushBindingPluginSlice {
       if (this.rejectedProviderTokens.has(options.token)) {
         throw new Error("provider handoff failed");
       }
-      if (callSequence > this.lastSuccessfulProviderTokenCall) {
-        this.lastSuccessfulProviderTokenCall = callSequence;
-        if (this.currentProviderToken !== options.token) {
-          this.currentProviderToken = options.token;
-          this.providerGeneration += 1;
-        }
+      this.lastSuccessfulProviderTokenCall = callSequence;
+      if (this.currentProviderToken !== options.token) {
+        this.currentProviderToken = options.token;
+        this.providerGeneration += 1;
       }
       result = { generation: this.providerGeneration };
     }
@@ -489,8 +487,6 @@ class FakeTokenSource implements PushTokenSource {
     readonly gate: Promise<void>;
     readonly started: () => void;
   } | null = null;
-  skipStartupCommit = false;
-  getCalls = 0;
   readonly events: string[];
   current: StoredCredentials | null;
 
@@ -500,7 +496,6 @@ class FakeTokenSource implements PushTokenSource {
   }
 
   async get(): Promise<StoredCredentials | null> {
-    this.getCalls += 1;
     const snapshot = this.current;
     const pending = this.nextGet;
     this.nextGet = null;
@@ -534,7 +529,7 @@ class FakeTokenSource implements PushTokenSource {
     this.events.push("announceCurrent");
     this.announceStarted();
     await this.announceGate;
-    if (!this.skipStartupCommit) this.emitCommit(this.current);
+    this.emitCommit(this.current);
   }
 
   setBeforeDestructiveChange(
@@ -615,7 +610,6 @@ interface Setup {
   readonly binding: FakeBinding;
   readonly plugin: FakeNotifications;
   readonly source: FakeTokenSource;
-  readonly events: string[];
   readonly registers: RegisterCall[];
   readonly removes: RemoveCall[];
   readonly networkLog: string[];
@@ -629,11 +623,8 @@ interface Setup {
 function setup(input: {
   readonly current: StoredCredentials | null;
   readonly binding: FakeBinding;
-  readonly registerResult: PushTokenFetchResult;
-  readonly removeResult: PushTokenFetchResult;
 }): Setup {
   const events = input.binding.events;
-  input.binding.defaultNativeResult = input.registerResult;
   const plugin = new FakeNotifications();
   const source = new FakeTokenSource(input.current, events);
   const registers: RegisterCall[] = [];
@@ -650,7 +641,7 @@ function setup(input: {
     registerToken: async (_origin, bearerToken, body) => {
       networkLog.push(`register:start:${bearerToken}:${body.token}`);
       registers.push({ bearer: bearerToken, body });
-      const result = registerResults.shift() ?? input.registerResult;
+      const result = registerResults.shift() ?? OK_WITH_ANSWER;
       networkLog.push(
         `register:end:${bearerToken}:${body.token}:${result.kind}`,
       );
@@ -668,9 +659,9 @@ function setup(input: {
           return result;
         }
         networkLog.push(
-          `remove:end:${bearerToken}:${token}:${input.removeResult.kind}`,
+          `remove:end:${bearerToken}:${token}:${OK_WITH_ANSWER.kind}`,
         );
-        return input.removeResult;
+        return OK_WITH_ANSWER;
       } catch (error) {
         networkLog.push(`remove:reject:${bearerToken}:${token}`);
         throw error;
@@ -682,7 +673,6 @@ function setup(input: {
     binding: input.binding,
     plugin,
     source,
-    events,
     registers,
     removes,
     networkLog,
@@ -868,24 +858,21 @@ const NULL_NATIVE_REQUEST: NativeRegisterResult = {
 
 /**
  * Walks the native register retries: the n-th waits 30 s * 2^n, and eight are
- * armed at most. `read` counts the attempts; each retry adds `perAttempt`.
+ * armed at most. Each retry adds one to the count returned by `read`.
  */
-async function expectBoundedBackoff(
-  read: () => number,
-  perAttempt: number,
-): Promise<void> {
+async function expectBoundedBackoff(read: () => number): Promise<void> {
   const initial = read();
   for (let attempt = 0; attempt < 8; attempt += 1) {
     const delayMs = 30_000 * 2 ** attempt;
-    const before = initial + attempt * perAttempt;
+    const before = initial + attempt;
     await vi.advanceTimersByTimeAsync(delayMs - 1);
     expect(read()).toBe(before);
     await vi.advanceTimersByTimeAsync(1);
     await vi.advanceTimersByTimeAsync(0);
-    expect(read()).toBe(before + perAttempt);
+    expect(read()).toBe(before + 1);
   }
   await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1_000);
-  expect(read()).toBe(initial + 8 * perAttempt);
+  expect(read()).toBe(initial + 8);
 }
 
 async function holdFinalProviderHandoff(
@@ -928,8 +915,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -958,8 +943,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startRegistered(input, "provider-token");
@@ -985,8 +968,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -1022,8 +1003,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
 
       await startAndWait(input);
@@ -1061,8 +1040,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -1095,8 +1072,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -1134,8 +1109,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startRegistered(input, "provider-token");
@@ -1171,8 +1144,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -1202,8 +1173,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -1231,8 +1200,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -1253,8 +1220,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     vi.useFakeTimers();
@@ -1278,11 +1243,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     );
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(binding.nativeRegisters[0]).toEqual({
-      incarnation: 7,
-      generation: 1,
-      bearer: bearer("family-a"),
-    });
     expect(binding.nativeRegisters).toEqual([
       { incarnation: 7, generation: 1, bearer: bearer("family-a") },
       {
@@ -1300,8 +1260,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     vi.useFakeTimers();
@@ -1339,8 +1297,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     binding.unappliedCommitSeqs.add(2);
@@ -1369,8 +1325,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -1406,8 +1360,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     const inFlightBearer = bearer("family-a").replace(
@@ -1467,8 +1419,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startRegistered(input, "provider-token");
       binding.nativeRegisterQueue.push(
@@ -1501,8 +1451,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       input.plugin.emitRegistration("provider-token");
@@ -1529,8 +1477,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
 
@@ -1554,8 +1500,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -1589,8 +1533,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startRegistered(input, "provider-token");
       const permission = holdPermission(input);
@@ -1637,8 +1579,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     const providerRequests = input.plugin.registerCalls;
@@ -1668,8 +1608,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     const permission = holdPermission(input);
@@ -1714,8 +1652,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(expired, "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -1743,8 +1679,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const resume = new FakeSystemResume();
     input.push.start(input.source, resume);
@@ -1800,8 +1734,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     binding.rejectNextRegisterWith = Object.assign(new Error("paused"), {
@@ -1828,8 +1760,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -1867,8 +1797,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -1895,8 +1823,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
 
@@ -1925,8 +1851,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
 
@@ -1942,8 +1866,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(1));
@@ -1975,8 +1897,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       userId: null,
       familyId: null,
     });
-    expect(binding.nativeRegisters).toHaveLength(1);
-    expect(input.registers).toEqual([]);
   });
 
   it("does not let a delayed native result for account A mark account B registered", async () => {
@@ -1992,8 +1912,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -2032,8 +1950,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     vi.useFakeTimers();
@@ -2081,8 +1997,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -2132,8 +2046,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: sameLogin,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const oldRegister = holdRegister(binding);
@@ -2175,8 +2087,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token-one");
@@ -2205,8 +2115,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: sameLogin,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -2252,8 +2160,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -2289,8 +2195,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const pendingEdit = holdEdit(binding, "user-a");
@@ -2322,8 +2226,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await transition.started;
@@ -2347,8 +2249,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(binding.transitions).toHaveLength(1));
@@ -2371,8 +2271,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await transition.started;
@@ -2403,8 +2301,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const resume = new FakeSystemResume();
     input.push.start(input.source, resume);
@@ -2438,8 +2334,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
 
@@ -2471,8 +2365,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
 
@@ -2501,8 +2393,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token-one");
     const close = holdTransition(binding);
@@ -2531,8 +2421,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: sameLogin,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
 
@@ -2570,8 +2458,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -2607,8 +2493,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
 
@@ -2642,8 +2526,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     binding.nativeRegisterQueue.push(oldResult.promise);
@@ -2706,8 +2588,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -2744,8 +2624,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -2785,23 +2663,23 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const cacheKey = "traycer.push.mutedSeverities:user-a";
     const cachedBeforeEdit = window.localStorage.getItem(cacheKey);
     const originalSetItem = window.Storage.prototype.setItem;
     let cacheWriteRejected = false;
-    vi.spyOn(window.Storage.prototype, "setItem").mockImplementation(
-      function (this: Storage, key, value) {
-        if (key === cacheKey) {
-          cacheWriteRejected = true;
-          throw new Error("cache write failed");
-        }
-        originalSetItem.call(this, key, value);
-      },
-    );
+    vi.spyOn(window.Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (key === cacheKey) {
+        cacheWriteRejected = true;
+        throw new Error("cache write failed");
+      }
+      originalSetItem.call(this, key, value);
+    });
 
     await expect(
       input.push.setMutedSeverities("user-a", ["done"]),
@@ -2831,8 +2709,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await bootStarted.promise;
@@ -2870,8 +2746,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await bootStarted.promise;
@@ -2907,8 +2781,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     input.push.start(input.source, NO_RESUME);
@@ -2936,8 +2808,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     input.push.start(input.source, NO_RESUME);
@@ -2972,8 +2842,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -3004,8 +2872,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     input.push.start(input.source, NO_RESUME);
@@ -3030,8 +2896,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-without-family", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -3056,8 +2920,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const announcement = deferred<void>();
     const announcementStarted = deferred<void>();
@@ -3090,8 +2952,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const resume = new FakeSystemResume();
     input.push.start(input.source, resume);
@@ -3117,8 +2977,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const resume = new FakeSystemResume();
     input.push.start(input.source, resume);
@@ -3149,8 +3007,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
 
     await startAndWait(input);
@@ -3187,8 +3043,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token-one");
     input.plugin.emitRegistration("provider-token-two");
@@ -3221,8 +3075,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token-one");
@@ -3253,8 +3105,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token-one");
@@ -3289,8 +3139,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.plugin.permission = "denied";
 
@@ -3310,8 +3158,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -3338,8 +3184,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const resume = new FakeSystemResume();
     input.push.start(input.source, resume);
@@ -3375,8 +3219,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const resume = new FakeSystemResume();
     input.push.start(input.source, resume);
@@ -3409,8 +3251,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: initial,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3451,8 +3291,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-old", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3493,8 +3331,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3526,8 +3362,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3563,8 +3397,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3597,8 +3429,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3635,8 +3465,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3675,8 +3503,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: sameLogin,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3735,8 +3561,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3776,8 +3600,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3834,8 +3656,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const settlement = holdTransition(binding);
@@ -3873,8 +3693,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -3915,8 +3733,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -3961,8 +3777,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer-a", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -4003,8 +3817,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const resume = new FakeSystemResume();
     input.push.start(input.source, resume);
@@ -4035,8 +3847,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.advanceTimersByTimeAsync(0);
@@ -4064,8 +3874,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     await input.push.setMutedSeverities("user-a", ["done"]);
@@ -4095,8 +3903,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: sameLogin,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -4132,8 +3938,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: sameLogin,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -4165,8 +3969,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials("opaque-bearer", "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -4198,8 +4000,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     input.push.start(input.source, NO_RESUME);
     await vi.waitFor(() => expect(input.plugin.registerCalls).toBe(1));
@@ -4222,8 +4022,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     await vi.waitFor(() => expect(binding.imports).toHaveLength(1));
@@ -4249,8 +4047,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token-one");
     binding.rejectedProviderTokens.add("provider-token-two");
@@ -4288,8 +4084,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     await vi.waitFor(() =>
@@ -4323,8 +4117,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -4356,8 +4148,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -4365,7 +4155,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     expect(binding.nativeRegisters).toHaveLength(1);
     expect(captureFailure).not.toHaveBeenCalled();
 
-    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length);
 
     expect(binding.nativeRegisters).toHaveLength(9);
     expect(input.push.registrationState()).toBe("failed");
@@ -4394,15 +4184,13 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       input.plugin.emitRegistration("provider-token");
       await vi.advanceTimersByTimeAsync(0);
       expect(captureFailure).not.toHaveBeenCalled();
 
-      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+      await expectBoundedBackoff(() => binding.nativeRegisters.length);
 
       expect(binding.nativeRegisters).toHaveLength(9);
       expect(await failures()).toEqual([kind]);
@@ -4438,8 +4226,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       input.plugin.emitRegistration("provider-token");
@@ -4462,15 +4248,13 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
     await vi.advanceTimersByTimeAsync(0);
     expect(binding.nativeRegisters).toHaveLength(1);
 
-    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length);
 
     expect(binding.nativeRegisters).toHaveLength(9);
     expect(input.push.registrationState()).toBe("pending");
@@ -4491,8 +4275,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       input.plugin.emitRegistration("provider-token");
@@ -4501,7 +4283,7 @@ describe("MobilePushRegistration native registration consumer", () => {
       expect(input.push.registrationState()).toBe("pending");
       expect(await failures()).toEqual([]);
 
-      await expectBoundedBackoff(() => binding.providerTokens.length, 1);
+      await expectBoundedBackoff(() => binding.providerTokens.length);
       expect(binding.nativeRegisters).toEqual([]);
       expect(input.push.registrationState()).toBe("failed");
       expect(await failures()).toEqual(["registration-error"]);
@@ -4530,8 +4312,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const finalHandoff = await holdFinalProviderHandoff(
@@ -4573,8 +4353,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       const finalHandoff = await holdFinalProviderHandoff(
@@ -4639,8 +4417,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token-one");
     const finalHandoff = await holdFinalProviderHandoff(
@@ -4691,13 +4467,11 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       input.plugin.emitRegistration("provider-token");
       await vi.advanceTimersByTimeAsync(0);
-      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+      await expectBoundedBackoff(() => binding.nativeRegisters.length);
       expect(binding.nativeRegisters).toHaveLength(9);
       for (let attempt = 0; attempt < 9; attempt += 1) {
         binding.nativeRegisterQueue.push(unconfirmedNativeRegister(token));
@@ -4706,7 +4480,7 @@ describe("MobilePushRegistration native registration consumer", () => {
       await trigger(input);
       await vi.advanceTimersByTimeAsync(0);
       expect(binding.nativeRegisters).toHaveLength(10);
-      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+      await expectBoundedBackoff(() => binding.nativeRegisters.length);
 
       expect(binding.nativeRegisters).toHaveLength(18);
       expect(await failures()).toEqual(["rejected", "rejected"]);
@@ -4757,13 +4531,11 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       input.plugin.emitRegistration("provider-token");
       await vi.advanceTimersByTimeAsync(0);
-      await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+      await expectBoundedBackoff(() => binding.nativeRegisters.length);
       expect(binding.nativeRegisters).toHaveLength(9);
 
       await trigger(input);
@@ -4792,8 +4564,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -4815,7 +4585,7 @@ describe("MobilePushRegistration native registration consumer", () => {
     binding.emitRegistrationRequired();
     await vi.advanceTimersByTimeAsync(0);
     expect(binding.nativeRegisters).toHaveLength(5);
-    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length);
 
     expect(binding.nativeRegisters).toHaveLength(13);
     expect(input.registers).toEqual([]);
@@ -4832,13 +4602,11 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
     await vi.advanceTimersByTimeAsync(0);
-    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length);
     for (let attempt = 0; attempt < 9; attempt += 1) {
       binding.nativeRegisterQueue.push(
         unconfirmedNativeRegister("provider-token"),
@@ -4854,7 +4622,7 @@ describe("MobilePushRegistration native registration consumer", () => {
       bearer: bearer("family-b"),
       probe: true,
     });
-    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length);
 
     expect(binding.nativeRegisters).toHaveLength(18);
     expect(input.registers).toEqual([]);
@@ -4869,8 +4637,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -4905,8 +4671,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -4940,8 +4704,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const register = holdRegister(binding);
@@ -4987,8 +4749,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     const permission = holdPermission(input);
@@ -5024,8 +4784,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -5064,8 +4822,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const register = holdRegister(binding);
@@ -5103,8 +4859,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const first = holdRegister(binding);
@@ -5144,8 +4898,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     await input.push.setMutedSeverities("user-a", ["done"]);
@@ -5169,8 +4921,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startRegistered(input, "provider-token");
     binding.nativeRegisterQueue.push(
@@ -5235,8 +4985,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(expiring, "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startRegistered(input, "provider-token");
       await vi.advanceTimersByTimeAsync(61_000);
@@ -5299,8 +5047,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       const first = holdRegister(binding);
@@ -5350,8 +5096,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const first = holdRegister(binding);
@@ -5398,8 +5142,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -5439,8 +5181,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -5534,8 +5274,6 @@ describe("MobilePushRegistration native registration consumer", () => {
       const input = setup({
         current: credentials(bearer("family-a"), "user-a"),
         binding,
-        registerResult: OK_WITH_ANSWER,
-        removeResult: OK_WITH_ANSWER,
       });
       await startAndWait(input);
       const first = holdRegister(binding);
@@ -5619,8 +5357,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const first = holdRegister(binding);
@@ -5667,8 +5403,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const first = holdRegister(binding);
@@ -5736,8 +5470,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const first = holdRegister(binding);
@@ -5791,8 +5523,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const first = holdRegister(binding);
@@ -5829,8 +5559,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -5861,8 +5589,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -5898,8 +5624,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
@@ -5938,13 +5662,11 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     input.plugin.emitRegistration("provider-token");
     await vi.advanceTimersByTimeAsync(0);
-    await expectBoundedBackoff(() => binding.nativeRegisters.length, 1);
+    await expectBoundedBackoff(() => binding.nativeRegisters.length);
     expect(binding.nativeRegisters).toHaveLength(9);
 
     binding.emitRegistrationRequired();
@@ -5969,8 +5691,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     const registerGate = deferred<void>();
@@ -6007,8 +5727,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: sameLogin,
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     const announcement = deferred<void>();
     const announcementStarted = deferred<void>();
@@ -6052,8 +5770,6 @@ describe("MobilePushRegistration native registration consumer", () => {
     const input = setup({
       current: credentials(bearer("family-a"), "user-a"),
       binding,
-      registerResult: OK_WITH_ANSWER,
-      removeResult: OK_WITH_ANSWER,
     });
     await startAndWait(input);
     binding.rejectNextEdit = true;

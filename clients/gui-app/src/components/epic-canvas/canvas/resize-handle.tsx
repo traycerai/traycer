@@ -127,14 +127,12 @@ export function SplitResizeHandle(props: SplitResizeHandleProps) {
         onCommitSizes(groupId, drag.latestSizes);
         return;
       }
-      // Nothing moved: restore the committed fractions on the mutated pair.
       restoreCommittedPair(drag);
     },
     onDragCancel: () => {
       const drag = dragRef.current;
       dragRef.current = null;
       if (drag === null) return;
-      // Cancelled: restore the committed fractions on the mutated pair.
       restoreCommittedPair(drag);
     },
     onReset: () => {

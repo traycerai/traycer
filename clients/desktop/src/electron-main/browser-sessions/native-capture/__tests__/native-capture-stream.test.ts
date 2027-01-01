@@ -378,6 +378,7 @@ describe("openNativeCaptureStream", () => {
       details: fatalDetails("INTERNAL"),
       signInVerdict: null,
     });
+    expect(h.events).toEqual(["ended:true"]);
     h.client.session.status("open", null);
     expect(h.events).toEqual(["ended:true"]);
   });
@@ -463,16 +464,6 @@ describe("openNativeCaptureStream", () => {
       signInVerdict: null,
     });
     expect(h.events).toEqual(["ended:false"]);
-  });
-
-  it("reports another fatal close as failed", () => {
-    const h = setup(0);
-    h.client.session.status("closed", {
-      kind: "fatalError",
-      details: fatalDetails("INTERNAL"),
-      signInVerdict: null,
-    });
-    expect(h.events).toEqual(["ended:true"]);
   });
 
   it("reports reconnecting as failed", () => {

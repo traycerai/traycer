@@ -123,6 +123,15 @@ function requestNativeDialogClose(dialog: MaybeCloseableDialog): void {
 function isOverlayAbove(baseNode: Element, candidateNode: Element): boolean {
   if (candidateNode === baseNode) return false;
   if (baseNode.contains(candidateNode)) return true;
+  // A nested portal mounted in the same commit can precede its dialog
+  // in document.body. Its trigger still identifies the child overlay.
+  if (
+    candidateNode.id &&
+    baseNode.querySelector(
+      `[aria-expanded="true"][aria-controls~="${CSS.escape(candidateNode.id)}"]`,
+    )
+  )
+    return true;
   return (
     (baseNode.compareDocumentPosition(candidateNode) &
       Node.DOCUMENT_POSITION_FOLLOWING) !==
@@ -211,12 +220,9 @@ function shouldDismissAfterCallerHandler(
 /**
  * Bridges the mount-to-arm window in Radix's `DismissableLayer`.
  *
- * When another `DismissableLayer` is already present (e.g. a fading tooltip or
- * an outer dialog), `DismissableLayer` registers its capture-phase `Escape`
- * listener only on its third commit (`ref` -> `setNode` -> `context.layers.add`
- * + `dispatchUpdate` -> `isHighestLayer` effect), whereas `FocusScope` focuses
- * the dialog before that third commit. A key pressed in between would either be
- * dropped or caught by an already-armed outer dialog.
+ * Radix installs a capture listener per layer in a passive effect. Focus
+ * can enter a dialog earlier, during layout. An Escape at that point would
+ * be lost or handled by an already-armed outer dialog.
  *
  * This hook attaches a bubble-phase `keydown` fallback synchronously on content
  * mount, tracks active pre-arm dialogs so an already-armed outer dialog
@@ -527,12 +533,7 @@ function DialogContent({
    * negative-margining out to the edges for its band.
    *
    * `banded` is a header band, a body and a footer band, each edge to edge
-   * with its own padding. Thirty-one of this component's fifty-six call sites
-   * were assembling it from `p-0 gap-0` here plus a band hand-written on
-   * `DialogHeader` / `DialogFooter`, and they disagreed with each other:
-   * `px-5` in fourteen places and `px-6` in twelve, `border-border/40` in
-   * nine and `/70` in four, `bg-foreground/2` in five and `/3` in five. One
-   * name for the composition is what settles that.
+   * with its own padding.
    */
   layout?: "padded" | "banded";
   /** All of the screen the app has, without round corners, as on a phone. */
@@ -729,21 +730,14 @@ function DialogTitle({
   size = "default",
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Title> & {
-  /**
-   * Six sites wanted a title that was not the default rank - three smaller
-   * (a fullscreen viewer's filename), three larger (a full-page composer) -
-   * and wrote `text-ui-sm` / `text-ui-lg` to get it. Five more wrote
-   * `text-base`, which is the same 1rem the default already sets.
-   */
+  /** Use `sm` for compact titles and `lg` for prominent ones. */
   size?: keyof typeof DIALOG_TITLE_SIZE;
 }) {
   return (
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        // `font-semibold` and `leading-snug` are what 22 and 15 of the 60 title
-        // sites were adding back; `leading-none` is too tight for a title that
-        // wraps, which is most of them.
+        // `leading-none` is too tight for a wrapping title.
         "font-heading leading-snug font-semibold",
         DIALOG_TITLE_SIZE[size],
         className,

@@ -6,7 +6,11 @@ import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
-import { hostListKeyIdentity } from "@/hooks/environment/environment-host-list-key";
+import {
+  hostListKeyIdentity,
+  unsettledHosts,
+  useUnsettledHosts,
+} from "@/hooks/environment/environment-host-list-key";
 import { environmentCloudQuery } from "@/hooks/environment/use-environment-cloud";
 import { useConfigurationHostListQuery } from "@/hooks/environment/use-configuration-host-list-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -79,6 +83,39 @@ export function useHostsRunningConfiguration(
   return useHostsRunningConfigurationRead(target, enabled).membership;
 }
 
+function hostListChanges(client: QueryClient, hash: string | null) {
+  return unsettledHosts(
+    hash === null ? undefined : client.getQueryCache().get(hash),
+  );
+}
+
+function pendingArrival(
+  changes: ReadonlyMap<string, "leaving" | "arriving"> | undefined,
+  state: HostsRunningConfiguration["state"],
+) {
+  return changes &&
+    state === "ready" &&
+    [...changes.values()].includes("arriving")
+    ? "loading"
+    : state;
+}
+
+function visibleList(
+  data: EnvironmentHostSummaries | undefined,
+  changes: ReadonlyMap<string, "leaving" | "arriving"> | undefined,
+  scope: readonly HostScopeOption[],
+) {
+  if (!data || !changes) return data;
+  const hosts = data.hosts.filter(
+    ({ hostId }) =>
+      changes.get(hostId) !== "leaving" ||
+      scope.some(
+        (host) => host.hostId === hostId && host.movingFrom !== undefined,
+      ),
+  );
+  return { ...data, hosts };
+}
+
 /** A configuration's members, with the host list read they come from. */
 export interface HostsRunningConfigurationRead {
   readonly membership: LiveConfigurationMembership;
@@ -145,7 +182,22 @@ export function useHostsRunningConfigurationRead(
       )
       .map((host) => host.hostId),
   );
-  const data = environmentReadData(list);
+  // Hashed by the client, as the cache files it: the app replaces
+  // TanStack's `queryKeyHashFn`.
+  const listEntryHash =
+    environmentId === null
+      ? null
+      : queryClient.defaultQueryOptions({
+          queryKey: environmentCloudQuery(
+            "environment.host.list",
+            { environmentId },
+            viewerId,
+            hostListKeyIdentity("left-out"),
+          ).queryKey,
+        }).queryHash;
+  const changes = useUnsettledHosts(queryClient, listEntryHash);
+  const data = visibleList(environmentReadData(list), changes, scope.hosts);
+
   const unreadListedHostId = unreadPersonalListedHostId({
     personal: personalTarget,
     data,
@@ -173,22 +225,10 @@ export function useHostsRunningConfigurationRead(
     (personalTarget && personal.resolved && environmentId === null)
   )
     state = "failed";
-  // Hashed by the client, as the cache files it: the app replaces
-  // TanStack's `queryKeyHashFn`.
-  const listEntryHash =
-    environmentId === null
-      ? null
-      : queryClient.defaultQueryOptions({
-          queryKey: environmentCloudQuery(
-            "environment.host.list",
-            { environmentId },
-            viewerId,
-            hostListKeyIdentity("left-out"),
-          ).queryKey,
-        }).queryHash;
   // A click can precede React's notification of a cache write. Keep the
   // rendered membership only while its evidence for this row still holds.
   const isMemberAtDispatch = (hostId: string): boolean => {
+    if (hostListChanges(queryClient, listEntryHash)?.has(hostId)) return false;
     if (!model.hosts.some((host) => host.hostId === hostId)) return false;
     const latest =
       listEntryHash === null
@@ -213,6 +253,7 @@ export function useHostsRunningConfigurationRead(
   };
   const isUnreachableListedAtDispatch = (hostId: string): boolean => {
     if (hostId !== unreadListedHostId || listEntryHash === null) return false;
+    if (hostListChanges(queryClient, listEntryHash)?.has(hostId)) return false;
     const latest = queryClient
       .getQueryCache()
       .get<EnvironmentHostSummaries, HostRpcError>(listEntryHash)?.state;
@@ -231,7 +272,7 @@ export function useHostsRunningConfigurationRead(
       isUnreachableListedAtDispatch,
       unreadListedHostId,
       thisComputerUnread: unreadHostIds.size > 0,
-      state,
+      state: pendingArrival(changes, state),
       readFailed: list.isError && !list.isFetching,
       retry,
     },
@@ -316,10 +357,6 @@ function personalComputerStillIncluded(
   );
 }
 
-/**
- * The computers and sandboxes running Personal
- * ({@link useHostsRunningConfiguration}).
- */
 export function useHostsRunningPersonal(
   enabled: boolean,
 ): LiveConfigurationMembership {

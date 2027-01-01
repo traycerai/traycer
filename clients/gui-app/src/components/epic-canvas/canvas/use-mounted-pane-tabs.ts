@@ -20,8 +20,7 @@
  * - Terminal surfaces (`terminal`) are PINNED: they are
  *   always mounted while their tab is open and never count against - nor can
  *   they be evicted by - the LRU. A PTY's scrollback cannot be rebuilt from
- *   props, so eviction would destroy state (the pre-LRU policy mounted all
- *   terminals for exactly this reason).
+ *   props, so eviction would destroy state.
  * - A tile whose video file floats in picture-in-picture is pinned the same
  *   way, until the video leaves the floating window
  *   (`stores/epics/canvas/floating-video-tiles-store.ts`).
@@ -32,10 +31,7 @@
  *   is mandatory: `tile-surface-membership.ts` decides which hosted chat
  *   RECORDS exist from the same policy, and a record whose slot stopped
  *   rendering freezes at its last published environment and paints over the
- *   pane's real selection. This supersedes the old policy ("a chat mounts
- *   only while it is the active tab"), whose remount is what made an inner
- *   tab switch visibly re-converge the transcript; a retained chat now takes
- *   the same hide/show path a backgrounded top-level tab already took, and
+ *   pane's real selection. A retained chat stays mounted while hidden, and
  *   `ChatMessages` replays its saved anchor once against a list it never
  *   stopped measuring. The per-tab `chat-tab-state-cache` still backs a real
  *   remount (eviction past the cap, close, reopen).
@@ -207,7 +203,7 @@ export function useMountedPaneTabs(
   // a pane holding a dead chat among its two most recent retains only one live
   // chat and the second still churns. Both are strictly better than the
   // reverse - a member with no slot strands a hosted body on a disconnected
-  // anchor (F1).
+  // anchor.
   const retainedChatIds = useMemo(() => {
     const panesToRetain = retainedPanes ?? [pane];
     const retained = new Set<string>();

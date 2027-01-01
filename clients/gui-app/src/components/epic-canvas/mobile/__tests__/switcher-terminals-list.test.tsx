@@ -22,11 +22,8 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 
 /**
- * The phone Terminals category over the SHARED panel layer, against the real
- * canvas store: what a phone lists, and what a tap binds a tile to, are the two
- * things that drifted while this surface read `terminal.list` on its own, so
- * both are exercised end to end here. Only host transport, the plain-terminal
- * authority and the sibling create row are faked.
+ * Exercise both the shared panel's list and the tile a tap opens in the
+ * real canvas store. A raw `terminal.list` misses durable projections.
  */
 
 const EPIC_ID = "epic-1";
@@ -240,9 +237,7 @@ vi.mock("@/components/epic-canvas/mobile/switcher-create-actions", () => ({
     <button type="button" data-testid="switcher-new-terminal" />
   ),
 }));
-// The chips follow the Resource monitor's own Shown switch now (L-60), so the
-// row asks this hook rather than reading a settings field. Non-empty here,
-// which is what a shown monitor answers.
+// Enable agent row readings so the terminal chips receive metrics.
 vi.mock("@/hooks/resources/use-navigator-resource-metrics", () => ({
   useNavigatorResourceMetrics: () => ["cpu", "memory", "processes"],
 }));
@@ -441,8 +436,6 @@ describe("<SwitcherTerminalsList /> rows", () => {
   });
 
   it("lists durable projections a raw terminal.list read cannot see", () => {
-    // Capable host, no live PTY in `terminal.list`: before the shared panel
-    // layer this list was empty on a phone and populated on desktop.
     durableCollection.value = completeFleet([
       durableTerminal({
         hostId: HOST_A,
@@ -456,7 +449,6 @@ describe("<SwitcherTerminalsList /> rows", () => {
     // is named "Actions for Durable shell".
     const row = screen.getByRole("button", { name: /^Durable shell/ });
     expect(row.textContent).toContain("Durable shell");
-    // Desktop's per-row status line, which the phone used to drop.
     expect(row.textContent).toContain("Runtime status unavailable");
   });
 
@@ -491,8 +483,7 @@ describe("<SwitcherTerminalsList /> rows", () => {
     });
     renderList(tabId);
 
-    // Two rows share a terminalId across hosts: matching on the id alone lights
-    // both up, which is exactly what the id-only mobile selector did.
+    // Matching only the shared terminalId would highlight both hosts.
     const hostA = screen.getByRole("button", { name: /^Host A shell/ });
     const hostB = screen.getByRole("button", { name: /^Host B shell/ });
     expect(hostA.getAttribute("aria-current")).toBe("true");
@@ -521,8 +512,6 @@ describe("<SwitcherTerminalsList /> rows", () => {
     if (tile === undefined || tile.type !== "terminal") {
       throw new Error("expected a terminal tile");
     }
-    // The row's OWNER host, and the host lifetime authority - the two fields
-    // the hand-built mobile ref got wrong.
     expect(tile.hostId).toBe(HOST_B);
     expect("authority" in tile && tile.authority === "host").toBe(true);
     expect(onClose).toHaveBeenCalledTimes(1);
@@ -557,7 +546,6 @@ describe("<SwitcherTerminalsList /> rows", () => {
       useEpicCanvasStore.getState().canvasByTabId[tabId]?.tilesByInstanceId ??
         {},
     );
-    // One tile, not two - the count is the whole assertion.
     expect(tiles).toHaveLength(1);
     expect(tiles[0]?.id).toBe("second-term");
   });
@@ -743,11 +731,8 @@ describe("<SwitcherTerminalsList /> states", () => {
   });
 
   it("waits, rather than reporting no terminals, while the Epic session's host client is still null", () => {
-    // The defect this pins: on a phone a live terminal read as "No terminals
-    // yet." because the list rendered rows or nothing, consulting no query
-    // state. `useEpicSessionHostClient` is null until the Y.Doc session handle
-    // is established, which disables the query - so this window is the app's
-    // normal startup, not an edge case.
+    // A null session client disables the list query. Pending with no rows
+    // here means loading, even with a complete durable catalog.
     hostClient.value = null;
     // A settled catalog, so the ONLY thing that can decide loading here is the
     // list query's pending state. A disabled query is `isPending` but NOT
@@ -814,7 +799,6 @@ describe("<SwitcherTerminalsList /> states", () => {
     ).toContain("host offline");
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Discard" })).toBeTruthy();
-    // A failed create is not an empty list.
     expect(screen.queryByTestId("switcher-terminal-empty")).toBeNull();
   });
 });

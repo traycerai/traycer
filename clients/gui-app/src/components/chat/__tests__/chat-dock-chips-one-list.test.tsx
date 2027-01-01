@@ -251,6 +251,11 @@ function UnifiedChipDockHarness(props: {
                     queue={EMPTY_QUEUE}
                     folded={new Set<ChatDockSection>(DOCK_PILL_SECTIONS)}
                     dockOrder={DOCK_PILL_SECTIONS}
+                    queueRegion={{
+                      hotspotRef: null,
+                      editing: false,
+                      folded: false,
+                    }}
                     hotspots={{
                       filesChanged: hotspot(true),
                       activeAgents: hotspot(false),
@@ -336,6 +341,11 @@ function DetailedActiveAgentsDock(props: {
                   queue={EMPTY_QUEUE}
                   folded={new Set<ChatDockSection>(DETAILED_DRAG_SECTIONS)}
                   dockOrder={DETAILED_DRAG_SECTIONS}
+                  queueRegion={{
+                    hotspotRef: null,
+                    editing: false,
+                    folded: false,
+                  }}
                   hotspots={{
                     filesChanged: hotspot(true),
                     activeAgents: hotspot(true),

@@ -132,9 +132,6 @@ describe("resolveArtifactRelativeLinkPath", () => {
   });
 
   it("passes a malformed percent-escape through unchanged instead of throwing", () => {
-    expect(() =>
-      resolveArtifactRelativeLinkPath(EPIC_ID, SELF_CHAIN, "bad%escape"),
-    ).not.toThrow();
     expect(
       resolveArtifactRelativeLinkPath(EPIC_ID, SELF_CHAIN, "bad%escape"),
     ).toBe(

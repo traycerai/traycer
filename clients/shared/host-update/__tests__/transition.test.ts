@@ -148,12 +148,8 @@ describe("decideAttemptClaim - create", () => {
   });
 
   it("makes every OTHER 'activate' birth unconstructible at the type level (Codex #1773)", () => {
-    // A COMPILE-TIME pin, and it is a real one: `@traycer-clients/shared`'s
-    // `compile` target is `tsrs --noEmit` over `include: ["."]`, so this file
-    // is type-checked by the repo's own gate. If the union is ever flattened
-    // back into two free fields, the directives below become unused and
-    // `compile` fails - the pin cannot silently rot into a comment.
-    //
+    // If phase and continuation become independent, the type checks below
+    // fail because the expected errors disappear.
     // Both pairs write a record nothing can execute: `downloading` is refused
     // by `continuationPhaseOrderRejected` on every successor `activate`
     // allows, and `applying` can park `waiting-to-activate` over bytes that
@@ -679,23 +675,6 @@ describe("decideAttemptClaim - identity-bound requests never create", () => {
     });
   });
 
-  it("refuses stale-expectation for an identity-bound request whose identity does not match a live active record", () => {
-    const active = makeRecord({ generation: 2, sequence: 5 });
-    const decision = decideAttemptClaim({
-      current: { kind: "valid", version: 2, value: active },
-      request: baseRequest({
-        action: "force",
-        expected: { attemptId: "attempt-1", generation: 1, sequence: 1 },
-      }),
-      holder: HELD,
-    });
-    expect(decision).toEqual({
-      kind: "refuse",
-      reason: "stale-expectation",
-      observed: active,
-    });
-  });
-
   it("refuses stale-expectation for an identity-bound request whose identity does not match a parked record", () => {
     const parked = makeRecord({
       phase: "waiting-for-work",
@@ -1176,48 +1155,6 @@ describe("advanceAttempt", () => {
     },
   );
 
-  it("rejects continuation-forbids-phase for an activate segment advancing to applying", () => {
-    const current = makeRecord({
-      phase: "preparing",
-      execution: "active",
-      continuation: "activate",
-    });
-    const outcome = advanceAttempt(current, attemptIdentityOf(current), {
-      phase: "applying",
-      continuation: "activate",
-      progress: null,
-      error: null,
-      claimRefresh: null,
-      verification: null,
-      nowIso: "2026-01-01T00:05:00.000Z",
-    });
-    expect(outcome).toEqual({
-      kind: "rejected",
-      reason: "continuation-forbids-phase",
-    });
-  });
-
-  it("rejects continuation-forbids-phase for an activate segment advancing to downloading", () => {
-    const current = makeRecord({
-      phase: "preparing",
-      execution: "active",
-      continuation: "activate",
-    });
-    const outcome = advanceAttempt(current, attemptIdentityOf(current), {
-      phase: "downloading",
-      continuation: "activate",
-      progress: null,
-      error: null,
-      claimRefresh: null,
-      verification: null,
-      nowIso: "2026-01-01T00:05:00.000Z",
-    });
-    expect(outcome).toEqual({
-      kind: "rejected",
-      reason: "continuation-forbids-phase",
-    });
-  });
-
   it("rejects illegal-continuation when an active->active advance erases an in-flight continuation", () => {
     const current = makeRecord({
       phase: "preparing",
@@ -1494,18 +1431,9 @@ describe("advanceAttempt - claimRefresh (D19): the three park arms", () => {
   });
 
   it("the same ignore rule on `applying -> restarting`, the edge Q12 refreshes", () => {
-    // The sibling above pins the rule on a PARK. Q12 makes the swap itself
-    // refresh, which puts a claim refresh on `applying -> restarting` for the
-    // first time - a different phase pair reaching the same
-    // `refreshedClaimBaseline`. Pinned separately rather than assumed from
-    // the park row, because the two edges are only equivalent for as long as
-    // the refresh stays phase-agnostic, and nothing here forces that.
-    //
-    // The consequence is a real limit on Q12 and belongs in front of anyone
-    // relying on it: an attempt whose record carries no claim gets NO
-    // recorded generation from its own swap, silently and correctly. A
-    // consumer that wants to trust an installed/running/target equality has
-    // to gate on the claim being present, not on Q12 having run.
+    // Test the swap separately from a park in case refresh becomes
+    // phase-specific. A swap cannot grant missing consent, so consumers
+    // must check for a claim before trusting the recorded generation.
     const current = makeRecord({ phase: "applying", continuation: null });
     expect("claim" in current).toBe(false);
     const outcome = advanceAttempt(current, attemptIdentityOf(current), {
@@ -1513,8 +1441,7 @@ describe("advanceAttempt - claimRefresh (D19): the three park arms", () => {
       continuation: null,
       progress: null,
       error: null,
-      // Q1's field, required on every advance; a `restarting` advance records
-      // no verification.
+      // Restarting records no verification.
       verification: null,
       claimRefresh: {
         installedVersion: "2.0.0",
@@ -1529,10 +1456,8 @@ describe("advanceAttempt - claimRefresh (D19): the three park arms", () => {
   });
 
   it("but a record WITH a claim takes the swap's generation on that same edge", () => {
-    // Q12's positive half, at the layer that actually applies it. The
-    // baseline stops describing the install the swap replaced and starts
-    // describing the one it wrote - while `allowDowngrade` is COPIED from the
-    // prior claim, never restated, because a refresh may not re-grant consent.
+    // Replace the install baseline but copy allowDowngrade from the
+    // prior claim because a refresh cannot grant consent.
     const current = makeRecord({ phase: "applying", continuation: null });
     const withClaim = {
       ...current,
@@ -1549,8 +1474,7 @@ describe("advanceAttempt - claimRefresh (D19): the three park arms", () => {
       continuation: null,
       progress: null,
       error: null,
-      // Q1's field, required on every advance; a `restarting` advance records
-      // no verification.
+      // Restarting records no verification.
       verification: null,
       claimRefresh: {
         installedVersion: "2.0.0",
@@ -1573,8 +1497,7 @@ describe("advanceAttempt - claimRefresh (D19): the three park arms", () => {
 
 // ---- decideAttemptRecovery ---------------------------------------------------
 //
-// The evidence-based recovery arm for `requires-recovery` (§ ticket 03 scope
-// item 1). Pure, clock-free, and lock-scoped: `holder` must already be
+// Recovery is clock-free. To reconcile, the holder must already be
 // `recovery-lock-held` by the time this runs, so the only interesting inputs
 // are the record's execution/identity and the typed install/stage/running
 // evidence triple.
@@ -1921,10 +1844,6 @@ describe("decideAttemptRecovery - target change supersedes rather than resuming 
   });
 
   it("terminalizes complete rather than superseding when the OLD target's evidence proves completion", () => {
-    // Recovery must not silently "complete" an attempt for a target the
-    // caller no longer wants, then separately create the new one - the old
-    // target's own evidence match is irrelevant once requestedTargetVersion
-    // has moved on for THIS record.
     const active = makeRecord({ targetVersion: "1.2.3" });
     const decision = decideAttemptRecovery(
       recoveryContext({

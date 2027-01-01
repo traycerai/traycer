@@ -7,12 +7,8 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  *
  * Split out because `@traycer/protocol/host/maintenance` puts these records on
  * the WIRE, and the RPC registry that references them is imported by the
- * renderer. While the schemas lived beside the readers, every renderer build
- * externalized `node:fs/promises`, `node:os` and `node:path` for browser
- * compatibility - harmless only for as long as nobody called a reader from the
- * renderer, where those stubs throw. The readers stay Node-only in
- * `./installation`, which re-exports everything here, so existing importers
- * are unaffected.
+ * renderer. Keep Node-only readers in `./installation`, which re-exports
+ * these schemas. Browser stubs for Node modules throw when called.
  */
 
 export const hostInstallPlatformSchema = lazySchema(() =>
@@ -51,10 +47,8 @@ const tolerantNullableStringSchema = lazySchema(() =>
 // but normalize a missing or malformed attestation to `null` so recovery can
 // deliberately refuse to treat it as proof of placed bytes.
 //
-// No `.optional()` on the inner schema: the preprocess step always hands it a
-// matching string or `null`, so `undefined` could never reach it — an
-// optional arm would only widen the inferred record types with an
-// `undefined` no reader or writer produces.
+// Keep the inner schema nullable. Preprocessing never passes undefined,
+// so an optional schema would incorrectly widen the output type.
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 const tolerantOptionalSha256Schema = lazySchema(() =>
   z.preprocess(
@@ -164,9 +158,7 @@ export type HostStagedRecord = z.infer<typeof hostStagedRecordSchema>;
 // negotiated contract, not from a post-hoc filter someone must remember to
 // apply. Same mechanism the `host.update.install@1.0` gate already relies on.
 //
-// These are WIRE-only. The on-disk readers keep `executableSha256`: T3's
-// crash-recovery attestation depends on it, and narrowing persistence to match
-// an old wire version would delete the field's actual purpose.
+// Omit the field only on the wire. Crash recovery needs it on disk.
 
 /** `installRecord` exactly as the released `@1.0` line carries it. */
 export const hostInstallRecordWireV10Schema = lazySchema(() =>

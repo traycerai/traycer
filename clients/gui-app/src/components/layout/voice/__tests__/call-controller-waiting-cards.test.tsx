@@ -1,4 +1,5 @@
 import {
+  BOT_NAME,
   CALL,
   HOST_ID,
   USER_ID,
@@ -6,22 +7,12 @@ import {
   focusedSnapshotOf,
   runningTurn,
   userRow,
-  botSays,
-  remoteSpeaking,
-  readingMs,
-  speak,
-  utteranceCloses,
   publish,
-  refuseLastLine,
   events,
-  endCall,
-  endTurn,
   hearVoiceWithLevelDetection,
   settle,
   advance,
-  acceptSend,
   sentMessages,
-  startTurn,
   answerCardAction,
   appendedTexts,
   cardActions,
@@ -48,7 +39,7 @@ import {
   bot,
   fieldCard,
   MIGRATION,
-  toolCall,
+  MIGRATION_READING,
   hear,
   holdRequests,
   openHolding,
@@ -106,203 +97,6 @@ it.each([
   expect(sentTexts(bot())).toEqual([words]);
   await quiet();
   expect(appendedTexts()).toEqual([]);
-});
-
-it.each([
-  {
-    held: true,
-    line: "Something is waiting for your answer. Say what's waiting to hear it.",
-  },
-  { held: false, line: "Still working on it." },
-])("uses the reply hold line for held=$held", async ({ held, line }) => {
-  if (held)
-    bot().pendingApprovals = [
-      MIGRATION,
-      toolCall("approval-2", "Run checks", "npm test"),
-    ];
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-  await say("run the tests");
-  const [frame] = sentMessages(bot());
-  acceptSend(bot(), frame);
-  startTurn(bot(), "turn-1", frame);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).toEqual([line]);
-});
-
-it("gives the waiting hint once per call and resets it on the next call", async () => {
-  const hint =
-    "Something is waiting for your answer. Say what's waiting to hear it.";
-  bot().pendingApprovals = [
-    MIGRATION,
-    toolCall("approval-2", "Run checks", "npm test"),
-  ];
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-
-  await say("run the tests");
-  const first = sentMessages(bot())[0];
-  acceptSend(bot(), first);
-  startTurn(bot(), "turn-1", first);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(await hear()).toBe(hint);
-  endTurn(bot(), "turn-1", first.messageId, "stopped");
-  await settle();
-
-  await say("check the build");
-  const second = sentMessages(bot())[1];
-  acceptSend(bot(), second);
-  startTurn(bot(), "turn-2", second);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(await hear()).toBe("Still working on it.");
-  expect(appendedTexts()).toEqual([hint, "Still working on it."]);
-  endTurn(bot(), "turn-2", second.messageId, "stopped");
-  await settle();
-  await endCall();
-
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-  await say("check again");
-  const third = sentMessages(bot())[2];
-  acceptSend(bot(), third);
-  startTurn(bot(), "turn-3", third);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(await hear()).toBe(hint);
-});
-
-it("finishes an in-flight hint before the reply and uses the ordinary line next time", async () => {
-  const hint =
-    "Something is waiting for your answer. Say what's waiting to hear it.";
-  bot().pendingApprovals = [MIGRATION];
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-  await say("run the tests");
-  const first = sentMessages(bot())[0];
-  acceptSend(bot(), first);
-  startTurn(bot(), "turn-1", first);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).toEqual([hint]);
-  remoteSpeaking(true);
-  voiceSays("Something is waiting");
-  botSays(bot(), "reply-1", "The tests passed.");
-  await settle();
-  expect(appendedTexts()).toEqual([hint]);
-  voiceSays(" for your answer. Say what's waiting to hear it.");
-  await advance(readingMs(hint));
-  remoteSpeaking(false);
-  await hear();
-  expect(appendedTexts()).toEqual([hint, "The tests passed."]);
-  endTurn(bot(), "turn-1", first.messageId, "stopped");
-  await settle();
-  await say("check the build");
-  const second = sentMessages(bot())[1];
-  acceptSend(bot(), second);
-  startTurn(bot(), "turn-2", second);
-  await advance(CALL_HOLD_DELAY_MS);
-  await soon();
-  expect(appendedTexts()).toEqual([
-    hint,
-    "The tests passed.",
-    "Still working on it.",
-  ]);
-});
-
-it("keeps a withdrawn queued hint available for the next slow reply", async () => {
-  const hint =
-    "Something is waiting for your answer. Say what's waiting to hear it.";
-  bot().pendingApprovals = [
-    MIGRATION,
-    toolCall("approval-2", "Run checks", "npm test"),
-  ];
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-  await say("run the tests");
-  const first = sentMessages(bot())[0];
-  acceptSend(bot(), first);
-  startTurn(bot(), "turn-1", first);
-  remoteSpeaking(true);
-  voiceSays("Earlier speech is still playing.");
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).not.toContain(hint);
-  botSays(bot(), "reply-1", "The tests passed.");
-  await settle();
-  remoteSpeaking(false);
-  expect(await hear()).toBe("The tests passed.");
-  expect(appendedTexts()).not.toContain(hint);
-  endTurn(bot(), "turn-1", first.messageId, "stopped");
-  await settle();
-  await say("check the build");
-  const second = sentMessages(bot())[1];
-  acceptSend(bot(), second);
-  startTurn(bot(), "turn-2", second);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(await hear()).toBe(hint);
-});
-
-it("replaces a queued hint with the ordinary hold line when the held approval settles", async () => {
-  bot().pendingApprovals = [MIGRATION];
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-  await say("run the tests");
-  const [frame] = sentMessages(bot());
-  acceptSend(bot(), frame);
-  startTurn(bot(), "turn-1", frame);
-  remoteSpeaking(true);
-  voiceSays("Earlier speech is still playing.");
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).toEqual([]);
-  bot().pendingApprovals = [];
-  publish(bot());
-  remoteSpeaking(false);
-  await advance(1_000);
-  expect(appendedTexts()).toEqual(["Still working on it."]);
-});
-
-it("replaces the queued hint when the chat goes away as the caller speaks", async () => {
-  bot().pendingApprovals = [MIGRATION];
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-  await say("run the tests");
-  const [frame] = sentMessages(bot());
-  acceptSend(bot(), frame);
-  startTurn(bot(), "turn-1", frame);
-  remoteSpeaking(true);
-  voiceSays("Earlier speech is still playing.");
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).toEqual([]);
-  speak("check the build");
-  act(() =>
-    callbacksOf(bot()).onConnectionStatus("reconnecting", null, null, "held"),
-  );
-  voiceSays("Okay.");
-  await utteranceCloses();
-  remoteSpeaking(false);
-  await advance(1_000);
-  expect(appendedTexts()).toEqual(["Still working on it."]);
-  expect(sentTexts(bot())).toEqual(["run the tests"]);
-});
-
-it("offers the hint again after the voice refuses it", async () => {
-  const hint =
-    "Something is waiting for your answer. Say what's waiting to hear it.";
-  bot().pendingApprovals = [MIGRATION];
-  await dialLive(CALL);
-  hearVoiceWithLevelDetection();
-  await say("run the tests");
-  const first = sentMessages(bot())[0];
-  acceptSend(bot(), first);
-  startTurn(bot(), "turn-1", first);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).toEqual([hint]);
-  refuseLastLine();
-  endTurn(bot(), "turn-1", first.messageId, "stopped");
-  await settle();
-  await say("check the build");
-  const second = sentMessages(bot())[1];
-  acceptSend(bot(), second);
-  startTurn(bot(), "turn-2", second);
-  await advance(CALL_HOLD_DELAY_MS);
-  expect(appendedTexts()).toEqual([hint, hint]);
 });
 
 it("keeps an older interview held when its transcript arrives after the snapshot", async () => {
@@ -421,6 +215,7 @@ async function openTracy(requests: ReadonlyArray<ChatRequest>): Promise<void> {
       snapshot: {
         ...frame.snapshot,
         pendingApprovals: [...bot().pendingApprovals],
+        activeTurn: bot().activeTurn,
         chat: {
           ...frame.snapshot.chat,
           hostId: HOST_ID,
@@ -479,6 +274,67 @@ it("uses the ordinary hold line for Tracy with a held approval", async () => {
   );
   await advance(CALL_HOLD_DELAY_MS);
   expect(appendedTexts()).toEqual(["Still working on it."]);
+});
+
+it("reads the approval that holds Tracy's turn once she is spoken to", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  bot().activeTurn = runningTurn("turn-before", "message-before");
+  await openTracy([]);
+  await quiet();
+  expect(appendedTexts()).toEqual([]);
+
+  await say("run the tests");
+
+  expect(await hear()).toBe(
+    `${BOT_NAME} can't hear you until this is answered. ${MIGRATION_READING}`,
+  );
+  expect(sentTexts(bot())).toEqual([]);
+});
+
+it("reads the approval that holds Tracy for what's waiting, and still tells her", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  bot().activeTurn = runningTurn("turn-before", "message-before");
+  await openTracy([]);
+
+  await say("what's waiting");
+
+  expect(await hear()).toBe(
+    `${BOT_NAME} can't hear you until this is answered. ${MIGRATION_READING}`,
+  );
+  expect(sentTexts(bot())).toEqual([]);
+
+  bot().pendingApprovals = [];
+  act(() =>
+    callbacksOf(bot()).onWindowedSnapshot({
+      ...focusedSnapshotOf(bot()),
+      epicId: TRACY.epicId,
+    }),
+  );
+  await quiet();
+
+  expect(sentTexts(bot())).toEqual(["what's waiting"]);
+});
+
+it("does not swallow what's waiting while Tracy's confirm is being read", async () => {
+  bot().pendingApprovals = [MIGRATION];
+  bot().activeTurn = runningTurn("turn-before", "message-before");
+  await openTracy([]);
+  act(() => {
+    callbacksOf(bot()).onRequestFrame({
+      kind: "requestOpened",
+      hasBinaryPayload: false,
+      epicId: TRACY.epicId,
+      chatId: TRACY.chatId,
+      request: permissionRequest("p1", {}),
+    });
+  });
+  const reading = await hear();
+
+  await answer("what's waiting", { outcome: "repeat" });
+
+  expect(await hear()).toBe(reading);
+  expect(appendedTexts().filter((line) => line === reading)).toHaveLength(2);
+  expect(sentTexts(bot())).toEqual([]);
 });
 
 it.each(["what are my open questions", "what are my choices"])(

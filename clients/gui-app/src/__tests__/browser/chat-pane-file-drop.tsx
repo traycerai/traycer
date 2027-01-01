@@ -340,6 +340,7 @@ export function Fixture(): ReactElement {
                 <ChatSessionMessagesSurface
                   oldHistory={null}
                   teamChat={false}
+                  teammateChat={false}
                   workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                   snapshotLoaded={state.snapshotLoaded}
                   messageInput

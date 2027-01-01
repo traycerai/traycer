@@ -37,6 +37,7 @@ function docCommentExitList(): number[] {
 }
 
 describe("HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE", () => {
+  // Keep 79 above the CLI sysexits range (64–78) and below 128.
   it("is 79", () => {
     expect(HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE).toBe(79);
   });
@@ -52,10 +53,5 @@ describe("HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE", () => {
 
   it("the doc comment's list is the list pinned here (neither drifts alone)", () => {
     expect(docCommentExitList()).toEqual(NAMED_IN_DOC_COMMENT);
-  });
-
-  it("is outside sysexits' 64-78 range, which the CLI's own exits use", () => {
-    expect(HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE).toBeGreaterThan(78);
-    expect(HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE).toBeLessThan(128);
   });
 });

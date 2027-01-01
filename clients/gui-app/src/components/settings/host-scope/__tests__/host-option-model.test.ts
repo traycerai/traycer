@@ -24,24 +24,8 @@ import {
   type FleetUpdateView,
 } from "@/lib/host/fleet-update/fleet-update-view";
 
-/**
- * The picker row's status word, which had NO coverage at all — and that is
- * half of why it survived the redesign's vocabulary census as a third, unnamed status
- * vocabulary.
- *
- * What it used to do was answer a ROUTE question in STATUS words: `connectable`
- * decided whether to speak, and the word was `unreachable`. The incoherence
- * that produced is the reason this file exists: a registry-only host whose
- * health line read "Reported reachable" carried the word "unreachable" in the
- * same row, because two layers were answering different questions in one
- * voice.
- *
- * The split ruled for this pass: ROUTE decides interactivity
- * (`isHostOptionSelectable`), STATUS decides words (`hostOptionStatusWord`,
- * keyed on the lease-derived `health.state`). Both halves are pinned here, and
- * the crossing test at the bottom is the one that would have caught the
- * original defect.
- */
+// Route availability affects selection. The status word follows health,
+// so a registry-only host can be reported reachable without a usable route.
 
 function option(overrides: {
   readonly state?: HostHealthState;
@@ -118,24 +102,12 @@ describe("hostOptionStatusWord — the row speaks the health vocabulary", () => 
     ).toBe("setting up");
   });
 
-  /**
-   * THE regression, stated directly.
-   *
-   * A registry-only host: the account reports it reachable, this client has no
-   * route to it. The old word for that row was "unreachable" while its health
-   * line said "Reported reachable" — one row, two vocabularies, contradicting
-   * each other. The row is now silent about the route and INERT for the intents
-   * where picking it could only fail, which is the ruled partition.
-   */
   it("no longer contradicts its own health line on an undialable reported-reachable host", () => {
     const host = option({ state: "reported-reachable", connectable: false });
 
     expect(
       hostOptionStatusWord(host, AVAILABLE_HOST_ROW_SURFACE_STATE),
     ).toBeNull();
-    expect(
-      hostOptionStatusWord(host, AVAILABLE_HOST_ROW_SURFACE_STATE),
-    ).not.toBe("unreachable");
     // The refusal is carried by legality, not by a word.
     expect(
       isHostOptionSelectable(host, "bind", AVAILABLE_HOST_ROW_SURFACE_STATE),
@@ -149,10 +121,6 @@ describe("hostOptionStatusWord — the row speaks the health vocabulary", () => 
     ).toBe(true);
   });
 
-  /**
-   * Route and status are now INDEPENDENT, which is the whole ruling. The word
-   * must not move when only dialability moves.
-   */
   it("keeps the word fixed to health while the route varies underneath it", () => {
     for (const connectable of [true, false]) {
       expect(
@@ -208,13 +176,8 @@ describe("hostOptionUpdateBadge", () => {
     return { ...UNKNOWN_FLEET_UPDATE_VIEW, ...overrides };
   }
 
-  // `qualified: false` explicitly here — `viewOf`'s base
-  // (`UNKNOWN_FLEET_UPDATE_VIEW`) carries `qualified: true`, and production
-  // change 7 (`hostOptionUpdateBadge` now retains-badges ANY qualified view,
-  // not only a `kind: "unknown"` one) means a live-phase fixture that forgot
-  // to override `qualified` would silently exercise the RETAINED arm instead
-  // of the live one, reading "last seen updating" where the test's own title
-  // promises "updating".
+  // viewOf defaults to qualified, which can show a retained badge even for
+  // a specific phase. Live fixtures must explicitly set qualified to false.
   it("a LIVE updating phase reads 'updating'", () => {
     expect(
       hostOptionUpdateBadge(viewOf({ kind: "downloading", qualified: false })),
@@ -243,13 +206,7 @@ describe("hostOptionUpdateBadge", () => {
     ).toBe("update failed");
   });
 
-  // Production change 7: a QUALIFIED view carrying a non-`unknown` kind (a
-  // stale-but-not-yet-decayed read - `projectFleetUpdateView`'s `qualified`
-  // flag is deliberately independent of `kind`) must retain-badge exactly
-  // like the `kind: "unknown"` case above, not render the present-tense live
-  // word. This is the case `viewOf`'s own default (`qualified: true`) was
-  // silently exercising in the two "LIVE" fixtures above before they pinned
-  // `qualified: false` explicitly.
+  // A stale reading can still carry a specific phase.
   it("a QUALIFIED (stale-but-not-decayed) downloading view reads 'last seen updating', never the present-tense word", () => {
     expect(
       hostOptionUpdateBadge(viewOf({ kind: "downloading", qualified: true })),

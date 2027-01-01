@@ -29,6 +29,9 @@ import {
   typeAtEnd,
 } from "./chat-tile-queue-edit-row-test-support";
 import { NO_FILES } from "@/lib/composer/message-files";
+import { drawQueueAsRows } from "./queue-rows-test-support";
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(resetQueueEditRowTile);
 afterEach(cleanUpQueueEditTileTest);

@@ -271,6 +271,21 @@ describe("useCloseTilesOnTeamRemoval", () => {
     );
   });
 
+  it("keeps a reassigned host but closes a missing host of the former team", () => {
+    mocks.hosts.current = [
+      ALPHA_HOST,
+      { ...ALPHA_HOST, hostId: BETA_HOST.hostId },
+    ];
+    const seeded = seedTiles();
+    renderHook(useCloseTilesOnTeamRemoval);
+    mocks.hosts.current = [BETA_HOST];
+    setTeams([BETA]);
+
+    expect(isOpen(seeded.tab, seeded.alpha.instanceId)).toBe(false);
+    expect(isOpen(seeded.tab, seeded.beta.instanceId)).toBe(true);
+    expect(mocks.toastInfo).toHaveBeenCalledTimes(1);
+  });
+
   it("does nothing on sign-out", () => {
     const seeded = seedTiles();
     renderHook(() => {

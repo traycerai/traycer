@@ -56,7 +56,6 @@ import { unavailableAria } from "./unavailable-aria";
 /** What a check found stands long enough to read it and to press the count beside it. */
 const ANSWER_STANDS_MS = 12_000;
 
-/** One GitHub repository the environment's skills come from, followed or imported from. */
 export function RepositoryRow(props: {
   readonly rowIndex: number;
   readonly environment: SkillsPickEnvironment;
@@ -161,7 +160,6 @@ function skillsWords(
     : `${String(here)} of ${skillCount(skillsHeld)} imported`;
 }
 
-/** That a check is on its way, or what it brought: more shortly where that is several things. */
 function checkWords(
   checking: boolean,
   checked: SkillRepositoryChecked | undefined,
@@ -182,7 +180,6 @@ function checkWords(
   return `${String(count)} ${what}${count === 1 ? "" : "s"} ${then}`;
 }
 
-/** Why its last check failed, or what it could not take. */
 function WhatIsWrong(props: {
   readonly repository: SkillRepository;
 }): ReactNode {
@@ -200,7 +197,6 @@ function WhatIsWrong(props: {
   }
 }
 
-/** What becomes of a skill that the followed repository adds later, and who gets it. */
 function LaterSkills(props: {
   readonly environment: SkillsPickEnvironment;
   readonly name: string;

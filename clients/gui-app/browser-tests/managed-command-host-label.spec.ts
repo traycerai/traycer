@@ -35,7 +35,6 @@ async function openBackground(page: Page): Promise<void> {
   await nextFrames(page, 2);
 }
 
-/** Presses Tab until `control` has the focus, as a keyboard user would. */
 async function tabTo(page: Page, control: Locator): Promise<void> {
   for (let presses = 0; presses < 4; presses += 1) {
     await page.keyboard.press("Tab");
@@ -46,7 +45,6 @@ async function tabTo(page: Page, control: Locator): Promise<void> {
   throw new Error("Tab did not reach the control");
 }
 
-/** The cube that tells a sandbox's name from a command is drawn whole. */
 async function expectSandboxCube(surface: Locator): Promise<void> {
   await expect(surface.getByRole("img", { name: "Sandbox" })).toBeInViewport({
     ratio: 1,
@@ -96,7 +94,6 @@ async function drawnBoxOf(text: Locator): Promise<Rect> {
   });
 }
 
-/** `drawn` has a size and lies wholly inside each of `frames`. */
 async function expectInside(
   drawn: Rect,
   frames: readonly Locator[],

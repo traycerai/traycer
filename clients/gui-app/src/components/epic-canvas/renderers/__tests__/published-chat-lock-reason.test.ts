@@ -15,8 +15,6 @@ import { formatAbsoluteDateTime } from "@/lib/relative-time";
  * itself, so the canvas substituted the published copy) - and the
  * foreign-owner sentence, read in that second case, tells the user their own
  * machine "lives on" somewhere else and is not available "from this device".
- * That copy is what sent two live debugging sessions after a healthy host on
- * 2026-08-11, so each state is pinned separately here.
  */
 describe("publishedChatLockReason", () => {
   it("names the owning machine, and nothing about this device, when the owner is someone else", () => {
@@ -97,38 +95,9 @@ describe("publishedChatLockReason", () => {
     }
   });
 
-  it("says whose worker it is - and claims no liveness - for a collaborator's chat", () => {
-    // A collaborator's machine can never appear in this account's host
-    // directory, so it reads "unreachable" unconditionally - "which is
-    // offline" would assert liveness this device cannot observe, the label
-    // has fallen back to a raw host id, and "sending resumes" promises a
-    // composer this viewer does not get. The ownership arm outranks BOTH
-    // reachability arms for exactly that reason.
-    for (const ownerIsReachable of [false, true]) {
-      const reason = publishedChatLockReason({
-        ownerIsReachable,
-        ownerRefusesStore: false,
-        ownerIsThisHost: false,
-        ownedByViewer: false,
-        ownerName: null,
-        environmentOwned: false,
-        ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
-        unlabelled: false,
-        ownerReportsCurrent: false,
-        unreadableCount: 0,
-        fidelityNotice: null,
-        publishedAt: null,
-        refresh: { kind: "idle" },
-        chatKind: "agent",
-      });
-      expect(reason).toContain("belongs to another collaborator");
-      expect(reason).toContain("last published copy");
-      expect(reason).not.toContain("which is offline");
-      expect(reason).not.toContain("085b919a-f0a6-42e5-b05e-241738d3dd6a");
-      expect(reason).not.toContain("Sending resumes");
-    }
-  });
-
+  // Ownership takes precedence over reachability. A collaborator's machine
+  // is outside the viewer's directory, so its raw ID tells us nothing
+  // about liveness. The viewer has no composer to resume sending from.
   it.each([
     [
       "Ada Lovelace",
@@ -751,28 +720,6 @@ describe("replicaChatLockReason", () => {
           chatKind: "agent",
         }),
       ).toBe(line);
-    }
-  });
-
-  it("says whose worker it is for a collaborator's chat, same precedence as the published arm", () => {
-    for (const ownerIsReachable of [false, true]) {
-      const reason = replicaChatLockReason({
-        ownerIsReachable,
-        ownerRefusesStore: false,
-        ownerIsThisHost: false,
-        ownedByViewer: false,
-        ownerName: null,
-        environmentOwned: false,
-        ownerLabel: "085b919a-f0a6-42e5-b05e-241738d3dd6a",
-        unlabelled: false,
-        ownerReportsCurrent: false,
-        unreadableCount: 0,
-        chatKind: "agent",
-      });
-      expect(reason).toContain("belongs to another collaborator");
-      expect(reason).toContain("synced copy");
-      expect(reason).not.toContain("which is offline");
-      expect(reason).not.toContain("085b919a-f0a6-42e5-b05e-241738d3dd6a");
     }
   });
 

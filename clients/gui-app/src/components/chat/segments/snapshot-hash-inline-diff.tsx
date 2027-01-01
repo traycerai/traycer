@@ -91,10 +91,11 @@ function SnapshotHashInlineDiffContent(props: SnapshotHashInlineDiffProps) {
     );
   }
   if (patch === null) {
-    const reason = query.data?.reason ?? "blob_missing";
     return (
       <div className="text-ui-sm text-muted-foreground">
-        {FILE_EDIT_REASON_COPY[reason]}
+        {query.data === undefined
+          ? "Couldn’t load the diff."
+          : FILE_EDIT_REASON_COPY[query.data.reason]}
       </div>
     );
   }

@@ -38,14 +38,6 @@ import { MINIMAP_TRACK_END_HIT_PADDING } from "@/components/minimap/minimap-trac
 import { transcriptListRows } from "@/stores/chats/transcript-list-rows";
 import { ROW_SKELETON_PREVIEW_MAX_CHARS } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
 
-function member(
-  id: string,
-  senderLabel: string,
-  content: string,
-): ChatMessageModel {
-  return { ...userModel(id, content), senderLabel };
-}
-
 function hydrated(model: ChatMessageModel): TranscriptListRow {
   return {
     kind: "hydrated",
@@ -227,13 +219,13 @@ describe("chatTurnMinimapItems caching", () => {
     const first = chatTurnMinimapItems({
       rows: rowsBefore,
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     const second = chatTurnMinimapItems({
       rows: rowsAfter,
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -247,7 +239,7 @@ describe("chatTurnMinimapItems caching", () => {
     const first = chatTurnMinimapItems({
       rows: listRowsFor(window, "reply"),
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     // An `updated` index delta rebuilds the window - here the first turn's
@@ -259,7 +251,7 @@ describe("chatTurnMinimapItems caching", () => {
     const second = chatTurnMinimapItems({
       rows: listRowsFor(edited, "reply"),
       window: edited,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -273,7 +265,7 @@ describe("chatTurnMinimapItems caching", () => {
     const first = chatTurnMinimapItems({
       rows: listRowsFor(window, "reply"),
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     // A pending send: a human turn the index has not placed yet. Same window,
@@ -291,7 +283,7 @@ describe("chatTurnMinimapItems caching", () => {
     const second = chatTurnMinimapItems({
       rows: withPending,
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -314,7 +306,7 @@ describe("chatTurnMinimapItems caching", () => {
     const first = chatTurnMinimapItems({
       rows,
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -326,7 +318,7 @@ describe("chatTurnMinimapItems caching", () => {
     const second = chatTurnMinimapItems({
       rows: suppressed,
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -334,82 +326,41 @@ describe("chatTurnMinimapItems caching", () => {
   });
 });
 
-/**
- * A bot's channel lists the members' posts. The rows are the same human rows an
- * agent chat lists; only the label differs, and it differs by mode.
- */
-describe("chatTurnMinimapItems labels", () => {
-  const channelModels: ReadonlyArray<ChatMessageModel> = [
-    member("post-ada", "Ada", "Ship the rail"),
-    assistantModel("reply-1", "On it"),
-    {
-      ...assistantModel("announcement-1", "Proposal"),
-      announcement: { kind: "proposal", link: null },
-    },
-    {
-      ...member("agent-post", "Agent 2", "Agent traffic"),
-      agentSenderInfo: {
-        agentId: "agent-2",
-        senderTitle: "Agent 2",
-        expectReply: false,
-        responseId: null,
-      },
-    },
-    member("post-grace", "Grace", "Add a test"),
-  ];
-  const channelRows = channelModels.map(hydrated);
+/** A message another member typed in Traycer. */
+function teammateModel(id: string, content: string): ChatMessageModel {
+  return { ...userModel(id, content), senderUserId: "user-grace" };
+}
 
-  it("leads each member post with its sender, skipping the bot's and agents' rows", () => {
-    const cache = createChatTurnMinimapItemsCache();
+describe("chatTurnMinimapItems and who typed a message", () => {
+  const labels = (items: ReadonlyArray<ChatTurnMinimapItem>) =>
+    items.map((item) => item.label);
+
+  it("leaves out a teammate's loaded message, and covers it with the turn before", () => {
     const items = chatTurnMinimapItems({
-      rows: channelRows,
+      rows: [
+        hydrated(userModel("mine-1", "Ship the rail")),
+        hydrated(assistantModel("reply-1", "On it")),
+        hydrated(teammateModel("theirs", "Add a test")),
+        hydrated(userModel("mine-2", "")),
+      ],
       window: null,
-      senderFirst: true,
-      cache,
+      teammateChat: false,
+      cache: createChatTurnMinimapItemsCache(),
     });
 
     expect(
-      items.map((item) => ({ id: item.messageId, label: item.label })),
+      items.map(({ label, rowIndex, endRowIndex }) => ({
+        label,
+        rowIndex,
+        endRowIndex,
+      })),
     ).toEqual([
-      { id: "post-ada", label: "Ada: Ship the rail" },
-      { id: "post-grace", label: "Grace: Add a test" },
+      { label: "Ship the rail", rowIndex: 0, endRowIndex: 2 },
+      { label: "Untitled message", rowIndex: 3, endRowIndex: 3 },
     ]);
   });
 
-  it("keeps the preview alone when the sender does not lead, though senderLabel is set and the same rows were read sender-first", () => {
-    const cache = createChatTurnMinimapItemsCache();
-    chatTurnMinimapItems({
-      rows: channelRows,
-      window: null,
-      senderFirst: true,
-      cache,
-    });
-    const items = chatTurnMinimapItems({
-      rows: channelRows,
-      window: null,
-      senderFirst: false,
-      cache,
-    });
-
-    expect(items.map((item) => item.label)).toEqual([
-      "Ship the rail",
-      "Add a test",
-    ]);
-  });
-
-  it("names an empty post by its sender", () => {
-    const cache = createChatTurnMinimapItemsCache();
-    const items = chatTurnMinimapItems({
-      rows: [hydrated(member("post-ada", "Ada", ""))],
-      window: null,
-      senderFirst: true,
-      cache,
-    });
-
-    expect(items.map((item) => item.label)).toEqual(["Ada: Untitled message"]);
-  });
-
-  it("derives each label mode once on the same window, a cold row keeping its preview alone in both", () => {
+  it("counts an unloaded message as the viewer's, except in a teammate's chat", () => {
     const cache = createChatTurnMinimapItemsCache();
     const window = windowWith([
       skeletonEntry("r-0", "user", "first question"),
@@ -417,86 +368,51 @@ describe("chatTurnMinimapItems labels", () => {
     ]);
     const rows = [
       ...listRowsFor(window, "reply"),
-      hydrated(member("pending-1", "Ada", "a new question")),
+      hydrated(userModel("pending-1", "a new question")),
     ];
+    const list = (teammateChat: boolean) =>
+      labels(chatTurnMinimapItems({ rows, window, teammateChat, cache }));
 
-    const sender = chatTurnMinimapItems({
-      rows,
-      window,
-      senderFirst: true,
-      cache,
-    });
-    const preview = chatTurnMinimapItems({
-      rows,
-      window,
-      senderFirst: false,
-      cache,
-    });
-
-    expect(sender.map((item) => item.label)).toEqual([
-      "first question",
-      "Ada: a new question",
-    ]);
-    expect(preview.map((item) => item.label)).toEqual([
-      "first question",
-      "a new question",
-    ]);
+    expect(list(false)).toEqual(["first question", "a new question"]);
+    expect(list(true)).toEqual(["a new question"]);
   });
 
-  it("follows a member's name resolving late, on the same window and keys, and still keeps a token's derive", () => {
+  it("lists the viewer's messages once their profile loads, on the same window, and still keeps a token's derive", () => {
     const cache = createChatTurnMinimapItemsCache();
     const window = windowWith([
       skeletonEntry("r-0", "user", "first question"),
       skeletonEntry("r-1", "assistant", null),
     ]);
-    // r-0 is placed and hydrated: the label the bot's member directory gives
-    // its sender is all that changes between the reads below.
-    function rowsWith(senderLabel: string, assistantContent: string) {
-      const [, assistant] = listRowsFor(window, assistantContent);
+    // Without a profile every person's id is another person's.
+    const list = (senderUserId: string | undefined, reply: string) => {
+      const [, assistant] = listRowsFor(window, reply);
+      const model = userModel("r-0", "first question");
       const post: TranscriptListRow = {
         kind: "hydrated",
         key: "r-0",
         ordinal: 0,
-        model: member("r-0", senderLabel, "first question"),
+        model: senderUserId === undefined ? model : { ...model, senderUserId },
         part: null,
       };
-      return [post, assistant];
-    }
+      return chatTurnMinimapItems({
+        rows: [post, assistant],
+        window,
+        teammateChat: false,
+        cache,
+      });
+    };
 
-    const unresolved = chatTurnMinimapItems({
-      rows: rowsWith("Member", "the reply so f"),
-      window,
-      senderFirst: true,
-      cache,
-    });
-    const nextToken = chatTurnMinimapItems({
-      rows: rowsWith("Member", "the reply so far"),
-      window,
-      senderFirst: true,
-      cache,
-    });
-    const resolved = chatTurnMinimapItems({
-      rows: rowsWith("Ada Lovelace", "the reply so far"),
-      window,
-      senderFirst: true,
-      cache,
-    });
-
-    expect(nextToken).toBe(unresolved);
-    expect(unresolved.map((item) => item.label)).toEqual([
-      "Member: first question",
-    ]);
-    expect(resolved.map((item) => item.label)).toEqual([
-      "Ada Lovelace: first question",
-    ]);
+    expect(list("user-ada", "the reply so f")).toEqual([]);
+    const loaded = list(undefined, "the reply so far");
+    expect(labels(loaded)).toEqual(["first question"]);
+    expect(list(undefined, "the reply so far, and")).toBe(loaded);
   });
 });
 
 /**
  * The rail's geometry effect measures the transcript container, which forces a
  * layout while the virtualized list is measuring its own rows - so the gate
- * that decides whether it runs at all is worth pinning on its own. It lost its
- * only direct coverage when the old overlay suite went.
+ * that decides whether it runs at all is worth pinning on its own.
  */
 describe("shouldRunChatTurnMinimapRail", () => {
   it.each([
@@ -573,7 +489,7 @@ describe("chatTurnMinimapItems and a person's reaction", () => {
     const items = chatTurnMinimapItems({
       rows,
       window: null,
-      senderFirst: false,
+      teammateChat: false,
       cache: createChatTurnMinimapItemsCache(),
     });
 
@@ -604,6 +520,20 @@ describe("chatTurnMinimapItems and what a service sent", () => {
     late: false,
   };
 
+  const olderSlackMessage: NonNullable<ChatMessageModel["slackMessage"]> = {
+    kind: "slack",
+    content: { type: "doc", content: [] },
+    author: {
+      displayName: "Grace",
+      slackUserId: "U1",
+      traycerUserId: null,
+    },
+    ts: "1.000100",
+    trigger: "mention",
+    followUp: false,
+    omitted: [],
+  };
+
   function placeholder(entry: RowSkeletonEntry): TranscriptListRow {
     return {
       kind: "placeholder",
@@ -620,7 +550,7 @@ describe("chatTurnMinimapItems and what a service sent", () => {
     return placeholder({ ...skeletonEntry(id, "user", id), outside });
   }
 
-  it("leaves out loaded and unloaded events and keeps what people write in a service", () => {
+  it("leaves out everything a service sent, what people write there included, loaded or not", () => {
     const request = webhookRow(WEBHOOK_REQUEST, 1);
     if (request.externalMessage === undefined)
       throw new Error("The webhook row has no outside message");
@@ -648,14 +578,18 @@ describe("chatTurnMinimapItems and what a service sent", () => {
           externalMessage: personInService,
         }),
         unloaded("person-unloaded", personInService),
+        hydrated({
+          ...userModel("slack-loaded", "An older Slack message"),
+          slackMessage: olderSlackMessage,
+        }),
         placeholder(skeletonEntry("typed-2", "user", "second question")),
         placeholder({
-          ...skeletonEntry("undelivered-unloaded", "user", "Are you there?"),
+          ...skeletonEntry("notice-unloaded", "user", "Slack is back"),
           outside: { kind: "end" },
         }),
       ],
       window: null,
-      senderFirst: true,
+      teammateChat: false,
       cache: createChatTurnMinimapItemsCache(),
     });
 
@@ -666,11 +600,8 @@ describe("chatTurnMinimapItems and what a service sent", () => {
         endRowIndex,
       })),
     ).toEqual([
-      { messageId: "typed-1", rowIndex: 0, endRowIndex: 5 },
-      { messageId: "person-loaded", rowIndex: 6, endRowIndex: 6 },
-      { messageId: "person-unloaded", rowIndex: 7, endRowIndex: 7 },
-      { messageId: "typed-2", rowIndex: 8, endRowIndex: 8 },
-      { messageId: "undelivered-unloaded", rowIndex: 9, endRowIndex: 9 },
+      { messageId: "typed-1", rowIndex: 0, endRowIndex: 8 },
+      { messageId: "typed-2", rowIndex: 9, endRowIndex: 10 },
     ]);
   });
 });
@@ -693,12 +624,11 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
 
   function freshDerive(
     rows: ReadonlyArray<TranscriptListRow>,
-    senderFirst: boolean,
   ): ReadonlyArray<ChatTurnMinimapItem> {
     return chatTurnMinimapItems({
       rows,
       window: null,
-      senderFirst,
+      teammateChat: false,
       cache: createChatTurnMinimapItemsCache(),
     });
   }
@@ -729,7 +659,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     let previous = chatTurnMinimapItems({
       rows,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     const seen = new Set<ChatTurnMinimapItem>(previous);
@@ -750,7 +680,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
       const next = chatTurnMinimapItems({
         rows: nextRows,
         window: windowWith([]),
-        senderFirst: false,
+        teammateChat: false,
         cache,
       });
 
@@ -765,7 +695,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
           expect(next[i]).toBe(previous[i]);
         }
       }
-      expect(next).toEqual(freshDerive(nextRows, false));
+      expect(next).toEqual(freshDerive(nextRows));
 
       previous = next;
       rows = nextRows;
@@ -792,7 +722,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const first = chatTurnMinimapItems({
       rows: [...baseUserRows, streamingRow("streaming reply")],
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     const second = chatTurnMinimapItems({
@@ -801,7 +731,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
         streamingRow("streaming reply with another chunk appended"),
       ],
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -814,7 +744,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const before = chatTurnMinimapItems({
       rows: baseRows,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -832,22 +762,22 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const afterInsert = chatTurnMinimapItems({
       rows: insertedRows,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
-    expect(afterInsert).toEqual(freshDerive(insertedRows, false));
+    expect(afterInsert).toEqual(freshDerive(insertedRows));
     expect(afterInsert[0]).toBe(before[0]);
 
     // Removing the extra non-human row shifts turns 1 and 2 back.
     const afterRemove = chatTurnMinimapItems({
       rows: baseRows,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
-    expect(afterRemove).toEqual(freshDerive(baseRows, false));
+    expect(afterRemove).toEqual(freshDerive(baseRows));
     expect(afterRemove[0]).toBe(before[0]);
   });
 
@@ -857,7 +787,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const initial = chatTurnMinimapItems({
       rows: fullRows,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -865,106 +795,25 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const afterDrop = chatTurnMinimapItems({
       rows: withoutLastTurn,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
-    expect(afterDrop).toEqual(freshDerive(withoutLastTurn, false));
+    expect(afterDrop).toEqual(freshDerive(withoutLastTurn));
     expect(afterDrop[0]).toBe(initial[0]);
     expect(afterDrop[1]).toBe(initial[1]);
 
     const afterRestore = chatTurnMinimapItems({
       rows: fullRows,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
-    expect(afterRestore).toEqual(freshDerive(fullRows, false));
+    expect(afterRestore).toEqual(freshDerive(fullRows));
     expect(afterRestore[0]).toBe(initial[0]);
     expect(afterRestore[1]).toBe(initial[1]);
     expect(afterRestore[2]).not.toBe(initial[2]);
-  });
-
-  it("rebuilds only the renamed member under senderFirst and leaves preview mode untouched", () => {
-    const cache = createChatTurnMinimapItemsCache();
-    const rowsWithGraceName = (
-      graceName: string,
-    ): ReadonlyArray<TranscriptListRow> => [
-      hydrated(member("post-ada", "Ada", "Ship the rail")),
-      hydrated(assistantModel("reply-1", "On it")),
-      hydrated(member("post-grace", graceName, "Add a test")),
-      hydrated(assistantModel("reply-2", "Done")),
-      hydrated(member("post-alan", "Alan", "Check the cache")),
-    ];
-
-    const initialRows = rowsWithGraceName("Grace");
-    const window1 = windowWith([]);
-    const senderBefore = chatTurnMinimapItems({
-      rows: initialRows,
-      window: window1,
-      senderFirst: true,
-      cache,
-    });
-    const previewBefore = chatTurnMinimapItems({
-      rows: initialRows,
-      window: window1,
-      senderFirst: false,
-      cache,
-    });
-
-    const renamedRows = rowsWithGraceName("Grace Hopper");
-    const window2 = windowWith([]);
-    const senderAfter = chatTurnMinimapItems({
-      rows: renamedRows,
-      window: window2,
-      senderFirst: true,
-      cache,
-    });
-    const previewAfter = chatTurnMinimapItems({
-      rows: renamedRows,
-      window: window2,
-      senderFirst: false,
-      cache,
-    });
-
-    expect(senderAfter).toEqual(freshDerive(renamedRows, true));
-    expect(senderAfter[0]).toBe(senderBefore[0]);
-    expect(senderAfter[1]).not.toBe(senderBefore[1]);
-    expect(senderAfter[1].label).toBe("Grace Hopper: Add a test");
-    expect(senderAfter[2]).toBe(senderBefore[2]);
-    expect(previewAfter).toBe(previewBefore);
-  });
-
-  it("caches named hidden senders by source index and follows a same-size conversation switch", () => {
-    const cache = createChatTurnMinimapItemsCache();
-    const window = windowWith([]);
-    let labelReads = 0;
-    const source = ["ada", "grace"].map((id) =>
-      hydrated({
-        ...member(id, id, id),
-        get content() {
-          labelReads++;
-          return id;
-        },
-      }),
-    );
-    const targets = new Map(source.map(({ key }) => [key, { line: "line" }]));
-    const rail = (index: number, opened: readonly string[]) =>
-      chatTurnMinimapItems({
-        rows: [hydrated(assistantModel("line", "")), source[index]],
-        activity: { source, targets, opened },
-        window,
-        senderFirst: true,
-        cache,
-      });
-    const opened = ["ada"];
-    expect(rail(0, opened).map((turn) => turn.rowIndex)).toEqual([1, 0]);
-    expect(labelReads).toBeGreaterThan(0);
-    labelReads = 0;
-    rail(0, opened);
-    expect(labelReads).toBe(0);
-    expect(rail(1, ["grace"]).map((turn) => turn.rowIndex)).toEqual([0, 1]);
   });
 
   it("skips scanning placed human rows on a same-window streaming token", () => {
@@ -1032,7 +881,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const first = chatTurnMinimapItems({
       rows: [...placedRows, streamingRow("partial reply")],
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     expect(reads).toBeGreaterThan(0);
@@ -1041,7 +890,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const second = chatTurnMinimapItems({
       rows: [...placedRows, streamingRow("partial reply with next token")],
       window,
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -1057,7 +906,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
         placeholderRow("a-0", 1, "assistant", null),
       ],
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     const second = chatTurnMinimapItems({
@@ -1066,7 +915,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
         placeholderRow("a-0", 1, "assistant", null),
       ],
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -1084,7 +933,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
         placeholderRow("a-0", 1, "assistant", null),
       ],
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
     const hydratedRows: ReadonlyArray<TranscriptListRow> = [
@@ -1100,7 +949,7 @@ describe("chatTurnMinimapItems incremental rebuilds", () => {
     const loaded = chatTurnMinimapItems({
       rows: hydratedRows,
       window: windowWith([]),
-      senderFirst: false,
+      teammateChat: false,
       cache,
     });
 
@@ -1113,7 +962,7 @@ describe("chatTurnMinimapItems over a window of the Focused index", () => {
     return chatTurnMinimapItems({
       rows: focusedListRows(chat),
       window: chat.window,
-      senderFirst: false,
+      teammateChat: false,
       cache: createChatTurnMinimapItemsCache(),
     });
   }

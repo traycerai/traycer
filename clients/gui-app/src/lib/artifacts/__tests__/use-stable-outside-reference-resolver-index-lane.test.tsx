@@ -582,7 +582,6 @@ describe("an outside reference from a mounted page, on a task read through the i
     setLookup("paused");
     release.resolve();
 
-    // However the lookup ends, no ask was sent for it.
     await Promise.allSettled([queued]);
     expect(rig.questions.requests("resolvePaths")).toEqual([]);
 
@@ -1027,7 +1026,6 @@ describe("an outside reference from a mounted page, on a task read through the i
     await mountResolver({ byId: {}, allIds: [] });
     const server = newServer();
 
-    // Within one confirmation every span shares one identity.
     const first = await serve(server, OUTSIDE_PATH, 0, 16);
     const second = await serve(server, OUTSIDE_PATH, BLOCK + 10, 20);
     expect(bytesOf(first)).toEqual(Array.from(CONTENT.slice(0, 16)));
@@ -1089,7 +1087,7 @@ describe("an outside reference from a mounted page, on a task read through the i
       await mountResolver({ byId: {}, allIds: [] });
       const server = newServer();
       const bridge = createFakeBridge();
-      const mount = mountArtifact(hostWith(bridge), server);
+      const mount = mountArtifact(hostWith(bridge), server, "a1");
       mounts.push(mount);
       await mount.ready;
       return {

@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,37 +19,19 @@ import {
   writeLastingSupervisorRecord,
 } from "./lasting-supervisor-record-support";
 
-// This file covers only the command-level surface of uninstall: unlike
-// `service-install`/`service-start`, a live foreground run over
-// `traycer host service uninstall` (`../service-uninstall.ts`) is NOT a
-// refusal. The new design (production not yet changed - these tests are
-// written against that target shape, on unmodified `service-uninstall.ts`):
-//
-// - `UninstallServiceOptions` (`service/index.ts:67`) gains a required
-//   `leaveForegroundRun: ForegroundHostRun | null`.
-// - `service-uninstall.ts` reads `findForegroundHostRun(environment)` FIRST
-//   inside its contender callback, passes it down as `leaveForegroundRun`,
-//   and returns `data.leftRunning: "foreground" | null`. With a live run,
-//   the human-readable line also says the foreground host "was left alone".
-//
-// On HEAD, `service-uninstall.ts` does none of this: it never reads
-// `findForegroundHostRun`, and `uninstall` is called with `{ label }` alone
-// (no `leaveForegroundRun` field at all) - so a live foreground run does not
-// change behaviour today, it just proceeds exactly like the no-foreground-run
-// case. `vitest` here runs through esbuild transforms only (no
-// `test.typecheck`), so a test asserting the NEW field shape against current
-// bytes is a behavioural RED (the spy's received args and the result's
-// `leftRunning` field won't match), not a compile-time error.
+// Under the contender lock, check for a foreground run after registration
+// ownership and before uninstall. Pass it as `leaveForegroundRun` so the
+// controller leaves it alone. Report `leftRunning: "foreground"` and explain
+// it in the human output. With no foreground run, `leaveForegroundRun` and
+// `leftRunning` are both null.
 //
 // `uninstallHostServiceWithAttempt` (`../../host/update-mutation.ts`) is left
 // REAL - there is no host-start adoption/spawn-edge concern on the uninstall
 // path at all (it just calls `controller.uninstall` directly under
 // `withServiceMutationAuthority`).
 //
-// HOME isolation: the same hoisted `node:os` + real `store/paths` +
-// `vi.resetModules()` fixture as this suite's other foreground files, with
-// the `rmSync(hostHomeDir("production"))` sweep in `beforeEach` applied from
-// the start.
+// Redirect `homedir()` before reloading the real `store/paths`. Clear the
+// isolated host home before each test so supervisor records cannot leak.
 //
 // "Live foreground run": real records via the production
 // `writeSupervisorRecords` helper (`../../host/lifecycle-files.ts`), naming
@@ -57,9 +40,6 @@ import {
 // left UNMOCKED) runs its genuine OS liveness/identity probe against a
 // process that is actually alive. `findLiveIncumbentHost` (a live *host*,
 // not a live *supervisor*) is mocked to report a fake reachable host.
-//
-// `../../host/foreground-host-run.ts` itself is never mocked - the new
-// `leaveForegroundRun` plumbing this suite is proving RED will read it.
 
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
@@ -79,13 +59,8 @@ const mocks = vi.hoisted(() =>
   })),
 );
 
-// `createServiceController` must be mocked: the real controller does
-// filesystem I/O against the operator's actual `~/.traycer` home. `uninstall`
-// is a call recorder whose received OPTIONS (including the new
-// `leaveForegroundRun` field, once production reads it) are what these tests
-// inspect. `serviceLabelFor` is mocked the same fixed way
-// `service-start-foreground.test.ts` does it, for consistency across this
-// suite's sibling files.
+// Mock `createServiceController` to avoid changing real service registrations.
+// Record the `uninstall` options, including `leaveForegroundRun`.
 vi.mock("../../service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../service")>();
   return {
@@ -129,8 +104,7 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 const LIVE_INCUMBENT_HOST = {
   pid: 55_555,
@@ -224,8 +198,7 @@ beforeEach(async () => {
     join(tmpdir(), "traycer-service-uninstall-fg-test-"),
   );
 
-  process.env.HOME = osHome.current;
-  process.env.USERPROFILE = osHome.current;
+  restoreHome = useHome(osHome.current);
   vi.resetModules();
   const { hostHomeDir } = await import("../../store/paths");
   expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
@@ -238,16 +211,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
@@ -292,13 +256,6 @@ describe("serviceUninstallCommand - leaving a foreground run alone (not a refusa
     expect(mocks.uninstallMock).not.toHaveBeenCalled();
   });
 
-  // Test 1 (RED): a live foreground run does NOT refuse - the uninstall
-  // proceeds, but `leaveForegroundRun` must be threaded down to the
-  // controller and reported back as `leftRunning: "foreground"`, with the
-  // human line saying the foreground host was left alone. RED on current
-  // code: `service-uninstall.ts` never reads `findForegroundHostRun`, so
-  // `uninstall` is called with `{ label }` alone (no `leaveForegroundRun`
-  // key at all) and the result has no `leftRunning` field.
   it("live foreground run over a plain uninstall proceeds and reports it was left alone", async () => {
     await writeLiveForegroundRun();
 
@@ -335,8 +292,6 @@ describe("serviceUninstallCommand - leaving a foreground run alone (not a refusa
     expect(result.human ?? "").toContain("it was left alone");
   });
 
-  // Test 2 (control): no foreground run present at all. Positive premise
-  // proven first, then `leaveForegroundRun: null` / `leftRunning: null`.
   it("(control) uninstall with no foreground run present passes leaveForegroundRun: null and reports leftRunning: null", async () => {
     const { readLiveSupervisorRun } =
       await import("../../host/live-supervisor-run");
@@ -353,9 +308,7 @@ describe("serviceUninstallCommand - leaving a foreground run alone (not a refusa
     expect(result.data).toMatchObject({ leftRunning: null });
   });
 
-  // Test 3 (control): a live SERVICE-managed run (`admission: "granted"`)
-  // under the label - not a foreground run, so `leaveForegroundRun: null`
-  // here too.
+  // Service admission `granted` leaves `leaveForegroundRun` null.
   it("(control) a live SERVICE-managed run under the label passes leaveForegroundRun: null", async () => {
     await writeServiceManagedRun();
 

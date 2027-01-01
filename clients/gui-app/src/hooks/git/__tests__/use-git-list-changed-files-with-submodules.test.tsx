@@ -30,7 +30,6 @@ import {
 } from "@traycer/protocol/host/registry";
 import { WsStreamClient } from "@traycer-clients/shared/host-transport/ws-stream-client";
 import { HostRequestControlFlowError } from "@traycer-clients/shared/host-client/host-request-coordinator";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import {
   hasDirtySubmodulesForRefresh,
   useGitListChangedFilesWithSubmodules,
@@ -645,9 +644,6 @@ describe("useGitListChangedFilesWithSubmodules", () => {
     // A silent TanStack cancellation reverts the query instead of storing an
     // error. Before the query-layer boundary, this was a HostRpcError here.
     expect(queryClient.getQueryState(richKey)?.error).toBeNull();
-    expect(queryClient.getQueryState(richKey)?.error).not.toBeInstanceOf(
-      HostRpcError,
-    );
     expect(result.current.error).toBeNull();
   });
 

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { VoiceEngine } from "@/lib/voice/engine";
 import type { SpeechActivity } from "@/lib/voice/scheduler";
 import {
@@ -21,6 +22,20 @@ export interface CallTarget {
   readonly chatId: string;
   readonly hostId: string;
 }
+
+/** The destination of a Call press that first creates a task. */
+export interface LandingCallChat {
+  readonly target: CallTarget;
+  readonly emptySettings: ChatRunSettings | null;
+}
+
+export interface LandingCallSubmission {
+  readonly empty: boolean;
+  readonly current: () => boolean;
+  readonly opened: (chat: LandingCallChat | null) => void;
+}
+
+export const DEFAULT_CALLED_BOT = "the bot";
 
 export type VoicePhase = "idle" | "connecting" | "live";
 
@@ -106,6 +121,11 @@ export interface VoiceSessionRecord {
 export interface VoiceSessionDriver {
   /** Calls `target`, whose bot the call names `title`. */
   readonly start: (target: CallTarget, title: string) => void;
+  readonly startLanding: (
+    draftId: string,
+    empty: boolean,
+    submit: (call: LandingCallSubmission) => void,
+  ) => void;
   /** `unreachable` when the app gives way to its no-computer screen. */
   readonly end: (reason: "ended" | "unreachable") => void;
   readonly setMuted: (muted: boolean) => void;
@@ -150,6 +170,8 @@ export interface VoiceSessionState {
    * after the end, as `callTitle` is, for the line about it.
    */
   readonly placedFrom: CallTarget | null;
+  /** The box that placed a call before it had a chat. */
+  readonly landingDraftId: string | null;
   /** What the person said since the last utterance boundary, as transcribed. */
   readonly openSpan: string;
   /**
@@ -171,12 +193,8 @@ export interface VoiceSessionState {
    * turn, or queues, as that box last said.
    */
   readonly steersByDefault: boolean;
-  /**
-   * The sign-in now current, as an opaque count: it moves only when the
-   * signed-in identity is retired (a confirmed sign-out or a switch of
-   * account), never on an unverified session, a failed sign-out or a
-   * replacement of the same account's credentials. In memory only.
-   */
+  /** In-memory generation for the current sign-in. See the bearerAccountOf
+   * listener below for bearer loss and account changes. */
   readonly signIn: number;
   /**
    * The sign-in the last call was placed under. What it leaves (its line,
@@ -189,7 +207,12 @@ export interface VoiceSessionState {
   readonly setVoiceNotice: (notice: CallVoiceNotice) => void;
   readonly setSteersByDefault: (steersByDefault: boolean) => void;
   /** A new call begins with `focus`: a new token and a new engine generation. */
-  readonly sessionConnecting: (focus: CallTarget, title: string) => void;
+  readonly sessionConnecting: (
+    origin: CallTarget | string,
+    title: string,
+  ) => void;
+  readonly placeLandingChat: (target: CallTarget) => void;
+  readonly focusLandingChat: (target: CallTarget) => void;
   /** The engine is being replaced under the same call: a new generation only. */
   readonly engineReplacing: () => void;
   readonly sessionLive: (session: VoiceSessionRecord) => void;
@@ -274,6 +297,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
   focus: null,
   callTitle: null,
   placedFrom: null,
+  landingDraftId: null,
   openSpan: "",
   inputHeard: 0,
   openSpanStart: 0,
@@ -290,7 +314,8 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
   setAvailability: (availability) => set({ availability }),
   setVoiceNotice: (voiceNotice) => set({ voiceNotice }),
   setSteersByDefault: (steersByDefault) => set({ steersByDefault }),
-  sessionConnecting: (focus, title) =>
+  sessionConnecting: (origin, title) => {
+    const focus = typeof origin === "string" ? null : origin;
     set({
       phase: "connecting",
       endReason: null,
@@ -299,6 +324,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       focus,
       callTitle: title,
       placedFrom: focus,
+      landingDraftId: typeof origin === "string" ? origin : null,
       openSpan: "",
       inputHeard: 0,
       openSpanStart: 0,
@@ -306,7 +332,10 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       engineGeneration: get().engineGeneration + 1,
       voiceNotice: null,
       lastCallSignIn: get().signIn,
-    }),
+    });
+  },
+  placeLandingChat: (placedFrom) => set({ placedFrom, landingDraftId: null }),
+  focusLandingChat: (focus) => set({ focus }),
   engineReplacing: () =>
     set({
       phase: "connecting",
@@ -395,6 +424,7 @@ export const useVoiceSessionStore = create<VoiceSessionState>()((set, get) => ({
       refusal: null,
       callTitle: null,
       placedFrom: null,
+      landingDraftId: null,
     });
   },
   claimLastCallForSignIn: (signIn) => {

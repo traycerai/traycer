@@ -12,6 +12,8 @@ import {
 /** The menu's first item, repeated in the fold-out of a row that needs it. */
 export interface SandboxRowFix {
   readonly label: string;
+  /** Whose credits it uses, where it makes a new sandbox. */
+  readonly payer: string | null;
   /** Something sent from the row is in flight, as on its "⋯". */
   readonly busy: boolean;
   readonly run: () => void;
@@ -30,7 +32,6 @@ export function SandboxRowQuickLook(props: {
   readonly id: string;
   readonly sandboxId: string;
   readonly hostId: string;
-  /** `sandboxRowNeed`. */
   readonly need: string | null;
   readonly fix: SandboxRowFix | null;
   readonly focusRow: () => void;
@@ -64,8 +65,16 @@ export function SandboxRowQuickLook(props: {
                   <div ref={passing}>{toggle}</div>
                 ) : null}
                 {need !== null && fix !== null ? (
-                  <div ref={passing}>
+                  <div
+                    ref={passing}
+                    className="flex min-w-0 flex-wrap items-center gap-2"
+                  >
                     <FixButton fix={fix} />
+                    {fix.payer === null ? null : (
+                      <span className="min-w-0 text-ui-xs wrap-anywhere text-muted-foreground">
+                        {fix.payer}
+                      </span>
+                    )}
                   </div>
                 ) : null}
                 <Button

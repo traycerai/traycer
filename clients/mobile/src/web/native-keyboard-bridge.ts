@@ -64,10 +64,8 @@ export function startNativeKeyboardBridge(input: {
    * programmatic dismissal - which is how every dismissal in this app happens,
    * since `use-drag-to-dismiss-keyboard` blurs the field - so `didHide`
    * settles the state closed and the `willHide` behind it is correctly ignored
-   * as stale. While the reset lived in that handler, being ignored took the
-   * reset with it: `--keyboard-inset` stayed at the keyboard's height, leaving
-   * the whole `h-safe-dvh` shell short by it with a dead band where the
-   * keyboard had been, until some later cycle happened to arrive in order.
+   * as stale. Resetting only in `willHide` would leave `--keyboard-inset`
+   * stuck at the keyboard height and shrink the `h-safe-dvh` shell.
    */
   function publish(nextOpen: boolean, transitioning: boolean): void {
     open = nextOpen;

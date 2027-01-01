@@ -28,21 +28,15 @@ import {
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
-// A fixed instant for the batching/coalescing suite below, distinct from the
-// per-describe `now` constants above so nothing here reads as tied to those.
 const BASE = Date.parse("2026-06-01T00:00:00.000Z");
 
 /**
  * One named part of a date/time, rendered by the SAME resolved locale the
  * formatters under test use (`undefined`).
  *
- * `vitest.config.ts` pins no locale, so a fixture written as a Latin literal -
- * `/[AP]M/`, `"2026"` - asserts ENGLISH rather than the property it means, and
- * goes red on a formatter that is behaving correctly: ja-JP renders "午後3:00"
- * (the designator leads, and is never "AM"/"PM"), th-TH prints the Buddhist
- * year 2569, ar-EG uses Arabic-Indic digits. Deriving the token keeps the claim
- * about the FORMAT. Same anchor the `formatFullTimestamp` case at the bottom of
- * this file builds inline, for the same reason.
+ * Vitest pins no locale. Day periods can precede the time in ja-JP,
+ * th-TH may use Buddhist years and ar-EG may use Arabic-Indic digits.
+ * Derive tokens locally so these tests check the format across locales.
  *
  * Throws rather than returning null when the part is absent: a missing
  * `dayPeriod` under `hour12: true` means the assertion below has nothing to
@@ -195,13 +189,7 @@ describe("formatResetDateTime", () => {
   it("renders a short weekday followed by the time, with no calendar date", () => {
     const resetsAt = Date.parse("2026-07-11T10:35:00.000Z");
     const formatted = formatResetDateTime(resetsAt);
-    // Composed from the same locale-resolved pieces the source uses rather
-    // than matched against `/^[A-Za-z]{3} \d{1,2}:\d{2} ?[AP]M$/`: that regex
-    // requires a LATIN weekday and an ENGLISH designator, so under ja-JP
-    // ("土 午後7:35") every assertion here failed on a correct formatter. The
-    // options are restated rather than imported, so an option drifting in the
-    // source (a long weekday, a dropped `hour12`, a date creeping back in)
-    // still shows up as a difference.
+    // Repeat the options independently to catch changes in the formatter.
     const expectedWeekday = new Date(resetsAt).toLocaleDateString(undefined, {
       weekday: "short",
     });
@@ -221,10 +209,6 @@ describe("formatResetDateTime", () => {
         "dayPeriod",
       ),
     );
-    // No year/date leaking back in - the point of the shorter form. Read out
-    // of the formatter rather than written as "2026": under th-TH the year is
-    // 2569 and under ar-EG it is ٢٠٢٦, so the ASCII literal was a negative
-    // that could never fail there.
     expect(formatted).not.toContain(
       dateTimePart(resetsAt, { year: "numeric" }, "year"),
     );
@@ -233,9 +217,6 @@ describe("formatResetDateTime", () => {
   it("renders the calendar date on roomy surfaces", () => {
     const timestamp = Date.parse("2026-07-11T10:35:00.000Z");
     const formatted = formatResetFullDateTime(timestamp);
-    // Same year anchor as above, in the positive direction: this is the form
-    // that restores the year, and a hard-coded "2026" appears nowhere in it
-    // under a non-Gregorian calendar or a non-Latin numbering system.
     expect(formatted).toContain(
       dateTimePart(timestamp, RESET_FULL_OPTIONS, "year"),
     );
@@ -277,7 +258,6 @@ describe("formatGraceCountdown", () => {
       formatGraceCountdown(now + MINUTE_MS - 1, now),
     ];
     for (const label of samples) {
-      // Falsification: change Math.ceil to Math.floor in formatGraceCountdown and THIS assertion must go red.
       expect(label).not.toBe("0s");
       expect(label).not.toMatch(/\b0s\b/);
     }
@@ -295,35 +275,10 @@ describe("useGraceCountdown", () => {
     expect(result.current).toBeNull();
   });
 
-  // Deliberately NOT pinned to a fixed system time, which reads like the
-  // hermetic choice and is the one edit that would break this.
-  //
-  // `useGraceCountdown` reads the module-level `secondClock`, but
-  // `vi.setSystemTime` moves the SYSTEM clock, not any `SharedClock`'s
-  // `sampledNow`: an instance re-samples only inside its own `subscribe`,
-  // `startIfNeeded` or interval fire. Every `BASE` suite in this file builds
-  // fresh instances with `createSharedClock(...)` and never subscribes
-  // `secondClock` or `minuteClock`, so no suite order can hand this one a
-  // `BASE` sample. And `secondClock` is idle here - every consumer above
-  // unmounts through `cleanup()` - so `startIfNeeded` re-samples at THIS
-  // test's `Date.now()` on the way in. The `now > sampleTheRenderSaw` guard
-  // decides whether the newcomer RE-RENDERS, not whether the sample is fresh.
-  //
-  // What the first render (before subscribe) does read is the sample the
-  // previous test left, and that only shows through when the carried sample is
-  // not strictly older than `Date.now()` - no re-render, so the first label
-  // stands. The only thing here that can push `secondClock` ahead of the real
-  // clock is the 1s fake advance in the minute/second suite, and real time
-  // elapses between tests, so the carried skew stays under one second and the
-  // rounded-up label is still "5s". A future test that advances `secondClock`
-  // by a second or more under fake timers would break that bound - re-sample
-  // it through a throwaway mount rather than pinning a system time.
-  //
-  // Pinning one is what fails: `BASE` is a FIXED instant while every sample
-  // this file leaves behind comes from the real clock, so their order depends
-  // on when the run happens. With `BASE` in the past (it is), the guard never
-  // fires, nothing re-renders, and the only render computes a 5s deadline
-  // against a sample months past it - `GRACE_COUNTDOWN_IMMINENT`, not "5s".
+  // Setting system time leaves the module clock sample unchanged. Subscribe
+  // resamples but only triggers a render when time advances. A sample even
+  // one second ahead can leave the first label wrong. If pinning time or
+  // introducing that skew, prime the clock with a separate mount.
   it("re-renders with a new label after one second on the shared clock", () => {
     vi.useFakeTimers();
     const now = Date.now();
@@ -359,9 +314,6 @@ describe("minute-clock hooks re-render with a NEW value after a live tick (compi
     act(() => {
       vi.advanceTimersByTime(MINUTE_MS);
     });
-    // Falsification: the compiler memoizes `sampledNowOf()` on no changing
-    // input (the hook takes no argument at all), so a regressed build returns
-    // `first` again here instead of the freshly ticked sample.
     expect(result.current).toBeGreaterThan(first);
   });
 
@@ -373,9 +325,6 @@ describe("minute-clock hooks re-render with a NEW value after a live tick (compi
     act(() => {
       vi.advanceTimersByTime(MINUTE_MS);
     });
-    // Falsification: the compiler memoizes `formatRelativeTimestamp(createdAt,
-    // sampledNowOf())` on `createdAt` alone (the only prop-like input it sees),
-    // so a regressed build still reads "Just now" here.
     expect(result.current).toBe("1m ago");
   });
 
@@ -409,9 +358,6 @@ describe("minute-clock hooks re-render with a NEW value after a live tick (compi
     act(() => {
       vi.advanceTimersByTime(MINUTE_MS);
     });
-    // Falsification: the compiler memoizes `isFarReset(resetsAt,
-    // sampledNowOf())` on `resetsAt` alone, so a regressed build still reads
-    // `true` a minute after the real margin dropped under one day.
     expect(result.current).toBe(false);
   });
 
@@ -445,9 +391,6 @@ describe("minute-clock hooks re-render with a NEW value after a live tick (compi
       month: "short",
       day: "numeric",
     });
-    // Falsification: the compiler memoizes `formatMessageTime(timestamp,
-    // sampledNowOf())` on `timestamp` alone, so a regressed build still reads
-    // `sameDayForm` here instead of the dated cross-midnight form.
     expect(result.current).toBe(`${datePrefix}, ${sameDayForm}`);
   });
 });
@@ -504,8 +447,6 @@ describe("formatWaitTime", () => {
   });
 
   it("renders the weekday-qualified form at exactly a day away, and beyond", () => {
-    // Falsification: `formatWaitTime` always returning `formatClockTime(at)` -
-    // both of these still equal the bare clock time instead.
     expect(formatWaitTime(now + DAY_MS, now)).toBe(
       formatResetDateTime(now + DAY_MS),
     );
@@ -559,10 +500,6 @@ describe("createSharedClock subscribe cost", () => {
     // first subscriber's `startIfNeeded` samples, and nobody after it finds the
     // clock moved); the bound is written as linear rather than as 0 so a future
     // legitimate per-subscriber notification does not read as a regression.
-    //
-    // Falsification: delete the `now > sampledNow` guard in `subscribe` and the
-    // k-th subscriber wakes k listeners, so these become 1, 1_275 and 45_150 -
-    // the last two assertions go red by one and two orders of magnitude.
     expect(notificationsForMassMount(1)).toBeLessThanOrEqual(1);
     expect(notificationsForMassMount(50)).toBeLessThanOrEqual(50);
     expect(notificationsForMassMount(300)).toBeLessThanOrEqual(300);
@@ -575,13 +512,7 @@ describe("createSharedClock subscribe cost", () => {
     // freshly built clock is sampled at the instant its first subscriber
     // arrives. `startIfNeeded` re-samples on the way in, so a guard comparing
     // against `sampledNow` AFTER that call finds the two equal, skips, and
-    // leaves the newcomer rendering the old sample: the guard undone by the very
-    // fix that made subscribe linear. This test exists because that is not
-    // hypothetical - it is what the first version of the guard did.
-    //
-    // Falsification: move the `sampleTheRenderSaw` capture below
-    // `startIfNeeded()` and this goes red while the mass-mount count stays
-    // green.
+    // leaves the newcomer rendering the old sample.
     const clock = createSharedClock(MINUTE_MS);
     const bornAt = clock.sampledNow();
     vi.setSystemTime(bornAt + 30_000);
@@ -612,9 +543,7 @@ describe("createSharedClock subscribe cost", () => {
     vi.setSystemTime(startedAt + 900);
     const stopLate = clock.subscribe(() => undefined);
 
-    // Falsification: remove the re-sample/notify block from `subscribe`, or
-    // widen its guard so it never runs, and BOTH of these go red. That is the
-    // assertion the linearity bound above cannot make on its own.
+    // A linear notification count alone cannot prove the refresh happened.
     expect(firstCalls).toBe(1);
     expect(clock.sampledNow()).toBe(startedAt + 900);
 
@@ -669,11 +598,7 @@ describe("createSharedClock batching contract", () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      // Falsification A: revert `notifySubscriptionRefresh` to notify
-      // unconditionally instead of returning early while a refresh is
-      // pending - totals become 1, 1_275, 45_150 (the quadratic shape).
-      // Falsification B: delete the `queueMicrotask` trailing sweep - `calls`
-      // never grows past 1 for count > 1.
+      // Count both the immediate notification and the trailing sweep.
       expect(calls).toBe(expectedTotal);
       expect(calls).toBeLessThanOrEqual(2 * count); // negative half: not quadratic
 
@@ -751,13 +676,7 @@ describe("createSharedClock batching contract", () => {
         }),
       );
     }
-    // Falsification: weaken the guard to fire unconditionally, remove it
-    // outright, or change `now > sampleTheRenderSaw` to
-    // `now >= sampleTheRenderSaw` - any of these fires on the very first
-    // subscription (this frozen `now` always EQUALS `sampleTheRenderSaw`),
-    // making this >0 with nothing ever moving. (A `!==` comparison is NOT
-    // a falsifier here: an equal sample makes it false too, same as `>`,
-    // so that edit alone would leave this control green.)
+    // A frozen clock tests equality only. No subscription should notify.
     expect(calls).toBe(0);
     await Promise.resolve();
     await Promise.resolve();
@@ -794,9 +713,6 @@ describe("createSharedClock batching contract", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Falsification: delete only the trailing `queueMicrotask` sweep (keep
-    // the immediate `notifyListeners()` call). `oldObservedSamples` then
-    // never grows past `[BASE + 900]`.
     expect(oldObservedSamples).toEqual([BASE + 900, BASE + 1_800]);
 
     stopOld();
@@ -871,10 +787,7 @@ describe("createSharedClock batching contract", () => {
     expect(capturedCallbacks).toHaveLength(2); // no third sweep queued
 
     // Execute ONLY the old (generation-1) sweep.
-    // Falsification: delete the `pendingRefreshGeneration !== generation`
-    // check inside the queued callback - the old sweep then notifies C/D
-    // early off the CURRENT (already-advanced) tick and clears the new
-    // generation's pending marker, so `cCalls`/`dCalls` change here already.
+    // A stale sweep must neither wake C/D nor clear their pending refresh.
     oldSweep();
     expect(cCalls).toBe(1); // unchanged - the old sweep is a complete no-op
     expect(dCalls).toBe(0); // unchanged - D got zero further notifications
@@ -916,8 +829,6 @@ describe("createSharedClock batching contract", () => {
     expect(sameMsCalls).toBe(0);
     await Promise.resolve();
     await Promise.resolve();
-    // Falsification: have the trailing sweep notify unconditionally rather
-    // than gating on `lastNotifiedTick !== tick` - this becomes 1.
     expect(sameMsCalls).toBe(0);
 
     stopLeader();
@@ -956,14 +867,8 @@ describe("createSharedClock restart after going idle", () => {
     const stopRestarted = clock.subscribe(() => {
       restartedCalls += 1;
     });
-    // Falsification: move `const sampleTheRenderSaw = sampledNow` to AFTER
-    // `startIfNeeded()`. `startIfNeeded` itself resamples `sampledNow` on
-    // this idle->active transition, so `sampledNow()` would still read
-    // `BASE + 45_000` correctly even under the bug - what actually breaks is
-    // that `sampleTheRenderSaw` then equals `now`, the guard never fires,
-    // `getSnapshot()` never bumps past 0, and `restartedCalls` stays 0: the
-    // snapshot React reads never changes, so nothing re-renders even though
-    // the underlying sample was already fixed.
+    // Restart resamples even if no listener wakes. Capture the old sample
+    // before starting so the tick and subscriber notification advance too.
     expect(restartedCalls).toBe(1);
     expect(clock.getSnapshot()).toBe(1);
     expect(clock.sampledNow()).toBe(BASE + 45_000);
@@ -1013,10 +918,7 @@ describe("createSharedClock resample", () => {
 
     vi.setSystemTime(BASE + 400);
     clock.resample();
-    // Falsification: delete `notifyListeners()` from `resample` (stores the
-    // new sample but never wakes a subscriber already rendered against the
-    // old one) - `calls` stays 0 here even though the two assertions below
-    // still pass, since `sampledNow`/`getSnapshot` read the store directly.
+    // Reading the new sample directly cannot prove a listener woke.
     expect(calls).toBe(1);
     expect(clock.sampledNow()).toBe(BASE + 400);
     expect(clock.getSnapshot()).toBe(1);
@@ -1045,10 +947,6 @@ describe("createSharedClock resample", () => {
     // The clock jumps backward - a system-clock correction, not a tick.
     vi.setSystemTime(BASE);
     clock.resample();
-    // Falsification: drop the `now <= sampledNow` guard (or weaken it to
-    // `now < sampledNow`, which still fires on an EQUAL sample) - the sample
-    // rewinds to `BASE`, the snapshot bumps, and every mounted subscriber is
-    // woken to re-render a countdown that just moved backward.
     expect(calls).toBe(0);
     expect(clock.sampledNow()).toBe(BASE + 900);
     expect(clock.getSnapshot()).toBe(snapshotBefore);
@@ -1097,14 +995,8 @@ describe("minute/second clock separation and interval lifecycle", () => {
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    // Falsification 1: if `useGraceCountdown` read the MINUTE clock's
-    // subscribe/getSnapshot instead of `secondClock`'s, this itself goes red
-    // - nothing ticks within 1s on the minute cadence.
     expect(graceResult.current).toBe("9s");
-    // Falsification 2: if `secondClock` were the SAME instance as
-    // `minuteClock` (constructed once and reused for both cadences instead
-    // of its own `createSharedClock(SECOND_MS)`), the tick above would also
-    // bump the minute clock's snapshot and this would go red.
+    // A shared instance would also wake minute subscribers.
     expect(minuteRenderProbe.mock.calls.length).toBe(baselineRenderCount);
 
     unmountMinute();
@@ -1119,8 +1011,6 @@ describe("minute/second clock separation and interval lifecycle", () => {
     formatRelativeTimestamp(now - 30_000, now);
     formatGraceCountdown(now + 5_000, now);
     formatResetCountdown(now + 5_000, now);
-    // Falsification: give a formatter its own internal `setInterval`-driven
-    // cache instead of taking `now` as a plain parameter.
     expect(setIntervalSpy).not.toHaveBeenCalled();
 
     const clock = createSharedClock(MINUTE_MS);
@@ -1147,10 +1037,7 @@ describe("minute/second clock separation and interval lifecycle", () => {
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    // Falsification: if `stopIfIdle` cleared a shared/global handle instead
-    // of the one captured in THIS clock's own closure, the second-like
-    // clock's interval would have been torn down too and no tick would ever
-    // arrive.
+    // Stopping one clock must leave the other's interval running.
     expect(secondTicks.length).toBeGreaterThan(0);
 
     stopSecondLike();
@@ -1192,13 +1079,8 @@ describe("minute/second clock separation and interval lifecycle", () => {
     await Promise.resolve();
     await Promise.resolve();
 
-    // Falsification: delete `pendingRefreshGeneration = null` from
-    // `stopIfIdle`. C's own `subscribe` then finds a refresh already
-    // "pending" (generation 1, never invalidated) and skips its own
-    // immediate notify (`callsRightAfterSubscribe` becomes 0); generation 1's
-    // stale sweep then still matches its own recorded generation and
-    // notifies C anyway, so `thirdCalls` ends at 1 from the WRONG sweep -
-    // `thirdCalls !== callsRightAfterSubscribe` (1 vs 0).
+    // A stale sweep could mask a missed immediate notification. Compare
+    // the counts on both sides of the microtask boundary.
     expect(callsRightAfterSubscribe).toBe(1);
     expect(thirdCalls).toBe(callsRightAfterSubscribe);
 
@@ -1340,11 +1222,8 @@ describe("formatFullTimestamp", () => {
     expect(result).toBe(expected);
     // The equality above still passes if the source and this fixture ever
     // drift to the same wrong options, so anchor the year independently - it
-    // is the part this format exists to restore. It has to be read out of the
-    // formatter rather than written as "2026": per the note above the suite,
-    // no locale is pinned, and under one with non-Latin digits (ar-EG) or a
-    // non-Gregorian calendar (th-TH renders the Buddhist year 2569) the ASCII
-    // Gregorian year appears nowhere in `result`.
+    // is the part this format exists to restore. Read it from the formatter
+    // because the locale can change both the digits and the calendar.
     const yearPart = new Intl.DateTimeFormat(undefined, options)
       .formatToParts(new Date(timestamp))
       .find((part) => part.type === "year");

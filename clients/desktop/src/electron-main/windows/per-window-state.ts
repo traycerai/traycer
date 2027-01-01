@@ -152,6 +152,14 @@ function passiveHostCopy(row: PerWindowLandingDraft): boolean {
   );
 }
 
+// The renderer sends back the projected row without main's private proof.
+function projectedLandingSource({
+  returnedMirror: _mirror,
+  ...row
+}: PerWindowLandingDraft) {
+  return row;
+}
+
 // Compare what the person would reopen, independent of window and mirror state.
 function closingDraftFields({
   id: _id,
@@ -166,13 +174,18 @@ function closingDraftFields({
   retainedEdit: _retained,
   authoredDigest: _digest,
   keptSource: _source,
+  returnedMirror: _mirror,
   keepSubmittedContent: _returned,
   sendDuringEdit: _send,
   ...fields
 }: PerWindowLandingDraft) {
   // The destination belongs to the copy. The old create request does not.
   if (isFieldRecord(fields.returnedSandbox)) {
-    const { createTaskId: _task, ...destination } = fields.returnedSandbox;
+    const {
+      createTaskId: _task,
+      createAccount: _account,
+      ...destination
+    } = fields.returnedSandbox;
     fields.returnedSandbox = { ...destination, clientRequestId: null };
   }
   return fields;
@@ -1962,7 +1975,8 @@ export class PerWindowState {
       clearRevision,
       expected.id,
       (saved, live) =>
-        isDeepStrictEqual(saved, expected) && isDeepStrictEqual(live, expected),
+        isDeepStrictEqual(projectedLandingSource(saved), expected) &&
+        isDeepStrictEqual(projectedLandingSource(live), expected),
       mirror,
     );
     if (source.kind !== "match" || source.windowId !== windowId) return false;
@@ -2445,7 +2459,13 @@ export class PerWindowState {
         sequences.set(edit.draftId, edit.siblingSequence);
         this.sequences.set(windowId, sequences);
       }
-      rows.set(row.id, parsed);
+      // A renderer can edit a return, but cannot attach or replace its proof.
+      rows.set(
+        row.id,
+        row.returnedMirror
+          ? { ...parsed, returnedMirror: row.returnedMirror }
+          : parsed,
+      );
     }
     return [...rows.values()];
   }
@@ -2565,8 +2585,11 @@ export class PerWindowState {
     const sources = new Map(
       current.landingDrafts.map((draft) => [draft.id, draft]),
     );
-    const protectedDrafts = accepted.map((draft) => {
-      const previous = sources.get(draft.id);
+    const protectedDrafts = accepted.map((incoming) => {
+      const previous = sources.get(incoming.id);
+      const draft = previous?.returnedMirror
+        ? { ...incoming, returnedMirror: previous.returnedMirror }
+        : incoming;
       if (
         draft.settings !== null ||
         previous?.settings === null ||
@@ -2910,6 +2933,21 @@ export class PerWindowState {
   bindDeliveredLandingDrafts(delivered: DeliveredLandingDrafts): void {
     this.delivered = delivered;
     delivered.bindLandingSiblings?.({
+      returns: (windowId, ids) => {
+        if (
+          !this.isLandingBound(windowId) ||
+          this.readAcceptedClear() !== this.landingClearRevision
+        )
+          return [];
+        const proofs = [];
+        for (const snapshot of this.savedLandingSnapshots().values()) {
+          for (const { returnedMirror } of snapshot.landingDrafts) {
+            if (returnedMirror && ids.has(returnedMirror.draftId))
+              proofs.push(returnedMirror);
+          }
+        }
+        return proofs;
+      },
       kept: () =>
         new Map(
           [...this.savedLandingSnapshots().values()].flatMap((snapshot) =>

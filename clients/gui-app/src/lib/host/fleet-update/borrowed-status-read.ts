@@ -31,31 +31,16 @@ import {
 export async function readUpdateStatusOverBorrowedSession(input: {
   readonly hostId: string;
   /**
-   * Read AFTER the queued round trip, never before it.
-   *
-   * A `nowMs` number here was stamped at CALL time, which is upstream of the
-   * `runWithFleetReadSlot` gate below. That gate admits four reads at a time,
-   * so on a fleet with more borrowable hosts than slots the later ones wait
-   * behind whole round trips — and then stamped an `observedAtMs` from before
-   * the wait, describing data as older than it is. `freshUntilMs` derives from
-   * the same instant, so a host on the active cadence (~2s) could be handed a
-   * deadline that had already passed when its read returned: stale on arrival,
-   * every round, for every host past the fourth.
-   *
-   * A function rather than a number is what makes the timestamp unforgeable
-   * here — there is no instant available to the caller that would be correct.
-   * The canonical leg already holds this discipline by reading the cache
-   * entry's own `dataUpdatedAt`; this is the borrowed leg keeping it too.
+   * Read the clock after both the slot wait and the round trip. A call-time
+   * stamp can leave active hosts (2s polls) stale on arrival if queued
+   * behind several rounds of reads.
    */
   readonly now: () => number;
   readonly abortSignal: AbortSignal | null;
 }): Promise<FleetUpdateObservation | null> {
   const borrowed = tryAcquireReadyRemoteSession<HostRpcRegistry>(input.hostId);
   if (borrowed === null) {
-    // No live owner, or only a lingering entry. Declining is the correct
-    // outcome and NOT a degraded one: this row simply keeps whatever the
-    // registry knows, and a poll that dialed to fill it would be the failure
-    // this whole design exists to prevent.
+    // Without a live owner, leave the row to the registry.
     return null;
   }
   try {
@@ -71,7 +56,6 @@ export async function readUpdateStatusOverBorrowedSession(input: {
     return observationFromStatus({
       hostId: input.hostId,
       status,
-      // Stamped here, after the slot wait AND the round trip.
       nowMs: input.now(),
       // A borrowed read is one `host.status` round trip and nothing more;
       // this leg never asks for installation info, so it has no park to
@@ -79,16 +63,10 @@ export async function readUpdateStatusOverBorrowedSession(input: {
       legacyFacts: null,
     });
   } catch {
-    // Every failure mode lands here and all of them mean the same thing: we
-    // did not learn anything this round. The session dying underneath the
-    // borrow is expected (its owner may release at any moment — see
-    // `borrowCount`'s note), so it must not be louder than a timeout.
+    // The owner can release the session mid-read. Treat that like a timeout.
     return null;
   } finally {
-    // Balanced on every path, including the abort. `release` is idempotent and
-    // schedules nothing, so this can never be the thing that keeps a session
-    // alive — but leaving a borrow outstanding would still be a leak a test
-    // can see, and the coordinator asserts it is zero.
+    // Release even on abort. This is idempotent and schedules no work.
     borrowed.release();
   }
 }
@@ -124,18 +102,9 @@ export function observationFromStatus(input: {
     hostId: input.hostId,
     source: input.source ?? "borrowed",
     observedAtMs: input.nowMs,
-    // ⚠ SYNTHETIC, and the only such value left in this feature — every other
-    // site that constructed one has been removed, because an infinite freshness
-    // deadline is precisely how the Overview turned a retained response into a
-    // permanent lifecycle lock.
-    //
-    // It is safe HERE for one structural reason: it never leaves this function.
-    // The deadline depends on the view and the view depends on an observation,
-    // so the first pass needs a placeholder that cannot itself make the reading
-    // stale; the returned object spreads `provisional` and overwrites
-    // `freshUntilMs` unconditionally on the very next statement. If that spread
-    // ever becomes conditional, this becomes the defect again — which is why a
-    // test asserts the returned deadline is always finite.
+    // Use a fresh placeholder to derive the poll interval from the view.
+    // Always replace it with a finite deadline before returning or cached
+    // activity can block restarts indefinitely.
     freshUntilMs: Number.POSITIVE_INFINITY,
     operation: input.status.updateOperation,
     // Off the SAME response as `operation` above, which is the only way this
@@ -148,11 +117,8 @@ export function observationFromStatus(input: {
   const view = projectFleetUpdateView({
     observation: provisional,
     nowMs: input.nowMs,
-    // Irrelevant to the cadence decision: `connected` only splits
-    // restarting/reconnecting, and both earn the fast poll. Asserted rather
-    // than assumed — a test pins that the two phases resolve to the same
-    // `fleetPollDelayMs`, so if that ever stops holding this line fails a test
-    // instead of quietly stamping a deadline off the wrong cadence.
+    // Connection state only distinguishes restarting from reconnecting.
+    // Both use the same fast poll interval.
     connected: true,
   });
   return {

@@ -23,6 +23,7 @@ import {
   mountComposer,
   mountSideChatTile,
 } from "./chat-tile-side-chat-support";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 const DELIVERY = {
   draftId: "draft-of-the-side-question",
@@ -56,6 +57,8 @@ const COMMAND: JsonContent = {
 };
 const ASKED = doc(COMMAND, { type: "text", text: " why is it slow?" });
 const EDITED = doc({ type: "text", text: "something else I typed" });
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();

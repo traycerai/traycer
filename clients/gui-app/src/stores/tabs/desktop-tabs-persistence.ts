@@ -68,7 +68,11 @@ import {
   tabSourceRefs,
 } from "@/stores/tabs/source-refs";
 import type { SystemTab, TabRef } from "@/stores/tabs/types";
-import { readDraftIdFromPath } from "@/lib/routes";
+import {
+  epicPathname,
+  parseEpicTabHref,
+  readDraftIdFromPath,
+} from "@/lib/routes";
 import {
   desktopLandingDraftPresentation,
   desktopLandingSends,
@@ -966,9 +970,9 @@ function createDesktopTabsPersistenceController(
   let activeRoute: string | null = null;
   let latestSequence = 0;
   let acknowledgedSequence = 0;
-  // One floor spans negotiated handshake revisions, durable local write acks,
-  // and main snapshots actually applied to the local layout. The public move
-  // barrier only accepts an acknowledgement strictly above this floor.
+  // Track one floor across the handshake, durable writes and applied main
+  // snapshots. A write may acknowledge the floor captured before dispatch
+  // unchanged, but must never go below it.
   let revisionFloor = initialRevision;
   let pending: {
     readonly sequence: number;
@@ -1451,9 +1455,7 @@ function routeForRef(layout: PersistedTabStripLayout, ref: TabRef): string {
   if (ref.kind === "sample-workspace") return "/";
   if (ref.kind === "epic") {
     const tab = useEpicCanvasStore.getState().tabsById[ref.id];
-    return tab === undefined
-      ? "/"
-      : `/epics/${encodeURIComponent(tab.epicId)}/${encodeURIComponent(tab.tabId)}`;
+    return tab === undefined ? "/" : epicPathname(tab);
   }
   if (ref.kind === "draft") return `/draft/${encodeURIComponent(ref.id)}`;
   const lastPath = layout.systemTabs[ref.kind]?.lastPath ?? null;
@@ -1479,12 +1481,10 @@ function routeRef(route: string | null): TabRef | null {
   if (isSettingsRoutePath(pathname)) {
     return { kind: "settings", id: "settings" };
   }
-  const epicMatch = pathname?.match(/^\/epics\/([^/]+)\/([^/]+)\/?$/);
-  if (epicMatch !== null && epicMatch !== undefined) {
-    const tabId = decodeRouteSegment(epicMatch[2]);
-    return tabId === null ? null : { kind: "epic", id: tabId };
-  }
-  const draftId = pathname === null ? null : readDraftIdFromPath(pathname);
+  if (pathname === null) return null;
+  const epicTab = parseEpicTabHref(pathname);
+  if (epicTab !== null) return { kind: "epic", id: epicTab.tabId };
+  const draftId = readDraftIdFromPath(pathname);
   return draftId === null ? null : { kind: "draft", id: draftId };
 }
 
@@ -1492,12 +1492,13 @@ function routeMatchesHydratedRef(route: string, ref: TabRef): boolean {
   const pathname = routePath(route);
   if (pathname === null) return false;
   if (ref.kind === "epic") {
-    const match = pathname.match(/^\/epics\/([^/]+)\/([^/]+)\/?$/);
-    if (match === null) return false;
-    const epicId = decodeRouteSegment(match[1]);
-    const tabId = decodeRouteSegment(match[2]);
+    const route = parseEpicTabHref(pathname);
     const tab = useEpicCanvasStore.getState().tabsById[ref.id];
-    return tab !== undefined && tabId === ref.id && epicId === tab.epicId;
+    return (
+      tab !== undefined &&
+      route?.tabId === ref.id &&
+      route.epicId === tab.epicId
+    );
   }
   if (ref.kind === "sample-workspace") return pathname === "/sample-workspace";
   if (ref.kind === "draft")
@@ -1505,14 +1506,6 @@ function routeMatchesHydratedRef(route: string, ref: TabRef): boolean {
   if (ref.kind === "history")
     return pathname === "/epics" || pathname === "/epics/";
   return isSettingsRoutePath(pathname);
-}
-
-function decodeRouteSegment(value: string): string | null {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
 }
 
 function routePath(route: string | null): string | null {

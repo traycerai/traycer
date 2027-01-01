@@ -14,16 +14,10 @@ interface BrowserViewDebugSessionsOptions {
   ) => void;
   /** Whether a person is in front of the entry's tab right now. */
   readonly isOnScreen: (entry: BrowserViewEntry) => boolean;
-  /** Whether the entry's tab is on its way to another document. */
   readonly isPageChanging: (entry: BrowserViewEntry) => boolean;
 }
 
-/**
- * Lazy per-entry CDP session construction, and the one place that decides a
- * guest's session identity. The annotation host, provisioning and the manager
- * all reach a session through this collaborator, so none of them needs the
- * manager's internals injected back.
- */
+/** Share one lazy CDP session per entry without exposing manager internals. */
 export class BrowserViewDebugSessions {
   private readonly onDetached: (
     entry: BrowserViewEntry,

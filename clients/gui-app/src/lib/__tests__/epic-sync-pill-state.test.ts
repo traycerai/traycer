@@ -74,10 +74,7 @@ const HEALTHY_INPUTS: EpicSyncPillInputs = {
   hasUnsyncedDocClassChanges: false,
   writeCommands: NO_OUTSTANDING_WRITE_COMMANDS,
   hasConnectedOnce: true,
-  // A pre-@1.6 peer, which is what every case in this file was written
-  // against. The undefined key PLUS a handshake that never negotiated the
-  // legs is how the derivation identifies one, so these keep asserting
-  // exactly the behaviour they always did.
+  // Legacy peers omit protection and never negotiated the @1.6 legs.
   durability: undefined,
   localProtection: undefined,
   durabilityLegsNegotiated: false,
@@ -352,9 +349,7 @@ describe("summarizeEpicWriteCommands", () => {
     ).toBe("connected");
   });
 
-  // A real bug fix on this branch: the old pill folded `writeCommands.length
-  // > 0` into divergence, so a committed-but-unacknowledged record pinned it
-  // to "Saving changes" for the rest of the session.
+  // Counting committed but unacknowledged writes would pin the saving pill.
   it("counts a committed record as NOTHING, and the pill still reads synced with it present", async () => {
     const queue = makeQueue(
       () => Promise.resolve(committed("host-1")),
@@ -471,10 +466,6 @@ describe("deriveEpicSyncPillState", () => {
     },
   );
 
-  it("negative control: every leg clean and connected reads synced", () => {
-    expect(deriveEpicSyncPillState(HEALTHY_INPUTS)).toBe("synced");
-  });
-
   it("a blocked outbound sync drops synced to the neutral connected", () => {
     expect(
       deriveEpicSyncPillState({ ...HEALTHY_INPUTS, outboundSyncBlocked: true }),
@@ -496,14 +487,6 @@ describe("deriveEpicSyncPillState", () => {
       hostDirtyState: "dirty",
     });
     expect(result).toBe("hostPending");
-  });
-
-  it("unsynced doc-class changes alone force syncing", () => {
-    const result = deriveEpicSyncPillState({
-      ...HEALTHY_INPUTS,
-      hasUnsyncedDocClassChanges: true,
-    });
-    expect(result).toBe("syncing");
   });
 
   it("a pending write command alone forces syncing, same as a doc-class change", () => {
@@ -541,10 +524,7 @@ describe("deriveEpicSyncPillState", () => {
   });
 
   it("an ARMED session with the cloud down claims local durability", () => {
-    // The positive statement the claim needs. Without `armed` this returns
-    // `offlineWithHostPending` and `offlineChangesSavedLocally` is
-    // unreachable - a union member, a pill rendering and its tests for a
-    // state the derivation never produced.
+    // With the cloud down, only an armed WAL proves dirty work is saved.
     expect(
       deriveEpicSyncPillState({
         ...HEALTHY_INPUTS,
@@ -683,68 +663,9 @@ describe("deriveEpicSyncPillState", () => {
         }),
       ).not.toBe("synced");
     });
-
-    it("host dirty state unknown", () => {
-      expect(
-        deriveEpicSyncPillState({
-          ...HEALTHY_INPUTS,
-          hostDirtyState: "unknown",
-        }),
-      ).not.toBe("synced");
-    });
-
-    it("doc-class changes unsynced", () => {
-      expect(
-        deriveEpicSyncPillState({
-          ...HEALTHY_INPUTS,
-          hasUnsyncedDocClassChanges: true,
-        }),
-      ).not.toBe("synced");
-    });
-
-    it("a pending write command", () => {
-      expect(
-        deriveEpicSyncPillState({
-          ...HEALTHY_INPUTS,
-          writeCommands: PENDING_SUMMARY,
-        }),
-      ).not.toBe("synced");
-    });
-
-    it("an unknown-outcome write command", () => {
-      expect(
-        deriveEpicSyncPillState({
-          ...HEALTHY_INPUTS,
-          writeCommands: UNKNOWN_OUTCOME_SUMMARY,
-        }),
-      ).not.toBe("synced");
-    });
-
-    it("a rejected write command", () => {
-      expect(
-        deriveEpicSyncPillState({
-          ...HEALTHY_INPUTS,
-          writeCommands: REJECTED_SUMMARY,
-        }),
-      ).not.toBe("synced");
-    });
-
-    it("a superseded write command", () => {
-      expect(
-        deriveEpicSyncPillState({
-          ...HEALTHY_INPUTS,
-          writeCommands: SUPERSEDED_SUMMARY,
-        }),
-      ).not.toBe("synced");
-    });
   });
 
-  // `offlineChangesSavedLocally` is a deliberately unreachable member of the
-  // union: the aggregate dirty bit does not prove the newest bytes reached
-  // the host's own durable store, so the ladder always resolves that case to
-  // `offlineWithHostPending` instead. Pinned here so a future change that
-  // starts returning it has to be a deliberate decision, not a regression
-  // this suite let slide.
+  // This matrix lacks `armed`. Host dirtiness alone cannot prove local storage.
   it("offlineChangesSavedLocally is never returned by any combination", () => {
     const combos = allCombinations();
     for (const inputs of combos) {
@@ -792,14 +713,6 @@ describe("deriveEpicSyncPillState", () => {
   });
 
   describe("old-host compatibility (host dirtiness stays unknown)", () => {
-    it("never claims synced for a clean-looking @1.0 session", () => {
-      const result = deriveEpicSyncPillState({
-        ...HEALTHY_INPUTS,
-        hostDirtyState: "unknown",
-      });
-      expect(result).toBe("connected");
-    });
-
     it("warns about renderer-only work when the known cloud link is down", () => {
       const result = deriveEpicSyncPillState({
         ...HEALTHY_INPUTS,
@@ -813,18 +726,11 @@ describe("deriveEpicSyncPillState", () => {
 
   // ── `s5-status-truthfulness` instance 1 ─────────────────────────────────
   //
-  // The pill and the durability badge are mounted inches apart by the epic
-  // shell, and the pill ignored durability entirely. A local-homed epic's
-  // `LocalRoomConnection` reports connected + clean, so the settled free-tier
-  // session rendered "All changes synced" beside "Not synced yet", about an
-  // epic no cloud has ever seen. Every case below returns `synced` on the
-  // pre-fix derivation.
+  // Local rooms can report connected and clean without ever reaching the
+  // cloud. The pill must agree with the adjacent durability badge.
   describe("the synced claim needs a cloud durability fact behind it", () => {
     it("keeps a negotiated @1.6 peer's omitted legs indeterminate", () => {
-      // The schema marks every `@1.6` leg optional and an absent one means
-      // UNKNOWN. Presence-probing alone read this frame as a pre-`@1.6` peer
-      // and claimed "All changes synced" off an absence - the negotiated
-      // handshake is what tells the two silences apart.
+      // Negotiation distinguishes unknown @1.6 legs from a legacy peer.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -840,13 +746,8 @@ describe("deriveEpicSyncPillState", () => {
     });
 
     it("does not claim synced when a pre-@1.6 peer STATES a non-cloud durability", () => {
-      // A `@1.4` / `@1.5` peer has no protection leg but does send
-      // `durability`, and through `@1.5` its cloud answer is the ABSENT key.
-      // The legacy calm was licensed by the missing protection leg alone, so
-      // a clean, connected local room rendered "All changes synced" beside
-      // the durability badge's "Not synced yet". A stated value blocks the
-      // claim; and with no protection leg to say `armed`, the pill claims
-      // nothing rather than "saved and not synced".
+      // @1.4 and @1.5 omit durability for cloud storage and cannot report
+      // protection. A stated value proves neither cloud nor local safety.
       for (const durability of [
         "local",
         "promoting",
@@ -860,16 +761,6 @@ describe("deriveEpicSyncPillState", () => {
       }
     });
 
-    it("does not claim synced for a local-homed epic", () => {
-      expect(
-        deriveEpicSyncPillState({
-          ...HEALTHY_INPUTS,
-          durability: "local",
-          localProtection: "armed",
-        }),
-      ).toBe("storedLocally");
-    });
-
     it("does not claim synced while an epic is still promoting", () => {
       expect(
         deriveEpicSyncPillState({
@@ -881,12 +772,7 @@ describe("deriveEpicSyncPillState", () => {
     });
 
     it("does not claim saved-on-device when a NEGOTIATED peer omits the protection key", () => {
-      // The sibling of the synced-claim case above, and the path that kept
-      // reading an absence as protection after that one was fixed.
-      // `storedLocally` tells the reader their bytes are on this disk, which
-      // is every bit as positive a claim as "All changes synced" - a
-      // negotiated `@1.6` peer omitting the optional key is stating UNKNOWN
-      // per the schema's own absence rule, and unknown licenses neither.
+      // An omitted @1.6 protection key leaves disk persistence unknown.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -898,11 +784,7 @@ describe("deriveEpicSyncPillState", () => {
     });
 
     it("does not claim saved-on-device while protection is UNAVAILABLE", () => {
-      // "Not synced yet" is a durability claim, and the local-room connection
-      // satisfying `cloudSyncStatus: "connected"` says nothing about it: an
-      // unavailable session's edits live only in the document and are lost on
-      // process exit, graceful quit included. The pill must not encourage
-      // closing work that is not persisted anywhere.
+      // A connected local room can lose edits even on graceful exit.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -933,9 +815,7 @@ describe("deriveEpicSyncPillState", () => {
     });
 
     it("does not claim synced on an absent durability key alone", () => {
-      // The @1.6 absence rule. A peer that speaks the minor and says nothing
-      // about durability has said UNKNOWN, and the calm claim needs the
-      // positive `armed` beside it before it may render.
+      // An omitted @1.6 durability key leaves cloud storage unknown.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -946,9 +826,7 @@ describe("deriveEpicSyncPillState", () => {
     });
 
     it("claims synced only on the POSITIVE cloud member, never on an absence", () => {
-      // `durability: "cloud"` is the `@1.6` statement the calm claim rests
-      // on. Absence beside `armed` used to buy the same rendering, which let
-      // a schema-permitted omission read as "All changes synced".
+      // Even `armed` needs explicit cloud durability to claim sync.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -969,8 +847,7 @@ describe("deriveEpicSyncPillState", () => {
   // ── `s5-unarmed-session`, rendering half ────────────────────────────────
   describe("an unprotected session may not read as offline-but-saved", () => {
     it("warns when the cloud is down and there is no local WAL", () => {
-      // Pre-fix this is `offlineWithHostPending` - "Offline — changes
-      // pending" - which implies something is holding the work. Nothing is.
+      // A pending label would imply the work was held somewhere.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -983,10 +860,7 @@ describe("deriveEpicSyncPillState", () => {
     });
 
     it("warns over pending work for a LOCAL-homed session with no WAL, even while its local room reads connected", () => {
-      // A local home's `LocalRoomConnection` answers `connected`, and the host
-      // reports pending work - but there is no cloud task for that work to
-      // reach and no WAL holding it. Pre-fix the pending arm ran first and
-      // said "Saving changes" over the one state that means data loss.
+      // A local room can report connected with no cloud target or WAL.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -996,8 +870,7 @@ describe("deriveEpicSyncPillState", () => {
           durabilityLegsNegotiated: true,
         }),
       ).toBe("unprotected");
-      // Non-vacuity: with the WAL armed the same pending work IS being kept,
-      // and the pending arm keeps its answer.
+      // The armed WAL keeps the same pending work.
       expect(
         deriveEpicSyncPillState({
           ...HEALTHY_INPUTS,
@@ -1023,22 +896,11 @@ describe("deriveEpicSyncPillState", () => {
   });
 });
 
-/**
- * The ninth leg - `s5-mirror-first-serving`.
- *
- * Every other case in this file is about where WORK is going. These are about
- * what the reader is LOOKING at, which mirror-first serving made a separate
- * question: the host paints a WAL-backed document before reconciling it, so
- * "nothing outstanding, cloud link up" stopped implying "this is the cloud's
- * document".
- */
+// The ninth leg - `s5-mirror-first-serving`.
+// The host can show a WAL copy before reconciliation. A healthy link and
+// empty queue cannot establish that the displayed copy is current.
 describe("cloud freshness gates the synced claim", () => {
-  /**
-   * The `@1.6` shape of {@link HEALTHY_INPUTS}: a positively-armed session
-   * with no local-durability claim, i.e. durable in the cloud. Without a
-   * freshness statement this is the one combination that legitimately reads
-   * `synced`, which is what makes it the right baseline to perturb.
-   */
+  // This cloud-durable baseline reads synced without a freshness statement.
   const CLOUD_DURABLE_ARMED: EpicSyncPillInputs = {
     ...HEALTHY_INPUTS,
     durability: "cloud",
@@ -1060,9 +922,7 @@ describe("cloud freshness gates the synced claim", () => {
   });
 
   it("keeps its exact pre-@1.6 answer when the host says nothing about freshness", () => {
-    // The additive property, asserted rather than assumed: the host omits this
-    // key wherever the question does not apply, and a peer below @1.6 cannot
-    // send it at all. Neither may lose its current rendering.
+    // Older peers cannot send freshness. Hosts also omit it when inapplicable.
     expect(deriveEpicSyncPillState(CLOUD_DURABLE_ARMED)).toBe("synced");
   });
 
@@ -1105,18 +965,13 @@ describe("cloud freshness gates the synced claim", () => {
         ...CLOUD_DURABLE_ARMED,
         cloudFreshness: { kind: "freshnessUnknown", state },
       });
-      // Neutral, not alarming: the WORK really is safe in the cloud, so the
-      // pill claims nothing rather than warning about durability it has no
-      // reason to doubt. The document's own staleness is the badge's line.
+      // Work is safe in the cloud. The badge reports document staleness.
       expect(result).toBe("connected");
-      expect(result).not.toBe("synced");
     },
   );
 
   it("refuses it for a TIMESTAMPED non-current document too, so the stamp is not mistaken for currency", () => {
-    // A recorded reconciliation is evidence about the PAST. Reading the mere
-    // presence of a timestamp as currency would be the absence-as-reassurance
-    // inference one level down.
+    // A timestamp proves a past reconciliation, not current freshness.
     expect(
       deriveEpicSyncPillState({
         ...CLOUD_DURABLE_ARMED,

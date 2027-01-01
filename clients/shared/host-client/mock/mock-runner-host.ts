@@ -29,6 +29,11 @@ import {
   type SkillsRoute,
 } from "../skills-request";
 import {
+  a2aReviewRequestViaHttp,
+  type A2aReviewRequestResult,
+  type A2aReviewRoute,
+} from "../a2a-review-request";
+import {
   listEnvironmentsViaHttp,
   type EnvironmentDirectoryResult,
 } from "../environment-directory";
@@ -287,6 +292,7 @@ export class MockRunnerHost implements IRunnerHost {
   readonly hostPageView = null;
   readonly signInUrl: string;
   readonly authnBaseUrl: string;
+  readonly webAppBaseUrl: string | null = null;
   readonly environmentTransport = fetchEnvironmentTransport;
   // Fixed test-only value: no test constructs a real remote transport against
   // this mock (remote hosts flow through `hosts`/`HostDirectoryEntry` fixtures
@@ -301,6 +307,8 @@ export class MockRunnerHost implements IRunnerHost {
   // Browser-tab flavoured, like `fileSave` below: a tab's own clipboard takes
   // images, so image-copy affordances render by default in tests.
   readonly canCopyImages: boolean = true;
+  // A tab answers a clipboard read with a permission prompt.
+  readonly readsClipboardQuietly: boolean = false;
   readonly openedExternalLinks: string[] = [];
   readonly notificationsSent: Array<{
     readonly title: string;
@@ -372,25 +380,11 @@ export class MockRunnerHost implements IRunnerHost {
   private retainedStepUpCredential: RetainedStepUpCredential | null = null;
 
   /**
-   * The authority runs IN-WINDOW here, so membership changes reach it through
-   * the fleet source directly and there is no stale main-process copy to
-   * invalidate (F6's gap is a consequence of the process split, not of the
-   * design). Republishing the current snapshot keeps the call meaningful
-   * rather than making it a lie: a caller that says "membership changed" still
-   * gets one atomic fleet transaction out of it.
-   */
-  /**
    * `null`: this shell owns no registry cadence, so a consumer keeps its own
    * timer - the same answer the browser/dev topology gives, and the reason the
    * capability is nullable rather than assumed.
    *
-   * The handler parameter is declared even though this implementation ignores
-   * it, and that is not decoration: dropping it makes the MEMBER's type
-   * `() => Disposable | null`, which no longer accepts a handler-taking
-   * function, so a test that installs a pushing shell on the instance - the
-   * only way to exercise the push path against this mock - fails to type-check
-   * at the assignment. Matching the interface's arity keeps the substitution
-   * legal.
+   * Keep the handler parameter so tests can substitute a pushing shell.
    */
   onRegisteredHostsChange(
     handler: (push: RegisteredHostsChange) => void,
@@ -399,6 +393,8 @@ export class MockRunnerHost implements IRunnerHost {
     return null;
   }
 
+  // The authority sees membership in this window. Republish the snapshot
+  // so refresh still produces one atomic fleet transaction.
   refreshHostFleet(): Promise<FleetRefreshOutcome> {
     const current = this.selectionFleet.snapshot();
     this.selectionFleet.publish(
@@ -477,34 +473,15 @@ export class MockRunnerHost implements IRunnerHost {
     this.localHost = options.localHost;
     this.explicitLastKnownLocalHostId = options.lastKnownLocalHostId;
     this.hosts = options.hosts;
-    // Browser/dev topology (D16): the SAME authority engine mounted in the
-    // single window behind the in-process adapter. Nothing about the rules
-    // changes here - one reporter, the engine's own allocator, the same
-    // claim and atomic-inventory semantics - which is what keeps the two
-    // bindings from drifting.
+    // Use the same engine in-window to preserve single-reporter claims,
+    // allocation and atomic inventory updates.
     this.selectionAuthority = createInProcessSelectionAuthority({
       fleet: this.selectionFleet,
       identity: this.selectionIdentity,
-      // MIRRORS `createDesktopLocalHostEnsurePort`. When this shell has host
-      // management, D14's ensure goes where the real one goes - through
-      // `convergeReady` - because that call IS the observable event. A mock
-      // that answered `ok` directly satisfied the engine while leaving the
-      // provisioning invisible to anything watching the controller, so a test
-      // asserting "the authority started the host" could not see it happen
-      // even when it did.
-      //
-      // With no management there is no controller to ask, and the answer is
-      // read off the FIXTURE rather than being a constant: a mock built WITH a
-      // `localHost` snapshot is modelling a shell whose host is already
-      // running, so the ensure has nothing to do. Refusing there used to be
-      // invisible, because the engine only asked when the local lease was
-      // already `dead`; once P1.3's F3(b) ruling let derivation ask for a
-      // NEVER-DIALED local host too, the constant refusal fired on every such
-      // mock at boot, drove the local lease to `dead` for the retry cooldown
-      // (registry §5's ∅ made real), and left `effectiveHostId` null - so the
-      // window unbound its host client and every gate/compat surface in the
-      // gui-app suite hung on a probe that could no longer run. `localHost ===
-      // null` is the only shape that genuinely cannot provision.
+      // Call convergeReady so provisioning is observable on the controller.
+      // Without management, a localHost snapshot means the host is running.
+      // Refusing it before the first dial would mark the lease dead and
+      // leave the window unbound during cooldown.
       localHostEnsure: {
         // THE DEFERRAL IS LOAD-BEARING, not style. This authority is being
         // constructed right here, and its constructor derives immediately -
@@ -541,18 +518,17 @@ export class MockRunnerHost implements IRunnerHost {
 
   validateAuthTokenIdentity(
     token: string,
+    signal: AbortSignal | null,
   ): Promise<AuthIdentityValidationResult> {
     // Access-only (§3): the mock mirrors the desktop IPC, which no longer
     // refreshes on a failed lookup — the spend routes through `tokenStore.rotate`.
-    return validateAuthTokenIdentityAccessOnly(this.authnBaseUrl, token);
+    return validateAuthTokenIdentityAccessOnly(
+      this.authnBaseUrl,
+      token,
+      signal,
+    );
   }
 
-  /**
-   * D14's local ensure for this shell - see the port's own note at the
-   * authority mount for why it is deferred and why the no-management answer
-   * reads the fixture. Kept as a method rather than a closure so that
-   * ordering constraint has one place to be explained.
-   */
   private async ensureLocalHostReady(): Promise<
     { ok: true } | { ok: false; reason: string; deferred: boolean }
   > {
@@ -726,7 +702,6 @@ export class MockRunnerHost implements IRunnerHost {
     hostId: string,
     input: UpdateHostVersionPolicyInput,
   ): Promise<UpdateHostVersionPolicyFetchResult> {
-    // Same no-CORS-boundary parity as `listRegisteredHosts` above.
     return updateHostVersionPolicyViaHttp(
       this.authnBaseUrl,
       bearerToken,
@@ -776,11 +751,9 @@ export class MockRunnerHost implements IRunnerHost {
     bearerToken: string,
     hostId: string,
   ): Promise<DeregisterHostFetchResult> {
-    // Same no-CORS-boundary parity as `listRegisteredHosts` above.
     return deregisterHostViaHttp(this.authnBaseUrl, bearerToken, hostId);
   }
 
-  // The sandbox control plane: same no-CORS-boundary parity as above.
   private sandboxSetupBuildCalls(): SandboxSetupBuildCalls {
     return createSandboxSetupBuildCalls(
       this.serverBaseUrl,
@@ -907,6 +880,20 @@ export class MockRunnerHost implements IRunnerHost {
     body: object,
   ): Promise<SkillsRequestResult> {
     return skillsRequestViaHttp(
+      this.serverBaseUrl,
+      bearerToken,
+      null,
+      fetchEnvironmentTransport,
+      route,
+      body,
+    );
+  }
+  a2aReviewRequest(
+    bearerToken: string,
+    route: A2aReviewRoute,
+    body: object,
+  ): Promise<A2aReviewRequestResult> {
+    return a2aReviewRequestViaHttp(
       this.serverBaseUrl,
       bearerToken,
       null,
@@ -1547,6 +1534,7 @@ export class MockRunnerHost implements IRunnerHost {
 
   readonly notifications: INotificationHost = {
     systemSettings: null,
+    browserPermission: null,
     show: async (
       title: string,
       body: string,
@@ -1691,21 +1679,18 @@ export class MockRunnerHost implements IRunnerHost {
     }
   }
 
-  /** Test helper: fire the OS-wake signal to every `onSystemResumed` subscriber. */
   emitSystemResumed(event: SystemResumeEvent): void {
     for (const handler of this.systemResumedHandlers) {
       handler(event);
     }
   }
 
-  /** Test helper: fire the suspend signal to every `onSystemSuspended` subscriber. */
   emitSystemSuspended(cause: SystemSuspendCause): void {
     for (const handler of this.systemSuspendedHandlers) {
       handler(cause);
     }
   }
 
-  /** Test helper: fire the network-path signal to every subscriber. */
   emitNetworkPathChanged(): void {
     for (const handler of this.networkPathChangedHandlers) {
       handler();
@@ -2077,7 +2062,6 @@ export class MockDeviceFlowHost implements IDeviceFlowHost {
       : this.sessions[this.sessions.length - 1];
   }
 
-  /** Test helper: emit the terminal result to the most recent session. */
   emitResult(result: DeviceFlowResult): void {
     this.lastSession?.emit(result);
   }

@@ -1,6 +1,9 @@
+import { withListTrigger } from "@/lib/list-reads";
+import { useQueryClient } from "@tanstack/react-query";
 import { SandboxCapacityWait } from "@/components/hosts/sandbox-capacity-wait";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import {
+  HOST_FROZEN_WORD,
   hostSandboxStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
@@ -27,6 +30,7 @@ import {
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { useSandboxCosts } from "@/hooks/sandboxes/use-sandbox-costs-query";
 import {
@@ -43,8 +47,15 @@ import {
 import { useHostBinding } from "@/lib/host";
 import { sandboxMutationKeys } from "@/lib/query-keys";
 import { sandboxKeptFilesMc } from "@/lib/sandboxes/sandbox-balance";
-import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
-import { sandboxKeptFilesLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  sandboxFrozenClock,
+  sandboxPayerChangeDue,
+} from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  sandboxKeptFilesLine,
+  TEAM_NO_LONGER_PAYS,
+  teamPaysForIt,
+} from "@/lib/sandboxes/sandbox-strings";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { TeamHostDisclosure } from "@/components/hosts/team-host-disclosure";
 import { TileDoorCoverLayer } from "@/components/hosts/tile-door-cover";
@@ -56,7 +67,7 @@ import { coverBrowserGuestTiles } from "@/lib/browser-view/guest/persistent-brow
 
 /**
  * Wraps a tile's body and carries its team-host disclosure. On a sandbox host
- * that is frozen, asleep or waking, a non-chat tile's body stays mounted,
+ * that is frozen, asleep or waking, a tile's body stays mounted,
  * hidden and inert, while the overlay owns its status and actions:
  * the state beside Out of credits (with its removal date when known),
  * "Suspended, resumes on your next action" with Resume, "Stopped" with Start,
@@ -69,30 +80,30 @@ import { coverBrowserGuestTiles } from "@/lib/browser-view/guest/persistent-brow
  * render of every tile, sandbox or not and overlay or not, so neither the
  * directory's first answer nor toggling `inert` ever remounts the body.
  *
- * Reads the tile's own host (`useTabHostId`). Live chats own their lifecycle
- * surfaces and stay interactive; their team disclosure still mounts here.
- * Any tile, chat or not, on a computer that is not the window's own is hidden
+ * Reads the tile's own host (`useTabHostId`). A `staysOpen` tile owns its lifecycle
+ * surfaces and stays interactive; its team disclosure still mounts here.
+ * Any tile, `staysOpen` or not, on a computer that is not the window's own is hidden
  * the same way under its door cover (`TileDoorCoverLayer`) while that computer
  * refuses this account with a state of its own. With no host runtime above the tile
  * at all the children come back unwrapped: there is no directory to read.
  */
 export function SandboxTileStateFrame(props: {
-  /** The chat a chat tile shows; null for every other tile. */
-  readonly chat: { readonly epicId: string; readonly chatId: string } | null;
+  /** A conversation or a message box, which says the sandbox's state itself. */
+  readonly staysOpen: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   // A tile rendered with no host runtime above it (a shell mounted bare, a
   // tile under test) has no directory to read and no sandbox to frame.
   if (useHostBinding() === null) return props.children;
   return (
-    <SandboxTileStateFrameInRuntime chat={props.chat}>
+    <SandboxTileStateFrameInRuntime staysOpen={props.staysOpen}>
       {props.children}
     </SandboxTileStateFrameInRuntime>
   );
 }
 
 function SandboxTileStateFrameInRuntime(props: {
-  readonly chat: { readonly epicId: string; readonly chatId: string } | null;
+  readonly staysOpen: boolean;
   readonly children: ReactNode;
 }): ReactNode {
   const hostId = useTabHostId();
@@ -109,7 +120,7 @@ function SandboxTileStateFrameInRuntime(props: {
   const catchingUp =
     useIsMutatingOf({ mutationKey: sandboxMutationKeys.wakeCatchUp(hostId) }) >
     0;
-  const sandboxTile = props.chat === null && facts !== null;
+  const sandboxTile = !props.staysOpen && facts !== null;
   const summary =
     useSandboxRow("hostId", sandboxTile ? hostId : null, sandboxTile) ?? null;
   const stateOverlay = sandboxTile
@@ -205,7 +216,9 @@ function TileOverlay(props: {
 function frozenCauseFor(payer: StageConfiguration | null): string {
   if (payer?.kind === "personal") return sandboxFrozenLine(null);
   if (payer?.kind === "team" && payer.teamName.length > 0) {
-    return sandboxTeamFrozenLine(payer.teamName);
+    return payer.paysForOwn
+      ? `${HOST_FROZEN_WORD}. ${teamPaysForIt(payer.teamName)}.`
+      : sandboxTeamFrozenLine(payer.teamName);
   }
   return SANDBOX_OUT_OF_CREDITS;
 }
@@ -230,7 +243,12 @@ function SandboxTileOverlayLayer(props: {
 }): ReactNode {
   const { overlay, summary } = props;
   const waiting = summary !== null && sandboxCapacityWait(summary) !== null;
-  const frozenCause = frozenCauseFor(useSandboxHostPayer(props.hostId));
+  const payer = useSandboxHostPayer(props.hostId);
+  const payerLost = useSandboxPayerLost();
+  const frozenCause =
+    summary !== null && sandboxPayerChangeDue(summary, payerLost(summary))
+      ? TEAM_NO_LONGER_PAYS
+      : frozenCauseFor(payer);
   const removal =
     summary === null ? null : sandboxFrozenClock(summary.frozenAt);
   // Every overlay reads the cost list, not only a frozen one: a tile overlaid
@@ -324,6 +342,7 @@ function SandboxTileListRetry({
   readonly retry: () => Promise<unknown>;
 }): ReactNode {
   // Track fetching only while the button is visible. Mounting it must not retry.
+  const queryClient = useQueryClient();
   const { isFetching } = useSandboxList(false);
   return (
     <>
@@ -334,7 +353,11 @@ function SandboxTileListRetry({
         variant="outline"
         disabled={isFetching}
         data-testid="sandbox-tile-overlay-retry-list"
-        onClick={() => void retry()}
+        onClick={() =>
+          void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+            retry(),
+          )
+        }
       >
         {isFetching ? (
           <AgentSpinningDots

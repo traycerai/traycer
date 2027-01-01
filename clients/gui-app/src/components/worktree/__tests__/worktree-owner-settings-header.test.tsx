@@ -11,9 +11,6 @@ const chatSettings = vi.hoisted(() => ({
 const wireProfiles = vi.hoisted(() => ({
   current: [] as ReadonlyArray<ProviderProfile>,
 }));
-/** What the host answers `epic.getChatRunSettings` with, and whether it was
- *  asked at all - the second half matters as much as the first, because the
- *  read must stay OFF for the owners that still have local settings. */
 const fetchedSettings = vi.hoisted(() => ({
   current: null as ChatRunSettings | null,
   /**
@@ -138,6 +135,13 @@ const catalogHarnesses = vi.hoisted(() => () => [
     ],
   },
 ]);
+vi.mock(
+  import("@/hooks/sandboxes/use-on-team-sandbox"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostOwner: () => null,
+  }),
+);
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: (client: unknown) => {
     scopedReads.providersClients.push(client);
@@ -156,10 +160,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
     };
   },
 }));
-// Records `enabled` rather than ignoring it: a mock that always answers would
-// let the header read a fetched tuple it never actually requested, and the
-// "store settings win, no round trip" half of the contract would pass
-// vacuously.
+// Honor enabled so the mock cannot return settings nobody requested.
 vi.mock("@/hooks/chats/use-chat-run-settings-query", () => ({
   useChatRunSettings: (args: { readonly enabled: boolean }) => {
     fetchedSettings.lastEnabled = args.enabled;
@@ -307,12 +308,7 @@ describe("WorktreeOwnerSettingsHeader", () => {
   });
 
   it("reads the harness catalog through the OWNER's host client - the same one the provider list uses", () => {
-    // The regression this guards: the catalog read went through the app-wide
-    // default host (`useGuiHarnessCatalog(null, …)`) while the provider list
-    // beside it was scoped to `props.hostId` - so a chat on another of the
-    // viewer's hosts labeled its model from the WRONG host's catalog (a model
-    // only the owner's host offers rendered as a raw slug even with that
-    // host's catalog warm).
+    // Another host may lack the model and display only its raw slug.
     renderChatHeader({
       permissionMode: "full_access",
       profileId: null,
@@ -323,16 +319,12 @@ describe("WorktreeOwnerSettingsHeader", () => {
     const ownerClient = hostResolution.byHostId.get("host-1");
     expect(ownerClient).toBeDefined();
     expect(scopedReads.catalogClients.length).toBeGreaterThan(0);
-    // Every catalog read AND every provider-list read received the owner's
-    // pinned client - one shared host resolution, no default-host leak.
     for (const client of scopedReads.catalogClients) {
       expect(client).toBe(ownerClient);
     }
     for (const client of scopedReads.providersClients) {
       expect(client).toBe(ownerClient);
     }
-    // And that catalog actually carried the labels: proof the header's label
-    // source is the client-scoped read, not some other path.
     expect(screen.getByTestId("owner-settings-model").textContent).toContain(
       "Claude Sonnet 4.5",
     );
@@ -353,15 +345,12 @@ describe("WorktreeOwnerSettingsHeader", () => {
     for (const client of scopedReads.catalogClients) {
       expect(client).toBeNull();
     }
-    // Raw persisted slug, not the default host's friendly label.
     const model = screen.getByTestId("owner-settings-model").textContent;
     expect(model).toContain("sonnet-4.5");
     expect(model).not.toContain("Claude Sonnet 4.5");
   });
 
   it("renders a distinct icon for each mode a chat runs as", () => {
-    // The regression this guards: the row hardcoded ONE padlock for every
-    // mode. Any future hardcoding collapses these classes into one.
     const seen = new Set<string>();
     for (const mode of ["auto", "full_access"] as const) {
       renderChatHeader({
@@ -380,9 +369,7 @@ describe("WorktreeOwnerSettingsHeader", () => {
   it("keeps the settings line unwrapped so the card widens instead", () => {
     // jsdom does no layout, so this asserts the CONTRACT rather than a measured
     // width: the row must not wrap, and the model must be the segment that
-    // gives way when the card hits its ceiling. Re-adding `flex-wrap` here is
-    // exactly the regression - it silently restores the two-line header the
-    // widening behaviour replaced.
+    // gives way when the card hits its ceiling.
     renderChatHeader({
       permissionMode: "full_access",
       profileId: null,
@@ -403,8 +390,6 @@ describe("WorktreeOwnerSettingsHeader", () => {
   });
 
   it("does not render Full access behind a padlock", () => {
-    // The specific inversion reported: the LEAST restricted mode was the one
-    // drawn as locked shut.
     renderChatHeader({
       permissionMode: "full_access",
       profileId: null,
@@ -414,8 +399,6 @@ describe("WorktreeOwnerSettingsHeader", () => {
 
     expect(screen.getByText("Full access")).toBeTruthy();
     expect(permissionIconClass().split(/\s+/)).not.toContain("lucide-lock");
-    // The mode registry's icon for Full access is `ShieldOff`: no shield at
-    // all, which is the opposite of a padlock.
     expect(permissionIconClass().split(/\s+/)).toContain("lucide-shield-off");
   });
 
@@ -427,10 +410,9 @@ describe("WorktreeOwnerSettingsHeader", () => {
       serviceTier: null,
     });
 
-    // The name is gone from the line - that is the whole point, it was what
-    // wrapped the row in two.
+    // Keep long profile names off the line so permissions stay visible.
     expect(screen.queryByText("Work account")).toBeNull();
-    // ...but it is still announced, since `AccentDot` itself is aria-hidden.
+    // Announce the name through the mark because AccentDot is aria-hidden.
     expect(
       screen.getByRole("img", { name: "Claude Code, Work account" }),
     ).toBeTruthy();
@@ -493,14 +475,7 @@ describe("WorktreeOwnerSettingsHeader", () => {
   });
 });
 
-/**
- * The single-write regression: a chat that exists only as a host registry row
- * has `settings: null` on its projection (`chatProjectionFromRecord`), because
- * the row carries a harness-id summary and not the tuple. Before the per-chat
- * read this header returned `null` for such a chat and the whole line - model,
- * reasoning, permission mode, profile dot and the relative timestamp - simply
- * vanished from the hover card.
- */
+// Registry rows carry a harness summary. The host supplies the settings.
 describe("chat settings sourced from the host", () => {
   afterEach(() => {
     cleanup();
@@ -572,13 +547,9 @@ describe("chat settings sourced from the host", () => {
   });
 
   it("prefers the host tuple over a local one that disagrees", () => {
-    // A pre-pivot chat still has a doc entry, and `unionChatsSlice` deliberately
-    // prefers its `settings` over the record's. But since the single-write pivot
-    // NOTHING rewrites that entry - `epic.updateChatRunSettings` and
-    // `epic.updateChatProfile` reach only the host's own store - so it is frozen
-    // at whatever it held when the doc was last written. Gating the read on its
-    // absence, or letting it win the coalesce, would pin the card to values that
-    // stopped being true at the user's first model change.
+    // Local settings can be stale after model and profile changes on the
+    // host. Even with a populated local entry, ask the host and prefer its
+    // answer.
     fetchedSettings.answered = true;
     fetchedSettings.current = {
       ultracode: false,

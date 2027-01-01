@@ -20,9 +20,7 @@ import {
 import { useHistorySearchStore } from "@/stores/home/history-search-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
 
-// jsdom has no layout, so Floating UI is stubbed the same way the coachmark's
-// own suite stubs it. What stays real is WHICH element the card is anchored
-// to, which is the whole question here.
+// jsdom has no layout. Stub positioning but keep the real anchor selection.
 vi.mock("@floating-ui/dom", () => ({
   computePosition: vi.fn(() =>
     Promise.resolve({
@@ -61,7 +59,6 @@ vi.mock("@/lib/layout/status-column", () => ({
   useStatusColumn: () => screenShape.statusColumn,
 }));
 
-/** Only the four fields this branch reads off `useHistoryQuery`. */
 interface HistoryStub {
   readonly data:
     | {
@@ -130,12 +127,7 @@ function mountTrigger(): HTMLElement {
   return trigger;
 }
 
-/**
- * The drawer as the engine sees it: a Sheet, open, with a task row inside it.
- * Portalled to the body rather than nested in the landing surface, which is
- * the arrangement the real shell has and the reason this branch scopes its
- * targets to the document.
- */
+// The drawer portals to the body, so the guide must search the document.
 const OPEN_SHEET: Readonly<Record<string, string>> = {
   "data-slot": "sheet-content",
   "data-state": "open",
@@ -264,9 +256,7 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     useMobileNavStore.setState({ open: true });
     fireEvent(window, new Event("resize"));
 
-    // The card anchors on the row the halo is on and overlays what follows:
-    // parked at the bottom of the drawer it read as unrelated to the task it
-    // was pointing at.
+    // Keep the card on the highlighted row so its target stays clear.
     await waitFor(() => expect(lastAnchor()).toBe(row));
     expect(screen.getByTestId("guide-coachmark-halo")).toBeTruthy();
     await expectCardTitle("Resume any task");
@@ -338,10 +328,8 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     });
   });
 
-  // The bug this replaced: step 2's button was "Show me" and only FOCUSED the
-  // row. There is no visible focus on a touch device and no keyboard to carry
-  // it, so the card's only affordance measurably did nothing. It opens the task
-  // now, which is the gesture the step is teaching.
+  // Touch interaction cannot rely on visible focus or a keyboard.
+  // The action must open the task.
   it("opens the first task from step two's action and ends the guide", async () => {
     mountTrigger();
     render(<Harness />);
@@ -366,8 +354,6 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
     expect(useFirstTaskGuideStore.getState().status).toBe("finished");
   });
 
-  // The X and Escape are still a dismissal, not an open: the step has a way out
-  // that is not "resume something".
   it("still dismisses from the card's X and from Escape without opening a task", async () => {
     mountTrigger();
     render(<Harness />);
@@ -471,9 +457,7 @@ describe("FirstTaskLandingGuide mobile tasks branch", () => {
       }
     };
 
-    // Something else is on top of the target's edges: it is out of sight.
     expect(await occludedWhenHitting(cover)).toBe("true");
-    // The target itself answers the hit test: it is on show.
     expect(await occludedWhenHitting(trigger)).toBe("false");
   });
 

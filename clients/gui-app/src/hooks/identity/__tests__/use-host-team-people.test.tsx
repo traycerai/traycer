@@ -255,7 +255,7 @@ describe("former members on a team host", () => {
     expect(harness.personReads).toEqual([
       `https://authn.example.test/api/v3/environments/${TEAM_ENVIRONMENT_ID}/people/${FORMER_USER_ID}`,
     ]);
-    expect(harness.memberRequests[0]?.environmentId).toBe(TEAM_ENVIRONMENT_ID);
+    expect(harness.memberRequests).toEqual([{ environmentId: "env-9" }]);
   });
 
   it("re-reads a refused former-member name after the viewer's bearer rotates", async () => {
@@ -429,15 +429,6 @@ describe("former members on a team host", () => {
 });
 
 describe("team environment resolution", () => {
-  it("uses env-9 for both directory and former-person reads when the team id is team-1", async () => {
-    render(wrapHarness(<IdentityProbe userId={FORMER_USER_ID} />));
-
-    expect(await screen.findByText("Former Member")).toBeTruthy();
-    expect(harness.memberRequests).toEqual([{ environmentId: "env-9" }]);
-    expect(harness.personReads[0]).toContain("/environments/env-9/people/");
-    expect(harness.personReads[0]).not.toContain("/environments/team-1/");
-  });
-
   it("keeps task collaborators while the team environment list is pending and after it fails", async () => {
     let rejectList: (error: Error) => void = () => {
       throw new Error("Expected the environment list request to be pending");

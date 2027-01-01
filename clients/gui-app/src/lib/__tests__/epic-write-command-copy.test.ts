@@ -151,8 +151,7 @@ describe("presentEpicWriteCommand", () => {
       canRetry: false,
       canDiscard: false,
     });
-    // Nothing durable holds a queued command yet - the copy must not imply
-    // otherwise.
+    // Queued commands have no durable backing. Don't call them saved.
     expect(presentation.detail).not.toMatch(/saved/i);
   });
 
@@ -240,6 +239,21 @@ describe("presentEpicWriteCommand", () => {
     expect(presentEpicWriteCommand(waiting)).toEqual(unknown);
   });
 
+  it("leaves an unconfirmed Delete pending without offering a retry", () => {
+    const command: CommandRecord<EpicWriteCommandIntent> = {
+      ...expiredUnknownOutcomeRecord(),
+      intent: { kind: "delete-artifact", artifactId: "artifact" },
+      state: "pending",
+      delivery: "unknown-outcome",
+      resolution: null,
+    };
+    expect(presentEpicWriteCommand(command)).toMatchObject({
+      stage: "unknown-outcome",
+      canRetry: false,
+      canDiscard: false,
+    });
+  });
+
   it("keeps an expired unknown outcome in that class, with Dismiss and no Retry", () => {
     const presentation = presentEpicWriteCommand(expiredUnknownOutcomeRecord());
 
@@ -275,8 +289,7 @@ describe("presentEpicWriteCommand", () => {
     expect(presentation.canDiscard).toBe(true);
     expect(presentation.canRetry).toBe(false);
     expect(presentation.detail).toContain("host-42");
-    // "saved" is exactly the epic-global durability claim this record must
-    // not make.
+    // One commit cannot establish durability for the whole task.
     expect(presentation.detail).not.toMatch(/\bsaved\b/i);
   });
 
@@ -297,7 +310,6 @@ describe("presentEpicWriteCommand", () => {
     const presentation = presentEpicWriteCommand(record);
     expect(presentation.stage).toBe("rejected");
     expect(presentation.canDiscard).toBe(true);
-    // Never synthesised client-side - the exact reason the authority sent.
     expect(presentation.detail).toBe("Another agent is using this worktree");
   });
 
@@ -315,9 +327,7 @@ describe("presentEpicWriteCommand", () => {
     await settleQueueMicrotasks();
 
     const record = findRecord(queue.list(), command.commandId);
-    // The wire code is still a rejection at the queue's own state level -
-    // "read-only" is a presentation-layer distinction, not a new
-    // `CommandState`.
+    // Only the presentation layer distinguishes read-only rejections.
     expect(record.state).toBe("rejected");
 
     const presentation = presentEpicWriteCommand(record);

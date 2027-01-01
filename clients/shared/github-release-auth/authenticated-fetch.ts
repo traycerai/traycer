@@ -77,19 +77,9 @@ export async function fetchWithGitHubReleaseAuth(
 }
 
 /**
- * A 403 that means "slow down", not "your token is no good".
- *
- * GitHub answers 403 for BOTH a permission failure and a rate limit, and the
- * two want opposite handling: a permission failure should discard the lease and
- * tell the user to re-authenticate, while a rate limit should be retried with
- * the SAME credential. Reading a rate limit as a permission failure is the
- * worse direction - it discards a working token and puts an
- * `AuthenticationRequiredError` in front of a user whose only problem was
- * making too many requests.
- *
- * The two signals GitHub documents: `x-ratelimit-remaining: 0` for a primary
- * limit, and `retry-after` for a secondary one. Returning the response leaves
- * classification to the caller, which already retries a non-2xx with backoff.
+ * For an authorized 403, treat retry-after or x-ratelimit-remaining: 0 as
+ * rate-limit signals. Return the response so the caller can retry without
+ * discarding a working lease or prompting for authentication.
  */
 export function isRateLimited(response: Response): boolean {
   if (response.headers.has("retry-after")) return true;
@@ -101,36 +91,19 @@ function isRedirect(status: number): boolean {
 }
 
 /**
- * Release the socket a response is still holding.
- *
  * Exported because every caller that reaches a verdict WITHOUT reading the body
- * owes this, and there are such callers outside this module - the desktop
- * updater's own repository probe answers on `status` alone. An unread body in a
- * long-lived process keeps its undici request active and occupies a connection
- * until the peer or a timeout ends it, so a path that runs once per failed
- * update check leaks one connection per failure.
+ * must release the socket, including the desktop updater's repository probe.
+ * An unread body keeps an undici connection occupied
+ * until the peer closes it or it times out, one per failed check.
  */
 export async function cancelResponseBody(response: Response): Promise<void> {
   if (response.body === null) return;
   try {
     await response.body.cancel();
   } catch {
-    // BEST EFFORT, because every caller is already on a path with a verdict to
-    // deliver and `cancel()` rejects when the underlying connection has
-    // already errored - precisely the case where these paths are reached.
-    //
-    // Swallowing it here rather than at the call sites is what makes the two
-    // consequences impossible rather than merely fixed once:
-    //
-    //   - after a 401 the very next statement is `resolver.discardLease()`. A
-    //     rejection there skips the discard, so the token the server just
-    //     rejected stays cached for the process lifetime and every later
-    //     staging request fails the same way - and the caller sees a stream
-    //     error instead of AuthenticationRequiredError, so the CLI reports a
-    //     generic registry failure instead of re-authentication guidance.
-    //   - on the redirect path it aborts the chain with an unrelated error.
-    //
-    // The leak this function exists to prevent is bounded either way: a body
-    // that cannot be cancelled is one whose connection is already gone.
+    // cancel() can reject on a failed connection, which already frees the
+    // socket. Swallow the error here so it can't break a redirect chain,
+    // prevent discarding a rejected token, or mask AuthenticationRequiredError
+    // and cost the CLI its re-authentication guidance.
   }
 }

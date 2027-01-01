@@ -92,8 +92,6 @@ describe("refuseUnlessRestartTarget", () => {
       code: CLI_ERROR_CODES.HOST_RESTART_TARGET_CHANGED,
     });
 
-    // The first record was classified dead; the record that replaced it is
-    // classified live and is what refuses.
     expect(state.probes).toEqual([STALE.pid, REPLACEMENT.pid]);
   });
 

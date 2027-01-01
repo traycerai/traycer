@@ -147,9 +147,8 @@ export function WindsurfIcon({ className, ...props }: EditorIconProps) {
 }
 
 /**
- * VSCodium's official mark. The gradient id is `useId`-scoped because several
- * of these icons can be mounted at once and a duplicate SVG id would make
- * every instance paint whichever definition rendered last.
+ * VSCodium's official mark. Scope gradient ids with useId so simultaneous
+ * instances cannot paint with another instance's gradient.
  */
 export function VSCodiumIcon({ className, ...props }: EditorIconProps) {
   const id = useId();
@@ -181,12 +180,9 @@ export function VSCodiumIcon({ className, ...props }: EditorIconProps) {
 }
 
 /**
- * The macOS Finder face: one rounded square split down the middle, the left
- * half blue and the right half near-white, with the smile crossing both. The
- * smile is stroked twice under per-half clips because a single colour is
- * invisible on one side or the other; ids are `useId`-scoped so several
- * instances cannot collide on them. Kept to flat shapes so the split still
- * reads at 14px.
+ * Keep the macOS Finder face flat so the split reads at 14px. Clip a
+ * different smile stroke to each half for contrast and scope clip ids
+ * with useId to avoid collisions.
  */
 export function FinderIcon({ className, ...props }: EditorIconProps) {
   const id = useId();

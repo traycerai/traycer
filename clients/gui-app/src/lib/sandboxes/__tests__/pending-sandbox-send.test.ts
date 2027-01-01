@@ -49,6 +49,8 @@ import {
   type PendingSandboxSendDispatch,
 } from "@/stores/sandboxes/pending-sandbox-send-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
+import { withPool } from "@/hooks/account-settings/__tests__/account-settings-surface";
 import { listDraftInventory } from "@/lib/drafts/draft-inventory";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
 import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
@@ -584,6 +586,73 @@ describe("handPendingSandboxSend", () => {
       now: 5_000,
     });
   }
+
+  it.for([
+    ["the person who sent it", "user-1", true],
+    ["nobody, once another account is in", "user-2", false],
+  ] as const)(
+    "notes the sent pick at delivery, not at hand-off, for %s",
+    async ([_name, signedIn, noted], { onTestFinished }) => {
+      const locks = installFakeWebLocks();
+      onTestFinished(() => {
+        locks.restore();
+        vi.restoreAllMocks();
+      });
+      withPool(true);
+      useAccountLastPickStore.setState({ pick: null });
+      const signIn = (userId: string) =>
+        useAuthStore
+          .getState()
+          .setSignedIn(
+            { userId, userName: userId, email: "u@example.com" },
+            { userId, username: userId },
+            [],
+          );
+      signIn("user-1");
+      useStagedSandboxStore.getState().stage(SURFACE, NEW_TARGET);
+      const id = handPendingSandboxSend({
+        fromSurfaceKey: SURFACE,
+        epicId: "epic-1",
+        request: { kind: "chat", parentId: null, placement: null },
+        content: MESSAGE_CONTENT,
+        text: "fix the login bug",
+        settings: PICKED_SETTINGS,
+        epicConfirmed: true,
+        now: 5_000,
+      });
+      if (id === null) throw new Error("the message was not handed over");
+      expect(useAccountLastPickStore.getState().pick).toBeNull();
+
+      const ownership = holdPendingSandboxSendOwnership(id);
+      onTestFinished(() => ownership.release());
+      await ownership.ready;
+      useStagedSandboxStore.getState().report(pendingSendSurfaceKey(id), {
+        phase: "handoff",
+        createdSandboxId: "sandbox-1",
+        createdHostId: "sandbox-host",
+      });
+      const delivery = {
+        chatId: "chat-1",
+        hostId: "sandbox-host",
+        sandboxId: "sandbox-1",
+        readySeconds: 1,
+      };
+      usePendingSandboxSendStore.getState().beginDispatch(id, {
+        input: DISPATCH_INPUT,
+        status: "sending",
+        delivery,
+      });
+      signIn(signedIn);
+      expect(
+        usePendingSandboxSendStore.getState().markDelivered(id, delivery),
+      ).toBe(true);
+      const { harnessId, model, reasoningEffort, serviceTier } =
+        PICKED_SETTINGS;
+      expect(useAccountLastPickStore.getState().pick).toEqual(
+        noted ? { harnessId, model, reasoningEffort, serviceTier } : null,
+      );
+    },
+  );
 
   it("hands nothing when the surface has no stage, or its stage is already in its handoff", () => {
     expect(hand(SURFACE)).toBeNull();
@@ -1586,8 +1655,7 @@ describe("returnPendingSandboxSend for a message to an existing chat", () => {
       const release = await ownedMessageOnItsSandbox(false);
       await reloadMidReturn(false);
 
-      // The replay the return driver and the retry item used to make: their
-      // own call keeps the sandbox. The recorded decision wins.
+      // The replay asks to keep the sandbox. The recorded decision wins.
       const returned = await returnPendingSandboxMessage("send-1", false, true);
 
       expect(returned).toEqual({

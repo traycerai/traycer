@@ -21,6 +21,7 @@ function createSource(): TerminalSelectionSource & {
   readonly element: HTMLElement;
   readonly setSelection: (text: string) => void;
   readonly fireSelectionChange: () => void;
+  readonly fireScroll: () => void;
 } {
   const element = document.createElement("div");
   const screen = document.createElement("div");
@@ -29,6 +30,7 @@ function createSource(): TerminalSelectionSource & {
   document.body.appendChild(element);
   let text = "";
   const selectionListeners: Array<() => void> = [];
+  const scrollListeners: Array<(yDisp: number) => void> = [];
   return {
     element,
     rows: 24,
@@ -42,23 +44,29 @@ function createSource(): TerminalSelectionSource & {
       selectionListeners.push(listener);
       return { dispose: () => undefined };
     },
-    onScroll: () => ({ dispose: () => undefined }),
+    onScroll: (listener) => {
+      scrollListeners.push(listener);
+      return { dispose: () => undefined };
+    },
     setSelection: (next) => {
       text = next;
     },
     fireSelectionChange: () => {
       for (const listener of selectionListeners) listener();
     },
+    fireScroll: () => {
+      for (const listener of scrollListeners) listener(1);
+    },
   };
 }
 
-function renderSelection(source: TerminalSelectionSource) {
+function renderSelection(source: TerminalSelectionSource, menuOpen: boolean) {
   const paneRef = createRef<HTMLElement>();
   const pane = document.createElement("div");
   document.body.appendChild(pane);
   paneRef.current = pane;
   return renderHook(() =>
-    useTerminalQuoteSelection({ term: source, paneRef, menuOpen: false }),
+    useTerminalQuoteSelection({ term: source, paneRef, menuOpen }),
   );
 }
 
@@ -69,7 +77,7 @@ function mouse(type: string): MouseEvent {
 describe("useTerminalQuoteSelection", () => {
   it("publishes a drag released outside the pane", () => {
     const source = createSource();
-    const { result } = renderSelection(source);
+    const { result } = renderSelection(source, false);
 
     // The way a user selects to the end of the output: press inside, drag past
     // the pane's edge, release over whatever is next to it. xterm finishes the
@@ -85,7 +93,7 @@ describe("useTerminalQuoteSelection", () => {
 
   it("publishes a drag released inside the pane", () => {
     const source = createSource();
-    const { result } = renderSelection(source);
+    const { result } = renderSelection(source, false);
 
     act(() => {
       source.element.dispatchEvent(mouse("mousedown"));
@@ -98,7 +106,7 @@ describe("useTerminalQuoteSelection", () => {
 
   it("publishes a touch selection on pointerup but not a mouse one", () => {
     const source = createSource();
-    const { result } = renderSelection(source);
+    const { result } = renderSelection(source, false);
 
     // A finger never produces the compatibility mouseup, so the pointer that
     // made the selection publishes it; a mouse pointer is left to mousedown.
@@ -126,7 +134,7 @@ describe("useTerminalQuoteSelection", () => {
 
   it("ignores a pointerup from a different pointer than the one that armed", () => {
     const source = createSource();
-    const { result } = renderSelection(source);
+    const { result } = renderSelection(source, false);
 
     act(() => {
       fireEvent.pointerDown(source.element, {
@@ -153,7 +161,7 @@ describe("useTerminalQuoteSelection", () => {
 
   it("does not publish after the arming touch is cancelled", () => {
     const source = createSource();
-    const { result } = renderSelection(source);
+    const { result } = renderSelection(source, false);
 
     act(() => {
       fireEvent.pointerDown(source.element, {
@@ -177,7 +185,7 @@ describe("useTerminalQuoteSelection", () => {
 
   it("ignores a mouseup from a drag that never started in this pane", () => {
     const source = createSource();
-    const { result } = renderSelection(source);
+    const { result } = renderSelection(source, false);
 
     // Another pane's drag, or a stray click elsewhere: this pane is not
     // listening, so nothing is published even though xterm reports a selection.
@@ -191,7 +199,7 @@ describe("useTerminalQuoteSelection", () => {
 
   it("retracts when the selection is cleared", () => {
     const source = createSource();
-    const { result } = renderSelection(source);
+    const { result } = renderSelection(source, false);
     act(() => {
       source.element.dispatchEvent(mouse("mousedown"));
       source.setSelection("something");
@@ -206,9 +214,27 @@ describe("useTerminalQuoteSelection", () => {
     expect(result.current.selection).toBeNull();
   });
 
+  it("keeps the captured quote while its recipient menu is open during scroll", () => {
+    const source = createSource();
+    const { result } = renderSelection(source, true);
+    act(() => {
+      source.element.dispatchEvent(mouse("mousedown"));
+      source.setSelection("original quote");
+      document.body.dispatchEvent(mouse("mouseup"));
+    });
+    act(() => {
+      source.setSelection("");
+      source.fireScroll();
+    });
+
+    expect(result.current.selection?.text).toBe("original quote");
+    act(() => result.current.dismiss());
+    expect(result.current.selection).toBeNull();
+  });
+
   it("stops listening on the document once the pane unmounts mid-drag", () => {
     const source = createSource();
-    const { result, unmount } = renderSelection(source);
+    const { result, unmount } = renderSelection(source, false);
     act(() => {
       source.element.dispatchEvent(mouse("mousedown"));
     });

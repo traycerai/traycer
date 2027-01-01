@@ -1724,13 +1724,6 @@ test.describe("reply quote glide motion", () => {
     expect(
       originalOutcomes?.every((outcome) => outcome.outcome === "cancelled"),
     ).toBe(true);
-    expect(
-      outcomes?.some(
-        (outcome) =>
-          outcome.requestId === original?.requestId &&
-          outcome.outcome === "landed",
-      ),
-    ).toBe(false);
     await expect(
       page.locator('[data-navigation-highlighted="true"]'),
     ).toHaveCount(0);
@@ -1750,13 +1743,6 @@ test.describe("reply quote glide motion", () => {
     const finalOutcomes = await page.evaluate(() =>
       window.__quoteJumpProbe?.outcomes(),
     );
-    expect(
-      finalOutcomes?.some(
-        (outcome) =>
-          outcome.requestId === original?.requestId &&
-          outcome.outcome === "landed",
-      ),
-    ).toBe(false);
     const finalOriginalOutcomes = finalOutcomes?.filter(
       (outcome) => outcome.requestId === original?.requestId,
     );

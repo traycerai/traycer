@@ -6,7 +6,7 @@ import {
   within,
   fireEvent,
 } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import { settleLegendList } from "@/components/chat/__tests__/legend-list-test-environment";
 import {
   asSnapshotMessage,
@@ -31,8 +31,10 @@ import {
   textInContent,
 } from "./chat-tile-evicted-send-support";
 import { TEAM_ENVIRONMENT_OWNER_ID } from "./chat-tile-evicted-send-mock-state";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 installDeliveryFixture();
+beforeEach(drawQueueAsRows);
 it.each(
   ([1, 2] as const).flatMap((windows) =>
     (["snapshot", "Send again", "Edit", "Remove"] as const).map((decision) => ({

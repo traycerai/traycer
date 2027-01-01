@@ -1,4 +1,3 @@
-/** composer image-preparation: animation verbatim policy and readability validation */
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -25,21 +24,9 @@ import {
   type EncodeArgs,
 } from "./composer-image-preparation-test-helpers";
 
-/**
- * A split policy sized for SPEED, used only by the two boundary cases below.
- *
- * `animatedWebpBytesOfSize` builds a real byte array, so driving these at the
- * shared fixture's 5 MiB animation ceiling cost ~20 s per case and timed out
- * under parallel load - a flake CI would hit on a contended shard, not a
- * defect. The claim being tested is the RELATIONSHIP between the ceilings
- * (`byteCeiling` < `animationCeiling`, and a source ceiling an animation can
- * exceed), which is scale-free, so the same shape two orders of magnitude
- * smaller proves exactly as much.
- *
- * `SPLIT_CEILING_TEST_POLICY` keeps its own numbers because
- * `composer-image-preparation-static.test.ts` pins them; this is deliberately a
- * second, local fixture rather than a change to that shared one.
- */
+// Real WebP arrays at 5 MiB can time out in parallel CI. Scale down both
+// ceilings, keeping animation above static output and at the source limit.
+// The static suite pins the shared fixture.
 const FAST_SPLIT_POLICY: PreparationPolicy = {
   sourceCeiling: 256 * 1024,
   maxLongestEdge: 2048,

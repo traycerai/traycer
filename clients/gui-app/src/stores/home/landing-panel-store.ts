@@ -6,6 +6,7 @@ import {
   type ProviderId,
 } from "@traycer/protocol/host/provider-schemas";
 import { basePersistOptions, landingTerminalsKey } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 import { kiroLoginTarget } from "@/lib/terminals/provider-login-target";
 import { selectPlainTerminalViewModel } from "@/lib/terminals/plain-terminal-authority";
 
@@ -23,7 +24,6 @@ export type LandingPanelTitleSource = "default" | "manual";
  */
 export const UNBOUND_LANDING_PAGE_ID = "unbound-landing-page";
 
-/** {@link LandingPanelStoreState.terminalRequest}. */
 export interface LandingTerminalRequest {
   /** The composer surface whose pin the host was asked through. */
   readonly surfaceKey: string;
@@ -32,7 +32,6 @@ export interface LandingTerminalRequest {
   readonly landingPageId: string | null;
 }
 
-/** Which kind of surface a panel tab holds. The strip mixes both. */
 export type LandingPanelTabKind = "terminal" | "browser";
 
 export const LANDING_TERMINAL_SOURCE_STORE_VERSION = 1;
@@ -115,7 +114,6 @@ export interface LandingTerminalTabRef {
   readonly originProfileId?: string;
 }
 
-/** Whether this tab shows a host-created provider sign-in session. */
 export function isProviderLoginLandingTab(tab: LandingTerminalTabRef): boolean {
   return tab.origin === "provider-login";
 }
@@ -164,7 +162,6 @@ export function landingTerminalTabs(
   return tabs.filter(isLandingTerminalTab);
 }
 
-/** The browser slice of a mixed tab list. See {@link landingTerminalTabs}. */
 export function landingBrowserTabs(
   tabs: ReadonlyArray<LandingPanelTabRef>,
 ): ReadonlyArray<LandingBrowserTabRef> {
@@ -275,14 +272,12 @@ export function isLandingBrowserPendingKill(
   return pending.kind === "browser";
 }
 
-/** The terminal slice of the tombstone set. See {@link landingTerminalTabs}. */
 export function landingTerminalPendingKills(
   pendingKills: ReadonlyArray<LandingPanelPendingKill>,
 ): ReadonlyArray<LandingTerminalPendingKill> {
   return pendingKills.filter(isLandingTerminalPendingKill);
 }
 
-/** The browser slice of the tombstone set. See {@link landingTerminalTabs}. */
 export function landingBrowserPendingKills(
   pendingKills: ReadonlyArray<LandingPanelPendingKill>,
 ): ReadonlyArray<LandingBrowserPendingKill> {
@@ -292,23 +287,15 @@ export function landingBrowserPendingKills(
 /**
  * Whether this session's absence from its host's own listing proves it is dead.
  *
- * True for exactly one shape of tombstone: a session a capable host had ALREADY
- * acknowledged. That host published it once, so its disappearance is the host
- * saying it is gone. For anything else absence is the host saying NOTHING - a
- * create still in flight has not been listed yet, and a legacy session is not in
- * a plain projection to begin with.
- *
- * Lives here rather than beside any one caller because three separate drains ask
- * this question - the recovery bridge, and both arms of landing-terminal
- * reconciliation - and answering it differently in any of them reopens the leak.
+ * A capable host can confirm disappearance after acknowledgment. Legacy
+ * sessions may be absent from the projection and pending creates may still
+ * arrive. Keep recovery and reconciliation in sync to avoid leaks.
  *
  * `pendingCreate` is checked as well as acknowledgement even though
  * `hostAcknowledgedTab` clears one while setting the other: the pair arrives
  * from persisted JSON, where nothing enforces that invariant.
  *
- * Narrowed to the terminal arm at the signature. The browser arm has no
- * equivalent uncertainty (see {@link LandingBrowserPendingKill}), and a caller
- * that reaches for this with a browser tombstone is asking the wrong question.
+ * For browser tombstones see {@link LandingBrowserPendingKill}.
  */
 export function absentListingProvesDeath(
   pending: LandingTerminalPendingKill,
@@ -316,7 +303,6 @@ export function absentListingProvesDeath(
   return pending.hostAuthorityAcknowledged && !pending.pendingCreate;
 }
 
-/** The tombstone a closing tab owes, in the shape its own kind is drained in. */
 export function landingPanelPendingKillFor(
   ref: LandingPanelTabRef,
 ): LandingPanelPendingKill {
@@ -413,39 +399,16 @@ export interface LandingPanelStoreState {
    * How many times the selection has been DECIDED, this session. Never
    * persisted.
    *
-   * The distinction `activeInstanceId` cannot draw. A snapshot of which row is
-   * active says where the selection IS, never how it got there, and those are
-   * different facts: closing a tab moves the selection because
-   * {@link nextActiveInstanceId} had to put it somewhere, while clicking a tab
-   * or creating one moves it because something decided to. An answer that
-   * arrives late needs the second question - "has the selection been decided
-   * since I was asked for?" - and inferring it from the first is guesswork
-   * that a closed row makes wrong.
+   * Late popups need to know whether a new choice supersedes their claim.
+   * The active row alone cannot distinguish a choice from a fallback after
+   * a close.
    *
-   * The rule is INTENT, and naming the actions instead is how this grew a hole
-   * the first time: "bumped by `activateTab` and `openPlaceholder`" described
-   * the two writers that existed rather than the property, and a terminal
-   * created while the strip already had rows reaches the selection through
-   * `fulfillPlaceholder` with no chooser involved - so the revision sat still
-   * while the reader watched a terminal they had just asked for get taken by a
-   * late popup.
+   * Count deliberate activations even without a chooser or a human gesture.
+   * That includes fulfillPlaceholder when it activates an auto-spawned tab.
    *
-   * So: every writer of `activeInstanceId` in this store bumps, EXCEPT the two
-   * kinds that decide nothing.
-   *
-   * - it REPAIRS a dangling selection after a removal - `closeTab`,
-   *   `removeExitedTab`, `removeHostTerminal`, `applyReconciliationSlice`,
-   *   `dismissPlaceholder`. Each is `nextActiveInstanceId` putting the
-   *   selection somewhere legal, which says nothing about what anyone wants.
-   * - it IS the late answer asking - {@link addPageOpenedTab}. A claimant
-   *   cannot also be the evidence its claim is tested against.
-   *
-   * Everything else decides: `activateTab`, `openPlaceholder`, `addTab`, and
-   * `fulfillPlaceholder` on the branches where it activates. That includes
-   * arrivals nobody typed for - reconciliation's auto-spawn lands through
-   * `fulfillPlaceholder` too - because the question is whether the selection
-   * moved on purpose, not whether a human moved it. A row the app deliberately
-   * put the reader on is one an older popup must not take.
+   * Do not count selection repairs after removal or dismissal. A popup
+   * landing via addPageOpenedTab also leaves the revision alone so it cannot
+   * invalidate a sibling popup's claim.
    */
   readonly selectionRevision: number;
   readonly layoutsByLandingPageId: Readonly<
@@ -546,12 +509,8 @@ export interface LandingPanelStoreState {
    * Lands a tab the PAGE raised, and lets it take the selection only if the
    * reader has not chosen a different row since it was asked for.
    *
-   * The same ownership question {@link fulfillPlaceholder} answers, asked by a
-   * caller that has no row to name: a popup is not a chooser the reader
-   * opened, so there is no placeholder instance to match on. What it carries
-   * instead is the selection revision from when the page raised it, and the
-   * rule is the one its sibling uses - the answer may take the selection while
-   * the reader has not moved it, and lands quietly once they have.
+   * Popups have no placeholder to match. Check the selection revision from
+   * when the page raised the popup.
    * Returns the selected instance (possibly already adopted), or null when
    * the open did not take the selection.
    */
@@ -964,12 +923,6 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
           state.placeholder?.instanceId === instanceId
             ? {
                 activeInstanceId: instanceId,
-                // Every caller of this action is someone choosing a row: a
-                // click, a `⌘n`, a command that opens a tab the reader already
-                // has, or a page-opened tab the reconciler adopted for them.
-                // The programmatic landings go through the actions that do NOT
-                // bump, which is what keeps a queued popup's claim alive when
-                // its sibling lands first.
                 selectionRevision: state.selectionRevision + 1,
               }
             : state,
@@ -1029,30 +982,16 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
         }),
       fulfillPlaceholder: (tab, forPlaceholderInstanceId) =>
         set((state) => {
-          // A ROWLESS ask - one made from no chooser at all - owns the strip
-          // only while no chooser is up. It may not consume one that appeared
-          // while the device was answering: a `+` pressed after the ask is a
-          // LATER choice than this answer, and taking its row would clear the
-          // chooser the reader is looking at and move the selection off it.
-          // With no chooser on screen there is nothing to take, and the tab
-          // appends and activates exactly as it always did.
-          //
-          // A NAMED ask owns the row it named while that row is still there,
-          // which is the case this parameter exists for; the callers that can
-          // name one read it at DISPATCH, never at settlement.
+          // Match the chooser ID captured at dispatch. A request made without
+          // a chooser cannot take one opened while the device was answering.
           const ownsRow =
             forPlaceholderInstanceId === null
               ? state.placeholder === null
               : state.placeholder?.instanceId === forPlaceholderInstanceId;
           const existing = findEquivalentTab(state.tabs, tab);
-          // Only the branches that take the selection bump it. A create that
-          // LOST its row lands quietly and decides nothing, so it must not
-          // invalidate an answer that is still owed one - the same reason the
-          // quiet branch does not touch `placeholder` either.
+          // Quiet arrivals must leave other pending selection claims valid.
           const selectionRevision = state.selectionRevision + 1;
           if (existing !== undefined) {
-            // Not ours to clear, and not ours to select: the row this answered
-            // is gone, and the placeholder on screen belongs to someone else.
             if (!ownsRow) return state;
             return {
               placeholder: null,
@@ -1152,11 +1091,8 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
               : {}),
           };
         }),
-      // Writes a fresh array even when nothing matched, which is what the
-      // pre-union store did. Three separate drains clear against one tombstone
-      // set and re-examine it on each other's writes, so a no-op short-circuit
-      // here would withhold a wake several of them are subscribed for. Not
-      // adopted as an optimization because nothing established it was safe.
+      // Write a fresh array even on a miss so subscribers can recheck
+      // the shared tombstones.
       clearPendingKill: (identity) =>
         set((state) => {
           const key = landingTabRefKey(identity);
@@ -1178,13 +1114,8 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
               : tab,
           ),
         })),
-      // Matched on instance + host only. The canonical terminal a capable host
-      // returns for `importLegacy` ("existing"/"imported") may carry a
-      // DIFFERENT terminalId than the legacy evidence we sent - the response
-      // contract permits it - and rekeying that pointer is exactly what
-      // `hostAcknowledgedTab` is for. Also demanding the ids already match
-      // dropped the acknowledgement, left the tab unacknowledged beside a
-      // freshly adopted canonical duplicate, and re-imported on the next pass.
+      // Match instance and host. importLegacy can return a different canonical
+      // terminal ID. Requiring an ID match risks duplicate tabs and imports.
       adoptHostTerminal: (instanceId, terminal) =>
         set((state) => ({
           tabs: state.tabs.map((tab) =>
@@ -1247,9 +1178,7 @@ export const useLandingPanelStore = create<LandingPanelStoreState>()(
     }),
     {
       ...basePersistOptions(landingTerminalsKey(null)),
-      storage: createJSONStorage(() => window.localStorage),
-      // `placeholder` is deliberately absent: an unpicked new-tab row is not
-      // state worth restoring.
+      storage: createJSONStorage(() => settingStorage),
       partialize: (state): PersistedLandingPanelState => ({
         tabs: state.tabs,
         activeInstanceId: state.activeInstanceId,
@@ -1336,23 +1265,7 @@ function findEquivalentTab(
   );
 }
 
-/**
- * May a landing popup take the selection?
- *
- * The rowless half of {@link LandingPanelStoreActions.fulfillPlaceholder}'s
- * rule, for a caller whose ask never had a row to name.
- *
- * "The reader has not moved" is read off
- * {@link LandingPanelStoreState.selectionRevision} rather than compared
- * against the row that was active when the ask was raised, and that is the
- * whole of it. A row comparison cannot tell a choice from a fallback: closing
- * the opener moves the selection without expressing anything about the popup,
- * so the popup must still front - but the same comparison then also fronts it
- * over a row the reader picked AFTER that close, because from one snapshot the
- * two are the same picture. The revision records which of the two happened
- * instead of inferring it, so both cases come out right and there is no
- * residual ambiguity to document.
- */
+/** See {@link LandingPanelStoreState.selectionRevision} for popup claims. */
 function ownsPageOpenedSelection(
   state: Pick<LandingPanelStoreState, "placeholder" | "selectionRevision">,
   claim: LandingPageOpenedClaim,
@@ -1608,13 +1521,7 @@ function parsePendingKill(value: unknown): LandingPanelPendingKill | null {
   };
 }
 
-/**
- * The first tab's instance id, or `null` for an empty list.
- *
- * `at(0)` rather than `[0]`: the index signature types a miss as a hit, so
- * `tabs[0]?.` reads as an unnecessary optional chain to the linter while still
- * being the only thing standing between an empty list and a crash.
- */
+// at(0) types an empty list's missing entry as undefined, unlike tabs[0].
 function firstTabInstanceId(
   tabs: ReadonlyArray<LandingPanelTabRef>,
 ): string | null {

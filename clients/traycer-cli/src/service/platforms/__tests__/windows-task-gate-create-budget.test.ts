@@ -24,11 +24,6 @@ import {
 // `options.timeoutMs`. A step that does not fit throws a `CliError`
 // (`E_SERVICE_INSTALL_FAILED`, `SERVICE_REGISTRATION_KEPT_CHANGING_MESSAGE`,
 // `details.reason === "budget"`) instead of being attempted.
-//
-// RED-FIRST against the pre-R4 worktree: `create.exec` has no budget at all
-// today, so every case below either creates when it should refuse, or throws
-// nothing at all - and the two new spawn-edge-bounds constants import as
-// `undefined`, which alone fails every ceiling-arithmetic assertion.
 
 const label = serviceLabelFor("production");
 const CALLER_SID = "S-1-5-21-4444-5555-6666-1001";

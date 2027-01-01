@@ -1,12 +1,16 @@
 import { createServer, type Server } from "node:http";
-import { AddressInfo } from "node:net";
+import { AddressInfo, createServer as createTcpServer } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   EnvHttpProxyAgent,
+  buildConnector,
   getGlobalDispatcher,
   setGlobalDispatcher,
 } from "undici";
-import { installEnvProxyDispatcher } from "../env-proxy";
+import {
+  createWebSocketProxyDispatcher,
+  installEnvProxyDispatcher,
+} from "../env-proxy";
 
 const originalDispatcher = getGlobalDispatcher();
 
@@ -135,4 +139,54 @@ describe("installEnvProxyDispatcher", () => {
       expect(tunnelled()).toEqual([]);
     });
   });
+
+  // Node 26 refuses an IP address as a TLS server name before it dials.
+  it.each([
+    {
+      caller: "fetch",
+      send: () => fetch("http://host.invalid/keys"),
+    },
+    {
+      caller: "a WebSocket",
+      send: async () => {
+        const dispatcher = createWebSocketProxyDispatcher(buildConnector({}));
+        if (dispatcher === null) throw new Error("no proxy is installed");
+        try {
+          await dispatcher.request({
+            origin: "http://host.invalid",
+            path: "/attach",
+            method: "GET",
+          });
+        } finally {
+          await dispatcher.destroy();
+        }
+      },
+    },
+  ])(
+    "opens TLS to an HTTPS proxy given as an IP address for $caller, without naming it",
+    async ({ send }) => {
+      const hellos: Buffer[] = [];
+      const proxy = createTcpServer((socket) => {
+        socket.on("error", () => undefined);
+        socket.once("data", (hello: Buffer) => {
+          hellos.push(hello);
+          socket.destroy();
+        });
+      });
+      await new Promise<void>((resolve) =>
+        proxy.listen(0, "127.0.0.1", resolve),
+      );
+      const { port } = proxy.address() as AddressInfo;
+      try {
+        installEnvProxyDispatcher({ HTTP_PROXY: `https://127.0.0.1:${port}` });
+        await expect(send()).rejects.toThrow();
+        expect(hellos).toHaveLength(1);
+        // 22 is a TLS handshake record.
+        expect(hellos[0][0]).toBe(22);
+        expect(hellos[0].includes("127.0.0.1")).toBe(false);
+      } finally {
+        await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      }
+    },
+  );
 });

@@ -17,7 +17,7 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
  * `keyof typeof LAYOUT_MEMBERS` is what holds the effect sweep to every one.
  *
  * The tab is the full-width host for the SAME section tree the inspector
- * docks (L-03), so this describes only what search has to land on: the presets
+ * docks, so this describes only what search has to land on: the presets
  * block, one anchor per surface group, and the rows that belong to a surface
  * rather than to a region.
  *
@@ -28,7 +28,7 @@ import { defineSettingsSection } from "@/lib/settings-search/settings-definition
  */
 export const LAYOUT_MEMBERS = {
   /**
-   * The tab row's way into the canvas editor (L-15, L-33, H2). In no group: it
+   * The tab row's way into the canvas editor. In no group: it
    * sits above the sections, on the Layout tab only, so a search result for it
    * opens that tab. Withheld where the editor can never open, with the button.
    */
@@ -105,10 +105,7 @@ export const LAYOUT_MEMBERS = {
       "position",
     ],
   },
-  /**
-   * How tabs fit a top strip: the arrangement's `taskTabLayout`, drawn by
-   * `TabOverflowRow` on both hosts.
-   */
+  /** Layout and the inspector use `TabOverflowRow`. */
   taskTabLayout: {
     kind: "row",
     group: "topBar",
@@ -127,10 +124,7 @@ export const LAYOUT_MEMBERS = {
       "chrome",
     ],
   },
-  /**
-   * What a task's row lists in a side strip: the arrangement's `sideTabView`,
-   * drawn by `SideTabViewRow` on both hosts.
-   */
+  /** Layout and the inspector use `SideTabViewRow`. */
   sideTabView: {
     kind: "row",
     group: "topBar",
@@ -159,10 +153,7 @@ export const LAYOUT_MEMBERS = {
     availableWhen: alwaysAvailable,
     keywords: ["rail", "panels", "icons", "order", "group"],
   },
-  /**
-   * Which side of the task canvas the sidebar takes: a surface-level row,
-   * drawn by `SidebarSideRow` on both hosts.
-   */
+  /** Layout and the inspector use `SidebarSideRow`. */
   sidebarSide: {
     kind: "row",
     group: "sidebar",
@@ -172,11 +163,7 @@ export const LAYOUT_MEMBERS = {
     availableWhen: isDesktopLayoutRowAvailable,
     keywords: ["sidebar", "left", "right", "side"],
   },
-  /**
-   * Whether a task tab opened for the first time starts with the sidebar
-   * collapsed: a surface-level row, drawn by `SidebarStartCollapsedRow` on both
-   * hosts. A tab the user has collapsed or expanded keeps its own state.
-   */
+  // A tab the user has collapsed or expanded keeps its own state.
   sidebarStartCollapsed: {
     kind: "row",
     group: "sidebar",
@@ -195,10 +182,7 @@ export const LAYOUT_MEMBERS = {
       "start",
     ],
   },
-  /**
-   * Which of the task menu's actions also show as buttons beside the task's
-   * title: a surface-level row, drawn by `TaskTitleActionsRow` on both hosts.
-   */
+  /** Layout and the inspector use `TaskTitleActionsRow`. */
   taskTitleActions: {
     kind: "row",
     group: "sidebar",
@@ -208,7 +192,6 @@ export const LAYOUT_MEMBERS = {
     availableWhen: isDesktopLayoutRowAvailable,
     keywords: [
       ...TASK_TITLE_ACTION_IDS.map((id) => TASK_TITLE_ACTIONS[id].label),
-      "worker office",
       "pin",
       "task title",
       "buttons",
@@ -217,10 +200,54 @@ export const LAYOUT_MEMBERS = {
       "more",
     ],
   },
+  showWorkers: {
+    kind: "row",
+    group: "sidebar",
+    search: { anchor: "layout-show-workers" },
+    label: "Show workers in Bots",
+    description:
+      "Lists workers under the bot or thread that started them. A task's Bots menu can change it for that task.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "sidebar",
+      "workers",
+      "bots",
+      "threads",
+      "lists",
+      "started",
+      "bot or thread",
+      "task",
+      "bots menu",
+    ],
+  },
+  botsOrdering: {
+    kind: "row",
+    group: "sidebar",
+    search: { anchor: "layout-bots-ordering" },
+    label: "Bots ordering",
+    description:
+      "Sorts each task's Bots list. A task's Bots menu can change it for that task.",
+    availableWhen: alwaysAvailable,
+    keywords: [
+      "sidebar",
+      "bots",
+      "sort",
+      "sorts",
+      "task",
+      "bots list",
+      "bots menu",
+      "custom",
+      "last updated",
+      "date created",
+      "name",
+      "ascending",
+      "descending",
+    ],
+  },
   /**
    * The resource readings beside each agent and terminal row, drawn by
    * `ResourceReadingsRow` on both hosts. Whether rows print is this switch;
-   * which readings is the Resource monitor's Metrics choice (L-174).
+   * which readings is the Resource monitor's Metrics choice.
    */
   resourceReadings: {
     kind: "row",
@@ -238,6 +265,9 @@ export const LAYOUT_MEMBERS = {
       "processes",
       "agent rows",
       "terminals",
+      "choose metrics",
+      "chosen",
+      "resource monitor",
     ],
   },
   chat: {
@@ -281,10 +311,7 @@ export const LAYOUT_MEMBERS = {
     availableWhen: alwaysAvailable,
     keywords: ["bot", "messages", "unread", "bold"],
   },
-  /**
-   * Which unread messages make a task, a bot and the bot's tab stand out: a
-   * surface-level row, drawn by `HighlightUnreadRow` on both hosts.
-   */
+  /** Layout and the inspector use `HighlightUnreadRow`. */
   highlightUnread: {
     kind: "row",
     group: "agent",
@@ -317,7 +344,7 @@ export const LAYOUT_MEMBERS = {
   /**
    * The whole toolbar row's chrome - attach, access, model and microphone -
    * so a Composer row rather than a detail of the Model region it is stored
-   * on (C3). Drawn by `ToolbarStyleRow` on both hosts.
+   * on. Drawn by `ToolbarStyleRow` on both hosts.
    */
   toolbarStyle: {
     kind: "row",
@@ -349,11 +376,11 @@ export const LAYOUT_MEMBERS = {
    */
 
   /**
-   * The grammar's surface tier (L-51): it belongs to no region, and it decides
+   * The grammar's surface tier: it belongs to no region, and it decides
    * whether the strip exists at all in the phone layout, which withholds the
    * footer by default and draws the two readings as header icons instead. So
    * the switch exists wherever that layout is drawn - the installed app, and a
-   * browser tab below 768px - and it is the area's first row there (U1).
+   * browser tab below 768px - and it is the area's first row there.
    */
   mobileFooter: {
     kind: "row",
@@ -367,7 +394,7 @@ export const LAYOUT_MEMBERS = {
   /**
    * Last in Layout presets, and the only card with a tone: `Reset layout…`
    * puts every setting and the whole arrangement back, behind a confirm in
-   * both hosts (L-108 overturned).
+   * both hosts.
    */
   resetLayout: {
     kind: "group",

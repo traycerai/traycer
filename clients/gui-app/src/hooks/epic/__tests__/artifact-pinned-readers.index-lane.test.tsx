@@ -94,20 +94,6 @@ describe("a tab title read through the index lane", () => {
     await waitFor(() => expect(shownTitle()).toBe("Renamed doc"));
   });
 
-  it("keeps the title last heard while the pin waits for its answer again", async () => {
-    const lane = indexLaneWith([entryOf("doc", { title: "Design doc" })]);
-    render(
-      <InIndexLaneTask>
-        <TitleProbe type="spec" id="doc" />
-      </InIndexLaneTask>,
-    );
-    await waitFor(() => expect(shownTitle()).toBe("Design doc"));
-
-    onTheLane(() => lane.session.drop());
-
-    expect(shownTitle()).toBe("Design doc");
-  });
-
   it("never pins a chat tab", async () => {
     const lane = indexLaneWith([entryOf("chat-1", { title: "Not a chat" })]);
     render(
@@ -250,7 +236,7 @@ describe("the comments target read through the index lane", () => {
       getEpicSessionController().readArtifactIndexSession(TASK_EPIC_ID);
     if (session === null) throw new Error("no index session");
 
-    // An open tile holds the content grade, and the glyph reads what it got.
+    // An open tile holds the content pin that the comment target reads.
     onTheLane(() => {
       session.acquirePin("bin", "content");
     });

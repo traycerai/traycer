@@ -1,4 +1,7 @@
+import { warnUnconfirmedCreateSettings } from "@/lib/sandboxes/created-sandbox-payer";
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import type { EnvironmentCloud } from "@traycer-clients/shared/environment/environment-cloud";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type { ReactNode } from "react";
 import {
   useMutation,
@@ -43,6 +46,7 @@ import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-
 import type { HostRuntimeBinding } from "@/providers/host-runtime-provider";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { sandboxListReadBoundary } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxDefaultsLookup } from "@/hooks/sandboxes/use-sandbox-defaults";
@@ -75,6 +79,7 @@ import {
   shapeNotOfferedLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { createFailure } from "@/lib/sandboxes/staged-sandbox-run";
+import { readDefaultTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { finishPoolSandboxStart } from "@/lib/sandboxes/pool-sandbox-start";
 import {
@@ -103,6 +108,7 @@ import { useWindowsBridge } from "@/providers/windows-bridge-context";
 import {
   catalogueStateOf,
   newRowFacts,
+  newRowPayerLine,
   newRowPresentation,
   type NewRowFacts,
 } from "@/components/composer/new-sandbox-rows";
@@ -111,6 +117,8 @@ import {
 export interface ComposerSandboxPlacement {
   readonly epicId: string | null;
   readonly surfaceKey: string;
+  /** The account the chat it is for names, if that is a Traycer chat. */
+  readonly chatAccount: AccountContext | null;
   readonly place: (hostId: string) => void;
   readonly watchPlacement: HandoffOwnerWatch | null;
   readonly originatingChatHostId?: string;
@@ -206,6 +214,8 @@ function watchSandboxPlacement(
 interface PressGuard {
   readonly destination: PlacementWatch | null;
   readonly clientRequestId: string;
+  /** Who pays for a sandbox of the person's own. */
+  readonly account: AccountContext;
   readonly operation: EnvironmentCloud;
   /** The press's sign-in and account preferences are both still the live ones. */
   readonly current: () => boolean;
@@ -223,6 +233,7 @@ export function ComputerNeededActions(props: {
         <StartSandbox
           binding={binding}
           placement={placement}
+          chatAccount={placement?.chatAccount ?? null}
           size={props.compact ? "sm" : "default"}
           arrowSize={props.compact ? "icon-sm" : "icon"}
         />
@@ -288,8 +299,9 @@ function StartSandbox(props: {
   readonly arrowSize: "icon-sm" | "icon";
   readonly binding: HostRuntimeBinding<HostRpcRegistry>;
   readonly placement: ComposerSandboxPlacement | null;
+  readonly chatAccount: AccountContext | null;
 }): ReactNode {
-  const { binding, placement } = props;
+  const { binding, placement, chatAccount } = props;
   const windowId = useWindowsBridge()?.windowId;
   const surfaceKey = placement?.surfaceKey ?? "computer-needed";
   const epicId = placement?.epicId ?? null;
@@ -316,12 +328,15 @@ function StartSandbox(props: {
   const openTransport = useDurableStreamTransportFactory();
   const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
   const scope = useTaskSandboxScope(epicId);
+  const accountCredits = useAccountCredits(chatAccount);
   const rows = newRowFacts({
     user,
     teamBalanceMc,
     catalogue,
     defaults,
     scope,
+    accountCredits,
+    kept: null,
   });
   // Personal, or the team's own in a team's task.
   const primary = rows.at(0);
@@ -377,6 +392,7 @@ function StartSandbox(props: {
         environmentId,
         null,
         guard.clientRequestId,
+        configuration.kind === "personal" ? guard.account : undefined,
       );
       const result = await create
         .mutateAsync({
@@ -399,10 +415,17 @@ function StartSandbox(props: {
       refreshSandboxCreateLists(queryClient, directory, result);
       if (!current()) return;
       if (result.kind !== "ok") {
-        toast.error(createFailureLine(result, { configuration, shape }, offer));
+        toast.error(
+          createFailureLine(
+            result,
+            { credits: accountCredits(configuration, guard.account), shape },
+            offer,
+          ),
+        );
         return;
       }
 
+      warnUnconfirmedCreateSettings(request, result.accepted.sandbox);
       running.created(result.accepted.hostId);
       await finishPoolSandboxStart({
         accepted: result.accepted,
@@ -464,6 +487,8 @@ function StartSandbox(props: {
       catalogue: read.data,
       defaults,
       scope,
+      accountCredits,
+      kept: null,
     }).find(
       (candidate) => stageConfigurationKey(candidate.configuration) === key,
     );
@@ -479,6 +504,7 @@ function StartSandbox(props: {
     return startAfterRead(row, {
       destination,
       clientRequestId: uuidv4(),
+      account: chatAccount ?? readDefaultTraycerAccount(),
       operation,
       current: () =>
         operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime),
@@ -499,48 +525,63 @@ function StartSandbox(props: {
       onStart={(row) => void pressStart(row)}
     />
   );
-  if (placement === null) return primaryButton;
+  const payer =
+    primary === undefined || primary.uncreatable ? null : (
+      <span className="min-w-0 text-ui-xs wrap-anywhere text-muted-foreground">
+        {newRowPayerLine(primary)}
+      </span>
+    );
+  if (placement === null)
+    return (
+      <>
+        {primaryButton}
+        {payer}
+      </>
+    );
 
   return (
-    <div className="inline-flex">
-      {primaryButton}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <Button
-            type="button"
-            size={props.arrowSize}
-            className="rounded-l-none"
-            aria-label="Host: none selected"
-            disabled={pending || primary === undefined}
+    <>
+      <div className="inline-flex">
+        {primaryButton}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              type="button"
+              size={props.arrowSize}
+              className="rounded-l-none"
+              aria-label="Host: none selected"
+              disabled={pending || primary === undefined}
+            >
+              <ChevronDown aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="w-max min-w-0 max-w-[var(--radix-dropdown-menu-content-available-width)]"
           >
-            <ChevronDown aria-hidden />
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="w-max min-w-0 max-w-[var(--radix-dropdown-menu-content-available-width)]"
-        >
-          {rows.map((row) => {
-            const presentation = newRowPresentation(row, catalogueState);
-            return (
-              <DropdownMenuItem
-                key={presentation.configurationKey}
-                disabled={presentation.disabled}
-                onSelect={() => void pressStart(row)}
-              >
-                <Plus aria-hidden />
-                <span className="flex min-w-0 flex-col whitespace-normal">
-                  <span>{presentation.label}</span>
-                  <span className="text-ui-xs text-muted-foreground">
-                    {presentation.subLine}
+            {rows.map((row) => {
+              const presentation = newRowPresentation(row, catalogueState);
+              return (
+                <DropdownMenuItem
+                  key={presentation.configurationKey}
+                  disabled={presentation.disabled}
+                  onSelect={() => void pressStart(row)}
+                >
+                  <Plus aria-hidden />
+                  <span className="flex min-w-0 flex-col whitespace-normal">
+                    <span>{presentation.label}</span>
+                    <span className="text-ui-xs text-muted-foreground">
+                      {presentation.subLine}
+                    </span>
                   </span>
-                </span>
-              </DropdownMenuItem>
-            );
-          })}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </div>
+                </DropdownMenuItem>
+              );
+            })}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+      {payer}
+    </>
   );
 }
 
@@ -550,7 +591,7 @@ function refreshSandboxCreateLists(
   result: SandboxCreateFetchResult,
 ): void {
   void directory.refresh();
-  void queryClient.invalidateQueries({
+  void invalidateListAfterMutation(queryClient, {
     queryKey: authQueryKeys.registeredHostsAll(),
   });
   if (
@@ -566,21 +607,21 @@ function refreshSandboxCreateLists(
 function createFailureLine(
   result: Exclude<SandboxCreateFetchResult, { readonly kind: "ok" }>,
   row: {
-    readonly configuration: StageConfiguration;
+    /** Whose credits the create named; `null` for a team the app cannot name. */
+    readonly credits: StageConfiguration | null;
     readonly shape: StageShape;
   },
   catalogue: SandboxCatalogue,
 ): string {
-  const { configuration, shape } = row;
-  const teamName =
-    configuration.kind === "team" ? configuration.teamName : null;
+  const { credits, shape } = row;
+  const teamName = credits?.kind === "team" ? credits.teamName : null;
   const failure = createFailure(result, teamName);
   switch (failure.kind) {
     case "unverified":
       return COULDNT_VERIFY_BALANCE;
     case "credits":
       return sandboxCreditShortLine(
-        stageConfigurationCopy(configuration),
+        credits === null ? null : stageConfigurationCopy(credits),
         failure.creditSource ?? null,
         failure.shortfallMc,
         { waking: false, context: "sentence" },

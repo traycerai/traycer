@@ -1,5 +1,19 @@
+import {
+  toggleTerminalKeyBarModifier,
+  resetTerminalKeyBarLatchForTests,
+} from "@/lib/terminals/terminal-key-bar-latch";
 import { act, StrictMode, useState } from "react";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+  onTestFinished,
+} from "vitest";
+import { toast } from "sonner";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import {
   cleanup,
   fireEvent,
@@ -38,10 +52,7 @@ import {
 import type { ReactNode } from "react";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
 
-/**
- * Every link surface below reaches the external-link bridge mutation, which
- * needs a `QueryClientProvider` above it.
- */
+/** The external-link bridge mutation needs a QueryClientProvider. */
 function render(ui: ReactNode): RenderResult {
   return renderUi(ui, { wrapper: WithTestQueryClient });
 }
@@ -109,9 +120,7 @@ vi.mock("@xterm/xterm", () => ({
     rows = 24;
     options: Record<string, unknown>;
     readonly buffer = { active: { baseY: 0, length: 24 } };
-    // Real cell-width behaviour is covered in
-    // terminal-xterm-host-unicode-width.test.tsx against a real Terminal; here
-    // the addon just needs somewhere to register.
+    // terminal-xterm-host-unicode-width.test.tsx checks real cell widths.
     readonly unicode = { activeVersion: "6", register: vi.fn() };
     readonly textarea = document.createElement("textarea");
     readonly focus = vi.fn(() => this.textarea.focus());
@@ -336,10 +345,33 @@ function getSearchAddon(index: number): MockSearchAddonInstance {
   return addon;
 }
 
+function renderPlainHost(shouldFocusOnActivePane: boolean): void {
+  render(
+    <TerminalXtermHost
+      sessionId="test-session"
+      hostId="host-1"
+      tileKind="terminal"
+      instanceId="test-instance"
+      effectiveCols={80}
+      effectiveRows={24}
+      onUserInput={vi.fn()}
+      onContainerResize={vi.fn()}
+      onWriterReady={vi.fn()}
+      shouldFocusOnActivePane={shouldFocusOnActivePane}
+      registerImperativeFocus
+      findTargetId={null}
+      keepAlive={false}
+      chrome="padded"
+      onTerminalReady={null}
+    />,
+  );
+}
+
 describe("<TerminalXtermHost /> terminal find", () => {
   afterEach(() => {
     cleanup();
     resetTerminalFocusRegistryForTests();
+    resetTerminalKeyBarLatchForTests();
     __disposeAllXtermHostsForTests();
     resetNegotiatedManifests();
     vi.useRealTimers();
@@ -440,18 +472,13 @@ describe("<TerminalXtermHost /> terminal find", () => {
       </StrictMode>,
     );
 
-    // StrictMode mounts → unmounts → remounts synchronously. The unmount's
-    // disposal is deferred (a macrotask), so the remount's re-acquire cancels
-    // it and reclaims the SAME engine instead of building a fresh one. Eager
-    // disposal here is the blank-terminal-on-refresh bug: it throws away the
-    // engine that already rendered the one-shot host snapshot.
+    // StrictMode's synchronous remount must cancel macrotask disposal
+    // to keep the engine that rendered the one-shot host snapshot.
     expect(xtermMocks.terminals).toHaveLength(1);
     expect(() => vi.runOnlyPendingTimers()).not.toThrow();
     expect(xtermMocks.terminals[0].isDisposed()).toBe(false);
 
-    // A real unmount has no remount to cancel the deferred disposal, so the
-    // engine is torn down. The startup Viewport timer must still drain first
-    // without throwing.
+    // On final unmount the startup Viewport timer must drain before disposal.
     rendered.unmount();
     expect(() => vi.runAllTimers()).not.toThrow();
     expect(xtermMocks.terminals[0].isDisposed()).toBe(true);
@@ -490,8 +517,8 @@ describe("<TerminalXtermHost /> terminal find", () => {
     ).not.toThrow();
   });
 
-  it("clears the glyph atlas before refreshing when a hidden pane becomes visible", () => {
-    const hostProps = {
+  function terminalProps() {
+    return {
       sessionId: "test-session",
       hostId: "host-1",
       tileKind: "terminal",
@@ -508,14 +535,26 @@ describe("<TerminalXtermHost /> terminal find", () => {
       chrome: "padded",
       onTerminalReady: null,
     } as const;
+  }
 
+  it("applies this terminal's Ctrl latch to the next typed key only", () => {
+    const props = terminalProps();
+    render(<TerminalXtermHost {...props} />);
+    toggleTerminalKeyBarModifier(props.instanceId, "ctrl");
+    const { textarea } = xtermMocks.terminals[0];
+    fireEvent.keyDown(textarea, { key: "c" });
+    fireEvent.keyDown(textarea, { key: "c" });
+    expect(props.onUserInput.mock.calls).toEqual([["\x03"], ["c"]]);
+  });
+
+  it("clears the glyph atlas before refreshing when a hidden pane becomes visible", () => {
+    const hostProps = terminalProps();
     const rendered = render(
       <PaneVisibilityContext value={false}>
         <TerminalXtermHost {...hostProps} />
       </PaneVisibilityContext>,
     );
 
-    // Hidden on mount: the visible-pane repair must not have run yet.
     expect(xtermMocks.repaintLog).not.toContain("refresh");
 
     // Drop the mount-time atlas/theme churn so the assertion isolates the
@@ -530,22 +569,11 @@ describe("<TerminalXtermHost /> terminal find", () => {
       );
     });
 
-    // Two repaints, in this order. This host was born hidden and never held an
-    // addon, so the first refresh is the FIRST presentation loading one - not a
-    // restoration after disposal, which is covered in
-    // terminal-xterm-host-presentation.test.tsx. What this pins is the call
-    // ORDER of the two effects:
-    //   1. the presentation gate loads the canvas addon and repaints into it;
-    //   2. the reshow repair then clears the (possibly invalidated) glyph atlas
-    //      BEFORE forcing its own full repaint, so every cell re-rasterizes in
-    //      the current theme instead of painting from a stale/cleared atlas -
-    //      the blank-grid / default-color regression after returning from
-    //      `display:none`.
-    // Deliberately NOT evidence that the restore happens before paint: the
-    // presentation effect is declared ahead of the repair, so this sequence
-    // would hold even if it were passive. The layout-vs-passive claim is pinned
-    // by the ordering observer in the presentation suite, and first-frame
-    // pixels only by the live render check.
+    // First presentation loads the addon and refreshes. Reshow then
+    // clears the atlas before repainting to avoid stale glyphs after
+    // display:none. Call order alone cannot prove this ran before paint:
+    // the presentation suite checks layout timing and live rendering
+    // checks first-frame pixels.
     expect(xtermMocks.repaintLog).toEqual(["refresh", "clearAtlas", "refresh"]);
   });
 
@@ -602,11 +630,8 @@ describe("<TerminalXtermHost /> terminal find", () => {
       </>,
     );
 
-    // Both split members mount presented, so each one's presentation layout
-    // effect loads a canvas addon and repaints (the two leading refreshes, both
-    // before paint) and each one's passive reshow repair then clears its atlas
-    // and repaints again. Neither pane's presentation is suppressed by the
-    // other's - being unfocused is not being unpresented.
+    // An unfocused split is still presented. Both layout refreshes must
+    // precede the passive atlas repairs.
     expect(xtermMocks.repaintLog).toEqual([
       "refresh",
       "refresh",
@@ -1131,13 +1156,9 @@ describe("<TerminalXtermHost /> terminal find", () => {
   });
 
   it("never forwards xterm's OSC 10/11 colour reports as user input", async () => {
-    // The HOST is the single authority for colour queries (it answers with
-    // the session's spawn-time themeHint). A live query still reaches this
-    // client's xterm through the output stream and xterm generates a reply;
-    // forwarding it would race the host's answer with one reply per attached
-    // viewer, each reporting its own theme. Suppression is gated on the host
-    // actually having the responder (terminal.create@2.1+), so the test
-    // seeds the negotiated manifest a real handshake would have recorded.
+    // When the manifest shows terminal.create@2.1+, suppress live OSC
+    // 10/11 replies so viewers cannot race the host. It answers with
+    // the spawn-time themeHint or a dark fallback if none was supplied.
     recordNegotiatedHostManifest("host-1", {
       "terminal.create": { major: 2, minor: 1 },
     });
@@ -1179,22 +1200,18 @@ describe("<TerminalXtermHost /> terminal find", () => {
     getWriter()({ kind: "live", chunk: "\x1b]11;?\x07", onAckable: () => {} });
     expect(onUserInput).not.toHaveBeenCalled();
 
-    // Genuine input keeps flowing untouched.
     getWriter()({ kind: "live", chunk: "\x1b[6n", onAckable: () => {} });
     expect(onUserInput).toHaveBeenCalledWith("\x1b[16;39R");
 
-    // The filter matches only the report grammar xterm generates: an OSC
-    // 10/11 QUERY or colour-SET arriving as genuine user input (a paste)
-    // must reach the PTY untouched.
+    // Filter only generated OSC 10/11 reports during live parsing. Pasted
+    // queries and colour sets must pass through to the PTY.
     onUserInput.mockClear();
     xtermMocks.terminals[0].paste("\x1b]11;#112233\x07");
     expect(onUserInput).toHaveBeenCalledWith(
       "\x1b[200~\x1b]11;#112233\x07\x1b[201~",
     );
 
-    // Even a byte-exact colour REPORT pasted while the terminal is idle is
-    // user input, not a generated reply: replies only ever surface while a
-    // live output chunk is mid-parse, and the filter is gated on that window.
+    // A pasted report outside the live parse window is user input.
     onUserInput.mockClear();
     xtermMocks.terminals[0].paste("\x1b]11;rgb:1111/2222/3333\x07");
     expect(onUserInput).toHaveBeenCalledWith(
@@ -1203,10 +1220,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
   });
 
   it("keeps forwarding colour replies to a host without the OSC responder", async () => {
-    // A pre-terminal.create@2.1 host has no host-side answer for OSC 10/11.
-    // This viewer's xterm reply - late-query-only and per-viewer as it is -
-    // is the only answer a probing TUI gets there, so suppression must not
-    // engage.
+    // Before terminal.create@2.1 only the viewer answers OSC 10/11.
     recordNegotiatedHostManifest("host-1", {
       "terminal.create": { major: 2, minor: 0 },
     });
@@ -1250,13 +1264,9 @@ describe("<TerminalXtermHost /> terminal find", () => {
   });
 
   it("resets the buffer before replaying a reconnect snapshot", async () => {
-    // A transport reconnect re-sends a full snapshot into the same kept-alive
-    // engine that still holds pre-disconnect content. The engine must reset the
-    // buffer before replaying so the authoritative snapshot lands clean instead
-    // of colliding with the stale screen (the dropped-tail / lost-theme bug).
-    // We assert this indirectly: replaying identical content twice leaves the
-    // cursor in the SAME place only if the second snapshot reset first; without
-    // a reset the second snapshot would append and the cursor would advance.
+    // Reconnect must prepend RIS after prior output to avoid appending
+    // the snapshot to stale content. The mock reports a fixed cursor
+    // position, so matching replies alone cannot verify the reset.
     const inputReports: string[] = [];
     const onUserInput = vi.fn((data: string) => {
       inputReports.push(data);
@@ -1295,7 +1305,6 @@ describe("<TerminalXtermHost /> terminal find", () => {
       return writer;
     };
 
-    // First snapshot: prints content and ends with a cursor-position query.
     getWriter()({
       kind: "snapshot",
       chunk: "hello world\x1b[6n",
@@ -1307,8 +1316,6 @@ describe("<TerminalXtermHost /> terminal find", () => {
     const afterFirst = inputReports.at(-1);
     expect(afterFirst).toBeDefined();
 
-    // Reconnect: the SAME content replayed. With a reset the cursor lands in the
-    // same spot; without a reset it would append after the first copy.
     getWriter()({
       kind: "snapshot",
       chunk: "hello world\x1b[6n",
@@ -1323,10 +1330,8 @@ describe("<TerminalXtermHost /> terminal find", () => {
   });
 
   it("resets the buffer before replaying a reconnect snapshot given as Uint8Array (terminal.subscribe@1.2)", async () => {
-    // Same reset-before-replay guarantee as the string case above, but for a
-    // `@1.2` binary connection's `Uint8Array` snapshot chunk - exercises
-    // `prependResetEscape`'s byte-concatenation path against a real xterm
-    // engine instead of just checking the produced bytes in isolation.
+    // On reconnect after output, prepend [0x1b, 0x63] to the @1.2 snapshot.
+    // The mock's fixed live cursor reply cannot verify those bytes.
     const inputReports: string[] = [];
     const onUserInput = vi.fn((data: string) => {
       inputReports.push(data);
@@ -1378,9 +1383,6 @@ describe("<TerminalXtermHost /> terminal find", () => {
     const afterFirst = inputReports.at(-1);
     expect(afterFirst).toBeDefined();
 
-    // Reconnect: the SAME bytes replayed. With a correctly-prepended reset
-    // the cursor lands in the same spot; without one (or with corrupted
-    // reset bytes) it would append after the first copy or garble entirely.
     getWriter()({
       kind: "snapshot",
       chunk: snapshotBytes,
@@ -1739,6 +1741,130 @@ describe("<TerminalXtermHost /> terminal find", () => {
         );
       });
       expect(xtermMocks.terminals[0].focus).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([
+    {
+      shell: "the desktop app",
+      phone: false,
+      web: false,
+      touch: false,
+      focusCalls: 1,
+    },
+    {
+      shell: "the phone app",
+      phone: true,
+      web: false,
+      touch: false,
+      focusCalls: 0,
+    },
+    {
+      shell: "a phone's browser",
+      phone: false,
+      web: true,
+      touch: true,
+      focusCalls: 0,
+    },
+    {
+      shell: "the website with a mouse",
+      phone: false,
+      web: true,
+      touch: false,
+      focusCalls: 1,
+    },
+    {
+      shell: "a touch-screen desktop",
+      phone: false,
+      web: false,
+      touch: true,
+      focusCalls: 1,
+    },
+  ])(
+    "takes focus on pane activation in $shell unless a tap is needed",
+    ({ phone, web, touch, focusCalls }) => {
+      vi.useFakeTimers();
+      const real = window.matchMedia.bind(window);
+      vi.stubGlobal("matchMedia", (query: string) =>
+        query === "(pointer: coarse)"
+          ? { ...real(query), matches: touch }
+          : real(query),
+      );
+      setMobileApp(phone);
+      setWebApp(web);
+      onTestFinished(() => {
+        setMobileApp(false);
+        setWebApp(false);
+        vi.unstubAllGlobals();
+      });
+      renderPlainHost(true);
+
+      act(() => {
+        vi.runAllTimers();
+      });
+
+      expect(xtermMocks.terminals[0]?.focus).toHaveBeenCalledTimes(focusCalls);
+    },
+  );
+
+  it("says so on the website when a dropped file has no path", async () => {
+    setWebApp(true);
+    const error = vi.spyOn(toast, "error");
+    try {
+      renderPlainHost(false);
+      const dropTarget = screen.getByTestId(
+        "terminal-xterm-host",
+      ).parentElement;
+      if (dropTarget === null) {
+        throw new Error("Terminal drop target was not mounted");
+      }
+
+      fireEvent.drop(dropTarget, {
+        dataTransfer: {
+          types: ["Files"],
+          files: [new File(["notes"], "notes.md")],
+          items: [],
+          dropEffect: "copy",
+        },
+      });
+
+      await waitFor(() => {
+        expect(error).toHaveBeenCalledWith(
+          "Files can't be dropped into a terminal here. Attach them in the chat.",
+        );
+      });
+      expect(xtermMocks.terminals[0].paste).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      setWebApp(false);
+    }
+  });
+
+  it.each([
+    { web: true, leftToTheShell: true },
+    { web: false, leftToTheShell: false },
+  ])(
+    "lets a paste holding text and a file through on the website only (web: $web)",
+    ({ web, leftToTheShell }) => {
+      setWebApp(web);
+      try {
+        renderPlainHost(false);
+        const notPrevented = fireEvent.paste(
+          screen.getByTestId("terminal-xterm-host"),
+          {
+            clipboardData: {
+              types: ["Files", "text/plain"],
+              files: [new File(["notes"], "notes.md")],
+              items: [],
+              getData: (type: string) => (type === "text/plain" ? "hi" : ""),
+            },
+          },
+        );
+
+        expect(notPrevented).toBe(leftToTheShell);
+      } finally {
+        setWebApp(false);
+      }
     },
   );
 

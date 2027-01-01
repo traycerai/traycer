@@ -252,33 +252,13 @@ export interface SessionOpenPayload {
    * accident", because every capability here is a thing the HOST would
    * otherwise do TO a client that cannot handle it.
    *
-   * Deliberately `.optional()` rather than required, unlike `optionalRpc`
-   * above, and the difference is not inconsistency. Tolerating a missing
-   * `optionalRpc` would have moved a failure rather than removed one (a
-   * pre-split peer sends a MERGED manifest, so the floor check fails either
-   * way, just less honestly). Here absence is a complete, correct, and
-   * permanently-supported state: it is exactly the rc.1 client, and the host's
-   * whole response to it is to keep doing what it does today. There is no
-   * downstream check that a missing value would corrupt.
-   *
-   * An OPTIONAL PROPERTY rather than a required one holding `undefined`, and
-   * that distinction is load-bearing rather than stylistic. Zod's only shape
-   * that tolerates an ABSENT key is `.optional()`: a required key declared
-   * `z.array(z.string()).or(z.undefined())` still rejects `{}` outright
-   * (`expected nonoptional`), which would make every rc.1 client's `open` fail
-   * schema validation and take `UNAUTHORIZED: Malformed OPEN frame` — turning
-   * a purely additive capability into a fleet-wide break. Verified against
-   * zod 4 rather than assumed.
+   * Older clients omit capabilities. Use `.optional()` here because
+   * accepting `undefined` as a value on a required key still rejects an
+   * absent key as a malformed OPEN. `optionalRpc` remains required.
    */
   readonly capabilities?: readonly string[];
   /**
    * Who is connecting - see {@link ClientHandshakeIdentity}.
-   *
-   * `.optional()` for exactly the reason spelled out above `capabilities`,
-   * and it matters at least as much here: a required key holding `undefined`
-   * still fails zod's shape check, which would turn every pre-identity
-   * client's `open` into `UNAUTHORIZED: Malformed OPEN frame` - a fleet-wide
-   * break delivered by a purely additive field.
    *
    * The remote session gates ONCE, on this frame. Unary calls and streams
    * multiplexed inside it inherit that verdict rather than re-declaring
@@ -290,11 +270,6 @@ export interface SessionOpenPayload {
    * `bearer` - the mux copy of the local `/stream` open frame's field, with the
    * same contract: presence is the declaration that this peer speaks verdicts,
    * absence is a peer that predates the capability and is authorized in fact.
-   *
-   * `.optional()` for exactly the reason `capabilities` and `clientIdentity`
-   * above are: a required key holding `undefined` still fails zod's shape check,
-   * which would turn every rc.1 client's `open` into `UNAUTHORIZED: Malformed
-   * OPEN frame` - a fleet-wide break delivered by a purely additive field.
    *
    * The session gates ONCE on this frame and updates through
    * {@link MuxFrameType.CLOUD_VERDICT_UPDATE}; the unary calls and streams
@@ -333,12 +308,9 @@ export interface SessionOpenPayload {
  * absence would only move the failure: a pre-split peer sends its floor and
  * optional methods MERGED in `rpc`, so the floor check would then compare a
  * merged set against a floor set and fatal the session anyway - with a
- * confusing compat error instead of an honest "malformed frame". The mux is
- * unreleased, so no such peer exists; when it ships, a future frame-shape
- * change gets the same treatment this split did - evolve the shape while it
- * is still pre-release, or version the frame. See
- * `remote-session.test.ts` > "RemoteSession openAck without optionalRpc",
- * which pins the rejection.
+ * confusing compatibility error. Version breaking shape changes after
+ * release. See "RemoteSession openAck without optionalRpc" in
+ * `remote-session.test.ts`.
  */
 export interface SessionManifests {
   readonly rpc: ConnectionManifest;
@@ -674,21 +646,12 @@ export const SESSION_CAPABILITY_RESUME = "session.resume";
 export const SESSION_CAPABILITY_TUNNEL_STREAMS = "tunnel.streams";
 
 /**
- * The negotiated credit window, single-sourced here so the two peers cannot
- * drift by hand (the same reason `BULK_CHUNK_SIZE_BYTES` lives in
- * `chunking.ts` rather than in two hand-mirrored configs).
- *
- * WHY THE LEGACY WINDOW HAD TO GO. `sendData` on both peers is synchronous and
- * non-blocking and nothing anywhere reads `bufferedAmount`, so these credits
- * are the ONLY end-to-end backpressure in the whole path. At the legacy
- * 512 frames × 64 KiB the window is 32 MiB — larger than an entire epic
- * bootstrap — so the sender emits the whole body at its pacer rate with the
- * receiver's drain rate having no influence at all, and the bytes pile up in
- * the relay's client-bound socket buffer where NEITHER endpoint can see them.
- * 64 frames (4 MiB) is ~9× the bandwidth-delay product of the target bad link
- * (6 Mbps × 600 ms RTT ≈ 450 KB), so a healthy transfer is never throttled by
- * the window while a slow one is finally paced by the peer that is actually
- * slow.
+ * Both peers use credits for end-to-end backpressure. A synchronous
+ * `sendData` cannot tell how fast the receiver drains the relay. The
+ * legacy 512 × 64 KiB window (32 MiB) can queue a whole bootstrap there.
+ * The 64-frame window (4 MiB) lets the receiver pace transfers while
+ * covering about 9× the target bandwidth-delay product (6 Mbps × 600 ms
+ * ≈ 450 KB).
  *
  * THE FLOOR, AND WHY THE SHRINK IS CAPABILITY-GATED. A sender that runs out of
  * credits waits for a grant, and a receiver only grants once it has consumed a
@@ -758,12 +721,7 @@ export const PACED_INBOUND_CREDIT_GRANT_BATCH = 2;
  * What a peer that predates {@link SESSION_CAPABILITY_FINE_CREDITS} grants at,
  * and therefore the floor every LEGACY send window must clear.
  *
- * Kept as a named constant after both peers stopped using it, because it is
- * not dead: it is the batch every rc.1 client in the field still runs and will
- * keep running until its user updates - which for the tester who filed the
- * report that produced this work may be never. The negotiated window is not a
- * replacement for that population, only for peers that opt in, so the legacy
- * pairing has to stay auditable rather than becoming a number nobody can name.
+ * Keep the rc.1 batch size explicit for peers that have not opted in.
  */
 export const LEGACY_INBOUND_CREDIT_GRANT_BATCH = 256;
 
@@ -872,6 +830,11 @@ export function encodedSubscribeStreamId(bytes: Uint8Array): number | null {
   if (bytes.length < HEADER_LEN || bytes[1] !== MuxFrameType.SUBSCRIBE) {
     return null;
   }
+  return encodedStreamId(bytes);
+}
+
+/** Stream id from a complete, already encoded mux header. */
+export function encodedStreamId(bytes: Uint8Array): number {
   return new DataView(
     bytes.buffer,
     bytes.byteOffset,

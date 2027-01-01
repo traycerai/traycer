@@ -17,7 +17,6 @@ vi.mock("../../store/paths", () => ({
 
 const mocks = vi.hoisted(() => ({
   controllerCalls: [] as string[],
-  lockCalls: [] as Array<{ reason: string }>,
 }));
 
 vi.mock("../../service", async (importOriginal) => {
@@ -55,10 +54,9 @@ vi.mock("../../store/cli-lock", async (importOriginal) => {
   return {
     ...actual,
     withCliLock: async <T>(
-      opts: { reason: string },
+      _opts: { reason: string },
       fn: () => Promise<T>,
     ): Promise<T> => {
-      mocks.lockCalls.push({ reason: opts.reason });
       return fn();
     },
   };
@@ -87,7 +85,6 @@ async function freshHome(): Promise<string> {
 afterEach(async () => {
   homeRef.current = "";
   mocks.controllerCalls = [];
-  mocks.lockCalls = [];
   await Promise.all(
     roots.splice(0).map((root) => rm(root, { recursive: true, force: true })),
   );

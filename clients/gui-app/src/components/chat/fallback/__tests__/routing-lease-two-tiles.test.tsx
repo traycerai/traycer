@@ -34,20 +34,8 @@ import {
 } from "./fallback-fixtures";
 import { kit, resetKit } from "./routing-picker-kit";
 
-/**
- * B1 + B-RECONNECT, through the REAL session store and the REAL
- * `useFallbackChoiceLease` hook, against the routing chooser that replaced the
- * grace card's menu. `routing-destination-picker.test.tsx` mocks the lease
- * hook wholesale, so it cannot witness the seam this file is for: the
- * chooser's open/close/unmount/retire calls landing on the store's own
- * `fallbackHoldForChoice` / `fallbackReleaseChoice`, and the store's answer
- * (a token, a refusal, a retirement on reconnect) coming back as the
- * chooser's readiness. Only what has nothing to do with the lease is doubled:
- * the catalog and providers reads, the listing and the mutation transport.
- *
- * "Ready" here is what the chooser shows: the status line says the countdown
- * is paused, and stops saying it is pausing.
- */
+// Both tiles share a real session store and useFallbackChoiceLease so a
+// release from the wrong tile or a second release on unmount is visible.
 
 const EPIC_ID = "epic-two-tiles";
 const CHAT_ID = "chat-two-tiles";

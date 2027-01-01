@@ -29,7 +29,7 @@ export function useCourierPointerBubbles(): boolean {
 
 /**
  * A bubble action's button size, as its line places it: `icon-xs` (24px) in
- * the capsule at the bubble's right, `icon-sm-touch` (a 44px target) on a
+ * the pointer's capsule, `icon-sm-touch` (a 44px target) on a
  * touch screen.
  */
 export type CourierActionSize = "icon-xs" | "icon-sm-touch";

@@ -148,19 +148,9 @@ function countingProcessLiveness(verdictOf: () => ProcessLivenessVerdict): {
   };
 }
 
-/**
- * Regression guard for the 2026-07-14 incident (production desktop log,
- * first launch after a reinstall): bootstrap timed out with HOST_NOT_READY,
- * the host then published pid.json and became reachable 7s later - and the
- * snapshot stayed null for the rest of the session because the pid.json
- * watcher is edge-triggered on file WRITES while reachability is
- * time-varying. A single probe failure at the only watcher edge used to be
- * terminal ("Bound host is offline" on every chat until an app restart).
- *
- * The fix is the retry-until-reachable ladder in `reloadSnapshot`: whenever
- * pid metadata exists but its endpoint didn't answer, a backoff timer keeps
- * re-probing until the endpoint answers (or the metadata disappears).
- */
+// The endpoint can become reachable after the only pid.json write.
+// A failed probe at that watcher edge needs retries with backoff while
+// the host is busy, until it answers or disappears.
 describe("HostLifecycle reachability retry ladder", () => {
   it(
     "converges after the host outlives a failed probe at the only watcher " +
@@ -386,20 +376,9 @@ describe("HostLifecycle reachability retry ladder (predicate, no bootstrap)", ()
  */
 const realProcessKill = process.kill.bind(process);
 
-/**
- * `readIdentityVerdict`'s cache now checks
- * `probeProcessExistenceWithoutSpawn` before reusing a cached verdict, which
- * calls the REAL, unmocked `process.kill(pid, 0)` - unlike the liveness reader
- * above, which is a test seam. `PID_METADATA`'s pid (18841) names no process on
- * the machine running this suite, so without this spy every reload the tests
- * below expect to be served from cache instead forces a fresh read: the exact
- * fixture hazard the fix itself documents ("a pid the OS has handed to another
- * process reads `exists`... never stand in for [a full identity read]").
- * Spied here so that ONE fake pid reads as existing, exactly as it did before
- * the cache grew this guard, while every other pid still gets the real
- * syscall - so a genuinely dead pid used elsewhere in this file is still
- * reported dead.
- */
+// Cache reuse checks process.kill(pid, 0) outside the liveness stub.
+// Make only the synthetic pid appear present so genuinely dead pids
+// still fail the real syscall.
 function spyProcessKillExists(pid: number): () => void {
   const spy = vi
     .spyOn(process, "kill")
@@ -439,7 +418,6 @@ describe("HostLifecycle process-identity throttle", () => {
   ): Promise<{
     readonly lifecycle: HostLifecycle;
     readonly probeCalls: () => number;
-    readonly dir: string;
   }> {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     // PID_METADATA's pid names no real process on this machine - see
@@ -463,7 +441,7 @@ describe("HostLifecycle process-identity throttle", () => {
     cleanups.push(() => {
       void rm(dir, { recursive: true, force: true });
     });
-    return { lifecycle, probeCalls: () => probeCalls, dir };
+    return { lifecycle, probeCalls: () => probeCalls };
   }
 
   it("asks the OS about the published process at most once per window while the endpoint stays silent", async () => {
@@ -530,18 +508,9 @@ describe("HostLifecycle process-identity throttle", () => {
 });
 
 /**
- * The defect this whole file's throttle
- * exists to close: a cached `current` verdict used to be served for up to
- * 120s off nothing but its own age, so a host SIGKILLed with its `pid.json`
- * left behind - the file the fix's own comment cites - kept reading as
- * `busy` (reachable) for as long as the cache lived, and the health monitor
- * (`host-health-monitor.test.ts`) had the same shape of shield in two more
- * places. `readIdentityVerdict` now gates reuse on
- * `probeProcessExistenceWithoutSpawn` finding the SAME pid still there; these
- * pin the cache honoring a live pid, losing it the moment the pid dies
- * (the regression itself, reproduced directly against the cache rather
- * than inferred from a probe-call count), and losing it for an EPERM the
- * platform check can't turn into positive evidence either.
+ * Even within 120s, reusing a verdict requires positive evidence that
+ * the pid exists. Death or EPERM on Windows forces a fresh identity read
+ * because a stale pid.json can outlive the process.
  *
  * A dedicated pid.json (with a `processStartIdentity` field the stubbed
  * identity reader can match) is used here, rather than this file's shared
@@ -651,10 +620,6 @@ describe("HostLifecycle identity-verdict cache vs process existence", () => {
     livenessVerdict = "dead";
 
     await lifecycle.reloadSnapshotFromDisk();
-    // Before the fix, `probeProcessExistenceWithoutSpawn` did not gate reuse
-    // at all, so this second read was served the FIRST read's cached
-    // `current` verdict and the pid's death was never noticed - exactly the
-    // "reachable three times over 114s for a dead pid" finding.
     expect(identity.reads()).toBe(2);
     // `dead` folds to `absent` (`readPublishedHostPresence`), which publishes
     // no host at all - never `busy`, never anything that reads as alive for

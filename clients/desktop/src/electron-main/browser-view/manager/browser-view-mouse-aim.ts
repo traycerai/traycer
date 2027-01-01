@@ -14,6 +14,13 @@ export type MouseButton = NonNullable<MouseInputEvent["button"]>;
 /** Someone else is an agent or a remote viewer. */
 export type MouseSender = "person" | "other";
 
+// A corrected mouse event comes back from Chromium as a new event object.
+const originals = new WeakMap<object, MouseInputEvent>();
+
+export function originalMouseEvent(event: object): object {
+  return originals.get(event) ?? event;
+}
+
 /**
  * The page got the press as it was, or gets it if the window's own page says it
  * is this one's, or gets it after the change, or got it aimed from here, or
@@ -21,7 +28,6 @@ export type MouseSender = "person" | "other";
  */
 type PressOutcome = "passed" | "asked" | "held" | "sent" | "dropped";
 
-/** One press of the person's, until its release. */
 interface Press {
   outcome: PressOutcome;
   /** Its place among all that was heard: a time can be that of two events. */
@@ -34,7 +40,6 @@ interface Press {
   readonly answered: Promise<void>;
 }
 
-/** A press of the person's that went to the tab's own page. */
 interface PassedPress {
   readonly mouse: MouseInputEvent;
   readonly press: Press;
@@ -44,7 +49,6 @@ interface PassedPress {
   release: HeldMouse | null;
 }
 
-/** The person's press or release, on its way to the page from here. */
 interface HeldMouse {
   readonly mouse: MouseInputEvent;
   /** The press itself, or the one a release ends; null when none was seen. */
@@ -89,12 +93,9 @@ interface PagePlacement extends PageLayout {
 }
 
 /**
- * Keeps the person's press on what they see while the guest's box changes
- * scale or size. The box and the page change one after the other, and Chromium
- * places the mouse by the last frame the window drew, so for a moment a press
- * or a release carries the old placement's point. Such an event is stopped and
- * sent once at the point under the pointer. What the person presses or releases
- * while one is on its way waits behind it.
+ * When scale or size changes, the box and page update separately. Chromium
+ * uses the last composited frame, so intercept stale presses and releases and
+ * resend once under the pointer. Queue later presses and releases behind them.
  */
 export class BrowserViewMouseAim {
   private placed: PagePlacement = {
@@ -124,7 +125,7 @@ export class BrowserViewMouseAim {
   private expected: {
     readonly mouse: MouseInputEvent;
     readonly isInFrame: boolean;
-    readonly onHeard: () => void;
+    readonly onHeard: (echo: MouseInputEvent) => void;
   } | null = null;
 
   constructor(
@@ -168,11 +169,9 @@ export class BrowserViewMouseAim {
   }
 
   /**
-   * `hasLanded` when the page and its box have the new layout. A refused change
-   * does not end here: the one that brings the old layout back does. When that
-   * fails too, nothing says which layout the page has, and with no corner known
-   * no point can be told, so a press that was held is dropped, and later ones
-   * stay where Chromium puts them.
+   * Finish a refused change after rollback. If rollback fails or the corner is
+   * unknown, drop held input because the point is uncertain. Leave later
+   * events to Chromium when layout is lost.
    */
   endChange(hasLanded: boolean): void {
     this.isChanging = false;
@@ -223,13 +222,11 @@ export class BrowserViewMouseAim {
     this.isDelivering = false;
   }
 
-  /** The page's corner and squeeze, for telling where on the screen it is. */
   placement(): { readonly corner: Point; readonly squeeze: number } | null {
     const { corner, squeeze } = this.placed;
     return corner === null ? null : { corner, squeeze };
   }
 
-  /** Learns where the page is from an event that shows it. */
   locate(mouse: MouseInputEvent): void {
     if (this.isChanging || this.isStale(mouse) || this.mayBeInFrame()) return;
     this.previous = null;
@@ -266,7 +263,7 @@ export class BrowserViewMouseAim {
     )
       return false;
     this.expected = null;
-    onHeard();
+    onHeard(mouse);
     return true;
   }
 
@@ -341,11 +338,9 @@ export class BrowserViewMouseAim {
   }
 
   /**
-   * The tab's page got a press on an element that holds an embedded page, and
-   * has let nobody act on it. When it is the person's, the embedded page gets
-   * it, and then its release: one that page heard before had no press, and
-   * makes no click. One that a later press there has overtaken is dropped.
-   * False when no such press is known.
+   * When the guest page suppresses a press on an iframe, replay the person's
+   * press and release in the frame. An earlier release alone cannot click.
+   * Drop overtaken input and return false if no press matches.
    */
   takeMisrouted(button: MouseButton, pressedAt: number, point: Point): boolean {
     const passed = pressMadeAt(
@@ -533,7 +528,10 @@ export class BrowserViewMouseAim {
         this.expected = {
           mouse: aimed,
           isInFrame,
-          onHeard: () => heard.resolve(true),
+          onHeard: (echo) => {
+            originals.set(echo, mouse);
+            heard.resolve(true);
+          },
         };
         if (!isPress || press === null) return;
         press.outcome = "sent";

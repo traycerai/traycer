@@ -7,13 +7,9 @@ import type React from "react";
  */
 export type TreeNodeData = object;
 
-/**
- * Nested input format - what users pass as tree data.
- */
 export interface TreeNodeNested<T extends TreeNodeData = TreeNodeData> {
   /** Unique identifier for this node */
   id: string;
-  /** Custom user data */
   data: T;
   /** Whether this node can have children (shows expand affordance even when empty) */
   isGroup?: boolean;

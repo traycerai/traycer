@@ -28,7 +28,7 @@ export function useScopedConfigurationItemMutations(
   return useItemMutations("Couldn't save these settings.", putKey);
 }
 
-/** The same writes, for a page that says itself how a save went: no toast. */
+/** The page reports put errors itself. Deletes still show an error toast. */
 export function useConfigurationItemWrites() {
   return useItemMutations(
     null,

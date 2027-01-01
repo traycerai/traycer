@@ -20,27 +20,27 @@ import {
   hostInstallRecordPath as protocolHostInstallRecordPath,
   hostStagedDir as protocolHostStagedDir,
 } from "@traycer/protocol/config/installation";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { config } from "../../../config";
 import { sandboxHome } from "../../__tests__/sandbox-home";
-import { resolveDesktopStateFilePath } from "../../windows/desktop-state-store";
+import {
+  DesktopStateStore,
+  resolveDesktopStateFilePath,
+} from "../../windows/desktop-state-store";
 import {
   cliLockPath,
   cliSlotRootForEnvironment,
   getHostFsLayout,
 } from "../host-paths";
 
-const ENV_KEYS = [
-  "HOME",
-  "USERPROFILE",
-  "TRAYCER_DATA_DIR",
-  "DEV_DESKTOP_SLOT",
-];
+const ENV_KEYS = ["TRAYCER_DATA_DIR", "DEV_DESKTOP_SLOT"];
 const FIXTURE_ROOT_NAME = "Traycer Data ✓ データ";
 const ENVIRONMENTS = ["production", "staging", "dev"];
+const SOURCE_ENVIRONMENT = config.environment;
 
 const savedEnv = new Map<string, string | undefined>();
 const dirs: string[] = [];
+const restoreHomes: (() => void)[] = [];
 
 beforeEach(() => {
   for (const key of ENV_KEYS) savedEnv.set(key, process.env[key]);
@@ -54,6 +54,8 @@ afterEach(async () => {
     else process.env[key] = value;
   }
   savedEnv.clear();
+  for (const restore of restoreHomes.splice(0).reverse()) restore();
+  config.environment = SOURCE_ENVIRONMENT;
   await Promise.all(
     dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
   );
@@ -78,7 +80,7 @@ async function exists(path: string): Promise<boolean> {
 
 async function freshHome(): Promise<string> {
   const home = await fixtureDir();
-  sandboxHome(home);
+  restoreHomes.push(sandboxHome(home));
   return home;
 }
 
@@ -173,6 +175,68 @@ describe.skipIf(process.platform === "win32")(
       );
       expect(cliLockPath("dev")).toBe(
         join(root, "cli", "dev-runs", "my-slot", ".lock"),
+      );
+    });
+
+    it("puts a dev slot's window file in the folder its host uses", async () => {
+      process.env.DEV_DESKTOP_SLOT = "My Slot!";
+      const expectWindowFileIn = (hostRoot: string) => {
+        expect(getHostFsLayout("dev").rootDir).toBe(hostRoot);
+        expect(resolveDesktopStateFilePath()).toBe(
+          join(hostRoot, "desktop-windows.json"),
+        );
+      };
+
+      const home = await freshHome();
+      expectWindowFileIn(join(home, ".traycer", "host", "dev-runs", "my-slot"));
+      const { root } = await configuredHome();
+      expectWindowFileIn(join(root, "host", "dev-runs", "my-slot"));
+    });
+
+    it("reads a restarted slot's own windows after another slot ran", async () => {
+      await freshHome();
+      const logger = { warn: vi.fn(), error: vi.fn() };
+      const startSlot = async (slot: string) => {
+        process.env.DEV_DESKTOP_SLOT = slot;
+        const store = new DesktopStateStore({
+          filePath: resolveDesktopStateFilePath(),
+          logger,
+        });
+        await store.load();
+        return store;
+      };
+      const openTask = async (slot: string, activeRoute: string) => {
+        const store = await startSlot(slot);
+        await store.setWindowSnapshot("window-a", {
+          epicTabs: [],
+          activeTabId: null,
+          canvasByTabId: {},
+          landingDrafts: [],
+          activeLandingDraftId: null,
+          activeRoute,
+        });
+      };
+
+      await openTask("blue", "/epics/task-of-blue");
+      await openTask("green", "/epics/task-of-green");
+      const restarted = await startSlot("blue");
+
+      expect(restarted.getWindowSnapshots()["window-a"]?.activeRoute).toBe(
+        "/epics/task-of-blue",
+      );
+    });
+
+    it("does not move the production or staging window file for DEV_DESKTOP_SLOT", async () => {
+      const home = await freshHome();
+      process.env.DEV_DESKTOP_SLOT = "blue";
+
+      config.environment = "production";
+      expect(resolveDesktopStateFilePath()).toBe(
+        join(home, ".traycer", "desktop-windows.json"),
+      );
+      config.environment = "staging";
+      expect(resolveDesktopStateFilePath()).toBe(
+        join(home, ".traycer", "staging", "desktop-windows.json"),
       );
     });
 

@@ -76,10 +76,7 @@ function ResolvedPrRowOwnerHover(props: {
   // it would sit over the tile it just opened until the pointer happened to
   // leave the row.
   const [open, setOpen] = useState(false);
-  // Not `useCallback`: this file is compiler-managed, so hand-memoizing it is
-  // the redundancy `react-compiler-no-manual-memoization` names. The sibling
-  // `PrOwnerOverflow` still wraps its own `close` - pre-existing, not a
-  // precedent.
+  // The React compiler handles memoization here.
   const close = (): void => setOpen(false);
   // Every owner's node is gone. `usePresentPrOwners` explains why that outlives
   // the PR; here it means the same as no owners at all.

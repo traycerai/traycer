@@ -277,6 +277,12 @@ function fakeAdoptedContents(): WebContents {
   return new EventEmitter() as WebContents;
 }
 
+function popupPress(target: EventEmitter): void {
+  const press = { type: "mouseDown", button: "left", x: 1, y: 2 };
+  target.emit("before-mouse-event", { preventDefault: () => undefined }, press);
+  target.emit("input-event", {}, press);
+}
+
 // Drives a native popup the way Electron does: a fresh gesture on the opener,
 // the window-open handler, then the `createWindow` callback that adopts the
 // pre-created contents. Returns the popup window the manager tracked.
@@ -291,7 +297,7 @@ function openPopupThroughHandler(
     readonly disposition: string;
   },
 ): FakePopupWindow {
-  gestureTarget.emit("input-event", {}, { type: "mouseDown" });
+  popupPress(gestureTarget);
   const result = handler(details);
   if (result.action !== "allow") {
     throw new Error(`expected a popup allow, received ${result.action}`);
@@ -488,7 +494,6 @@ class FakeDebugger implements BrowserViewDebugger {
 }
 
 class FakeWebContents extends EventEmitter implements BrowserViewWebContents {
-  /** Each `setIgnoreMenuShortcuts` value, in order. */
   readonly menuShortcutsIgnored: boolean[] = [];
   setIgnoreMenuShortcuts(ignore: boolean): void {
     this.menuShortcutsIgnored.push(ignore);
@@ -5843,10 +5848,8 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toHaveLength(2);
   });
 
-  // Root cause C: guests had no navigation policy at all - `installNavigationGuard`
-  // covers the app shell only, so `file:`, `javascript:`, `data:` and the
-  // `traycer:` app scheme were reachable from a tile. Both doors are pinned:
-  // what this process is ASKED to navigate to, and what the page tries itself.
+  // `installNavigationGuard` covers only the shell. Test both control
+  // actions and page-initiated navigation in guests.
   it.each([
     ["javascript", "javascript:fetch('https://attacker.test')"],
     ["data", "data:text/html,<script>1</script>"],
@@ -6703,7 +6706,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
     ).toBe(true);
   });
 
-  // The cross-window ensure (OSS ticket 11, "Show here") RE-HOMES the tab: a
+  // A cross-window ensure ("Show here") re-homes the tab. A
   // renderer-owned guest cannot leave the window whose DOM mounted it, so the
   // old window's guest is closed and a fresh one is born in the new window
   // under a new registrationId. The status emission names window-2 from then
@@ -7240,10 +7243,7 @@ describe("BrowserViewManager native tab lifecycle", () => {
       seedStorageState: null,
       connectionId: null,
     });
-    // One SHARED session with a tab bound to each window - the regression
-    // this method exists to fix. The old code widened from one matching guest
-    // to that guest's whole session across every window, so closing window-1
-    // would have destroyed window-2's live tab of the same session too.
+    // The session spans two windows. Dispose only the closing window's tab.
     const sharedInWindow1 = await harness.manager.ensureTab("window-1", {
       hostId: "host-1",
       sessionId: "session-shared",
@@ -9409,7 +9409,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
         disposition: "new-window",
       });
     }
-    view.emit("input-event", {}, { type: "mouseDown" });
+    popupPress(view);
     const result = handler({
       url: "https://target.example/popup",
       frameName: "popup",
@@ -9441,11 +9441,11 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     if (popupHandler === null || popupHandler === undefined) {
       throw new Error("expected a popup window-open handler");
     }
-    // The policy is installed exactly once - one navigation tracker per popup.
-    expect(popup.webContents.listenerCount("did-navigate")).toBe(1);
+    // The policy is installed exactly once - one press listener per popup.
+    expect(popup.webContents.listenerCount("before-mouse-event")).toBe(1);
 
     // The popup can open a tile of its own, routed onto the opener's surface.
-    popup.webContents.emit("input-event", {}, { type: "mouseDown" });
+    popupPress(popup.webContents);
     expect(
       popupHandler({
         url: "https://target.example/tile",
@@ -9476,7 +9476,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     expect(nestedPopup.webContents.windowOpenHandler).toEqual(
       expect.any(Function),
     );
-    expect(nestedPopup.webContents.listenerCount("did-navigate")).toBe(1);
+    expect(nestedPopup.webContents.listenerCount("before-mouse-event")).toBe(1);
   });
 
   it("adopts the contents Electron pre-created and keeps options chrome-only", async () => {
@@ -9489,7 +9489,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
     );
     const handler = view.windowOpenHandler;
     if (handler === null) throw new Error("expected a window-open handler");
-    view.emit("input-event", {}, { type: "mouseDown" });
+    popupPress(view);
     const result = handler({
       url: "https://target.example/popup",
       frameName: "popup",
@@ -9541,7 +9541,7 @@ describe("BrowserViewManager in-page window.open (Decision #22)", () => {
       throw new Error("expected a popup window-open handler");
     }
     // ...then opens a RELATIVE target. It must resolve against the popup's
-    // current location, never the original tile's - the popup-of-popup fix.
+    // current location, never the original tile's.
     popupHandler({
       url: "/add-account",
       frameName: "_blank",
@@ -9992,9 +9992,7 @@ describe("BrowserViewManager renderer guest capability", () => {
     const releaseCheck = waitForPartitionReleaseCheck(partition);
     const retry = harness.manager.ensureTab("window-2", ensureInput);
     await releaseCheck;
-    // Reddens without the barrier: `ensureTab` mints the guest on the spot, so
-    // this has already grown by one and the new guest is holding the partition
-    // the clear is about to empty.
+    // Minting must wait until the partition clear completes.
     expect(harness.attachMints).toHaveLength(mintsBeforeRetry);
 
     // The gate is deliberately left in the map after it settles: the real
@@ -10076,8 +10074,7 @@ describe("BrowserViewManager renderer guest capability", () => {
     expect(harness.attachMints).toHaveLength(2);
 
     await harness.manager.releaseTab(first);
-    // Reddens without the deferral: the scan finds no surviving sibling and
-    // releases the partition the second guest is being born into.
+    // The unattached sibling still needs the partition.
     expect(harness.releasedIsolatedSessions).toEqual([]);
 
     attachHold.resolve();
@@ -10131,9 +10128,7 @@ describe("BrowserViewManager renderer guest capability", () => {
     await expect(third).rejects.toThrow("third window guest birth failed");
     await harness.until(() => harness.releasedIsolatedSessions.length === 1);
 
-    // Redden: with the obligation living in the replacement's own rejection
-    // handler, the third window's in-flight record made it return, and the
-    // partition was never released.
+    // The session still owes one release after the last replacement fails.
     expect(harness.releasedIsolatedSessions).toEqual([
       { profile: "isolated", sessionId: isolatedSession },
     ]);
@@ -10195,9 +10190,7 @@ describe("BrowserViewManager renderer guest capability", () => {
       "third window guest birth failed",
     );
 
-    // Redden: a debt owed per GUEST KEY asks only whether anything is still
-    // coming for tab 1, answers no, and clears the jar tab 2 is about to be
-    // born into - signing the session out mid-move.
+    // Release follows the session, so tab 2's pending move keeps the jar.
     expect(harness.releasedIsolatedSessions).toEqual([]);
 
     // Tab 2 arrives into the partition its predecessors held, and the session
@@ -10215,13 +10208,9 @@ describe("BrowserViewManager renderer guest capability", () => {
     ]);
   });
 
-  // The same ownership question one step earlier, and a PIN rather than a
-  // regression: a replacement that got as far as an entry and is then taken
-  // over by a third window keeps the partition today, because an entry exists
-  // under the guest key and the third ensure therefore re-homes it rather than
-  // superseding a cold mint. That is a property of `ensureTab`'s routing, not
-  // of the close, so it is worth holding still - the whole point of the move
-  // is that the session survives the handover however many windows join it.
+  // Once the replacement has a registry entry, a third window's ensureTab
+  // re-homes it instead of superseding a cold mint. The session must survive
+  // that handover.
   it("keeps an isolated session's partition when a replacement is taken over mid-birth", async () => {
     const harness = createHarness();
     const isolatedSession = "session-private";
@@ -10479,7 +10468,7 @@ describe("BrowserViewManager renderer guest capability", () => {
 });
 
 /**
- * The desktop half of "Show here" (OSS ticket 11). A renderer-owned guest is a
+ * The desktop half of "Show here". A renderer-owned guest is a
  * `<webview>` in ONE window's DOM, so a move cannot hand the WebContents over;
  * it closes the old window's guest and births a replacement in the new window
  * at the same tab identity, which the host's `"move"` create then navigates to
@@ -10801,8 +10790,6 @@ describe("reserved chords are matched against the guest's own window", () => {
       CHORD,
     );
 
-    // Redden: one shared table claims both; a seam naming a fixed window claims
-    // the wrong one of them.
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledTimes(1);
   });
@@ -11100,10 +11087,8 @@ describe("BrowserViewManager navigation attempts and failure settles", () => {
     expect(afterReload?.navigationAttempt).toBeGreaterThan(
       readyAttempt as number,
     );
-    // Settle the reload back to ready before the next action - a real caller
-    // never drives goBack while a reload is still in flight, and `setStatus`
-    // dedupes on (status, reason) alone, so a second `loading` set while
-    // still `loading` would otherwise emit nothing to assert on.
+    // Let the reload settle before goBack. setStatus suppresses repeated
+    // loading events with the same reason.
     view.emit("did-navigate", {}, "https://example.com/first", 200, "OK");
 
     view.canGoBackValue = true;

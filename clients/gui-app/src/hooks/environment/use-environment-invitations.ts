@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   onWritePress,
@@ -139,7 +140,7 @@ export function useEnvironmentInvitationAcceptMutation() {
   }): void => {
     if (captured.localHostId !== null)
       noteHostMembershipChanged(captured.localHostId);
-    void queryClient.invalidateQueries({
+    void invalidateListAfterMutation(queryClient, {
       queryKey: authQueryKeys.registeredHostsAll(),
     });
     void binding?.directory.refresh();

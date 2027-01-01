@@ -7,20 +7,11 @@ import type {
 import type { RefusalNoteCopy } from "./fallback-copy";
 
 /**
- * Which of its actions the failed-turn card draws, and the one record of what
- * a refusal took away - read by the card (`fallback-manual-rungs.tsx`) and by
- * the composer's banner predicate (`use-settled-routing-card-offers-switch.ts`).
+ * The failed-turn card and composer banner must agree on whether Switch is
+ * offered. A refused Retry can hide every button without changing
+ * lastFailedAttempt, so the banner needs the same refusal state.
  *
- * The refusal used to be the card's local state, which the banner could not
- * see: a bare Retry refused as `message_changed` removed every button on the
- * card, `lastFailedAttempt` stayed as it was, and the banner - held back
- * because the card "offered" a switch - never returned.
- * Two copies of the rule would disagree on exactly that frame, so there is one,
- * here, and both read it.
- *
- * In its own module rather than beside the card for the reason
- * `fallback-return-low-usage.ts` gives: a `.tsx` exporting non-components
- * breaks fast refresh.
+ * Keep non-component exports outside the card's .tsx for fast refresh.
  */
 
 export type ManualAction = "retry" | "switch" | "wait";
@@ -35,37 +26,24 @@ export interface FailedTurnRefusal {
 }
 
 /**
- * One entry per chat, in memory only, written by the card's bare Retry and
- * Wait answers (the picker's Switch answers in its own footer and withdraws
- * nothing here) and cleared by the next press.
+ * Retry and Wait share a refusal per chat until the next Retry or Wait
+ * press or the last card for that turn leaves. Switch answers in the
+ * picker footer without withdrawing card actions.
  *
  * ## Whose it is
  *
- * The CARDS', jointly: the same chat can be open in several tiles, and each
- * draws its own card for the same attempt from this one entry. So the entry
- * lives exactly as long as SOME card of its turn is mounted - each card holds
- * it ({@link useHoldFailedTurnRefusal}), and only the last to leave takes it
- * along. One card's leaving must not hand the others
- * back the buttons the host refused; and the last card's leaving must, so a
- * returning attempt never reappears under a stale refusal - which the card's
- * local state used to guarantee by being destroyed with it.
- *
- * Held per card INSTANCE, never per chat, for the reason `chat-tile.tsx` gives
- * its inline-edit image holder: a chat-keyed hold is one slot that every tile
- * of the chat shares, and the first tile to close releases it for all of them.
+ * Each tile holds its own card for the turn. Closing one must not restore
+ * refused buttons in other tiles, and closing the last must clear the refusal
+ * so it cannot reappear on return.
  */
 const failedTurnRefusals = create<{
   readonly byChat: ReadonlyMap<string, FailedTurnRefusal>;
 }>()(() => ({ byChat: new Map() }));
 
-/**
- * The mounted cards, per chat: each card's own token and the turn it holds.
- * Not reactive - nothing renders from it; it decides only who may write and
- * when the entry goes.
- */
+// Only lifetime and write eligibility depend on holders, so they need no
+// subscription.
 const holdersByChat = new Map<string, Map<object, string>>();
 
-/** The chat a refusal belongs to: the card's and the composer's shared key. */
 export interface FailedTurnChat {
   readonly hostId: string;
   readonly chatId: string;
@@ -75,7 +53,6 @@ function chatKey(chat: FailedTurnChat): string {
   return JSON.stringify([chat.hostId, chat.chatId]);
 }
 
-/** This chat's recorded refusal, whichever attempt it answered. */
 export function useFailedTurnRefusal(
   chat: FailedTurnChat,
 ): FailedTurnRefusal | null {
@@ -109,10 +86,8 @@ function writeRefusal(
 }
 
 /**
- * Records the refusal `turnId`'s attempt got, or clears it (`null`) - but
- * only while a card of that turn is mounted to show it. Answers whether it
- * did: `false` means no card is left to say it, and the caller speaks it
- * through the chat's announcer instead.
+ * False means no card holds the turn. The caller can then announce
+ * the refusal through the chat if there is a message.
  */
 export function recordFailedTurnRefusal(
   chat: FailedTurnChat,
@@ -126,20 +101,15 @@ export function recordFailedTurnRefusal(
 }
 
 /**
- * Holds this chat's refusal for `turnId` while the calling card is mounted,
- * and drops it when the LAST card of that turn leaves - never a newer turn's.
- *
- * A LAYOUT effect, for the reason `useFallbackOutcomeReporting` gives: an
- * answer is a microtask, and one landing between the commit that removed the
- * last card and a passive cleanup would be recorded into a card that is gone
- * and then dropped, spoken nowhere.
+ * Release only this turn's refusal when its last card leaves. Layout cleanup
+ * runs before a reply microtask can record a refusal on an unmounted card and
+ * silence the chat announcement.
  */
 export function useHoldFailedTurnRefusal(
   chat: FailedTurnChat,
   turnId: string,
 ): void {
-  // An identity per card instance - a fresh object, so two tiles never share
-  // a token, whichever React root each renders in.
+  // A fresh token keeps cards distinct even across React roots.
   const [holder] = useState(() => ({}));
   const key = chatKey(chat);
   useLayoutEffect(() => {
@@ -163,7 +133,6 @@ export function useHoldFailedTurnRefusal(
   }, [holder, key, turnId]);
 }
 
-/** The refusal that answered THIS attempt, or `null`. */
 export function refusalForAttempt(
   refusal: FailedTurnRefusal | null,
   attempt: LastFailedAttempt,
@@ -173,10 +142,6 @@ export function refusalForAttempt(
     : null;
 }
 
-/**
- * Which actions a refusal leaves standing.
- * No refusal yet leaves all of them.
- */
 export function refusalLeaves(
   refusal: RefusalNoteCopy | null,
 ): Readonly<Record<ManualAction, boolean>> {
@@ -193,11 +158,7 @@ export function refusalLeaves(
   }
 }
 
-/**
- * What the chooser seeds from: the failed tuple, else the chat's own
- * persisted settings. `null` when neither exists - there is then nothing to
- * stage a switch FROM, and the switch is not offered.
- */
+/** Without a failed tuple or persisted settings there is no switch source. */
 export function failedTurnSwitchSeed(
   attempt: LastFailedAttempt,
   chatSettings: ChatRunSettings | null,
@@ -206,10 +167,7 @@ export function failedTurnSwitchSeed(
 }
 
 /**
- * Whether the card draws "Switch to…" for this attempt: the host admitted it,
- * there is a tuple to switch from, and no refusal took it away. Drawn
- * DISABLED while a press is in flight or the stream reconnects - drawn all the
- * same, and those states end in a new attempt or a refusal, both read here.
+ * Switch still counts as offered while disabled during a press or reconnect.
  */
 export function failedTurnSwitchOffered(input: {
   readonly attempt: LastFailedAttempt;

@@ -1,22 +1,12 @@
 /**
  * One epic write command, dispatched on this session's unary requester.
  *
- * Extracted from `createOpenEpicStore` because after the relocation the two
- * ends of this call are on different threads: the command QUEUE is worker-side
- * (it is part of the runtime), and the requester is main-side (it is the
- * session's host binding). What crosses is `main/write-command`, and this is
- * what answers it.
- *
- * **The classification stays here, on main, and that is the whole reason the
- * call goes this direction.** An `Error` does not survive structured clone, so
- * the worker must receive the classifier's own union rather than a thrown
- * object it would have to reconstruct - see `RelayedWriteCommandFailureError`,
- * which carries a classified failure back INTO a throw so the queue's
- * `classifyFailure` contract is untouched.
- *
- * `intent.kind` is switched exhaustively with no default: an intent added to
- * `EpicWriteCommandIntent` without a dispatch here fails to compile rather
- * than silently resolving as if it had been sent.
+ * The worker queue sends `main/write-command` to the session's requester on
+ * main. Classify failures there because structured cloning can lose error
+ * details. Relay the classified result through
+ * `RelayedWriteCommandFailureError` to preserve the queue's `classifyFailure`
+ * contract. Keep the intent switch exhaustive so each new intent requires a
+ * dispatch case.
  */
 import type { HostRequester } from "@traycer-clients/shared/host-client/host-client";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
@@ -35,6 +25,7 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
+import { limitArtifactDeleteReplay } from "@/lib/artifacts/artifact-delete-replay";
 import type { HostRpcRegistry } from "@/lib/host";
 import type {
   EpicWriteCommandIntent,
@@ -60,6 +51,13 @@ export interface EpicWriteCommandDispatchOptions {
   readonly owner: string | null;
   /** Absent for every other write, which no index lane answers for. */
   readonly lane?: LaneWriteSend;
+  /** Whether a computer Delete still has standing to reach the transport. */
+  readonly canDispatchDelete?: (hasHandedOff: boolean) => boolean;
+  /** Stop waiting when the original computer Delete's reply window ends. */
+  readonly deleteReplyDeadline?: {
+    readonly signal: AbortSignal;
+    readonly onFirstHandoff: (remainingMs: () => number) => void;
+  };
 }
 
 /** What one attempt of a lane write asks of, and tells, its session. */
@@ -107,9 +105,10 @@ function fenceOn(lane: LaneWriteSend): StandingFence {
 function keyedRequest(
   requester: HostRequester<HostRpcRegistry>,
   commandId: string,
-  fence: StandingFence | null,
+  dispatchSignal: AbortSignal | undefined,
+  signal: AbortSignal | undefined,
 ): SendRequest {
-  if (fence === null) {
+  if (dispatchSignal === undefined && signal === undefined) {
     return (method, params) =>
       requester.requestWithIdempotencyKey(method, params, commandId);
   }
@@ -118,8 +117,8 @@ function keyedRequest(
       idempotencyKey: commandId,
       responseTimeoutMs: null,
       requiredHostMethodVersion: null,
-      signal: undefined,
-      dispatchSignal: fence.signal,
+      signal,
+      dispatchSignal,
     });
 }
 
@@ -159,24 +158,54 @@ export function dispatchEpicWriteCommand(
   ) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
-  const { lane } = options;
+  const { lane, canDispatchDelete, deleteReplyDeadline } = options;
+  let refusedUnsentDelete = false;
   const fence = lane === undefined ? null : fenceOn(lane);
+  const dispatchSignal =
+    hostId !== POOL_HOST_ID &&
+    intent.kind === "delete-artifact" &&
+    canDispatchDelete !== undefined
+      ? limitArtifactDeleteReplay(
+          fence?.signal ?? new AbortController().signal,
+          (hasHandedOff) => {
+            const allowed = canDispatchDelete(hasHandedOff);
+            if (!allowed && !hasHandedOff) refusedUnsentDelete = true;
+            return allowed;
+          },
+          deleteReplyDeadline?.onFirstHandoff,
+        )
+      : fence?.signal;
   return send(
     options.epicId,
-    keyedRequest(requester, commandId, fence),
+    keyedRequest(
+      requester,
+      commandId,
+      dispatchSignal,
+      deleteReplyDeadline?.signal,
+    ),
     intent,
   ).then(
-    (deleted) => (deleted === undefined ? { hostId } : { hostId, deleted }),
+    ({ deleted, updated, committedSeq }) => ({
+      hostId,
+      ...(deleted === undefined ? {} : { deleted }),
+      ...(hostId === POOL_HOST_ID &&
+      committedSeq !== null &&
+      updated !== false &&
+      deleted !== false
+        ? { committedSeq }
+        : {}),
+    }),
     (error: unknown) => {
       if (
-        lane !== undefined &&
-        fence?.hasStopped() === true &&
         error instanceof HostRequestAbortedError &&
         !mayHaveReachedHost(error)
       ) {
-        const standing = lane.standing();
-        // One that stands again since it was stopped waits for its next turn.
-        throw stoppedUnsent(standing === "send" ? "hold" : standing);
+        if (refusedUnsentDelete) throw stoppedUnsent("refuse");
+        if (lane !== undefined && fence?.hasStopped() === true) {
+          const standing = lane.standing();
+          // One that stands again since it was stopped waits for its next turn.
+          throw stoppedUnsent(standing === "send" ? "hold" : standing);
+        }
       }
       if (hostId === POOL_HOST_ID && error instanceof HostRpcError) {
         const outcome = hostWriteFailureOutcome(error, hostId);
@@ -212,41 +241,42 @@ export function dispatchEpicWriteCommand(
   );
 }
 
+type WriteAnswer = {
+  readonly committedSeq: number | null;
+  readonly deleted?: boolean;
+  readonly updated?: boolean;
+};
+
 async function send(
   epicId: string,
   request: SendRequest,
   intent: EpicWriteCommandIntent,
-): Promise<boolean | undefined> {
+): Promise<WriteAnswer> {
   switch (intent.kind) {
     case "rename-artifact":
-      await request("epic.renameArtifact", {
+      return request("epic.renameArtifact", {
         epicId,
         artifactId: intent.artifactId,
         title: intent.title,
       });
-      return;
-    case "delete-artifact": {
-      const receipt = await request("epic.deleteArtifact", {
+    case "delete-artifact":
+      return request("epic.deleteArtifact", {
         epicId,
         artifactId: intent.artifactId,
       });
-      return receipt.deleted;
-    }
     case "reparent-artifact":
-      await request("epic.reparentArtifact", {
+      return request("epic.reparentArtifact", {
         epicId,
         artifactId: intent.artifactId,
         newParentId: intent.parentId,
       });
-      return;
     case "update-artifact-status":
-      await request("epic.updateArtifactStatus", {
+      return request("epic.updateArtifactStatus", {
         epicId,
         artifactId: intent.artifactId,
         artifactType: intent.artifactType,
         status: intent.status,
       });
-      return;
     case "update-epic-title":
       await request("epic.updateTitle", {
         epicDelta: {
@@ -255,6 +285,6 @@ async function send(
           updatedAt: intent.updatedAt,
         },
       });
-      return;
+      return { committedSeq: null };
   }
 }

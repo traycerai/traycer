@@ -42,7 +42,6 @@ beforeEach(() => {
 /** Every page a test opened, closed after it so none keeps following. */
 const closers: (() => void)[] = [];
 
-/** The window the app is handed for its canvas page. */
 function stubWindowOpen() {
   const frame = document.createElement("iframe");
   document.body.append(frame);

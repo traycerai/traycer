@@ -137,7 +137,7 @@ describe("the macOS job's named test files", () => {
 });
 
 describe("the macOS job's filter", () => {
-  it("keeps everything the named test files import from outside this workspace", async () => {
+  it("keeps imports of the named tests and their Vitest setup from outside this workspace", async () => {
     // The exec-sync test runs its production code through these workers in a
     // real subprocess, so its import graph starts at them.
     const sharedWorkers = [
@@ -145,6 +145,11 @@ describe("the macOS job's filter", () => {
       "exec-sync-stderr-raw-control-worker.ts",
     ].map((worker) => path.join(SHARED_ROOT, "__tests__", "fixtures", worker));
     const closure = await importClosure([
+      "clients/desktop/vitest.config.ts",
+      "clients/desktop/vitest.config.packaging.ts",
+      "clients/desktop/vitest.setup.ts",
+      "scripts/test-worker-environment.ts",
+      "scripts/test-poll-lasts-its-test.ts",
       ...desktopFiles.map((file) => path.join(DESKTOP_ROOT, file)),
       sharedFile,
       ...sharedWorkers,
@@ -165,10 +170,18 @@ describe("the macOS job's filter", () => {
       "clients/desktop/package.json",
       "clients/desktop/scripts/prepack/inject-host-launch-agent.cjs",
       "clients/scripts/release-target-stamp.cjs",
-      "patches/app-builder-lib@26.15.3.patch",
+      "patches/app-builder-lib@26.18.1.patch",
       "package.json",
       "bun.lock",
       ".github/workflows/test.yml",
+    ];
+    expect(filterKeeps(paths)).toEqual(paths);
+  });
+
+  it("keeps the shared Vitest setup its two configs load", () => {
+    const paths = [
+      "scripts/vitest-run-temp.ts",
+      "scripts/vitest-cache-inputs.ts",
     ];
     expect(filterKeeps(paths)).toEqual(paths);
   });
@@ -179,6 +192,7 @@ describe("the macOS job's filter", () => {
         "clients/gui-app/src/app.tsx",
         "clients/mobile/package.json",
         "clients/traycer-cli/src/index.ts",
+        "scripts/test-home.test.ts",
         "protocol/src/host/rpc/registry.ts",
         "protocol/src/common/artifact-path.ts",
         "protocol/src/persistence/chat-transcript/read-range.ts",

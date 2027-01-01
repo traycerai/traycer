@@ -20,7 +20,7 @@ const home = vi.hoisted((): HomeRef => ({ path: null }));
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => home.path ?? actual.homedir() };
+  return { ...actual, homedir: () => home.path ?? actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 vi.mock("../../logger", async () =>
   (await import("./expired-host-token-seams")).loggerModule(),
@@ -71,7 +71,6 @@ describe("worktree delete with a mint authn never answers", () => {
     const firstOpenAfterMs = Date.now() - startedAt;
     // The one mint before the dial is the only request until the host first answers.
     const requestsBeforeAnswer = world.mint.requests.length;
-    // Measured at 10012 ms (worktree) and 10005 ms (unary) on c1-v2.
     // The mint is bounded at 10 s; nothing waits longer than that for it.
     expect(firstOpenAfterMs).toBeGreaterThanOrEqual(9_500);
     expect(firstOpenAfterMs).toBeLessThan(13_000);
@@ -86,8 +85,7 @@ describe("worktree delete with a mint authn never answers", () => {
       STORED_SIGN_IN,
     ]);
     expect(requestsBeforeAnswer).toBe(1);
-    // The host's typed `token_expired` refusal of the held token is answered
-    // with a fresh mint, as at 45829027: exactly one after the first answer.
+    // The host’s token_expired refusal triggers one fresh mint.
     expect(world.mint.requests).toHaveLength(2);
   }, 40_000);
 });

@@ -17,14 +17,9 @@ interface NullableFontSizeInputProps {
   readonly resetTooltip: string;
 }
 
-/**
- * `SettingsNumberInput`-style number field that additionally supports a
- * `null` "follow" state: the displayed value tracks `followValue` in muted
- * styling until the user ticks or types, which pins an explicit value
- * starting from what was displayed. A ghost reset button clears back to
- * `null`. Kept separate from `SettingsNumberInput` (non-nullable) so its two
- * existing call sites are untouched.
- */
+// Unlike SettingsNumberInput, null follows followValue in muted text.
+// Typing or stepping pins an explicit size from the displayed value.
+// Reset returns to following.
 export function NullableFontSizeInput(props: NullableFontSizeInputProps) {
   const { value, followValue, onChange, min, max, ariaLabel, resetTooltip } =
     props;

@@ -41,7 +41,6 @@ const TAB_ID = "tab-search-run";
 const spies = vi.hoisted(() => ({
   openTileIntoTargetGroup: vi.fn<(args: OpenTileIntoTargetGroupArgs) => void>(),
   toast: vi.fn<(message: string) => void>(),
-  // What the mocked mirror text search returns for the artifact source.
   results: [] as ReadonlyArray<WorkspaceSearchTextMatch>,
   hostClient: null as HostClient<import("@/lib/host").HostRpcRegistry> | null,
 }));
@@ -128,7 +127,6 @@ function artifactPath(
   };
 }
 
-/** Answers every `resolvePaths` request from `byPath`; an unlisted path is `notFound`. */
 function serve(byPath: ReadonlyMap<string, EpicIndexResolvedPath>): void {
   rig.questions.answer("resolvePaths", (request) => ({
     kind: "answer",

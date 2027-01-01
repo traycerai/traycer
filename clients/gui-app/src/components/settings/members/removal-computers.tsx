@@ -66,6 +66,7 @@ export function RemovalComputers(props: {
         <p>{removeComputersStay(props.teamName)}</p>
       )}
       <TeamComputerClaimDialog
+        follow={false}
         environmentId={props.environmentId}
         computer={
           claiming === null

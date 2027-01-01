@@ -51,8 +51,7 @@ import "@/index.css";
  * during a running turn does. Todo rides along as the "other" dock member, so
  * the queue is always read next to a surface that DOES fold into a pill in the
  * Compact preset; `__probeDock` adds or removes Files changed and Workers
- * beside it (staging round 4). `browser-tests/composer-queue-dock.spec.ts`
- * drives it.
+ * beside it. `browser-tests/composer-queue-dock.spec.ts` drives it.
  *
  * The composer's top spacing is the tile's OWN decision: this fixture feeds
  * `lowerSurfaceFrame` (the function `ChatLowerInteractionSurfaces` calls) the
@@ -96,7 +95,7 @@ interface ProbeWindow extends Window {
   __probeQueueAgentReplyFrom?: (text: string, displayName: string) => void;
   /** Empties the queue, agent replies included: those have no Delete. */
   __probeQueueClear?: () => void;
-  /** The row recipe every dock panel's one-line row is held to (L-171). */
+  /** The row recipe every dock panel's one-line row is held to. */
   __probeRowRecipe?: string;
   __probeReady?: boolean;
 }
@@ -158,7 +157,7 @@ export function ComposerQueueDockFixture(): ReactElement {
       setQueue((current) => ({ ...current, items: [] }));
     };
     // A reply another agent queued: the row that carries a provenance badge,
-    // which has to measure the same as a user's own one-line row (L-172).
+    // which has to measure the same as a user's own one-line row.
     probeWindow.__probeQueueAgentReply = (text) => {
       setQueue((current) => ({
         ...current,
@@ -223,6 +222,7 @@ export function ComposerQueueDockFixture(): ReactElement {
     backgroundHasContent: backgroundVisible,
     sandboxesHasContent: false,
     queueItemCount: queue.items.length,
+    queueFolded: chrome.queueRegion.folded,
   });
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas text-foreground">
@@ -244,6 +244,7 @@ export function ComposerQueueDockFixture(): ReactElement {
               folded={chrome.folded}
               dockOrder={chrome.dockOrder}
               hotspots={chrome.hotspots}
+              queueRegion={chrome.queueRegion}
               backgroundItems={[]}
               runningManagedCommandCount={0}
               heldManagedCommandCount={0}

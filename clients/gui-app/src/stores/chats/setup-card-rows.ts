@@ -31,10 +31,7 @@ import type { OpenChatEvent } from "@traycer/protocol/host/agent/gui/open-harnes
 
 /**
  * Chat-tile binding identity for the setup card. `epicId`/`ownerId`/`ownerKind`
- * are owned by the tile (not the events) - the old setup strip read them from
- * `chat-tile.tsx` props (`currentEpicId` / `node.id` / `"chat"`) and the deriver
- * takes them the same way so it can route the per-workspace retry mutation and
- * scope the terminal-liveness query.
+ * come from the tile to route workspace retries and scope liveness queries.
  */
 export interface SetupCardBinding {
   readonly epicId: string;
@@ -200,13 +197,8 @@ function collectSetupMembership(
  * Pure - no store, no React, no rendering. One row per setup *lifecycle*, in
  * chronological order, for the transcript merge.
  *
- * **The lifecycle WINDOWING is not here.** It moved to
- * `@traycer/protocol`'s `partitionSetupCardWindows`, because a setup card is a
- * transcript ROW: the host reserves an ordinal for it and must fold the same
- * events into the same number of windows. What stays here is the view model -
- * the card's rolled-up state, retry routing, terminal liveness - which the host
- * has no use for. That split is what let the windowing become shared code
- * without dragging component types into the protocol package.
+ * Share {@link partitionSetupCardWindows} to match host row ordinals.
+ * Keep component types out of the protocol by deriving the view model here.
  */
 export function buildSetupCardRows(
   events: ReadonlyArray<OpenChatEvent>,
@@ -303,9 +295,7 @@ interface AlignedSetupCardWindow {
  * wholly from events that arrived AFTER that, and the boundary closing it can
  * be one of them (`worktree.missing` is live-delivered and forms no window of
  * its own). So the published `null` is the STALER of the two accounts, and
- * letting it answer overrode the client's own partition with it: a re-bind
- * observed live was reattached to the historical identity, reusing its row id
- * and lifecycle flags, and the two lifecycles drew one card between them.
+ * trusting it could merge a live re-bind into a historical row.
  *
  * ## The slice can SUPPLY the missing bound, and that is better than inferring
  *
@@ -335,22 +325,13 @@ interface AlignedSetupCardWindow {
  * seam the costly direction is the other one, which re-attaches a new lifecycle
  * to a historical row.
  *
- * The comparison is host-stamped on BOTH sides, which is load-bearing because
- * this seam's previous defect was exactly a local stamp passing for a host one.
- * Verified rather than assumed: live events reach the window only through
- * `onEventAppended`, which seats `frame.event` - the host's persisted record,
- * `eventAppended` carrying a `chatEvent` on the wire - and the one other
- * `appendLiveRecords` caller passes `events: []`. No client-minted timestamp
- * can reach here.
+ * Both timestamps come from the host. Live events use frame.event, so
+ * the comparison does not mix host time with a local clock.
  *
  * ## Without it, the legacy inference stands
  *
- * A host predating `closedAt` omits it, and `precedingBucketEmpty` is what this
- * file did before: an empty preceding bucket reads as "the tail of that
- * window". That inference is genuinely ambiguous - a new lifecycle arriving
- * after a window whose events are ALL cold leaves the same empty bucket - and
- * it is retained only as skew behaviour for old hosts, never as a claim that it
- * is sound.
+ * With closedAt omitted or null and no observed boundary, an empty bucket
+ * suggests a tail but could also mean all preceding events are cold.
  */
 function belongsToPrecedingWindow(input: {
   readonly window: SetupCardWindow<OpenChatEvent>;
@@ -398,21 +379,12 @@ function observedBoundaryClosing(
 /**
  * Distribute one local window's events across the host windows it covers.
  *
- * Extracted from {@link alignToWholeLog} rather than inlined, because the two
- * are different questions - which host window a local one anchors at, and where
- * each of its events lands - and keeping them in one body put that function
- * over the complexity ceiling. Returns the FURTHEST host window reached, which
- * is where the caller's forward cursor resumes.
+ * Return the furthest host window reached so the cursor resumes after it.
  *
- * Each event goes to the last host window that had started by the time it was
- * stamped, never earlier than the anchor. A host window stamped in the SAME
- * millisecond as the anchor cannot take anything, and that guard is
- * load-bearing rather than defensive: without it the anchor's own earliest
- * event - the one whose timestamp IS the anchor - would shift to the sibling,
- * leaving the anchor with an empty bucket and drawing no card for it at all.
- * Two lifecycles a millisecond apart have no timestamp boundary to be split on,
- * so that pair stays merged exactly as it was before this alignment existed,
- * which is a degradation and not a loss.
+ * An explicit event owner takes precedence and sets the next anchor.
+ * Otherwise walk forward through windows started by the event timestamp.
+ * A start tied with the anchor requires an event strictly past the current
+ * window's close to advance, or the anchor could lose its first event.
  */
 function bucketWindowEvents(input: {
   readonly window: SetupCardWindow<OpenChatEvent>;
@@ -538,28 +510,9 @@ function alignToWholeLog(
     const exactMatch =
       cursor < wholeLog.length &&
       wholeLog[cursor].createdAt === window.createdAt;
-    // A local window that matches no host `createdAt` is one of two very
-    // different things, and treating both as "new" is what puts a card at the
-    // tail of the transcript.
-    //
-    // The subsequence argument above holds only while the slice contains the
-    // lifecycle's EARLIEST event. It need not: `onEventAppended` seats a live
-    // setup event in `liveEvents`, and `hydratedRecords` publishes it straight
-    // away, so a lifecycle whose opening events are still cold is partitioned
-    // locally from its LATER events alone - and stamps the window at their
-    // timestamp, which is past the host's.
-    //
-    // The two cases look identical in this function's INPUTS, so the
-    // discriminator is what the walk has already done: whether the host window
-    // just behind this one still has no events at all. A genuinely new
-    // lifecycle sits after a host window the slice DID supply (that is what
-    // moved the cursor past it), while a cold-opening tail sits after the very
-    // window it belongs to - which is empty precisely because its events are
-    // the ones that did not arrive. The cursor only moves forward, so an empty
-    // bucket here can no longer be filled by anything else.
-    //
-    // Not `hasCreatingEvent`: a lifecycle can legitimately open on
-    // `setup.running`, so its absence does not mean the opening is missing.
+    // A live event can precede hydration of its opening. Use the bounds
+    // and fallback in belongsToPrecedingWindow to distinguish a cold tail
+    // from a new lifecycle, which may start at setup.running without creating.
     const orphanAnchor =
       !exactMatch &&
       cursor > 0 &&
@@ -750,7 +703,6 @@ function deriveWorkspace(
   const state = setupWorkspaceState(groupEvents);
   return {
     workspacePath,
-    // The old strip labelled each pill with `workspaceFolderName`; fold that in.
     // The walk only admits events with a non-empty path, so the label is always
     // a real folder name (the card shows it as a secondary "· <folder>" detail).
     label: workspaceFolderName(workspacePath),

@@ -1,11 +1,4 @@
-/**
- * Dedicated tests for `provisional-session-snapshot.ts`'s major-1 pin (see
- * that file's header, "Why this file is pinned to record major 1"). A
- * dedicated file rather than growing `provisional-boot-session.test.ts`,
- * which drives the snapshot only through `AuthService`/`AuthService.start()`
- * and never calls `writeProvisionalSessionSnapshot`/
- * `readProvisionalSessionSnapshot` directly.
- */
+// Provisional snapshots pin the stored record to major 1.
 import { describe, expect, it } from "vitest";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { createAppleAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -74,11 +67,8 @@ describe("provisional session snapshot - pinned to record major 1", () => {
       "user-apple",
     );
     expect(read).not.toBeNull();
-    // Upgraded back to a latest-major value (identity upgrade from 1.0), so
-    // this is the same shape a live major-2 validation produces - but the
-    // downgrade already lost the APPLE distinction, so it reads back EMAIL,
-    // not APPLE. That loss is the file's documented, accepted tradeoff, not
-    // a bug this test is pinning.
+    // Major 1 cannot represent APPLE. Upgrading preserves the EMAIL
+    // substitution made on downgrade.
     expect(read?.user.providerType).toBe("EMAIL");
     expect(read?.user.id).toBe("user-apple");
   });

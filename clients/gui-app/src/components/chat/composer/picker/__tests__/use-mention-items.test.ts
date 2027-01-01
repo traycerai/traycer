@@ -387,6 +387,7 @@ describe("mentionNoMatchDismissVerdict", () => {
     terminalError: null,
     githubErrored: false,
     membersErrored: false,
+    teamBotsErrored: false,
     referenceQuery: false,
   };
 
@@ -396,10 +397,7 @@ describe("mentionNoMatchDismissVerdict", () => {
 
   it("holds the menu open when a requested GitHub catalog read failed", () => {
     // A rejected cache-only read carries no rows and no scope, so zero
-    // matches proves nothing - the PR/issue source never answered. Before the
-    // GitHub error was folded in beside the other sources', retries
-    // exhausting flipped `loading` false and the picker dismissed over rows
-    // it never saw.
+    // matches proves nothing. The PR/issue source never answered.
     expect(
       mentionNoMatchDismissVerdict({
         ...settledNoMatch,
@@ -408,9 +406,6 @@ describe("mentionNoMatchDismissVerdict", () => {
     ).toBe(false);
   });
 
-  // Without this the whole `referenceQuery` input can be deleted from the
-  // verdict call and every other case in this suite stays green - the fixture
-  // only ever sets it false, so nothing measures the exemption it exists for.
   it("holds the menu open for a reference-shaped query that matched nothing", () => {
     expect(
       mentionNoMatchDismissVerdict({
@@ -541,11 +536,7 @@ function browserSessionsState(
 }
 
 describe("browserTabMentionEntriesFromSessions", () => {
-  // The picker used to see exactly ONE coordinator (the canvas host's) and
-  // dropped its rows whenever that host was not the chat's - so a tab on
-  // another host vanished from the menu entirely. Cross-host mentions
-  // invert that: every host's tabs surface, and the chat's OWN
-  // host is the only one whose tabs come back drivable.
+  // Show tabs across hosts. A chat can drive only tabs on its own host.
   it("marks tabs on the chat's own host as drivable (contextOnly: false)", () => {
     const sessions = browserSessionsState({
       hostId: "chat-host",
@@ -565,9 +556,7 @@ describe("browserTabMentionEntriesFromSessions", () => {
   it("resolves each coordinator's host label once, tolerating an unresolved host", () => {
     // The picker's label lookup is a real directory read; the tests around it
     // hand `hostLabel` in pre-resolved, so nothing else pins the mapping.
-    // Mutation: labelling by the coordinator KEY instead of `state.hostId`, or
-    // dropping the null-host arm and calling the resolver with `""` - both
-    // hand every row the wrong host's name.
+    // Resolve by state.hostId and skip lookup until the host is known.
     const named = browserSessionsState({
       hostId: "canvas-host",
       items: [browserSession({ sessionId: "s1", hostId: "canvas-host" })],

@@ -80,6 +80,8 @@ import {
   hostEffectiveSettingsReadUpgradeV10ToV11,
   hostEffectiveSettingsReadV10,
   hostEffectiveSettingsReadV11,
+  hostEffectiveSettingsReadV12,
+  hostEffectiveSettingsReadUpgradeV11ToV12,
 } from "@traycer/protocol/host/environment/effective-settings-contracts";
 import {
   environmentConfigurationSpriteSheetsAddV10,
@@ -101,11 +103,7 @@ export const environmentReviewRecordV10 = defineRpcContract({
 });
 
 /**
- * The environments redesign's new methods: the move and stopping sharing
- * (`move-contracts.ts`), a configuration's settings and history through the
- * server pool (`configuration-contracts.ts`), member management
- * (`contracts.ts`) and the retrospective sheet's held-entry choice and record. Each a NEW
- * name at `@1.0`, off `RELEASED_FLOOR_METHOD_NAMES` with
+ * These optional methods are outside `RELEASED_FLOOR_METHOD_NAMES` with
  * `degrade: { kind: "unsupported" }`, so a host that predates one leaves it
  * out of its optional manifest and the GUI meets `E_HOST_UNSUPPORTED`. Its own
  * family, beside `ENVIRONMENT_RPC_METHODS`, to keep each registry literal under
@@ -762,7 +760,7 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
   "host.effectiveSettings.read": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 1,
+      latestMinor: 2,
       versions: {
         0: {
           contract: hostEffectiveSettingsReadV10,
@@ -771,6 +769,10 @@ export const ENVIRONMENT_REDESIGN_RPC_METHODS = {
         1: {
           contract: hostEffectiveSettingsReadV11,
           upgradeFromPreviousVersion: hostEffectiveSettingsReadUpgradeV10ToV11,
+        },
+        2: {
+          contract: hostEffectiveSettingsReadV12,
+          upgradeFromPreviousVersion: hostEffectiveSettingsReadUpgradeV11ToV12,
         },
       },
       downgradePathsFromLatest: {},

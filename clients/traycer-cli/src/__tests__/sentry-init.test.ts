@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { listSpooledCrashReports } from "@traycer/protocol/config/crash-report-spool";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { NodeOptions } from "@sentry/node";
@@ -14,6 +16,7 @@ import {
 import { dataLocationRecordPath } from "@traycer/protocol/config/data-root";
 import type { ClientSentryEvent } from "@traycer-clients/shared/platform/sentry-scrub";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { LOCAL_CLI_VERSION } from "../cli-version";
 import { config } from "../config";
 import type { Environment } from "../runner/environment";
 import { hostHomeDir } from "../store/paths";
@@ -29,7 +32,7 @@ interface CapturedInitOptions {
   ) => ClientSentryEvent | null;
   transport?: NodeOptions["transport"];
   tracesSampleRate?: number;
-  profilesSampleRate?: number;
+  profileSessionSampleRate?: number;
 }
 
 const captured: CapturedInitOptions[] = [];
@@ -159,6 +162,18 @@ afterEach(() => {
 });
 
 describe("CLI Sentry init", () => {
+  it("tags a local build and leaves release discovery alone outside npm", async () => {
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+    vi.stubEnv("TRAYCER_CLI_DISTRIBUTION", undefined);
+    vi.stubEnv("TRAYCER_CLI_VERSION", undefined);
+    await import("../sentry");
+
+    expect(captured[0]).toMatchObject({
+      initialScope: { tags: { cli_version: LOCAL_CLI_VERSION } },
+    });
+    expect(captured[0]).not.toHaveProperty("release");
+  });
+
   it("scrubs home-folder names from the events it uploads", async () => {
     vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
     await import("../sentry");
@@ -273,7 +288,7 @@ describe("CLI Sentry init", () => {
 
       expect(captured).toHaveLength(1);
       expect(captured[0]?.tracesSampleRate).toBe(0);
-      expect(captured[0]?.profilesSampleRate).toBe(0);
+      expect(captured[0]?.profileSessionSampleRate).toBeUndefined();
       const spool = await import("@traycer/protocol/config/crash-report-spool");
       sentry.selectSandboxReportSpool(config.environment);
       await sendThroughCapturedTransport();
@@ -367,8 +382,15 @@ describe("CLI Sentry init", () => {
     const repeated = "a".repeat(32);
 
     try {
-      client.captureEvent({ event_id: repeated, message: "first" });
-      client.captureEvent({ event_id: repeated, message: "second" });
+      expect(
+        client.getClient()?.getIntegrationByName("Modules"),
+      ).toBeUndefined();
+      expect(
+        client.getClient()?.getIntegrationByName("Dedupe"),
+      ).toBeUndefined();
+      for (let i = 0; i < 2; i++) {
+        client.captureEvent({ event_id: repeated, message: "same failure" });
+      }
       await client.flush(5_000);
     } finally {
       await client.close(2_000);
@@ -396,3 +418,40 @@ describe("CLI Sentry init", () => {
     expect(new Set(ids).size).toBe(2);
   });
 });
+
+it.each(["ENOSPC", "EIO"])(
+  "filters unhandled %s rejections through the SDK listener",
+  async (code) => {
+    const dir = join(osHome.dir, "rejections", code);
+    const child = spawnSync(
+      "bun",
+      [
+        "-e",
+        `
+    import "./sentry";
+    import { spoolSentryEnvelopesTo } from "./sentry-transport";
+    spoolSentryEnvelopesTo(process.env.TEST_SPOOL);
+    void Promise.reject(Object.assign(new Error("write failed"), { code: process.env.TEST_CODE }));
+  `,
+      ],
+      {
+        cwd: dirname(import.meta.dirname),
+        timeout: 15000,
+        env: {
+          ...process.env,
+          HOME: osHome.dir, // home-use HOME child isolated CLI worker
+          USERPROFILE: osHome.dir, // home-use USERPROFILE child isolated CLI worker
+          TRAYCER_SANDBOX: "1",
+          TRAYCER_CLI_SENTRY_DSN: "https://public@sentry.invalid/1",
+          TEST_SPOOL: dir,
+          TEST_CODE: code,
+        },
+      },
+    );
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(1);
+    expect(await listSpooledCrashReports(dir, Date.now())).toHaveLength(
+      code === "ENOSPC" ? 0 : 1,
+    );
+  },
+);

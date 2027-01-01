@@ -175,9 +175,8 @@ export function failedOnPress<T>(
 }
 
 /**
- * One leg on its press: `run` is sent only while the press's sign-in is
- * current ({@link sendOnPress}), and a failure once it ended is that press's
- * ({@link failedOnPress}), in `pageText`.
+ * Send only under the press's sign-in. If it has ended when the write
+ * fails, report the failure for that press using `pageText`.
  */
 export function onWritePress<T>(
   press: WritePress,

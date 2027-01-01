@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
+import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   COMMAND_AUTO_RETRY_WINDOW_MS,
   createCommandQueue,
@@ -290,79 +291,99 @@ describe("readWriteCommandIntent", () => {
       expect(read).not.toHaveProperty("lane");
     });
 
-    it("sends the host the artifact's request only, whatever lane the intent carries", async () => {
-      const messenger = new MockHostMessenger<typeof hostRpcRegistry>({
-        registry: hostRpcRegistry,
-        requestId: () => "lane-request",
-        handlers: {
-          "epic.renameArtifact": () => ({ updated: true }),
-          "epic.reparentArtifact": () => ({ updated: true }),
-          "epic.updateArtifactStatus": () => ({ updated: true }),
-        },
-      });
-      const queryClient = new QueryClient();
-      const spine = new HostClient<typeof hostRpcRegistry>({
-        registry: hostRpcRegistry,
-        invalidator: createHostQueryInvalidator(queryClient),
-        findHostById: (id) => (id === POOL_HOST_ID ? POOL_ENTRY : null),
-        messenger,
-      });
-      try {
-        spine.setRequestContext(
-          createRequestContextFixture({
-            origin: "renderer",
-            bearerToken: "token-owner",
-            identity: {
-              userId: AUTHENTICATED_USER_FIXTURE_ID,
-              username: "owner",
-              providerHandle: null,
-            },
-          }),
-        );
-        const requester = spine.createRequesterForHostId(POOL_HOST_ID);
-        const intents = [
-          readWriteCommandIntent(rename(LANE)),
-          readWriteCommandIntent(move("parent-1", [link("parent-1", null)])),
-          readWriteCommandIntent({
-            kind: "update-artifact-status",
-            artifactId: "artifact-1",
-            artifactType: "ticket",
-            status: 2,
-            lane: LANE,
-          }),
-        ];
-        for (const [index, intent] of intents.entries()) {
-          if (intent === null) throw new Error("expected a readable intent");
-          await dispatchEpicWriteCommand(
+    it.each([POOL_HOST_ID, mockLocalHostEntry.hostId])(
+      "sends only the artifact request to %s and carries durable cloud receipts",
+      async (hostId) => {
+        const messenger = new MockHostMessenger<typeof hostRpcRegistry>({
+          registry: hostRpcRegistry,
+          requestId: () => "lane-request",
+          handlers: {
+            "epic.renameArtifact": () => ({
+              updated: true,
+              committedSeq: hostId === POOL_HOST_ID ? 12 : null,
+            }),
+            "epic.reparentArtifact": () => ({
+              updated: true,
+              committedSeq: null,
+            }),
+            "epic.updateArtifactStatus": () => ({
+              updated: true,
+              committedSeq: null,
+            }),
+          },
+        });
+        const queryClient = new QueryClient();
+        const spine = new HostClient<typeof hostRpcRegistry>({
+          registry: hostRpcRegistry,
+          invalidator: createHostQueryInvalidator(queryClient),
+          findHostById: (id) => {
+            if (id === POOL_HOST_ID) return POOL_ENTRY;
+            return id === mockLocalHostEntry.hostId ? mockLocalHostEntry : null;
+          },
+          messenger,
+        });
+        try {
+          spine.setRequestContext(
+            createRequestContextFixture({
+              origin: "renderer",
+              bearerToken: "token-owner",
+              identity: {
+                userId: AUTHENTICATED_USER_FIXTURE_ID,
+                username: "owner",
+                providerHandle: null,
+              },
+            }),
+          );
+          const requester = spine.createRequesterForHostId(hostId);
+          const intents = [
+            readWriteCommandIntent(rename(LANE)),
+            readWriteCommandIntent(move("parent-1", [link("parent-1", null)])),
+            readWriteCommandIntent({
+              kind: "update-artifact-status",
+              artifactId: "artifact-1",
+              artifactType: "ticket",
+              status: 2,
+              lane: LANE,
+            }),
+          ];
+          for (const [index, intent] of intents.entries()) {
+            if (intent === null) throw new Error("expected a readable intent");
+            const receipt = await dispatchEpicWriteCommand(
+              {
+                epicId: "epic-1",
+                requester: () => requester,
+                owner: AUTHENTICATED_USER_FIXTURE_ID,
+              },
+              `command-${index}`,
+              intent,
+            );
+            expect(receipt).toEqual(
+              index === 0 && hostId === POOL_HOST_ID
+                ? { hostId, committedSeq: 12 }
+                : { hostId },
+            );
+          }
+
+          expect(messenger.calls.map((call) => call.params)).toEqual([
+            { epicId: "epic-1", artifactId: "artifact-1", title: "New" },
             {
               epicId: "epic-1",
-              requester: () => requester,
-              owner: AUTHENTICATED_USER_FIXTURE_ID,
+              artifactId: "artifact-1",
+              newParentId: "parent-1",
             },
-            `command-${index}`,
-            intent,
-          );
+            {
+              epicId: "epic-1",
+              artifactId: "artifact-1",
+              artifactType: "ticket",
+              status: 2,
+            },
+          ]);
+        } finally {
+          spine.dispose();
+          queryClient.clear();
         }
-
-        expect(messenger.calls.map((call) => call.params)).toEqual([
-          { epicId: "epic-1", artifactId: "artifact-1", title: "New" },
-          {
-            epicId: "epic-1",
-            artifactId: "artifact-1",
-            newParentId: "parent-1",
-          },
-          {
-            epicId: "epic-1",
-            artifactId: "artifact-1",
-            artifactType: "ticket",
-            status: 2,
-          },
-        ]);
-      } finally {
-        spine.dispose();
-        queryClient.clear();
-      }
-    });
+      },
+    );
   });
 });
 

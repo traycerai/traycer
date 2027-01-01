@@ -9,7 +9,6 @@
     "build:web": "vite build --config vite.config.ts",
     "build:web:staging": "TRAYCER_MOBILE_ENV=staging vite build --config vite.config.ts",
     "dev:web": "vite --config vite.config.ts",
-    "dev:web:bundled": "bun scripts/dev-web-bundled.ts",
     "dev:ios": "bun scripts/dev-ios.ts",
     "dev:ios:device": "bun scripts/dev-ios-device.ts",
     "sync:ios": "bun run build:web && bun x cap sync ios",
@@ -28,27 +27,27 @@
     "test:watch": "vitest --config vitest.config.ts"
   },
   "dependencies": {
-    "@capacitor/android": "8.4.3",
-    "@capacitor/app": "8.1.1",
-    "@capacitor/app-launcher": "8.0.1",
-    "@capacitor/barcode-scanner": "3.1.3",
-    "@capacitor/core": "8.4.3",
-    "@capacitor/device": "8.0.0",
-    "@capacitor/filesystem": "8.1.3",
-    "@capacitor/ios": "8.4.3",
-    "@capacitor/keyboard": "8.0.5",
-    "@capacitor/network": "8.0.1",
-    "@capacitor/push-notifications": "8.1.2",
-    "@capacitor/share": "8.0.1",
+    "@capacitor/android": "9.2.1",
+    "@capacitor/app": "9.0.3",
+    "@capacitor/app-launcher": "9.0.3",
+    "@capacitor/barcode-scanner": "4.1.0",
+    "@capacitor/core": "9.2.1",
+    "@capacitor/device": "9.0.3",
+    "@capacitor/filesystem": "9.0.0",
+    "@capacitor/ios": "9.2.1",
+    "@capacitor/keyboard": "9.0.0",
+    "@capacitor/network": "9.0.3",
+    "@capacitor/push-notifications": "9.0.3",
+    "@capacitor/share": "9.0.3",
     "@sentry/browser": "catalog:",
     "@sentry/core": "catalog:",
-    "capacitor-native-settings": "8.2.0",
-    "capacitor-secure-storage-plugin": "0.13.0",
+    "capacitor-native-settings": "9.0.0",
+    "capacitor-secure-storage-plugin": "0.15.0",
     "react": "catalog:",
     "react-dom": "catalog:"
   },
   "devDependencies": {
-    "@capacitor/cli": "8.4.3",
+    "@capacitor/cli": "9.2.1",
     "@rolldown/plugin-babel": "catalog:",
     "@sentry/vite-plugin": "catalog:",
     "@tailwindcss/vite": "catalog:",
@@ -66,6 +65,11 @@
     "vitest": "catalog:"
   },
   "nx": {
+    "targets": {
+      "test": {
+        "cache": false
+      }
+    },
     "implicitDependencies": [
       "@traycer/protocol",
       "@traycer-clients/shared",

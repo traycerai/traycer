@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as sonner from "sonner";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 
@@ -667,7 +667,15 @@ describe("StopSharingSession over the real remote session", () => {
       null,
     );
 
-    await screen.findByTestId("personal-leave-accounts");
+    const accounts = await screen.findByTestId("personal-leave-accounts");
+    expect(
+      Array.from(accounts.querySelectorAll("li"), (row) => row.dataset.testid),
+    ).toEqual([
+      "personal-leave-claude-code-home",
+      "personal-leave-claude-code-read-only",
+      "personal-leave-codex-other-work",
+      "personal-leave-codex-work",
+    ]);
     expect(guidanceParagraphs()).toEqual([GUIDANCE]);
     expect(screen.queryByText(new RegExp(CUT_GUIDANCE_SENTENCE))).toBeNull();
     expect(screen.getByText("Keeps working. No sign-in needed.")).toBeTruthy();
@@ -861,6 +869,10 @@ describe("StopSharingSession over the real remote session", () => {
       major: 1,
       minor: 1,
     });
+    // The first relay redial waits up to a second, the whole `waitFor` limit:
+    // pin the spread to 0.
+    const firstRedialSpread = vi.spyOn(Math, "random").mockReturnValue(0);
+    onTestFinished(() => firstRedialSpread.mockRestore());
     harness.relay.dropCurrentConnection();
     await vi.waitFor(() => expect(harness.relay.openBearers).toHaveLength(2));
     await vi.waitFor(() => expect(harness.session.isReady()).toBe(true));

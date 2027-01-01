@@ -60,7 +60,7 @@ interface CanvasAround {
   readonly inPage: CommentedInPage;
 }
 
-type InPlace = Pick<CommentedPlace, "pressed" | "asPressed">;
+type InPlace = Pick<CommentedPlace, "pressed" | "asPressed" | "isCutOff">;
 
 /**
  * What was pressed, where its page has it now. The press goes along with its
@@ -87,6 +87,7 @@ function pressedBox(
       width: rect.width * wider,
       height: rect.height * higher,
     },
+    isCutOff: to.isCutOff,
   };
 }
 

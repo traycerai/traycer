@@ -17,21 +17,10 @@ import {
  * Collect **top-level** `key = value` pairs from `launchctl print` output.
  * First occurrence wins; nested `=>` env lines excluded (macos.ts:465-490).
  *
- * Depth is enforced, not assumed. Real `launchctl print` indents top-level
- * fields with exactly one tab and everything inside a `{ … }` block with two
- * or more, so the anchor is `^\t?` — at most one leading tab. The previous
- * `^\s*` anchor matched any depth and harvested `port` / `active` / `managed`
- * / `reset` / `hide` / `watching` out of the `endpoints = { … }` block
- * (30 fields from one real print). First-occurrence-wins hid that today, but
- * `classifyLabelOwnership` reads `fields.get("path")`, and an
- * SMAppService-submitted job need not carry a top-level `path` while nested
- * descriptors can — a nested `path` would then become both the reported
- * `LabelOwnership.path` and the input to `isSmAppServiceLaunchAgentPath`.
- *
- * Block-opening lines (`arguments = {`) are pairs syntactically but not
- * semantically: they announce a nested section rather than carry a value, and
- * admitting them mapped container keys to the literal `"{"`. They are
- * dropped, which is what makes the docstring above true.
+ * launchctl indents top-level fields with one tab and nested fields with
+ * two or more. Accept at most one tab so a nested `path` cannot determine
+ * ownership when an SMAppService job omits its top-level path.
+ * Drop block openers such as `arguments = {` because they have no value.
  *
  * Value capture uses `.+?` so a bare `key=` with no characters after `=`
  * fails the match entirely (same as today's CLI). A whitespace-only value
@@ -52,9 +41,6 @@ export function parseLaunchctlPrintFields(
     if (key === undefined || rawValue === undefined) {
       continue;
     }
-    // Trim so whitespace-only values are treated as empty (the guard below
-    // is intentionally live — without trim, `.+?` would keep a single
-    // trailing space and the empty check would never fire).
     const value = rawValue.trim();
     if (value.length === 0) {
       continue;
@@ -153,12 +139,8 @@ export function classifyLabelOwnership(
  * 	}
  * ```
  *
- * Harvesting only `"quoted"` tokens returned `null` for **every real job**,
- * and a `null` here does not fail loudly — it silently reduces launchd-derived
- * attestation to label matching alone, which is precisely what `identity.ts`'s
- * header and the annex's eviction rule forbid. Arguments are one per line, and
- * an argument may legally contain spaces (the real Traycer agent's program
- * path does), so the line is the token: no whitespace splitting.
+ * Missing bare arguments can leave only the label for attestation. Keep
+ * each line intact because a program path can contain spaces.
  *
  * Surrounding double quotes are stripped when present so a quoted generation
  * still reads correctly, and the leading `program arguments = {` spelling is
@@ -211,18 +193,9 @@ function stripSurroundingQuotes(value: string): string {
 }
 
 /**
- * LWCR **mismatch** markers — annex §1.1 (corrected).
- *
- * Exactly one token, and it is the only one that means anything is wrong.
- * `has LWCR` was in this list and is the *healthy* state: launchd prints it in
- * `properties` for any job with a Lightweight Code Requirement attached, which
- * is the normal state of a code-signed SMAppService agent. The live Traycer
- * agent on a working install prints
- * `properties = partial import | runatload | resolve program | has LWCR`.
- * Treating that as wedge evidence made the steady-state plan for a healthy
- * macOS install `transition-to-fallback` — provision a raw fallback and boot
- * out the agent. The bare substring `"lwcr"` was worse still: it matched any
- * path or argument containing those four letters.
+ * `has LWCR` is normal for a signed SMAppService agent. Treating it as
+ * a mismatch could evict a healthy agent and trigger raw fallback. A bare
+ * `lwcr` substring can also occur in a path or argument.
  *
  * Adding a token here requires live `launchctl print` bytes showing it on a
  * job that is actually wedged — never inference from the string's wording.
@@ -245,6 +218,111 @@ export function parseLaunchdRunState(raw: string): LaunchdRunState {
     runs: evidenceNumber(fields, ["runs"]),
     lwcr: parseLwcrEvidence(raw),
   };
+}
+
+/** A plist path proves registration only. Removal needs positive evidence
+ * that launchd has no process to interrupt, including during a respawn. */
+export function launchdJobRemovalState(
+  fields: ReadonlyMap<string, string>,
+  raw: string,
+  target: string,
+): "idle" | "scheduled" | "unknown" {
+  const state = fields.get("state")?.toLowerCase();
+  const jobState = fields.get("job state")?.toLowerCase();
+  const pid = fields.get("pid");
+  if (pid !== undefined && pid !== "0") return "unknown";
+  const states = [state, jobState].filter((value) => value !== undefined);
+  const scheduled = states.includes("spawn scheduled");
+  const failed = states.some((value) => /^spawn ?failed$/.test(value));
+  const requiresReport = failed || scheduled || states.length === 2;
+  if (states.length === 0 && pid !== "0") return "unknown";
+  if (
+    states.some(
+      (value) =>
+        !/^(?:spawn ?failed|spawn scheduled|not running|exited)$/.test(value) &&
+        !(value === "waiting" && jobState === undefined),
+    )
+  )
+    return "unknown";
+
+  // The advisory parser keeps the first nonempty value. For removal inspect
+  // the original top-level keys too, including those after nested blocks.
+  const lines = raw.trim().split("\n");
+  if (requiresReport || lines[0]?.trim().endsWith(" = {")) {
+    if (
+      lines.shift()?.trim() !== target + " = {" ||
+      lines.pop()?.trim() !== "}"
+    )
+      return "unknown";
+  }
+  let depth = 0;
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const text = line.trim();
+    if (text === "}") {
+      if (--depth < 0) return "unknown";
+      continue;
+    }
+    const key = text.split("=", 1)[0]?.trim().toLowerCase();
+    if (
+      depth === 0 &&
+      key &&
+      /pending|requested launch|launch request/.test(key)
+    )
+      return "unknown";
+    const evidence =
+      key &&
+      [
+        "state",
+        "job state",
+        "pid",
+        "path",
+        "active count",
+        "type",
+        "managed_by",
+      ].includes(key);
+    if (/=\s*\{$/.test(text)) {
+      if (depth === 0 && evidence) return "unknown";
+      depth++;
+      continue;
+    }
+    if (depth !== 0 || !evidence) continue;
+    if (seen.has(key) || !fields.has(key)) return "unknown";
+    seen.add(key);
+    if ((key === "pid" || key === "active count") && fields.get(key) !== "0")
+      return "unknown";
+  }
+  if (
+    depth !== 0 ||
+    (state !== undefined && !seen.has("state")) ||
+    (jobState !== undefined && !seen.has("job state")) ||
+    (pid !== undefined && !seen.has("pid"))
+  )
+    return "unknown";
+  if (!requiresReport) return "idle";
+
+  // A scheduled launch still blocks removal. Only a complete report for
+  // the requested job can justify suggesting service removal.
+  const label = target.split("/").at(-1);
+  const path = fields.get("path");
+  if (!seen.has("path") || !path) return "unknown";
+  if (/^\(submitted by smd\.[1-9]\d*\)$/.test(path)) {
+    if (
+      fields.get("type") !== SERVICE_MANAGEMENT_JOB_TYPE ||
+      fields.get("managed_by") !== SERVICE_MANAGEMENT_MANAGED_BY ||
+      fields.get("active count") !== "0" ||
+      !seen.has("managed_by") ||
+      !seen.has("type") ||
+      !seen.has("active count")
+    )
+      return "unknown";
+  } else if (
+    !path.startsWith("/") ||
+    !path.endsWith("/Library/LaunchAgents/" + label + ".plist")
+  ) {
+    return "unknown";
+  }
+  return scheduled ? "scheduled" : "idle";
 }
 
 function evidenceString(
@@ -341,6 +419,31 @@ export function classifyLaunchctlPrintResult(
     ownership,
     runState,
   };
+}
+
+/**
+ * Parse a complete `launchctl print-disabled` listing into label -> disabled.
+ * `null` when any part of it is not understood: a label missing from the
+ * listing means "enabled" only when the whole listing was read.
+ */
+export function parseLaunchctlDisabledServices(
+  output: string,
+): ReadonlyMap<string, boolean> | null {
+  const body = /^disabled services\s*=\s*\{([\s\S]*)\}$/u.exec(
+    output.trim(),
+  )?.[1];
+  if (body === undefined) return null;
+  const entries = new Map<string, boolean>();
+  for (const line of body.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = /^"([^"]+)"\s*=>\s*(disabled|enabled|true|false)$/u.exec(
+      line.trim(),
+    );
+    const key = entry?.[1];
+    if (entry === null || key === undefined || entries.has(key)) return null;
+    entries.set(key, entry[2] === "disabled" || entry[2] === "true");
+  }
+  return entries;
 }
 
 /**

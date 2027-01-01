@@ -5,14 +5,8 @@ import {
   snapshotVideoFrameIntoPeekCache,
 } from "@/lib/browser-view/sessions/peek-frame-cache";
 
-/**
- * `snapshotVideoFrameIntoPeekCache` guards. jsdom has no real
- * canvas 2D backend, so `getContext`/`toDataURL` are stubbed the same way
- * `image-preview-clipboard.test.ts` stubs them - what this file pins is the
- * GUARD logic and the cache write/key, not the actual JPEG encode of a real
- * decoded video frame, which only a live pass through a real `<video>` can
- * verify (see the report for what remains live-verify-only).
- */
+// jsdom lacks a real 2D canvas. Stubs verify guards and cache writes,
+// but JPEG encoding needs a decoded frame from a live video.
 
 function fakeVideo(width: number, height: number): HTMLVideoElement {
   const video = document.createElement("video");

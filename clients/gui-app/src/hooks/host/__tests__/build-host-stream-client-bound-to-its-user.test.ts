@@ -980,7 +980,6 @@ describe("buildHostStreamClient for a local host", () => {
       WsStreamClient.prototype,
       "subscribeForCapabilityDiscovery",
     );
-    let discoverySubscribeCount = 0;
     const isHostStreamClient = (
       candidate: unknown,
     ): candidate is WsStreamClient<HostStreamRpcRegistry> =>
@@ -999,7 +998,6 @@ describe("buildHostStreamClient for a local host", () => {
         requiredSchemaVersion: SchemaVersion | null,
         observer: StreamDiscoveryObserver,
       ): IStreamSession => {
-        discoverySubscribeCount += 1;
         discoveryObserverCaptured.resolve(observer);
         const context: unknown = discoverySubscribeSpy.mock.contexts.at(-1);
         if (!isHostStreamClient(context)) {
@@ -1095,7 +1093,7 @@ describe("buildHostStreamClient for a local host", () => {
       muxStream = client.subscribe("epic.subscribe", {
         epicId: "epic-after-late-discovery-ack",
       });
-      expect(discoverySubscribeCount).toBe(1);
+      expect(discoverySubscribeSpy).toHaveBeenCalledTimes(1);
       const muxSocket = await muxSocketCreated;
       await openMuxAndWaitForSubscription(muxSocket);
       expect(muxSocket.sentBinary).toHaveLength(2);
@@ -2632,7 +2630,6 @@ describe("buildHostStreamClient for a local host", () => {
         ),
       ).toEqual([
         expect.objectContaining({
-          type: MuxFrameType.CLOUD_VERDICT_UPDATE,
           json: { cloudAuthorized: false },
         }),
       ]);

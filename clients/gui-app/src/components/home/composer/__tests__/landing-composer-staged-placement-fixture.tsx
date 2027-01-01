@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   act,
   fireEvent,
+  isInaccessible,
   render,
   screen,
   waitFor,
@@ -35,6 +36,10 @@ import type {
 import type { RealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import type { SandboxCreateFetchResult } from "@traycer-clients/shared/host-client/sandbox-control";
 import type { QueuedEpicRequester } from "@/hooks/epic/__tests__/queued-epic-create-fixture";
+
+// Transform the composer once at collection. Each case still loads fresh
+// stores after installing its desktop bridge and resetting the module cache.
+import "../landing-composer";
 
 const NEW_STAGE: StagedSandboxTarget = {
   kind: "new",
@@ -189,12 +194,193 @@ function repeatedEpicCreate(requester: QueuedEpicRequester): boolean {
 // staged main-clear case on a loaded machine. The budget covers it, not a wait.
 vi.setConfig({ testTimeout: 60_000 });
 
-export const stagedSend = async (
-  scenario:
-    | keyof typeof CREATE_ANSWERS
-    | { readonly reloadAfterRetirement: "exists" | "absent" },
+type AdmissionChange =
+  | "thirdHost"
+  | "remount"
+  | "previousFailure"
+  | "secondChange"
+  | "differentText"
+  | "differentHost"
+  | "cancel"
+  | "newer"
+  | "recover"
+  | "permission"
+  | "settings"
+  | "account"
+  | "model"
+  | "harness"
+  | "chosenAccount"
+  | "reasoning"
+  | "speed"
+  | "ultracode"
+  | "movedAccount"
+  | "heldAccount"
+  | "cancelThenSend"
+  | "cancelThenSendEdited"
+  | "cancelThenSendHeld"
+  | "retainedKey"
+  | "guardedWithdrawal"
+  | "refreshedCredit"
+  | "otherHostThenSend"
+  | "otherHostWorktree"
+  | "edit"
+  | "editor"
+  | "pin"
+  | "progress"
+  | "provider"
+  | "mirror"
+  | "caret"
+  | "strip"
+  | "busy"
+  | "catalog"
+  | "rested"
+  | "released";
+
+type Placement =
+  | keyof typeof CREATE_ANSWERS
+  | { readonly reloadAfterRetirement: "exists" | "absent" };
+
+export function stagedSend(
+  scenario: Placement,
   signal: AbortSignal,
+): Promise<void> {
+  return runStagedSend(scenario, signal, null, {});
+}
+
+type CreatingCase = AdmissionChange | "firstWithFailure" | "thirdBusy";
+
+export function sendWhileCreating(
+  during: CreatingCase,
+  signal: AbortSignal,
+): Promise<void> {
+  return runStagedSend("accepted", signal, during, {});
+}
+
+const OTHER_ACCOUNT = "other-profile";
+
+/** The picks a press holds, each changed after it. */
+const PICKS = new Set<AdmissionChange>([
+  "permission",
+  "settings",
+  "account",
+  "model",
+  "harness",
+  "chosenAccount",
+  "reasoning",
+  "speed",
+  "ultracode",
+  "heldAccount",
+]);
+
+const OWN_REFUSAL = { message: "This computer can't take a new task." };
+
+const HELD_OR_REFUSED = new Set<AdmissionChange>([
+  "previousFailure",
+  "remount",
+  "guardedWithdrawal",
+  "retainedKey",
+  "cancelThenSendHeld",
+  "otherHostWorktree",
+]);
+
+/** The changes after which the person presses Send again. */
+const PRESSED_AGAIN = new Set<AdmissionChange | null>([
+  "newer",
+  "cancelThenSend",
+  "cancelThenSendEdited",
+  "cancelThenSendHeld",
+  "previousFailure",
+  "remount",
+  "retainedKey",
+  "guardedWithdrawal",
+  "refreshedCredit",
+  "otherHostThenSend",
+  "otherHostWorktree",
+]);
+
+/** The changes after which the second check sends the first press's message. */
+const SENT_ON_SECOND_CHECK = new Set<AdmissionChange | null>([
+  "pin",
+  "edit",
+  "editor",
+  "catalog",
+]);
+
+/** The changes after which a second check of the press runs. */
+const CHECKED_TWICE = new Set<AdmissionChange | null>([
+  "secondChange",
+  "cancel",
+  "newer",
+  "pin",
+  "editor",
+  "edit",
+  "catalog",
+  "cancelThenSend",
+  "cancelThenSendEdited",
+  "cancelThenSendHeld",
+  "previousFailure",
+  "remount",
+  "retainedKey",
+  "guardedWithdrawal",
+  "refreshedCredit",
+]);
+
+const RETAINED_KEY = new Set<AdmissionChange | null>([
+  "retainedKey",
+  "previousFailure",
+  "remount",
+]);
+
+function pressCounts(
+  outcome: keyof typeof CREATE_ANSWERS,
+  during: CreatingCase | null,
+) {
+  if (during === "firstWithFailure") return PRESSES[outcome];
+  if (during === "thirdHost" || during === "thirdBusy")
+    return { presses: 3, launches: 0 };
+  return PRESSES[PRESSED_AGAIN.has(during) ? "afterSupersededPress" : outcome];
+}
+
+// Reuse the edit sequences, including all their draft and delivery checks.
+function admissionChange(
+  testCase: CreatingCase | null,
+): AdmissionChange | null {
+  if (testCase === "firstWithFailure") return "differentText";
+  if (testCase === "thirdBusy") return "cancelThenSendEdited";
+  return testCase;
+}
+
+interface RestingPress {
+  readonly edit: boolean;
+  readonly clear: boolean;
+}
+
+export function refuseAfterResting(press: RestingPress, signal: AbortSignal) {
+  return runStagedSend("restingThenSent", signal, null, {
+    restingPress: press,
+  });
+}
+
+type RetryTiming = "before" | "at admission" | "upload at admission";
+
+export function retrySuspended(timing: RetryTiming, signal: AbortSignal) {
+  return runStagedSend("accepted", signal, "otherHostWorktree", {
+    retryTiming: timing,
+  });
+}
+
+const runStagedSend = async (
+  scenario: Placement,
+  signal: AbortSignal,
+  testCase: CreatingCase | null,
+  {
+    restingPress,
+    retryTiming,
+  }: { restingPress?: RestingPress; retryTiming?: RetryTiming },
 ): Promise<void> => {
+  const firstWithFailure = testCase === "firstWithFailure";
+  const thirdBusy = testCase === "thirdBusy";
+  const during = admissionChange(testCase);
   const outcome = typeof scenario === "string" ? scenario : "accepted";
   // Each case loads its own bridges, stores and harness.
   vi.resetModules();
@@ -549,10 +735,13 @@ export const stagedSend = async (
     preMainCloseDisposers.push(() => sendsPort.resetUndeliveredSendsForTests());
     signal.throwIfAborted();
     let absenceWhileHeld: unknown;
+    const confirmations: string[] = [];
     let staleConfirmation: unknown;
     sendsPort.installDesktopUndeliveredSends({
       ...pendingBridge,
       finishLandingReturn(request) {
+        if (request.kind === "confirm-source")
+          confirmations.push(request.pendingId);
         if (typeof scenario === "string" || request.kind !== "confirm-source")
           return finishPendingReturn(request);
         // Retirement has committed, but the original frame still holds the proof.
@@ -870,21 +1059,39 @@ export const stagedSend = async (
     const actionsModule = await load(
       import("@/components/home/hooks/use-landing-composer-actions"),
     );
+    const { useWorktreeIntentStagingStore } = await load(
+      import("@/stores/worktree/worktree-intent-staging-store"),
+    );
+    const worktreePath = "/workspace";
+    const worktreeKey = () => ({
+      surface: "landing" as const,
+      hostId,
+      draftId,
+    });
+    let suspendedAtBegin = false;
     const actualActions = actionsModule.useLandingComposerActions;
     let actionCalls = 0;
     let actionObservation: { desktop: boolean; handCalled: boolean } | null =
       null;
     let submitCalls = 0;
-    const { presses, launches } = PRESSES[outcome];
+    let checkingAnotherPress = false;
+    const { presses, launches } = pressCounts(outcome, testCase);
     let submittedPromise: Promise<unknown> | null = null;
     type SubmitTerminal =
       | { readonly kind: "resolved"; readonly value: unknown }
       | { readonly kind: "rejected"; readonly error: unknown }
       | { readonly kind: "threw"; readonly error: unknown };
     let submitTerminal = Promise.withResolvers<SubmitTerminal>();
+    // Each press's own result, in the order pressed.
+    const pressResults: unknown[] = [];
     host.observeSubmit = (observation) => {
       submitCalls += 1;
-      if (submitCalls > presses || cleanupStarted) duplicateActivity = true;
+      if (observation.kind !== "threw") pressResults.push(observation.value);
+      if (
+        submitCalls > presses + Number(checkingAnotherPress) ||
+        cleanupStarted
+      )
+        duplicateActivity = true;
       if (observation.kind === "threw") {
         submitTerminal.resolve({ kind: "threw", error: observation.error });
       } else if (observation.value instanceof Promise) {
@@ -913,16 +1120,56 @@ export const stagedSend = async (
     const releaseOwner = Promise.withResolvers<void>();
     const admissionHeld = Promise.withResolvers<void>();
     const releaseAdmission = Promise.withResolvers<void>();
+    const acrossBalance = new Set<CreatingCase | null>([
+      "firstWithFailure",
+      "settings",
+      "account",
+      "model",
+      "harness",
+      "chosenAccount",
+      "reasoning",
+      "speed",
+      "ultracode",
+      "heldAccount",
+      "provider",
+      "caret",
+    ]).has(testCase);
+    const keepsKey = RETAINED_KEY.has(during);
     let ownerReadsForCreate = 0;
     let admissions = 0;
-    const holdSupersededPresses = (
+    /** The stage a refused press leaves: one let go of is staged again. */
+    const stageLeft = () =>
+      during === "rested" ||
+      during === "released" ||
+      during === "cancelThenSendEdited" ||
+      during === "refreshedCredit"
+        ? { phase: "staged" }
+        : { phase: "creating", draftStart: true, sendTaken: false };
+    /** One admission per check, and one owner read where that is what is held. */
+    const expectChecks = () => {
+      const count = CHECKED_TWICE.has(during) ? 2 : 1;
+      // Soft, so a wrong send still finishes its create and reports these.
+      expect.soft(admissions, "checks that ran").toBe(count);
+      if (!acrossBalance) expect.soft(ownerReadsForCreate).toBe(count);
+    };
+    const holdAdmission = (
       actions: LandingComposerActions,
     ): Partial<LandingComposerActions> => {
-      if (outcome !== "afterSupersededPress") return {};
-      return {
+      if (!during && outcome !== "afterSupersededPress") return {};
+      const holdOwner: Partial<LandingComposerActions> = {
         resolveOwnerForCreate: (owner) => {
           ownerReadsForCreate += 1;
           const resolved = actions.resolveOwnerForCreate(owner);
+          if (
+            ownerReadsForCreate === 2 &&
+            (during === "secondChange" ||
+              during === "cancel" ||
+              during === "refreshedCredit")
+          ) {
+            releaseBeforeDrain.push(releaseAdmission.resolve);
+            admissionHeld.resolve();
+            return releaseAdmission.promise.then(() => resolved);
+          }
           if (ownerReadsForCreate > 1) return resolved;
           releaseBeforeDrain.push(() =>
             releaseOwner.reject(
@@ -932,17 +1179,35 @@ export const stagedSend = async (
           ownerHeld.resolve();
           return releaseOwner.promise.then(() => resolved);
         },
+      };
+      return {
+        ...(acrossBalance ? {} : holdOwner),
         admitIntroDraft: (sendingDraftId, sandbox) => {
           admissions += 1;
           const admitted = actions.admitIntroDraft(sendingDraftId, sandbox);
-          if (admissions !== 2) return admitted;
+          if (
+            (during === "thirdHost" || during === "remount") &&
+            admissions === 3
+          )
+            return OWN_REFUSAL;
+          const holdsFirst = during === "heldAccount" && admissions === 1;
+          const holdsSecond =
+            admissions === 2 &&
+            (outcome === "afterSupersededPress" ||
+              during === "newer" ||
+              during === "otherHostThenSend");
+          if (!holdsFirst && !holdsSecond) return admitted;
           releaseBeforeDrain.push(() =>
             releaseAdmission.reject(
               new Error("Admission cancelled during teardown"),
             ),
           );
           admissionHeld.resolve();
-          return releaseAdmission.promise.then(() => admitted);
+          // A refusal of its own, so the newer press ends with its answer
+          // and no second create is needed.
+          return releaseAdmission.promise.then(() =>
+            during === "otherHostThenSend" ? OWN_REFUSAL : admitted,
+          );
         },
       };
     };
@@ -952,7 +1217,18 @@ export const stagedSend = async (
         const actions = actualActions(target);
         return {
           ...actions,
-          ...holdSupersededPresses(actions),
+          ...holdAdmission(actions),
+          beginTask: (input) => {
+            if (during === "otherHostWorktree") {
+              expect(input.hostId).toBe(hostId);
+              expect(input.runtime.draftId).toBe(draftId);
+              useWorktreeIntentStagingStore
+                .getState()
+                .setSuspendedWorkspacePaths(worktreeKey(), [worktreePath]);
+              suspendedAtBegin = true;
+            }
+            return actions.beginTask(input);
+          },
           startTaskOnStagedSandbox: (args) => {
             let handCalled = false;
             const result = actions.startTaskOnStagedSandbox({
@@ -1016,6 +1292,60 @@ export const stagedSend = async (
     useStagedSandboxStore
       .getState()
       .report(SURFACE, { phase: "creating", sendTaken: false });
+    let rested = false;
+    const listModule = await load(
+      import("@/hooks/sandboxes/use-sandbox-list-query"),
+    );
+    const { sandboxSummaryFixture } = await load(
+      import("@/hooks/sandboxes/__tests__/sandbox-fixtures"),
+    );
+    const actualList = listModule.useSandboxList;
+    const listSpy = vi
+      .spyOn(listModule, "useSandboxList")
+      .mockImplementation(() => {
+        const list = actualList();
+        if (!rested) return list;
+        return Object.assign({}, list, {
+          isError: false,
+          data: {
+            sandboxes: [
+              sandboxSummaryFixture({
+                id: "sandbox-1",
+                hostId: "guest-1",
+                state: "suspended",
+              }),
+            ],
+          },
+        });
+      });
+    testSpies.push(() => listSpy.mockRestore());
+    const balanceStarted = Promise.withResolvers<void>();
+    const releaseBalance = Promise.withResolvers<void>();
+
+    const stageStartingDraft = () => {
+      if (!during) return "Submit landing";
+      if (acrossBalance) {
+        releaseBeforeDrain.push(releaseBalance.resolve);
+        host.authUserRefetch.mockImplementationOnce(async () => {
+          balanceStarted.resolve();
+          await releaseBalance.promise;
+          return { data: null, isError: true };
+        });
+      }
+      host.useRealSend = true;
+      const clientRequestId = crypto.randomUUID();
+      useStagedSandboxStore.getState().report(SURFACE, {
+        ownerId: draftId,
+        draftStart: true,
+        clientRequestId,
+        ...(keepsKey
+          ? { keptCreateRequestId: clientRequestId }
+          : { createdSandboxId: "sandbox-1", createdHostId: "guest-1" }),
+        step: "booting",
+      });
+      return "Send";
+    };
+    const buttonName = stageStartingDraft();
     const pendingName = persistKey(STORE_KEYS.pendingSandboxSend);
     const stageName = persistKey(STORE_KEYS.stagedSandboxSend);
     expect(sendsPort.desktopUndeliveredSends()).toBe(true);
@@ -1026,6 +1356,14 @@ export const stagedSend = async (
     };
     const mainPendingBefore = sendsPort.listUndeliveredSends(pendingName);
     const mainStagesBefore = sendsPort.listUndeliveredSends(stageName);
+    const watchRefresh = async () => {
+      if (during !== "refreshedCredit" && !restingPress) return null;
+      const { watchCredit } = await load(
+        import("./landing-composer-credit-refresh-fixture"),
+      );
+      return watchCredit(testSpies);
+    };
+    const credit = await watchRefresh();
     view = mountComposerWithDraftSurface(draftId, null, binding);
     requestQuery = host.composerQueryClient;
     typeComposerContent();
@@ -1036,17 +1374,71 @@ export const stagedSend = async (
       .get("window-1")
       .landingDrafts.find((draft) => draft.id === draftId);
     expect(saved?.content).toEqual(TYPED);
-    const ready = waitFor(
-      () => {
-        const button = screen.getByRole("button", { name: "Submit landing" });
-        if (!(button instanceof HTMLButtonElement) || button.disabled)
-          throw new Error("composer not ready");
-        expect(host.composerHostId).toBe(hostId);
-      },
-      { timeout: 15_000 },
-    );
+    const idleReady = () =>
+      waitFor(
+        () => {
+          const button = screen.getByRole("button", { name: "Submit landing" });
+          if (!(button instanceof HTMLButtonElement) || button.disabled)
+            throw new Error("composer not ready");
+          expect(host.composerHostId).toBe(hostId);
+        },
+        { timeout: 15_000 },
+      );
+    /** An early start's Send, waited for on the change that enables it. */
+    const earlyStartReady = async (): Promise<void> => {
+      const buttonReady = Promise.withResolvers<void>();
+      const checkButton = () => {
+        const button = screen.queryByRole("button", { name: buttonName });
+        if (
+          button instanceof HTMLButtonElement &&
+          !button.disabled &&
+          button.ariaDisabled !== "true"
+        )
+          buttonReady.resolve();
+      };
+      const observer = new MutationObserver(checkButton);
+      observer.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+      });
+      try {
+        checkButton();
+        await wait(buttonReady.promise);
+      } finally {
+        observer.disconnect();
+      }
+      expect(host.composerHostId).toBe(hostId);
+    };
     mark("composer-ready");
-    await wait(ready);
+    const composerReady = () => (during ? earlyStartReady() : idleReady());
+    await wait(composerReady());
+    const leaveEarlierFailure = async (retry: boolean) => {
+      if (!retry && during !== "previousFailure" && !firstWithFailure) return;
+      const { sendingAttempt, sendingBeginInput } = await load(
+        import("@/stores/home/__tests__/sending-draft-fixture"),
+      );
+      const task = draftRuntimeRegistry.getOrHydrate(draftId)?.pendingTask;
+      if (!task) throw new Error("missing pending task");
+      const attempt = sendingAttempt(draftId, TYPED);
+      act(() => {
+        expect(
+          task.begin({
+            ...sendingBeginInput(TYPED),
+            hostId,
+            userId: "user-a",
+            saveHandoff: () => true,
+          }),
+        ).toBe(true);
+        task.attach(attempt, hostId);
+        if (retryTiming === "upload at admission")
+          task.missingImages(attempt, ["missing"]);
+        else task.filesStopped(attempt, "Missing file");
+        task.finish(attempt);
+      });
+      expect(screen.getByRole("button", { name: /Retry/ })).toBeTruthy();
+    };
+    await leaveEarlierFailure(false);
     const requireReadyStage = (): void => {
       const ready = readStagedSandbox(SURFACE);
       if (ready === null || ready.sendTaken)
@@ -1109,7 +1501,7 @@ export const stagedSend = async (
         import("@/lib/sandboxes/pending-sandbox-send"),
       );
       const driverModule = await load(
-        import("@/components/sandboxes/pending-sandbox-sends"),
+        import("@/components/sandboxes/pending-sandbox-sends-driver"),
       );
       const runtimeModule = await load(import("@/lib/host/runtime"));
       const owned = pendingStore.readPendingSandboxSend(keptId);
@@ -1214,13 +1606,10 @@ export const stagedSend = async (
     };
     /**
      * Main refuses the published send's stage key, so the first press
-     * creates nothing and the draft keeps the message. Unless `kept` is
-     * `withdrawn`, main also refuses the handoff's own withdrawal, and the
-     * kept send is dropped by the driver or left resting.
+     * creates nothing and the draft keeps the message. With a blocked
+     * withdrawal the handoff's record stays in main.
      */
-    const pressRefused = async (
-      kept: "withdrawn" | "driver" | "resting",
-    ): Promise<void> => {
+    const refuseStageKey = (blockWithdrawal: boolean) => {
       const keySaved = stageStore.stagedCreateKeySaved;
       let refusedChecks = 0;
       const keySpy = vi
@@ -1233,7 +1622,7 @@ export const stagedSend = async (
       testSpies.push(() => keySpy.mockRestore());
       const writeSends = sendsPort.writeUndeliveredSends;
       const pendingRecords = recordMapStoragePrefix(pendingName);
-      let conflicts = kept === "withdrawn" ? 0 : 1;
+      let conflicts = blockWithdrawal ? 1 : 0;
       const writeSpy = vi
         .spyOn(sendsPort, "writeUndeliveredSends")
         .mockImplementation((writes, revision) => {
@@ -1253,16 +1642,24 @@ export const stagedSend = async (
           };
         });
       testSpies.push(() => writeSpy.mockRestore());
+      return () => {
+        expect(refusedChecks).toBe(1);
+        expect(conflicts).toBe(0);
+        keySpy.mockRestore();
+        writeSpy.mockRestore();
+      };
+    };
+    const pressRefused = async (
+      kept: "withdrawn" | "driver" | "resting",
+    ): Promise<void> => {
+      const verifyRefusal = refuseStageKey(kept !== "withdrawn");
       requireReadyStage();
       const stageAtPress = readStagedSandbox(SURFACE);
       fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
       mark("observe-refused-submit-terminal");
       const refusedTerminal = await observe(submitTerminal.promise);
       expect(refusedTerminal).toEqual({ kind: "resolved", value: false });
-      expect(refusedChecks).toBe(1);
-      expect(conflicts).toBe(0);
-      keySpy.mockRestore();
-      writeSpy.mockRestore();
+      verifyRefusal();
       if (kept === "driver") await dropKeptRecord(stageAtPress);
       else if (kept === "resting") await holdRestingRecord();
       else expectWithdrawn(stageAtPress);
@@ -1333,27 +1730,759 @@ export const stagedSend = async (
       refused: () => Promise.resolve(),
       unknownAbsent: () => Promise.resolve(),
     }[outcome]();
+    const edited = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
+    };
+    const checkRestingPress = async (press: RestingPress) => {
+      if (!credit) throw new Error("Expected the credit check");
+      const notice = () => {
+        const notices = screen.getAllByTestId("composer-host-notice");
+        expect(notices).toHaveLength(1);
+        return notices[0].textContent;
+      };
+      expect(notice()).toContain("Checking");
+      if (press.edit) act(() => harness.editComposerContent(edited));
+      credit.short();
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        expect(await observe(submitTerminal.promise)).toEqual({
+          kind: "resolved",
+          value: false,
+        });
+      });
+      expect(host.authUserRefetch).toHaveBeenCalledTimes(2);
+      expect(actionCalls).toBe(1);
+      expect.soft(notice()).toMatch(press.edit ? /credit/i : /Checking/);
+      if (press.clear) {
+        await act(() =>
+          pendingStore.usePendingSandboxSendStore.setState({
+            sends: pendingBefore,
+          }),
+        );
+        expect(notice()).toMatch(/credit/i);
+      }
+      expect(
+        draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
+      ).toEqual(press.edit ? edited : TYPED);
+      expect(
+        requester
+          .requestCompletions()
+          .filter(({ method }) => method === "epic.create"),
+      ).toHaveLength(0);
+    };
+    if (restingPress) {
+      await checkRestingPress(restingPress);
+      return;
+    }
+    let healedEffort: string | null = null;
+    let changedAt = 0;
+    const changeDuringAdmission = (event: AdmissionChange) => {
+      const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
+      if (!runtime) throw new Error("missing source runtime");
+      const revision = runtime.store.getState().contentRevision;
+      const toolbar = harness.toolbar();
+      const before = toolbar.getState();
+      const permission =
+        before.values.permission === "auto" ? "full_access" : "auto";
+      const changePermission = () => before.setPermission(permission);
+      const clearPin = () => {
+        useSurfaceHostSelectionStore.getState().setSelection(SURFACE, null);
+      };
+      // Choose another host and a signed-in profile on that computer.
+      const chooseHost = () => {
+        before.setSelection({
+          ...before.values.selection,
+          profileId: harness.WORK_PROFILE,
+        });
+        void useStagedSandboxStore.getState().pick(SURFACE, null, hostId);
+      };
+      const apply: Record<AdmissionChange, () => void> = {
+        newer: () => {
+          expect(ownerReadsForCreate).toBe(1);
+        },
+        recover: () => {
+          const stop = pendingStore.usePendingSandboxSendStore.subscribe(
+            ({ sends }) => {
+              if (
+                Object.keys(sends).length > Object.keys(pendingBefore).length
+              ) {
+                stop();
+                testSpies.push(runtime.beginWork());
+              }
+            },
+          );
+          testSpies.push(stop);
+        },
+        previousFailure: () => apply.retainedKey(),
+        remount: () => apply.retainedKey(),
+        thirdHost: () => apply.cancelThenSend(),
+        retainedKey: () => {
+          const key = readStagedSandbox(SURFACE)?.clientRequestId;
+          expect(key).toBeTruthy();
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+          expect(readStagedSandbox(SURFACE)).toMatchObject({
+            phase: "staged",
+            draftStart: true,
+            clientRequestId: key,
+            keptCreateRequestId: key,
+          });
+          apply.recover();
+        },
+        guardedWithdrawal: () =>
+          stageStore.cancelStagedSandboxByPerson(SURFACE),
+        refreshedCredit: () => stageStore.cancelStagedSandboxByPerson(SURFACE),
+        cancelThenSendHeld: () => {
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+          apply.recover();
+        },
+        differentHost: () => {
+          useSurfaceHostSelectionStore
+            .getState()
+            .setSelection(SURFACE, "another-computer");
+        },
+        differentText: () => {
+          harness.editComposerContent(edited);
+        },
+        // A stale check the person did not cause: the same computer, unpinned.
+        secondChange: clearPin,
+        cancel: clearPin,
+        // The list stops offering the effort the press showed.
+        catalog: () => {
+          const { catalog } = before;
+          before.setCatalog({
+            ...catalog,
+            models: catalog.models.map((model) => ({
+              ...model,
+              supportedReasoningEfforts: model.supportedReasoningEfforts.filter(
+                (effort) => effort.id !== before.reasoning,
+              ),
+            })),
+          });
+          clearPin();
+        },
+        rested: () => {
+          rested = true;
+          useStagedSandboxStore
+            .getState()
+            .report(SURFACE, { step: "applying" });
+        },
+        // The app lets the stage go, with no press.
+        released: () => {
+          useStagedSandboxStore.getState().cancel(SURFACE);
+        },
+        permission: changePermission,
+        model: () => {
+          before.setSelection({
+            ...before.values.selection,
+            modelSlug: "another-model",
+          });
+        },
+        harness: () => {
+          before.setSelection({
+            ...before.values.selection,
+            harnessId: "codex",
+          });
+        },
+        chosenAccount: () => {
+          before.setSelection({
+            ...before.values.selection,
+            profileId: harness.WORK_PROFILE,
+          });
+        },
+        reasoning: () => {
+          before.setReasoning(before.reasoning === "high" ? "low" : "high");
+        },
+        speed: () => {
+          before.setServiceTier("fast");
+        },
+        ultracode: () => {
+          before.setUltracode(true);
+        },
+        // The provider's default account changes under an unchanged press.
+        movedAccount: () => {
+          if (before.catalog.hostId === null) throw new Error("no host");
+          before.setDefaultAccount({
+            harnessId: before.values.selection.harnessId,
+            hostId: before.catalog.hostId,
+            profileId: OTHER_ACCOUNT,
+          });
+          clearPin();
+        },
+        heldAccount: () => {
+          before.setSelection({
+            ...before.values.selection,
+            profileId: harness.WORK_PROFILE,
+          });
+        },
+        cancelThenSend: () => {
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+        },
+        cancelThenSendEdited: () => {
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+        },
+        otherHostThenSend: chooseHost,
+        otherHostWorktree: () => {
+          chooseHost();
+          useWorktreeIntentStagingStore.getState().stageIntent(worktreeKey(), {
+            entries: [
+              {
+                kind: "worktree",
+                scripts: null,
+                workspacePath: worktreePath,
+                repoIdentifier: null,
+                isPrimary: true,
+                branch: {
+                  type: "new",
+                  name: "feature",
+                  source: "main",
+                  carryUncommittedChanges: false,
+                },
+              },
+            ],
+          });
+        },
+        settings: () => {
+          useLandingDraftStore.getState().setDraftSettings(draftId, {
+            ...EMPTY_TERMINAL,
+            permissionMode: permission,
+          });
+        },
+        account: () => {
+          useLandingDraftStore.getState().setDraftSettings(draftId, {
+            ...EMPTY_TERMINAL,
+            profileId:
+              before.values.selection.profileId === null
+                ? harness.WORK_PROFILE
+                : null,
+          });
+        },
+        edit: () => {
+          harness.editComposerContent(edited);
+          harness.editComposerContent(TYPED);
+        },
+        editor: () => {
+          if (!host.installEditor) throw new Error("missing editor");
+          host.installEditor();
+        },
+        pin: clearPin,
+        progress: () => {
+          useStagedSandboxStore
+            .getState()
+            .report(SURFACE, { step: "applying" });
+        },
+        provider: () => {
+          harness.updateProvidersQuery({
+            providers: [...(host.providers ?? [])],
+            status: "success",
+          });
+        },
+        busy: () => {
+          testSpies.push(runtime.beginWork());
+          expect(runtime.canConsume()).toBe(false);
+        },
+        strip: () => {
+          tabs.useTabsStore.getState().setStripOrder([]);
+          expect(tabs.useTabsStore.getState().stripOrder).toEqual([]);
+        },
+        caret: () => {
+          runtime.setSelection({ from: 2, to: 2 });
+        },
+        mirror: () => {
+          runtime.applyHostDocument(TYPED, { from: 1, to: 1 }, true);
+        },
+      };
+      changedAt = timing.sandboxTimingNow();
+      act(apply[event]);
+      const changed = toolbar.getState().values;
+      if (event === "catalog") {
+        healedEffort = toolbar.getState().reasoning;
+        expect(healedEffort).not.toBe(before.reasoning);
+        expect(changed).toEqual(before.values);
+      }
+      if (event === "settings" || event === "permission")
+        expect(changed.permission).toBe(permission);
+      if (event === "account")
+        expect(changed.selection.profileId).not.toBe(
+          before.values.selection.profileId,
+        );
+      if (PICKS.has(event)) expect(changed).not.toEqual(before.values);
+      if (event === "movedAccount") {
+        expect(changed).toEqual(before.values);
+        expect(before.selection.profileId).toBe(harness.WORK_PROFILE);
+        expect(toolbar.getState().selection.profileId).toBe(OTHER_ACCOUNT);
+      }
+      if (event === "pin") expect(host.composerHostId).toBe(hostId);
+      const after = runtime.store.getState().contentRevision;
+      if (event === "differentHost")
+        expect(host.composerHostId).toBe("another-computer");
+      if (event === "edit" || event === "differentText")
+        expect(after).toBeGreaterThan(revision);
+      else expect(after).toBe(revision);
+    };
+    const preparation = await load(
+      import("@/components/home/hooks/prepare-desktop-landing-source"),
+    );
+    const prepare = vi.spyOn(preparation, "prepareDesktopLandingSource");
+    testSpies.push(() => prepare.mockRestore());
+    const timing = await load(
+      import("@/lib/sandboxes/sandbox-delivery-timing"),
+    );
+    const timingStarted = vi.spyOn(timing, "beginSandboxCreateTiming");
+    testSpies.push(() => timingStarted.mockRestore());
+    const { toast } = await load(import("sonner"));
+    const spyFailureToast = () => {
+      const spy = vi.spyOn(toast, "error");
+      testSpies.push(() => spy.mockRestore());
+      return spy;
+    };
+    const spyAtPress = () => (during ? spyFailureToast() : null);
+    const earlyFailureToast = spyAtPress();
+    const clickSend = () => {
+      const button = screen.getByRole("button", { name: buttonName });
+      fireEvent.pointerDown(button);
+      fireEvent.pointerUp(button);
+      fireEvent.click(button, { detail: 1 });
+    };
+    const expectAnotherCheck = async () => {
+      const next = await wait(
+        Promise.race([
+          admissionHeld.promise.then(() => "admitted"),
+          submitTerminal.promise.then(() => "settled"),
+        ]),
+      );
+      expect(
+        next,
+        "The unchanged draft must be checked again before Send settles",
+      ).toBe("admitted");
+    };
+    const finishReplacement = async () => {
+      const verify =
+        during === "guardedWithdrawal" ? refuseStageKey(true) : null;
+      clickSend();
+      if (during === "otherHostWorktree") expect(suspendedAtBegin).toBe(true);
+      expect(await pressResults[1]).toBe(false);
+      verify?.();
+      releaseOwner.resolve();
+      expect(await pressResults[0]).toBe(false);
+    };
+    const holdSecondBalance = async () => {
+      const read = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<void>();
+      releaseBeforeDrain.push(answer.resolve);
+      host.authUserRefetch.mockImplementationOnce(async () => {
+        read.resolve();
+        await answer.promise;
+        return { data: null, isError: true };
+      });
+      clickSend();
+      await read.promise;
+      return answer;
+    };
+    const finishEditedPress = async () => {
+      const answer = await holdSecondBalance();
+      act(() => harness.editComposerContent(edited));
+      if (thirdBusy) {
+        const stage = readStagedSandbox(SURFACE);
+        clickSend();
+        expect(await pressResults[2]).toBe(false);
+        expect(readStagedSandbox(SURFACE)).toBe(stage);
+      }
+      releaseOwner.resolve();
+      expect(await pressResults[0]).toBe(false);
+      expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+      answer.resolve();
+      expect(await pressResults[1]).toBe(false);
+    };
+    const finishAdmission = async () => {
+      if (during === "newer") {
+        clickSend();
+        await expectAnotherCheck();
+        releaseOwner.resolve();
+        const older = await observe(submitTerminal.promise);
+        expect.soft(older, "Only the newer press may take the draft").toEqual({
+          kind: "resolved",
+          value: false,
+        });
+        // If the older press won, finish its create below before reporting the failure.
+        if (older.kind === "resolved" && older.value === true) {
+          releaseAdmission.resolve();
+          if (submittedPromise) await observe(submittedPromise);
+          return;
+        }
+        expect(actionCalls).toBe(0);
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        submitTerminal = Promise.withResolvers<SubmitTerminal>();
+        releaseAdmission.resolve();
+        return;
+      }
+      // The second Send, with the first press's check still out.
+      if (during && HELD_OR_REFUSED.has(during)) return finishReplacement();
+      if (during === "cancelThenSend") {
+        clickSend();
+        await observe(submitTerminal.promise);
+        releaseOwner.resolve();
+        return;
+      }
+      if (during === "otherHostThenSend") {
+        clickSend();
+        await expectAnotherCheck();
+        releaseOwner.resolve();
+        // The older press ends first, and says nothing.
+        expect(await pressResults[0]).toBe(false);
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        releaseAdmission.resolve();
+        expect(await pressResults[1]).toBe(false);
+        return;
+      }
+      if (during === "cancelThenSendEdited") return finishEditedPress();
+      if (acrossBalance) releaseBalance.resolve();
+      else releaseOwner.resolve();
+      if (during === "heldAccount") releaseAdmission.resolve();
+      if (during === "secondChange" || during === "cancel") {
+        await expectAnotherCheck();
+        if (during === "cancel")
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+        else changeDuringAdmission("editor");
+        releaseAdmission.resolve();
+      }
+    };
+    const thirdHost = async () => {
+      const answer = await holdSecondBalance();
+      changeDuringAdmission("otherHostThenSend");
+      await wait(earlyStartReady());
+      await act(async () => {
+        clickSend();
+        expect(await pressResults[2]).toBe(false);
+      });
+      expect(screen.getByTestId("composer-host-notice").textContent).toContain(
+        OWN_REFUSAL.message,
+      );
+      await act(async () => {
+        releaseOwner.resolve();
+        expect(await pressResults[0]).toBe(false);
+        answer.resolve();
+        expect(await pressResults[1]).toBe(false);
+      });
+    };
+    const checkRetry = async (timing: RetryTiming) => {
+      changeDuringAdmission("otherHostWorktree");
+      await wait(earlyStartReady());
+      await leaveEarlierFailure(true);
+      if (timing === "before")
+        act(() => {
+          useWorktreeIntentStagingStore
+            .getState()
+            .setSuspendedWorkspacePaths(worktreeKey(), [worktreePath]);
+        });
+      const upload = timing === "upload at admission";
+      const button = () =>
+        screen.getByRole("button", { name: upload ? "Retry upload" : "Retry" });
+      const message = upload ? "Some images couldn’t upload." : "Missing file";
+      expect(screen.getByText(message)).toBeTruthy();
+      fireEvent.click(button());
+      expect(suspendedAtBegin).toBe(timing !== "before");
+      expect(
+        screen
+          .getAllByRole("status")
+          .filter(
+            (node) =>
+              node.textContent ===
+              "Checking whether the worktree is available.",
+          ),
+      ).toHaveLength(1);
+      expect(screen.getByText(message)).toBeTruthy();
+      expect(button()).toBeTruthy();
+      expect(earlyFailureToast).not.toHaveBeenCalled();
+      expect(
+        requester
+          .requestCompletions()
+          .filter(({ method }) => method === "epic.create"),
+      ).toHaveLength(0);
+    };
     const pressAgain = async (): Promise<void> => {
       if (outcome === "afterSupersededPress") await pressThenSupersede();
       else {
         requireReadyStage();
-        fireEvent.click(screen.getByRole("button", { name: "Submit landing" }));
+        const button = screen.getByRole("button", { name: buttonName });
+        if (!during) fireEvent.click(button);
+        else {
+          // An account nobody chose follows the provider's default.
+          if (during === "movedAccount")
+            act(() => {
+              harness.toolbar().getState().setAccountChosen(false);
+            });
+          clickSend();
+          expect(submitCalls).toBe(1);
+          const checkHeld = acrossBalance
+            ? balanceStarted.promise
+            : ownerHeld.promise;
+          await wait(
+            Promise.race([
+              during === "heldAccount" ? admissionHeld.promise : checkHeld,
+              submitTerminal.promise.then(() => {
+                throw new Error("Send settled before the admission read");
+              }),
+            ]),
+          );
+          const stage = readStagedSandbox(SURFACE);
+          if (!stage || !stageStore.preparingDraft(stage))
+            throw new Error("no early start");
+          expect(stageStore.stagedSandboxLineage(stage).draftSendChecks).toBe(
+            1,
+          );
+          changeDuringAdmission(during);
+          // A new destination offers Send again before it can be pressed.
+          if (during === "otherHostThenSend" || during === "otherHostWorktree")
+            await wait(earlyStartReady());
+          if (during === "thirdHost") return thirdHost();
+          if (credit) {
+            credit.short();
+            clickSend();
+            await expectAnotherCheck();
+            await credit.refresh();
+            releaseOwner.resolve();
+            expect(await pressResults[0]).toBe(false);
+            await act(async () => {
+              releaseAdmission.resolve();
+              expect(await pressResults[1]).toBe(false);
+            });
+            expect(host.authUserRefetch).toHaveBeenCalledTimes(2);
+            return;
+          }
+          await act(async () => {
+            await finishAdmission();
+            await observe(submitTerminal.promise);
+          });
+        }
       }
     };
-    // Teardown runs when the test finishes.
-    if (outcome === "restingThenDeleted") return;
-    await pressAgain();
-    mark("observe-submit-terminal");
-    const terminal = await observe(submitTerminal.promise);
-    expect(submitCalls).toBe(presses);
-    if (terminal.kind !== "resolved")
-      throw new Error(`staged gesture ${terminal.kind}`, {
-        cause: terminal.error,
-      });
-    expect(terminal.value).toBe(true);
-    expect(submittedPromise).not.toBeNull();
-    expect(actionCalls).toBe(launches);
-    expect(actionObservation).toEqual({ desktop: true, handCalled: true });
+    const launchAccepted = async (): Promise<boolean> => {
+      if (retryTiming) {
+        await checkRetry(retryTiming);
+        return false;
+      }
+      if (outcome === "restingThenDeleted") return false;
+      await pressAgain();
+      mark("observe-submit-terminal");
+      const terminal = await observe(submitTerminal.promise);
+      expect(submitCalls).toBe(presses);
+      if (terminal.kind !== "resolved")
+        throw new Error(`staged gesture ${terminal.kind}`, {
+          cause: terminal.error,
+        });
+      if (during === "remount") {
+        mark("remount-ready");
+        view?.unmount();
+        requestQuery?.clear();
+        view = mountComposerWithDraftSurface(draftId, null, binding);
+        requestQuery = host.composerQueryClient;
+        act(() => host.installEditor?.());
+        // Select the same signed-in computer after the stage left the draft.
+        changeDuringAdmission("otherHostThenSend");
+        await wait(earlyStartReady());
+        expect
+          .soft(screen.queryByTestId("composer-host-notice")?.textContent)
+          .toContain("Checking");
+        checkingAnotherPress = true;
+        clickSend();
+        expect.soft(admissions).toBe(2);
+        expect(await pressResults[2]).toBe(false);
+      }
+      const recovering = (): boolean => {
+        if (
+          during !== "recover" &&
+          during !== "cancelThenSendHeld" &&
+          !keepsKey &&
+          during !== "guardedWithdrawal"
+        )
+          return false;
+        if (during !== "recover") expectChecks();
+        expect(terminal.value).toBe(false);
+        expect(confirmations).toHaveLength(0);
+        const live = Object.values(
+          pendingStore.usePendingSandboxSendStore.getState().sends,
+        );
+        expect(live).toMatchObject([{ epicConfirmed: false }]);
+        if (during === "previousFailure")
+          expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+        expect(
+          screen.queryByTestId("composer-host-notice")?.textContent,
+        ).toContain("Checking");
+        expect(
+          screen.getByTestId("composer-host-notice").getAttribute("role"),
+        ).toBe("status");
+        // Nothing invites a second send while the first may still go.
+        expect(earlyFailureToast).not.toHaveBeenCalled();
+        if (during === "retainedKey" || during === "guardedWithdrawal") {
+          expect(screen.getAllByTestId("composer-host-notice")).toHaveLength(1);
+          expect(
+            screen.getByTestId("composer-host-notice").textContent,
+          ).not.toContain("Try again");
+          checkingAnotherPress = true;
+          clickSend();
+          expect(actionCalls).toBe(1);
+          expect(ownerReadsForCreate).toBe(2);
+          expect(
+            requester
+              .requestCompletions()
+              .filter(({ method }) => method === "epic.create"),
+          ).toHaveLength(0);
+        }
+        // The notice lasts only while that send is on record.
+        act(() => {
+          pendingStore.usePendingSandboxSendStore.setState({
+            sends: pendingBefore,
+          });
+        });
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        return true;
+      };
+      const expectSingleRefusal = () => {
+        if (!firstWithFailure && !thirdBusy) return;
+        expect(screen.queryByRole("button", { name: /Retry/ })).toBeNull();
+        expect(
+          screen.queryAllByText("Message not sent. Try again."),
+        ).toHaveLength(1);
+        expect(earlyFailureToast).not.toHaveBeenCalled();
+      };
+      const refused = (): boolean => {
+        if (!during) return false;
+        if (
+          !PICKS.has(during) &&
+          ![
+            "movedAccount",
+            "busy",
+            "strip",
+            "differentHost",
+            "differentText",
+            "secondChange",
+            "cancel",
+            "cancelThenSendEdited",
+            "refreshedCredit",
+            "permission",
+            "settings",
+            "account",
+            "rested",
+            "released",
+          ].includes(during)
+        ) {
+          expect(
+            terminal.value,
+            "Send must complete for the unchanged draft and computer",
+          ).toBe(true);
+          return false;
+        }
+        expect
+          .soft(terminal.value, "a press that no longer stands is not sent")
+          .toBe(false);
+        // A wrong send finishes its create first, so the failure above is
+        // reported as itself and not as a teardown that timed out.
+        if (terminal.value === true) return false;
+        expectChecks();
+        if (during === "busy") expect(prepare).toHaveReturnedWith(null);
+        else if (during !== "strip") expect(prepare).not.toHaveBeenCalled();
+        expect(confirmations).toHaveLength(0);
+        expect(actionCalls).toBe(during === "strip" ? 1 : 0);
+        expect(
+          pendingStore.usePendingSandboxSendStore.getState().sends,
+        ).toEqual(pendingBefore);
+        if (during === "strip") {
+          const entries = sendsPort.listUndeliveredSends(pendingName).entries;
+          expect(
+            Object.entries(entries)
+              .filter(
+                ([key]) =>
+                  key !== pendingName &&
+                  !Object.hasOwn(mainPendingBefore.entries, key),
+              )
+              .map(([, value]) => value),
+          ).toEqual(["null"]);
+        } else
+          expect(sendsPort.listUndeliveredSends(pendingName)).toEqual(
+            mainPendingBefore,
+          );
+        expect(
+          draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
+        ).toEqual(
+          during === "differentText" || during === "cancelThenSendEdited"
+            ? edited
+            : TYPED,
+        );
+        if (during === "cancel") {
+          expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
+          expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+          return true;
+        }
+        expect(readStagedSandbox(SURFACE)).toMatchObject(stageLeft());
+        expect(
+          requester
+            .requestCompletions()
+            .filter(({ method }) => method === "epic.create"),
+        ).toHaveLength(0);
+        const notice = screen.queryByTestId("composer-host-notice");
+        expectSingleRefusal();
+        expect(
+          notice?.textContent,
+          "Send returned false with the draft intact and no pending record. Expected a visible refusal",
+        ).toContain("Message not sent");
+        expect(isInaccessible(screen.getByTestId("composer-host-notice"))).toBe(
+          false,
+        );
+        return true;
+      };
+      if (during === "otherHostWorktree") {
+        const answers = screen
+          .getAllByRole("status")
+          .filter(
+            (node) =>
+              node.textContent ===
+              "Checking whether the worktree is available.",
+          );
+        expect(answers).toHaveLength(1);
+        expect(
+          screen.queryByTestId("composer-host-notice")?.textContent,
+        ).toBeUndefined();
+        expect(earlyFailureToast).not.toHaveBeenCalled();
+        expect(actionCalls).toBe(0);
+        expect(
+          requester
+            .requestCompletions()
+            .filter(({ method }) => method === "epic.create"),
+        ).toHaveLength(0);
+        expect(
+          draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
+        ).toEqual(TYPED);
+        return false;
+      }
+      if (during === "thirdHost") {
+        expect(admissions).toBe(3);
+        expect(actionCalls).toBe(0);
+        expect(
+          screen.getByTestId("composer-host-notice").textContent,
+        ).toContain(OWN_REFUSAL.message);
+        return false;
+      }
+      // The newer press answers with its own refusal, and with nothing else.
+      if (during === "otherHostThenSend") {
+        const notices = screen.getAllByTestId("composer-host-notice");
+        expect(notices).toHaveLength(1);
+        expect(notices[0].textContent).toContain(OWN_REFUSAL.message);
+        expect(notices[0].textContent).not.toContain("Message not sent");
+        // Both presses were admitted; only the first reads a sandbox owner.
+        expect(admissions).toBe(2);
+        expect(actionCalls).toBe(0);
+        return false;
+      }
+      if (recovering() || refused()) return false;
+      expect(terminal.value).toBe(true);
+      expect(submittedPromise).not.toBeNull();
+      expect(actionCalls).toBe(launches);
+      expect(actionObservation).toEqual({ desktop: true, handCalled: true });
+
+      return true;
+    };
+    if (!(await launchAccepted())) return;
 
     // One pending row, in memory and in main, holding the staged sandbox.
     const pendingIds = Object.keys(
@@ -1393,9 +2522,8 @@ export const stagedSend = async (
     const frame = await readCreateFrame();
     const { epicId } =
       pendingStore.usePendingSandboxSendStore.getState().sends[pendingId];
-    const { toast } = await load(import("sonner"));
-    const failureToast = vi.spyOn(toast, "error");
-    testSpies.push(() => failureToast.mockRestore());
+    const lateFailureToast = () => earlyFailureToast ?? spyFailureToast();
+    const failureToast = lateFailureToast();
     // Cancel, as the sending row's Cancel runs it: main takes the record back.
     const cancelWhileCreating = async (): Promise<void> => {
       const sendModule = await load(
@@ -1476,6 +2604,36 @@ export const stagedSend = async (
     mark("observe-launch");
     await wait(launch.promise);
     const expectAccepted = (): void => {
+      if (during) {
+        const pending = pendingStore.readPendingSandboxSend(pendingId);
+        expect(pending?.epicConfirmed).toBe(true);
+        if (SENT_ON_SECOND_CHECK.has(during))
+          expect
+            .soft(
+              timingStarted.mock.calls[0]?.[1],
+              "timed from the person's press, not the second check",
+            )
+            .toBeLessThanOrEqual(changedAt);
+        if (during === "cancelThenSend")
+          expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        if (healedEffort !== null)
+          expect(pending?.settings).toMatchObject({
+            reasoningEffort: healedEffort,
+          });
+        expectChecks();
+        expect(confirmations).toEqual([pendingId]);
+        if (!pending?.landingSource) throw new Error("missing source");
+        expect(
+          activeLedger.windows.stagedLandingSourceRetired(
+            "window-1",
+            "user-a",
+            admission.writeAdmissionId ?? admission.admissionId,
+            pendingId,
+            pending.landingSource,
+            "settled-file",
+          ),
+        ).toBe(true);
+      }
       expect(
         activeLedger.windows
           .get("window-1")
@@ -1550,7 +2708,7 @@ export const stagedSend = async (
       readonly calls: () => number;
     }> => {
       const drivers = await load(
-        import("@/components/sandboxes/pending-sandbox-sends"),
+        import("@/components/sandboxes/pending-sandbox-sends-driver"),
       );
       const runtime = await load(import("@/lib/host/runtime"));
       const created = Promise.withResolvers<void>();

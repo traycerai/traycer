@@ -13,7 +13,6 @@ function isNavigationOptions(
   return typeof value === "object" && value !== null && "to" in value;
 }
 
-/** The `to` of a captured navigation. */
 export function navigationTarget(options: unknown): unknown {
   if (!isNavigationOptions(options))
     throw new Error("expected navigate options");

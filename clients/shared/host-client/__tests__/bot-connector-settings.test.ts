@@ -33,6 +33,30 @@ const BOT_QUERY = {
 const STAMP = "2026-12-12T08:30:00.000Z";
 const TELEGRAM_ID = "22222222-2222-4222-8222-222222222222";
 const TICKET = "ticket_0123456789-abcdef";
+const WEBHOOK_REQUEST_PAGE = [
+  {
+    id: "newer-row",
+    at: "2026-12-31T12:00:00.000Z",
+    title: "newer request",
+    outcome: "paused",
+    reason: null,
+    count: 1,
+    cut: false,
+    landed: null,
+    canSend: true,
+  },
+  {
+    id: "older-row",
+    at: "2026-12-31T11:59:00.000Z",
+    title: "older request",
+    outcome: "paused",
+    reason: null,
+    count: 1,
+    cut: false,
+    landed: null,
+    canSend: true,
+  },
+] as const;
 
 const BINDING_WRITE: ConnectorBindingWrite = {
   id: "binding-1",
@@ -124,6 +148,86 @@ async function call(
 }
 
 describe("botConnectorSettingsViaHttp routes", () => {
+  it("carries a descending webhook page and cursor through the HTTP read", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, {
+        requests: WEBHOOK_REQUEST_PAGE,
+        nextCursor: "1798718340000.older-row",
+      }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "webhooks.requests",
+        bot: BOT,
+        bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        before: "1798719060000.cursor-anchor",
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: {
+        op: "webhooks.requests",
+        requests: WEBHOOK_REQUEST_PAGE,
+        nextCursor: "1798718340000.older-row",
+      },
+    });
+    expect(sent[0]?.url.pathname).toBe(
+      "/api/connector-bindings/webhooks/0f8fad5b-d9cb-469f-a165-70867728950e/requests",
+    );
+    expect(sent[0]?.url.searchParams.get("before")).toBe(
+      "1798719060000.cursor-anchor",
+    );
+  });
+
+  it("omits before on the first webhook request page", async () => {
+    const { transport, sent } = transportAnswering(
+      json(200, { requests: WEBHOOK_REQUEST_PAGE }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "webhooks.requests",
+        bot: BOT,
+        bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "webhooks.requests", requests: WEBHOOK_REQUEST_PAGE },
+    });
+    expect(sent[0]?.url.searchParams.has("before")).toBe(false);
+  });
+
+  it("keeps a webhook page when its optional continuation is invalid", async () => {
+    const { transport } = transportAnswering(
+      json(200, { requests: WEBHOOK_REQUEST_PAGE, nextCursor: "arrival-id" }),
+    );
+
+    expect(
+      await call(transport, {
+        op: "webhooks.requests",
+        bot: BOT,
+        bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      }),
+    ).toEqual({
+      kind: "ok",
+      answer: { op: "webhooks.requests", requests: WEBHOOK_REQUEST_PAGE },
+    });
+  });
+
+  it("does not send an invalid webhook request cursor", async () => {
+    const { transport, sent } = transportAnswering(json(200, { requests: [] }));
+
+    await expect(
+      call(transport, {
+        op: "webhooks.requests",
+        bot: BOT,
+        bindingId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+        before: "arrival-id",
+      }),
+    ).resolves.toEqual({ kind: "unavailable" });
+    expect(sent).toEqual([]);
+  });
+
   it("reads environment usage through the connector-bindings usage route", async () => {
     const usage: ConnectorUsageResponse = {
       environmentId: "env_01J0000000000000000000000A",

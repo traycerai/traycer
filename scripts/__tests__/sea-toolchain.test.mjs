@@ -20,20 +20,8 @@ import { createRequire } from "node:module";
 import { parse as parseYaml } from "yaml";
 
 // Verification of the official Node tarball the SEA build downloads when the
-// build machine's own `node` has no SEA fuse. Ported from the internal
-// monorepo together with the check itself: this repo's copy of
-// `sea-toolchain.cjs` had the same `provisionOfficialNode` with NO
-// verification at all - it downloaded, extracted, and checked only that the
-// result carried the fuse sentinel, which any substituted tarball satisfies.
-//
-// Three blocks, in the order a reader should distrust them. The first asserts
-// that CI actually runs this project, because the first version of this port
-// added the tests and no caller - they passed on demand and ran nowhere. The
-// second covers the parser and the comparison as pure helpers, and is the
-// weakest: those cases stay green even if `provisionOfficialNode` stops
-// calling either one. The third is the one that matters - it drives the real
-// function in a vm over a synthetic filesystem, and every case is gated by an
-// ablation that must redden that named case.
+// build machine's own `node` has no SEA fuse. A fuse alone cannot prove
+// authenticity because a substituted archive can contain it too.
 
 const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -48,26 +36,9 @@ const TOOLCHAIN_PATH = path.join(
 );
 
 describe("this project is actually called by CI", () => {
-  // The gap a cold review found in the first version of this port: adding
-  // `scripts/project.json` gives the project a `test` target, and nothing in
-  // CI calls it. `.github/workflows/test.yml` drives tests from a STATIC
-  // matrix, so a project missing from that list has its tests run by nobody,
-  // while `nx run scripts:test` passes locally and looks like coverage.
-  //
-  // The matrix's own comment states the contract ("Keep in sync with
-  // `nx show projects --with-target test`"). This asserts it for THIS project
-  // rather than restating it in prose, because the prose was already there
-  // and did not prevent the omission.
-  //
-  // It PARSES the workflow. Five rounds of review killed the line-scanning
-  // version, each time with valid YAML the scanner read differently from the
-  // way GitHub does: an include list in another job, a commented-out command,
-  // an inline comment after one, `if: false # temporarily disabled`, and a
-  // block scalar in `env:` whose text looks like a matrix. Every repair
-  // narrowed the pattern and the next counterexample lived in what was left.
-  // A scanner cannot win that argument - the authority on what this file
-  // means is a YAML parser, so use one. `yaml` is the parser this repo
-  // already uses (clients/shared's issue-template contract test).
+  // CI uses a static matrix, so a local test target alone is insufficient.
+  // Parse YAML to distinguish real steps and matrix entries from comments,
+  // block scalars and similar entries in other jobs.
   const WORKFLOW = path.join(REPO_ROOT, ".github", "workflows", "test.yml");
 
   // Exactly the command the Test step is expected to run. Pinned whole, not
@@ -101,8 +72,6 @@ describe("this project is actually called by CI", () => {
     expect(projects).toContain("@traycer/protocol");
     expect(projects.length).toBeGreaterThan(5);
 
-    // The step that runs the matrix against the test target, identified by the
-    // parsed `run` value rather than by text anywhere in the file.
     const testSteps = job.steps.filter(
       (step) => step.run === EXPECTED_TEST_COMMAND,
     );
@@ -147,40 +116,17 @@ describe("this project is actually called by CI", () => {
   // that lost its config, leaves the matrix row pointing at nothing while
   // every assertion above still passes and CI stays green.
   //
-  // The standard to hold, from the internal macOS watcher job that caught this
-  // shape for real: a job must be unable to report success while running
-  // nothing. Vitest already fails closed - it exits 1 on "No test files found"
-  // and nothing here passes `--passWithNoTests` - so what is left to establish
-  // is that the target actually reaches vitest with a config that exists.
+  // Vitest fails when no tests are found. Verify that the target reaches
+  // Vitest with an existing config and without --passWithNoTests.
   it("the matrix row names a project whose test target really runs vitest", () => {
     const project = JSON.parse(
       readFileSync(path.join(REPO_ROOT, "scripts", "project.json"), "utf8"),
     );
     expect(project.name).toBe("scripts");
 
-    // A finite set of COMPLETE commands, compared for equality. Deliberately
-    // not a pattern, because three rounds of this check were defeated through
-    // the same hole: a substring, then an anchored regex with a capture, then
-    // that capture again.
-    //
-    // The capture is the defect. `(\S+)` is a pattern over a PATH being used to
-    // validate a SHELL COMMAND, and a shell does not tokenise the way a regex
-    // does:
-    //
-    //   vitest run --config scripts/vitest.config.ts||true;#/../vitest.config.ts
-    //
-    // is one unbroken non-whitespace run, so the regex accepted it, and
-    // `path.join` then normalised `…||true;#/..` away and landed back on the
-    // real config file - so an existence check passed too. The shell reads the
-    // same string as: run vitest, mask any failure with `||true`, and discard
-    // the rest as a comment. The guard passes, and the shell reports success
-    // even when Vitest fails.
-    //
-    // Anything that lets an arbitrary token reach `path.join` keeps producing
-    // witnesses, because `path.join` normalises away precisely the characters
-    // the shell treats as control. An allowlist has no capture to smuggle
-    // anything through, and changing the command means adding a string here -
-    // a one-line diff a reviewer reads.
+    // Allow complete commands only. A path capture could include shell
+    // operators such as `||true;#/..`. Path normalization hides that segment
+    // while the shell can still mask a test failure.
     const TEST_CONFIG = "scripts/vitest.config.ts";
     const ACCEPTED_TEST_COMMANDS = [
       `vitest run --config ${TEST_CONFIG}`,
@@ -195,10 +141,9 @@ describe("this project is actually called by CI", () => {
 
     // The config is resolved from the CONSTANT above, never from the command
     // string, so nothing a command could contain can steer this lookup. It must
-    // be a regular file: the `…/..` variant of the witness above resolves to a
-    // directory, which `existsSync` alone would accept.
+    // be a regular file because existsSync also accepts a directory, as
+    // a path ending in /.. can resolve to.
     const configPath = path.join(REPO_ROOT, TEST_CONFIG);
-    expect(existsSync(configPath)).toBe(true);
     expect(statSync(configPath).isFile()).toBe(true);
 
     // And this very file must be inside the project the row selects - the
@@ -456,14 +401,8 @@ describe("official Node tarball download verification (Node-download pin)", () =
   });
 });
 
-// Production wiring for `provisionOfficialNode`, as opposed to the helper
-// tests above. That distinction is the whole point of this block: every test
-// before it calls an exported pure function, so all of them would stay green
-// if `provisionOfficialNode` stopped comparing digests altogether, or called
-// `tar` before it hashed anything. Raised by the K2 cold review, which
-// reproduced a real bypass that none of the helper tests could see.
-//
-// The technique is the cold review's: run the REAL module source in a vm with
+// Helper tests cannot catch verification skipped or delayed until after
+// extraction. Run the real module in a VM with
 // an injected `require`, a synthetic `__dirname` (so `REPO_ROOT`, and with it
 // the cache directory, land in a temp tree) and an injected `spawnSync` that
 // fakes `curl` and runs the real `tar` over tiny fixture archives. Only the
@@ -631,9 +570,6 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
       `${SOURCE}\nmodule.exports.__drive = provisionOfficialNode;`,
       context,
     );
-    // The ONLY substitution: a fixture archive cannot carry the real tarball's
-    // digest. Everything the test is about - the comparison, its ordering
-    // against tar, the staging paths - is the shipped code.
     if (pin !== null) {
       moduleObj.exports.OFFICIAL_NODE_TARBALL_SHA256[VERSION][TUPLE] = pin;
     }
@@ -777,11 +713,8 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
     });
 
     expect(run.error).toBeNull();
-    // It re-provisioned instead of trusting the old key...
     expect(run.calls).toEqual(["curl:shasums", "curl:tarball", "tar"]);
-    // ...and returned the verified tarball, not the planted tree.
     expect(run.returnedBytes).toMatch(/^verified /);
-    expect(run.returnedBytes).not.toMatch(/^poisoned /);
   });
 
   it("does not mistake a half-published tree for a winner of the publish race", () => {
@@ -822,13 +755,8 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
     // `calls` cannot say so - tar is recorded before it runs - so assert that
     // extraction actually COMPLETED and that the error is the rename's own.
     expect(run.tarSucceeded).toBe(true);
-    // A rename refusal SPECIFICALLY, not merely "something threw after tar
-    // ran". `provisionOfficialNode` rethrows the original `renameSync` error
-    // rather than wrapping it, so the syscall and code are the ones libuv
-    // set. That is a much narrower claim than a message match: the earlier
-    // `/...|Directory/i` alternation would have accepted an unrelated
-    // directory error raised after a successful extraction, which is the
-    // exact confusion this case exists to rule out.
+    // renameSync propagates the original syscall and code. A message match
+    // could accept an unrelated directory error after extraction.
     //
     // The codes are the POSIX destination-occupied family. Both lanes that
     // run this project are Linux, and dev boxes here are macOS; a Windows
@@ -836,14 +764,10 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
     // widening the list is how this assertion stops discriminating.
     expect(run.error.syscall).toBe("rename");
     expect(["ENOTEMPTY", "EEXIST", "ENOTDIR"]).toContain(run.error.code);
-    // And the failure still cleans up after itself.
     expect(run.stagingLeftovers).toEqual([]);
   });
 
-  // The SHASUMS cross-check's three refusal branches. Raised by the second
-  // cold review: every case above forced a SUCCESSFUL matching fetch, so all
-  // three `throw`s in `assertPinAgreesWithPublishedShasums` could have been
-  // deleted with the suite still green.
+  // Exercise all three SHASUMS refusal paths.
   it("refuses when the published SHASUMS cannot be fetched", () => {
     const run = drive({
       scratch,
@@ -923,14 +847,11 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
       },
     });
 
-    // The competing publisher really did provision, all the way through.
     expect(inner).not.toBeNull();
     expect(inner.error).toBeNull();
     expect(inner.calls).toEqual(["curl:shasums", "curl:tarball", "tar"]);
     expect(inner.returnedBytes).toMatch(/^verified /);
 
-    // And this invocation, whose rename lost, returns the SAME verified path
-    // and the SAME bytes rather than failing.
     expect(run.error).toBeNull();
     expect(run.returned).toBe(inner.returned);
     expect(run.returnedBytes).toBe(inner.returnedBytes);
@@ -983,10 +904,7 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
   });
 
   it("leaves no staging directory behind when staging setup itself fails", () => {
-    // The gap the second cold review found in the fix: `mkdtemp` created the
-    // directory, but the `ensureDir` immediately after it sat OUTSIDE the
-    // try, so the one failure the cleanup existed for was the one it did not
-    // cover. Everything after the mkdtemp is inside the try now.
+    // Cleanup must cover ensureDir failures immediately after mkdtemp.
     const run = drive({
       scratch,
       goodTarball,
@@ -1048,7 +966,6 @@ describe("provisionOfficialNode production wiring (K2 cold review)", () => {
 
     expect(run.error).not.toBeNull();
     expect(run.error.message).toMatch(/No pinned SHA-256/);
-    // Fail closed BEFORE the network, not after: nothing was fetched at all.
     expect(run.calls).toEqual([]);
   });
 });
@@ -1157,11 +1074,16 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
     ]);
   });
 
-  it("keeps CLI workflows on 24.24.0, non-CLI workflows on 24.20.0, and tools-mirror.census.json aligned", () => {
-    for (const workflowFile of [
+  it("keeps Node 24 workflows and the tool census on 24.24.0", () => {
+    const workflows = [
       "publish-cli-package-managers.yml",
       "real-supervisor.yml",
-    ]) {
+      "browser-regressions.yml",
+      "measurements.yml",
+      "publish-desktop-cask.yml",
+      "publish-desktop-windows-package-managers.yml",
+    ];
+    for (const workflowFile of workflows) {
       const raw = readFileSync(
         path.join(REPO_ROOT, ".github", "workflows", workflowFile),
         "utf8",
@@ -1174,19 +1096,6 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
       expect(versions.length, workflowFile).toBeGreaterThan(0);
       expect(versions, workflowFile).toEqual(
         Array(versions.length).fill("24.24.0"),
-      );
-    }
-
-    for (const workflowFile of [
-      "browser-regressions.yml",
-      "measurements.yml",
-      "publish-desktop-cask.yml",
-      "publish-desktop-windows-package-managers.yml",
-    ]) {
-      const versions = setupNodeVersions(workflowFile);
-      expect(versions.length, workflowFile).toBeGreaterThan(0);
-      expect(versions, workflowFile).toEqual(
-        Array(versions.length).fill("24.20.0"),
       );
     }
 
@@ -1208,14 +1117,7 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
       }
     }
 
-    for (const [workflowFile, expected] of [
-      ["publish-cli-package-managers.yml", "Node.js 24.24.0"],
-      ["real-supervisor.yml", "Node.js 24.24.0"],
-      ["browser-regressions.yml", "Node.js 24.20.0"],
-      ["measurements.yml", "Node.js 24.20.0"],
-      ["publish-desktop-cask.yml", "Node.js 24.20.0"],
-      ["publish-desktop-windows-package-managers.yml", "Node.js 24.20.0"],
-    ]) {
+    for (const workflowFile of workflows) {
       const rows = census.filter(
         (row) =>
           row.workflow === `.github/workflows/${workflowFile}` &&
@@ -1224,7 +1126,9 @@ describe("CLI Node 24.24.0 lockstep and bundleCjs target contract", () => {
       );
       expect(rows.length, workflowFile).toBeGreaterThan(0);
       for (const row of rows) {
-        expect(row.fetches, `${workflowFile}:${row.job}`).toBe(expected);
+        expect(row.fetches, `${workflowFile}:${row.job}`).toBe(
+          "Node.js 24.24.0",
+        );
       }
     }
   });

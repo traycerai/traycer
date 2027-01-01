@@ -1053,7 +1053,6 @@ test.describe("answer field stays in view while the chat grows", () => {
     ).toBeLessThanOrEqual(1);
   });
 
-  // Already true on main: follow without focus, tolerate answer growth, and preserve scrolled-up reading.
   test("chat at the end still follows a long reply with no field focused", async ({
     page,
   }) => {

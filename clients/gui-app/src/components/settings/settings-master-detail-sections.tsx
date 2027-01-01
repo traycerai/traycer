@@ -23,17 +23,12 @@ interface MasterDetailSection<Id extends string> {
 }
 
 /**
- * A settings page that shows one of its sections at a time, in the
- * master-detail layout Settings ▸ Providers uses: a rail of sections beside
- * the open one, or a select above it below `md` and in a card too narrow for
- * the rail.
- *
- * The sections are a vertical tab list, so the arrow keys walk them. Every
- * section stays mounted, hidden while another is open (`forceMount` makes
- * Radix drop its own `hidden`, so it is passed here): a landing opens its
- * section and then looks for its row, and Radix would mount an opened
- * section's children a commit after the pick, with nothing to run the search
- * for the row again.
+ * Vertical tabs support arrow keys. Below `md` or in a narrow card, a select
+ * replaces the rail.
+ * A Layout landing can look for its row as soon as the section opens.
+ * Radix would mount the children a commit later, which by itself would not
+ * rerun the lookup. `forceMount` keeps them mounted but drops Radix's
+ * `hidden`, so set it explicitly.
  */
 export function MasterDetailSections<Id extends string>({
   ref,
@@ -46,9 +41,7 @@ export function MasterDetailSections<Id extends string>({
 }: {
   /** Around the list and every section, for `useSettingsAreaStartsAtTop`. */
   readonly ref: Ref<HTMLDivElement>;
-  /** The list's name, "Layout areas". */
   readonly listLabel: string;
-  /** The select's name, "Layout area". */
   readonly selectLabel: string;
   readonly sections: ReadonlyArray<MasterDetailSection<Id>>;
   readonly open: Id;
@@ -144,12 +137,10 @@ export function MasterDetailSections<Id extends string>({
                 action={null}
               />
             </div>
-            {/* Beside the rail the scroll owner, so the rail and the section's
-              header stay put: nothing passes UNDER them, so neither needs an
-              opaque fill over the card's translucent surface. A container too:
-              rows lay themselves out by the width of this pane, not of the
-              window. Named, so rows the editor's inspector draws as well can
-              ask for this pane and no other. */}
+            {/* Beside the rail, scroll the body and keep the header fixed.
+              No row passes under either, so neither needs an opaque fill.
+              Name the container so rows shared with the editor inspector
+              can target this pane's width. */}
             <div
               {...SETTINGS_AREA_BODY_PROPS}
               className="@container/section -mx-5 flex flex-col gap-4 px-5 pt-4 pb-5 md:min-h-0 md:flex-1 md:@min-[37.75rem]/settings-page:overflow-y-auto"
@@ -163,7 +154,6 @@ export function MasterDetailSections<Id extends string>({
   );
 }
 
-/** The same dot a changed row draws, said in words for a screen reader. */
 function ChangedDot(): ReactNode {
   return (
     <>

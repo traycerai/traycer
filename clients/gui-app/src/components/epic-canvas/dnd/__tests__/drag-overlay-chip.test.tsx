@@ -214,19 +214,11 @@ describe("<EpicRootDragOverlayContent />", () => {
     ).toBe("traycer-internal › traycer");
   });
 
-  /**
-   * One shared wrapper around every chip variant. Guest tiles are ordinary
-   * DOM now, so this is stacking rather than native-view occlusion, but the
-   * wrapper still has to be a single ancestor: a per-chip marker nested a
-   * second surface for the same chip, which is the shape the published-chat
-   * miss came from.
-   */
+  // Each chip needs one shared ancestor for DOM stacking. A per-chip
+  // marker would nest a second surface under the wrapper.
   describe("drag overlay wrapper", () => {
     function overlayMarker(): HTMLElement {
       const markers = screen.getAllByTestId("drag-overlay-marker");
-      // Exactly one: a per-chip marker re-added under this wrapper would nest a
-      // second occlusion surface for the same chip, which is the shape the
-      // published-chat miss came from.
       expect(markers.length).toBe(1);
       return markers[0];
     }
@@ -275,8 +267,6 @@ describe("<EpicRootDragOverlayContent />", () => {
       view: { collapsedFileKeys: [] },
     };
 
-    // Every chip variant that renders its tile's `name`, published-chat first:
-    // that is the one the per-chip markers missed.
     const namedTileVariants: NonNodeTileRefs = {
       "chat-draft": {
         type: "chat-draft",
@@ -811,6 +801,7 @@ describe("<EpicRootDragOverlayContent />", () => {
       });
       act(() => {
         fireEvent.pointerMove(source, {
+          isPrimary: true,
           pointerId,
           clientX: x + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 50,
           clientY: y,
@@ -822,6 +813,7 @@ describe("<EpicRootDragOverlayContent />", () => {
     function moveTo(drag: Drag, x: number, y: number): void {
       act(() => {
         fireEvent.pointerMove(drag.source, {
+          isPrimary: true,
           pointerId: drag.pointerId,
           clientX: x,
           clientY: y,
@@ -832,6 +824,7 @@ describe("<EpicRootDragOverlayContent />", () => {
     function releaseAt(drag: Drag, x: number, y: number): void {
       act(() => {
         fireEvent.pointerUp(drag.source, {
+          isPrimary: true,
           pointerId: drag.pointerId,
           clientX: x,
           clientY: y,

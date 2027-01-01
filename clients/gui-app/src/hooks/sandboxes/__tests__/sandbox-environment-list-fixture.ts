@@ -52,11 +52,7 @@ export function serveEnvironmentList(
     ),
   ];
   useAuthStore.setState({
-    shareableTeams: rows.flatMap((row) =>
-      row.ownerKind === "organization" && row.providerHandle !== null
-        ? [{ teamId: row.ownerId, slug: row.providerHandle, avatarUrl: null }]
-        : [],
-    ),
+    shareableTeams: [{ teamId: team.id, slug: team.slug, avatarUrl: null }],
   });
   Object.assign(auth, {
     listEnvironments: (): Promise<EnvironmentDirectoryResult> => {

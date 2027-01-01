@@ -51,7 +51,6 @@ function plan(
   });
 }
 
-/** Reconcile one action against a ledger holding just that action. */
 function reconcileAlone(
   action: ExternalAction,
   direction: "forward" | "inverse",
@@ -450,11 +449,7 @@ describe("same-object chains (A -> B -> C -> D on one file)", () => {
 
   it("flags broken continuity and an applied action after an unapplied one", () => {
     const path = join(dir, "obj");
-    const [first, second, third] = chain(path) as [
-      ExternalAction,
-      ExternalAction,
-      ExternalAction,
-    ];
+    const [first, second, third] = chain(path);
     expect(checkExternalActionChains([first, second, third])).toEqual([]);
     const broken = planFileImageAction({
       kind: "service-registration",
@@ -477,11 +472,7 @@ describe("same-object chains (A -> B -> C -> D on one file)", () => {
   it("surfaces broken continuity through verifySettledExternalActions", async () => {
     const path = join(dir, "obj");
     await writeFile(path, A);
-    const [first] = chain(path) as [
-      ExternalAction,
-      ExternalAction,
-      ExternalAction,
-    ];
+    const [first] = chain(path);
     const broken = planFileImageAction({
       kind: "service-registration",
       stage: "prepare",

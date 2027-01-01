@@ -1,3 +1,5 @@
+import { writeRuntimeFixture } from "../../installer/__tests__/runtime-fixture";
+import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import {
@@ -16,29 +18,14 @@ import {
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "@traycer/protocol/config/installation-records";
 
-// A `host ensure` reaching provisionHost's START-ONLY branch
-// (installed + registered + not running) while a nonterminal update-attempt
-// record stands - either PARKED (`waiting-for-work` / `waiting-to-activate`)
-// or INTERRUPTED (e.g. `restarting`, execution `active`, continuation
-// `activate`, no live holder) - must not refuse forever. On head,
-// `provisionHost`'s outer segment takes admission `legacy-update-shadow`
-// (`provision.ts:343-350`), which YIELDS to ANY nonterminal record, so
-// `host ensure` throws `E_HOST_UPDATE_ATTEMPT_ACTIVE` on every retry and the
-// host never starts.
+// A parked or interrupted update can outlive the host. An eligible
+// start-only ensure must still relaunch the installed, registered service
+// without changing the attempt record. Exercise the real outer lock and
+// shared contender against a record on disk.
 //
-// This suite drives `provisionHost` end to end with the REAL outer
-// update-attempt lock and the REAL shared contender, and writes a genuine
-// attempt record to disk so the contention this bug is about is real, not
-// mocked away.
-//
-// HOME is redirected to a private temp dir BEFORE anything reads it:
-// `store/paths` binds `homedir()` at module load. Replacing only its
-// `hostHomeDir` export is NOT isolation - `hostPidMetadataPath`,
-// `hostStopIntentPath`, `bootstrapLogPath` and the rest call the module's own
-// `hostHomeDir`, so a start that got past the contender would read (and could
-// act on) this machine's REAL `~/.traycer/host`. The dir is made inside the
-// `node:os` factory, so it exists before the first module that asks for
-// `homedir()` is evaluated.
+// Create a temporary home inside the node:os mock before imports. The
+// paths module binds homedir() at load time, and replacing hostHomeDir
+// alone leaves its internal callers pointing at the actual host.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -88,7 +75,6 @@ afterAll(() => {
   rmSync(osHome.current, { recursive: true, force: true });
 });
 
-/** The one host home every path helper resolves to, emptied per test. */
 async function freshHome(): Promise<string> {
   const home = hostHomeDir("production");
   await rm(home, { recursive: true, force: true });
@@ -121,15 +107,14 @@ function sampleInstallRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: process.execPath,
+    executablePath: writeRuntimeFixture(join(osHome.current, "runtime"), {
+      platform: "darwin",
+      arch: "arm64",
+    }),
     executableSha256: null,
   };
 }
 
-// Mirrors `attempt-record-test-support.ts`'s `attemptRecord()` fixture - the
-// same shape `host-restart.test.ts` drives the real shared contender with -
-// copied here (rather than imported across `commands/__tests__` and
-// `host/__tests__`) so this file's on-disk shape is self-contained.
 function attemptRecord(
   overrides: Partial<HostUpdateAttemptRecord>,
 ): HostUpdateAttemptRecord {
@@ -171,9 +156,7 @@ async function readAttemptRecordBytes(
   return readFile(updateAttemptRecordPath(hostHomeDirPath), "utf8");
 }
 
-// (B): a stale `pid.json` naming a DEFINITELY dead pid, surviving a reboot.
-// Only the fields `readHostPidMetadata` requires; `publishedHostProcessGone`
-// reads a dead/unassigned pid as gone, so this is "no live host" either way.
+// A reboot can leave pid.json behind. A dead PID still counts as gone.
 async function writeStalePidMetadata(hostHomeDirPath: string): Promise<void> {
   await mkdir(hostHomeDirPath, { recursive: true });
   await writeFile(
@@ -313,7 +296,6 @@ async function setUpPidVariant(
   if (variant === "reboot") {
     await writeStalePidMetadata(hostHomeDirPath);
   }
-  // "teardown": no pid.json at all - nothing to write.
 }
 
 interface RecordCase {
@@ -398,9 +380,7 @@ describe("provisionHost - the start-only branch, over a standing update-attempt 
       expect(calls.install).toBe(0);
       const afterBytes = await readAttemptRecordBytes(hostHomeDirPath);
       expect(afterBytes).toBe(beforeBytes);
-      // The mechanism, not just the end state: the start ran under the
-      // supervisor-relaunch admission BESIDE the standing record, and said
-      // so - never silently.
+      // The start must explicitly report running beside the standing record.
       const beside = infoLog.filter(
         (entry) =>
           entry.message ===
@@ -446,10 +426,7 @@ describe("provisionHost - the start-only branch, over a standing update-attempt 
     expect(calls.install).toBe(0);
   });
 
-  // Control: a `waiting-for-work` record admits a plain RELAUNCH, never an
-  // INSTALL - a state that is not already start-only (nothing installed)
-  // must stay refused rather than have the exemption smuggle an install
-  // through it.
+  // The exemption permits a relaunch only, never an install.
   it("control: not installed under a waiting-for-work record stays refused, with no install attempted", async () => {
     const hostHomeDirPath = await freshHome();
     mocks.readHostInstallRecordMock.mockResolvedValue(null);

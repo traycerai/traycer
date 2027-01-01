@@ -55,8 +55,7 @@ describe("useFocusEpicTerminalSession", () => {
       result.current(EXISTING_TERMINAL.id, EXISTING_TERMINAL.cwd, null);
     });
 
-    // A revert to raw `setActiveTilePane`/`setActiveTileTab` calls would never
-    // invoke this spy, so this assertion fails against the pre-fix code path.
+    // Direct pane and tab setters bypass nested focus.
     expect(nestedFocusBoundaryMock.navigateNested).toHaveBeenCalledWith(
       EPIC_ID,
       viewTabId,

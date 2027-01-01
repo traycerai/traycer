@@ -35,7 +35,10 @@ import {
   useSettingsHostScopeStore,
   type SettingsHostSelection,
 } from "@/stores/settings/settings-host-scope-store";
-import { useHostsRunningConfiguration } from "@/components/settings/environment/use-hosts-running-configuration";
+import {
+  useHostsRunningConfiguration,
+  type LiveConfigurationMembership,
+} from "@/components/settings/environment/use-hosts-running-configuration";
 import { useSettingsHostEntry } from "@/components/settings/host-scope/use-settings-host-entry";
 import {
   configurationOf,
@@ -45,6 +48,8 @@ import {
   type EnvironmentPick,
 } from "@/lib/settings-environment-pages";
 import {
+  currentConfirmedMove,
+  hostWhileMembershipLoads,
   resolveEnvironmentDefaultHostId,
   useEnvironmentPick,
   useSettingsEnvironmentPickStore,
@@ -56,6 +61,7 @@ import {
   findHostOption,
   resolveScopedHost,
   transientClientEntry,
+  unlistedHostOption,
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import { useServedByCloud } from "@/lib/host/serving-decision";
@@ -121,13 +127,9 @@ export interface HostScope {
  * WHERE a surface keeps its pick, handed in rather than imported, so the host
  * model below is not welded to one store.
  *
- * Settings owns the original (`settings-host-scope-store`, deliberately not
- * persisted); the header's usage popover owns a second, persisted one. They
- * are separate SELECTIONS on purpose — someone watching one machine's rate
- * limits has not thereby asked to administer it — but they must not become
- * separate host MODELS, because two answers to "what is this host called and
- * can I reach it" is exactly the drift `HostScopeOption` was introduced to
- * end. Everything below this line is therefore shared verbatim.
+ * Settings keeps a transient pick separate from the persisted watch pick.
+ * Monitoring usage must not select a host for administration. Both use the
+ * same naming and reachability rules.
  */
 export interface HostScopeSelection {
   /** `null` means "follow the active host" — not "no host". */
@@ -159,16 +161,6 @@ export interface SettingsHostScope extends HostScope {
   readonly accountListsAnswered: boolean;
 }
 
-/**
- * The picked environment's host selection, shared by the rail and host panels.
- *
- * While it waits on a computer it can name (a pending entry's, or the
- * window's own while no environment is chosen and its default is unresolved)
- * that the app cannot read, the scope is that computer's account row
- * (`hostRowDemotion`), listed once with the environment's members, rather
- * than a wait that cannot end. The wait itself, and every pick, pin and
- * entry rule, are unchanged.
- */
 function normalizeOwnComputerHosts(
   hosts: readonly HostScopeOption[],
   ownHostId: string | null,
@@ -232,6 +224,12 @@ function useSettingsHostOptions(): {
   return { options, servingHostId, environmentHostId, isOwnComputer };
 }
 
+/**
+ * Share the environment selection across the rail and host panels. If a
+ * computer awaiting placement cannot be read, `hostRowDemotion` lets the
+ * scope show its account row once alongside the environment members without
+ * opening a client or silently changing the pick.
+ */
 export function useHostScope(): SettingsHostScope {
   const { options, servingHostId, environmentHostId } =
     useSettingsHostOptions();
@@ -253,7 +251,7 @@ export function useHostScope(): SettingsHostScope {
       ? UNRESOLVED_PICK
       : rawPick;
   const editing = useSettingsHostScopeStore((s) => s.editing);
-  const selection = useSettingsHostScopeStore(
+  const savedSelection = useSettingsHostScopeStore(
     (s) => s.hostByEnvironment[s.editing ?? environmentPickValue(pick)] ?? null,
   );
   const viewerGeneration = useSyncExternalStore(
@@ -268,7 +266,34 @@ export function useHostScope(): SettingsHostScope {
   );
   const membershipState = settingsMembershipState(pick, membership.state);
   const ready = membershipState === "ready";
+  const confirmedHostId = useSettingsEnvironmentPickStore(
+    (state) => currentConfirmedMove(state)?.hostId,
+  );
+  const arrivingHostId = useSettingsEnvironmentPickStore(
+    hostWhileMembershipLoads,
+  );
+  // The serving host and its binding have already answered. Use that row
+  // while the destination list loads. Dispatch still checks live membership.
   const members = useMemo(() => {
+    if (membershipState === "loading") {
+      if (!arrivingHostId) return [];
+      const row = findHostOption(options.hosts, arrivingHostId);
+      const others = options.hosts.filter(
+        (host) =>
+          host.hostId !== arrivingHostId &&
+          membership.hosts.some((member) => member.hostId === host.hostId),
+      );
+      if (row) return [row, ...others];
+      if (savedSelection?.hostId !== arrivingHostId) return others;
+      return [
+        unlistedHostOption(arrivingHostId, savedSelection.name, {
+          listsResolved: false,
+          listsFailed: false,
+          isLoading: true,
+        }),
+        ...others,
+      ];
+    }
     if (!ready) return [];
     const memberIds = new Set(
       pick.kind === "local"
@@ -276,12 +301,25 @@ export function useHostScope(): SettingsHostScope {
         : membership.hosts.map((host) => host.hostId),
     );
     return options.hosts.filter((host) => memberIds.has(host.hostId));
-  }, [ready, pick, membership.hosts, options.hosts]);
-  const waitingPersonalHost = unreadSavedPersonalHostId(
+  }, [
+    ready,
     pick,
-    selection,
-    membership.unreadListedHostId,
-  );
+    membershipState,
+    membership.hosts,
+    options.hosts,
+    savedSelection,
+    arrivingHostId,
+  ]);
+  const { selection, waitingPersonalHost } = displayedHostSelection({
+    pick,
+    selection: savedSelection,
+    editing,
+    pendingHostId,
+    confirmedHostId,
+    membership,
+    placedOutsidePersonal: entry.placedOutsidePersonal,
+    memberCount: members.length,
+  });
   const held = heldForConfirmation({
     selection: editing === null ? selection : null,
     pick,
@@ -360,7 +398,7 @@ export function useHostScope(): SettingsHostScope {
       store.pendingHostId !== pendingHostId ||
       store.pendingAct !== pendingAct ||
       store.hostByEnvironment[store.editing ?? environmentPickValue(pick)]
-        ?.hostId !== selection?.hostId
+        ?.hostId !== savedSelection?.hostId
     )
       return null;
     const unreachableListed =
@@ -386,8 +424,8 @@ export function useHostScope(): SettingsHostScope {
       }
       return false;
     }
-    // Pinning the displayed account row would cancel its pending placement.
-    if (hostId === fromRow?.hostId) return;
+    // A pending placement owns its row. A fallback row remains selectable.
+    if (hostId === fromRow?.hostId && selection === savedSelection) return;
     const host = readHostAtDispatch(hostId);
     if (host === null) return false;
     chooseHost(pick, { hostId, name: host.name });
@@ -443,6 +481,52 @@ function resolveSettingsScopedHostId(input: {
   if (input.fromRow !== null) return input.fromRow.hostId;
   if (input.pick.kind === "local") return input.pick.hostId;
   return input.selection?.hostId ?? input.firstHostId;
+}
+
+// Follow Personal's default without overwriting a choice that can return.
+// A confirmed move into Personal wins over a lagging source status.
+function displayedHostSelection(input: {
+  readonly pick: EnvironmentPick;
+  readonly selection: SettingsHostSelection | null;
+  readonly editing: string | null;
+  readonly pendingHostId: string | null;
+  readonly confirmedHostId: string | undefined;
+  readonly membership: LiveConfigurationMembership;
+  readonly placedOutsidePersonal: (hostId: string) => boolean;
+  readonly memberCount: number;
+}): {
+  selection: SettingsHostSelection | null;
+  waitingPersonalHost: string | null;
+} {
+  const { selection, membership } = input;
+  if (
+    selection !== null &&
+    input.pick.kind === "personal" &&
+    input.editing === null &&
+    input.pendingHostId === null &&
+    selection.hostId !== input.confirmedHostId &&
+    membership.state === "ready" &&
+    !membership.readFailed &&
+    selection.hostId !== membership.unreadListedHostId &&
+    !membership.hosts.some((host) => host.hostId === selection.hostId) &&
+    input.placedOutsidePersonal(selection.hostId)
+  ) {
+    // If the only Personal row is unreachable, show Retry without letting
+    // Hosts auto-select that row over the saved computer.
+    return {
+      selection: null,
+      waitingPersonalHost:
+        input.memberCount === 0 ? membership.unreadListedHostId : null,
+    };
+  }
+  return {
+    selection,
+    waitingPersonalHost: unreadSavedPersonalHostId(
+      input.pick,
+      selection,
+      membership.unreadListedHostId,
+    ),
+  };
 }
 
 function isSettingsScopeReadOnly(
@@ -808,13 +892,8 @@ export function useAccountHostScope(): HostScope {
 }
 
 /**
- * The host model itself, over whichever selection the caller owns. Splitting
- * this out from `useHostScope` was the whole change: the rules that make a
- * scope safe — `resolveScopedHost`'s refusal to silently retarget a vanished
- * pick, `transientClientEntry`'s `connectable` gate, `deriveHostScopeStatus` —
- * are properties of reading somebody else's host, not properties of Settings.
- * A second surface that re-derived them would eventually re-derive one of them
- * wrongly.
+ * Share the rules for vanished picks, dialable clients and status across
+ * surfaces regardless of where each stores its selection.
  */
 export function useHostScopeFor(selection: HostScopeSelection): HostScope {
   return useOfferedHostScope(selection, useSettingsHostOptions().options);
@@ -897,10 +976,8 @@ function useHostScopeWithOptions(
   const scopedHostId =
     selection.scopedHostId ?? (pageHostDefault ? pageHostId : null);
 
-  // Still loading is not the same as gone, and a list that FAILED cannot prove
-  // a host was removed. Both rules — and the reason the `vanished` verdict is
-  // never allowed to resolve silently to the active host — live in
-  // `resolveScopedHost`, where a test can reach them.
+  // Pending and failed lists cannot prove removal. Never silently redirect
+  // a vanished pick to the active host.
   const resolved = useMemo(
     () =>
       resolveScopedHost({
@@ -931,10 +1008,8 @@ function useHostScopeWithOptions(
     host !== null &&
     host.hostId === activeHostId;
 
-  // Gated on `connectable`, not on the entry's mere existence: an unavailable
-  // entry can still carry a stale URL, so keying on the entry built a
-  // live-looking client for a host the status machine was about to call `unreachable`.
-  // The rule itself lives in `transientClientEntry`, where a test can reach it.
+  // `transientClientEntry` checks connectability because an unavailable
+  // entry can still carry a stale URL.
   // No client is built for an away computer, so nothing here dials it.
   const listedOffline = useListedAway(host);
   const awaitsFirstListing = useAwaitsFirstListing();

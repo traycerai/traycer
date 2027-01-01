@@ -447,7 +447,7 @@ describe("listening in Telegram", () => {
     );
 
     fireEvent.change(
-      await within(panel).findByRole("textbox", { name: "Search groups" }),
+      await within(panel).findByRole("textbox", { name: "Search chats" }),
       { target: { value: "support › exp" } },
     );
 
@@ -498,7 +498,7 @@ describe("listening in Telegram", () => {
     expect(within(panel).getByRole("button", { name: words })).not.toBeNull();
   });
 
-  it("counts the groups until their names are read, and lists them all on a press", async () => {
+  it("counts the chats until their names are read, and lists them all on a press", async () => {
     const gate = Promise.withResolvers<void>();
     const view = mountConnected(CONNECTED, {});
     inGroups(view, ["Launch team", "Support", "Ops"], 3);
@@ -508,7 +508,7 @@ describe("listening in Telegram", () => {
       screen.getByRole("button", { name: "Telegram settings" }),
     );
     const panel = await screen.findByRole("dialog", { name: PANEL });
-    await within(panel).findByRole("button", { name: "3 groups" });
+    await within(panel).findByRole("button", { name: "3 chats" });
 
     await release(gate);
     await view.user.click(
@@ -517,16 +517,16 @@ describe("listening in Telegram", () => {
       }),
     );
 
-    const list = within(panel).getByRole("list", { name: "Groups" });
+    const list = within(panel).getByRole("list", { name: "Chats" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(3);
     expect(within(panel).getAllByRole("heading").at(-1)?.textContent).toBe(
-      "Groups",
+      "Chats",
     );
     expect(
       within(panel)
-        .getByRole("textbox", { name: "Search groups" })
+        .getByRole("textbox", { name: "Search chats" })
         .getAttribute("placeholder"),
-    ).toBe("Search groups");
+    ).toBe("Search chats");
   });
 
   it.each([

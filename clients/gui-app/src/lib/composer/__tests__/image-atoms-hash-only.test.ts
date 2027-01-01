@@ -152,10 +152,7 @@ describe("inlineHashOnlyImageBytes", () => {
 
 describe("containsPendingInlineImageNode (F2 - the format verdict)", () => {
   it("a declared BMP inline node is NOT pending - no job will ever claim it", () => {
-    // Pre-fix (e1bdceff5): this asked only "does the node carry bytes", so a
-    // declared BMP - left inline on purpose, forever - read as a rewrite still
-    // in flight and withheld the ENTIRE draft (text and settings included) for
-    // the life of the composer.
+    // Counting BMP as pending would block the whole draft indefinitely.
     const content = docWith(inlineImageNodeWithMime("bmp-bytes", "image/bmp"));
 
     expect(containsPendingInlineImageNode(content)).toBe(false);
@@ -168,9 +165,8 @@ describe("containsPendingInlineImageNode (F2 - the format verdict)", () => {
   });
 
   it("a node with no declared mimeType defaults to PNG - the same default collectImageAtoms applies", () => {
-    // The two functions must agree: if one defaulted the missing type to
-    // "storable" and the other to something else, a node with no declared
-    // type would be withheld by one and ignored by the other.
+    // The pending check and collector must agree on the default MIME type or a
+    // draft could wait on an image the collector ignores.
     const content = docWith(
       inlineImageNodeWithMime("no-mime-bytes", undefined),
     );

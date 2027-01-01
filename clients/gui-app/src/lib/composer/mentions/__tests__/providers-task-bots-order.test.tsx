@@ -56,6 +56,7 @@ function chatEntry(
     parentId: null,
     updatedAt,
     archived: false,
+    cloudRole: null,
   };
 }
 
@@ -112,6 +113,31 @@ describe("Bots provider task order", () => {
       "Build two",
       "Build one",
     ]);
+  });
+
+  it("finds a bot by its words in any order, ahead of one that only resembles them", () => {
+    const query = "routing debug";
+    const botEntries = [
+      chatEntry("resembles", "Rework outing deb ugly", 1),
+      chatEntry("named", "Debug Agent Routing Failure", 2),
+      chatEntry("unrelated", "Build one", 3),
+    ];
+
+    expect(
+      labels(
+        mentionProviderRegistry.entries(step(), context({ botEntries, query })),
+      ),
+    ).toEqual([
+      "Back",
+      "Debug Agent Routing Failure",
+      "Rework outing deb ugly",
+    ]);
+    expect(
+      labels(
+        mentionProviderRegistry.rootEntries(context({ botEntries, query }))
+          .entries,
+      ),
+    ).toContain("Debug Agent Routing Failure");
   });
 
   it("falls back to botEntries on an empty-query Bots page when botPageEntries is null", () => {

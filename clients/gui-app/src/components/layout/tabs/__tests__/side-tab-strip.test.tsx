@@ -794,12 +794,12 @@ function buildRouter(
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => null,
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId",
+    path: "/task/$epicId",
     component: () => null,
   });
   const elsewhereRoute = createRoute({
@@ -1092,10 +1092,6 @@ function seedTabColors(ref: TabRef, colors: ReadonlyArray<string>): void {
 
 const BAR_COLORS = ["#111111", "#222222", "#333333", "#444444", "#555555"];
 
-/**
- * What a row's bar draws for 0, 1, 2, 3 and 5 labels: one piece per colour up
- * to three, and past three the first two pieces and the three dots.
- */
 const BAR_CASES = [
   { labels: 0, pieces: [], dots: 0 },
   { labels: 1, pieces: BAR_COLORS.slice(0, 1), dots: 0 },
@@ -2105,6 +2101,30 @@ describe("<SideTabStrip />", () => {
       });
     });
 
+    it("focuses an empty split half without activating it until Enter", async () => {
+      const [alpha, beta] = openEpicTabs(["Alpha", "Beta"]);
+      useTabsStore.getState().createEmptySplit({
+        ref: beta,
+        splitId: "split-empty-focus",
+        populatedSide: "right",
+        focusedSide: "right",
+        leftRatio: 0.5,
+      });
+      useTabsStore.setState({ activeItemId: tabItemId(alpha) });
+      useSideTabStripStore.setState({ collapsed: true });
+      await renderStrip("/", LEFT_STRIP);
+
+      const alphaTab = screen.getByRole("tab", { name: "Alpha" });
+      alphaTab.focus();
+      fireEvent.keyDown(alphaTab, { key: "ArrowDown" });
+      const emptySide = screen.getByTestId("split-tab-placeholder-left");
+      expect(document.activeElement).toBe(emptySide);
+      expect(useTabsStore.getState().activeItemId).toBe(tabItemId(alpha));
+
+      fireEvent.keyDown(emptySide, { key: "Enter" });
+      expect(useTabsStore.getState().activeItemId).toBe("split-empty-focus");
+    });
+
     it("draws one fixed Settings tile for a split beside an empty side", async () => {
       openHeldSettingsTab();
       useTabsStore.getState().createEmptySplit({
@@ -2237,7 +2257,7 @@ describe("<SideTabStrip />", () => {
       const alpha = await screen.findByRole("tab", { name: "Alpha" });
       fireEvent.click(alpha);
       await waitFor(() =>
-        expect(router.state.location.pathname).toBe("/epics/e-alpha/e-alpha"),
+        expect(router.state.location.pathname).toBe("/task/e-alpha/e-alpha"),
       );
       const settings = screen.getByRole("tab", { name: "Settings" });
       fireEvent.click(settings);
@@ -2250,7 +2270,7 @@ describe("<SideTabStrip />", () => {
 
       await waitFor(() => {
         expect(useTabsStore.getState().systemTabs.settings).toBeNull();
-        expect(router.state.location.pathname).toBe("/epics/e-alpha/e-alpha");
+        expect(router.state.location.pathname).toBe("/task/e-alpha/e-alpha");
         expect(
           screen
             .getByRole("tab", { name: "Alpha" })
@@ -3319,7 +3339,7 @@ describe("<SideTabStrip />", () => {
     await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
 
     const titleRow = screen.getByTestId("side-strip-title-row");
-    expect(titleRow.className).toContain("h-10");
+    expect(titleRow.className).toContain("min-h-10");
     expect(titleRow.className).toContain(
       "wco:pl-[var(--window-leading-inset)]",
     );
@@ -3357,34 +3377,17 @@ describe("<SideTabStrip />", () => {
     );
   });
 
-  it("keeps the expanded strip wide enough for the title row only when it owns the title bar", async () => {
-    // The traffic lights' inset while the window shows them, the row's own
-    // 0.5rem in full screen.
-    const titleRowFloors = [
-      "min-w-[calc(0.5rem_+_max(232px,_12.875rem_+_26px))]",
-      "wco:min-w-[calc(var(--window-leading-inset)_+_max(232px,_12.875rem_+_26px))]",
-    ];
+  it("sets the expanded strip no minimum of its own when it owns the title bar, and caps it at 40vw", async () => {
     const owning = await renderStrip("/", {
       ...LEFT_STRIP,
       ownsTitleBar: true,
     });
-    for (const floor of titleRowFloors) {
-      expect(owning.className).toContain(floor);
-    }
+    expect(owning.className).not.toMatch(/(^|[\s:])min-w-/);
     expect(owning.className).toContain("max-w-[40vw]");
-    cleanup();
-
-    const notOwning = await renderStrip("/", LEFT_STRIP);
-    for (const floor of titleRowFloors) {
-      expect(notOwning.className).not.toContain(floor);
-    }
     cleanup();
 
     useSideTabStripStore.setState({ collapsed: true });
     const rail = await renderStrip("/", { ...LEFT_STRIP, ownsTitleBar: true });
-    for (const floor of titleRowFloors) {
-      expect(rail.className).not.toContain(floor);
-    }
     expect(rail.className).not.toContain("max-w-[40vw]");
   });
 
@@ -3557,7 +3560,7 @@ describe("<SideTabStrip />", () => {
       useSideTabStripStore.setState({ collapsed: true });
 
       const router = buildRouter(
-        "/epics/e-alpha/e-alpha",
+        "/task/e-alpha/e-alpha",
         LEFT_STRIP,
         undefined,
       );
@@ -3638,7 +3641,7 @@ describe("<SideTabStrip />", () => {
         };
         useSideTabStripStore.setState({ collapsed });
         const router = buildRouter(
-          "/epics/e-alpha/e-alpha",
+          "/task/e-alpha/e-alpha",
           LEFT_STRIP,
           undefined,
         );
@@ -3680,16 +3683,12 @@ describe("<SideTabStrip />", () => {
         fireEvent.keyDown(window, { code: "Digit2", key: "2", altKey: true });
         await waitFor(() =>
           expect(router.state.location.pathname).toBe(
-            `/epics/e-${targetName.toLowerCase()}/e-${targetName.toLowerCase()}`,
+            `/task/e-${targetName.toLowerCase()}/e-${targetName.toLowerCase()}`,
           ),
         );
       },
     );
 
-    /**
-     * Alpha and Zeta are idle, Beta is running, Gamma is waiting on an
-     * approval, Delta finished and Epsilon failed, both unread.
-     */
     function openSectionedTasks(): void {
       openEpicTabs(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"]);
       isWorking("e-beta", "c-beta");
@@ -4210,9 +4209,7 @@ describe("<SideTabStrip />", () => {
 
     // A pair joins as one unit but takes its FILL from one member: the one on
     // the strip's own edge (`memberTab(item[edge])`), because that is the
-    // member whose sheet borders the strip. The retired sheet-join browser
-    // driver walked this per split variant; which pane a pair meets is
-    // decided here.
+    // member whose sheet borders the strip.
     describe("the split pair's pane (D3)", () => {
       const pairPane = (): string | null =>
         screen
@@ -5048,6 +5045,66 @@ describe("<SideTabStrip />", () => {
       );
     });
 
+    it("shows a worker as active through both stages of an Auto approval", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, AGENT]);
+      __setAgentActivityStateForTests(
+        { "e-alpha": { working: ["c-agent"], turn: ["c-agent"] } },
+        "local",
+        "connected",
+      );
+      const approval = pendingApproval("approval-1");
+      const worker = holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-agent",
+        connectionStatus: "open",
+        pendingApprovals: [],
+      });
+      const row = within(await selectedRow());
+
+      for (const reviewing of ["checking", "reviewing"] as const) {
+        act(() =>
+          worker.store.setState({
+            pendingApprovals: [{ ...approval, reviewing }],
+          }),
+        );
+        expect(row.getByTestId("side-tab-meter")).toBeTruthy();
+        expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+      }
+      act(() => worker.store.setState({ pendingApprovals: [] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+    });
+
+    it("pings for a human approval beside a check and once when the check escalates", async () => {
+      openEpicTabs(["Alpha"]);
+      warmEpic("e-alpha", [BOT, AGENT]);
+      const approval = pendingApproval("approval-1");
+      const reviewing = { ...approval, reviewing: "reviewing" as const };
+      const worker = holdChatSession({
+        epicId: "e-alpha",
+        chatId: "c-agent",
+        connectionStatus: "open",
+        pendingApprovals: [reviewing],
+      });
+      const row = within(await selectedRow());
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+
+      act(() =>
+        worker.store.setState({
+          pendingApprovals: [reviewing, pendingApproval("approval-2")],
+        }),
+      );
+      expect(row.getByText("1 needs you")).toBeTruthy();
+
+      act(() => worker.store.setState({ pendingApprovals: [reviewing] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+
+      act(() => worker.store.setState({ pendingApprovals: [approval] }));
+      expect(row.getByText("1 needs you")).toBeTruthy();
+      act(() => worker.store.setState({ pendingApprovals: [] }));
+      expect(row.queryByTestId("task-row-needs-you-ping")).toBeNull();
+    });
+
     it("shows an approval its chat's live session holds while no notification says so", async () => {
       openEpicTabs(["Alpha"]);
       warmEpic("e-alpha", [BOT]);
@@ -5483,23 +5540,25 @@ describe("<SideTabStrip />", () => {
       handle: HTMLElement,
       fromWidth: number,
       targetWidth: number,
-    ): void {
+    ): number {
+      const clientX = DRAG_ANCHOR_X + (targetWidth - fromWidth);
       fireEvent(
         handle,
         pointerEvent("pointermove", {
           pointerId: RESIZE_POINTER_ID,
-          clientX: DRAG_ANCHOR_X + (targetWidth - fromWidth),
+          clientX,
           clientY: 10,
           button: 0,
         }),
       );
+      return clientX;
     }
-    function releaseHandle(handle: HTMLElement): void {
+    function releaseHandle(handle: HTMLElement, clientX: number): void {
       fireEvent(
         handle,
         pointerEvent("pointerup", {
           pointerId: RESIZE_POINTER_ID,
-          clientX: 0,
+          clientX,
           clientY: 10,
           button: 0,
         }),
@@ -5523,9 +5582,10 @@ describe("<SideTabStrip />", () => {
       edge: EdgeSide,
       fromWidth: number,
       targetWidth: number,
-    ): void {
-      if (edge === "right") moveTo(handle, targetWidth, fromWidth);
-      else moveTo(handle, fromWidth, targetWidth);
+    ): number {
+      return edge === "right"
+        ? moveTo(handle, targetWidth, fromWidth)
+        : moveTo(handle, fromWidth, targetWidth);
     }
 
     describe("width easing on a crossing (L-165)", () => {
@@ -5541,21 +5601,18 @@ describe("<SideTabStrip />", () => {
           downHandle(handle, DRAG_ANCHOR_X);
           expect(strip.className).not.toContain(easingClass);
 
-          // Stays on the expanded side: no crossing, no ease.
           crossTo(handle, edge, START_WIDTH, START_WIDTH - 20);
           expect(strip.className).not.toContain(easingClass);
 
-          // Crosses under the snap point: this frame eases.
           crossTo(handle, edge, START_WIDTH, UNDER_SNAP_WIDTH);
           expect(strip.getAttribute("data-collapsed")).toBe("true");
           expect(strip.className).toContain(easingClass);
 
-          // Crossing back over the snap point, in the same drag, eases too.
-          crossTo(handle, edge, START_WIDTH, OVER_SNAP_WIDTH);
+          const releaseX = crossTo(handle, edge, START_WIDTH, OVER_SNAP_WIDTH);
           expect(strip.getAttribute("data-collapsed")).toBe("false");
           expect(strip.className).toContain(easingClass);
 
-          releaseHandle(handle);
+          releaseHandle(handle, releaseX);
           expect(strip.className).not.toContain(easingClass);
         },
       );
@@ -5592,7 +5649,7 @@ describe("<SideTabStrip />", () => {
       expect(toggleLabel()).toBe("Hide the task list");
 
       downHandle(handle, DRAG_ANCHOR_X);
-      moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
+      const releaseX = moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
 
       expect(strip.getAttribute("data-collapsed")).toBe("true");
       expect(toggleLabel()).toBe("Show the task list");
@@ -5604,7 +5661,7 @@ describe("<SideTabStrip />", () => {
         dragCollapsed: true,
       });
 
-      releaseHandle(handle);
+      releaseHandle(handle, releaseX);
     });
 
     it("returns to the expanded layout once the drag re-crosses back over the snap point", async () => {
@@ -5616,7 +5673,7 @@ describe("<SideTabStrip />", () => {
       moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
       expect(strip.getAttribute("data-collapsed")).toBe("true");
 
-      moveTo(handle, START_WIDTH, OVER_SNAP_WIDTH);
+      const releaseX = moveTo(handle, START_WIDTH, OVER_SNAP_WIDTH);
 
       expect(strip.getAttribute("data-collapsed")).toBe("false");
       expect(toggleLabel()).toBe("Hide the task list");
@@ -5625,7 +5682,7 @@ describe("<SideTabStrip />", () => {
       expect(strip.style.width).toBe(`${OVER_SNAP_WIDTH}px`);
       expect(useSideTabStripStore.getState().dragCollapsed).toBeNull();
 
-      releaseHandle(handle);
+      releaseHandle(handle, releaseX);
       expect(useSideTabStripStore.getState()).toMatchObject({
         collapsed: false,
         widthPx: OVER_SNAP_WIDTH,
@@ -5638,8 +5695,8 @@ describe("<SideTabStrip />", () => {
       const handle = screen.getByTestId("side-tab-strip-resize-handle");
 
       downHandle(handle, DRAG_ANCHOR_X);
-      moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
-      releaseHandle(handle);
+      const releaseX = moveTo(handle, START_WIDTH, UNDER_SNAP_WIDTH);
+      releaseHandle(handle, releaseX);
 
       expect(useSideTabStripStore.getState()).toMatchObject({
         collapsed: true,
@@ -5659,8 +5716,8 @@ describe("<SideTabStrip />", () => {
       const fromWidth = SIDE_STRIP_RAIL_WIDTH_PX;
 
       downHandle(handle, DRAG_ANCHOR_X);
-      moveTo(handle, fromWidth, OVER_SNAP_WIDTH);
-      releaseHandle(handle);
+      const releaseX = moveTo(handle, fromWidth, OVER_SNAP_WIDTH);
+      releaseHandle(handle, releaseX);
 
       expect(useSideTabStripStore.getState()).toMatchObject({
         collapsed: false,
@@ -5731,7 +5788,7 @@ describe("<SideTabStrip />", () => {
         bindings: { ...getDefaultBindings(), "epic.next": "alt+j" },
       });
       const router = buildRouter(
-        "/epics/e-alpha/e-alpha",
+        "/task/e-alpha/e-alpha",
         LEFT_STRIP,
         undefined,
       );
@@ -5754,7 +5811,7 @@ describe("<SideTabStrip />", () => {
           altKey: true,
         });
         await waitFor(() =>
-          expect(router.state.location.pathname).toBe("/epics/e-golf/e-golf"),
+          expect(router.state.location.pathname).toBe("/task/e-golf/e-golf"),
         );
 
         await act(() => router.navigate({ to: "/epics" }));

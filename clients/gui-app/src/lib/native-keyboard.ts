@@ -1,3 +1,5 @@
+import { isWebApp } from "@/lib/mobile-app";
+
 /**
  * The NATIVE shell's word on the soft keyboard, fed by the Capacitor entry
  * point from the Keyboard plugin's will/did show/hide events - the same
@@ -5,15 +7,9 @@
  * imports Capacitor, and in a plain browser tab (or on desktop) the state
  * simply never leaves its closed default.
  *
- * Why this exists: the mobile app runs the keyboard in overlay mode
- * (`resize: none`), so the webview is never resized for it and the
- * visualViewport-derived inset (`useVirtualKeyboardInset`) measures 0 the whole
- * time the keyboard is up. Anything that needs "is the keyboard open?" as a fact -
- * the terminal key bar dropping its home-indicator padding, the terminal
- * deferring its PTY re-grid until the show/hide transition settles - was
- * reading a signal that could never fire. The plugin events are the only
- * authoritative source in that mode, and they arrive BEFORE the animation
- * starts, which the measured inset never could.
+ * On iOS the keyboard overlays the webview, so visualViewport reports no inset.
+ * Will-show precedes animation so the terminal can adjust home-indicator
+ * padding and defer PTY resizing until transitions settle.
  *
  * The shell publishes the keyboard's physical height separately from its
  * layout inset: Android resizes the webview, while iOS subtracts the inset
@@ -111,18 +107,17 @@ export function runWhenNativeKeyboardSettled(fn: () => void): () => void {
  * shell that overlays the keyboard (the installed iOS app), where it is the
  * plugin's reported height while open and 0 while closed. Android's OS resizes
  * the web view instead, so nothing is covered and the variable is never
- * written; nor is it in a browser or on desktop. An unset or unparsable value
- * reads 0.
+ * written; nor is it on desktop. An unset or unparsable value reads 0.
  *
- * The inline style is read rather than the computed one because the bridge is
- * its only writer, and it keeps this a plain attribute read with no style
- * resolution. The value changes exactly when the state above does, so
- * `subscribeNativeKeyboardState` is the change signal for it. It moves at the
- * will- events, so for the length of a hide animation it reads 0 while the
- * keyboard is still sliding away - the same as the layout does.
+ * Always 0 on the website, which writes the variable for its layout too: its
+ * readers here also measure the visual viewport, which a browser has already
+ * shortened by the keyboard, and would take it off twice.
+ *
+ * Read the bridge's inline value to skip style resolution. It can reach
+ * zero before hiding ends. Subscribe via subscribeNativeKeyboardState.
  */
 export function readNativeKeyboardInsetPx(): number {
-  if (typeof document === "undefined") return 0;
+  if (typeof document === "undefined" || isWebApp()) return 0;
   const parsed = Number.parseFloat(
     document.documentElement.style.getPropertyValue("--keyboard-inset"),
   );

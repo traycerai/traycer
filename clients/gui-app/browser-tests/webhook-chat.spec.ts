@@ -1,5 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { boxOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { expectActionsShown } from "./support/courier-bubble-line.ts";
 import { expectAnswersHoldPlaces } from "./support/held-answers.ts";
 
 declare global {
@@ -307,6 +308,78 @@ for (const form of [
       ).toBeFocused();
     });
 
+    if (form.touch) {
+      test("a copy keeps every button in place, from the press to after Copied", async ({
+        page,
+        context,
+      }) => {
+        await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+        await page.clock.install();
+        await page.goto(`${fixture("webhook-chat")}?scene=c-allowed&slow=2800`);
+        const places = (): Promise<string> =>
+          page.locator("button").evaluateAll((buttons) =>
+            JSON.stringify(
+              buttons.map((button) => {
+                const { x, y, width, height } = button.getBoundingClientRect();
+                return [x, y, width, height];
+              }),
+            ),
+          );
+        /** Holds the page's time once nothing in it moves any more. */
+        const pauseAtRest = async (): Promise<void> => {
+          await expect
+            .poll(async () => {
+              const before = await places();
+              await nextFrames(page, 2);
+              return (await places()) === before;
+            })
+            .toBe(true);
+          const now = await page.evaluate(() => Date.now());
+          await page.clock.pauseAt(now + 1_000);
+        };
+        const pressAndWait = async (
+          button: Locator,
+          status: Locator,
+        ): Promise<void> => {
+          const before = await places();
+          await button.click();
+          await expect(status).toHaveText("Copying key");
+          await expect(button.locator("[aria-hidden]")).toBeVisible();
+          expect(await places()).toBe(before);
+          // Past the end of an earlier "Copied", and then to the answer.
+          await page.clock.runFor(2_500);
+          await expect(status).toHaveText("Copying key");
+          expect(await places()).toBe(before);
+          await page.clock.runFor(300);
+          await expect(status).toHaveText("Key copied");
+          await expect(button).toHaveAccessibleName("Copied");
+          expect(await places()).toBe(before);
+        };
+
+        const inCard = page.locator('[data-copy="key"]');
+        await expect(inCard).toBeVisible();
+        await pauseAtRest();
+        await pressAndWait(
+          inCard,
+          page.locator('[data-copy="key"] + [role="status"]'),
+        );
+        await page.clock.resume();
+
+        await page.getByRole("button", { name: "More for Alerts" }).click();
+        await page.getByRole("menuitem", { name: "Key", exact: true }).click();
+        const dialog = page.getByTestId("webhook-key-dialog");
+        const copies = dialog.locator('[data-copy="key"]');
+        const statuses = dialog.locator('[data-copy="key"] + [role="status"]');
+        await expect(copies).toHaveCount(2);
+        await pauseAtRest();
+        await pressAndWait(copies.nth(0), statuses.nth(0));
+        await pressAndWait(copies.nth(1), statuses.nth(1));
+        // Pressed again while it still reads "Copied".
+        await expect(statuses.nth(0)).toBeEmpty();
+        await pressAndWait(copies.nth(1), statuses.nth(1));
+      });
+    }
+
     test("Copy says what it copied and fills the clipboard", async ({
       page,
       context,
@@ -401,53 +474,68 @@ for (const form of [
       expect(await pastEdge(column, "")).toBeLessThanOrEqual(0.5);
     });
 
-    test("a request with unbroken words stays in its column", async ({
-      page,
-    }) => {
-      await open(page, "wide-request");
-      await openRequest(page, /^n{50}/);
-      const column = page.getByTestId("webhook-scene");
-      await column.getByRole("button", { name: "Show all" }).click();
-      await expect(column.locator("pre")).toBeVisible();
-      await nextFrames(page, 2);
+    for (const position of form.touch ? ["touch"] : ["above", "beside"]) {
+      test(`a request with unbroken words stays in its column (${position})`, async ({
+        page,
+      }) => {
+        await open(
+          page,
+          position === "beside"
+            ? "wide-request&messageButtons=beside"
+            : "wide-request",
+        );
+        await openRequest(page, /^n{50}/);
+        const column = page.getByTestId("webhook-scene");
+        await column.getByRole("button", { name: "Show all" }).click();
+        await expect(column.locator("pre")).toBeVisible();
+        await nextFrames(page, 2);
 
-      // The preview deliberately truncates its writer. Measure the request
-      // itself, including the raw text revealed by Show all.
-      const request = column.locator("[data-user-message-display]");
-      await request.hover();
-      const actions = request.locator("[data-courier-line]");
-      const scroller = column.getByTestId("chat-messages-scroll");
-      if (form.touch) {
-        await expect(actions).toHaveCount(0);
-      } else {
-        await expect(actions).toBeVisible();
-        const [requestBox, actionsBox, listBox] = await Promise.all([
-          boxOf(request),
-          boxOf(actions),
-          boxOf(scroller),
-        ]);
-        expect(actionsBox.x).toBeGreaterThanOrEqual(
-          requestBox.x + requestBox.width - 0.5,
+        // The preview deliberately truncates its writer. Measure the request
+        // itself, including the raw text revealed by Show all.
+        const request = column.locator("[data-user-message-display]");
+        await request.hover();
+        const actions = request.locator("[data-courier-line]");
+        const scroller = column.getByTestId("chat-messages-scroll");
+        if (form.touch) {
+          await expect(actions).toHaveCount(0);
+        } else {
+          await expect(actions).toBeVisible();
+          await expectActionsShown(actions);
+          const [requestBox, actionsBox, listBox] = await Promise.all([
+            boxOf(request),
+            boxOf(actions),
+            boxOf(scroller),
+          ]);
+          if (position === "beside") {
+            expect(actionsBox.x).toBeGreaterThanOrEqual(
+              requestBox.x + requestBox.width - 0.5,
+            );
+          } else {
+            expect(actionsBox.x).toBeGreaterThanOrEqual(requestBox.x - 0.5);
+            expect(actionsBox.x + actionsBox.width).toBeLessThanOrEqual(
+              requestBox.x + requestBox.width + 0.5,
+            );
+          }
+          expect(actionsBox.x + actionsBox.width).toBeLessThanOrEqual(
+            listBox.x + listBox.width + 0.5,
+          );
+        }
+        expect(await rightEdge(request)).toBeLessThanOrEqual(
+          await rightEdge(column),
         );
-        expect(actionsBox.x + actionsBox.width).toBeLessThanOrEqual(
-          listBox.x + listBox.width + 0.5,
-        );
-      }
-      expect(await rightEdge(request)).toBeLessThanOrEqual(
-        await rightEdge(column),
-      );
-      expect(
-        await pastEdge(
-          request,
-          form.touch ? "" : "[data-courier-capsule-rail]",
-        ),
-      ).toBeLessThanOrEqual(0.5);
-      expect(
-        await scroller.evaluate(
-          (element) => element.scrollWidth - element.clientWidth,
-        ),
-      ).toBe(0);
-    });
+        expect(
+          await pastEdge(
+            request,
+            position === "beside" ? "[data-courier-capsule-rail]" : "",
+          ),
+        ).toBeLessThanOrEqual(0.5);
+        expect(
+          await scroller.evaluate(
+            (element) => element.scrollWidth - element.clientWidth,
+          ),
+        ).toBe(0);
+      });
+    }
 
     test("the line and its cards line up with the message column beside the faces", async ({
       page,

@@ -113,15 +113,13 @@ export interface CommandRecord<TIntent> {
   readonly commandId: CommandId;
   /**
    * What the user asked for, retained verbatim through every terminal state.
-   * This is the field that makes "never silent rollback" true: a rejected
-   * command still knows what it was trying to do, so it can be shown, retried,
-   * or copied out.
+   * Keep rejected intent available to display, retry or copy.
    */
   readonly intent: TIntent;
   readonly state: CommandState;
   readonly delivery: CommandDeliveryState;
   readonly issuedAtMs: number;
-  /** Send attempts so far. >1 means it survived at least one disconnect. */
+  /** Send attempts so far, including timer-driven retries. */
   readonly attempts: number;
   /**
    * The revision the caller believes it is editing, or `null` for a blind
@@ -145,10 +143,8 @@ export interface CommandRecord<TIntent> {
  * host's answer. A rejected or superseded one, an expired unknown outcome
  * included, owes the person a look: it raises the pill's alert until it is
  * dismissed. A committed or abandoned command owes nothing.
- *
- * Every reader that asks "is there unfinished write work" uses this one
- * predicate (the body-carry manifest's completeness, eviction, `isClean`), so
- * they cannot drift apart.
+ * The epic manifest, eviction checks and `isClean` also count refused
+ * paged moves as unfinished through `epicWriteCommandOwesWork`.
  */
 export function commandOwesWork(record: CommandRecord<unknown>): boolean {
   switch (record.state) {
@@ -202,7 +198,7 @@ export interface CommandQueue<TIntent> {
   activateAdoptedPrefix(): void;
 
   /**
-   * Re-send everything still pending, in issue order.
+   * Release queued pending commands for retry in issue order.
    *
    * Order matters: two renames of one row applied out of order leave the wrong
    * title. Dedupe by {@link CommandId} on the authority side is what makes
@@ -357,7 +353,6 @@ export interface CommandQueueOptions<TIntent> {
   readonly onResolved: (command: CommandRecord<TIntent>) => void;
 }
 
-/** Concrete minimal FIFO used by the epic write path. */
 export function createCommandQueue<TIntent>(
   options: CommandQueueOptions<TIntent>,
 ): CommandQueue<TIntent> {
@@ -387,14 +382,8 @@ export function createCommandQueue<TIntent>(
    *
    * Shared by the external drain and by a self-retry timer, because the
    * deadline is a property of the COMMAND rather than of whichever mechanism
-   * woke it. It used to be checked only in `retryPending`, which was sound only
-   * while the two sets were disjoint: the sole self-timing failure was
-   * `E_IDEMPOTENCY_CACHE_SATURATED`, which is `boundedRetry: false` and
-   * therefore never has a deadline to run out. A failure that is BOTH bounded
-   * and self-timing - a unary dial that kept failing while the lanes stayed up
-   * - would otherwise re-drive itself on its own timer past the host's dedupe
-   * retention and execute a second time, which is the exact outcome the
-   * deadline exists to prevent.
+   * woke it. Either path could otherwise repeat a write after the host's
+   * dedupe entry expires.
    *
    * Cancelling the timer on the ordinary arm is the drain's rule and not a
    * no-op there: an external wake supersedes whatever backoff this command was
@@ -410,9 +399,7 @@ export function createCommandQueue<TIntent>(
     ) {
       retryDeadlineByCommandId.delete(commandId);
       blockedUntilRetry.delete(commandId);
-      // A command that just became `unknown-outcome` has no queued retry left
-      // to drive. The timer would find the wrong delivery and no-op, but it
-      // would stay armed until it fired.
+      // Even a no-op retry would keep the timer armed until it fired.
       cancelSelfRetry(commandId);
       const uncertain = replace(commandId, (current) => ({
         ...current,

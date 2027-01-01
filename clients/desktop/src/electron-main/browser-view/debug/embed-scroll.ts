@@ -771,7 +771,6 @@ export class EmbedScroll {
     return reported;
   }
 
-  /** The number of the last landing sent. */
   lastLanding(): number {
     return this.landingsSent;
   }
@@ -951,7 +950,6 @@ function placeToTell(
   };
 }
 
-/** The finger's main way. */
 function wayOf(x: number, y: number): string {
   if (Math.abs(y) >= Math.abs(x)) return y < 0 ? "up" : "down";
   return x < 0 ? "left" : "right";

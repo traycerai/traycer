@@ -139,10 +139,13 @@ const fixtureUser = createAuthenticatedUserFixture({
 });
 
 class FixtureRunnerHost extends MockRunnerHost {
-  override validateAuthTokenIdentity(bearer: string) {
+  override validateAuthTokenIdentity(
+    bearer: string,
+    signal: AbortSignal | null,
+  ) {
     return bearer === SIGN_IN_TOKEN
       ? Promise.resolve({ kind: "valid" as const, user: fixtureUser })
-      : super.validateAuthTokenIdentity(bearer);
+      : super.validateAuthTokenIdentity(bearer, signal);
   }
 }
 

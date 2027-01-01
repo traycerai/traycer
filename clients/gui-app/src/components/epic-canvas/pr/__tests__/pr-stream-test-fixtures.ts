@@ -2,20 +2,11 @@ import type { SchemaVersion } from "@traycer/protocol/framework/versioned-stream
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 /**
  * The one mock stream session + client the `pr.*` suites drive.
- *
- * The three PR suites (`pr-detail-body`, `pr-panel-actions`, `pr-panel-body`)
- * all fake the same single boundary - the host stream transport - and had one
- * verbatim copy of these classes each. The only real difference was the frame
- * type `emitFrame` accepts, which is a type parameter here, so a change to
- * `IStreamSession` or to the `WsStreamClient` constructor options is now one
- * edit rather than three.
  */
 import type {
   IStreamSession,
   ServerFrameHandler,
   StatusChangeHandler,
-  StreamCloseReason,
-  StreamConnectionStatus,
   StreamFrameEnvelope,
 } from "@traycer-clients/shared/host-transport/i-stream-session";
 import {
@@ -81,13 +72,6 @@ export class MockStreamSession<
       const envelope = { ...frame } satisfies StreamFrameEnvelope;
       handler(envelope, null);
     }
-  }
-
-  emitStatus(
-    status: StreamConnectionStatus,
-    reason: StreamCloseReason | null,
-  ): void {
-    this.statusChangeHandler?.(status, reason, null, null);
   }
 }
 

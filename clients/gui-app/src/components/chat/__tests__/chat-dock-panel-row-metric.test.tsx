@@ -39,7 +39,7 @@ const queryClient = new QueryClient({
 });
 
 /**
- * L-171: the five attached dock panels share ONE row metric.
+ * One-line rows in attached dock panels share one row metric.
  *
  * The pills are a one-at-a-time switcher, so a panel showing one one-line row
  * has to measure the same whichever member it belongs to - otherwise every
@@ -51,7 +51,7 @@ const queryClient = new QueryClient({
  * number, so the height itself is the real-Chrome test's claim
  * (`browser-tests/layout-editor/parity.spec.ts`, "the attached dock panels
  * share one row metric to the pixel"). This file is what keeps a panel from
- * quietly leaving the recipe between browser runs - a sixth member, or a row
+ * quietly leaving the recipe between browser runs - a new member, or a row
  * rewritten with its own padding.
  */
 
@@ -156,10 +156,8 @@ const ONE_FILE_CHANGE: AccumulatedChangeRow = {
 /**
  * The other branch of the same row.
  *
- * `AccumulatedChangeRow` draws `ArtifactAccumulatedHeader` instead of
- * `FileChangeHeader` when `artifact` is set, and that branch used a third text
- * size while the constants file claimed it did not. Neither gate rendered it,
- * because every fixture in the tree pins `artifact: null`.
+ * Set `artifact` to exercise `ArtifactAccumulatedHeader` in place of
+ * `FileChangeHeader`.
  */
 const ONE_ARTIFACT_CHANGE: AccumulatedChangeRow = {
   filePath: "artifact:spec-1",
@@ -396,6 +394,7 @@ function renderAttached(section: ChatDockSection) {
               queue={ONE_QUEUED_MESSAGE}
               folded={new Set(DOCK_ORDER)}
               dockOrder={DOCK_ORDER}
+              queueRegion={{ hotspotRef: null, editing: false, folded: false }}
               hotspots={{
                 filesChanged: hotspot(),
                 activeAgents: hotspot(),
@@ -478,9 +477,8 @@ function rowsIn(body: Element): ReadonlyArray<Element> {
  * Three of the Background panel's four and the changed-files panel's artifact
  * branch were changed and rendered by neither gate, so a later
  * edit could have reinstated a `py-1` on any of them and stayed green.
- * The queue is no longer one of these attached members
- * (G1-G2: it is a fixed slot, never a pill) - its two row shapes are pinned
- * separately below.
+ * The queue is not in this map: its two row shapes are pinned separately
+ * below.
  */
 const ROWS_PER_SECTION: Readonly<Record<ChatDockSection, number>> = {
   filesChanged: 2,
@@ -522,8 +520,7 @@ describe("the six attached dock panels share one row metric", () => {
   }
 
   /**
-   * One text size across the five (L-171) - the half of the ruling a box
-   * metric alone does not carry.
+   * Equal box heights alone cannot guarantee equal text sizes.
    *
    * The defect had two shapes. Todo's rows named no size at all and inherited
    * the app's `text-ui` (15px on a 22.5px line box) while the panel beside
@@ -600,9 +597,8 @@ describe("the six attached dock panels share one row metric", () => {
    * box stays at 24.5px inside the 26.25px budget.
    */
   it("keeps the queue's row boundary, grip and toolbar spacing", () => {
-    // The queue is a fixed slot now (G1-G2), not one of the attached members,
-    // so it renders alongside whichever pill is open - "todo" here, chosen
-    // arbitrarily.
+    // The queue is its full row in this dock, so it renders alongside
+    // whichever chip is open - "todo" here, chosen arbitrarily.
     renderAttached("todo");
     const rows = [
       ...document.querySelectorAll("[data-testid='queued-message-row']"),

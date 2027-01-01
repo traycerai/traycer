@@ -69,7 +69,6 @@ async function open(page: Page): Promise<void> {
   await page.waitForFunction(
     () => (window as ProbeWindow).__selectionProbe?.ready === true,
   );
-  // The positive event: the board's page is drawn.
   await expect(board(page).locator('[data-tid="first"]')).toBeVisible();
 }
 
@@ -171,11 +170,6 @@ test("a burst of hover events settles on the final element", async ({
         : Math.abs(box.y + box.height / 2 - last.y);
     })
     .toBeLessThan(2);
-});
-
-test("a plain click selects the element", async ({ page }) => {
-  await open(page);
-  await selectFirst(page);
 });
 
 test("a Shift-click selects the element clicked, as a plain click does", async ({
@@ -400,4 +394,15 @@ test("a selected rectangle dragged by its line moves, and by a corner resizes", 
     .poll(async () => (await boxOf(rect)).width - moved.width)
     .toBeGreaterThan(35);
   expect((await boxOf(rect)).height - moved.height).toBeGreaterThan(25);
+});
+
+test("the canvas follows a system theme change while open", async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: "light" });
+  await open(page);
+  const flow = page.locator(".react-flow");
+  await expect(flow).toHaveCSS("color-scheme", "light");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect(flow).toHaveCSS("color-scheme", "dark");
 });

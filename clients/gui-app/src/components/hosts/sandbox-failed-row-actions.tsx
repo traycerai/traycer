@@ -5,13 +5,18 @@ import {
   type SandboxCreateAccepted,
   type SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
-import { isSandboxTerminalState } from "@traycer-clients/shared/host-client/sandbox-control";
+import {
+  isSandboxTerminalState,
+  SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE,
+  type SandboxControlFailure,
+} from "@traycer-clients/shared/host-client/sandbox-control";
 import { SandboxDestroyDialog } from "@/components/hosts/sandbox-confirm-dialogs";
 import { SandboxOperationFailure } from "@/components/hosts/sandbox-operation-failure";
 import { useOpenAutomationTerminal } from "@/components/settings/panels/use-open-automation-terminal";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
 import {
   sandboxConfigurationOf,
   useSandboxConfigurations,
@@ -20,7 +25,9 @@ import {
   SandboxCreateError,
   useSandboxCreate,
 } from "@/hooks/sandboxes/use-sandbox-create-mutation";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
 import { useOffersAddCredits } from "@/hooks/sandboxes/use-team-billing-admin";
+import { useDefaultTraycerAccount } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import {
   sandboxOperationShown,
   useSandboxOperation,
@@ -33,11 +40,17 @@ import {
   type SandboxPageConfiguration,
   type SandboxRowActions,
 } from "@/lib/sandboxes/sandbox-row-lines";
-import { sandboxVerbPendingLine } from "@/lib/sandboxes/sandbox-strings";
+import {
+  retryPayerLine,
+  sandboxVerbPendingLine,
+} from "@/lib/sandboxes/sandbox-strings";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
-import { useSandboxFailedRowRetryStore } from "@/stores/sandboxes/sandbox-failed-row-retry-store";
+import {
+  useFailedRowRetryAccount,
+  useSandboxFailedRowRetryStore,
+} from "@/stores/sandboxes/sandbox-failed-row-retry-store";
 
 function failedRowRetryScope(
   userId: string | null,
@@ -46,9 +59,25 @@ function failedRowRetryScope(
   return userId === null ? null : `${userId}:${sandboxId}`;
 }
 
-/**
- * Sends a claimed Retry and releases the claim when its answer arrives.
- */
+/** Nothing more can come of the create this refused, so a Retry is a new one. */
+function refusalEndsAttempt(failure: SandboxControlFailure | null): boolean {
+  if (failure?.kind !== "refused") return false;
+  switch (failure.code) {
+    case SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT:
+      return failure.status === 402;
+    case SANDBOX_REFUSAL_CODE_PAYER_NOT_AVAILABLE:
+      return failure.status === 400;
+    case SANDBOX_REFUSAL_CODE_PROVIDER_FAILED:
+      return (
+        failure.status === 502 &&
+        "createdSandbox" in failure &&
+        failure.createdSandbox !== undefined
+      );
+    default:
+      return false;
+  }
+}
+
 async function sendClaimedRetry(
   send: () => Promise<SandboxCreateAccepted>,
   accountAndRow: string | null,
@@ -59,15 +88,8 @@ async function sendClaimedRetry(
     const accepted = await send();
     clearKey = isSandboxTerminalState(accepted.sandbox.state);
   } catch (error: unknown) {
-    const failure = error instanceof SandboxCreateError ? error.failure : null;
     clearKey =
-      failure?.kind === "refused" &&
-      ((failure.status === 402 &&
-        failure.code === SANDBOX_REFUSAL_CODE_INSUFFICIENT_CREDIT) ||
-        (failure.status === 502 &&
-          failure.code === SANDBOX_REFUSAL_CODE_PROVIDER_FAILED &&
-          "createdSandbox" in failure &&
-          failure.createdSandbox !== undefined));
+      error instanceof SandboxCreateError && refusalEndsAttempt(error.failure);
   } finally {
     useSandboxFailedRowRetryStore
       .getState()
@@ -107,7 +129,11 @@ export function SandboxFailedChatActions(props: {
     <SandboxFailedRowActions
       summary={props.summary}
       configuration={resolved}
-      credits={resolved}
+      credits={
+        resolved === null
+          ? null
+          : sandboxCreditsOf(props.summary, configurations)
+      }
     />
   );
 }
@@ -218,6 +244,11 @@ export function SandboxFailedRowActions(
               onRetry={row.retry}
             />
           ) : null}
+          {row.retryPayer === null ? null : (
+            <span className="min-w-0 text-ui-xs wrap-anywhere text-muted-foreground">
+              {row.retryPayer}
+            </span>
+          )}
           <FailedRowDetailsButton sandboxId={summary.id} />
           {pendingVerb === null && actions.menu.includes("destroy") ? (
             <Button
@@ -256,6 +287,8 @@ export interface SandboxFailedRowState {
   readonly busy: boolean;
   /** The last Destroy, where it failed or left the sandbox as it is. */
   readonly operation: SandboxRowOperation | null;
+  /** Whose credits a Retry uses; `null` where the row offers none. */
+  readonly retryPayer: string | null;
   readonly retry: () => void;
   /** Asks first. */
   readonly destroy: () => void;
@@ -276,9 +309,18 @@ export function SandboxFailedRow(
     readonly children: (row: SandboxFailedRowState) => ReactNode;
   },
 ): ReactNode {
-  const { summary, configuration, credits } = props;
-  // Not known whose sandbox it is: worded as for someone who cannot buy.
-  const buysTeamCredits = useOffersAddCredits(credits);
+  const { summary, configuration } = props;
+  const accountCredits = useAccountCredits(null);
+  const accountAndRow = useAuthStore((state) =>
+    failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
+  );
+  const createAccount = useDefaultTraycerAccount();
+  const retryAccount = useFailedRowRetryAccount(accountAndRow) ?? createAccount;
+  // Whose credits a Retry draws on, which the failed row's need not be. Not
+  // known: worded as for someone who cannot buy.
+  const retryCredits =
+    configuration === null ? null : accountCredits(configuration, retryAccount);
+  const buysTeamCredits = useOffersAddCredits(retryCredits);
   const create = useSandboxCreate("toast", buysTeamCredits);
   const operation = useSandboxOperation(summary.id);
   const operationInFlight = useSandboxOperationInFlight(summary.id);
@@ -298,9 +340,6 @@ export function SandboxFailedRow(
     operation,
     (verb) => verb === "destroy" && actions.menu.includes("destroy"),
   );
-  const accountAndRow = useAuthStore((state) =>
-    failedRowRetryScope(state.contextMetadata?.userId ?? null, summary.id),
-  );
   const retryInFlight = useSandboxFailedRowRetryStore(
     (state) =>
       accountAndRow !== null &&
@@ -310,12 +349,25 @@ export function SandboxFailedRow(
 
   const retry = async (): Promise<void> => {
     if (configuration === null || actions.primary !== "retry" || busy) return;
-    if (failedRowRetryScope(signedInUserId(), summary.id) !== accountAndRow)
-      return;
-    const requestKey = useSandboxFailedRowRetryStore
+    const sameAccount = (): boolean =>
+      failedRowRetryScope(signedInUserId(), summary.id) === accountAndRow;
+    if (!sameAccount()) return;
+    const claim = await useSandboxFailedRowRetryStore
       .getState()
-      .claim(accountAndRow);
-    if (requestKey === null) return;
+      .claim(
+        accountAndRow,
+        configuration.kind === "personal" ? retryAccount : null,
+      );
+    if (claim === null) return;
+    const { key: requestKey, account } = claim;
+    // The claim can wait for another window's, and the sign-in can end then.
+    if (!sameAccount()) {
+      useSandboxFailedRowRetryStore
+        .getState()
+        .settle(accountAndRow, requestKey, false);
+      return;
+    }
+    const claimedCredits = accountCredits(configuration, account);
     await sendClaimedRetry(
       () =>
         create.mutateAsync({
@@ -327,6 +379,10 @@ export function SandboxFailedRow(
             region: summary.region,
             displayName: summary.displayName,
             idleMinutes: summary.idleMinutes,
+            ...(summary.os === "linux" &&
+            summary.keepProgramsMinutes !== undefined
+              ? { keepProgramsMinutes: summary.keepProgramsMinutes }
+              : {}),
             burst: false,
             createdByHostId: null,
             createdByAgentId: null,
@@ -335,9 +391,12 @@ export function SandboxFailedRow(
             destroyAfterRestingMinutes: summary.destroyAfterRestingMinutes ?? 0,
             createdByTaskId: null,
             clientRequestId: requestKey,
+            ...(configuration.kind === "personal"
+              ? { accountContext: account }
+              : {}),
           },
           teamName:
-            configuration.kind === "team" ? configuration.teamName : null,
+            claimedCredits?.kind === "team" ? claimedCredits.teamName : null,
         }),
       accountAndRow,
       requestKey,
@@ -353,6 +412,10 @@ export function SandboxFailedRow(
         pendingVerb,
         busy,
         operation: shown,
+        retryPayer:
+          configuration === null || actions.primary !== "retry"
+            ? null
+            : retryPayerLine(retryCredits),
         retry: () => void retry(),
         destroy: askDestroy,
         retryDestroy:

@@ -126,6 +126,8 @@ const SURFACE_FIELDS_CHANGED: Readonly<
     sidebarSideChanged(arrangement, DEFAULT_ARRANGEMENT) ||
     arrangement.sidebarStartCollapsed !==
       DEFAULT_ARRANGEMENT.sidebarStartCollapsed ||
+    arrangement.showWorkers !== DEFAULT_ARRANGEMENT.showWorkers ||
+    arrangement.botsOrdering !== DEFAULT_ARRANGEMENT.botsOrdering ||
     taskTitleActionsChanged(arrangement, DEFAULT_ARRANGEMENT),
   chat: (arrangement) =>
     arrangement.minimapSide !== DEFAULT_ARRANGEMENT.minimapSide ||
@@ -166,11 +168,9 @@ export function regionRowChanged(
 }
 
 /**
- * Everything {@link regionRowChanged} measures, put back as ONE step: the
- * row's own values, its host and side, for Usage limits its hidden providers,
- * and for Context usage its breakdown order. A list order stays (the list
- * header's revert), a value another surface's row sets stays (T4), and so
- * does each provider's limits.
+ * Revert the row in one step, including hidden providers for Usage limits
+ * or breakdown order for Context usage. Keep group order, values owned by
+ * other surfaces and individual provider limits intact.
  */
 export function revertedRegionRow(
   snapshot: LayoutSnapshot,

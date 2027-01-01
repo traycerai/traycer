@@ -663,8 +663,8 @@ function ShellSettingsPanelBody(props: {
  *
  * A failed read is not a slow one, and these queries do not retry: without the
  * error arm a remote host that drops mid-read leaves the card skeletoning
- * forever, with no error text and no way back. Extracted rather than inlined so
- * the third state does not push `TerminalShellGroup` past the complexity ceiling.
+ * forever, with no error text and no way back. Keep this branch separate
+ * to limit TerminalShellGroup's complexity.
  */
 function ShellConfigUnavailable(props: {
   readonly compact: boolean;

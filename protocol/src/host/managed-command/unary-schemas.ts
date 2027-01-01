@@ -6,9 +6,8 @@
  * (`monitoring`) or only when it dies, and that flag is live-tunable, so it is
  * state to render rather than a second sort of thing.
  *
- * These schemas are shared by the unary lifecycle contracts in `./contracts.ts`
- * and the two streams in `./subscribe.ts`, the same way `terminalSessionInfo`
- * is shared across the terminal surface.
+ * The unary contracts and `managedCommand.subscribeOutput` share command
+ * schemas.
  */
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
@@ -67,19 +66,8 @@ export type ManagedCommandCadence = z.infer<typeof managedCommandCadenceSchema>;
  * ("Shell · deploy watcher"), a status dot, an activity ordering, the backlink
  * to the chat that created it, and the details a person debugging one asks for.
  *
- * This used to be deliberately narrower than the agent's view, carrying no
- * `command`, `cwd` or cadence on the reasoning that the UI neither authors nor
- * edits commands. That held only while the human surface was a list of rows.
- * The output window's details popover is the case it does not survive: someone
- * reading a shell's log and asking "what exactly ran, and where?" is not
- * authoring anything, and answering "open the agent's transcript and find the
- * tool call" is the surface refusing to say what it plainly knows. Product
- * decision, 2026-08-13.
- *
- * `interpreter` and `logDirectory` stay OUT, and that half of the original
- * reasoning is unchanged: which shell binary resolved and where the log file
- * sits are facts about the host's disk, not about the work, and no human
- * surface has a question they answer.
+ * The details view needs command, cwd and cadence for debugging. Omit the
+ * interpreter and log directory from this view.
  *
  * Everything added since the first shipped shape is DEFAULTED, so a host too
  * old to send it still parses.
@@ -215,9 +203,8 @@ export type ManagedCommandControlRequest = z.infer<
 >;
 
 /**
- * Start and stop answer with the command's post-transition state. The list
- * stream pushes the same change to every subscriber; this is what lets the
- * caller that pressed the button settle its own row without waiting for it.
+ * Start and stop return the new command state so the caller can settle its
+ * row immediately while `chat.subscribe` delivers the change to subscribers.
  */
 export const managedCommandControlResponseSchema = lazySchema(() =>
   z.object({
@@ -694,9 +681,7 @@ export type ManagedCommandStopRemoteResponse = z.infer<
  * here lands on both surfaces at once. `chat.subscribe` freezes its released
  * minors against hand-written pre-images; when the next one freezes, this
  * object must be inlined into that pre-image rather than referenced, or the
- * freeze tracks this definition and stops being a freeze. That is exactly how
- * the 1.6 details widening leaked, and it is the reason the pre-image files are
- * literals rather than imports.
+ * freeze tracks this definition and stops being a freeze.
  */
 export const heldManagedCommandUpdateSchema = lazySchema(() =>
   z.object({
@@ -747,22 +732,9 @@ export type ManagedCommandDeliverHeldRequest = z.infer<
 /**
  * One hold the host could not prove it released.
  *
- * The host's own release path is all-or-nothing: it throws unless EVERY
- * in-scope durable row is provably hold-free, because resolution there means
- * "you may tell the user this output was delivered". That is the right
- * guarantee for a proof obligation and the wrong shape for a surface - a person
- * who asked to deliver four shells and got three should be told which one is
- * stuck, not that the whole action failed. So the RPC reports the split instead
- * of inheriting it (see `managedCommandDeliverHeldResponseSchema`).
- *
  * `retryable` is the ONLY field a client may branch on, and it is a boolean on
  * purpose: the one bit a surface acts on, in a shape that never needs widening.
- *
- * (An added enum value on a host->client payload IS a wire break at a released
- * version - `surface-compat.ts` - but that argument alone proves too much to
- * lean on here: this method has not shipped, so an enum would be free today,
- * and freezing-plus-bridging is a ritual this repo pays routinely elsewhere.
- * The boolean earns its place by being the whole decision a surface makes.)
+ * Adding an enum value to a released response can break older readers.
  *
  * - `true`  - transient. The hold is real and this host process could still
  *   release it: the pair has not been materialized by a reconcile pass yet, or
@@ -812,14 +784,8 @@ export type ManagedCommandHeldReleaseFailure = z.infer<
  * `commandIds: null` the in-scope set IS the owned-record set, which is exactly
  * what the failed load did not produce.
  *
- * This is its own field rather than a null `commandId` inside `unresolved`
- * because the two answer different questions and callers kept conflating them.
- * `unresolved` is "which shells are stuck", and its length is a shell count a
- * surface can put in a sentence. An un-attributed failure is "this Deliver
- * proved NOTHING about this chat" - it says nothing about how many holds stand,
- * and a chat with four holds produces exactly one of these. Sharing one array
- * made `unresolved.length` mean neither reliably, and the first client to read
- * it got "1 shell can't be delivered" for a chat holding four.
+ * An unattributed failure says nothing about the number of held shells.
+ * Keep it separate so `unresolved.length` remains a shell count.
  *
  * A non-empty `unattributed` also disarms the rest of the response: `released`
  * and `held` are empty because nothing could be determined, NOT because there
@@ -855,9 +821,8 @@ export type ManagedCommandHeldReleaseUnattributed = z.infer<
  * On a fully successful Deliver of every hold it is empty. It is not derivable
  * from `released` + `unresolved` - a hold installed by a Stop that landed
  * concurrently belongs in it and in neither of the others - which is why it is
- * reported at all rather than left to the stream. Read it as the host's best
- * current view, NOT as authority to clear a row you did not name; the field's
- * own note says why, and this sentence used to say the opposite.
+ * reported at all rather than left to the stream. Treat it as the host's
+ * best view. Never use it to clear a row you did not name.
  *
  * Read the fields in this order: `unattributed` first (a non-empty one means
  * nothing else here was determined), then `released`/`unresolved` for the rows

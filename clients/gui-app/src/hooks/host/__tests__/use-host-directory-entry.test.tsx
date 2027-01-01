@@ -6,12 +6,8 @@ import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-clie
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 
 /**
- * Minimal directory stub that reproduces the production churn: `findById`
- * allocates a FRESH entry object on every call (mirrors `toLocalEntry` + the
- * IPC-bridge copy), and `onChange` fires listeners on every emit. The current
- * fields live in `state`; `emit()` is a same-content re-emit (new object, no
- * field delta - the respawn-in-place / new-pid case), `update()` changes a
- * field.
+ * Mirror the IPC copy with a fresh row on each lookup. emit leaves the
+ * fields unchanged, as on a respawn in place. update changes a field.
  */
 class ChurningDirectory<T extends HostDirectoryEntry = HostDirectoryEntry> {
   state: T;
@@ -126,8 +122,6 @@ describe("useHostDirectoryEntry", () => {
     const first = result.current;
     expect(first).not.toBeNull();
 
-    // The exact event the "Force host re-emit" button fires: a new entry
-    // object with identical fields. Consumers must NOT see a new reference.
     act(() => directory.emit());
     expect(result.current).toBe(first);
 
@@ -187,9 +181,7 @@ describe("useHostDirectoryEntry", () => {
     const first = result.current;
     expect(first).not.toBeNull();
 
-    // hostId / label / kind / websocketUrl / version / status all held
-    // stable - the base-field equality check alone would (wrongly) treat
-    // this as benign churn and keep serving the stale key.
+    // Comparing only the base fields would retain a stale public key.
     act(() => directory.update({ publicKey: "pubkey-b" }));
     expect(result.current).not.toBe(first);
     expect(
@@ -200,13 +192,8 @@ describe("useHostDirectoryEntry", () => {
   });
 
   it("returns a new reference when an offline row's relay-fuse grace expires, even though every other field stays identical", () => {
-    // `relayFuseGrace` is recomputed from `lastSeenAt` recency at every
-    // projection: an `offline` row whose only change is aging past the 4h
-    // fuse cap flips it while hostId/label/kind/url/version, the derived
-    // verdict (still `offline`) and the public key all hold stable. A cache
-    // that ignored the flip pinned `relayFuseGrace: true` on every consumer
-    // forever - recovery dials permitted indefinitely past the documented
-    // cap.
+    // Age alone can end relayFuseGrace while status remains offline.
+    // Ignoring that change permits recovery dials past the four-hour cap.
     const remoteEntry: RemoteHostDirectoryEntry = {
       ...keylessDirectoryPq,
       hostId: "remote-host-fuse",

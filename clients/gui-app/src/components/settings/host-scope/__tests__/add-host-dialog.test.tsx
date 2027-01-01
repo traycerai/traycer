@@ -11,18 +11,14 @@ import userEvent from "@testing-library/user-event";
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { AddHostDialog } from "@/components/settings/host-scope/add-host-dialog";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
+import * as platform from "@/lib/keybindings/platform";
+import { setWebApp } from "@/lib/mobile-app";
+import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 
 /**
- * The arrival watcher's contract: announce a host that was NOT in the last
- * COMPLETE picture of the account, and say only what is true of it. Both
- * halves broke in different releases:
- *
- *   - requiring `connectable` stranded free-plan users, whose newly enrolled
- *     remote hosts stay non-connectable by design — the dialog watched forever
- *     over a host already in the account;
- *   - trusting the click-time snapshot let a dialog opened during a list
- *     failure diff against an empty baseline, so the failed list's PRE-EXISTING
- *     hosts were announced as the new machine when the retry landed.
+ * Wait for both lists so the baseline includes long-standing hosts hidden
+ * by a failure. A fast enrollment can also land in that first complete read.
+ * Check registration because free-plan remote hosts can stay non-connectable.
  */
 
 const scopeMocks: { scope: Partial<HostScope> } = vi.hoisted(() => ({
@@ -46,6 +42,19 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
 });
 
 vi.mock("@/lib/settings-navigation", () => navigationMocks);
+
+const downloadMocks = vi.hoisted(() => ({
+  openLink:
+    vi.fn<(url: string, kind: string, event: object) => Promise<void>>(),
+  signInUrl: "",
+}));
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => downloadMocks.openLink,
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => ({ signInUrl: downloadMocks.signInUrl }),
+}));
 
 beforeEach(() => {
   navigationMocks.navigateToSettingsSection.mockClear();
@@ -72,9 +81,6 @@ async function hostOption(overrides: {
 
 describe("<AddHostDialog /> arrival", () => {
   it("announces a registered host the plan keeps non-connectable", async () => {
-    // The free-plan case: the remote machine enrolled, the registry lists it,
-    // and the plan gate keeps `connectable` false forever. `registered &&
-    // connectable` spun on "Watching…" here for good.
     const newcomer = await hostOption({
       hostId: "host-new",
       name: "Office Linux",
@@ -91,7 +97,6 @@ describe("<AddHostDialog /> arrival", () => {
     render(<AddHostDialog />);
 
     expect(screen.getByTestId("add-host-arrived")).not.toBeNull();
-    // ...and the copy claims registration, not a connection that is not there.
     expect(
       screen.getByRole("heading", { name: "Host registered" }),
     ).not.toBeNull();
@@ -138,7 +143,6 @@ describe("<AddHostDialog /> arrival", () => {
     const { rerender } = render(<AddHostDialog />);
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
-    // The retry lands: the union now holds the pre-existing host.
     scopeMocks.scope = {
       hosts: [preExisting],
       isLoading: false,
@@ -146,10 +150,8 @@ describe("<AddHostDialog /> arrival", () => {
     };
     rerender(<AddHostDialog />);
 
-    // Not an arrival — it forms the baseline. Still watching.
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
-    // A host that appears AFTER the complete picture is the real newcomer.
     const newcomer = await hostOption({
       hostId: "host-new",
       name: "Office Linux",
@@ -213,8 +215,6 @@ describe("<AddHostDialog /> arrival", () => {
     const { rerender } = render(<AddHostDialog />);
     expect(screen.queryByTestId("add-host-arrived")).toBeNull();
 
-    // The retry lands with BOTH: the failed list's pre-existing host and the
-    // machine that enrolled during the failure window.
     scopeMocks.scope = {
       hosts: [preExisting, fastEnroller],
       isLoading: false,
@@ -300,17 +300,9 @@ describe("<AddHostDialog /> arrival", () => {
 });
 
 /**
- * The instructions are a contract with a machine nobody in this window can
- * see, and every line of the previous version was wrong: it printed a
- * `curl … | sh` installer for a URL that redirects to an HTML docs page, an
- * `install.ps1` that 404s, and then stopped at `traycer login` — which
- * authenticates and deliberately provisions nothing (`commands/login.ts`). A
- * person who followed it exactly ended with no host, and this dialog watched
- * for an arrival that could not come.
- *
- * So these lock the two facts that made it wrong, not the prose around them:
- * the fictional installers are gone, and the steps end on the command that
- * actually installs and starts the host.
+ * Omit unsupported curl and install.ps1 URLs. End with traycer host
+ * ensure because traycer login can give a running host credentials
+ * but does not install or start one.
  */
 describe("<AddHostDialog /> setup instructions", () => {
   beforeEach(() => {
@@ -328,7 +320,6 @@ describe("<AddHostDialog /> setup instructions", () => {
     expect(steps).toHaveLength(3);
     expect(steps[0].textContent).toContain("npm install -g @traycerai/cli");
     expect(steps[1].textContent).toContain("traycer login");
-    // The step whose absence made the whole dialog unreachable.
     expect(steps[2].textContent).toContain("traycer host ensure");
   });
 
@@ -374,5 +365,144 @@ describe("<AddHostDialog /> setup instructions", () => {
     render(<AddHostDialog />);
 
     expect(screen.queryByText(/install\.ps1/i)).toBeNull();
+  });
+});
+
+async function connectNewHost(): Promise<void> {
+  const newcomer = await hostOption({
+    hostId: "host-new",
+    name: "Office Linux",
+    registered: true,
+    connectable: true,
+  });
+  scopeMocks.scope = {
+    hosts: [newcomer],
+    isLoading: false,
+    listsFailed: false,
+  };
+}
+
+describe("<AddHostDialog /> desktop app download", () => {
+  const DOWNLOAD = { name: "Download the desktop app" } as const;
+
+  beforeEach(() => {
+    setWebApp(true);
+    downloadMocks.openLink.mockReset().mockResolvedValue(undefined);
+    downloadMocks.signInUrl = "";
+    scopeMocks.scope = { hosts: [], isLoading: false, listsFailed: false };
+    useAddHostDialogStore.getState().openDialog([]);
+  });
+
+  afterEach(() => {
+    setWebApp(false);
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(navigator, "maxTouchPoints");
+  });
+
+  /** The hardware as the browser describes it. */
+  function hardware(coarse: boolean, mac: boolean, touchPoints: number): void {
+    const real = window.matchMedia.bind(window);
+    vi.stubGlobal("matchMedia", (query: string) =>
+      query === "(pointer: coarse)"
+        ? { ...real(query), matches: coarse }
+        : real(query),
+    );
+    vi.spyOn(platform, "isMac").mockReturnValue(mac);
+    Object.defineProperty(navigator, "maxTouchPoints", {
+      configurable: true,
+      value: touchPoints,
+    });
+  }
+
+  it.each([
+    ["", "https://traycer.ai/download"],
+    ["https://dev.traycer.ai/sign-in", "https://dev.traycer.ai/download"],
+  ])("opens the download page for sign-in address %j", (signInUrl, page) => {
+    downloadMocks.signInUrl = signInUrl;
+    render(<AddHostDialog />);
+
+    fireEvent.click(screen.getByRole("button", DOWNLOAD));
+
+    expect(downloadMocks.openLink).toHaveBeenCalledWith(
+      page,
+      "app",
+      expect.objectContaining({ button: 0 }),
+    );
+  });
+
+  // Neither a phone on its side nor an iPad can run the download.
+  it.each([
+    ["a phone or tablet", true, false, 5],
+    ["an iPad with a trackpad", false, true, 5],
+  ])(
+    "gives %s the address to copy instead of a button",
+    async (_name, coarse, mac, touchPoints) => {
+      const user = userEvent.setup();
+      hardware(coarse, mac, touchPoints);
+      render(<AddHostDialog />);
+
+      expect(screen.queryByRole("button", DOWNLOAD)).toBeNull();
+      await user.click(
+        screen.getByRole("button", {
+          name: "Copy: https://traycer.ai/download",
+        }),
+      );
+
+      expect(await navigator.clipboard.readText()).toBe(
+        "https://traycer.ai/download",
+      );
+    },
+  );
+
+  it("keeps the button on a touch-screen laptop", () => {
+    hardware(false, false, 10);
+    render(<AddHostDialog />);
+
+    expect(screen.getByRole("button", DOWNLOAD)).not.toBeNull();
+  });
+
+  it("leaves the download out of the installed apps", () => {
+    setWebApp(false);
+    render(<AddHostDialog />);
+
+    expect(screen.queryByRole("button", DOWNLOAD)).toBeNull();
+    expect(screen.queryByText("Or use the terminal")).toBeNull();
+    expect(screen.getByText(/Run these commands/)).not.toBeNull();
+  });
+
+  it("keeps the terminal steps, and drops the download on arrival", async () => {
+    const { rerender } = render(<AddHostDialog />);
+    expect(
+      within(screen.getByRole("list")).getAllByRole("listitem"),
+    ).toHaveLength(3);
+    expect(screen.getByRole("button", DOWNLOAD)).not.toBeNull();
+
+    await connectNewHost();
+    rerender(<AddHostDialog />);
+
+    expect(
+      screen.getByRole("heading", { name: "Host connected" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", DOWNLOAD)).toBeNull();
+  });
+});
+
+describe("<AddHostDialog /> over the tour", () => {
+  afterEach(() => {
+    useOnboardingTourOpenStore.getState().setOpen(false);
+  });
+
+  it("reports the arrival without the way into Settings", async () => {
+    await connectNewHost();
+    useOnboardingTourOpenStore.getState().setOpen(true);
+    useAddHostDialogStore.getState().openDialog([]);
+
+    render(<AddHostDialog />);
+
+    expect(
+      screen.getByRole("heading", { name: "Host connected" }),
+    ).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Set up host" })).toBeNull();
   });
 });

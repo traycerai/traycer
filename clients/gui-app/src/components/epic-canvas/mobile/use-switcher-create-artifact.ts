@@ -20,10 +20,8 @@ export interface SwitcherCreateArtifact {
  * One-shot artifact creation from the switcher, reusing the exact desktop
  * `addRoot` functions: `useEpicCreateArtifact` then the shared
  * `openProjectedSidebarNodeInTabWhenAvailable` seam, which opens the artifact
- * once it projects. That open lands it as the visible mobile tile, which trips
- * the sheet's active-tile watcher to close. The desktop's inline
- * pending-create staging (a left-panel-only UI) is intentionally omitted; the
- * create + open functions are identical.
+ * once it projects. `onOpened` closes the switcher. Inline pending-create
+ * staging belongs to the desktop left panel.
  */
 export function useSwitcherCreateArtifact(
   epicId: string,

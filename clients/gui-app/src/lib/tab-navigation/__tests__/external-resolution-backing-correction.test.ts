@@ -328,7 +328,6 @@ describe("external epic resolution: same-tab commits skip the coordinator", () =
     // The fast path is the whole point: the coordinator is never re-entered,
     // so there is no throw to mistake for an unresolvable location.
     expect(activationsDuringReentry).toBe(0);
-    // ...and therefore no correction, so the epic URL is retained.
     expect(navigationsDuringReentry).toBe(0);
     expect(nav.calls.some((options) => options.to === "/")).toBe(false);
     expect(getTabNavigationDiagnostics().resolutionFailure).toBe(false);
@@ -504,6 +503,42 @@ describe("landing correction aims at the layout, not the literal landing", () =>
     if (!isRecord(search)) throw new Error("unreachable");
     expect(search.focusArtifactId).toBeUndefined();
     expect(search.focusedAt).toBeUndefined();
+  });
+
+  // The controller sees the raw history event before the old route redirects,
+  // and the tab id in a shared link belongs to another window.
+  it("opens the task of an old address with a foreign tab, dropping its pane ids", () => {
+    const b = openEpic("epic-b", "B");
+    seedCommittedLayout({
+      version: 2,
+      items: [{ kind: "tab", id: tabItemId(b.ref), ref: b.ref }],
+      activeItemId: tabItemId(b.ref),
+      systemTabs: { history: null, settings: null },
+    });
+    const nav = makeDeferredNavigate();
+
+    commitExternal({
+      navigate: nav.asNavigate,
+      pathname: "/epics/epic-a/foreign-tab",
+      action: "PUSH",
+      key: "key-old-address",
+      index: 1,
+      search: { ...TILE_FOCUS_SEARCH, focusArtifactId: "artifact-1" },
+    });
+
+    expect(nav.calls).toHaveLength(1);
+    expect(nav.lastEnvelope().intentKind).toBe("external-replace");
+    const options = nav.lastOptions();
+    expect(options.to).toBe("/task/$epicId/$tabId");
+    expect(options.params).toEqual({
+      epicId: "epic-a",
+      tabId: useEpicCanvasStore.getState().resolveTabIdForEpic("epic-a"),
+    });
+    expect(options.search).toMatchObject({ focusArtifactId: "artifact-1" });
+    expect(options.search).toMatchObject({
+      focusPaneId: undefined,
+      focusTileInstanceId: undefined,
+    });
   });
 
   // The degrade path: with nothing on the strip there is no backing route to

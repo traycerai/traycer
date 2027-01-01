@@ -5,11 +5,8 @@
  * needs it. The store-format floor asks these questions about the tree it is
  * about to swap in AND about the tree already installed, and the second caller
  * (`host/installed-store-formats.ts`) has nothing to do with installing
- * anything. Reaching into `install.ts` for it dragged that whole module - and
- * every mock a suite puts over it - into the floor's path: `ensure.test.ts`
- * and `provision.test.ts` mock `../../installer/install` wholesale, so a
- * reader living there made the floor explode inside suites that had no
- * business knowing it existed.
+ * anything. Keeping the reader separate also lets `ensure.test.ts` and
+ * `provision.test.ts` mock the entire installer without hiding the reader.
  *
  * Two readers over one file rather than one combined read, because their
  * failure policies genuinely differ: the runtime version is read at STAGE time
@@ -58,9 +55,8 @@ export async function readExtractedRuntimeVersion(
  * This is the third source of format knowledge, and the only one that can
  * speak for a build which is not a release. A local desktop install bundles a
  * host stamped `<target>.<epochMs>.<sha>`: the registry manifest has no entry
- * for it and the fixed table has no line for it, so before archives declared
- * their own formats the floor could only stand aside. With a declaration such
- * a build is judged exactly like a published one.
+ * for it and the fixed table has no entry either. Its own declaration lets
+ * the floor check it like a published build.
  *
  * NEVER THROWS, and malformed is `null` rather than a refusal - the one place
  * this module's fail-closed instinct is deliberately relaxed. An undeclared
@@ -97,9 +93,8 @@ export async function readExtractedStoreFormats(
   // processes cannot accept different shapes.
   const reading = declaredStoreFormatsFromSidecar(parsed);
   if (reading.kind === "malformed") {
-    // Present and unusable IS worth saying out loud: the archive tried to
-    // declare something and this build could not read it, which is a packaging
-    // bug rather than an old archive.
+    // A malformed declaration suggests a packaging error. Older archives
+    // can legitimately omit it.
     logger.warn(
       "Host archive declared an unreadable storeFormats; treating it as undeclared",
       { environment, extractedDir },

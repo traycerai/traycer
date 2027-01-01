@@ -3,19 +3,13 @@
  *
  * Two runtimes for the same `(hostId, epicId)` are alive at once whenever a
  * session is replaced: the old handle is not disposed until the new one has
- * taken over (owed #1/#2). Every holder id and the book key itself are
- * composed from `hostId + epicId + runtimeToken`, so the token is the ONLY
- * thing distinguishing their books.
+ * taken over. Every holder id and the book key itself are composed from
+ * `hostId + epicId + runtimeToken`, so the token is the ONLY thing
+ * distinguishing their books.
  *
- * This is what the 4e ruling nearly broke. "The worker mints its own token"
- * gives each thread an independent sequence, both mint `"1"`, both books
- * register under an identical `bookKey`, the second `attach` overwrites the
- * first, and then the OLD runtime's teardown deregisters the NEW runtime's
- * books — a live session silently unaccounted for the rest of its life.
- *
- * The pin is deliberately behavioural rather than an assertion about token
- * strings: it asserts that A's teardown leaves B's books attached, which is
- * the property, not the mechanism.
+ * Allocate tokens process-wide. Independent worker sequences could both
+ * start at "1", so the second attach would replace the first book. Tearing
+ * down the old runtime would then deregister the new session's books.
  */
 import { describe, expect, it } from "vitest";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime";
@@ -115,8 +109,6 @@ describe("provisional pressure and late reports", () => {
       wakes += 1;
     });
     try {
-      // Each room remains below a per-room settlement threshold, but their
-      // combined provisional bytes cross a process allowance of 100.
       port.chargeHotDocProvisional("room-a", 60);
       port.chargeHotDocProvisional("room-b", 60);
       expect(wakes).toBe(2);
@@ -182,14 +174,7 @@ function recordingSource(): {
  * travels as the tier's own settlements - and a demoted doc is DROPPED rather
  * than re-settled. So a worker that frees some rooms but fewer bytes than were
  * asked for reports only `hot-doc-release`. `accountant.release` deletes the
- * holder and clears `protectedLatch` without re-examining the plane, so before
- * this fix the remaining overage was never handed to a later tier: the books
- * were correct, and nobody was asked to act on them until unrelated hot-doc
- * activity happened to reconcile.
- *
- * This is the partial-reclaim sibling of the deferred-eviction hole, and it is
- * distinct from it: there the tier freed NOTHING, here the release genuinely
- * succeeded and still drove nothing.
+ * holder and clears `protectedLatch` without re-examining the plane.
  */
 describe("a hot-doc release on a plane that is still over its limit", () => {
   it("re-drives the accountant, so the remaining overage is asked of a tier again", () => {

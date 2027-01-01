@@ -26,23 +26,15 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { createAppQueryClient } from "@/lib/query-client";
 import { NewConversationModalBody } from "../new-conversation-modal";
 import { NewConversationTransientContext } from "../new-conversation-transient-context";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 /**
  * The in-Epic new-agent modal's CREATE-REJECTED path.
  *
- * Staging finding, 2026-08-19: a "New worktree" whose branch name already
- * existed made the host hard-fail `epic.createChat` (409, the `git worktree
- * add` reason on the message). The eager-opened "Untitled agent" tab then sat
- * there - "Loading this agent from <host>…", then, once the 15s tile budget
- * elapsed, "That host hasn't answered." The host HAD answered; it refused.
- *
- * The mechanism that takes such a tab down already existed - a `failed` handoff
- * is terminal, which releases `pendingCreateArtifactIds` and lets the record
- * sweep close the tile - but the modal marked the failure from `mutate`'s
- * per-call `onError`, and TanStack Query v5 drops those once the observer has
- * no listeners. This modal closes itself SYNCHRONOUSLY on submit, so that
- * callback could never run: the handoff stayed non-terminal until the 60s
- * orphan deadline, which is a backstop written for a host that says nothing.
+ * Submitting can unmount the modal before the host answers, so per-call
+ * mutation callbacks can be lost. Handle the promise to fail the handoff
+ * and close the eager tab on a confirmed refusal. An unknown outcome
+ * leaves the tab open.
  *
  * So the assertions here are about the handoff reaching `failed` DESPITE the
  * unmount. The harness reproduces the unmount exactly as the real dialog does
@@ -99,12 +91,18 @@ const testState = vi.hoisted(() => ({
   createRequests: [] as Array<RejectionCreateChatRequest>,
   bodySubmit: null as (() => void) | null,
   installEditor: null as (() => void) | null,
+  /** Shows "sonnet" in place of the person's own pick, "opus". */
+  showStandIn: null as (() => void) | null,
+  resetToolbar: null as (() => void) | null,
   // The directory's LOCAL host id - the machine typing, deliberately
   // distinct from `PLACEMENT_TARGET`/`HOST_ID` (the target host the chat is
   // created on) below.
   getLocalHostId: vi.fn<() => string | null>(() => "host-local-typing"),
 }));
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 // Sandbox staging has its own suites (`composer/__tests__`): here the picker
 // stages nothing and the send is never intercepted.
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
@@ -178,6 +176,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -278,6 +277,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
       readonly reasoning?: string;
       readonly serviceTier?: string;
     };
+    readonly selectionHealedForDisplay: boolean;
     readonly selectedModel: ModelOption | null;
     readonly permission: string;
     readonly reasoning: string;
@@ -366,6 +366,7 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     values: {
       selection: { harnessId: "claude", modelSlug: "sonnet", profileId: null },
     },
+    selectionHealedForDisplay: false,
     selectedModel: null,
     permission: "supervised",
     reasoning: "medium",
@@ -373,6 +374,22 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
     agentMode: "regular",
     catalog: { harnesses: [] },
   }));
+  testState.showStandIn = () => {
+    store.setState((state) => ({
+      selectionHealedForDisplay: true,
+      values: {
+        ...state.values,
+        permission: state.permission,
+        reasoning: state.reasoning,
+        serviceTier: "",
+        ultracode: false,
+        selection: { ...state.selection, modelSlug: "opus" },
+      },
+    }));
+  };
+  testState.resetToolbar = () => {
+    store.setState(store.getInitialState(), true);
+  };
   return { useComposerToolbarStore: () => store };
 });
 
@@ -599,6 +616,8 @@ afterEach(() => {
   testState.installEditor = null;
   useNewConversationModalStore.getState().resetForTests();
   useInitialChatHandoffStore.getState().resetForTests();
+  useModelStandInStore.setState({ byChatId: {} });
+  testState.resetToolbar?.();
 });
 
 describe("new-conversation modal: a rejected create leaves no live pending tab", () => {
@@ -610,6 +629,19 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
     await submitAndSettle();
 
     expect(handoff()?.status).toBe("pending");
+  });
+
+  it("notes the model that stands in for the person's own", async () => {
+    renderModal();
+    testState.createChat.mockReturnValue(new Promise(() => undefined));
+    act(() => testState.showStandIn?.());
+    await submitAndSettle();
+
+    const { chatId } = testState.createRequests[0];
+    expect(useModelStandInStore.getState().byChatId[chatId]).toMatchObject({
+      chosenModel: "opus",
+      usedModel: "sonnet",
+    });
   });
 
   // `sentFromHostId` names the machine the user is TYPING on (the local
@@ -672,8 +704,10 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
   ])("closes the chat's tab when the create $how", async ({ answer }) => {
     answer();
     renderModal();
+    act(() => testState.showStandIn?.());
     await submitAndSettle();
 
+    expect(useModelStandInStore.getState().byChatId).toEqual({});
     expect(handoff()?.status).toBe("failed");
     expect(testState.closeTiles.mock.calls).toEqual([
       [EPIC_ID, testState.createRequests[0].chatId, HOST_ID, null],
@@ -697,11 +731,8 @@ describe("new-conversation modal: a rejected create leaves no live pending tab",
     expect(testState.closeTiles).not.toHaveBeenCalled();
   });
 
-  // The symmetric case. `markInitialTurnStarted` was
-  // dead for the SAME observer-unmount reason as the failure arm: the host has
-  // already kicked the provider turn from `initialMessage`, and this is what
-  // tells the handoff driver not to send it again. A regression leaves the
-  // handoff short of `sending` and costs a redundant round trip.
+  // Record a turn the host already started even after unmount so the
+  // handoff driver does not send the initial message twice.
   it("marks the initial turn started when the create resolves after the modal has closed", async () => {
     testState.createChat.mockResolvedValue({ initialTurnStarted: true });
     renderModal();

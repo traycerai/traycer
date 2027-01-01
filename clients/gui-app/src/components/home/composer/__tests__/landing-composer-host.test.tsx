@@ -44,12 +44,23 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type ReactElement, type ReactNode } from "react";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { DraftDocument } from "@traycer/protocol/host";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import {
+  mountTestSelectionAuthority,
+  type SelectionAuthorityFixture,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import {
   appendImageAttachmentAtoms,
   collectImageAtoms,
@@ -65,6 +76,7 @@ import {
 } from "@/lib/drafts/draft-mirror-coordinator";
 import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import { useLeaveNoHostAnswersToPage } from "@/stores/host/no-host-answers-store";
 import {
   applyLandingDraftDesktopProjection,
   applyLandingHostDocuments,
@@ -97,10 +109,57 @@ import {
 import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import type { DesktopPerWindowStatePatch } from "@/lib/windows/types";
 import { LandingComposer } from "../landing-composer";
+import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-scope-fixture";
+import { setWebApp } from "@/lib/mobile-app";
+import { setHostRepairVersion } from "@/lib/host/host-repair-version";
+import { installHostRow } from "@/hooks/host/__tests__/installed-host-row";
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { landingDraftKey } from "@/lib/persist/keys";
+import { landingDraftRowKey } from "@/stores/home/landing-draft-rows";
 import {
   HostReadinessControllerContext,
   useHostReadinessController,
 } from "@/components/layout/host-readiness-controller-context";
+
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
+
+const packGate = vi.hoisted(() => ({ failed: false }));
+vi.mock(
+  "@/components/home/hooks/use-composer-pack-gate",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/home/hooks/use-composer-pack-gate")
+      >();
+    return {
+      useComposerPackGate: (
+        ...args: Parameters<typeof actual.useComposerPackGate>
+      ) => {
+        const gate = actual.useComposerPackGate(...args);
+        if (!packGate.failed) return gate;
+        return {
+          blocked: true,
+          hint: "Install failed",
+          pack: {
+            pack: "codex",
+            line: null,
+            pending: true,
+            preparing: {
+              kind: "error" as const,
+              percent: null,
+              retryAtMs: null,
+              reason: "network",
+              fallbackRunnable: false,
+            },
+          },
+        };
+      },
+    };
+  },
+);
 
 function orderedListContent(text: string): JsonContent {
   return {
@@ -309,7 +368,6 @@ describe("a Start page opened before the host was ever ready (real editor)", () 
     await userEvent.keyboard("{Enter}");
     expect(mocks.submit).not.toHaveBeenCalled();
 
-    // Local host becomes ready & dialable and takes over serving.
     act(() => {
       authority.connectComputer("host-test");
       authority.succeedDial("host-test");
@@ -352,6 +410,296 @@ function draftText(draftId: string): string {
     .drafts.find((draft) => draft.id === draftId)?.content;
   return JSON.stringify(content ?? null);
 }
+
+describe("the website's Start page while the person's computer is off", () => {
+  beforeEach(() => {
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+  });
+  afterEach(() => {
+    setWebApp(false);
+    setHostRepairVersion(null);
+    resetHostConnectionRegistryForTest();
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  function offlineComputer(): SelectionAuthorityFixture {
+    const base = remoteEntry("host-test", null);
+    const entry = {
+      ...base,
+      remoteStatus: {
+        ...base.remoteStatus,
+        connectivity: "offline" as const,
+      },
+    };
+    mocks.hosts.push(
+      hostScopeOptionFixture({
+        hostId: "host-test",
+        name: "Laptop",
+        isLocalMachine: false,
+        entry,
+      }),
+    );
+    const authority = mountTestSelectionAuthority({
+      accountId: "user-1",
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+    });
+    // Membership is complete only once the registry has answered.
+    authority.publishRegistry(["host-test"]);
+    authority.goCold("host-test");
+    return authority;
+  }
+
+  async function mountComposer(): Promise<void> {
+    const draftId = useLandingDraftStore.getState().createDraft(null);
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+  }
+
+  const line = /Laptop is offline\./;
+
+  it("leaves the slot to a provider whose install failed, with its Retry", async () => {
+    setWebApp(true);
+    offlineComputer();
+    onTestFinished(() => {
+      packGate.failed = false;
+    });
+    await mountComposer();
+    expect(screen.getByText(line)).toBeTruthy();
+
+    packGate.failed = true;
+    await userEvent.type(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+      "ship it",
+    );
+
+    expect(screen.getByTestId("composer-host-notice").textContent).toMatch(
+      /setup failed/,
+    );
+    expect(screen.queryByText(line)).toBeNull();
+  });
+
+  it("names it under the typed text until it is ready again, and gives the slot to a refused Send", async () => {
+    setWebApp(true);
+    const authority = offlineComputer();
+    await mountComposer();
+    await userEvent.type(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+      "ship it",
+    );
+
+    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Dismiss" })).toBeNull();
+    expect(JSON.stringify(editorDocument())).toContain("ship it");
+
+    // A refused Send keeps the slot when the computer drops again.
+    act(() => {
+      authority.connectComputer("host-test");
+    });
+    expect(screen.queryByText(line)).toBeNull();
+    mocks.submit.mockReturnValueOnce({ message: "Send was refused." });
+    await userEvent.keyboard("{Enter}");
+    act(() => {
+      authority.goCold("host-test");
+    });
+    expect(screen.getByText("Send was refused.")).toBeTruthy();
+    expect(screen.queryByText(line)).toBeNull();
+  });
+
+  function tooOldComputer(): void {
+    const base = remoteEntry("host-test", null);
+    const entry = {
+      ...base,
+      remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
+    };
+    installHostRow(entry);
+    mocks.computer.row = entry;
+    mocks.hosts.push(
+      hostScopeOptionFixture({
+        hostId: "host-test",
+        name: "Laptop",
+        isLocalMachine: false,
+        entry,
+      }),
+    );
+    mountTestSelectionAuthority({
+      accountId: "user-1",
+      hosts: [
+        {
+          hostId: "host-test",
+          kind: "remote",
+          teamOwned: false,
+          route: "relay" as const,
+        },
+      ],
+    }).publishRegistry(["host-test"]);
+  }
+
+  it("asks before updating a computer that would stop accepting older apps", async () => {
+    const confirm = vi
+      .spyOn(window, "confirm")
+      .mockReturnValueOnce(false)
+      .mockReturnValue(true);
+    onTestFinished(() => confirm.mockRestore());
+    setWebApp(true);
+    setHostRepairVersion("2.0.0");
+    tooOldComputer();
+    await mountComposer();
+
+    expect(
+      screen.getByText("Laptop needs an update before you can use it here."),
+    ).toBeTruthy();
+    const update = screen.getByRole("button", { name: "Update now" });
+    await userEvent.click(update);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.queryByText("Sign in to update this host.")).toBeNull();
+
+    await userEvent.click(update);
+    // This suite has no sign-in, which is as far as the request can get.
+    expect(
+      await screen.findByText("Sign in to update this host."),
+    ).toBeTruthy();
+  });
+
+  it("says to update by hand when there is no release to ask for", async () => {
+    setWebApp(true);
+    tooOldComputer();
+    await mountComposer();
+
+    expect(
+      screen.getByText(
+        "Laptop needs an update before you can use it here. Update Traycer on that computer.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+  });
+
+  function WindowLeavesItToThePage(): null {
+    useLeaveNoHostAnswersToPage(true);
+    return null;
+  }
+
+  const unreachable = /Traycer can't reach your computers right now\./;
+
+  it("says it can reach no computer while the window leaves that to the page, until it can name one", async () => {
+    setWebApp(true);
+    const authority = offlineComputer();
+    // Connected, so no computer is known to be offline.
+    authority.connectComputer("host-test");
+    render(<WindowLeavesItToThePage />);
+    await mountComposer();
+    expect(screen.getByText(unreachable)).toBeTruthy();
+
+    act(() => {
+      authority.goCold("host-test");
+    });
+    expect(screen.getByText(line)).toBeTruthy();
+    expect(screen.queryByText(unreachable)).toBeNull();
+
+    act(() => {
+      authority.connectComputer("host-test");
+    });
+    mocks.submit.mockReturnValueOnce({ message: "Send was refused." });
+    await userEvent.type(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+      "ship it{Enter}",
+    );
+    expect(screen.getByText("Send was refused.")).toBeTruthy();
+    expect(screen.queryByText(unreachable)).toBeNull();
+  });
+
+  it("says nothing outside the website", async () => {
+    offlineComputer();
+    await mountComposer();
+
+    expect(screen.queryByText(line)).toBeNull();
+  });
+});
+
+describe("the website's Start page on a draft that another tab edits", () => {
+  beforeEach(() => {
+    setWebApp(true);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+  });
+  afterEach(() => {
+    setWebApp(false);
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  it("does not copy a draft of another computer for that tab's edit", async () => {
+    const store = useLandingDraftStore;
+    resetDraftMirrorCoordinatorForTests();
+    bindLandingAdoptionHost("host-test");
+    onTestFinished(resetDraftMirrorCoordinatorForTests);
+    const draftId = store.getState().createDraftWithId("other-computers", null);
+    store.setState((state) => ({
+      drafts: state.drafts.map((draft) => ({
+        ...draft,
+        adoption: { state: "adopted", hostId: "host-other" },
+        ownerHostId: "host-other",
+      })),
+    }));
+    store
+      .getState()
+      .setDraftContent(draftId, typed("from the first tab"), null);
+    render(
+      <LandingComposer
+        draftId={draftId}
+        pendingCreateId={null}
+        initialSettings={null}
+        workspaceControls={() => null}
+      />,
+    );
+    await waitForEditorReady();
+    const key = landingDraftRowKey(landingDraftKey("user-1"), draftId, false);
+    const row = window.localStorage.getItem(key);
+    if (row === null) throw new Error("expected the draft's row");
+    const edited = row
+      .replace("from the first tab", "from the second tab")
+      .replace(/"generation":(\d+)/, (_match, generation: string) => {
+        return `"generation":${String(Number(generation) + 1)}`;
+      })
+      .replace(/"lastTouchedAt":(\d+)/, (_match, at: string) => {
+        return `"lastTouchedAt":${String(Number(at) + 1)}`;
+      });
+
+    act(() => {
+      window.localStorage.setItem(key, edited);
+      window.dispatchEvent(new StorageEvent("storage", { key }));
+    });
+
+    // The row waits while this tab's caret is being written.
+    await waitFor(() => {
+      expect(JSON.stringify(editorDocument())).toContain("from the second tab");
+    });
+    expect(store.getState().drafts.map((draft) => draft.id)).toEqual([draftId]);
+  });
+});
 
 describe("a new task's Start a factory idea (real editor)", () => {
   function mountLanding(intro: "task" | null): string {
@@ -497,6 +845,104 @@ describe("mounted landing editor host body updates", () => {
       </DraftSurfaceProvider>
     );
   }
+
+  it.each(["unchanged", "edited elsewhere", "in a replacement store"])(
+    "saves typing after a website reload when the backup arrives first and the computer's draft is %s",
+    async (version) => {
+      const host = "host-test";
+      const userId = "user-1";
+      const state = useLandingDraftStore.getState;
+      setWebApp(true);
+      onTestFinished(() => setWebApp(false));
+      registerPersonalDraftComputers(userId, [host]);
+      onTestFinished(forgetDraftComputers);
+      recordNegotiatedHostManifest(host, CHECKED_DRAFT_MANIFEST);
+      onTestFinished(resetNegotiatedManifests);
+      bindLandingAdoptionHost(host);
+      const computer = checkedComputerDrafts(host, userId);
+      const first = mirrorComputer(mirror, computer);
+      await first.listed;
+      const id = state().createDraft(null);
+      state().setDraftContent(id, typed("saved"), null);
+      await first.session.flush([id]);
+      const original = computer.rows.get(id);
+      if (original?.kind !== "landing")
+        throw new Error("expected the saved draft");
+      first.release();
+
+      // Reopen the saved browser row without the previous page's in-memory proof.
+      resetDraftMirrorCoordinatorForTests();
+      const { contextMetadata } = useAuthStore.getState();
+      useAuthStore.setState({ contextMetadata: null });
+      useAuthStore.setState({ contextMetadata });
+      expect(state().activeDraftId).toBe(id);
+      await applyIncomingDraftDocument({
+        ...original,
+        revision: 0,
+        origin: "replica",
+        workspace: null,
+        publication: {
+          status: "current",
+          lastPublishedAt: 1,
+          publishedRevision: 1,
+          halted: null,
+        },
+      });
+      render(<MountedDraft />);
+      await waitForEditorReady();
+      const replacement = version === "in a replacement store";
+      if (version !== "unchanged")
+        computer.rows.set(id, {
+          ...original,
+          revision: replacement ? 1 : 2,
+          portable: { ...original.portable, content: typed("other edit") },
+        });
+
+      const listing = Promise.withResolvers<void>();
+      const reply = Promise.withResolvers<void>();
+      computer.beforeListReply = () => {
+        listing.resolve();
+        return reply.promise;
+      };
+      bindLandingAdoptionHost(host);
+      const after = mirrorComputer(
+        mirror,
+        replacement ? { ...computer, storeId: crypto.randomUUID() } : computer,
+      );
+      await listing.promise;
+      typeInto(
+        screen.getByRole("textbox", {
+          name: "Ask Traycer anything. @ mention for context",
+        }),
+        " key",
+      );
+      await act(async () => {
+        draftRuntimeRegistry.flush(id);
+        reply.resolve();
+        await after.listed;
+        await after.session.flush([id]);
+        await after.session.flush(null);
+      });
+
+      const edited = { portable: { content: typed("saved key") } };
+      if (version === "unchanged") {
+        expect([...computer.rows.values()]).toMatchObject([
+          { draftId: id, revision: 2, ...edited },
+        ]);
+        expect(state().activeDraftId).toBe(id);
+      } else {
+        expect([...computer.rows.values()]).toMatchObject([
+          {
+            draftId: id,
+            revision: replacement ? 1 : 2,
+            portable: { content: typed("other edit") },
+          },
+          edited,
+        ]);
+        expect(computer.upserts.at(-1)?.supersedes).toBeNull();
+      }
+    },
+  );
 
   function pastePendingImage(zone: HTMLElement, bytes: Uint8Array) {
     const content = {

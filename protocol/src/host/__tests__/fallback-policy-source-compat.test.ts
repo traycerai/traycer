@@ -11,11 +11,8 @@ import {
 } from "@traycer/protocol/host/fallback-policy";
 
 /**
- * `providers.fallbackPolicy.get`'s 2.1 `source` field (A13), through the REAL
- * registry's upgrade/downgrade paths rather than a hand-built contract:
- * a 2.0 host's response upgrades to 2.1 with `source: "own"`; a 2.0 response
- * still parses on the frozen V20 schema with every field 2.0 shipped; and the
- * 2.1 -> 1.1 downgrade still answers the 1.1 line's own shape.
+ * Exercise the 2.1 `source` field through the real registry's upgrade
+ * and downgrade paths.
  */
 
 const POLICY = createDefaultFallbackPolicy();

@@ -585,7 +585,9 @@ function LabelCatalogList(props: {
           applyTaskId={taskId}
           opener={child.opener}
           fallbackFocusRef={searchRef}
-          onClose={() => setChild(null)}
+          onClose={() =>
+            setChild((current) => (current === child ? null : current))
+          }
         />
       ) : null}
     </>

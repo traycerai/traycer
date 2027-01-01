@@ -74,7 +74,8 @@ export function nativeWindowId(): string | null {
 /**
  * This window's canvas annotations as the desktop's composer record keeps
  * them, under `canvasByWindow` by window id: only this window's, so a write
- * of them never names another window's.
+ * of them never names another window's. `sent` are those on their way with a
+ * message, which stay saved beside the ones in `drafts`.
  */
 export function windowCanvasAnnotationsProjection(
   drafts: Partial<
@@ -85,11 +86,14 @@ export function windowCanvasAnnotationsProjection(
   >,
   windowId: string,
   owner: string,
+  sent: CanvasAnnotationsByDraft,
 ): Record<string, Record<string, string>> {
   const entries = new Map<string, string>();
-  for (const [key, draft] of Object.entries(drafts)) {
-    const records =
-      draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
+  for (const key of new Set([...Object.keys(drafts), ...Object.keys(sent)])) {
+    const records = mergeBrowserAnnotationRecords(
+      sent[key] ?? [],
+      canvasAnnotations(drafts[key]?.browserAnnotations ?? []),
+    );
     if (records.length > 0) {
       entries.set(stampDraftKey(owner, key), JSON.stringify(records));
     }
@@ -106,6 +110,18 @@ export function windowCanvasAnnotationsOf(
   if (!isRecord(canvasByWindow)) return {};
   return canvasAnnotationsOf(
     deserializedEntries(ownerScopedEntries(canvasByWindow[windowId], owner)),
+  );
+}
+
+export function pickedCanvas(
+  annotations: CanvasAnnotationsByDraft,
+  pick: (annotationId: string, key: string) => boolean,
+): CanvasAnnotationsByDraft {
+  return Object.fromEntries(
+    Object.entries(annotations).map(([key, records]) => [
+      key,
+      records?.filter(({ annotationId }) => pick(annotationId, key)),
+    ]),
   );
 }
 
@@ -582,12 +598,9 @@ function moveRetiredCanvasAnnotations(
 }
 
 /**
- * The move of the retired chat drafts carries every window's retired canvas
- * annotations it can read with it, by where each draft went (`movedByChatId`:
- * moved, or found already moved; a dropped draft has no address, so its
- * annotations are deleted). Desktop windows keep theirs in `local`, one record
- * per window id, so this one pass places them all. A web tab keeps its own in
- * session storage, out of other tabs' reach; this tab's moves here too.
+ * Move annotations for moved or already placed drafts via movedByChatId.
+ * Delete annotations for dropped drafts. Desktop local storage covers all
+ * window ids. Session storage exposes only this web tab's annotations.
  * Returns false when storage refused any record: each refused one stays, and
  * the caller keeps the retired drafts for the next load.
  */

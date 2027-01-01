@@ -1,3 +1,5 @@
+import { useMoveActivities } from "@/stores/settings/move-activity";
+import { taskMoveFor } from "@/stores/epics/open-epic/task-move";
 import { lanePresence } from "./return-wait-stream-artifact-presence";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { createArtifactPageReaders } from "@/stores/epics/artifact-index/artifact-page-readers";
@@ -20,112 +22,60 @@ import { useCommentThreadsStore } from "@/stores/comments/comment-threads-store"
  *
  * ## The principle
  *
- * Tabs own session intent; residency is independently scheduled; React
- * observes. An epic tab's session follows from the tab EXISTING - it is in the
- * canvas store's `openTabOrder` - and from what that tab still needs, not from
- * a surface for it happening to be rendered. `EpicSessionProvider` subscribes to this controller's per-tab
- * snapshot and issues two commands (Retry, open on original host); it never
- * acquires, re-points, parks or releases on its own.
- *
- * Before this module, `EpicSessionProvider` was the only production creator of
- * a session, so an epic existed in the renderer only while its surface was
- * mounted or retained. A tab swapped in without activation (`replaceDraftWithEpic`
- * when the draft had lost focus) therefore had no session, nothing observed the
- * generated title, and the strip read "Untitled task" until the tab was opened.
+ * Open tabs own session intent independently of rendered surfaces.
+ * EpicSessionProvider observes per-tab snapshots and sends commands.
+ * Keeping ownership here lets a background draft swap receive its title.
  *
  * ## Membership vs demand
  *
- * MEMBERSHIP is intent: the set of open tab ids for an epic, derived from
- * `openTabOrder` (never `tabsById`, which retains closed records) by the same
- * open-set reconciler renderer parking uses (`lib/epics/epic-parking-open-tabs.ts`),
- * so background open, restore, duplicate, draft swap, close and window transfer
- * all flow through one place. Every open tab is a member; every way a tab
- * leaves releases the departing membership, and the last one releases the
- * session.
+ * Take membership from openTabOrder because tabsById retains closed tabs.
+ * The parking reconciler tracks opens, restores, swaps and transfers.
+ * The last departure requests release, which pending writes can delay.
  *
- * A member gets a SESSION only while something DEMANDS residency, and demand
- * has exactly two sources:
+ * A surface (visible or retained), a metadata hold or an owed write
+ * keeps residency. A pending generated title can start a hidden session
+ * if the tab has no real name. Empty names, "Untitled task" and "Untitled"
+ * are placeholders. The hold ends on a writable document title or
+ * TITLE_GENERATION_PENDING_TIMEOUT_MS.
  *
- *  - a SURFACE: a pane, visible or retained, is showing the tab;
- *  - UNOBSERVED METADATA: this run created the task and still waits for its
- *    generated name (`pendingEpicTitles`), and the tab record has no real one
- *    (`isRealEpicTitle`: empty, the GUI's "Untitled task" fallback and the
- *    host's "Untitled" placeholder are all absences). This is the "Untitled
- *    task" defect's case - a tab swapped in without activation - and it is a
- *    one-shot: the session is built hidden and held by the METADATA HOLD until
- *    its first real title is observed, bounded by the existing pending-title
- *    backstop (`TITLE_GENERATION_PENDING_TIMEOUT_MS`).
+ * A pane in an off-screen window alone cannot start a new session.
+ * Start other unseen entries suspended. Opening a session can convert
+ * the task and would otherwise build a worker for every restored tab.
+ * Hold one mount unit while needed. The warm cap can evict only sessions
+ * without demand. After five minutes hidden, even a retained session can
+ * park if idle and safe to release. A missing handle alone must not
+ * trigger reacquisition.
  *
- * Any other hidden tab has neither, named or not, and so does a pane in a
- * window that is not on screen: opening a session can convert the task, and
- * nobody asked for it yet. The entry starts SUSPENDED and builds nothing -
- * exactly what it was before tabs owned sessions, and what keeps N restored
- * tabs from building N workers at boot.
- *
- * Demand is deliberately not membership: the registry's cap counts every entry
- * but can only evict demand-free ones, so a controller that held demand for
- * every open tab would strip the cap of its only evictable population. The
- * controller holds exactly ONE mount unit on an entry while demand exists and
- * hands it back the moment it ends. The session then sits WARM (demand 0),
- * where the warm cap and five-minute parking apply exactly as before, and the
- * entry is SUSPENDED: it keeps its membership and its tab keeps its name, and
- * the controller does not re-acquire until a surface attaches or the user
- * retries. Re-acquiring on "no handle" would undo the release those policies
- * made. A SURFACED entry whose session was taken from under it (sign-out)
- * rebuilds once its inputs move, as a mounted provider's effect used to.
- *
- * Desktop ownership is claimed per TAB, and BEFORE the acquisition it gates -
- * so lazily, when a pane shows the tab or an unnamed tab's entry acquires -
- * and released when the tab leaves membership. Two windows may hold the same
- * epic under different tab ids.
+ * Claim desktop ownership lazily per tab before acquisition and release
+ * it on departure. Two windows can open the same epic under different IDs.
  *
  * ## What moved here from the provider
  *
- * Desktop ownership claims (per TAB, before acquisition), the create-host seed
- * and effective-host selection, the session rebuild backoff ladder, the
- * `failed` presentation, retry generation, owner-key rotation (R-1), warm-handle
- * adoption and the safe re-point. They are controller state, not provider
- * callbacks: passing the provider's closures in would have preserved the mount
- * coupling this module exists to remove.
+ * Claims, host selection and creation seed, rebuild backoff, failure
+ * presentation, retries, identity rotation, warm adoption and re-pointing
+ * must survive unmounts. Provider callbacks would tie them to a mount.
  *
  * ## Write-throughs
  *
- * A live session also owns the three things it knows that are read from
- * somewhere else: the tab record's name, the History / task-context title,
- * and the History home marker (`lib/registries/epic-session-write-throughs.ts`).
- * They were React effects - one in the mounted epic route, two in the
- * provider - so a title that landed on a never-activated tab reached the
- * strip through the registry but was persisted nowhere. One set is attached
- * per handle the entry HOLDS, for as long as it holds it, moved on a
- * re-point, and dropped with the handle and at every auth boundary.
+ * Mirror tab names per eligible handle. With a query client and cache user,
+ * also update the History title and home marker. Move writers on replacement
+ * and detach on auth changes. Even warm sessions need a loaded snapshot
+ * and open transport to write, or stale titles can undo History renames.
+ * Flush when the session becomes live again.
  *
- * Attached is not the same as writing. A warm, suspended session stays
- * attached, but it WRITES only while it is live (snapshot loaded, host
- * transport open): unmounted on a host that went away it is the stale party,
- * and its title would revert a rename made from History. The gate is read at
- * write time and reopening it flushes.
- *
- * The metadata hold only OBSERVES the title; the tab-name write-through is
- * the one writer. The hold ends on a real DOCUMENT title from a live session
- * - when every writer has had something to write - and flushes them before it
- * releases demand, so no subscriber order can evict a session unwritten.
+ * The hold observes the title. Only the tab-name writer updates the tab.
+ * Flush before releasing demand so eviction cannot outrun a writer.
  *
  * ## Publish channels
  *
- * Two, and both are kept from the provider. An ACQUISITION publishes on a
- * microtask: consumers gated on the handle eager-read the projection the
- * instant the gate opens, so handing them the handle in the same tick that
- * acquired it runs them before any snapshot can apply. A PARK retracts
- * synchronously: it hands back a DESTROYED handle, and a deferred retraction
- * can be cancelled by the very unpark it exists for, leaving the disposed store
- * as the thing consumers read.
+ * Publish acquisition on a microtask so eager readers give the snapshot
+ * a chance to apply. Retract synchronously on park or an unpark could
+ * cancel retraction and expose the destroyed store.
  *
  * ## Module placement
  *
- * Beside the registry singleton and the stamp maps, and importing them, so the
- * HMR co-lifetime holds: a warm handle the registry hands back must have its
- * construction stamp in the same module generation, or `requireConstructionHostStamp`
- * throws. This module imports the registry; the registry never imports it.
+ * Import the registry in one direction. Its stamp maps must survive HMR
+ * alongside any warm handle or requireConstructionHostStamp will throw.
  */
 import { appLogger } from "@/lib/logger";
 import { createPoolSuccessors } from "./epic-session-pool-successors";
@@ -208,6 +158,7 @@ import {
   readEpicSessionTransportCloseTrigger,
   subscribeEpicOwnershipReleased,
   type EpicSessionPresentationState,
+  type EpicSessionRefusal,
   type EpicSessionTransportCloseTrigger,
   type EpicSessionUnserved,
 } from "@/lib/registries/epic-session-registry";
@@ -261,27 +212,15 @@ import {
   type EpicSessionWriteThroughs,
 } from "@/lib/registries/epic-session-write-throughs";
 
-/**
- * The failure card's Retry forcing a re-dial on a transport that reports
- * itself silent. A DIFFERENT reason from the factory's wake on purpose: this
- * one names an escalation the session's own verdict earned, and a support
- * bundle has to be able to tell the two apart.
- */
+/** Distinguish Retry on a silent transport from factory wake in diagnostics. */
 const EPIC_RETRY_FORCE_RECONNECT_REASON = "epic-retry";
 
 /** Joins the parts of a comparison key; keys are compared, never parsed. */
 const KEY_SEPARATOR = " | ";
 
 /**
- * Everything the controller needs from the app that is NOT a fact about a tab
- * or a session - the provider's captured hooks, made explicit as a port the
- * app installs once (`providers/epic-session-controller-bridge.tsx`) and a
- * suite installs with fakes.
- *
- * Deliberately NOT the selection authority or the signed-in identity: both are
- * Zustand stores this module reads directly, because effective-host selection
- * is controller state now and a port for it would be a second reader of the
- * same store.
+ * Installed by the app bridge or faked in tests. Read host selection and
+ * identity directly from Zustand to avoid introducing a second authority.
  */
 export interface EpicSessionControllerEnvironment {
   readonly runnerHost?: ReturnPauseHost;
@@ -359,12 +298,7 @@ export interface EpicSessionTabSnapshot {
   readonly presentation: EpicSessionPresentationState;
 }
 
-/**
- * `unclaimed` is a member that has not needed a session yet: a hidden tab with
- * a real name claims nothing until a pane shows it, which is when it claimed
- * before tabs owned sessions. The claim is per TAB and comes BEFORE the
- * acquisition it gates, never at membership.
- */
+/** Membership alone needs no claim. Claim per tab before acquisition. */
 type TabOwnership = "unclaimed" | "browser" | "claiming" | "claimed" | "denied";
 
 interface TabMembership {
@@ -395,32 +329,18 @@ type OwnerIdentityVerdict =
 
 const OWNER_IDENTITY_STABLE: OwnerIdentityVerdict = { kind: "stable" };
 
-/** Why a held session was discarded as belonging to another identity. */
 type IdentityDiscardCause =
   | "user-changed"
   | "owner-identity-rotated"
   | "below-version-floor";
 
 /**
- * INVARIANT (R-1): a tuple's `ownerIdentityKey` is the owner identity OF its
- * own `hostId`, and this is the only place that decides what a new reading
- * means for it.
+ * Re-enrollment can rotate a public key under a stable host ID. Compare
+ * keys only for the session's own host or a legitimate move could discard
+ * the document. A host below the version floor also requires release.
  *
- * The discriminator exists for a same-`hostId` public-key rotation
- * (re-enrollment / corruption recovery - `registerOrAdoptHost` overwrites the
- * key under a stable `hostId`), which `hostId` alone cannot see. Two rules
- * make the comparison honest, and each closes a different failure:
- *
- *  - **Same host, or nothing.** Comparing a key recorded for host A against a
- *    key read from host B is a category error, not a rotation check - and it
- *    fires on exactly the paths where the two legitimately differ (a warm
- *    handle adopted while the window has moved), turning an ordinary re-point
- *    into a hard rebuild that discards the document.
- *  - **An absent reading is not a rotation.** A stored `null` is COMPLETED by
- *    the first real reading rather than treated as a change; a reading that
- *    vanishes (the row is deregistered) is not one either. Without the
- *    completion the stored side stays `null` for ever, "absent is not a
- *    rotation" holds for ever, and the rotation boundary silently dies.
+ * A missing key alone cannot prove rotation. Fill an absent stored key on
+ * the first real reading so subsequent changes can be detected.
  */
 interface OwnerIdentityReading {
   readonly ownerIdentityKey: string | null;
@@ -478,17 +398,9 @@ function readOwnerIdentityVerdict(
 }
 
 /**
- * The honesty rule at RECORDING time, mirroring the comparison above: a key
- * is recorded against a tuple only when it was read off that tuple's own
- * host. Any other reading is recorded as absent - never as a key belonging to
- * a different host, which is the state the invariant exists to exclude.
- *
- * APPLIED AT EVERY TUPLE WRITER that assembles from raw inputs - the acquire
- * arm, the adoption arm and the replacement commit. The same-host guard checks
- * the host a reading was TAKEN FROM, not the honesty of a record already
- * labelled with this host, so a cross-host record written at the replacement
- * passes the guard and reaches the rotation arm, which is exactly the B5
- * discard.
+ * On acquisition, adoption and replacement record only the tuple host's
+ * own key. The comparison cannot detect a mislabeled key later and could
+ * discard the merged document on an ordinary host change.
  */
 function ownerIdentityKeyForHost(
   hostId: string,
@@ -507,15 +419,9 @@ function hostOwnerForHost(
 }
 
 /**
- * The handle's construction host stamp, or a throw.
- *
- * The stamp is written once, inside the session factory, and it is what routes
- * RPCs and capability answers to the host that owns the stream; substituting
- * the caller's target instead would silently mislabel the transport, so absence is a
- * thrown invariant rather than a fallback. Reachable only if the write-once
- * invariant broke - this module, the stamp map and the registry that hands
- * back warm handles share one module lifetime, so no module replacement can
- * leave a surviving warm handle whose stamp was left behind.
+ * The factory stamps the transport host once. Falling back to the target
+ * would misroute RPCs and capability checks. A missing stamp violates the
+ * shared lifetime of the registry, its warm handles and the stamp map.
  */
 function requireConstructionHostStamp(handle: OpenEpicStoreHandle): string {
   const stamped = handleHostIds.get(handle);
@@ -526,20 +432,9 @@ function requireConstructionHostStamp(handle: OpenEpicStoreHandle): string {
 }
 
 /**
- * Whether the metadata hold has nothing left to wait for: EVERY title writer
- * has had something to write.
- *
- * So it reads the DOCUMENT title, not `readEpicSessionTitle`. The tab-name
- * writer takes the workspace-context light as a fallback and may name the tab
- * early from it, but the History writer is fed by `epic.title` alone, and the
- * light can arrive first (`applyEarlyMeta`). Ending on the light let the cap
- * take the session before the document title landed: tab named, History
- * never written, and the one-shot already spent. And it reads liveness,
- * because a writer that is gated shut has written nothing either.
- *
- * `isRealEpicTitle` is the same predicate that decides whether a hidden tab
- * has metadata worth a session at all, so a host-synthesized placeholder
- * cannot end a hold the tab record still needs.
+ * Early workspace metadata can name the tab before History sees epic.title.
+ * Wait for a live writer and a real document title or eviction can leave
+ * History unwritten. Apply the same placeholder filter as the tab.
  */
 function sessionTitleIsWritable(handle: OpenEpicStoreHandle): boolean {
   if (!isEpicSessionLive(handle)) return false;
@@ -580,11 +475,7 @@ interface RunInputs {
   readonly mounted: boolean;
 }
 
-/**
- * One in-flight acquisition or re-point, with the fences the provider's
- * effect cleanup used to provide: `cancelled` for every async tail, and
- * `cleanup` for the subscriptions, the deadline and a pending candidate.
- */
+/** Guard async tails and clean up subscriptions, deadline and candidate. */
 interface ActiveRun {
   cancelled: boolean;
   cleanup: () => void;
@@ -680,7 +571,7 @@ interface ControllerEntry {
   run: ActiveRun | null;
   runKey: string | null;
   /** The selection-gap sub-run: `establishing` bounded by a deadline, then `failed`. */
-  gapDeadline: number | null;
+  gapDeadline: (() => void) | null;
   gapKey: string | null;
   metadataHold: MetadataHold | null;
   /** The client for `session?.hostId ?? targetHostId`, stamped onto the handle. */
@@ -702,12 +593,7 @@ interface ControllerEntry {
   tabSnapshots: Map<string, EpicSessionTabSnapshot>;
   /** The last snapshot handed out per tab, for by-value stability. */
   readonly lastTabSnapshots: Map<string, EpicSessionTabSnapshot>;
-  /**
-   * The run inputs at the moment the entry was suspended. A SURFACED entry
-   * re-acquires once they move (a new identity after sign-out, a new target),
-   * exactly as a mounted provider's effect re-ran on its deps; a hidden entry
-   * never does.
-   */
+  /** Resume on changed inputs for an unparked surface in a visible window. */
   suspendedInputKey: string | null;
   /**
    * Unobserved metadata is a ONE-SHOT demand: spent once a session has been
@@ -840,7 +726,8 @@ function presentationEquals(
       (left.successorPending === right.successorPending &&
         left.retryAtCapacity === right.retryAtCapacity &&
         left.clientUpdate === right.clientUpdate &&
-        left.unserved === right.unserved))
+        left.unserved === right.unserved &&
+        left.unservedComputers === right.unservedComputers))
   );
 }
 
@@ -903,6 +790,19 @@ export interface EpicSessionController {
   ): () => void;
   retry(epicId: string): void;
   openOnOriginalHost(epicId: string): void;
+  /**
+   * Opens the task on `hostId`, ahead of the window's own server, until its
+   * last tab here closes.
+   */
+  openOnHost(epicId: string, hostId: string): void;
+  /**
+   * Shows why a task that never loaded here was refused, in place of closing
+   * its tab. The refused session is dropped, and nothing opens another until
+   * a Retry, `openOnHost`, a new pane, or a move of the window's server.
+   */
+  presentRefusal(epicId: string, refusal: EpicSessionRefusal): void;
+  /** How the epic's session stands, or `null` with no open tab for it. */
+  readPresentation(epicId: string): EpicSessionPresentationState | null;
   /**
    * Pause a team refusal for the viewer's cloud verdict. A fresh admission
    * on the same handle cancels that pause. A second refusal goes to cloud.
@@ -1326,7 +1226,6 @@ function createEpicSessionController(): EpicSessionController {
 
   // ── Write-throughs ────────────────────────────────────────────────────────
 
-  /** The handle this entry's write-throughs belong on right now, if any. */
   function writeThroughHandleFor(
     entry: ControllerEntry,
   ): OpenEpicStoreHandle | null {
@@ -1346,23 +1245,10 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * ONE set of write-throughs per live session, for as long as the entry
-   * holds it - not only while a pane shows it, and not only during the
-   * metadata hold.
-   *
-   * Reconciled rather than attached-and-detached at each site: the target is
-   * a pure function of the entry (the handle it holds, the Query client, the
-   * cache user, the auth epoch), so every path that drops or replaces the
-   * handle - suspend, park, cap eviction, a re-point's replacement, sign-out,
-   * a failed construction, the last tab closing - tears them down by making
-   * the target change, and none can forget to. A re-point MOVES them: the
-   * replacement is a different handle.
-   *
-   * Keyed on the handle the entry HOLDS (`session`), which leads the
-   * published one by a microtask. That lead is load-bearing: a warm handle
-   * that already carries its title ends the metadata hold in the same tick it
-   * is acquired, and the tab record has to be written before that hold lets
-   * the session go.
+   * Reconcile writers against the held handle, Query client, cache user
+   * and auth epoch so replacement or sign-out tears down stale writers.
+   * Publication lags by a microtask. A warm title can end the hold and
+   * flush the writers in the acquisition tick, before publication.
    */
   function syncWriteThroughs(entry: ControllerEntry): void {
     const wanted = writeThroughHandleFor(entry);
@@ -1817,9 +1703,8 @@ function createEpicSessionController(): EpicSessionController {
   // ── Desktop ownership, per tab ────────────────────────────────────────────
 
   /**
-   * Claim the tabs that are about to need a session: one a pane is showing,
-   * or an unnamed one whose entry is acquiring for its metadata. Everything
-   * else stays `unclaimed`, as a hidden tab always was.
+   * Claim for attached panes or unsuspended title or write demand.
+   * A restore request alone needs a signed-in user.
    */
   function claimTabsInDemand(entry: ControllerEntry): void {
     const surfaced = surfaces.get(entry.epicId);
@@ -1867,12 +1752,8 @@ function createEpicSessionController(): EpicSessionController {
       return;
     }
     membership.ownership = "claiming";
-    // Captured BEFORE the await, both of them. The membership OBJECT, not the
-    // tab id: a tab closed and reopened under the same id is a new membership
-    // with its own claim, and an old reply - a denial above all, which
-    // discards the tab - must not land on it. The auth epoch, because a
-    // long-lived controller has no effect cleanup to cancel this continuation
-    // when the identity it was issued under ends.
+    // Capture membership and auth epoch before awaiting the claim. A denial
+    // must never close a reopened tab with the same ID or cross sign-out.
     const issuedEpoch = authEpoch;
     const issuedRoute = desktopRestoredRouteRevision();
     void claimDesktopEpicOwnership(tabId, entry.epicId).then((claim) => {
@@ -1915,14 +1796,9 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * Another window owns this TAB, so this one gives the tab up. Not "another
-   * window has this epic open": `EpicWindowOwnership.claim` keys on `tabId`
-   * and never compares `epicId`, so a denial means the same tab id exists in
-   * two windows (a move/restore race). Two windows CAN hold the same epic live
-   * at once with different tab ids.
-   *
-   * Involuntary either way - no confirmation was shown - so retained buffers
-   * stay: the departing membership releases with `"keep"`.
+   * A move or restore can duplicate a tab ID across windows. Denial is
+   * per tab, so distinct IDs may share an epic. Keep retained buffers
+   * because the user never confirmed this involuntary close.
    */
   function denyTab(
     entry: ControllerEntry,
@@ -1945,14 +1821,9 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * Put every desktop membership of `entry` back to `unclaimed`, as a FRESH
-   * membership object so a claim still in flight for the old one is dropped
-   * by `claimTab`'s identity fence. `browser`/`denied` are left alone: there
-   * is nothing to claim, or the tab is already on its way out.
-   *
-   * `releaseHeld` says whether the claims still have to be handed back here
-   * (an auth boundary) or already were by whoever told us (the registry's
-   * release listener).
+   * Replace claimed and pending memberships to invalidate old replies.
+   * Auth changes must release claims here. Registry notifications follow
+   * release, so sending them again would duplicate it.
    */
   function resetDesktopMemberships(
     entry: ControllerEntry,
@@ -1976,15 +1847,9 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * The registry released this epic's desktop ownership: a cap eviction, a
-   * dead retirement, an identity discard - every route out of the registry
-   * except a re-point and a park (`pendingPark`), which keep it on purpose.
-   *
-   * ONE owner for the claimed flag, reconciled to what actually happened: the
-   * memberships go back to `unclaimed`, so the next demand RE-CLAIMS before it
-   * acquires and another window's denial is seen. Left `claimed`, a re-shown
-   * tab would skip the claim and publish a session for a tab that now belongs
-   * to someone else.
+   * Re-pointing and pending parks retain ownership. After a registry
+   * release, claim again before acquiring or a re-shown tab could publish
+   * a session that now belongs to another window.
    */
   function onOwnershipReleased(epicId: string): void {
     const entry = entries.get(epicId);
@@ -1995,21 +1860,11 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   /**
-   * The identity these entries were built under has ended (sign-out, or a
-   * different user). The provider got this boundary from being unmounted with
-   * the auth-gated surface; the controller outlives that surface - its bridge
-   * is mounted above it - so it is stated:
-   *
-   *  - every pending continuation is invalidated (`authEpoch`, and each run);
-   *  - the ladder is disarmed, so nothing retries into the next identity;
-   *  - the create-host seed is dropped - it was a fact about the last user's
-   *    create race;
-   *  - desktop claims are handed back and re-issued on the next demand;
-   *  - a hidden entry suspends. A surfaced one resumes when its inputs move,
-   *    which for a user switch is this same notification.
-   *
-   * Sessions themselves are not touched here: `disposeAll` (sign-out) and the
-   * run's identity arm (user switch) own that, as before.
+   * The controller outlives the auth surface. Invalidate pending work,
+   * retries and the creation seed before another identity can use them.
+   * Return claims for reissue on demand. Hidden entries suspend while
+   * surfaced entries can resume on changed inputs.
+   * disposeAll handles sign-out and the run handles a user switch.
    */
   function onAuthBoundary(): void {
     authEpoch += 1;
@@ -2174,7 +2029,6 @@ function createEpicSessionController(): EpicSessionController {
     cancelRun(entry);
   }
 
-  /** Add the tabs new to this entry; returns the ids added. */
   function joinTabs(
     entry: ControllerEntry,
     tabIds: ReadonlyArray<string>,
@@ -2194,13 +2048,8 @@ function createEpicSessionController(): EpicSessionController {
     return joined;
   }
 
-  /**
-   * MEMBERSHIP is unconditional; a SESSION needs demand, and demand has two
-   * sources: a pane showing the tab, or unobserved metadata (a task created in
-   * this run still waits for its name). Any other hidden tab has neither, so its
-   * entry starts suspended - exactly what it was before tabs owned sessions,
-   * and what keeps N restored tabs from building N workers at boot.
-   */
+  // Joining alone must not start a worker for every restored tab.
+  // A pending title can justify acquisition even without a visible pane.
   function decideJoinDemand(
     entry: ControllerEntry,
     created: boolean,
@@ -2469,11 +2318,8 @@ function createEpicSessionController(): EpicSessionController {
       // cancelled (a park, an eviction, sign-out) spends nothing.
       entry.metadataDemandSpent = true;
       cancelMetadataHold(entry);
-      // BEFORE the demand goes. This hold and the write-throughs subscribe to
-      // one store, and releasing demand can evict the session - detaching
-      // them - inside this very notification. Whichever subscribed first
-      // runs first, so without this a hold that happens to lead them lets the
-      // session go with its title unwritten. Flushing makes the order moot.
+      // Flush before releasing demand. Eviction can detach writers during
+      // this notification before their own callbacks get a turn.
       if (entry.writeThroughs?.handle === handle) {
         entry.writeThroughs.attachment?.flush();
       }
@@ -2589,8 +2435,30 @@ function createEpicSessionController(): EpicSessionController {
     entry.session?.handle.refreshDisplayedWriterAuthority?.();
   }
 
+  // A refusal answers the task even if the host directory still has a gap.
+  // Cancel an armed deadline too, whichever of status or chat answered first.
+  function armTaskDeadline(
+    handle: OpenEpicStoreHandle | null,
+    elapsed: () => void,
+    delay: number,
+  ) {
+    const task = handle && taskMoveFor(handle);
+    if (task?.read()?.answer === "refused") return null;
+    const timer = window.setTimeout(() => {
+      unsubscribe?.();
+      elapsed();
+    }, delay);
+    const unsubscribe = task?.subscribe(() => {
+      if (task.read()?.answer === "refused") window.clearTimeout(timer);
+    });
+    return () => {
+      unsubscribe?.();
+      window.clearTimeout(timer);
+    };
+  }
+
   function cancelGapDeadline(entry: ControllerEntry): void {
-    if (entry.gapDeadline !== null) window.clearTimeout(entry.gapDeadline);
+    entry.gapDeadline?.();
     entry.gapDeadline = null;
     entry.gapKey = null;
   }
@@ -2628,6 +2496,8 @@ function createEpicSessionController(): EpicSessionController {
     const wantsSession = inputs.mounted || !entry.suspended;
     if (
       !wantsSession ||
+      (entry.published &&
+        taskMoveFor(entry.published).read()?.answer === "refused") ||
       !inputs.ownershipClaimed ||
       inputs.targetHostId !== null
     ) {
@@ -2648,10 +2518,14 @@ function createEpicSessionController(): EpicSessionController {
     }
     present(entry, "establishing", null);
     if (gap === "window") return;
-    entry.gapDeadline = window.setTimeout(() => {
-      entry.gapDeadline = null;
-      present(entry, "failed", null);
-    }, ESTABLISHING_DEADLINE_MS);
+    entry.gapDeadline = armTaskDeadline(
+      entry.published,
+      () => {
+        entry.gapDeadline = null;
+        present(entry, "failed", null);
+      },
+      ESTABLISHING_DEADLINE_MS,
+    );
   }
 
   // A sandbox can serve a new task while another computer serves the window.
@@ -2740,10 +2614,7 @@ function createEpicSessionController(): EpicSessionController {
     );
   }
 
-  /**
-   * The ladder is cancelled when the scope it was armed for changes - the
-   * provider's reset effect, keyed the same way.
-   */
+  /** Cancel backoff when ownership, user or target host changes. */
   function syncBackoffScope(
     entry: ControllerEntry,
     inputs: ReconcileInputs,
@@ -2779,12 +2650,8 @@ function createEpicSessionController(): EpicSessionController {
     entry.automaticReturn = null;
   }
 
-  /**
-   * A SURFACED entry whose session was taken from underneath it (sign-out's
-   * `disposeAll`) rebuilds once its inputs move - a new identity, a new
-   * target - which is when a mounted provider's effect used to re-run. A
-   * hidden entry never does: only a pane or the user brings it back.
-   */
+  // After sign-out, changed inputs can resume a mounted surface in an
+  // on-screen window. Input changes alone leave unmounted entries suspended.
   function resumeSurfacedIfInputsMoved(
     entry: ControllerEntry,
     inputs: ReconcileInputs,
@@ -2795,10 +2662,7 @@ function createEpicSessionController(): EpicSessionController {
     entry.suspended = false;
   }
 
-  /**
-   * The identity of the run these inputs call for, or `null` for none. A
-   * change cancels the run in flight - what the provider's effect deps did.
-   */
+  /** A changed key cancels the active run. Null requests no run. */
   function computeRunKey(
     entry: ControllerEntry,
     inputs: ReconcileInputs,
@@ -3278,12 +3142,8 @@ function createEpicSessionController(): EpicSessionController {
     }
     entry.demandHeld = true;
     entry.constructionFailed = false;
-    // The stamp is written once, at construction. When the registry returns
-    // a WARM handle the factory never ran and the stamp names the host the
-    // handle's transport was built for - not necessarily `targetHostId`.
-    // Recording the stamp rather than the target is the fix: a warm
-    // handle bound elsewhere takes the safe re-point arm on the next pass
-    // instead of streaming from one host while labelled with another.
+    // Warm acquisition skips the factory. Use the construction stamp so
+    // a handle bound elsewhere can re-point without mislabeling its stream.
     const stampedHostId = requireConstructionHostStamp(nextHandle);
     const nextSession: MountedSessionState = {
       handle: nextHandle,
@@ -3308,11 +3168,8 @@ function createEpicSessionController(): EpicSessionController {
     // BEFORE the hold: a warm handle that already carries its title ends the
     // hold in its first observation, and the hold flushes what is attached.
     syncWriteThroughs(entry);
-    // Unobserved metadata is its OWN demand source, not a property of being
-    // hidden: a session acquired while a pane happens to be showing an unnamed
-    // tab still has a title to observe, and the pane can leave first. So the
-    // bounded hold starts whatever the surface count, and the one-shot is
-    // spent only by a hold that ran to its end.
+    // The pane can leave before a title arrives. Start the bounded hold
+    // even when visible and spend it only if it runs to completion.
     if (needsMetadataHold(entry) && entry.metadataHold?.handle !== nextHandle) {
       startMetadataHold(entry, nextHandle);
       // The hold can end inside its own first observation (a title already
@@ -3322,28 +3179,17 @@ function createEpicSessionController(): EpicSessionController {
     entry.sessionHostClient = resolveClient(nextSession.hostId);
     if (entry.published !== nextHandle) publishHandle(entry, run, nextHandle);
     present(entry, "ready", targetHostId);
-    // A warm handle bound elsewhere re-points on the NEXT pass, which the
-    // stamp forces: re-run now rather than wait for an unrelated input. A
-    // hidden one does not re-point, but its tuple was recorded honest-absent
-    // (the reading described the target, not the handle's host) and still has
-    // to be completed.
+    // Reconcile mounted mismatches immediately to re-point. Hidden handles
+    // still need their own key because the reading may describe the target.
     if (nextSession.hostId === targetHostId) return;
     if (inputs.mounted) requestReconcileRun(entry);
     else scheduleOwnerIdentityCompletion(entry);
   }
 
   /**
-   * A tuple recorded honest-ABSENT (B5) has to be COMPLETED from its own
-   * host's reading before any rotation of that host can be seen - otherwise
-   * the first rotation is read as the initial completion, and the old worker
-   * and document are carried across an identity boundary.
-   *
-   * The provider got this for free: `setSession(next)` re-rendered, the render
-   * read the new host's key, and the effect re-ran. Nothing re-renders a
-   * controller, and the registry's own notification lands inside
-   * `replaceMounted`, BEFORE `entry.session` moves, so it cannot be the
-   * trigger. Stated instead: one reconcile, which reads the key off the
-   * session's new host and takes the `completed` arm.
+   * replaceMounted notifies before entry.session changes. Reconcile again
+   * to fill a missing key from the new host or its first rotation could
+   * look like initial discovery and keep the previous worker alive.
    */
   function scheduleOwnerIdentityCompletion(entry: ControllerEntry): void {
     requestReconcile(entry.epicId);
@@ -3360,10 +3206,8 @@ function createEpicSessionController(): EpicSessionController {
   ): MountedSessionState | null {
     const verdict = readOwnerIdentityVerdict(entry.session, inputs);
     if (verdict.kind === "completed") {
-      // A write, not a terminal arm: control continues to the host
-      // comparison in this same run. Honest by construction - the verdict is
-      // only reachable after the same-host check, so the key provably
-      // describes the session's own host already.
+      // Completion already checked the host. Continue to compare the
+      // target in this same run.
       entry.session = verdict.session;
     }
     const current = entry.session;
@@ -3916,7 +3760,6 @@ function createEpicSessionController(): EpicSessionController {
       });
     }
 
-    /** Whether the window can stay on the pool while the return goes on. */
     function staysOnPool(): boolean {
       return isPoolReturn(current, targetHostId) && poolSessionServes(current);
     }
@@ -4098,14 +3941,8 @@ function createEpicSessionController(): EpicSessionController {
       };
       presentUnserved(entry, targetHostId, unserved);
     }
-    /**
-     * The registry's mounted handle changed underneath this run to something
-     * that is neither the outgoing handle nor this candidate. One controller
-     * per renderer means no sibling races a re-point any more, but the arm is
-     * kept: it is the same "handle gone underneath us" observation the
-     * registry listener makes, and adopting is strictly safer than presenting
-     * `establishing` forever on a handle the registry no longer holds.
-     */
+    // Adopt a live registry winner or report failure if it died. Waiting
+    // for a handle the registry dropped could leave us establishing forever.
     const adoptWinner = (winner: OpenEpicStoreHandle): void => {
       settled = true;
       disposeRepointCandidate();
@@ -4400,11 +4237,8 @@ function createEpicSessionController(): EpicSessionController {
 
     function candidateReady(): boolean {
       const state = nextHandle.store.getState();
-      // A session that proves the task gone is installed, first open or
-      // replacement, so the mounted session carries the verdict and the access
-      // coordinator closes the tab. Presenting it "failed" offered a Retry
-      // that meets the same verdict. A refusal of the owner's own computer's
-      // task is held instead (`refusedOwnComputerTask`).
+      // Install deletions so the coordinator closes the tab. Pool access
+      // loss can instead end move tracking or wait for the owner's computer.
       if (candidateRevoked()) return installRevokedCandidate();
       if (replaceLostPoolWinner()) return false;
       if (showsConversion(nextHandle, current)) return true;
@@ -4435,7 +4269,6 @@ function createEpicSessionController(): EpicSessionController {
       );
     }
 
-    /** Ends the run when its candidate failed or was refused. */
     function endFailedCandidate(): boolean {
       const { poolTaskStatus } = nextHandle.store.getState();
       if (poolTaskStatus === "unserved") {
@@ -4528,12 +4361,9 @@ function createEpicSessionController(): EpicSessionController {
       const nextSession: MountedSessionState = {
         handle: nextHandle,
         hostId,
-        // The captured reading describes the host this session was on when
-        // the re-point STARTED, so recording it pairs the replacement with
-        // the previous host's key and the next pass discards the handle that
-        // is holding the merged document (B5). Honest-absent instead: the
-        // completion fills the tuple from the new host's own reading on the
-        // next pass, same handle, no rebuild.
+        // A reading for the outgoing host could make us discard the merged
+        // document. Leave the key absent until a later pass can supply
+        // the replacement host's own identity.
         ownerIdentityKey: ownerIdentityKeyForHost(
           hostId,
           ownerIdentityKey,
@@ -4732,18 +4562,19 @@ function createEpicSessionController(): EpicSessionController {
       deadlineMissed = false;
       onDeadline();
     }
-    function startDeadline(): number | undefined {
+    function startDeadline() {
       if (poolWinner !== undefined || automatic !== null) return undefined;
-      return window.setTimeout(
+      return armTaskDeadline(
+        entry.published ?? nextHandle,
         onDeadline,
         deadlineAt === null
           ? ESTABLISHING_DEADLINE_MS
           : Math.max(0, deadlineAt - Date.now()),
       );
     }
-    const deadline = startDeadline();
+    const stopDeadline = startDeadline();
     run.cleanup = () => {
-      window.clearTimeout(deadline);
+      stopDeadline?.();
       detachWatchdog?.();
       if (lostReturnTimer !== null) window.clearTimeout(lostReturnTimer);
       stopReadinessWatch?.();
@@ -4805,6 +4636,7 @@ function createEpicSessionController(): EpicSessionController {
     // force a re-dial when it says it is silent. Read off the HELD handle,
     // which a warm adoption and a replacement both reach.
     const heldHandle = entry.session?.handle;
+    if (heldHandle) taskMoveFor(heldHandle).ask();
     const streamClient =
       heldHandle === undefined
         ? undefined
@@ -4823,36 +4655,58 @@ function createEpicSessionController(): EpicSessionController {
   }
 
   function openOnOriginalHost(epicId: string): void {
+    const originalHostId = entries.get(epicId)?.originalHostId ?? null;
+    if (originalHostId !== null) openOnHost(epicId, originalHostId);
+  }
+
+  function openOnHost(epicId: string, hostId: string): void {
     const entry = entries.get(epicId);
     if (entry === undefined) return;
-    const originalHostId = entry.originalHostId;
-    if (originalHostId === null) return;
     entry.backoff.cancel();
     // An explicit request replaces the seed and stops being one.
     entry.seededCreateHost = false;
-    entry.requestedHostId = originalHostId;
+    entry.requestedHostId = hostId;
     // An explicit takeover ends the automatic return and its pending wake.
     clearAutomaticReturn(entry);
     entry.suspended = false;
     bumpRetry(entry);
   }
 
+  function presentRefusal(epicId: string, refusal: EpicSessionRefusal): void {
+    const entry = entries.get(epicId);
+    if (entry === undefined) return;
+    // The cloud's "computer" card keeps its candidate: that one's transport
+    // says when the cloud can open the task.
+    if (entry.session !== null && !showsUnserved(entry.presentation)) {
+      cancelRun(entry);
+      entry.backoff.cancel();
+      forgetSession(entry);
+      // The host that refused is not one to open the task on again.
+      entry.originalHostId = null;
+      entry.requestedHostId = null;
+      entry.seededCreateHost = false;
+      suspend(entry);
+      registry.releaseForRetryRebuild(epicId, "keep", null);
+    }
+    publishPresentation(entry, {
+      kind: "failed",
+      targetHostId: entry.presentation.targetHostId,
+      originalHostId: entry.originalHostId,
+      unserved: refusal.unserved,
+      unservedComputers: refusal.computers,
+    });
+    // The target is read off the presentation too, so the inputs that wake
+    // the entry are the ones that stand behind this one.
+    if (entry.suspended) entry.suspendedInputKey = readInputKey(entry);
+  }
+
   // ── Parking ───────────────────────────────────────────────────────────────
 
   /**
-   * PARKED: no pane of this epic has been visible in any window for the park
-   * window, so the parking module has released the session. This drops THIS
-   * controller's reference and retracts the published handle SYNCHRONOUSLY;
-   * nothing is re-acquired here. Showing the tab attaches a surface, which
-   * clears `suspended`, and the next run builds a fresh handle - a cold open,
-   * which is what a shown parked tab is meant to look like.
-   *
-   * The release is RE-ASSERTED rather than assumed, for the one order where
-   * it is not already a no-op: a session acquired AFTER the parking release
-   * (a host that only answered once the epic had already sat unwatched for
-   * the whole window). A refusal means the epic became dirty or busy in that
-   * gap; the signal is taken back down and the parking module retries on the
-   * registry's own eligibility edge.
+   * Retract a parked handle synchronously without reacquiring it. Repeat
+   * release in case a late acquisition followed the parking decision.
+   * If the task turned dirty or busy, withdraw the signal and let parking
+   * retry when the registry reports eligibility.
    */
   function onParkingChanged(epicId: string): void {
     const entry = entries.get(epicId);
@@ -4869,9 +4723,8 @@ function createEpicSessionController(): EpicSessionController {
       publishSnapshots(entry);
       return;
     }
-    // Unparked: a surface is looking somewhere. This window rebuilds only if
-    // one of ITS panes is attached; otherwise the tab stays released, as it
-    // did when nothing was mounted for it.
+    // Another window can unpark the task. Clear suspension here only for a
+    // local surface in an on-screen window.
     if (surfaceIsSeen(epicId)) entry.suspended = false;
     requestReconcile(epicId);
   }
@@ -4883,7 +4736,8 @@ function createEpicSessionController(): EpicSessionController {
       // A sandbox can end while the pane is still attached, before parking.
       if (!entry.suspended && !entry.seededCreateHost) continue;
       if (surfaceCount(entry.epicId) === 0) continue;
-      if (isEpicParked(entry.epicId)) continue;
+      if (isEpicParked(entry.epicId) || showsUnserved(entry.presentation))
+        continue;
       entry.suspended = false;
       requestReconcile(entry.epicId);
     }
@@ -4942,6 +4796,29 @@ function createEpicSessionController(): EpicSessionController {
   subscribeEpicParking(onParkingChanged);
   subscribeDocumentVisibility(onWindowVisibilityChanged);
   useSelectionAuthorityStore.subscribe(requestReconcileAll);
+  // A restored tab can fail before it acquires a handle. In that case
+  // there is no task subscription to refresh, so retry the acquisition.
+  useMoveActivities.subscribe((active, previous) => {
+    const viewer = useAuthStore.getState().contextMetadata?.userId;
+    for (const move of previous.values()) {
+      if (
+        !move.committed ||
+        move.stopped ||
+        active.has(move.attemptId) ||
+        move.userId !== viewer
+      )
+        continue;
+      for (const entry of entries.values()) {
+        if (
+          !entry.session &&
+          !entry.suspended &&
+          surfaceCount(entry.epicId) > 0 &&
+          readTargetHostId(entry) === move.hostId
+        )
+          bumpRetry(entry);
+      }
+    }
+  });
   useAuthStore.subscribe((state, previous) => {
     const userId = state.profile?.userId ?? null;
     const previousUserId = previous.profile?.userId ?? null;
@@ -4993,6 +4870,9 @@ function createEpicSessionController(): EpicSessionController {
     },
     retry,
     openOnOriginalHost,
+    openOnHost,
+    presentRefusal,
+    readPresentation: (epicId) => entries.get(epicId)?.presentation ?? null,
     redirectTeamRefusal,
     followMovedTask,
     movedTaskIsBack,
@@ -5020,10 +4900,8 @@ function createEpicSessionController(): EpicSessionController {
       if (next === null) returnPauseLifecycle.dispose();
       else returnPauseLifecycle.install(next.runnerHost);
       environment = next;
-      // Idempotent (one function, a Set underneath), and repeated here so the
-      // subscription is tied to having an environment rather than to module
-      // load: a registry reset that clears its listeners is healed by the
-      // next install instead of silently ending R-1's rotation detection.
+      // A registry reset clears listeners. Reinstall this Set subscription
+      // idempotently so same-host key rotation remains observable.
       subscribeAnyHostRowChanged(requestReconcileAll);
       requestReconcileAll();
     },

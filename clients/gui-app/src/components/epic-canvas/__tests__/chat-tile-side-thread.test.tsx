@@ -35,6 +35,7 @@ import {
 } from "./chat-tile-side-chat-support";
 import { findPaneByRole } from "@/stores/epics/canvas/tile-tree";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 const assistant = vi.hoisted(() => ({ task: false }));
 vi.mock("@/hooks/epic/use-is-assistant-task", async (importOriginal) => ({
@@ -73,6 +74,8 @@ const QUESTION_TEXT: JsonContent = { type: "text", text: " why is " };
 
 /** What the composer holds for the question: the command chip, a space, then the question. */
 const TYPED = doc(COMMAND, QUESTION_TEXT, MENTION, IMAGE);
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   assistant.task = false;

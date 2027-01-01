@@ -1,6 +1,7 @@
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import { createContext } from "react";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { QueueItemInFlight } from "@/stores/chats/queue-edit-custody";
 
 /**
@@ -18,6 +19,11 @@ export interface QueuedMessageStages {
     readonly epoch: number;
     readonly accepted: (id: string) => boolean;
   };
+  /**
+   * The chat's queue holds a steer that ends the running turn, which the panel
+   * may not list: a focused conversation draws it in the transcript.
+   */
+  readonly steerRestartPending?: boolean;
   /** Rows with a mutation the host has not answered, by `queueItemId`. */
   readonly inFlight: ReadonlyMap<string, QueueItemInFlight>;
   /**
@@ -63,7 +69,9 @@ export function composerStopAction(
   );
   const acceptedId = state.lastAcceptedStopId;
   return {
-    pendingId: pending?.clientActionId ?? state.heldStop?.clientActionId,
+    pendingId: state.heldStop?.opening
+      ? state.heldStop.clientActionId
+      : (pending?.clientActionId ?? state.heldStop?.clientActionId),
     epoch: state.connectionEpoch,
     accepted: (id) => acceptedId === id,
   };
@@ -89,6 +97,14 @@ export const NO_QUEUED_MESSAGE_STAGES: QueuedMessageStages = {
  */
 export const QueuedMessageStagesContext = createContext<QueuedMessageStages>(
   NO_QUEUED_MESSAGE_STAGES,
+);
+
+/**
+ * What the chat runs on, for a queued message that another account pays for.
+ * `null` where no session backs the surface.
+ */
+export const QueueChatSettingsContext = createContext<ChatRunSettings | null>(
+  null,
 );
 
 export const ReconnectNotice = createContext<string | null>(null);

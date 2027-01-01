@@ -890,6 +890,50 @@ describe("AuthService", () => {
     service.dispose();
   });
 
+  it.each([
+    { where: "outside the website", web: false, cause: "unclassified" },
+    { where: "on the website", web: true, cause: "no-credentials" },
+  ])(
+    "reads a store found empty by a later reconcile as $cause $where",
+    async ({ web, cause }) => {
+      vi.resetModules();
+      const mobileApp = await import("@/lib/mobile-app");
+      mobileApp.setWebApp(web);
+      onTestFinished(() => mobileApp.setWebApp(false));
+      const authModule = await import("@/lib/auth/auth-service");
+      const authStore = await import("@/stores/auth/auth-store");
+      const host = new MockRunnerHost({
+        signInUrl:
+          "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+      });
+      // The first read fails, so start() settles without knowing the answer.
+      const get = vi
+        .spyOn(host.tokenStore, "get")
+        .mockRejectedValueOnce(new Error("credentials read failed"));
+      const service = new authModule.AuthService({ runnerHost: host });
+      onTestFinished(() => service.dispose());
+      await service.start();
+      expect(authStore.useAuthStore.getState().signedOutCause).toBe(
+        "unclassified",
+      );
+
+      get.mockResolvedValueOnce(null);
+      host.notifyTokenStoreChanged();
+      // The watcher starts the reconcile before it returns.
+      const reconcile = service["currentReconcile"];
+      expect(reconcile).not.toBeNull();
+      await reconcile;
+
+      expect(authStore.useAuthStore.getState().signedOutCause).toBe(cause);
+    },
+  );
+
   it("keeps a mounted sibling's staging bucket through a batched failed-attempt projection", async () => {
     vi.useFakeTimers();
     const host = new MockRunnerHost({
@@ -1215,11 +1259,7 @@ describe("AuthService", () => {
 
   it("refuses all three link-login calls from an unverified session WITHOUT reaching the runner host", async () => {
     vi.useFakeTimers();
-    // These three arrived with OSS `main`, where `this.currentBearer !== null`
-    // WAS a correct verdict check: on main a present bearer is a confirmed one,
-    // because no state existed in which a bearer is present and unconfirmed.
-    // `unverified` is precisely that state, so this branch's own change
-    // falsified main's gate rather than main failing to meet a new policy.
+    // An unverified session can hold a bearer without a live cloud verdict.
     //
     // Two of the three are the APPROVAL side of linking another device to the
     // account. An unconfirmed bearer here does not leak a read - it admits a
@@ -1256,17 +1296,9 @@ describe("AuthService", () => {
     );
     const respond = await service.respondLinkLogin("code-1", true);
 
-    // THE MECHANISM FIRST, so a red names it. Ablating the gate makes these
-    // calls reach the host, and the returned kind changes too - if the kind
-    // assertions came first the red would say "network-error, expected
-    // unauthorized", which is a true statement about a downstream effect and
-    // not the sentence this test is named after.
     expect(mintSpy).not.toHaveBeenCalled();
     expect(statusSpy).not.toHaveBeenCalled();
     expect(respondSpy).not.toHaveBeenCalled();
-    // ...and the refusal is the documented one, so a future refactor that
-    // reaches the host and discards its answer fails on the spies above rather
-    // than passing on these.
     expect(mint).toEqual({ kind: "unauthorized" });
     expect(linkStatus).toEqual({ kind: "unauthorized" });
     expect(respond).toEqual({ kind: "unauthorized" });
@@ -1331,14 +1363,8 @@ describe("AuthService", () => {
       return status(500);
     });
 
-    // Settle the promise WITHOUT asserting on how it settled, so the spy
-    // assertion below is the first thing that can fail. Ablate the gate and
-    // production reaches the repair path, spends the rotate, and then throws
-    // ("Couldn't register this signed-in session yet.") - so an
-    // `await expect(...).rejects` here would report the THROW as the red, one
-    // step downstream of the sentence this test is named after. Worse, it
-    // would be a false red on correct code: the green path never reaches that
-    // throw, so asserting a rejection would fail on a tree with no defect.
+    // Check rotation first even if repair throws. An unverified session
+    // list read must leave the single-use token for the recovery loop.
     let threw = false;
     const result = await service
       .fetchUserSessions(liveQuerySignal())
@@ -1347,11 +1373,7 @@ describe("AuthService", () => {
         return null;
       });
 
-    // THE MECHANISM: the single-use refresh rotation was never spent. First,
-    // so the ablation's red names this and not the throw behind it.
     expect(rotateSpy).not.toHaveBeenCalled();
-    // ...and the green path really does return rather than throwing, so the
-    // `catch` above can never hide a regression into that repair path.
     expect(threw).toBe(false);
     expect(result).toBeNull();
     // The list read itself never went out either - `unverified` holds no
@@ -2084,10 +2106,8 @@ describe("AuthService", () => {
   });
 
   it("recovers the stored session once authn becomes reachable again", async () => {
-    // The RCA headline case: the app boots while its authn is still coming up
-    // (or a sibling dev slot owns the file and this slot's backend lags). The
-    // transient failure must not latch - when authn answers, the recovery
-    // loop re-validates and signs back in with no user action.
+    // Offline startup must not latch. Revalidate without user action when
+    // the authentication service becomes reachable.
     vi.useFakeTimers();
     const { service, host } = makeService();
     await host.tokenStore.signIn(
@@ -2121,15 +2141,8 @@ describe("AuthService", () => {
     expect(useAuthStore.getState().status).toBe("signed-in");
     expect(service.getCurrentSessionSnapshot().token).toBe("late-authn-token");
     expect(service.getLastError()).toBeNull();
-    // E10: `applySignedIn` clears the latch through the same setter that
-    // mirrors it into the store, and the setter's "not rejected" branch
-    // always writes `unreachable` - not because authn was necessarily
-    // unreachable a moment ago, but because a live verdict retires whatever
-    // caused the LAST loss, and `unreachable` is what the mirror falls back
-    // to once the latch is open. Its value stops mattering the moment the
-    // status leaves `unverified`; it is asserted here for exactly that
-    // reason - a future regression could leave a stale `session-rejected`
-    // sitting under a `signed-in` status with nothing else to catch it.
+    // A live verdict clears any stale rejection. Outside unverified status,
+    // unreachable is the mirror's default, not evidence of a network loss.
     expect(useAuthStore.getState().cloudVerdictLoss).toBe("unreachable");
   });
 
@@ -2524,9 +2537,7 @@ describe("AuthService", () => {
 
     await service.signIn();
 
-    // signIn() now runs the device flow directly: it starts the main-process
-    // authorize+poll and opens the pre-filled verification page (not a redirect
-    // sign-in URL).
+    // The device flow opens the pre-filled verification page.
     expect(host.deviceFlow.startCalls).toBe(1);
     expect(host.openedExternalLinks).toEqual([
       MOCK_DEVICE_VERIFICATION_URI_COMPLETE,
@@ -3992,5 +4003,54 @@ describe("AuthService", () => {
         expectedStored("replacement-token", "replacement-token-refresh"),
       );
     });
+  });
+});
+
+describe("disposed AuthService identity check", () => {
+  it("makes no further identity request once disposed", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    });
+    const host = new MockRunnerHost({
+      signInUrl:
+        "https://auth.traycer.ai/sign-in?redirect_uri=traycer%3A%2F%2Fauth",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+    });
+    await host.tokenStore.signIn(
+      { token: "token-1", refreshToken: "refresh-1" },
+      { id: "user-1", email: "user@example.com", name: "User" },
+    );
+    const negotiatedCalls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>((input) => {
+        const url = input instanceof Request ? input.url : input.toString();
+        if (url.includes("/api/v3/user/negotiated")) {
+          negotiatedCalls.push(url);
+          return Promise.resolve(new Response(null, { status: 503 }));
+        }
+        return Promise.resolve(new Response(null, { status: 404 }));
+      }),
+    );
+
+    const auth = new AuthService({ runnerHost: host });
+    const starting = auth.start();
+    await vi.waitFor(() => expect(negotiatedCalls.length).toBe(1));
+
+    // Dispose while the first transient 503 validation is backing off.
+    auth.dispose();
+    for (let retry = 1; retry < AUTH_FETCH_MAX_ATTEMPTS; retry += 1) {
+      await vi.advanceTimersByTimeAsync(authRetryDelayMs(retry));
+    }
+    await starting;
+
+    expect(negotiatedCalls.length).toBe(1);
   });
 });

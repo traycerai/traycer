@@ -16,11 +16,21 @@
  * host stream) and the host RPC transport are faked.
  */
 import type { RefObject } from "react";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { setMobileApp } from "@/lib/mobile-app";
+import { toast } from "sonner";
+
+import { Toaster } from "@/components/ui/sonner";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { createAppQueryClient } from "@/lib/query-client";
 import { useComposerDictation } from "@/hooks/composer/use-composer-dictation";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -32,6 +42,8 @@ const recorder = vi.hoisted(() => ({
   stop: vi.fn(),
   toggle: vi.fn(),
   cancel: vi.fn(),
+  errorMessage: null as string | null,
+  permissionDenied: false,
 }));
 
 const host = vi.hoisted(() => ({
@@ -44,9 +56,9 @@ const host = vi.hoisted(() => ({
 vi.mock("@/hooks/composer/use-voice-dictation", () => ({
   useVoiceDictation: () => ({
     state: "idle" as const,
-    errorMessage: null,
+    errorMessage: recorder.errorMessage,
     failureClass: null,
-    permissionDenied: false,
+    permissionDenied: recorder.permissionDenied,
     start: recorder.start,
     stop: recorder.stop,
     toggle: recorder.toggle,
@@ -153,6 +165,10 @@ afterEach(() => {
   cleanup();
   vi.clearAllMocks();
   setMobileApp(false);
+  setWebApp(false);
+  recorder.errorMessage = null;
+  recorder.permissionDenied = false;
+  toast.dismiss();
   focusManager.setFocused(undefined);
   useSettingsStore.setState({ voiceInputEnabled: true });
 });
@@ -261,9 +277,7 @@ describe("dictation on other builds", () => {
     expect(result.current.dictationControl).not.toBeNull();
     pressDictationChord();
     expect(recorder.start).toHaveBeenCalledTimes(1);
-    // A ready model is never re-ensured: ensure is the download. #2471 made
-    // a focused composer re-send it every four minutes to keep the host's
-    // 1.2 GB recogniser loaded, and that is what this guards against.
+    // ensureModel downloads the model. Never use it to warm a ready one.
     expect(host.ensureModel).not.toHaveBeenCalled();
   });
 
@@ -271,8 +285,8 @@ describe("dictation on other builds", () => {
     setMobileApp(false);
     vi.useFakeTimers();
     renderComposerDictation();
-    // #2471 warmed on a window focus and then every four minutes; neither
-    // may send anything now.
+    // Neither window focus nor repeated four-minute intervals should start
+    // another download for a ready model.
     act(() => {
       window.dispatchEvent(new Event("focus"));
     });
@@ -280,5 +294,23 @@ describe("dictation on other builds", () => {
       vi.advanceTimersByTime(3 * 4 * 60_000);
     });
     expect(host.ensureModel).not.toHaveBeenCalled();
+  });
+});
+
+describe("the toast for a refused microphone", () => {
+  it.each([
+    ["offers to open the settings on the desktop", false, 1],
+    ["offers no button on the website, which cannot open them", true, 0],
+  ])("%s", async (_name, website, buttons) => {
+    setWebApp(website);
+    recorder.errorMessage = "Microphone access was refused";
+    recorder.permissionDenied = true;
+    render(<Toaster />);
+    renderComposerDictation();
+
+    await screen.findByText("Microphone access was refused");
+    expect(
+      screen.queryAllByRole("button", { name: "Open Settings" }),
+    ).toHaveLength(buttons);
   });
 });

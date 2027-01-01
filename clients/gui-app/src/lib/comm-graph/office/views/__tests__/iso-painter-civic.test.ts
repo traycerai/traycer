@@ -4,12 +4,8 @@
  * both Campus and City (`ISO_PAINTER`), so this file drives both real plans
  * through it rather than duplicating the suite per view.
  *
- * The tint's position in the returned stream is load-bearing and was RECENTLY
- * INVERTED from "last" to "spliced between the ground diamonds and the
- * standing pieces" - `paintFloor`'s own comment on why: `ground: true` is what
- * lets a baking host keep the tint under a district's walls, doors and props,
- * and that only works if the tint is actually drawn there in the per-frame
- * stream too, ground first.
+ * Draw tints after ground diamonds and before standing art so per-frame
+ * rendering agrees with baked ground beneath walls, doors and props.
  */
 import { busyAgentIds } from "@/lib/comm-graph/office/__tests__/busy-agent-ids";
 import { describe, expect, it } from "vitest";
@@ -155,8 +151,6 @@ describe.each([["campus", planCampus] as const, ["city", planCity] as const])(
         );
         const after = drawables.slice(groundCount + expectedRooms.length);
 
-        // Not vacuous: there really is a ground pass and a standing pass on
-        // either side of the tint at this population and lod.
         expect(before.length).toBeGreaterThan(0);
         expect(after.length).toBeGreaterThan(0);
 
@@ -173,7 +167,6 @@ describe.each([["campus", planCampus] as const, ["city", planCity] as const])(
     it("uses the lod-0 block map instead, whose civic quads carry neither the tint's alpha nor its ground marker", () => {
       const quads = civicQuadsIn(ISO_PAINTER.floor(layout, tiles, 0));
 
-      // Not vacuous: the block map really does draw a civic quad per room.
       expect(quads.length).toBe(expectedRooms.length);
       // The discriminator: `blockMap` calls `quadOf` with `ground: false` for
       // every fill, civic included, so a civic quad here never carries the

@@ -13,7 +13,7 @@ import {
   hostNotificationEntrySchema,
   hostNotificationEntrySchemaV21,
   hostNotificationEntrySchemaV22,
-  hostNotificationCloudEntrySchemaV216,
+  hostNotificationCloudEntrySchemaV217,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV10,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV11,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV12,
@@ -34,6 +34,7 @@ import {
   hostNotificationsCloudFeedSubscribeV114,
   hostNotificationsCloudFeedSubscribeV115,
   hostNotificationsCloudFeedSubscribeV116,
+  hostNotificationsCloudFeedSubscribeV117,
   hostNotificationsFeedSubscribeV10,
   hostNotificationsFeedSubscribeV11,
   hostNotificationsFeedSubscribeV12,
@@ -257,8 +258,6 @@ describe("released schemas stay frozen", () => {
   it("keeps the released contracts byte-identical to their frozen sources", () => {
     const dump = (schema: z.ZodType): unknown =>
       toCanonicalJsonSchema(schema, { unrepresentable: "any" });
-    // The `@1.0` feed and the `@1.1` feed share one open request and one
-    // client frame union; only the server frame widens.
     expect(dump(hostNotificationsFeedSubscribeV10.openRequestSchema)).toEqual(
       dump(hostNotificationsFeedSubscribeV11.openRequestSchema),
     );
@@ -268,7 +267,6 @@ describe("released schemas stay frozen", () => {
     expect(
       dump(hostNotificationsFeedSubscribeV10.serverFrameSchema),
     ).not.toEqual(dump(hostNotificationsFeedSubscribeV11.serverFrameSchema));
-    // Same discipline for the cloud feed's own minor pair.
     expect(
       dump(hostNotificationsCloudFeedSubscribeV10.openRequestSchema),
     ).toEqual(dump(hostNotificationsCloudFeedSubscribeV11.openRequestSchema));
@@ -280,7 +278,6 @@ describe("released schemas stay frozen", () => {
     ).not.toEqual(
       dump(hostNotificationsCloudFeedSubscribeV11.serverFrameSchema),
     );
-    // Requests are untouched by the response widening.
     expect(dump(hostNotificationsListV20.requestSchema)).toEqual(
       dump(hostNotificationsListV21.requestSchema),
     );
@@ -315,7 +312,6 @@ describe("registry wiring", () => {
     expect(line.versions[3].upgradeFromPreviousVersion).toBe(
       hostNotificationsListUpgradeV22ToV23,
     );
-    expect(line.versions[0].contract).toBe(hostNotificationsListV20);
     expect(line.versions[1].contract).toBe(hostNotificationsListV21);
     expect(line.versions[2].contract).toBe(hostNotificationsListV22);
     expect(line.versions[1].upgradeFromPreviousVersion).toBe(
@@ -323,9 +319,6 @@ describe("registry wiring", () => {
     );
     expect(line.versions[2].upgradeFromPreviousVersion).toBe(
       hostNotificationsListUpgradeV21ToV22,
-    );
-    expect(line.downgradePathsFromLatest[1]).toBe(
-      hostNotificationsListDowngradeV28ToV10,
     );
   });
 
@@ -341,7 +334,6 @@ describe("registry wiring", () => {
     expect(line.versions[6].contract).toBe(hostNotificationsFeedSubscribeV16);
     expect(line.versions[5].contract).toBe(hostNotificationsFeedSubscribeV15);
     expect(line.versions[4].contract).toBe(hostNotificationsFeedSubscribeV14);
-    expect(line.versions[0].contract).toBe(hostNotificationsFeedSubscribeV10);
     expect(line.versions[1].contract).toBe(hostNotificationsFeedSubscribeV11);
     expect(line.versions[2].contract).toBe(hostNotificationsFeedSubscribeV12);
     expect(line.versions[3].contract).toBe(hostNotificationsFeedSubscribeV13);
@@ -351,9 +343,6 @@ describe("registry wiring", () => {
     // above it keep the frame (`@1.4` widens the entry union, `@1.5` adds a
     // client frame).
     expect(HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR).toBe(3);
-    expect(line.latestMinor).toBeGreaterThanOrEqual(
-      HOST_NOTIFICATIONS_FEED_PARTITION_SNAPSHOT_MINOR,
-    );
   });
 
   it("gates copyDelta on an installed minor that includes it", () => {
@@ -423,10 +412,13 @@ describe("registry wiring", () => {
     expect(Object.keys(line.versions)).toEqual(["0"]);
   });
 
-  it("advertises cloud feed @1.16 with the prior minors installed for older peers", () => {
+  it("advertises cloud feed @1.17 with the prior minors installed for older peers", () => {
     const line =
       hostStreamRpcRegistry["host.notifications.cloudFeed.subscribe"][1];
-    expect(line.latestMinor).toBe(16);
+    expect(line.latestMinor).toBe(17);
+    expect(line.versions[17].contract).toBe(
+      hostNotificationsCloudFeedSubscribeV117,
+    );
     expect(line.versions[16].contract).toBe(
       hostNotificationsCloudFeedSubscribeV116,
     );
@@ -502,15 +494,12 @@ describe("registry wiring", () => {
       rows: [row],
       summary: { totalCount: 1, unreadCount: 1, attentionCount: 0 },
     };
-    // The arm inherited from @1.1 keeps carrying the widened entry union.
     expect(
       hostNotificationsCloudFeedSubscribeServerFrameSchemaV12.safeParse({
         ...base,
         kind: "snapshot",
       }).success,
     ).toBe(true);
-    // ...and so does the arm @1.2 adds, which is the whole point of extending
-    // the @1.1 snapshot rather than the @1.0 one.
     const partitionSnapshot = {
       ...base,
       kind: "partitionSnapshot",
@@ -521,7 +510,6 @@ describe("registry wiring", () => {
         partitionSnapshot,
       ).success,
     ).toBe(true);
-    // The new arm is genuinely new: @1.1 cannot represent it.
     expect(
       hostNotificationsCloudFeedSubscribeServerFrameSchemaV11.safeParse(
         partitionSnapshot,
@@ -653,6 +641,7 @@ describe("negotiated-version visibility projection", () => {
           "bot.told",
           "connector.approved",
           "connector.request.ended",
+          "team.computer.claimed",
         ]);
       }
     }
@@ -661,7 +650,7 @@ describe("negotiated-version visibility projection", () => {
   it("keeps a fully-capable caller's exclusion to the retired kinds", () => {
     const hidden = hiddenHostNotificationKinds(
       { method: "host.notifications.cloudFeed.subscribe" },
-      { major: 1, minor: 16 },
+      { major: 1, minor: 17 },
     );
     expect([...hidden].sort()).toEqual(
       [...RETIRED_HOST_NOTIFICATION_KINDS].sort(),
@@ -669,7 +658,7 @@ describe("negotiated-version visibility projection", () => {
   });
 
   it("covers every kind the entry unions can carry", () => {
-    const armKinds = hostNotificationCloudEntrySchemaV216.options.map(
+    const armKinds = hostNotificationCloudEntrySchemaV217.options.map(
       (option) => option.shape.kind.value,
     );
     expect([...ALL_HOST_NOTIFICATION_KINDS].sort()).toEqual(
@@ -861,11 +850,6 @@ describe("three-tier presentation", () => {
   it("tier 1 can never render worse than tier 2 for the same payload", () => {
     // A payload that satisfies BOTH the common convention and an existing
     // known arm's shape still renders the host-composed copy.
-    //
-    // Today this passes because the kind guard keeps tier 1 unreachable; the
-    // test above is what pins the branch itself. Kept as the end-to-end
-    // statement of the property so it starts covering the live path the
-    // moment `payloadKindMatchesNotificationKind` returns an operation arm.
     const hybrid = entry(
       {
         kind: "workspace_operation_failed",

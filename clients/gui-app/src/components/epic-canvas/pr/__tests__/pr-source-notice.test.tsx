@@ -75,8 +75,6 @@ describe("prSourceNoticeMessageFor", () => {
           "pull-requests",
         );
         expect(message).not.toMatch(/last data|showing|cached/iu);
-        // Still says the two things it IS entitled to say: refreshing has
-        // stopped, and it comes back.
         expect(message).toContain("not refreshing");
         expect(message).toMatch(/resumes|retrying|keeps retrying/u);
       }
@@ -100,9 +98,7 @@ describe("PrSourceNoticeHint", () => {
       null,
       "pull-requests",
     );
-    // Selected by ROLE, which is the accessible contract itself rather than a
-    // proxy for it: if the live region stops being a `status`, this query
-    // fails instead of a separate attribute assertion doing so.
+    // The status role is part of the live region's accessibility contract.
     const region = screen.getByRole("status");
     expect(region.textContent).toContain(expected);
   });

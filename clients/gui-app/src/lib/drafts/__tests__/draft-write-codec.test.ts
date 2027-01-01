@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   blobHashesFromContent,
+  cloudDraftHead,
+  landingTarget,
   composerDraftWrite,
   interviewDraftWrite,
   portableComposerFromLocal,
   requiredChatTarget,
 } from "@/lib/drafts/draft-write-codec";
+import { wholeDraftMutationSchema } from "@traycer/protocol/host/drafts/contracts";
 import { applyInterviewHostDocument } from "@/stores/composer/interview-draft-store";
 import { readInterviewDraftSnapshot } from "@/stores/composer/interview-draft-store";
 import type { DraftDocument } from "@traycer/protocol/host";
@@ -205,5 +208,101 @@ describe("draft write codec", () => {
 
   it("collects sha256 image refs without inlining bytes", () => {
     expect(blobHashesFromContent(imageDoc(HASH))).toEqual([HASH]);
+  });
+});
+
+describe("the head of a draft that lives only in the cloud", () => {
+  function headFor(content: JsonContent, leftOutImages: ReadonlySet<string>) {
+    return cloudDraftHead({
+      surfaceKind: "landing",
+      target: landingTarget(),
+      lastTouchedAt: 1,
+      content,
+      selection: null,
+      runSettings: null,
+      closed: false,
+      leftOutImages,
+    });
+  }
+
+  const text = (value: string): JsonContent => ({ type: "text", text: value });
+  const paragraph = (...content: JsonContent[]): JsonContent => ({
+    type: "doc",
+    content: [{ type: "paragraph", content }],
+  });
+
+  it("is accepted by the cloud with a picture named once", () => {
+    const head = headFor(imageDoc(HASH), new Set());
+
+    expect(head?.portable.blobHashes).toEqual([HASH]);
+    expect(
+      wholeDraftMutationSchema.safeParse({
+        kind: "save",
+        draftId: crypto.randomUUID(),
+        head,
+      }).success,
+    ).toBe(true);
+  });
+
+  it.each(["/home/me/notes.md", "C:\\Users\\me\\notes.md"])(
+    "leaves a file out and keeps only the name of the mention of %s",
+    (path) => {
+      const head = headFor(
+        paragraph(
+          text("see "),
+          {
+            type: "mention",
+            attrs: {
+              contextType: "file",
+              id: path,
+              path,
+              label: "notes.md",
+            },
+          },
+          { type: "fileAttachment", attrs: { id: "f1", fileName: "a.txt" } },
+        ),
+        new Set(),
+      );
+      const saved = JSON.stringify(head?.portable.content);
+
+      expect(saved).toContain("@notes.md");
+      expect(saved).not.toContain("Users");
+      expect(saved).not.toContain("home");
+      expect(saved).not.toContain("mention");
+      expect(saved).not.toContain("fileAttachment");
+      expect(
+        wholeDraftMutationSchema.safeParse({
+          kind: "save",
+          draftId: crypto.randomUUID(),
+          head,
+        }).success,
+      ).toBe(true);
+    },
+  );
+
+  it("keeps a git mention's chip without its folder path", () => {
+    const head = headFor(
+      paragraph({
+        type: "mention",
+        attrs: {
+          contextType: "git",
+          id: "git:diff",
+          label: "Uncommitted changes",
+          workspacePath: "/home/me/repo",
+        },
+      }),
+      new Set(),
+    );
+
+    expect(head?.portable.content.content?.[0].content?.[0]).toMatchObject({
+      type: "mention",
+      attrs: { label: "Uncommitted changes", workspacePath: null },
+    });
+  });
+
+  it("leaves out a picture this browser lost", () => {
+    const head = headFor(imageDoc(HASH), new Set([HASH]));
+
+    expect(head?.portable.blobHashes).toEqual([]);
   });
 });

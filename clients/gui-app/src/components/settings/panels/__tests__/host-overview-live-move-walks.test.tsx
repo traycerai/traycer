@@ -149,10 +149,8 @@ interface LiveComputer {
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
   readonly started: EnvironmentMoveStartRequest[];
   readonly startAnswer: PromiseWithResolvers<EnvironmentMoveOutcomeAnswer>;
-  planReads: number;
   status: EnvironmentStatusResponseV14;
   owner: typeof PERSON_OWNER;
-  refuseTeamPlan: boolean;
   refusePersonalPlan: boolean;
 }
 
@@ -228,10 +226,7 @@ function handlersFor(computer: LiveComputer): MockHandlerMap<HostRpcRegistry> {
       sharingGeneration: null,
     }),
     "environment.move.plan": (request) => {
-      computer.planReads += 1;
       if (computer.started.length > 0 && request.target.kind === "team")
-        throw moveRefusal();
-      if (computer.refuseTeamPlan && request.target.kind === "team")
         throw moveRefusal();
       if (computer.refusePersonalPlan && request.target.kind === "personal")
         throw moveRefusal();
@@ -299,10 +294,8 @@ function mountLiveWalk(
     },
     started: [],
     startAnswer: Promise.withResolvers<EnvironmentMoveOutcomeAnswer>(),
-    planReads: 0,
     status,
     owner: PERSON_OWNER,
-    refuseTeamPlan: false,
     refusePersonalPlan,
   };
   vi.spyOn(teamPage.auth, "currentAuthEra").mockReturnValue({

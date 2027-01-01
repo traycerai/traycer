@@ -291,7 +291,6 @@ describe("sanitizeAttachRequest", () => {
         },
       ],
     });
-    expect(result).not.toBeNull();
     if (result === null) {
       throw new Error("expected sanitized request");
     }
@@ -342,7 +341,6 @@ describe("sanitizeAttachRequest", () => {
         },
       ],
     });
-    expect(result).not.toBeNull();
     if (result === null) {
       throw new Error("expected sanitized request");
     }
@@ -376,7 +374,6 @@ describe("sanitizeAttachRequest", () => {
       late,
     ];
     const result = sanitizeAttachRequest({ ...VALID_ATTACH, elements });
-    expect(result).not.toBeNull();
     expect(result?.elements).toEqual([]);
   });
 
@@ -399,7 +396,6 @@ describe("sanitizeAttachRequest", () => {
       ...VALID_ATTACH,
       elements: fatElements,
     });
-    expect(result).not.toBeNull();
     if (result === null) {
       throw new Error("expected sanitized request");
     }
@@ -431,7 +427,6 @@ describe("sanitizeAttachRequest", () => {
       ANNOTATION_BUNDLE_BYTE_BUDGET,
     );
     const result = sanitizeAttachRequest(raw);
-    expect(result).not.toBeNull();
     if (result === null) {
       throw new Error("expected sanitized request");
     }

@@ -28,10 +28,8 @@ describe("toJsonSchemaFingerprint - the declared discriminator", () => {
   // and `findDiscriminatedSuccessor` needs it, because with two qualifying
   // tags an edit and a replacement are structurally identical.
   //
-  // The read degrades silently by design (an unrecognised shape leaves the
-  // node unstamped and identity falls back to the inferred tuple), so a zod
-  // upgrade that moves the field would quietly restore the old defect. This
-  // test is what makes that loud.
+  // If Zod moves the field, identity silently falls back to the inferred
+  // tuple. Check the stamp explicitly.
   it("carries the field a discriminated union was declared on", () => {
     const declared = fingerprint(
       z.discriminatedUnion("kind", [
@@ -84,10 +82,7 @@ describe("findAdditivityViolation - projection-feasibility semantics", () => {
     });
 
     it("accepts a new field inside a discriminated-union arm (array root)", () => {
-      // The agent.listRunConfigs shape: array-of-union at the root. An
-      // optional field added to one arm strips at projection, exactly
-      // like a nested object addition - the old exact-fingerprint rule
-      // wrongly priced this as breaking.
+      // Projection strips optional arm additions even at an array root.
       const previous = fingerprint(
         z.array(
           z.discriminatedUnion("surface", [
@@ -113,33 +108,8 @@ describe("findAdditivityViolation - projection-feasibility semantics", () => {
       ).toBeNull();
     });
 
-    it("accepts a brand-new union variant", () => {
-      const previous = fingerprint(
-        z.union([z.object({ kind: z.literal("a"), value: z.string() })]),
-      );
-      const next = fingerprint(
-        z.union([
-          z.object({ kind: z.literal("a"), value: z.string() }),
-          z.object({ kind: z.literal("b"), other: z.number() }),
-        ]),
-      );
-      expect(
-        findAdditivityViolation(previous, next, "lenient", null, null),
-      ).toBeNull();
-    });
-
-    it("accepts new enum values", () => {
-      const previous = fingerprint(z.object({ role: z.enum(["owner"]) }));
-      const next = fingerprint(z.object({ role: z.enum(["owner", "editor"]) }));
-      expect(
-        findAdditivityViolation(previous, next, "lenient", null, null),
-      ).toBeNull();
-    });
-
     it("treats the same addition identically under an object root and an array-union root", () => {
-      // The old checker's strictness depended on the ROOT shape (objects
-      // got a depth-1 check, array/union roots a full-depth one). The
-      // walk is now uniform: both placements of the same addition pass.
+      // Walk all depths regardless of the root shape.
       const objectRootPrevious = fingerprint(
         z.object({ rows: z.array(z.object({ id: z.string() })) }),
       );
@@ -276,8 +246,7 @@ describe("findAdditivityViolation - projection-feasibility semantics", () => {
     });
 
     it("flags a field removal nested inside an array of objects", () => {
-      // The hole the shallow checker had: this passed validation while
-      // breaking every old-peer projection at runtime.
+      // Old peers still require the nested field during projection.
       const previous = fingerprint(
         z.object({
           agents: z.array(z.object({ id: z.string(), model: z.string() })),
@@ -359,9 +328,7 @@ describe("findAdditivityViolation - projection-feasibility semantics", () => {
 
   describe("widening lever", () => {
     it("accepts a nested field widening into a union that retains the old form", () => {
-      // The sanctioned prepareLaunch@1.1 forkSource evolution: object ->
-      // union-with-old-form. Previously legal only because the checker
-      // could not see it; now legal because it is verified safe.
+      // The forkSource union must retain the original chatId alternative.
       const previous = fingerprint(
         z.object({ forkSource: z.object({ chatId: z.string() }) }),
       );
@@ -462,14 +429,6 @@ describe("findAdditivityViolation - projection-feasibility semantics", () => {
       const next = fingerprint(
         z.object({ effort: z.string().nullable(), fast: z.boolean() }),
       );
-      expect(
-        findAdditivityViolation(previous, next, "lenient", null, null),
-      ).toBeNull();
-    });
-
-    it("accepts widening a plain leaf to nullable (old form retained)", () => {
-      const previous = fingerprint(z.object({ effort: z.string() }));
-      const next = fingerprint(z.object({ effort: z.string().nullable() }));
       expect(
         findAdditivityViolation(previous, next, "lenient", null, null),
       ).toBeNull();

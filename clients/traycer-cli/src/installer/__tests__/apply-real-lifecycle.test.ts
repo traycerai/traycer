@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { createHash } from "node:crypto";
 import {
   existsSync,
@@ -17,14 +18,8 @@ import type {
   StopServiceOptions,
 } from "../../service";
 
-// Cold review A, finding R2. `apply.test.ts` replaces
-// `service/install-lifecycle` with a stub that forwards the phase hooks
-// itself, so the REAL forwarding could be deleted without a single failure,
-// and its synchronous hook bodies could not tell an awaited barrier from a
-// dropped promise. This suite closes both gaps: the lifecycle constructors
-// are the real ones, only the controller / OS / contender boundaries are
-// mocked, and every barrier is held open on a deferred promise so the
-// actuator behind it must be proven not to have run.
+// apply.test.ts forwards hooks in a stub. Exercise the real lifecycle here
+// and hold each barrier open to detect missing awaits.
 
 type Environment = "dev" | "production";
 
@@ -176,11 +171,8 @@ vi.mock("../../service/cli-binary", () => ({
   }),
 }));
 
-// Reads the invoking user's REAL LaunchAgent plist on darwin. Partial mocks
-// (not wholesale replacements) - `service/index.ts` imports
-// `createMacosController` / `createLinuxController` from these same modules,
-// and a wholesale factory here would silently drop them, working only by
-// luck of what a given test happens to touch (CodeRabbit finding).
+// Stub the user's LaunchAgent plist read but keep createMacosController
+// for service/index.ts.
 vi.mock("../../service/platforms/macos", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../service/platforms/macos")>();
@@ -357,6 +349,7 @@ async function writeStaged(version: string): Promise<void> {
     arch: currentInstallArch(),
     executableSha256: null,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
 }
 
@@ -452,6 +445,10 @@ function setupWindowsController(visibility: "readable" | "hidden" | "failed") {
 function preparePrivateStage(version: string) {
   const stagingDir = join(stagingRootFor(ENV), "private");
   mkdirSync(stagingDir, { recursive: true });
+  writeRuntimeDependencies(stagingDir, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   const executablePath = join(stagingDir, "traycer-host");
   const archivePath = join(stagingRootFor(ENV), "archive.tar.gz");
   writeFileSync(archivePath, "fixture archive");
@@ -727,13 +724,6 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     // invokes for real immediately before the registration start (D-15).
     expect(mocks.verifyCapabilityCalls).toBeGreaterThan(0);
     expect(mocks.adoptionPublishedFor).toEqual(["ai.traycer.host"]);
-    // Falsification: replace the real `beforeSwapCommit` forwarding in
-    // `service/install-lifecycle.ts` with `async () => {}` and step 3's
-    // `installedBytes()` check reddens (nothing was holding the swap, so it
-    // already ran) along with the order assertion. Drop the `await` before
-    // `opts.lifecycle.beforeSwapCommit()` in `commitInstallFromSource`, or
-    // before `options.hooks.afterSwap()` in the lifecycle, and step 2 or
-    // step 3's `expectStillGated` reddens.
   });
 
   it("never reaches beforeSwapCommit when the real stop denies, and swaps nothing", async () => {
@@ -780,9 +770,6 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     expect(beforeSwapCommitCalled).toBe(false);
     expect(installedBytes()).toBe(INSTALLED_BYTES);
     expect(existsSync(stagedDirFor(ENV))).toBe(true);
-    // Falsification: forward `beforeSwapCommit` from the lifecycle's
-    // `beforeSwap` instead of its own member, or move its await ahead of
-    // the stop in `commitInstallFromSource`, and this flips to `true`.
   });
 
   it("carries the staged update intent and keeps a typed stop refusal ahead of the swap", async () => {
@@ -839,11 +826,8 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     // claim and this write, a record gone unreadable, a durability error after
     // the rename, the marker mirror throwing after the record committed - all
     // arrive as `E_HOST_INSTALL_RECORD_INVALID`, and nothing above catches.
-    // The old behaviour threw here, which left the machine STOPPED on the OLD
-    // bytes because a write ABOUT the work was refused.
-    // Falsification (the ablation): rethrow at the `beforeSwapCommit` capture
-    // in `commitInstallFromSource` instead of holding the error, and the swap,
-    // the restart and the order assertion all redden together.
+    // Rethrowing a beforeSwapCommit failure immediately would leave the
+    // host stopped on the old bytes.
     await writeInstall("1.0.0");
     await writeStaged("2.0.0");
     const harness = makeController(Promise.resolve());
@@ -898,9 +882,6 @@ describe("applyHostWithAttempt through the REAL service install lifecycle", () =
     // a rejection propagating from there skipped every actuator below it - the
     // machine ended up on NEW bytes with nothing registered and nothing
     // started. The capture is inside the lifecycle for exactly that reason.
-    // Falsification (the ablation): delete the lifecycle-internal capture in
-    // `createServiceInstallLifecycle.afterSwap` and `controller.install`
-    // disappears from the order.
     await writeInstall("1.0.0");
     await writeStaged("2.0.0");
     const harness = makeController(Promise.resolve());
@@ -963,6 +944,10 @@ describe("createBytesOnlyInstallLifecycle forwarding, through the real commit", 
     // downstream to notice.
     const sourceDir = join(sandboxRoot, "pre-staged");
     mkdirSync(sourceDir, { recursive: true });
+    writeRuntimeDependencies(sourceDir, {
+      platform: currentInstallPlatform(),
+      arch: currentInstallArch(),
+    });
     const executablePath = join(sourceDir, "traycer-host");
     writeFileSync(executablePath, STAGED_BYTES);
     await writeInstall("1.0.0");
@@ -1042,21 +1027,10 @@ describe("createBytesOnlyInstallLifecycle forwarding, through the real commit", 
 
     expect(record.version).toBe("2.0.0");
     expect(order).toEqual(["hooks.beforeSwapCommit", "hooks.afterSwap"]);
-    // This lifecycle asks for no START of its own on any platform. What it
-    // does ask for is platform-dependent, so the assertion is too
-    // (CodeRabbit T4): `createBytesOnlyInstallLifecycle.beforeSwap` returns
-    // immediately off win32, and on win32 stops the service because a running
-    // host holds the executable open against the swap rename. Asserting `[]`
-    // unconditionally made this suite fail on a Windows developer's machine.
-    // No CI job runs THIS suite on Windows - `test-windows-cli-exit` does
-    // run vitest there now (clients/shared's denied-read test), but no
-    // traycer-cli suite - so nothing here was red; the suite simply could
-    // not be trusted where the branch it covers actually executes.
+    // A successful bytes-only swap starts no service. Windows must stop
+    // the host first because an open executable can block the rename.
     expect(harness.order).toEqual(
       process.platform === "win32" ? ["controller.stop"] : [],
     );
-    // Falsification: replace either forwarding in
-    // `createBytesOnlyInstallLifecycle` with an async no-op, or drop an
-    // await around it, and one of the three gates above reddens.
   });
 });

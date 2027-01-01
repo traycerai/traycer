@@ -1,3 +1,5 @@
+import { warnUnconfirmedCreateSettings } from "@/lib/sandboxes/created-sandbox-payer";
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useQueryClient, type UseMutationResult } from "@tanstack/react-query";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
@@ -169,7 +171,7 @@ export function useSandboxCreate(
             sandboxFailureMessageFor(
               result,
               sandboxCreateFailureMessage(result, teamName),
-              { buysTeamCredits, teamName },
+              { buysTeamCredits, teamName, paysForOwn: false },
             ),
             result.kind === "refused" ? result.code : null,
             result.kind === "refused" ? result.reason : null,
@@ -177,9 +179,10 @@ export function useSandboxCreate(
           );
         },
       ),
-    onSuccess: ({ hostId, sandbox }, _variables, context) => {
+    onSuccess: ({ hostId, sandbox }, { request }, context) => {
       if (!settledForStartingAccount(context)) return;
       sayCreateAnswer(sandbox);
+      warnUnconfirmedCreateSettings(request, sandbox);
       const { directory, userId: startedBy } = context;
       if (sandbox.state !== "creating" || binding === null || !directory)
         return;
@@ -210,7 +213,7 @@ export function useSandboxCreate(
     onSettled: (_data, error, _variables, context) => {
       if (!settledForStartingAccount(context)) return;
       void context.directory?.refresh();
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
       // The server says the person is no longer in the team: the team's

@@ -28,12 +28,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 import { cn } from "@/lib/utils";
 
-/*
- * The components that draw the Overview's tabs. The tab state they are handed
- * - the selected tab and the hook that moves it - lives in
- * `host-overview-tab-state.ts`.
- */
-
 /**
  * The tab bar and the tab bodies under the pinned host header.
  *
@@ -46,7 +40,9 @@ import { cn } from "@/lib/utils";
  * the per-host remount, so they reset when the page closes or the host
  * changes while the selected tab itself carries over.
  *
- * On desktop only the active body scrolls: the header and the bar are pinned,
+ * The notices sit under the bar, so a host that has some doesn't move it.
+ *
+ * On desktop only the active body scrolls: all above it is pinned,
  * and the body is as tall as its content up to the pane. The `md:` classes are
  * that whole model; below `md` nothing here is a scroll container and the page
  * scrolls as one, header included.
@@ -56,6 +52,8 @@ export function HostOverviewTabs(props: {
   readonly onSelectTab: HostOverviewSelectTab;
   readonly isMobile: boolean;
   readonly badges: HostOverviewTabBadges;
+  /** What is so on every tab, between the bar and the body. */
+  readonly notices: ReactNode;
   readonly bodies: HostOverviewTabBodies;
 }): ReactNode {
   // The list and sidebars can leave little space even on desktop: the tabs
@@ -136,6 +134,7 @@ export function HostOverviewTabs(props: {
           </div>
         )}
       </div>
+      {props.notices}
       <div
         className="md:min-h-0 md:overflow-y-auto"
         data-testid="host-overview-tab-body"

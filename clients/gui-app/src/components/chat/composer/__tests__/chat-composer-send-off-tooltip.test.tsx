@@ -5,6 +5,10 @@
  * are answered.
  */
 import {
+  installPayers,
+  birch,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
   NO_QUEUED_MESSAGE_STAGES,
   QueuedMessageStagesContext,
 } from "@/components/chat/queued-message-stages";
@@ -30,6 +34,7 @@ import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import { editorOf, typeInto } from "./composer-editor-dom-support";
 
 const answers = vi.hoisted(() => ({
+  accounts: false,
   harnesses: [] as ReadonlyArray<GuiHarnessOption>,
 }));
 
@@ -75,12 +80,16 @@ vi.mock(
 // These tests isolate Stop and Send. Traycer uses the OpenCode engine,
 // so its provider read must also answer before a press can proceed.
 vi.mock("@/hooks/providers/use-providers-list-query", async (original) => {
+  const listed = {
+    data: { providers: [], traycerProfileScope: "personal-and-seats" },
+    isFetchedAfterMount: true,
+  };
   const answer = { data: { providers: [] }, isFetchedAfterMount: true };
   return {
     ...(await original<
       typeof import("@/hooks/providers/use-providers-list-query")
     >()),
-    useProvidersListForClient: () => answer,
+    useProvidersListForClient: () => (answers.accounts ? listed : answer),
   };
 });
 vi.mock("@/hooks/host/use-host-supports-method", () => ({
@@ -90,6 +99,8 @@ vi.mock("@/hooks/host/use-host-supports-method", () => ({
     if (method === "epic.create" || method === "epic.createChat")
       return { major: 1, minor: 4 };
     if (method === "epic.updateChatRunSettings") return { major: 1, minor: 3 };
+    if (method === "providers.list")
+      return { major: 10, minor: answers.accounts ? 26 : 25 };
     return null;
   },
 }));
@@ -177,6 +188,7 @@ let queryClient = new QueryClient();
 
 beforeEach(() => {
   queryClient = new QueryClient();
+  answers.accounts = false;
   answers.harnesses = [harnessRow("traycer", {})];
   sent.mockClear();
   vi.spyOn(toast, "info");
@@ -190,6 +202,7 @@ afterEach(() => {
 });
 
 interface MountOptions {
+  readonly settings?: ChatRunSettings;
   readonly sendOff?: boolean;
   readonly stopAccepted?: boolean;
   readonly remoteStop?: boolean;
@@ -228,7 +241,7 @@ function composer(options: MountOptions, sendOff: boolean) {
             fallbackToGlobalMentionRoots={false}
             currentEpicId="epic-1"
             viewTabId="tab-1"
-            settingsSeed={SETTINGS}
+            settingsSeed={options.settings ?? SETTINGS}
             fallbackSettingsSeed={null}
             providerFallback={NO_PROVIDER_FALLBACK}
             onSubmitMessage={sent}
@@ -432,6 +445,20 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
     textOnly: false,
   } as const;
 
+  it("refuses Enter on a lost Traycer seat without clearing the draft or sending on Personal", async () => {
+    answers.accounts = true;
+    installPayers("host-local", birch);
+    const { editor } = await mountComposer({
+      ...idle,
+      sendOff: false,
+      settings: { ...SETTINGS, profileId: "traycer:team:lost-seat" },
+    });
+    pressEnter(editor);
+    expect(tooltipText()).toBe("Choose another account to continue.");
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+  });
+
   it("opens Send's tooltip on Enter instead of a toast, and keeps the text", async () => {
     const { editor } = await mountComposer(idle);
     expect(tooltipText()).toBeNull();
@@ -572,6 +599,45 @@ describe('a send refused while Send is off, with sendDisabledNotice="tooltip"', 
 
     expect(tooltipText()).toBeNull();
     expect(toast.info).not.toHaveBeenCalled();
+  });
+
+  it("keeps a literal code fence through a repeated Enter and converts it on a fresh Enter", async () => {
+    const { editor } = await mountComposer(idle);
+    const tiptap = editorOf(editor);
+    act(() => {
+      tiptap.commands.clearContent();
+    });
+    typeInto(editor, "```js");
+    expect(tiptap.getText()).toBe("```js");
+
+    fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+
+    expect(tiptap.getText()).toBe("```js");
+    expect(sent).not.toHaveBeenCalled();
+
+    pressEnter(editor);
+
+    expect(tiptap.getJSON().content.map((node) => node.type)).toEqual([
+      "codeBlock",
+      "paragraph",
+    ]);
+    expect(sent).not.toHaveBeenCalled();
+  });
+
+  it("ignores a held Enter in a sendable box when the tooltip is disabled, then accepts a fresh press", async () => {
+    const { editor, setSendOff } = await mountComposer(idle);
+    setSendOff(false);
+
+    fireEvent.keyDown(editor, { key: "Enter", repeat: true });
+
+    expect(sent).not.toHaveBeenCalled();
+    expect(editorOf(editor).getText()).toBe("hello");
+    pressEnter(editor);
+
+    await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+    expect(sent).toHaveBeenCalledWith(
+      expect.objectContaining({ contentText: "hello" }),
+    );
   });
 
   it("forgets the tooltip once there is no reason for Send to be off", async () => {

@@ -93,12 +93,10 @@ describe("Noise NK in-process interop", () => {
     const f1 = await client.encrypt(enc.encode("m1"), emptyAd);
     const f2 = await client.encrypt(enc.encode("m2"), emptyAd);
 
-    // deliver out of order: 2, 0, 1
     expect(dec.decode(await host.decrypt(f2, emptyAd))).toBe("m2");
     expect(dec.decode(await host.decrypt(f0, emptyAd))).toBe("m0");
     expect(dec.decode(await host.decrypt(f1, emptyAd))).toBe("m1");
 
-    // any of them replayed is now rejected.
     await expect(host.decrypt(f0, emptyAd)).rejects.toBeInstanceOf(
       NoiseReplayError,
     );

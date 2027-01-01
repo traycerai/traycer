@@ -37,7 +37,7 @@ import {
   draftOwnerLifetimeCurrent,
 } from "@/lib/persist/draft-owner";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { readStagedWorktreeIntent } from "@/stores/worktree/worktree-intent-staging-store";
 import { trackDesktopChatDraftSend } from "@/lib/persist/landing-sends-port";
 import { contentIsSubmittable } from "@/lib/composer/composer-content";
@@ -65,6 +65,8 @@ import type {
 } from "@/stores/chats/rendered-messages";
 import {
   closeSentDraft,
+  openingStopFor,
+  matchesOpeningSeed,
   sentDraftScope,
   saveSentDraftQueue,
   isOpeningPendingConsume,
@@ -361,9 +363,8 @@ const NO_FOLLOW_UPS: ReadonlyArray<OpeningUserRow> = [];
 
 /**
  * The follow-ups the chat's Message queue lists, as it lists a person's
- * message waiting for a running turn: the switch that draws such a message as
- * a sent bubble in a bot's conversation (`splitWaitingPersonSends`) leaves
- * them to the opening's transcript there.
+ * message waiting for a running turn, in either view
+ * (`splitWaitingPersonSends`).
  */
 export function openingQueueItems(
   followUps: ReadonlyArray<OpeningUserRow>,
@@ -507,6 +508,19 @@ export function enqueueFollowUp(
   });
 }
 
+function followUpPolicy(
+  chat: OpeningChat,
+  handoff: InitialChatHandoff,
+  steer: boolean,
+): OpeningFollowUpDeliveryPolicy {
+  if (!steer) return "after_turn";
+  // A press after Stop must not steer into the turn if the host refuses Stop.
+  const stop = openingStopFor(useInitialChatHandoffStore.getState(), chat);
+  return stop && matchesOpeningSeed(stop.target, handoff)
+    ? "after_turn"
+    : "after_safe_point";
+}
+
 function tryEnqueueFollowUp(
   chat: OpeningChat,
   input: FollowUpInput,
@@ -518,9 +532,8 @@ function tryEnqueueFollowUp(
   if (handoff === null || handoff.messageId === null)
     return refuseOpening(chat, "missing-handoff");
   const draft = sentDraftScope(handoff);
-  if (
-    !queueCarries(chat, input, draft ? input.settings : handoff.settings, steer)
-  )
+  const settings = draft ? input.settings : handoff.settings;
+  if (!queueCarries(chat, input, settings, steer))
     return refuseOpening(chat, "unsupported-options");
   const text = typedText(input.content);
   const content = queuedContent(input, handoff, draft !== null);
@@ -529,14 +542,12 @@ function tryEnqueueFollowUp(
   const hasDraft = drafts.length > 0;
   if (!draftsMatchChat(chat, drafts))
     return refuseOpening(chat, "draft-address");
-  const deliveryPolicy: OpeningFollowUpDeliveryPolicy = steer
-    ? "after_safe_point"
-    : "after_turn";
+  const deliveryPolicy = followUpPolicy(chat, handoff, steer);
   const item: TaskFollowUp = {
     text,
     ...(handoff.opening === undefined && !draft ? {} : { content }),
     ...(draft ? { settings: input.settings } : {}),
-    accountContext: useAccountContextStore.getState().accountContext,
+    accountContext: readMessageAccount(settings, chat.hostId),
     deliveryPolicy,
     messageId: uuidv4(),
     clientActionId: uuidv4(),

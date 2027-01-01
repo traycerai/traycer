@@ -1,8 +1,6 @@
 /**
- * Integrated tests for the app's shared hover card
- * (`components/ui/hover-card.tsx`), rebuilt on `@floating-ui/react`. Real
- * component, real Floating UI hooks, driven through `fireEvent` pointer,
- * focus and keyboard events under fake timers.
+ * Drive the real Floating UI hooks with pointer, focus and keyboard events
+ * under fake timers.
  *
  * Motion is mocked off (matches `side-tab-strip.test.tsx`'s precedent): with
  * it on, closing schedules a real `requestAnimationFrame`-driven exit before
@@ -105,8 +103,7 @@ function settle(ms: number): void {
  * task boundary partway through - one `act(() => advanceTimersByTime(...))`
  * call, however large, flushes only the first half of it. Two separate
  * one-tick `act()` calls (with real control returning to the event loop
- * between them, which `shouldAdvanceTime: true` allows) drain both halves;
- * verified by bisection against the real component.
+ * between them, which `shouldAdvanceTime: true` allows) drain both halves.
  */
 function settleGroupHandoff(): void {
   settle(1);
@@ -117,10 +114,7 @@ function settleGroupHandoff(): void {
  * Keyboard (Enter) activation, not a mouse press: a bare `pointerdown` on the
  * dropdown's own trigger would ALSO trip the card's `outsidePress` dismiss
  * (on by default, listening for `pointerdown` anywhere outside the card),
- * which closes the card by itself regardless of the menu-gate under test here
- * - confirmed by mutation: opening the dropdown by `pointerDown` + `click`
- * closed the card even with `<MenuOpenMarker/>` removed from
- * `DropdownMenuContent`, which is not the mechanism this pins.
+ * which would close the card even without the menu gate.
  */
 function openDropdownByKeyboard(trigger: HTMLElement): void {
   fireEvent.keyDown(trigger, { key: "Enter" });
@@ -183,7 +177,6 @@ function TestCard(props: Partial<TestCardProps>): ReactNode {
   );
 }
 
-/** Renders one uncontrolled card and returns its trigger. */
 function renderCard(props: Partial<TestCardProps>): HTMLElement {
   render(<TestCard {...props} />);
   return screen.getByTestId(
@@ -340,7 +333,6 @@ describe("HoverCard", () => {
       rerender(<TestCard enabled />);
       expect(cardIsOpen("content")).toBe(false);
 
-      // A fresh hover still works after re-enabling.
       hoverIn(trigger);
       settle(OPEN_DELAY_MS);
       expect(cardIsOpen("content")).toBe(true);
@@ -470,15 +462,7 @@ describe("HoverCard", () => {
   });
 
   it("names a dialog-role card that carries an action by its own label (the compact file-path chip)", () => {
-    // Fallback from the real `workspace-file-tile.tsx` compact chip: its
-    // suite (`workspace-file-tile-path-header.test.tsx`) has two PRE-EXISTING
-    // failures unrelated to this task ("hides the copy control..." and
-    // "opens the accessible popover..." both fail on a fresh checkout of this
-    // shared worktree, confirmed via `git stash` - the DOM never reaches the
-    // state either test expects), so adding a role/name assertion there would
-    // ride on an already-broken harness. This pins the same
-    // `semantics={{role:"dialog", label:"File path"}}` wiring that call site
-    // uses, directly on the primitive.
+    // Match the compact file-path chip's dialog role and label.
     const trigger = renderCard({
       semantics: { role: "dialog", label: "File path" },
     });
@@ -536,7 +520,6 @@ describe("HoverCard", () => {
       // Lifting the suppression must not show the swallowed open on its own.
       expect(cardIsOpen("content")).toBe(false);
 
-      // A fresh hover still works once the gate is lifted.
       hoverIn(trigger);
       settle(OPEN_DELAY_MS);
       expect(cardIsOpen("content")).toBe(true);
@@ -613,9 +596,6 @@ describe("HoverCard", () => {
   });
 
   it("(g) disabling a CONTROLLED open card reports 'disabled', and re-enabling after the caller drops `open` stays closed", () => {
-    // Pins the FULL round trip a real controlled caller does - the card shuts
-    // even though the caller owns `open`, reports the "disabled" reason, the
-    // caller drops its own `open`, then re-enables.
     const onOpenChange = vi.fn();
     const { rerender } = render(
       <TestCard open enabled onOpenChange={onOpenChange} />,

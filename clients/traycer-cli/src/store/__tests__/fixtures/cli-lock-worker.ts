@@ -17,11 +17,7 @@ async function waitForFile(path: string): Promise<void> {
   throw new Error(`cli-lock-worker: timed out waiting for ${path}`);
 }
 
-// Worker process for the genuine multiprocess break-arbitration regression
-// test in `cli-lock.test.ts`. Spawned as a real, separate OS process (via
-// `bun run`) so the test exercises actual cross-process contention on the
-// lock file, not an in-process simulation. Reads its configuration from env
-// vars (there is no other channel into a freshly-spawned process) and
+// Each worker in the cross-process cli-lock.test.ts race
 // implements a "held marker" protocol: while it believes it holds the
 // lock, it writes `held-<label>.marker` into `WORKER_MARKER_DIR` and
 // checks for any OTHER `held-*` marker already there - if one exists, both

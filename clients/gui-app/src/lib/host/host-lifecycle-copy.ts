@@ -9,11 +9,8 @@ import { busyWorkPhrase } from "@/components/host/host-restart-copy";
 import { isForegroundHostRun } from "@/lib/host/host-foreground-run";
 import { isMac, isWindows } from "@/lib/keybindings/platform";
 
-/**
- * Copy for the host lifecycle surfaces: the Settings → General card, the quit
- * modal, the Overview mode line and the no-local-host card. The wording is the
- * UX artifact's ("Quit flow and settings UX"), kept in one module so the card,
- * the modal and the Overview cannot drift apart.
+/*
+ * Share lifecycle copy so Settings, quit, Overview and host cards agree.
  */
 
 /**
@@ -39,6 +36,14 @@ export function hostMachineNoun(): string {
   if (isMac()) return "Mac";
   if (isWindows()) return "PC";
   return "computer";
+}
+
+export function finishRemovingTraycer(): string {
+  if (isMac())
+    return "To finish, quit Traycer and drag it from Applications to the Trash.";
+  if (isWindows())
+    return "To finish, quit Traycer and uninstall it from Settings › Apps › Installed apps.";
+  return "To finish, quit Traycer, then remove the package with apt or dnf, or delete the AppImage.";
 }
 
 export interface HostLifecycleOptionCopy {
@@ -92,11 +97,8 @@ export const HOST_LIFECYCLE_NONE_SIGNED_OUT_REASON =
   "Sign in to use remote hosts. Until then, Traycer needs a host on this computer.";
 
 /**
- * Why the modes that run a host here are held while the host's Scheduled Task
- * is not this account's: this account gets no background host on this PC, so
- * there is nothing for them to change. True of both reasons - another Windows
- * user's task, and one whose owner could not be confirmed - so it names no
- * owner; the card's notice above says which.
+ * Both foreign and unconfirmed Scheduled Task ownership prevent this account
+ * from running a background host. Only the notice names the cause.
  */
 export const HOST_LIFECYCLE_TASK_NOT_OWNED_REASON =
   "Unavailable while the Traycer Host task on this PC isn't confirmed as yours.";
@@ -151,33 +153,23 @@ export const HOST_FOREGROUND_RESTART_REASON =
   "A host started in a terminal is running; restart it yourself.";
 
 /**
- * What stands in for an update's Update now / Restart during a foreground run:
- * the desktop cannot finish an update over it (the CLI refuses apply, install
- * and the activation restart with `E_HOST_NOT_SERVICE_RUN`), and it clears by
- * itself once that run ends and main pushes the next view.
+ * The CLI refuses apply, install and activation restart over a foreground run
+ * (E_HOST_NOT_SERVICE_RUN). Main refreshes the view when the run ends.
  */
 export const HOST_FOREGROUND_UPDATE_READY =
   "Update ready. A host you started in a terminal is running; stop it to finish the update.";
 
 /**
- * {@link HOST_FOREGROUND_UPDATE_READY}'s sibling for when stopping that run
- * would NOT finish the update: this app starts and updates no local host in
- * `none` (booted in it, or `→ none` committed this session), so the person
- * who started the run updates it too.
+ * In none mode the person running the host also updates it, even after
+ * switching to none this session.
  */
 export const HOST_FOREGROUND_UPDATE_READY_UNMANAGED =
   "Update ready. A host you started in a terminal is running; update it yourself.";
 
 /**
- * What an update surface says in place of its Update now / Restart / Install
- * during a foreground run, or `null` when there is none. The home banner, the
- * Overview's answer card, update card and version rows all read this one
- * picker, so they cannot disagree about which sentence is true: "stop it to
- * finish the update" holds only while this app finishes local updates - it
- * manages the local host (`applied.localHostCapability`) and is not leaving
- * that for `none` at the next launch (`pending`). The controls themselves are
- * withheld in every mode: the CLI refuses them over a run it did not start,
- * whatever the mode.
+ * The CLI refuses local host updates from the app during a foreground run.
+ * Stopping the run lets the app finish the update only if it manages the
+ * host and has no pending restart to switch to none.
  */
 export function hostForegroundUpdateLine(
   view: HostLifecycleView | undefined,
@@ -190,26 +182,20 @@ export function hostForegroundUpdateLine(
 }
 
 /**
- * Why registering the OS service is withheld during a foreground run: the CLI
- * refuses a registration while that run is live, and the run is the person's
- * to stop. Once it is stopped, registering works as ever.
+ * The CLI refuses desktop service registration during a foreground run.
  */
 export const HOST_FOREGROUND_REGISTER_SERVICE_REASON =
   "A host you started in a terminal is running; stop it, then register the service.";
 
 /**
- * Why Remove Traycer is withheld during a foreground run: removing the host
- * would stop a run this app did not start, so the CLI refuses it
- * (`E_HOST_NOT_SERVICE_RUN`) and the person stops that run first.
+ * Removal would stop a run the app did not start, so the CLI refuses with
+ * E_HOST_NOT_SERVICE_RUN.
  */
 export const HOST_FOREGROUND_REMOVE_TRAYCER_REASON =
   "A host you started in a terminal is running; stop it, then remove Traycer.";
 
 /**
- * The no-local-host card, on a desktop launched in `none`: "This computer runs
- * without a local host. Add a remote host, or run `traycer host install` on
- * the computer that should host your work (for WSL, inside the distro)." Split
- * around the command so it renders as code.
+ * Split the desktop none-mode message around the command to render it as code.
  */
 export const NO_LOCAL_HOST_DESKTOP_LEAD =
   "This computer runs without a local host. Add a remote host, or run";
@@ -237,12 +223,9 @@ export const HOST_QUIT_DESCRIPTION_BUSY_RETRY =
 export const HOST_QUIT_DESCRIPTION_IDLE =
   "Quitting Traycer can keep the host running so your phone can still reach it, or stop it now.";
 /**
- * Stop-if-idle's "terminals in use" round: the host answered idle while
- * `count` terminals with a live shell have had a line entered in them. A
- * command running inside the shell with no output is one of those, and the
- * host cannot tell it from a prompt, so the quit asks before it stops. The
- * title carries the count; the terminals are not listed (the window's own
- * list holds dead and never-used ones, which the count leaves out).
+ * An idle host cannot distinguish a silent command from a prompt, so ask before
+ * stopping live shells with prior input. Show the count because the window list
+ * also includes dead or unused terminals.
  */
 export function hostQuitTerminalsInUseTitle(count: number): string {
   return count === 1
@@ -257,10 +240,8 @@ export function hostQuitTerminalsInUseDescription(count: number): string {
 }
 
 /**
- * Says only what Traycer does. Whether the host ends, and when, depends on how
- * it was started: a service-run host is stopped here, but a terminal-started
- * one is not the service's to stop (`not-service-run`), so this line promises
- * nothing about the host either way.
+ * Promise only that Traycer quits. The service can stop its own host but cannot
+ * stop a terminal-started one (not-service-run).
  */
 export const HOST_QUIT_DESCRIPTION_STOPPING =
   "Traycer quits once the stop has run.";
@@ -281,7 +262,6 @@ export function hostQuitUnknownDescription(
   }
 }
 
-/** A click found this computer's host replaced under the open list. */
 export const HOST_QUIT_HOST_CHANGED_TITLE = "Host changed";
 export const HOST_QUIT_HOST_CHANGED_DESCRIPTION =
   "This computer's host was replaced while this dialog was open, so nothing was stopped. Check the new host's list and choose again.";

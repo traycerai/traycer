@@ -39,12 +39,10 @@ interface LiveActivityWindowProps {
  * now. Rows scroll up out of it instead of growing the turn, so the run
  * indicator below stays put while tools and reasoning stream.
  *
- * Generalized from `ReasoningTail`, which is the same widget scoped to one
- * markdown string. Everything it proved - the tail pin, a manual scroll
- * suspending that pin, and a top fade gated on a MEASURED overflow flag so a
- * short body is not dimmed into invisibility - carries over unchanged.
+ * Scrolling away from the tail suspends following until the reader returns
+ * near it. Measure overflow before fading the top to keep short text legible.
  *
- * Two things it adds:
+ * Two constraints apply inside the transcript.
  *
  * 1. Gesture containment. The transcript is a LegendList whose scroll policy
  *    reads wheel/touch/pointer gestures as reader intent at the live edge and

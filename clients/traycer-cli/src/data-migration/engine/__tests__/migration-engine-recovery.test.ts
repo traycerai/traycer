@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../../scripts/test-home";
 import {
   mkdir,
   readFile,
@@ -213,7 +214,7 @@ describe.skipIf(process.platform === "win32")(
         const task = ownedWindowsMigrationTask();
         const logTarget = join(harness.externalDir, "cli-log-target");
         await writeFile(logTarget, "external log");
-        vi.stubEnv("HOME", harness.home);
+        stubHome(harness.home, vi);
         const accountHomeSpy = vi
           .spyOn(OS_HOME_PROBE, "accountHome")
           .mockReturnValue(harness.home);

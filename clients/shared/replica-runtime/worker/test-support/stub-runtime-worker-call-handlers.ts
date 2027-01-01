@@ -1,16 +1,6 @@
 /**
- * The worker's answers before a composition root is installed - nothing
- * available, and a demote REFUSED - for suites whose subject is something else.
- *
- * It moved here from `bridge-endpoint.test.ts` when a second suite needed to
- * stand up a real worker endpoint. A copy in each suite is how two "identical"
- * fixtures come to disagree about what a no-core worker answers, which then
- * reads as a behavioural difference between the things under test.
- *
- * Written out per call rather than behind a widened type. The map is required
- * to be total on purpose - a call added to the protocol without a handler is
- * meant to stop the build - and a `Partial` base would turn that guarantee off
- * for every suite that reached for this helper.
+ * The base handlers model a missing core and refuse demotion. Keep the
+ * map complete so type checking catches unhandled protocol calls here.
  */
 import type { RuntimeWorkerCallHandlers } from "../bridge-endpoint";
 import { inertMutationResult } from "../bridge-protocol";
@@ -20,28 +10,23 @@ export function stubRuntimeWorkerCallHandlers(
   overrides: Partial<RuntimeWorkerCallHandlers>,
 ): RuntimeWorkerCallHandlers {
   const base: RuntimeWorkerCallHandlers = {
-    // FAIL-CLOSED, like every other default here: nothing changed, nothing was
-    // stamped, nothing retired, and no stamp is the latest. A stub that
-    // answered `changed: true` would let a caller's follow-on write run
-    // against a mutation that never happened.
+    // Never claim a change or stamp. Follow-on writes would act on a
+    // mutation that never happened.
     "mutation/apply": (request) =>
       Promise.resolve({
         value: inertMutationResult(request),
         transfer: NO_TRANSFER,
       }),
-    // FAIL-CLOSED: refused, never a minted id. A stub that answered
-    // `enqueued` would hand a caller an id to wait on for a command nothing
-    // queued, which is the never-settles hang this call kind exists to avoid.
     "artifact-membership/refresh": () =>
       Promise.resolve({ value: { applied: false }, transfer: NO_TRANSFER }),
     "command/adopt-replacement": () =>
       Promise.resolve({ value: { accepted: false }, transfer: NO_TRANSFER }),
+    // Refuse enqueue or callers will wait forever on an unqueued command.
     "command/enqueue": () =>
       Promise.resolve({
         value: { outcome: "refused" as const },
         transfer: NO_TRANSFER,
       }),
-    // Nothing held, so a swap carries nothing.
     "chat-creations/read": () =>
       Promise.resolve({ value: { creations: [] }, transfer: NO_TRANSFER }),
     "body/materialize": () =>
@@ -69,10 +54,8 @@ export function stubRuntimeWorkerCallHandlers(
         value: { bodies: [], complete: false },
         transfer: NO_TRANSFER,
       }),
-    // Refused, never accepted: an unowned `true` tells the main thread to drop
-    // a document whose bytes nothing stored.
-    // Refused for the same reason as the demote below: a stub that RELEASED
-    // would tell the main thread to drop a doc no core is holding.
+    // Accepting release or demotion would tell the main thread to drop a
+    // document no core holds.
     "body/release": () =>
       Promise.resolve({
         value: { released: false, reason: "not-held" as const },

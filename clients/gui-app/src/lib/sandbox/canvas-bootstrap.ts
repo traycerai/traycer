@@ -22,6 +22,8 @@ import type {
 
 export interface CanvasBootstrapConfig {
   readonly nonce: string;
+  /** `StampedSource.isMarked`. A page without markers can hold its own stale ones. */
+  readonly isMarked: boolean;
   readonly styleProperties: readonly string[];
   readonly scrolledListsMax: number;
   readonly scrolledListsMaxBytes: number;
@@ -113,6 +115,115 @@ export function canvasBootstrap(
     // Inherited, so what an element with no box contains goes by its own.
     getComputedStyle(element).visibility === "visible" &&
     isVisible(element, { opacityProperty: true });
+  const clipsItsContent = (drawing: SVGElement): boolean => {
+    const style = getComputedStyle(drawing);
+    return (
+      !style.overflow.includes("visible") &&
+      // A margin of any length but none. On a drawing the browser shows what lies
+      // in it with every kind of clipping, not with `clip` alone as on a box.
+      !/[1-9]/.test(style.getPropertyValue("overflow-clip-margin"))
+    );
+  };
+  // What to look at for whether any of the element is to be seen. None where
+  // that says nothing of what the element shows, which can stand anywhere: one
+  // with no box or size of its own, or in a drawing that does not clip.
+  const sightBoxOf = (element: Element): Element | null => {
+    if (!hasOwnBox(element) || !hasSize(rectOf(element))) return null;
+    // A shape goes by its whole drawing, as WebKit 17 mistakes the shape.
+    let boxed = element;
+    while (boxed instanceof SVGElement && boxed.ownerSVGElement !== null)
+      boxed = boxed.ownerSVGElement;
+    return boxed instanceof SVGElement && !clipsItsContent(boxed)
+      ? null
+      : boxed;
+  };
+  // The one element whose sight is watched, for the line of the comment being
+  // written on it: what the app asked by, what that named then, and the answer
+  // the app has. It is cut off if the panels around it, or the page's own edge,
+  // leave none of it to see, whatever lies on top of it. The browser says so with
+  // the next picture it draws, and a page that is not drawn has to wait for that.
+  // Until then it is not cut off: what a reader can see must not be called out of
+  // view.
+  interface WatchedSight {
+    readonly locator: Record<string, unknown>;
+    readonly element: Element;
+    /** What the browser looks at. */
+    readonly boxed: Element;
+    /** The answer the app has. */
+    readonly isCutOff: boolean;
+    /**
+     * What speaks for it: that the browser has seen `boxed`, or had seen the
+     * element whose place that took, or nothing.
+     */
+    readonly basis: "seen" | "carried" | "none";
+  }
+  let sight: WatchedSight | null = null;
+  // The answer stands until the browser has seen the next element, but only for
+  // one: a list drawn anew at each picture never lets it see any.
+  const carriedFrom = (before: WatchedSight | null): "carried" | "none" =>
+    before?.basis === "seen" ? "carried" : "none";
+  const watchSight = (next: WatchedSight | null): WatchedSight | null => {
+    // What was seen before can still be on its way.
+    sightObserver.disconnect();
+    sightObserver.takeRecords();
+    sight = next;
+    if (next !== null) sightObserver.observe(next.boxed);
+    return next;
+  };
+  const sightObserver = new IntersectionObserver(
+    (entries) => {
+      if (sight === null) return;
+      const element = locate(sight.locator);
+      const boxed = element === null ? null : sightBoxOf(element);
+      if (element === null || boxed === null) {
+        watchSight(null);
+        return;
+      }
+      if (boxed !== sight.boxed) {
+        // A script has put another element there since, or has given this one
+        // another id. What was seen is not of that one, which is watched now. But
+        // not on and on in a list drawn anew at each picture: there the app's
+        // next question starts it again.
+        if (sight.basis !== "none")
+          watchSight({ ...sight, element, boxed, basis: carriedFrom(sight) });
+        return;
+      }
+      const isCutOff = entries.at(-1)?.intersectionRatio === 0;
+      const isNews = isCutOff !== sight.isCutOff;
+      sight = { ...sight, element, isCutOff, basis: "seen" };
+      if (isNews) notify("traycer/canvas/sight", {});
+    },
+    // The second threshold tells an element that only touches the edge from one
+    // with some of it in view.
+    { root: document, threshold: [0, Number.EPSILON] },
+  );
+  // An element that a script has written anew under its id, or that has been
+  // given one, is the same to the reader.
+  const watchedSightOf = (
+    element: Element,
+    { tid, marker }: Record<string, unknown>,
+  ): WatchedSight | null =>
+    sight !== null &&
+    (sight.element === element ||
+      (sight.locator.tid === tid && sight.locator.marker === marker))
+      ? sight
+      : null;
+  const watchNamed = (
+    element: Element | null,
+    params: Record<string, unknown>,
+  ): WatchedSight | null => {
+    const boxed = element === null ? null : sightBoxOf(element);
+    if (element === null || boxed === null) return watchSight(null);
+    const locator = { tid: params.tid, marker: params.marker };
+    const before = watchedSightOf(element, params);
+    const isSame = before?.boxed === boxed;
+    const basis = isSame ? before.basis : carriedFrom(before);
+    const isCutOff = basis !== "none" && before?.isCutOff === true;
+    const now = { locator, element, boxed, isCutOff, basis };
+    if (!isSame) return watchSight(now);
+    sight = now;
+    return now;
+  };
   const normalize = (value: string): string =>
     value.replace(/\s+/g, " ").trim();
   const pathOf = (element: Element, maxDepth: number): string => {
@@ -167,7 +278,10 @@ export function canvasBootstrap(
     const rawMarker = element.getAttribute("data-traycer-pos");
     const number =
       rawMarker === null || !/^\d+$/.test(rawMarker) ? NaN : Number(rawMarker);
-    const marker = Number.isSafeInteger(number) && number >= 0 ? number : null;
+    const marker =
+      config.isMarked && Number.isSafeInteger(number) && number >= 0
+        ? number
+        : null;
     const styles = getComputedStyle(element);
     const labels = (element.getAttribute("aria-labelledby") ?? "")
       .split(/\s+/)
@@ -258,6 +372,8 @@ export function canvasBootstrap(
   const literalAncestor = (
     params: Record<string, unknown>,
   ): { element: CanvasElement | null } => {
+    // Without markers, a nearer parent in the file looks like one a script made.
+    if (!config.isMarked) return { element: null };
     let element = locate(params)?.parentElement ?? null;
     while (element !== null) {
       const captured = capture(element);
@@ -453,6 +569,15 @@ export function canvasBootstrap(
     range.setEnd(to.node, to.at + 1);
     return range;
   };
+  // Boxes are measured on screen, but an element scrolls in its own pixels, and
+  // its margins count in them: taken as the same where a browser doesn't tell an
+  // element's zoom.
+  const zoomOf = (element: Element): number => {
+    const zoom: unknown = element.currentCSSZoom;
+    return typeof zoom === "number" && Number.isFinite(zoom) && zoom > 0
+      ? zoom
+      : 1;
+  };
   const scrollToRange = (range: Range): void => {
     // Typed as HTML alone, and in a drawing it is not.
     const element: Element | null = range.startContainer.parentElement;
@@ -462,13 +587,7 @@ export function canvasBootstrap(
     const inside = range.getBoundingClientRect();
     // What scrolls its own text is not scrolled by what brings it into view.
     // To the middle, or to the start of what is longer than that has room for.
-    // Boxes are measured on screen, but an element scrolls in its own pixels:
-    // taken as the same where a browser doesn't tell an element's zoom.
-    const ownZoom: unknown = element.currentCSSZoom;
-    const zoom =
-      typeof ownZoom === "number" && Number.isFinite(ownZoom) && ownZoom > 0
-        ? ownZoom
-        : 1;
+    const zoom = zoomOf(element);
     element.scrollBy({
       top:
         (inside.top -
@@ -483,8 +602,7 @@ export function canvasBootstrap(
       behavior: "instant",
     });
     // Only an element can be brought into view, and one longer than the view
-    // can be in it without the range: its margins cut it down to the range. The
-    // frame's own `scrollIntoView` counts those on screen too.
+    // can be in it without the range: its margins cut it down to the range.
     const box = range.getBoundingClientRect();
     const { cssText } = element.style;
     element.style.scrollMargin = [
@@ -493,7 +611,7 @@ export function canvasBootstrap(
       box.bottom - around.bottom,
       around.left - box.left,
     ]
-      .map((margin) => `${String(margin)}px`)
+      .map((margin) => `${String(margin / zoom)}px`)
       .join(" ");
     element.scrollIntoView({
       block: box.height > window.innerHeight ? "start" : "center",
@@ -614,10 +732,20 @@ export function canvasBootstrap(
       : Array.from(element.querySelectorAll("*")).find(
           (inside) => inside.getClientRects().length > 0,
         );
+  // Scrolled into view, an element is not what the browser last saw of it.
+  const forgetSightOf = (
+    element: Element,
+    params: Record<string, unknown>,
+  ): void => {
+    const watched = watchedSightOf(element, params);
+    if (watched !== null)
+      watchSight({ ...watched, isCutOff: false, basis: "none" });
+  };
   const revealElement = (params: Record<string, unknown>) => {
     const element = locate(params);
     if (element === null) return { revealed: false };
     boxedIn(element)?.scrollIntoView({ block: "center", inline: "nearest" });
+    forgetSightOf(element, params);
     return { revealed: true };
   };
   // Where what scrolls the element starts: a panel around it, or the page.
@@ -656,8 +784,9 @@ export function canvasBootstrap(
   // the reader can see stays where they pressed it.
   const scrollIntoClearView = (element: HTMLElement | SVGElement) => {
     const { scrollMarginTop, scrollMarginBottom } = element.style;
-    element.style.scrollMarginTop = `${String(pinnedBarHeight(element) + 12)}px`;
-    element.style.scrollMarginBottom = "12px";
+    const zoom = zoomOf(element);
+    element.style.scrollMarginTop = `${String((pinnedBarHeight(element) + 12) / zoom)}px`;
+    element.style.scrollMarginBottom = `${String(12 / zoom)}px`;
     element.scrollIntoView({
       block: "nearest",
       inline: "nearest",
@@ -668,9 +797,12 @@ export function canvasBootstrap(
   };
   const placeOf = (params: Record<string, unknown>) => {
     const element = locate(params);
+    const watched =
+      params.watchesSight === true ? watchNamed(element, params) : null;
     return {
       box: element === null ? null : boxOf(rectOf(element)),
       drawn: element !== null && isDrawn(element),
+      cutOff: watched?.isCutOff === true,
     };
   };
   /** Answers with the element's place as that has left it. */
@@ -681,6 +813,7 @@ export function canvasBootstrap(
       scrollIntoClearView(element);
       // That scroll can itself bring a sticky bar to the top.
       scrollIntoClearView(element);
+      forgetSightOf(element, params);
     }
     return placeOf(params);
   };
@@ -888,7 +1021,6 @@ export function canvasBootstrap(
     };
     image.src = address;
   };
-  /** Watches each address it finds that names one of the files. */
   const holds = (text: string, base: string, files: Set<string>): boolean => {
     let found = false;
     for (const match of text.matchAll(/url\(\s*(["']?)(.*?)\1\s*\)/gi)) {
@@ -985,7 +1117,6 @@ export function canvasBootstrap(
     );
     return now === undefined || now === first;
   };
-  /** No script switched the sheet off or to another medium. */
   const isInUse = (
     sheet: CSSStyleSheet,
     { media }: HTMLLinkElement | HTMLStyleElement,
@@ -1249,10 +1380,12 @@ export function canvasBootstrap(
       !record(data) ||
       data.jsonrpc !== "2.0" ||
       !record(data.params) ||
-      data.params.nonce !== config.nonce ||
-      (typeof data.id !== "string" && typeof data.id !== "number")
+      data.params.nonce !== config.nonce
     )
       return;
+    // It wants no answer, and comes without an id for one.
+    if (data.method === "traycer/canvas/stop-watching-sight") watchSight(null);
+    if (typeof data.id !== "string" && typeof data.id !== "number") return;
     const result = answer(data.method, data.params);
     if (result !== null)
       host.postMessage(
@@ -1422,9 +1555,7 @@ export function canvasBootstrap(
       alt: false,
       shift: false,
     });
-  // Whether this board is the fullscreen one: the app says so in the host
-  // context it sends every framed page, and only then does Escape take two
-  // steps.
+  // The app's host context tells the board whether it is fullscreen.
   let fullscreen = false;
   window.addEventListener("message", (event: MessageEvent<unknown>) => {
     const data = event.data;
@@ -1439,10 +1570,8 @@ export function canvasBootstrap(
     if (displayMode === "inline" || displayMode === "fullscreen")
       fullscreen = displayMode === "fullscreen";
   });
-  // A control that reads arrows itself: it keeps the arrows, and in
-  // fullscreen Escape first lets go of it. Of the inputs, only the kinds an
-  // arrow moves inside count; a checkbox, a button or a file input that was
-  // clicked holds no key.
+  // Only these input types own arrows by default. A checkbox, button or file
+  // input can still be inside an arrow control such as a grid.
   const ARROW_INPUT_TYPES = new Set([
     "text",
     "search",
@@ -1461,13 +1590,16 @@ export function canvasBootstrap(
   ]);
   const ARROW_OWNERS =
     "textarea,select,[contenteditable]:not([contenteditable=false]),[role=textbox],[role=combobox],[role=slider],[role=spinbutton],[role=listbox],[role=option],[role=menu],[role=menubar],[role=menuitem],[role=radiogroup],[role=radio],[role=tablist],[role=tab],[role=grid],[role=tree]";
-  const ownsArrows = (
-    target: EventTarget | null,
-  ): target is HTMLElement | SVGElement =>
-    (target instanceof HTMLElement || target instanceof SVGElement) &&
-    ((target instanceof HTMLInputElement &&
-      ARROW_INPUT_TYPES.has(target.type)) ||
-      target.closest(ARROW_OWNERS) !== null);
+  // Reads the event's path, not its target: for a control in a shadow root
+  // that is only the root's host.
+  const ownsArrows = (path: readonly EventTarget[]): boolean =>
+    path.some(
+      (element) =>
+        element instanceof Element &&
+        ((element instanceof HTMLInputElement &&
+          ARROW_INPUT_TYPES.has(element.type)) ||
+          element.matches(ARROW_OWNERS)),
+    );
   // Whether the page used a key, read in the task after dispatch. A handler
   // signals use by cancelling the key (`defaultPrevented`); native controls
   // such as a dialog, popover or search field act without a handler and
@@ -1486,22 +1618,26 @@ export function canvasBootstrap(
       return heard || event.defaultPrevented;
     };
   };
-  // A bare Escape on a board that is not being tried out is the board's: it
-  // steps selection out while editing and leaves comment mode, so the page
-  // never keeps it. A page being read keeps its own; one being commented on
-  // gives it up to leave the mode. A board being tried out asks its page
-  // first, and treats the key as used only on a browser signal (a cancelled
-  // key or a native `input`, `cancel` or `beforetoggle` event); otherwise
-  // the key goes on to the board. A fullscreen board takes it in two steps:
-  // while a control that reads arrows has the keyboard, Escape only lets go
-  // of it, so the next arrow steps the board and the next Escape leaves.
+  // Reading pages keep bare Escape. Editing and comments use it to step
+  // out of selection or leave comments. In uncovered play the page can
+  // answer by cancelling the key or with input, cancel or beforetoggle.
+  // In fullscreen play, blur an arrow control on an unanswered Escape
+  // so arrows can step the board before the next Escape is forwarded.
   window.addEventListener(
     "keydown",
     (event) => {
       if (isRead() || event.code !== "Escape" || !bare(event)) return;
+      // Read now: an event has no path once its dispatch is over.
+      const path = event.composedPath();
       const settle = (): void => {
-        if (fullscreen && mode === "play" && ownsArrows(event.target)) {
-          event.target.blur();
+        const [focused] = path;
+        if (
+          fullscreen &&
+          mode === "play" &&
+          (focused instanceof HTMLElement || focused instanceof SVGElement) &&
+          ownsArrows(path)
+        ) {
+          focused.blur();
           return;
         }
         forwardShortcut(event);
@@ -1531,7 +1667,7 @@ export function canvasBootstrap(
       mode !== "play" ||
       (event.code !== "ArrowLeft" && event.code !== "ArrowRight") ||
       !bare(event) ||
-      ownsArrows(event.target)
+      ownsArrows(event.composedPath())
     )
       return;
     setTimeout(() => {
@@ -1600,17 +1736,16 @@ export function canvasBootstrap(
         : rootOverflow;
     return effective !== "hidden" && effective !== "clip";
   };
-  const scrollableHere = (start: Element | null, dx: number, dy: number) => {
+  const scrollableHere = (
+    path: readonly EventTarget[],
+    dx: number,
+    dy: number,
+  ) => {
     const vertical = Math.abs(dy) >= Math.abs(dx);
     const delta = vertical ? dy : dx;
     if (delta === 0) return false;
-    for (
-      let el: Element | null = start;
-      el !== null;
-      el =
-        el.parentElement ??
-        (el === document.documentElement ? null : document.documentElement)
-    ) {
+    for (const el of path) {
+      if (!(el instanceof Element)) continue;
       const axis = vertical ? ("overflowY" as const) : ("overflowX" as const);
       // The body is the viewport's scroller only while the root propagates
       // its overflow (root computed visible); under a hidden root a
@@ -1652,11 +1787,7 @@ export function canvasBootstrap(
       const dy = sideways ? 0 : event.deltaY;
       const now = Date.now();
       if (wheelTarget === null || now - wheelAt > 250)
-        wheelTarget = scrollableHere(
-          event.target instanceof Element ? event.target : null,
-          dx,
-          dy,
-        )
+        wheelTarget = scrollableHere(event.composedPath(), dx, dy)
           ? "page"
           : "canvas";
       wheelAt = now;
@@ -1672,9 +1803,13 @@ export function canvasBootstrap(
   document.addEventListener("click", (event) => {
     if (config.canvasLinks === "native") return;
     if (mode !== "play" || event.defaultPrevented || event.button !== 0) return;
-    const anchor =
-      event.target instanceof Element ? event.target.closest("a[href]") : null;
-    if (anchor === null) return;
+    const anchor = event
+      .composedPath()
+      .find(
+        (element): element is Element =>
+          element instanceof Element && element.matches("a[href]"),
+      );
+    if (anchor === undefined) return;
     const href = anchor.getAttribute("href") ?? "";
     let url: URL;
     try {
@@ -1817,17 +1952,22 @@ const PRELUDE_LIMITS = {
 } as const;
 
 /** Only the artifact composer imports this; the ordinary loader stays small. */
-export function buildCanvasPrelude(nonce: string): string {
+export function buildCanvasPrelude(nonce: string, isMarked: boolean): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
   });
 }
 
-export function buildHtmlSelectionPrelude(nonce: string): string {
+export function buildHtmlSelectionPrelude(
+  nonce: string,
+  isMarked: boolean,
+): string {
   return renderCanvasPrelude({
     nonce,
+    isMarked,
     ...PRELUDE_LIMITS,
     styleProperties: CANVAS_STYLE_PROPERTIES,
     canvasLinks: "native",

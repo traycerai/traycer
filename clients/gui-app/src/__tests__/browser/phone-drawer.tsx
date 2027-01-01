@@ -33,6 +33,8 @@ import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-naviga
 import { MobileNavDrawer } from "@/components/layout/shell/mobile-nav-drawer";
 import { PhoneNavDrawer } from "@/components/layout/shell/phone-shell";
 import { MobileAppHeader } from "@/components/layout/header/mobile-app-header";
+import { systemBack } from "./system-back";
+import { useSystemBack } from "@/components/layout/shell/use-system-back";
 import { useShellStrip } from "@/components/layout/shell/use-shell-strip";
 import { MobileStripFormScope } from "@/components/layout/tabs/mobile-strip-form-scope";
 import { RootDndProvider } from "@/components/epic-canvas/dnd/root-dnd-provider";
@@ -142,6 +144,8 @@ const runnerHost = new MockRunnerHost({
   traycerCli: undefined,
 });
 
+if (params.get("app") === "1") Object.assign(runnerHost, { systemBack });
+
 const WINDOWS_BRIDGE = { bridge: null, hasHydrated: true } as const;
 
 const queryClient = createPageQueryClient();
@@ -209,6 +213,15 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
               request.taskIds,
               request.taskIds.map((id) => {
                 const index = Number(id.slice("fixture-history-".length));
+                if (index === 3)
+                  return {
+                    kind: "local-home-found",
+                    taskId: id,
+                    title: phoneHistoryTaskTitle(index),
+                    userId: FIXTURE_ORGANIZATION_OWNER_ID,
+                    pinned: false,
+                    recentAt: Date.now(),
+                  };
                 return {
                   kind: "cloud-found",
                   taskId: id,
@@ -325,6 +338,7 @@ const PINGS = params.get("pings") === "1";
 const BOTS = params.get("bots") === "1";
 // The pings scene's task waiting on two and failed is kept on this computer only.
 if (PINGS) seedLocalHomeTasks([phoneHistoryTaskId(6)]);
+if (HOST_ACTIONS) seedLocalHomeTasks([phoneHistoryTaskId(3)]);
 const HISTORY_PARAM = params.get("history");
 if (HISTORY_PARAM === "1" || HISTORY_PARAM === "all") {
   void seedPhoneDrawerHistory({
@@ -435,6 +449,7 @@ export function Fixture(): ReactNode {
 }
 
 function DrawerScene(): ReactNode {
+  useSystemBack();
   const underlay = HISTORY_UNDERLAY ? (
     <div data-testid="history-underlay" className="size-full">
       <EpicsListPanel
@@ -558,12 +573,12 @@ function buildRouter() {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId",
+    path: "/task/$epicId",
     component: () => null,
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => null,
   });
   const draftRoute = createRoute({

@@ -1,3 +1,4 @@
+import { writeRuntimeFixture } from "../../installer/__tests__/runtime-fixture";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -12,43 +13,13 @@ import {
 import { noopLogger } from "../../logger";
 import type { RuntimeContext } from "../../runner/runtime";
 
-// THE RULING: "The desktop leaves a host that a person started in a terminal
-// untouched; the mode governs the service run only." Under
-// `lifecycleOrigin: "desktop"`, `provisionHost` (`../provision.ts`) must
-// refuse with `E_HOST_NOT_SERVICE_RUN` when the slot's running host is a
-// FOREGROUND run (a live supervisor admitted `foreground` plus a live
-// `pid.json` host - `../foreground-host-run.ts`), the same refusal
-// `host restart`/`host stop` already give (`host-stop-foreground.test.ts`,
-// `host-restart-foreground.test.ts`). `provisionHost` has no such guard on
-// current, unmodified bytes: it proceeds straight through the install
-// branch. This suite is RED against that gap.
+// A live foreground supervisor must block a desktop service reinstall
+// with E_HOST_NOT_SERVICE_RUN even under force or before the host answers.
+// A bytes-only install leaves the foreground run alone.
 //
-// HOME SAFETY: a hoisted `node:os` mock redirects `homedir()` to a real temp
-// directory for the whole file (verified against `hostHomeDir` in
-// `beforeAll`), so every module that resolves `~/.traycer` under the hood
-// (`store/paths.ts`, and the real `withUpdateContender` this suite does not
-// mock - see below) never touches this machine's actual host state.
-//
-// MECHANISM: `findForegroundHostRun` (`../foreground-host-run.ts`, left
-// UNMOCKED here, same as its sibling command suites) combines a live
-// supervisor record (`readLiveSupervisorRun`, also unmocked - it runs its
-// genuine OS liveness/identity probe against THIS TEST PROCESS's own pid)
-// with a live incumbent host (`findLiveIncumbentHost`, mocked - a real
-// reachable host is not needed to prove the guard). Only
-// `host/incumbent-check` is mocked; `host/foreground-host-run.ts` itself is
-// never mocked, since the refusal the fix adds lives there or is driven by
-// it.
-//
-// Every other side-effecting module `provisionHost` touches (installer,
-// service, service install-lifecycle, cli-lock, busy-check, host-start
-// adoption, the store-format floor) is mocked exactly as
-// `provision.test.ts` mocks it, so the install branch these tests drive with
-// `force: true` never performs a real install, service mutation, or lock
-// wait. The one thing this suite deliberately leaves real is
-// `@traycer-clients/shared/host-update`'s `withUpdateContender` (reached via
-// `../update-contender.ts`, also unmocked) - it resolves `hostHomeDir`
-// itself and may `mkdir` it, which is exactly why the `node:os` redirect
-// above has to be in place before any of this runs.
+// Redirect homedir() before imports because the real withUpdateContender
+// can create the host home. Probe the test process through real temporary
+// supervisor records and mock the incumbent, install and service operations.
 
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
@@ -160,9 +131,6 @@ vi.mock("../host-start-adoption", () => ({
   }),
 }));
 
-// The one seam this suite adds beyond `provision.test.ts`'s own scaffold:
-// `findLiveIncumbentHost` mocked, `host/foreground-host-run.ts` and
-// `readLiveSupervisorRun` left real.
 vi.mock("../incumbent-check", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../incumbent-check")>();
   return {
@@ -260,12 +228,8 @@ async function writeLiveForegroundRun(): Promise<void> {
 }
 
 /**
- * Remove any supervisor records - "no foreground run present". Wipes the
- * whole per-environment host home (`hostHomeDir("production")`, the same
- * directory `readLiveSupervisorRun`/`findForegroundHostRun` resolve their
- * records from) rather than just the two known filenames, so a leftover
- * record from an earlier test in this file's shared temp HOME can never
- * survive into the next test.
+ * Clear the whole environment directory so no supervisor evidence survives
+ * between tests sharing the same temporary home.
  */
 function clearSupervisorRecords(): void {
   rmSync(hostHomeDir("production"), { recursive: true, force: true });
@@ -296,7 +260,10 @@ function sampleRecord(version: string): HostInstallRecord {
     signatureVerifiedAt: "2026-01-01T00:00:00.000Z",
     signatureKeyId: "test-key",
     sizeBytes: 1,
-    executablePath: process.execPath,
+    executablePath: writeRuntimeFixture(join(osHome.current, "runtime"), {
+      platform: "darwin",
+      arch: "arm64",
+    }),
     executableSha256: null,
   };
 }
@@ -423,11 +390,6 @@ beforeEach(() => {
 });
 
 describe("provisionHost - foreground-run guard", () => {
-  // Test 1: desktop-origin refusal, mechanism-first. RED on current code -
-  // `provisionHost` has no foreground-run check at all, so it proceeds
-  // straight through `prepareInstallStage` (`stageHostInstallSource`) and the
-  // busy guard (skipped here anyway because `force: true` also skips it -
-  // see the comment on that assertion below) into a completed install.
   it("rejects E_HOST_NOT_SERVICE_RUN over a live foreground run with lifecycleOrigin 'desktop', never staging or committing", async () => {
     await writeLiveForegroundRun();
 
@@ -438,16 +400,10 @@ describe("provisionHost - foreground-run guard", () => {
       (err: unknown) => err,
     );
 
-    // The install branch's own work never ran - the tell that the refusal
-    // fired before `prepareInstallStage`/`provisionUnderLock`, not after a
-    // completed (and then discarded) install.
     expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
-    // `force: true` already skips the busy guard on its own (see
-    // `provision.ts`'s `if (!opts.force) { ... assertHostNotBusy ... }`), so
-    // this assertion holds independent of the fix; it is included because
-    // the brief asks for it, and it stays true once the guard is added
-    // earlier still.
+    // Checking both stages rules out an install that began before refusal.
+    // Force skips the busy guard independently of the foreground refusal.
     expect(assertHostNotBusyMock).not.toHaveBeenCalled();
     expect(caught).toMatchObject({
       code: CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
@@ -483,11 +439,7 @@ describe("provisionHost - foreground-run guard", () => {
     });
   });
 
-  // Test 2 (control): the exact same live foreground run, but
-  // `lifecycleOrigin: "terminal"` - proceeds to a completed install exactly
-  // as it does today. Must PASS on current code AND after the fix, proving
-  // the fixture (live foreground run + mocked incumbent host) is not itself
-  // what makes test 1 fail.
+  // Changing only the origin rules out a failure caused by the fixture.
   it("(control) lifecycleOrigin 'terminal' proceeds through the install branch over the same live foreground run", async () => {
     await writeLiveForegroundRun();
 
@@ -500,17 +452,10 @@ describe("provisionHost - foreground-run guard", () => {
     expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
   });
 
-  // Test 3 (control): `lifecycleOrigin: "desktop"`, but NO foreground run
-  // present - proceeds exactly as it does today, on current code and after
-  // the fix.
   it("(control) lifecycleOrigin 'desktop' proceeds through the install branch when there is no foreground run", async () => {
     findLiveIncumbentHostMock.mockResolvedValue(null);
 
-    // Positively prove the premise - no live supervisor record survives
-    // `beforeEach`'s cleanup - before relying on it below. Without this, a
-    // leftover `supervisor.json`/`supervisor-run.json` from an earlier test
-    // could make this control pass (or, after the guard lands, fail) for the
-    // wrong reason.
+    // Rule out leftover supervisor records before testing this control.
     expect(await readLiveSupervisorRun("production")).toBeNull();
 
     const result = await provisionHost(
@@ -545,10 +490,7 @@ describe("provisionHost - foreground-run guard", () => {
     expect(createServiceInstallLifecycleMock).not.toHaveBeenCalled();
   });
 
-  // Test 5 (control): `lifecycleOrigin: "desktop"`, a satisfied no-op
-  // (nothing to install, no `--force`) over a live foreground run - the
-  // lock-free fast path returns before `provisionHost` ever decides to touch
-  // anything, so there is nothing for the guard to refuse.
+  // The lock-free no-op returns before any mutation needs guarding.
   it("(control) a satisfied no-op never refuses, even with lifecycleOrigin 'desktop' over a live foreground run", async () => {
     await writeLiveForegroundRun();
     readHostInstallRecordMock.mockResolvedValue(sampleRecord("2.0.0"));
@@ -566,18 +508,9 @@ describe("provisionHost - foreground-run guard", () => {
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
   });
 
-  // Test 6, THE LADDER: the same live foreground run refuses (step A, same
-  // shape as test 1, lighter assertions since test 1 already proves the full
-  // mechanism), and once that foreground run is gone (step B), the SAME
-  // `provisionHost` call with the SAME `lifecycleOrigin: "desktop"` options
-  // proceeds and actually commits an install. Both steps run against real
-  // on-disk state (or its absence) in this one test - this is what makes the
-  // ladder's overall RED-ness the same fact as test 1's: step A fails to
-  // refuse on current code.
   it("refuses while the foreground run is live, then proceeds and installs once it is gone (same options, same call)", async () => {
     await writeLiveForegroundRun();
 
-    // Step A: live foreground run -> refuses.
     const caughtA: unknown = await provisionHost(
       makeOpts({ lifecycleOrigin: "desktop", force: true }),
     ).then(
@@ -589,13 +522,8 @@ describe("provisionHost - foreground-run guard", () => {
     });
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();
 
-    // Step B: the foreground run is gone - remove the real supervisor
-    // records step A wrote (so `readLiveSupervisorRun` itself reports no
-    // live supervisor, not just a mocked-away incumbent host) AND
-    // reconfigure `findLiveIncumbentHost` to report no live host, covering
-    // both halves `findForegroundHostRun` combines. The SAME
-    // lifecycleOrigin/force/satisfaction options that refused in step A now
-    // reach the install branch and actually commit.
+    // Clear both the real supervisor records and the mocked incumbent before
+    // retrying with identical options.
     clearSupervisorRecords();
     findLiveIncumbentHostMock.mockResolvedValue(null);
 
@@ -609,28 +537,10 @@ describe("provisionHost - foreground-run guard", () => {
     expect(stageHostInstallSourceMock).toHaveBeenCalledTimes(1);
   });
 
-  // Test 7: the SECOND refusal site. `provisionInSegment`'s guard (site (a))
-  // only fires on a PREDICTED install - it runs before `prepareInstallStage`,
-  // gated on the lock-free fast read. When the fast read predicts "no
-  // install needed" (already installed at the target version, just not
-  // registered+running), no staging happens and `provisionUnderLock`'s own
-  // locked RE-READ is what can still discover stale bytes (a genuinely
-  // concurrent actor, or - as staged here - the fast read simply not being
-  // the full satisfaction story). `provisionUnderLock` must refuse there too,
-  // before its busy guard, using the SAME live-foreground-run evidence -
-  // site (a) alone would miss this path entirely, since `predictedInstall`
-  // is false and site (a)'s check never runs.
-  //
-  // Sequenced via `readHostInstallRecordMock.mockResolvedValueOnce` twice:
-  // call 1 feeds the lock-free fast `readProvisionState` (`provision.ts`
-  // line ~314, before any lock), call 2 feeds the locked re-read inside
-  // `provisionUnderLock` (`provision.ts` line ~646). The controller's
-  // `status()` is held at "stopped" for both reads (registered, not
-  // running) so `isSatisfied` is false at the fast read for a reason OTHER
-  // than the version (drives `predictedInstall` to false via the
-  // register/start path, not the install path), while the locked re-read's
-  // STALE version ("1.0.0" against a "2.0.0" target) is what turns this into
-  // an install after all.
+  // A stopped service with current bytes needs a start, so the fast read
+  // predicts no install and skips the pre-staging guard. The locked read
+  // finds stale bytes and must refuse before checking whether the host is
+  // busy.
   it("a desktop ensure refuses an install the locked re-read finds, even when the fast path predicted none", async () => {
     await writeLiveForegroundRun();
     createServiceControllerMock.mockReturnValue({
@@ -645,12 +555,7 @@ describe("provisionHost - foreground-run guard", () => {
       stop: vi.fn(),
       hostStartAdoptionLabel: vi.fn(async (label: { id: string }) => label.id),
     });
-    // Call 1 (fast, lock-free): installed AT the target version - satisfied
-    // version-wise, so `predictedInstall` is false (only the not-running
-    // service state fails `isSatisfied` overall).
     readHostInstallRecordMock.mockResolvedValueOnce(sampleRecord("2.0.0"));
-    // Call 2 (the locked re-read): stale bytes - the install branch is now
-    // required, discovered only once the lock is held.
     readHostInstallRecordMock.mockResolvedValueOnce(sampleRecord("1.0.0"));
 
     const caught: unknown = await provisionHost(
@@ -665,8 +570,6 @@ describe("provisionHost - foreground-run guard", () => {
       (err: unknown) => err,
     );
 
-    // Mechanism first: the locked re-read's own install-branch work never
-    // ran - proof the refusal fired before the busy guard, not after it.
     expect(assertHostNotBusyMock).not.toHaveBeenCalled();
     expect(stageHostInstallSourceMock).not.toHaveBeenCalled();
     expect(commitHostInstallSourceMock).not.toHaveBeenCalled();

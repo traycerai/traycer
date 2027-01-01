@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,10 +25,8 @@ import "../engine";
  * `inspect` to pin the Background early return as a call-count fact, not
  * just an absent-issue fact.
  *
- * Follows `engine-lifecycle-policy.test.ts`'s pattern: a real temp host home
- * for the lifecycle-policy read, only the install record / bootstrap log /
- * service CONTROLLER mocked (status/install/etc, not the definition
- * refresher).
+ * Use a temporary host home for the real lifecycle read and mock the
+ * install record, bootstrap log and service controller.
  */
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
@@ -48,31 +47,20 @@ vi.mock("../../service/definition-refresh", () => ({
   }),
 }));
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-service-def-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
   mocks.inspect.mockReset();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../manifest/host-install");
@@ -267,7 +255,6 @@ describe("runDoctor service-definition issues", () => {
 
   it("no policy file at all (defaults to background) with a stale definition: neither issue fires, inspect never called", async () => {
     stageQuietEnvironment();
-    // No lifecycle-policy.json - effective mode defaults to background.
     mocks.inspect.mockResolvedValue({
       kind: "stale",
       form: "direct",

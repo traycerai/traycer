@@ -11,7 +11,6 @@ import { createContext, use } from "react";
  * signal - a tab in an unfocused split pane is still on screen.
  *
  * Defaults to `true` so isolated renders (tests, stories) behave as visible.
- * Component-free module per the repo's `*-context.ts` convention.
  */
 export const TabBodySelectedContext = createContext<boolean>(true);
 

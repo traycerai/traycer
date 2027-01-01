@@ -1,8 +1,7 @@
 /**
  * The canvas-wide, transaction-aware set of chat
- * `instanceId`s a stable tile surface host must keep painted.
- *
- * Three layers, matching the design's "Host membership and lifecycle":
+ * `instanceId`s a stable tile surface host must retain. The host decides
+ * which records to show, hide or keep at rest.
  *
  * 1. Canvas-wide RETAINED identity - the chat tiles each pane, across every
  *    open top-level tab's canvas, keeps alive: the one it currently shows,
@@ -11,9 +10,8 @@
  *    the renderer uses, so a chat `TabGroupView` paints is never omitted from
  *    membership.
  *
- *    This layer used to admit the SELECTED chat only, which made an inner
- *    pane tab switch a real unmount and left the reader
- *    watching the transcript re-converge on the way back. Retention is
+ *    Retain chats across tab switches to avoid remounting and reloading
+ *    the transcript. Retention is
  *    derived through the shared `retainedPaneChatInstanceIds` policy, and -
  *    critically - the WINDOW is picked on tile kind alone, with eligibility
  *    applied to its RESULT below. Injecting eligibility into the selection
@@ -54,8 +52,7 @@
  * (`pending-task.ts`), epic parking and the eviction hold
  * (`evicted-surface-hold.ts`) - deriving from observed state at each
  * checkpoint rather than trusting any one store's change to imply the others
- * are consistent (the same observation-over-claim lesson the identity
- * machinery learned the hard way).
+ * are consistent.
  *
  * A selected chat also has to pass `isHostedSurfaceEligible` (shared with
  * `surface-owner.ts`'s render-routing decision)
@@ -365,7 +362,7 @@ function membershipFor(
   const members = new Set<string>();
   for (const [instanceId, tabId] of instanceIdToTabId) {
     if (!retainedRefKeys.has(tabRefKey({ kind: "epic", id: tabId }))) continue;
-    // Layer 4: renderer parking (plan C, decision C1). A hosted body is
+    // Layer 4: renderer parking. A hosted body is
     // mounted by `StableTileSurfaceHost`, which lives ABOVE every
     // `EpicSessionProvider` - so unlike an inline tile it does not unmount
     // when the epic's session gate closes, and a parked epic would otherwise

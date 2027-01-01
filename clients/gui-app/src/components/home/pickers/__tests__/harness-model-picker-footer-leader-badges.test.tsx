@@ -273,7 +273,6 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning leader badges (sli
   });
 
   it("shows reasoning digit badges 1-9 on every stop, including the selected one", () => {
-    // Six levels, third one (index 2) selected.
     renderFooter(reasoningConfigWithLevels(6, 2, false), ALT_HELD_BY_PICKER);
 
     expect(screen.getByTestId("model-fast-mode-digit-0")).not.toBeNull();
@@ -297,7 +296,6 @@ describe("<HarnessModelPickerModelSettingsFooter /> reasoning leader badges (sli
 
     expect(screen.getByTestId("model-reasoning-digit-9")).not.toBeNull();
     expect(screen.queryByTestId("model-reasoning-digit-0")).toBeNull();
-    // Fast still claims "0" on its own button, independent of the ladder.
     expect(screen.getByTestId("model-fast-mode-digit-0").textContent).toBe("0");
   });
 

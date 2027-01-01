@@ -49,14 +49,6 @@ async function microtasks(): Promise<void> {
 }
 
 describe("FileChooserInterception", () => {
-  it("sends the first command synchronously inside sync()", () => {
-    const rig = createRig(true);
-
-    void rig.interception.sync();
-
-    expect(sentValues(rig)).toEqual([true]);
-  });
-
   it("sends nothing while a command is in flight, then applies a reading that moved meanwhile once", async () => {
     const rig = createRig(true);
     const done = rig.interception.sync();

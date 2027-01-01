@@ -38,6 +38,7 @@ import {
   isBoardOnShow,
   type CanvasFrameRegistry,
 } from "./canvas-frame-registry";
+import type { LiveBoardRevisions } from "./live-board-revisions";
 import { HoverOutline, SelectionOutline } from "./canvas-outlines";
 
 /** How far a finger may wander between down and up and still pick. */
@@ -73,11 +74,7 @@ function HoveredElementOutline({
 function SelectionActionBar(props: {
   readonly frame: HTMLIFrameElement;
   readonly box: CanvasBox;
-  /**
-   * Painted invisible rather than unmounted: the Send to button inside
-   * owns the capture in flight, and unmounting it would drop that mutation's
-   * completion on the floor.
-   */
+  /** Keep Send to mounted so an in-flight capture can complete. */
   readonly hidden: boolean;
   readonly children: ReactNode;
 }) {
@@ -130,15 +127,15 @@ export function CanvasSelectionOverlay(props: {
   readonly actionControls?: ReactNode;
   readonly hideAction?: boolean;
   /**
-   * Paint the action bar invisible but keep it mounted: another surface is
-   * offering the same actions for the moment, and the bar's send keeps state
-   * worth coming back to (which chat it attached to).
+   * Keep the bar mounted while another surface offers its actions so Send to
+   * remembers the attached chat.
    */
   readonly concealAction?: boolean;
   readonly commenting?: boolean;
   readonly scope: CanvasAnnotationScope;
   readonly boardPath: string;
   readonly registry: CanvasFrameRegistry;
+  readonly revisions: LiveBoardRevisions;
   /**
    * The page takes the pointer itself and reports it (an html page being
    * commented on), so no shield covers it: its wheel, touch, pinch and
@@ -262,7 +259,7 @@ export function CanvasSelectionOverlay(props: {
   }, [frame]);
   useEffect(() => {
     if (bridge === null || marker === undefined || tid === undefined) return;
-    return measureOnLayout(bridge, async (isWanted) => {
+    return measureOnLayout(bridge, ["layout"], async (isWanted) => {
       const current = useCanvasSelectionStore.getState().selection;
       if (
         !selectionMatches(current, {
@@ -380,9 +377,8 @@ export function CanvasSelectionOverlay(props: {
               props.onEscape();
               return;
             }
-            // Shift+Enter widens the selection to the parent element, as design
-            // tools do. There is no visible control for it: the hit test picks
-            // the deepest element, and this is the quiet way up.
+            // Hit testing picks the deepest element. Shift+Enter selects its
+            // parent.
             if (
               event.key === "Enter" &&
               event.shiftKey &&
@@ -490,16 +486,17 @@ export function CanvasSelectionOverlay(props: {
         selection={selection}
         box={box}
         frame={frame}
-        // A press while the bar is concealed is the user working in the
-        // surface standing in for it (typing in the draft box, pressing its
-        // buttons); the bar is already out of sight, and unmounting it would
-        // drop the chat its send remembers.
+        // Keep the concealed bar mounted during draft presses so it
+        // remembers which chat received the annotation.
         hideAction={
           Boolean(props.hideAction) || (pointerDown && !props.concealAction)
         }
-        concealAction={Boolean(props.concealAction)}
+        // Every view has the one selection, and the bar stands over the whole
+        // canvas: a view that has the board out of sight must not offer it.
+        concealAction={Boolean(props.concealAction) || !isOnShow}
         capturing={capturing}
         scope={props.scope}
+        revisions={props.revisions}
         actionControls={props.actionControls}
         captureRect={captureRect}
         authority={authority}
@@ -517,10 +514,14 @@ function CanvasSelectionPaint(props: {
   readonly concealAction: boolean;
   readonly capturing: boolean;
   readonly scope: CanvasAnnotationScope;
+  readonly revisions: LiveBoardRevisions;
   readonly actionControls: ReactNode;
   readonly captureRect: () => CanvasBox | null;
   readonly authority: () => number | null;
 }) {
+  // Stays the same as the picked element gets its id, so that the comment just
+  // attached can still be sent to another chat instead.
+  const pick = useCanvasSelectionStore((state) => state.generation);
   return props.selection !== null && props.box !== null ? (
     <>
       {props.capturing
@@ -546,9 +547,10 @@ function CanvasSelectionPaint(props: {
         >
           {props.actionControls}
           <CanvasSelectionAction
-            key={`${props.selection.servedSha256}:${props.selection.element.tid ?? ""}:${props.selection.element.marker ?? props.selection.element.selector}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
+            key={`${pick}:${props.selection.element.textPreview}:${props.selection.textRange?.start ?? ""}:${props.selection.textRange?.end ?? ""}`}
             scope={props.scope}
             selection={props.selection}
+            revisions={props.revisions}
             captureRect={props.captureRect}
             authority={props.authority}
           />

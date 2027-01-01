@@ -25,6 +25,7 @@ const sandbox = await vi.hoisted(async () => {
 });
 
 const shell = vi.hoisted(() => ({
+  focused: false,
   appListeners: new Map<string, Array<(...args: unknown[]) => void>>(),
   ipcHandlers: new Map<
     string,
@@ -104,6 +105,11 @@ vi.mock("electron", () => ({
       return true;
     },
     dock: null,
+    once: (event: string, listener: () => void) => {
+      const bucket = shell.appListeners.get(event) ?? [];
+      bucket.push(vi.fn().mockImplementationOnce(listener));
+      shell.appListeners.set(event, bucket);
+    },
     on: (event: string, listener: (...args: unknown[]) => void) => {
       const bucket = shell.appListeners.get(event) ?? [];
       bucket.push(listener);
@@ -146,9 +152,14 @@ vi.mock("electron", () => ({
   },
   BrowserWindow: {
     fromWebContents: () => null,
+    getFocusedWindow: () => (shell.focused ? shell.windows[0] : null),
     getAllWindows: () => shell.windows,
   },
   webContents: { fromId: () => undefined },
+  powerMonitor: {
+    getSystemIdleTime: () => 0,
+    getSystemIdleState: () => "active",
+  },
   shell: {
     openExternal: () => Promise.resolve(),
     openPath: () => Promise.resolve(""),
@@ -289,6 +300,9 @@ vi.mock("../../host/host-controller", async () => {
     },
   };
 });
+vi.mock("../../host/desktop-app-record", () => ({
+  recordInstalledDesktopApp: () => Promise.resolve(),
+}));
 vi.mock("../../host/host-lifecycle-policy", () => ({
   HostLifecyclePolicyStore: class {
     readPolicy(): Promise<{ mode: string; rev: number }> {
@@ -408,6 +422,11 @@ vi.mock("../../app/core-dump-guard", () => ({
 vi.mock("../../app/crash-dump-prune", () => ({
   pruneStaleCrashDumps: () => Promise.resolve(),
 }));
+// A signed-in boot reports desk presence: the real adapter runs, the request
+// does not leave the test.
+vi.mock("@traycer-clients/shared/host-client/desk-presence", () => ({
+  postDeskPresenceViaHttp: () => Promise.resolve("ok"),
+}));
 vi.mock("../../app/diagnostics", () => ({
   startRendererMemorySampler: () => undefined,
 }));
@@ -450,13 +469,7 @@ vi.mock("../../app/screen-monitor", () => ({
 vi.mock("../../app/security", () => ({
   hardenDefaultSession: () => undefined,
 }));
-vi.mock("../../app/shortcuts", () => ({
-  getRegisteredAccelerator: () => null,
-  initGlobalShortcutsRegistry: () => undefined,
-  onGlobalShortcutsChange: () => () => undefined,
-  reconcileGlobalShortcuts: () =>
-    Promise.resolve({ sequence: 0, statuses: {} }),
-}));
+vi.mock("../../app/shortcuts", () => import("./boot-shortcuts"));
 vi.mock("../../app/global-shortcuts-preferences", () => ({
   hydrateGlobalShortcutIntents: () => Promise.resolve({}),
 }));
@@ -821,6 +834,7 @@ export function useBootHarness(): void {
     sandbox.root = mkdtempSync(join(sandbox.base, "case-"));
     vi.resetModules();
     shell.windows.length = 0;
+    shell.focused = false;
     shell.appListeners.clear();
     shell.ipcHandlers.clear();
     shell.nextWebContentsId = 1;
@@ -854,6 +868,8 @@ export function useBootHarness(): void {
   });
 
   afterEach(() => {
+    for (const listener of shell.appListeners.get("will-quit") ?? [])
+      listener();
     vi.useRealTimers();
     vi.clearAllMocks();
     if (originalPlatform !== undefined) {

@@ -191,15 +191,10 @@ describe("useChatReplicaRead degrade path", () => {
     // this path, which is what makes `replicaQuery.data?.outcome` read as
     // "no replica" - the exact same shape an `absent` doc record produces.
     expect(rendered.result.current.data).toBeUndefined();
-    // The rejection is real and not swallowed - a genuine `.error`, not a
-    // fabricated success.
     expect(rendered.result.current.error).toBeInstanceOf(HostRpcError);
     expect(rendered.result.current.error).toMatchObject({
       code: "E_HOST_UNSUPPORTED",
     });
-    // And exactly one attempt: the hook's own `retry` predicate refuses to
-    // retry E_HOST_UNSUPPORTED, so a host that already said "I don't have
-    // this method" is not asked again on this mount.
     expect(fixture.requestCount.value).toBe(1);
   });
 

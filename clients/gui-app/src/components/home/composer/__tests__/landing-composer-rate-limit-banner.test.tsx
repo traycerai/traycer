@@ -62,6 +62,9 @@ const testState = vi.hoisted<{
   },
 }));
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -69,9 +72,7 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
-  // Host-backed readiness hook, stubbed to its fail-open answer - the same
-  // treatment this suite already gives every other host-dependent hook. It
-  // renders `LandingComposer`, which now consults the managed-pack gate.
+  // Use the pack gate's fail-open result.
   useProviderPackGateForClient: () => ({
     blocked: false,
     hint: null,
@@ -160,7 +161,6 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     useLandingDraftStore,
     useLandingSiblingPending: () => false,
     landingSiblingPending: () => false,
-    // No draft in this suite was opened for a host.
     useLandingDraftNamedHostId: () => null,
     // Off desktop no draft holds an account-scoped run selection.
     useLandingDraftRunSelection: () => null,
@@ -179,6 +179,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
     // The landing composer reads its seed through this selector; a constant
     // null preserves this suite's "no remembered last-run" premise.
     selectGlobalLastRunSettings: () => null,
+    selectLastRunSettingsBeforeAccountPick: () => null,
     selectHostRunSettings: () => null,
   };
 });
@@ -402,10 +403,6 @@ vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
 vi.mock("@/hooks/epic/use-epic-create-mutation", () => ({
   useEpicCreateForClient: () => ({ isPending: false }),
 }));
-// The composer resolves its placement (pin ?? effective) through this
-// one hook. These suites are about paste/gating/banner behaviour, not
-// selection derivation, so it is stubbed at that single boundary - the same
-// treatment the other host-backed hooks above get.
 vi.mock("@/hooks/host/use-composer-placement", () => ({
   useComposerPlacement: () => {
     const target = {
@@ -498,10 +495,7 @@ function renderLandingComposer(): RenderResult {
   );
 }
 
-// `useDraftAuthorityControl` no longer claims anything (the fork rule is a
-// synchronous local re-key, no host RPC) - the Query client here is kept
-// for the other host-RPC hooks `LandingComposer` still uses. Shadows RTL's
-// `render` so each case below keeps reading as a plain render.
+// The composer still needs a Query client for host RPCs.
 function render(ui: ReactElement): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -559,10 +553,8 @@ describe("LandingComposer rate-limit banner wiring", () => {
     if (bannerProps === null) throw new Error("expected banner props");
     // Task-wide checkbox is never wired: affectedChatCount is fixed at 0.
     expect(bannerProps.affectedChatCount).toBe(0);
-    // Landing has no tab, but it does have a PLACEMENT: the
-    // usage sidecar / R-key refresh must resolve to the composer's own
-    // resolved host - the machine the turn will run on - not to whichever
-    // host the window happens to be bound to.
+    // Usage and R-key refresh must target the composer's placement host, which
+    // can differ from the window's host.
     expect(bannerProps.runTargetHostId).toBe("host-test");
     expect(bannerProps.probeTarget).toBeNull();
 

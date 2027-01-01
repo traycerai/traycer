@@ -33,8 +33,6 @@ import {
   emitChatSnapshot,
   EPIC_ID,
   hostState,
-  queuedPromptItem,
-  QUEUED_CONTENT,
   resetQueueEditTileTest,
 } from "./chat-tile-queue-edit-harness";
 import {
@@ -123,9 +121,8 @@ describe("an unchosen old chat whose history folds while it is open", () => {
         3,
       );
       act(() => {
-        emitChatSnapshot(chatHarness.callbacks(), "owner", [
-          { ...queuedPromptItem("her", QUEUED_CONTENT), createdAt: 9_000 },
-        ]);
+        hostState.begunQueuedMessageIds = ["message-her"];
+        emitChatSnapshot(chatHarness.callbacks(), "owner", []);
       });
       await settleLegendList();
 

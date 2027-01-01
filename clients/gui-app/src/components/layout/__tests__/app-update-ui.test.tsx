@@ -291,6 +291,7 @@ const READINESS_STUB_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -551,7 +552,6 @@ describe("desktop app update UI", () => {
       expect(bridge.installUpdate).toHaveBeenCalledTimes(1);
     });
     expect(useDesktopDialogStore.getState().activeDialog).toBeNull();
-    // The event the deleted modal used to own now rides the gesture.
     expect(track).toHaveBeenCalledWith(AnalyticsEvent.UpdateRestartRequested, {
       source: "direct_ui",
     });

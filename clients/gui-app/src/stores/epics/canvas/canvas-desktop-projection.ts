@@ -123,12 +123,9 @@ function hiddenTabsByIdForDesktopProjection(
 }
 
 /**
- * Preserve tab-record identity across a projection: reuse the existing record
- * whenever its display metadata (`epicId` + `name`) is unchanged. The desktop
- * sync round-trip re-parses every tab into a fresh object on each interaction,
- * which otherwise churned `tabsById` identity for value-identical tabs and
- * re-rendered every `tabsById` consumer (header strip, command palette, route
- * tab). `tabId` is the map key, so only `epicId`/`name` need comparing.
+ * Desktop projection builds new records for valid tabs. Reuse a record
+ * when the tab ID, epic, name and surface mode match so unchanged tabs
+ * can keep their identity.
  */
 function reuseUnchangedTabRecords(
   next: Readonly<Record<string, EpicViewTab | undefined>>,
@@ -191,11 +188,6 @@ export function buildDesktopProjectionPatch(
   snapshot: DesktopPerWindowSnapshot,
 ): Partial<EpicCanvasStore> {
   const projected = parseProjectedEpicTabs(snapshot, state);
-  // The desktop sync round-trip echoes our own writes back and re-parses every
-  // tab into a FRESH record on each interaction. Reuse the existing record
-  // when its display metadata is unchanged so `tabsById` identity stays stable
-  // - otherwise the header strip, command palette, and route tab re-render on
-  // every tile open / tab switch.
   const tabsById = reuseUnchangedTabRecords(
     {
       ...hiddenTabsByIdForDesktopProjection(state),

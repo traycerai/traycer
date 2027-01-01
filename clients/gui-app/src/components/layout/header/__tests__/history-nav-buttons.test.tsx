@@ -96,7 +96,6 @@ describe("HistoryNavButtons", () => {
   });
 
   it("reflects canGoBack/canGoForward in the disabled state", () => {
-    // Index 0 of 2: only forward is navigable.
     renderButtons(
       makeRouter(seedPersistentHistory(["/draft/d1", "/settings/general"], 0)),
     );

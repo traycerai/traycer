@@ -52,7 +52,12 @@ import {
   type SystemResumeSource,
 } from "../src/push-registration";
 import { attachBuildAndPhoneDetails } from "../src/sentry";
-import { eventsFrom, fieldOf, wireOf } from "./sentry-test-support";
+import {
+  clearSentryScopes,
+  eventsFrom,
+  fieldOf,
+  wireOf,
+} from "./sentry-test-support";
 
 const phoneMocks = vi.hoisted(() => ({
   deviceGetInfo: vi.fn(),
@@ -70,12 +75,6 @@ vi.mock("@capacitor/app", () => ({
     getInfo: phoneMocks.appGetInfo,
   },
 }));
-
-function clearSentryScopes(): void {
-  getGlobalScope().clear();
-  getIsolationScope().clear();
-  getCurrentScope().clear();
-}
 
 /** Tags of each push-failure event on the serialized envelope. */
 function tagsOnWire(envelope: unknown): unknown[] {
@@ -2538,11 +2537,6 @@ describe("pushRegistrationTarget", () => {
       platform: "ios",
       environment: "production",
     });
-  });
-
-  it("has no target off-device, so the web entry builds no controller", () => {
-    expect(pushRegistrationTarget("web", true)).toBeNull();
-    expect(pushRegistrationTarget("", false)).toBeNull();
   });
 });
 

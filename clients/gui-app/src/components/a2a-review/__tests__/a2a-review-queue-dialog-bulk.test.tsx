@@ -1,9 +1,6 @@
 /**
- * The dialog cases that load several pages of rows: a decision across more
- * than 100 messages (each case loads 205 rows, more than two decide calls
- * take, to prove a decision split across calls), and a page whose cursor moves
- * as rows arrive. The call rules themselves are covered in
- * `a2a-review-selection.test.ts`.
+ * Exercise decisions split across calls and cursors that move as rows
+ * arrive. `a2a-review-selection.test.ts` covers the call rules.
  */
 import { focusManager } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
@@ -311,7 +308,9 @@ describe("deciding more than 100 messages", () => {
     expect(screen.queryByTestId("a2a-review-queue-receipt")).toBeNull();
     expect(screen.queryByTestId("a2a-review-queue-comment")).toBeNull();
     expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
-    expect(dialogText()).toContain("You're not an admin of this environment.");
+    expect(dialogText()).toContain(
+      "You're not an admin or editor of this environment.",
+    );
     expect(dialogText()).not.toMatch(
       /SECRET-BODY|my note|r-\d{3}|user-r-|agent-r-|task-r-|bot-r-|env_sender/,
     );

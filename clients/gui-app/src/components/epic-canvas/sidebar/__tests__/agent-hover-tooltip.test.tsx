@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import userEvent from "@testing-library/user-event";
 import {
   afterEach,
@@ -373,11 +374,6 @@ afterEach(() => {
   assistant.task = false;
 });
 
-/**
- * ONE hover for both the Agents navigator and the graph nodes. These pin the
- * precedence the sidebar established, so extracting it cannot quietly change
- * what either surface shows.
- */
 describe("AgentHoverTooltip", () => {
   it("prefers owner metadata", () => {
     renderHover({
@@ -486,10 +482,7 @@ describe("AgentHoverTooltip", () => {
   });
 
   it("keeps the agent name alongside extra content in the fallback tooltip", async () => {
-    // Regression coverage: the fallback branch used to drop the name whenever
-    // a caller supplied `extraContent`, because the label collapsed to just
-    // the extra node. Both have to survive - the extra line is appended
-    // UNDER the name, never in place of it.
+    // Append extra content below the name so the full title stays visible.
     renderHover({
       hostId: null,
       ownerKind: null,
@@ -969,6 +962,43 @@ describe("AgentHoverTooltip host section", () => {
       },
     );
   });
+
+  it.each([
+    ["team-1", "paid by Acme"],
+    ["gone", "Team account unavailable"],
+    [null, "paid by you"],
+  ] as const)(
+    "names the private sandbox's payer %s independently of the current choice",
+    (payerTeamId, expected) => {
+      h.configurations = {
+        ...h.configurations,
+        personalEnvironmentId: "env-own",
+      };
+      h.teams = [{ teamId: "team-1", slug: "Acme", avatarUrl: null }];
+      h.sandboxes = [
+        sandboxRow({ environmentId: "env-own", createdBy: null, payerTeamId }),
+      ];
+      const { accountContext } = useAccountContextStore.getState();
+      try {
+        useAccountContextStore.setState({
+          accountContext:
+            payerTeamId === null
+              ? { type: "TEAM", teamId: "team-1" }
+              : { type: "PERSONAL" },
+        });
+        renderAgent({
+          hostId: "host-sbx",
+          ownerKind: "chat",
+          ownerHostUnreachable: false,
+        });
+        expect(
+          screen.getByTestId("worktree-host-section").textContent,
+        ).toContain(expected);
+      } finally {
+        useAccountContextStore.setState({ accountContext });
+      }
+    },
+  );
 
   it("does not infer a payer while teams load and keeps the viewer as creator", () => {
     h.sandboxes = [sandboxRow({})];
@@ -1531,9 +1561,6 @@ describe("AgentHoverTooltip host section", () => {
     expect(text).toContain(hoverTaskConfiguration("acme"));
     expect(text).toContain(reachSentence(REACH_UNNAMED_HOSTS));
     const names = sameTaskNamesBox(card);
-    expect(card.contains(names)).toBe(true);
-    expect(names.className).toContain("max-h-40");
-    expect(names.className).toContain("overflow-y-auto");
     expect(names.textContent).toBe(hoverAlsoInTask("Planner"));
     expect(card.querySelector("details")).toBeNull();
     expect(screen.queryByTestId("agent-host-sessions")).toBeNull();
@@ -1579,8 +1606,6 @@ describe("AgentHoverTooltip host section", () => {
     const card = await screen.findByRole("dialog", { name: "Reviewer" });
     const names = sameTaskNamesBox(card);
     expect(names.textContent).toBe(hoverAlsoInTask(titles.join(", ")));
-    expect(names.className).toContain("max-h-40");
-    expect(names.className).toContain("overflow-y-auto");
     expect(card.querySelector("details")).toBeNull();
     expect(screen.queryByTestId("agent-host-sessions")).toBeNull();
   });

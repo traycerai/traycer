@@ -1,11 +1,11 @@
 import type { ArtboardElementLocator } from "@traycer/protocol/host/epic/artboard-edit";
 import type {
   CanvasElement,
-  CanvasElementLocator,
+  CanvasElementName,
 } from "@/lib/sandbox/canvas-bridge";
 
 type Identity = Pick<CanvasElement, "marker" | "tid" | "tagName">;
-export function frameLocator(element: Identity): CanvasElementLocator | null {
+export function frameLocator(element: Identity): CanvasElementName | null {
   if (element.tid !== null) return { tid: element.tid };
   return element.marker === null ? null : { marker: element.marker };
 }

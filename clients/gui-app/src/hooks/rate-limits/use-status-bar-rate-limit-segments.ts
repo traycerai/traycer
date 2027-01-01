@@ -190,12 +190,8 @@ export interface StatusBarProviderSegmentModel {
   readonly windows: ReadonlyArray<StatusBarRateLimitWindow>;
   /**
    * The windows the strip draws when it has room for more than one: the
-   * user's selection resolved against `windows`, in catalog order. The
-   * automatic entry contributes the tightest of `windows`, each explicit pick
-   * contributes the window it names, and a window both name is drawn once - a
-   * filter over `windows` cannot list one twice. A selection that names
-   * nothing currently live (every pick a model since renamed) falls back to
-   * the tightest, so a provider never vanishes for a stale key.
+   * selected windows in catalog order. Automatic and stale selections with
+   * no matches fall back to the tightest available window.
    */
   readonly shown: ReadonlyArray<StatusBarRateLimitWindow>;
   /**
@@ -302,10 +298,8 @@ export interface StatusBarRateLimitSegments {
  * the menu's list and the segments beside it from ever naming different sets -
  * the same reason the bar resolves its host scope once and passes it down.
  *
- * Nothing here can fetch a reading: `useVisibleRateLimitProviders` observes the
- * usage cache with `PASSIVE_PROVIDER_RATE_LIMIT_OPTIONS` (`enabled: false`) and
- * otherwise reads `providers.list`, which the app-shell poll already keeps
- * subscribed on this window's host.
+ * Provider visibility uses the provider list and negotiated method version,
+ * without fetching usage.
  */
 export function useStatusBarWindowedProviders(): ReadonlyArray<ConfiguredRateLimitProvider> {
   const visibleProviders = useVisibleRateLimitProviders();
@@ -467,18 +461,8 @@ function segmentState(
     /** A read of this key has rejected at some point. */
     readonly erroredEver: boolean;
     /**
-     * Whether this account can be read AT ALL: `accountReadable`, the
-     * credential's own answer, never the placement-masked `fetchEligible`.
-     * Three things mask that one - the usage region hidden, the provider
-     * deny-listed, the layout editor drawing from cache - and none of them is
-     * a fact about the account: the app-shell poll goes on reading it while
-     * every one of them is true, so a segment that read the masked flag here
-     * would say the account answered while a read of it was in flight, and say
-     * the opposite again when the mask lifted. What makes the words false is
-     * an account nobody can read anywhere, which no placement can mask and
-     * only a person signing back in changes; the host answers authoritatively
-     * for it in the meantime, which is the state it had before this strip ever
-     * said `transient`.
+     * Credential eligibility before placement masks. The app-shell poll can
+     * still read an account hidden from this surface.
      */
     readonly readable: boolean;
   },
@@ -589,8 +573,6 @@ function shownWindows(
   selection: StatusBarProviderLimitSelection,
 ): ReadonlyArray<StatusBarRateLimitWindow> {
   const tightest = tightestRateLimitWindow(windows);
-  // An empty pick list IS Automatic, so the tightest-only branch and
-  // the fallback below it are the same expression read twice.
   const shown = windows.filter((window) =>
     selection.limitKeys.includes(window.windowKey),
   );

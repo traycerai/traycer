@@ -21,8 +21,7 @@ import {
 
 /**
  * Records every call the kernel makes, in order, and gives the test full
- * control over the attach result - the plan wants a fake
- * `SelectionAuthorityClient`, not a real engine, for this file.
+ * control over the attach result.
  */
 class FakeAuthorityClient implements SelectionAuthorityClient {
   readonly callOrder: string[] = [];

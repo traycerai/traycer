@@ -1,5 +1,10 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, isHitAtCentre, nextFrames } from "./support/fixtures.ts";
+import {
+  fixture,
+  isHitAtCentre,
+  nextFrames,
+  settledLayer,
+} from "./support/fixtures.ts";
 
 interface SeedChat {
   readonly id: string;
@@ -904,10 +909,15 @@ test("After names line up with Before and long names do not scroll sideways", as
     900,
   );
 
-  const before = page
+  // The dialog zooms in as it opens. Separate box reads during that zoom
+  // can put two aligned rows at different screen coordinates.
+  const dialog = await settledLayer(page, page.getByRole("dialog"));
+  const before = dialog
     .getByRole("group", { name: "Before" })
     .getByRole("button");
-  const after = page.getByRole("group", { name: "After" }).getByRole("button");
+  const after = dialog
+    .getByRole("group", { name: "After" })
+    .getByRole("button");
   await expect(before).toHaveCount(10);
   await expect(after).toHaveCount(10);
   for (let index = 0; index < 10; index += 1) {
@@ -919,9 +929,9 @@ test("After names line up with Before and long names do not scroll sideways", as
       Math.abs((afterBox?.y ?? 0) - (beforeBox?.y ?? 0)),
     ).toBeLessThanOrEqual(1);
   }
-  const overflow = await page.getByRole("dialog").evaluate((dialog) => ({
-    scrollWidth: dialog.scrollWidth,
-    clientWidth: dialog.clientWidth,
+  const overflow = await dialog.evaluate((element) => ({
+    scrollWidth: element.scrollWidth,
+    clientWidth: element.clientWidth,
   }));
   expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
   const list = await listFor(page);

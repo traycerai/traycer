@@ -6,7 +6,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
-  stat,
+  lstat,
   readFile,
   rm,
   writeFile,
@@ -87,9 +87,8 @@ const DIAGNOSTIC_BUNDLE_RETENTION_MS = 60 * 60_000;
 const LOG_TAIL_LINES = 500;
 // Per attachment. Two logs stay well inside Sentry's envelope limits, and the
 // transport gzips before sending, so this is ~50 KB on the wire in practice.
-// Imported from the shared image-attachment-guards module (not redefined
-// here) since ticket 08's total attachment budget arithmetic depends on this
-// exact value staying in sync with the renderer's attach-time check.
+// Share the image-attachment-guards limit so the renderer's total budget
+// accounts for the same log bytes.
 const LOG_ATTACHMENT_MAX_BYTES = REPORT_LOG_TAIL_MAX_BYTES;
 // The user is watching a spinner, but losing the report costs far more than
 // waiting: 2s was not enough to upload two log attachments on a slow link.
@@ -138,8 +137,9 @@ interface FrozenEvidence {
   // Null until `freezeOtherHostLogs` lands: these tails are read by the
   // renderer from the other computers, after the local freeze. Assigned once.
   readonly otherHosts: readonly FrozenOtherHostLog[] | null;
-  // Ticket 03 / plan D3: the always-on PII-free counter slice and the
-  // (env-gated) full self-verification trace. Unlike `desktop`/`host`, an
+  // The always-on PII-free counters and the browser trace. Production
+  // enables tracing at debug or trace level and records digests for
+  // sensitive fields. Unlike desktop and host logs, an
   // absent source file is the normal state (production trace, or a fresh
   // install with no browser activity yet) - `captureBrowserLogTail` returns
   // an empty, non-truncated tail rather than throwing, so these are always
@@ -256,11 +256,8 @@ export class DesktopSupportService {
 
   async revealLog(target: SupportLogTarget): Promise<SupportRevealLogResult> {
     const path = this.resolveSupportLogPath(target);
-    // `desktop`/`host` always exist (`ensureLogFile` creates them lazily,
-    // matching every prior release's behavior); a browser target must NEVER
-    // be created by a reveal - the snapshot manifest only ever offers Reveal
-    // for a browser entry that already exists, so this is the same file the
-    // user just saw listed, not a fabricated one (ticket 03 / plan D3).
+    // Create desktop and host logs lazily. The manifest lists browser logs
+    // only if present, so Reveal must not create a missing browser log.
     if (!isBrowserLogTarget(target)) {
       await ensureLogFile(path);
     } else if (!(await pathExists(path))) {
@@ -298,12 +295,6 @@ export class DesktopSupportService {
       };
     }
     const reportId = generateReportId();
-    // Sighting is recorded once per logical open of this frozen-evidence key,
-    // not per freeze-map admission. React StrictMode mounts under
-    // renderer-shell with setup → cleanup(discard) → setup, so the live-map
-    // check above alone is not enough - discard clears the key between the
-    // two setups and a second admission would inflate "Nth time on this
-    // install". The short-TTL recentSightingKeys set survives discard.
     // Fire-and-forget onto the ledger mutation queue: a disk blip must never
     // block freeze / dialog open. The queue is still scheduled synchronously
     // so a later getFingerprintOccurrence (which awaits the queue) sees it.
@@ -337,12 +328,6 @@ export class DesktopSupportService {
     return { reportId, contactEmail: evidence.contactEmail };
   }
 
-  /**
-   * Returns true the first time `frozenEvidenceKey` is claimed within the
-   * dedupe window; false if a prior claim is still live. Survives discard so
-   * StrictMode's discard-between-setups cannot re-claim. A genuine second
-   * dialog open uses a new draftId (new key) and claims again.
-   */
   private claimSightingSlot(frozenEvidenceKey: string): boolean {
     const nowMs = Date.now();
     for (const [key, claimedAt] of this.recentSightingKeys) {
@@ -527,8 +512,7 @@ export class DesktopSupportService {
     // treats a plain object's own enumerable keys as scrubbable fields; an
     // `ArrayBuffer`/`Buffer` handed to it would be walked as if it were a
     // record of numeric-string keys, corrupting the bytes for no privacy
-    // benefit (accepted trade-off, ticket 08: the scrubber does not touch
-    // image bytes).
+    // benefit. Image bytes bypass the scrubber.
     const imageAttachments = sentryAttachmentsForImages(form.images);
     const eventId = sentryEventIdFromReportId(frozen.reportId);
     // Deep-scrubbed as a whole right before it rides in the Sentry event:
@@ -559,11 +543,7 @@ export class DesktopSupportService {
                 // object under one shared depth budget (3, its default,
                 // unset here), and `processMetrics.appMetrics[i]` sits one
                 // level too deep for even a fully-flattened per-process
-                // object to survive that budget. Verified against the SDK's
-                // actual `normalize()`, not just this file's return value -
-                // a live delivered event still showed "[Object]" placeholders
-                // after the per-entry flattening alone (round 2 of this fix).
-                // One less level of nesting is what actually closes it.
+                // object to survive that budget.
                 appMetrics: flattenAppMetricsForSentry(
                   processMetrics.appMetrics,
                 ),
@@ -571,10 +551,10 @@ export class DesktopSupportService {
           ...(privateDiagnostics?.cause == null
             ? {}
             : { errorCause: { ...privateDiagnostics.cause } }),
-          // D10: the registry's `hostId` is the app-wide effective host and
-          // `tabHostId` the tab's binding; either can differ from the
-          // "local host" this file attaches logs and version from below -
-          // named `registry`, never `host`, so the two can't be read as one.
+          // Registry hostId names the addressable host and tabHostId the
+          // active tile's host, when available. Either may differ from the
+          // local host whose version and logs we attach. Keep registry
+          // separate from host to avoid attributing those logs to another host.
           ...(privateDiagnostics === undefined
             ? {}
             : { registry: { ...privateDiagnostics.registry } }),
@@ -666,7 +646,7 @@ export class DesktopSupportService {
                 ? [{ filename: "desktop.log", data: frozen.desktop.content }]
                 : []),
               // Named for the local traycer-host this Electron process
-              // supervises (D10) - a tab can be bound to a different host,
+              // supervises. A tab can be bound to a different host,
               // so this must never be read as "the log for that host".
               ...(form.includeHostLog && frozen.host.content
                 ? [
@@ -681,7 +661,7 @@ export class DesktopSupportService {
               ...(form.includeOtherHostLogs
                 ? otherHostLogAttachments(otherHosts)
                 : []),
-              // One toggle, two possible entries (ticket 03 / plan D3): each
+              // One toggle controls both entries. Each
               // is skipped independently when its own tail is empty, same as
               // the desktop/host logs above - an absent browser-trace.jsonl
               // (the normal production state) never ships an empty
@@ -703,8 +683,7 @@ export class DesktopSupportService {
                     },
                   ]
                 : []),
-              // Screenshots attach here only - never to the GitHub URL/public
-              // draft (ticket 08).
+              // Never put screenshots in a GitHub URL or public draft.
               ...imageAttachments,
             ],
           },
@@ -770,13 +749,10 @@ export class DesktopSupportService {
   }
 
   /**
-   * Written on the unavailable path (Flow 4 Case B's "Save diagnostic
-   * bundle"). Every private string is scrubbed, and - now that ticket 09's
-   * scrubber exists - the bundle gains both frozen log tails (already
-   * scrubbed at freeze time, see `captureLogTail`): this is a local file the
-   * user can hand to anyone, so nothing in it may ship unscrubbed.
+   * Users can share this bundle with anyone. Scrub free text and failure
+   * messages, and scrub log tails when freezing them.
    *
-   * Screenshots (`form.images`, ticket 08) are deliberately NOT included:
+   * Omit screenshots (form.images) because
    * this bundle is a single JSON file, and base64-inlining a few MB of image
    * data into it would bloat an otherwise small diagnostic file for no real
    * benefit - the user already reviewed the thumbnails in the dialog before
@@ -866,11 +842,6 @@ export class DesktopSupportService {
    * Removes `traycer-diagnostic-bundle-*` directories in the temp dir, except
    * `keep` and any written within {@link DIAGNOSTIC_BUNDLE_RETENTION_MS}.
    *
-   * The age threshold is what makes this a sweep rather than a delete: a bundle
-   * is REVEALED to the user so they can attach it to an email or a ticket, so
-   * saving a second one while the first is still in an open file manager
-   * window must not pull it out from under them.
-   *
    * Best-effort throughout: another user may own an entry we cannot remove or
    * stat, the temp dir may not be listable, and a failed cleanup must never
    * fail the save it is part of.
@@ -887,8 +858,8 @@ export class DesktopSupportService {
         .map(async (candidate) => {
           // A candidate we cannot stat is left alone: removing it would be
           // acting on an age nothing established.
-          const modifiedAt = await stat(candidate)
-            .then((stats) => stats.mtimeMs)
+          const modifiedAt = await lstat(candidate)
+            .then((stats) => (stats.isDirectory() ? stats.mtimeMs : null))
             .catch(() => null);
           if (modifiedAt === null || modifiedAt > cutoff) return;
           await rm(candidate, { recursive: true, force: true }).catch(
@@ -899,12 +870,10 @@ export class DesktopSupportService {
   }
 
   /**
-   * `support:buildPublicDraft` (ticket 09 / T6): the single main-process
-   * producer of all public (GitHub-bound) text, always behind the deep
-   * scrubber. Resolves its own frozen evidence rather than depending on a
-   * prior `submitReport` result, so it is callable regardless of delivery
-   * outcome (delivered/unconfirmed/unavailable/failed) - including when no
-   * submit was ever attempted (Flow 4 Case B's no-DSN "Open a GitHub issue").
+   * support:buildPublicDraft builds GitHub issue fields in main, scrubbing
+   * user text before fitting it to the URL budget. It resolves its own
+   * frozen evidence, so it works regardless of delivery status or whether
+   * anyone submitted the report.
    */
   async buildPublicDraft(
     form: SupportSubmitReportRequest,
@@ -1029,7 +998,7 @@ function frozenLogTailForTarget(
  * The manifest entries `getSnapshot` advertises for the two browser
  * diagnostic files - existence-filtered, unlike `desktop`/`host` which are
  * always listed. Absence of `browser-trace.jsonl` is the normal production
- * state (off by default there, per plan D1); listing a path nobody can
+ * state (off by default there). Listing a path nobody can
  * open would make Reveal / the Recent-logs panel dead ends for most users.
  * `browser-telemetry.jsonl` is always-on, but a fresh install before any
  * browser activity has none written yet either.
@@ -1222,8 +1191,7 @@ function tailOfLines(
   // zero redaction at source, so this is the only point that ever sees the
   // raw tail. Truncating first could cut a token/path mid-match so the
   // scrubber's regexes miss the remainder, and the byte budget itself must
-  // measure what will actually ship (the scrubbed text), not the raw text -
-  // ticket 09's "field bounds enforced after scrubbing, never before".
+  // measure what will actually ship (the scrubbed text).
   // DEBUG entries are dropped here too: they may carry account ids.
   const scrubbed = scrubLogTail(tail);
   const truncatedByByteCount = Buffer.byteLength(scrubbed, "utf8") > maxBytes;
@@ -1234,19 +1202,11 @@ function tailOfLines(
 }
 
 /**
- * Ticket 03 / plan D3: `browser-telemetry.jsonl` and `browser-trace.jsonl`
- * are append-only and can run unbounded between rotations, so unlike
- * `captureLogTail` above (which reads the whole file, then keeps the last
- * `LOG_TAIL_LINES` lines) this seeks straight to a bounded trailing BYTE
- * window - shape of `readLogTailWindow` in `traycer-host/src/transport/rpc/
- * resolvers/diagnostics/diagnostics-resolvers.ts` (internal repo, cannot be
- * imported from this OSS submodule; duplicated by hand, same precedent as
- * `image-attachment-guards.ts`'s magic-byte patterns). `rotatedPath` (the
- * writer's `.1` sibling, plan D2) is read first, then `livePath`, so the
- * window is taken from the trailing bytes of the two concatenated IN THAT
- * ORDER - exactly what a reader who cat'd `file.jsonl.1 file.jsonl` would
- * see. Missing files (either or both) resolve to an empty tail, never a
- * throw - absence of `browser-trace.jsonl` is the normal production state.
+ * Browser telemetry and trace logs can grow unbounded between rotations.
+ * Read a bounded byte window from browser-telemetry.jsonl or
+ * browser-trace.jsonl. Give livePath first claim on the budget but place
+ * rotatedPath (the .1 sibling) before it in the output. Missing files
+ * contribute no bytes. Production normally has no browser-trace.jsonl.
  */
 async function captureBrowserLogTail(
   rotatedPath: string,
@@ -1264,7 +1224,7 @@ async function captureBrowserLogTail(
   // an earlier file does not make the next file's first record partial.
   const lines = window.headIsPartial ? decodedLines.slice(1) : decodedLines;
   // Scrub BEFORE the byte cap, never after - same invariant as
-  // `captureLogTail` (ticket 09).
+  // `captureLogTail`.
   const scrubbed = scrubSupportText(lines.join("\n"));
   const truncatedByByteCount = Buffer.byteLength(scrubbed, "utf8") > maxBytes;
   return {
@@ -1394,7 +1354,7 @@ function truncateToTrailingBytes(text: string, maxBytes: number): string {
 
 /**
  * Builds Sentry's `attachments` entries straight from the already-validated
- * `form.images` (ticket 08 / T5) - never routed through `scrubSupportText`
+ * `form.images`. Never route them through `scrubSupportText`
  * or `deepScrubSupportValue`, since both operate on text/JSON, not opaque
  * binary. `support-ipc.ts`'s parser already enforced the MIME allowlist,
  * magic bytes, per-image size, and the total attachment budget, so
@@ -1464,9 +1424,6 @@ function generateReportId(): string {
   return `${REPORT_ID_PREFIX}${randomUUID().replace(/-/g, "")}`;
 }
 
-// Sentry's ingest dedupes on `event_id` within a time window - the reportId's
-// suffix (a uuid with dashes stripped) is already a valid 32-hex-char id, so
-// this is just re-deriving it, not generating anything new.
 function sentryEventIdFromReportId(reportId: string): string {
   return reportId.slice(REPORT_ID_PREFIX.length);
 }
@@ -1475,15 +1432,10 @@ function sentryEventIdFromReportId(reportId: string): string {
  * What the transport actually reported for one event - RAW, with no verdict
  * attached.
  *
- * The hook used to collapse this to `delivered`/`failed` itself, and both
- * halves of that were wrong. An undefined `statusCode` became `failed`,
- * which is the one thing it definitely is not: the offline transport
- * returns `{}` after QUEUEING an envelope it will deliver later, and the
- * SDK returns `{}` after dropping one client-side under a rate limit it
- * will lift. And the response's two rate-limit headers - the only place the
- * "when to retry" a 429 carries is written down - were discarded
- * unexamined. Recording the facts and mapping them at one place in
- * `submitReport` is what makes the difference expressible.
+ * Keep Retry-After for retries and X-Sentry-Rate-Limits for logging.
+ * Without an HTTP status,
+ * the SDK may have queued the envelope or dropped the feedback item.
+ * resolveDeliveryOutcome checks the transport evidence and offline queue.
  */
 interface SentrySendOutcome {
   readonly feedbackIncluded: boolean | null;
@@ -1615,10 +1567,8 @@ async function wasReportQueuedOffline(
  * not happened yet, and `flush`'s own timeout remains the source of truth for
  * `unconfirmed`. `SEND_OUTCOME_GRACE_MS` bounds the case where the hook never
  * fires despite `flush` saying the queue is empty - it resolves `null`, which
- * `resolveDeliveryOutcome` maps to `unconfirmed`. It used to fall back to
- * `flush`'s own "delivered" determination there, and that was the fallthrough
- * that let an undelivered report be reported as sent: a drained queue says
- * the envelope left the transport, never that Sentry took it.
+ * `resolveDeliveryOutcome` maps to `unconfirmed`. An empty queue does
+ * not prove that Sentry accepted the report.
  *
  * Callers must call `unsubscribe` exactly once, on every exit path, whether
  * or not `awaitOutcome` was ever called - otherwise every `submitReport` call
@@ -1638,10 +1588,6 @@ function watchSentrySendOutcome(eventId: string): {
   });
   const unsubscribe = client.on("afterSendEvent", (event, sendResponse) => {
     if (event.event_id !== eventId) return;
-    // Recorded, not judged. `statusCode === undefined` used to settle
-    // `failed` here, which reported a queued-for-retry envelope as lost;
-    // the verdict now lives in `resolveDeliveryOutcome`, which can also see
-    // the rate-limit window and the offline queue.
     settleOutcome({
       feedbackIncluded: sentryFeedbackInclusion(sendResponse, eventId),
       statusCode: sendResponse.statusCode,
@@ -1667,17 +1613,7 @@ function watchSentrySendOutcome(eventId: string): {
 
 /**
  * `app.getAppMetrics()` entries carry `cpu`/`memory` as nested sub-objects.
- * Round 1 of this fix flattened each entry to scalar fields, which is
- * necessary but not sufficient: Sentry's SDK normalizes the WHOLE `contexts`
- * object under one shared depth budget (`normalizeDepth`, default 3, unset
- * here), and `contexts.processMetrics.appMetrics[i]` sits one level too deep
- * for even a fully-flattened per-process object to survive it - verified
- * against the SDK's own `normalize()` (not just this function's return
- * value): a live delivered event still showed `appMetrics` as four
- * unusable "[Object]" placeholders after round 1 landed. `appMetrics` is
- * therefore promoted to its own top-level context (a sibling of
- * `processMetrics`, not nested inside it) - one less level of nesting is
- * what actually keeps it inside the budget. This does not raise the SDK's
+ * Flatten entries and promote appMetrics instead of raising the SDK's
  * global `normalizeDepth`, which would affect every event the app sends,
  * not just this one.
  */

@@ -104,9 +104,7 @@ function deferred(): {
 }
 
 describe("<LocalBootstrapAttempts />", () => {
-  afterEach(() => {
-    cleanup();
-  });
+  afterEach(cleanup);
 
   it("reads the host status FRESH on mount and never draws the cached snapshot, even while that snapshot is within staleTime", async () => {
     // THE RACE THIS PINS. The failure card mounts this panel the moment the
@@ -132,23 +130,15 @@ describe("<LocalBootstrapAttempts />", () => {
 
     mount(traycerCli, queryClient);
 
-    // Not the cached snapshot. Asserted synchronously, before any fetch could
-    // resolve: a panel drawn here would be drawn from `BEFORE_FAILURE`, which
-    // has no outcome - and would show whatever an older attempt had ended
-    // with, on a card that is reporting this one.
+    // Check synchronously so a fresh response cannot hide a stale render.
     expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
 
-    // The fresh read lands and the panel describes the attempt that just
-    // failed.
     const panel = await screen.findByTestId("local-host-bootstrap-details");
     expect(panel.textContent).toContain("Host crashed with code 1");
     expect(
       screen.getByTestId("local-host-bootstrap-log-path").textContent,
     ).toBe("/Users/me/.traycer/bootstrap.log");
-    // And it WAS a read of the CLI, not a cache hit - the positive control for
-    // the whole test. A panel reading the disclosure's own key would find this
-    // snapshot fresh by the 30-second rule and never call out at all, leaving
-    // this at zero.
+    // The 30-second cache rule would otherwise skip the CLI read.
     expect(hostStatus).toHaveBeenCalledTimes(1);
   });
 
@@ -174,20 +164,17 @@ describe("<LocalBootstrapAttempts />", () => {
 
     mount(traycerCli, queryClient);
 
-    // The read is attempted and fails...
     await waitFor(() => {
       expect(hostStatus).toHaveBeenCalledTimes(1);
     });
     await waitFor(() => {
       expect(panelEntry(queryClient, traycerCli)?.state.status).toBe("error");
     });
-    // ...the cached snapshot survives in the cache (which is the premise, not
-    // an incidental)...
     expect(
       queryClient.getQueryData(runnerQueryKeys.traycerHostStatus(traycerCli)),
     ).toEqual(BEFORE_FAILURE);
-    // ...and nothing is drawn from it. The card around this still carries its
-    // heading, the error, Retry and the log path.
+    // Leave feedback to the surrounding card. A failed read must not
+    // expose the cached attempt or its log path.
     expect(screen.queryByTestId("local-host-bootstrap-details")).toBeNull();
     expect(screen.queryByTestId("local-host-bootstrap-log-path")).toBeNull();
   });

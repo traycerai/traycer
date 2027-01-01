@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { layoutFindResults } from "../region-filter-match";
 import { LAYOUT_REGIONS } from "@/components/layout-editor/regions/layout-regions";
 import {
   regionFacts,
@@ -23,16 +24,9 @@ import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availa
 import { DEFAULT_LAYOUT_SNAPSHOT } from "@/stores/layout/layout-store";
 
 /**
- * What a narrow (phone-layout) form can honor is each row's own rule in the
- * registry (`depends.availability`, a region's `availability`), asked of the
- * one {@link LayoutFormContext} the form builds: `RegionSection`'s dock rows
- * and `SurfaceSection`'s detail-row disclosure draw whatever those answer,
- * and `toolbarMembers` / `orderGroupHeaded` say what the phone's toolbar
- * lists keep. Real registry rows, not hand-built fixtures: the point is that
- * THESE rows, as the app actually declares them, answer as the phone layout
- * needs. `phoneLayout` is `useIsMobileViewport()` and is always true in the
- * installed app; a browser tab below 768px is the same layout, and the one
- * place a widening window is the way back.
+ * Evaluate the real registry rules against the form context. The installed app
+ * always uses phone layout. A browser below 768px uses it too, but can switch
+ * back by widening the window.
  */
 
 type Shell = Pick<SettingsAvailabilityContext, "mobileApp" | "phoneLayout">;
@@ -49,6 +43,7 @@ function contextFor(shell: Shell): LayoutFormContext {
     ),
     arrangement: DEFAULT_ARRANGEMENT,
     shell: {
+      webApp: false,
       runnerHost: null,
       featureSettings: null,
       soundtrackOffered: false,
@@ -60,6 +55,20 @@ function contextFor(shell: Shell): LayoutFormContext {
     facts: { voiceInputEnabled: true },
   };
 }
+
+it("offers the footer setting only where the phone layout is drawn", () => {
+  const hasFooter = (shell: Shell) => {
+    const context = contextFor(shell);
+    return layoutFindResults(
+      "footer",
+      DEFAULT_LAYOUT_SNAPSHOT,
+      context.facts,
+      context.shell,
+    ).some((row) => row.key === "mobileFooter");
+  };
+  expect(hasFooter(DESKTOP)).toBe(false);
+  expect(hasFooter(INSTALLED_APP)).toBe(true);
+});
 
 /** A region's detail row of one kind, by `key` where it has several. */
 function dependencyOf(
@@ -108,6 +117,14 @@ describe("a reading's Location row", () => {
       liveWithNote(WIDER_WINDOWS_NOTE),
     );
   });
+});
+
+it("keeps message button placement live in a narrow browser and explains when it applies", () => {
+  const buttons = regionFacts("messageButtons");
+  expect(buttons.availability(contextFor(DESKTOP))).toEqual(LIVE);
+  expect(buttons.availability(contextFor(NARROW_BROWSER))).toEqual(
+    liveWithNote("Applies with a mouse or trackpad."),
+  );
 });
 
 describe("the minimap", () => {

@@ -265,6 +265,14 @@ export function createFakeEpicIndexQuestions(
     };
   }
 
+  const renameArtifact = serve("renameArtifact", {
+    request: renameArtifactRequestSchema,
+    response: renameArtifactResponseSchema,
+  });
+  const deleteArtifact = serve("deleteArtifact", {
+    request: deleteArtifactRequestSchema,
+    response: deleteArtifactResponseSchema,
+  });
   let hostEntry: HostDirectoryEntry | null = mockLocalHostEntry;
   const rowListeners = new Set<() => void>();
   let registryInstalled = false;
@@ -296,13 +304,13 @@ export function createFakeEpicIndexQuestions(
         request: epicIndexDeleteSubtreeRequestSchema,
         response: epicIndexDeleteSubtreeResponseSchema,
       }),
-      "epic.renameArtifact": serve("renameArtifact", {
-        request: renameArtifactRequestSchema,
-        response: renameArtifactResponseSchema,
+      "epic.renameArtifact": async (raw) => ({
+        ...(await renameArtifact(raw)),
+        committedSeq: null,
       }),
-      "epic.deleteArtifact": serve("deleteArtifact", {
-        request: deleteArtifactRequestSchema,
-        response: deleteArtifactResponseSchema,
+      "epic.deleteArtifact": async (raw) => ({
+        ...(await deleteArtifact(raw)),
+        committedSeq: null,
       }),
     },
   });

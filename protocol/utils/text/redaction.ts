@@ -3,13 +3,8 @@
  * repos.
  *
  * This is a security control, not a formatting helper: the detection set must
- * not differ by call site. Before this module the same patterns existed in
- * four hand-synced copies (the desktop's `sensitive-text-patterns.ts`,
- * `packages/common/src/sentry/scrub.ts`, the host's
- * `providers/native-config/redact.ts`, and the desktop logger), and they had
- * already drifted - only one of them knew `Cookie:` headers, Digest
- * `response=` and AWS4 `Signature=`, so whether a session cookie left the
- * machine depended on which writer happened to render it. `@traycer/protocol`
+ * not differ by call site. Share Cookie header, Digest response= and AWS4
+ * Signature= detection to prevent leaks. `@traycer/protocol`
  * is the one package the internal monorepo and the OSS clients can both
  * reach, so the detection rules live here and nowhere else.
  *
@@ -20,7 +15,7 @@
 
 /** Keys whose value is never useful in a report and always sensitive. */
 export const SENSITIVE_KEY_PATTERN =
-  /(?:token|secret|password|authorization|cookie|credential|verifier|refresh|bearer|api[_-]?key|client[_-]?secret|signature)/i;
+  /(?:token|secret|password|authorization|cookie|\bdpop\b|\bticket\b|credential|verifier|refresh|bearer|api[_-]?key|client[_-]?secret|signature)/i;
 
 /**
  * Query parameters carrying a credential: the OAuth set, the URL-signature
@@ -50,7 +45,7 @@ const URL_USERINFO_PATTERN = /(https?:\/\/)([^/\s@]+@)/gi;
  * Deliberately does NOT stop at `,` or `;`: real cookies are `;`-joined
  * multi-pair (`a=1; b=2`), Set-Cookie attributes use commas (`Expires=Wed,
  * 21 Oct ...`), and some loggers naively comma-join multiple Set-Cookie
- * instances. An early comma-stop under-redacted a second secret. Prefer
+ * instances. Stopping at a comma can leak the next secret. Prefer
  * over-redacting adjacent log fields over leaking cookie material.
  */
 const COOKIE_HEADER_PATTERN =
@@ -128,7 +123,7 @@ const BASIC_AUTH_PATTERN =
  * not skip past.
  */
 const SENSITIVE_INLINE_VALUE_PATTERN =
-  /(\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|code[_-]?verifier|password|secret|client[_-]?secret|api[_-]?key|cookie|credential|signature)\b\s*["'`]?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&]+)/gi;
+  /(\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|token|code[_-]?verifier|password|secret|client[_-]?secret|api[_-]?key|cookie|dpop|ticket|credential|signature)\b\s*["'`]?\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;}&]+)/gi;
 
 /**
  * Session cookies, which are bearer credentials none of the patterns above
@@ -136,21 +131,11 @@ const SENSITIVE_INLINE_VALUE_PATTERN =
  * or `sessionid=...` carries a live session and reads as ordinary text.
  * Replaying one is a full account takeover.
  *
- * CASE-SENSITIVE, and that is the whole point of the spelling below. Matching
- * case-insensitively also ate Traycer's own camelCase `"sessionId"` - a field
- * on nearly every trace and telemetry line - which destroyed support-bundle
- * correlation while protecting nothing: no cookie is ever named `sessionId`.
- * What is listed is each real cookie's real casing.
+ * Match cookie names case-sensitively. Case folding would redact Traycer's
+ * sessionId and break support-bundle correlation. Matching any name with
+ * `session` would also erase sessionAnchor and sessionCount.
  *
- * The name list is CLOSED rather than a `*session*` wildcard for the same
- * reason: a wildcard also eats `sessionAnchor`, `sessionCount` and every
- * other diagnostic field whose name contains the word, and a scrubber that
- * corrupts a bug report is a scrubber people work around.
- *
- * One pattern, not a quoted/unquoted pair: the quote between the name and the
- * separator is optional here, so the bare `sessionid=abc` and the serialized
- * `{"sessionid": "abc"}` forms are the same match and no consumer can apply
- * half of the rule.
+ * Optional quotes keep bare and JSON spellings under one rule.
  *
  * The left edge is a lookbehind rather than `\b`, because `_` is a word
  * character: `\b` never fires at the start of `_acme_session=`, which is the
@@ -188,31 +173,19 @@ export function containsKnownTokenShape(value: string): boolean {
  * whether it is *sensitive* is decided in `isSensitiveAssignKey` rather than
  * by an alternation inside the pattern.
  *
- * The previous single regex wrapped `[A-Za-z0-9_.-]*` around a stem
- * alternation on BOTH sides. Those two open-ended runs and the stem all match
- * the same characters, so a long key-shaped run with no `=` forces the engine
- * to re-split it at every offset — quadratic, ~2.9s on a 50 KiB log line
- * (1.5ms at 1 KiB, 453ms at 20 KiB). this runs on CLI stderr, which
- * is attacker-influenced in exactly that way. The key is now one unambiguous
- * `[A-Za-z0-9_.-]+` run.
- *
- * Removing the ambiguity was necessary but NOT sufficient: an unbounded run is
- * still rescanned from every offset inside it when the input never satisfies
- * what follows. On a key run with no `=`/`:` anywhere the match fails at each
- * start offset after scanning to the end of the run — measured 172ms at
- * 10 KiB, 702ms at 20 KiB, 11.4s at 80 KiB, a clean 4x per doubling.
+ * CLI stderr can contain attacker-controlled runs without a separator.
+ * Open-ended runs around a sensitive stem force quadratic backtracking.
+ * Even a single unambiguous run is quadratic if the engine can restart
+ * at every offset inside it.
  *
  * The lookbehind is what fixes that, by pinning a match to a run's true start:
  * at every interior offset the assertion fails in O(1) instead of rescanning
  * to the end of the run, so one pass stays linear (1ms at 160 KiB).
  *
- * A length cap makes it linear too, and was tried first — but it silently
- * breaks redaction, so it is NOT the fix. Sensitivity is decided from the key,
- * so the key has to arrive whole. Capped at 256, a longer key is classified
- * from its trailing 256 characters only: `TOKEN_<300 chars>=secret` matches
- * with a key of pure padding, tests as non-sensitive, and leaks the value. The
- * quoted form fails worse — the closing `\1` backreference is unreachable past
- * the cap, so nothing matches at all and the value is passed through verbatim.
+ * Keep the whole key for sensitivity checks. A cap here would skip long
+ * keys because the lookbehind blocks suffix matches. Matching a suffix
+ * instead could lose a sensitive prefix like TOKEN_ and leak the value.
+ * A capped quoted key could also miss its closing quote.
  */
 const ASSIGN_CANDIDATE_PATTERN =
   /(?<![A-Za-z0-9_.-])(["']?)([A-Za-z0-9_.-]+)\1(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;}&"']+)/g;
@@ -296,14 +269,14 @@ function replaceSensitiveAssign(
 
 /**
  * A Telegram attach ticket carried in a URL path:
- * `/api/connector-bindings/telegram/ticket/<ticket>` and
- * `/connect/telegram/<ticket>`, also as the `null/telegram/<ticket>` that
+ * `/api/connector-bindings/telegram/ticket/<ticket>`,
+ * `/api/user/telegram-ticket/<ticket>` and `/connect/telegram/<ticket>`, also as the `null/telegram/<ticket>` that
  * `reduceUrlToOriginAndPath` makes of its `traycer://` address. Redacting the
  * segment keeps single-use tickets out of logs, Sentry HTTP breadcrumbs,
  * requests and traces.
  */
 const TELEGRAM_TICKET_PATH_PATTERN =
-  /((?:\/telegram\/ticket|\/connect\/telegram|\bnull\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
+  /((?:\/telegram\/ticket|\/telegram-ticket|\/connect\/telegram|\bnull\/telegram)\/)[A-Za-z0-9_-]{16,64}(?![A-Za-z0-9_-])/g;
 
 const REDACTED = "<redacted>";
 
@@ -332,45 +305,38 @@ function replaceQuotedJsonAuthorization(
 
 /**
  * Every credential pattern applied and nothing else: no length cap, no
- * container walking, no path pseudonymization. Those are consumer policy, and
- * folding any of them in here is what made the previous copies unusable
- * outside the one file each was written for.
+ * container walking, no path pseudonymization. Those are consumer policy.
  *
  * Idempotent: a value already rendered `<redacted>` re-renders to itself, so
  * a call site that scrubs on its own is unaffected by the shared hook that
  * scrubs again.
  */
 export function redactSensitiveText(value: string): string {
-  return (
-    value
-      .replace(URL_USERINFO_PATTERN, `$1${REDACTED}@`)
-      .replace(TELEGRAM_TICKET_PATH_PATTERN, `$1${REDACTED}`)
-      .replace(SENSITIVE_QUERY_PARAM_PATTERN, `$1${REDACTED}`)
-      .replace(COOKIE_HEADER_PATTERN, `$1${REDACTED}`)
-      .replace(QUOTED_JSON_COOKIE_PATTERN, `$1$2${REDACTED}$2`)
-      .replace(
-        QUOTED_JSON_AUTHORIZATION_PATTERN,
-        replaceQuotedJsonAuthorization,
-      )
-      .replace(QUOTED_KEY_AUTHORIZATION_PATTERN, replaceAuthorization)
-      .replace(AUTHORIZATION_HEADER_PATTERN, replaceAuthorization)
-      .replace(DIGEST_RESPONSE_PATTERN, `$1${REDACTED}`)
-      .replace(AWS4_SIGNATURE_PATTERN, `$1${REDACTED}`)
-      .replace(BEARER_PATTERN, `Bearer ${REDACTED}`)
-      .replace(BASIC_AUTH_PATTERN, `Basic ${REDACTED}`)
-      .replace(SENSITIVE_INLINE_VALUE_PATTERN, `$1${REDACTED}`)
-      .replace(SESSION_COOKIE_PATTERN, `$1${REDACTED}`)
-      // A naked high-entropy key has no key/assignment context for any of the
-      // above to anchor on; this matches the token itself.
-      .replace(TOKEN_SHAPE_PATTERN, REDACTED)
-      // Last, and the only pattern that classifies an ARBITRARY key rather
-      // than matching an enumerated key word: provider CLIs and app code
-      // print `OPENAI_API_KEY=`, `GITHUB_TOKEN=`, `MY_SECRET_TOKEN=` and
-      // every other spelling of the same idea. Runs after the enumerated
-      // patterns so a value they already redacted is re-redacted to itself
-      // rather than losing an auth scheme they deliberately kept.
-      .replace(ASSIGN_CANDIDATE_PATTERN, replaceSensitiveAssign)
-  );
+  return value
+    .replace(URL_USERINFO_PATTERN, `$1${REDACTED}@`)
+    .replace(TELEGRAM_TICKET_PATH_PATTERN, `$1${REDACTED}`)
+    .replace(SENSITIVE_QUERY_PARAM_PATTERN, `$1${REDACTED}`)
+    .replace(COOKIE_HEADER_PATTERN, `$1${REDACTED}`)
+    .replace(QUOTED_JSON_COOKIE_PATTERN, `$1$2${REDACTED}$2`)
+    .replace(QUOTED_JSON_AUTHORIZATION_PATTERN, replaceQuotedJsonAuthorization)
+    .replace(QUOTED_KEY_AUTHORIZATION_PATTERN, replaceAuthorization)
+    .replace(AUTHORIZATION_HEADER_PATTERN, replaceAuthorization)
+    .replace(DIGEST_RESPONSE_PATTERN, `$1${REDACTED}`)
+    .replace(AWS4_SIGNATURE_PATTERN, `$1${REDACTED}`)
+    .replace(BEARER_PATTERN, `Bearer ${REDACTED}`)
+    .replace(BASIC_AUTH_PATTERN, `Basic ${REDACTED}`)
+    .replace(SENSITIVE_INLINE_VALUE_PATTERN, `$1${REDACTED}`)
+    .replace(SESSION_COOKIE_PATTERN, `$1${REDACTED}`)
+    // A naked high-entropy key has no key/assignment context for any of the
+    // above to anchor on; this matches the token itself.
+    .replace(TOKEN_SHAPE_PATTERN, REDACTED)
+    // Last, and the only pattern that classifies an ARBITRARY key rather
+    // than matching an enumerated key word: provider CLIs and app code
+    // print `OPENAI_API_KEY=`, `GITHUB_TOKEN=`, `MY_SECRET_TOKEN=` and
+    // every other spelling of the same idea. Runs after the enumerated
+    // patterns so a value they already redacted is re-redacted to itself
+    // rather than losing an auth scheme they deliberately kept.
+    .replace(ASSIGN_CANDIDATE_PATTERN, replaceSensitiveAssign);
 }
 
 /**
@@ -381,10 +347,8 @@ export function redactSensitiveText(value: string): string {
  * as new ones appear is to keep none of them. The fragment goes with it, for
  * the same reason (implicit-flow tokens land there).
  *
- * The non-URL fallback is `redactSensitiveText`, once, here: a relative path,
- * a template or free text has no query to strip, and the three former copies
- * of this function each answered that case differently - one returned the
- * input untouched.
+ * If URL parsing fails, scrub relative paths, templates and free text
+ * with `redactSensitiveText` rather than returning raw input.
  */
 export function reduceUrlToOriginAndPath(value: string): string {
   try {
@@ -472,10 +436,6 @@ const HOME_ROOT_START = String.raw`^(?:null)?|[\s"'\x60(\[{<>=,;|]|:(?!//[^/])`;
  */
 const HOME_ROOT_MOUNT = String.raw`[/\\]+(?:mnt[/\\]+[a-z]|cygdrive[/\\]+[a-z]|([a-z])|(?:System[/\\]+)?Volumes[/\\]+[^/\\\r\n]+|usr|var|wsl(?:\$|\.localhost)[/\\]+[^\s/\\]+)`;
 
-/**
- * The delimiters that close a quoted or bracketed path, each mapped to the
- * opener it pairs with.
- */
 const HOME_PATH_OPENER_OF_CLOSER: ReadonlyMap<string, string> = new Map([
   ["'", "'"],
   ['"', '"'],

@@ -68,6 +68,7 @@ const NEW_KINDS = ["html", "canvas", "file"] as const;
 // point is on the last of the create, and the words beside a reader's quote and
 // the spot of a board one each on the lists.
 const LATEST_MINOR_ABOVE_KINDS: Readonly<Record<string, number>> = {
+  "epic.createArtifact": 2,
   "epic.createCommentThread": 5,
   "epic.listCommentThreads": 6,
   "comments.listThreads": 6,

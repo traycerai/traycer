@@ -1,3 +1,4 @@
+import { authnFetch } from "../../auth/authn-fetch";
 import { z } from "zod";
 import { attachGrantResponseSchema } from "@traycer/protocol/host/attach-grant";
 import { hostSessionGrantResponseSchema } from "@traycer/protocol/host/session-grant";
@@ -19,12 +20,7 @@ import {
 } from "../../auth/request-abort";
 import type { HostTokenMintOutcome } from "../../auth/host-token-source";
 import type { HostToken } from "../../auth/host-token-store";
-import { readHostDirectoryEntry } from "../../host-client/host-connection-registry";
-import { isRemoteHostDirectoryEntry } from "../../host-client/remote-fetcher";
-import {
-  SANDBOX_FROZEN_MESSAGE,
-  SANDBOX_OUT_OF_CREDITS,
-} from "../../host-client/sandbox-control";
+import { SANDBOX_OUT_OF_CREDITS } from "../../host-client/sandbox-control";
 
 export type {
   AttachGrant,
@@ -39,19 +35,14 @@ export type {
  * The client calls `POST /api/v3/hosts/:id/attach-grant` with its user bearer to
  * mint a fresh, single-use, offline-verifiable `role:"client"` attach grant
  * (`{aud:"relay", typ:"attach-grant", rendezvousId, role, exp≤5m, jti}`). The
- * grant authorizes the relay to bridge this session — nothing else. The bearer
- * NEVER touches the relay (MUST NOT); it authorizes identity in-channel via the
- * mux `open{bearer}` frame instead (R4-A2 bridging-never-identity).
+ * grant authorizes bridging only. Never expose the user bearer to the relay.
+ * Identity is established inside the protected mux channel.
  *
  * A fresh grant is minted for every attach AND every resume (grants stay
  * one-time; v1 has no resume tickets, R4-E3).
  *
- * Response shape matches the live T9 endpoint
- * (`authn-v3/.../hosts/_hostId/attach-grant`): `{ grant: string, role: string,
- * expires_in: number }` (snake_case, seconds). The client ignores `role` — it
- * just presents the opaque `grant` to the relay. `rendezvousId` is opaque to the
- * client (the relay reads it from the verified grant, R4-A5), so it is not
- * returned here.
+ * The relay reads rendezvousId from the opaque grant. Validate the response
+ * shape, then take the grant and expires_in in seconds without using role.
  */
 
 const GRANT_FETCH_TIMEOUT_MS = 10_000;
@@ -313,7 +304,7 @@ async function mintAttachGrantWithSignal(
   let response: Response;
   try {
     response = await untilAborted(
-      fetch(attachGrantUrl(authnBaseUrl, hostId), {
+      authnFetch(attachGrantUrl(authnBaseUrl, hostId), {
         method: "POST",
         headers: {
           Authorization: `Bearer ${bearerToken}`,
@@ -458,30 +449,15 @@ function isSandboxFrozenRefusal(bodyText: string): boolean {
 /**
  * The fatal a frozen sandbox's refused mint ends the session on: the same
  * typed `SANDBOX_FROZEN` refusal the host itself answers a frozen sandbox's
- * calls with. Every surface prints the reason verbatim, so it is worded for its reader.
+ * calls with. Every surface prints the reason verbatim, and neither the refusal
+ * nor the host directory says who pays, so it names no one's credits.
  */
-function sandboxFrozenFatal(hostId: string): FatalErrorDetails {
-  return {
-    code: "SANDBOX_FROZEN",
-    reason: isOwnSandbox(hostId)
-      ? SANDBOX_FROZEN_MESSAGE
-      : SANDBOX_OUT_OF_CREDITS,
-    incompatibleMethods: null,
-    upgradeGuidance: null,
-  };
-}
-
-/** Personal as `useSandboxHostPayer` reads it: no team owner, and the row names the person. */
-function isOwnSandbox(hostId: string): boolean {
-  const entry = readHostDirectoryEntry(hostId);
-  return (
-    entry !== null &&
-    isRemoteHostDirectoryEntry(entry) &&
-    entry.sandbox !== null &&
-    entry.sandbox.ownerTeamId === null &&
-    entry.owner?.kind === "user"
-  );
-}
+const SANDBOX_FROZEN_FATAL: FatalErrorDetails = {
+  code: "SANDBOX_FROZEN",
+  reason: SANDBOX_OUT_OF_CREDITS,
+  incompatibleMethods: null,
+  upgradeGuidance: null,
+};
 
 const TEAM_MEMBERSHIP_REQUIRED: FatalErrorDetails = {
   code: "TEAM_MEMBERSHIP_REQUIRED",
@@ -504,7 +480,6 @@ const TEAM_MEMBERSHIP_UNAVAILABLE: FatalErrorDetails = {
 /** Preserve a membership verdict instead of retrying it as a network failure. */
 function provisionOfFailedMint(
   result: Exclude<AttachGrantResult, { readonly kind: "ok" }>,
-  hostId: string,
 ): AttachGrantProvision {
   if (result.kind === "team-membership-required") {
     return {
@@ -525,7 +500,7 @@ function provisionOfFailedMint(
   if (result.kind === "sandbox-frozen") {
     return {
       kind: "refused",
-      fatal: sandboxFrozenFatal(hostId),
+      fatal: SANDBOX_FROZEN_FATAL,
       detail: result.detail,
       context: result.context,
     };
@@ -565,7 +540,7 @@ export function createAttachGrantProvider(deps: {
     if (result.kind === "ok") {
       return { kind: "ok", grant: result.grant };
     }
-    return provisionOfFailedMint(result, deps.hostId);
+    return provisionOfFailedMint(result);
   };
 }
 
@@ -624,7 +599,7 @@ export function createSandboxAttachGrantProvider(deps: {
       deps.signal ?? null,
     );
     if (result.kind !== "ok") {
-      const provision = provisionOfFailedMint(result, deps.hostId);
+      const provision = provisionOfFailedMint(result);
       return provision.kind === "unavailable"
         ? { ...provision, retryCause: TEAM_MEMBERSHIP_UNAVAILABLE }
         : provision;
@@ -686,7 +661,7 @@ async function postHostRoute(
     let response: Response;
     try {
       response = await untilAborted(
-        fetch(url, {
+        authnFetch(url, {
           method: "POST",
           headers: {
             Authorization: `Bearer ${signInToken}`,
@@ -856,11 +831,11 @@ export async function mintRelayPassWithHostTokenViaHttpWithSignal(
     if (answer.status === 401)
       return {
         kind: "sign-in-rejected",
-        provision: provisionOfFailedMint(refusal, hostId),
+        provision: provisionOfFailedMint(refusal),
       };
     return {
       kind: answer.status >= 500 ? "unreachable" : "as-today",
-      provision: provisionOfFailedMint(refusal, hostId),
+      provision: provisionOfFailedMint(refusal),
     };
   }
   const parsed = relayPassWithHostTokenSchema.safeParse(answer.body);

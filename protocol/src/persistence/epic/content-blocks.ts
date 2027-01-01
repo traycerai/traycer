@@ -85,9 +85,8 @@ const harnessIdSchema = getRecordSchema(
 
 // Frozen pre-Reasonix copy of the canonical harness enum, for the three block
 // members that carry a harness id onto a released `chat.subscribe` line (see
-// `contentBlockSchemaPreReasonix`). Derived with `.extract()` off the live enum
-// rather than re-spelled, so adding a vendor to the canonical list without
-// deciding its freeze story is a compile error here. Do NOT add new harnesses.
+// `contentBlockSchemaPreReasonix`). The extract excludes new harnesses by
+// default. Keep it frozen.
 const harnessIdSchemaPreReasonix = lazySchema(() =>
   harnessIdSchema.extract([
     "claude",
@@ -115,10 +114,9 @@ const harnessIdSchemaPreReasonix = lazySchema(() =>
 // Durable provider-generated notice (Codex model reroute / safety
 // verification / buffering, and future equivalents from other harnesses),
 // carried as an ADDITIVE enrichment on `textBlockSchema` rather than a new
-// `ContentBlock.type` - see `providerNotice` below for why. `harnessId` uses
-// the persistence-layer's broad `harnessIdSchema`, not the host layer's
-// narrower `GuiHarnessId` (persistence cannot import that layer - the
-// dependency runs host -> persistence); mirrors `planSourceSchema.harnessId`.
+// `ContentBlock.type` - see `providerNotice` below for why. As in
+// `planSourceSchema`, use the broad `harnessIdSchema` from the common
+// registry. Avoid importing host schemas into persistence.
 // `harness_message` is the generic arm: a status line the harness itself
 // routed to the user that is not model output and carries no structured
 // facts (Claude Code's `system/informational` banners - hook feedback, blank
@@ -139,20 +137,11 @@ const harnessIdSchemaPreReasonix = lazySchema(() =>
 //
 // The three MOVE arms are three kinds rather than one because they are three
 // different claims about the chat: it left its preferred tuple, it came back to
-// it, or it tried to come back and did not. They shared `fallback_applied`
-// until the audit found that a reader given only the kind could not tell a hop
-// from a switch-back - and a blocked return, where nothing moved at all, was
-// being announced under a kind whose name asserts that something did. The host
-// has always distinguished them (`FallbackOutcomeRecord["kind"]`), but that
-// vocabulary rides the separate last-outcome SLOT, which holds only the most
-// recent one; the transcript rows themselves carried no discriminator.
+// it, or it tried to come back and did not. Distinguish these in the row
+// kind because the host's last-outcome slot keeps only the latest record.
 //
-// `fallback_settled` exists because the settlement receipt reached only the
-// NOTIFICATION: the transcript's only settlement row was the queue-paused
-// notice, which is appended solely when items were actually held and carries no
-// cause. A settle with an empty queue therefore left the chat with nothing but
-// an `info` terminal, and a client had no rendered account of a traversal that
-// had walked its whole ladder.
+// `fallback_settled` records the cause even with an empty queue. The
+// queue-paused notice only reports held items, not the settlement cause.
 export const providerNoticeKindSchema = lazySchema(() =>
   z.enum([
     "model_rerouted",
@@ -169,30 +158,16 @@ export const providerNoticeKindSchema = lazySchema(() =>
 export type ProviderNoticeKind = z.infer<typeof providerNoticeKindSchema>;
 
 /**
- * The notice kinds `host-v1.2.0` shipped - epic record `2.0` and
- * `chat.subscribe@1.0`-`1.6`. `host-v1.3.0` has since shipped `1.7` and `1.8`
- * (the baseline fixture records them), which admit `harness_message` as well;
- * those two and the frozen `1.9` bind `providerNoticeKindSchemaPreFallback`
- * below, and this list stays the freeze at or below `1.6`. Neither list names a
- * fallback kind, which is what keeps every fallback kind off every line below
- * `1.10`. The host half of that guarantee is `chat-frame-projection.ts`, and it
- * selects per NEGOTIATED MINOR rather than stripping against one list:
- * `providerNoticeKindsForSchemaVersion` answers `null` for a peer that already
- * accepts fallback notices (`1.10`+, nothing to strip),
- * `providerNoticeKindSchemaPreFallback`'s options for `1.7`-`1.9`, and THIS
- * list at or below `1.6` - see the note there. What every branch has in common
- * is the shape that matters: each reads a frozen enum's `.options` and strips
- * whatever falls OUTSIDE it, rather than naming kinds one at a time. That is
- * why `fallback_settled` needed no projection change to be safe - a value added
- * to the LIVE enum is automatically outside every frozen list, and so outside
- * every branch.
+ * Frozen for epic record 2.0 and chat.subscribe 1.0-1.6. Minors 1.7-1.9
+ * also admit harness_message via providerNoticeKindSchemaPreFallback.
+ * In frame-projection.ts, providerNoticeKindsForSchemaVersion selects
+ * frozen enum options by negotiated minor so new kinds stay off old lines
+ * by default. Peers from 1.10 support fallback notices.
  *
  * An enum VALUE addition is the one growth a frozen `z.object` copy does not
  * absorb on its own: a released peer strips an unknown KEY, but strict-decodes
  * an unknown value and fails the whole block (`COMPATIBILITY.md`, "Same-major
- * changes"). So this is hand-frozen and bound into the pre-Reasonix copies
- * below - which reused the LIVE kind enum, since no kind had ever been added
- * when they were written - rather than left pointing at a schema that grows.
+ * changes"). Bind the pre-Reasonix copies to this hand-frozen enum.
  *
  * Exported for `host/agent/gui/agent-runtime.ts`, whose frozen
  * `provider_notice.upsert` event carries the same enum on the same lines.
@@ -212,23 +187,9 @@ export const providerNoticeKindSchemaPreHarnessMessage = lazySchema(() =>
  * The notice kinds `chat.subscribe@1.7`, `@1.8` and `@1.9` ship - everything
  * before the provider-fallback attribution arms.
  *
- * `1.7` and `1.8` shipped in `host-v1.3.0` and `1.9` in the `v1.3.x` staging
- * builds, so each has a peer population, and an enum VALUE addition is the
- * growth their frozen `z.object` copies cannot absorb on their own - same as
- * `providerNoticeKindSchemaPreHarnessMessage` above. `1.10` is the only line
- * that admits any fallback attribution kind - `fallback_applied`,
- * `fallback_returned`, `fallback_return_blocked`, `fallback_wait_resumed` or
- * `fallback_settled`.
- *
- * Derived with `.extract()` off the live enum rather than re-spelled, so this
- * list can only ever name kinds the live enum still has. Note what that does
- * NOT catch: adding a value to the live enum leaves this extract compiling
- * unchanged, which is the CORRECT default (a new kind is born unreleased and
- * must stay off these lines) but means the freeze story for a new kind is a
- * decision to make, not a compile error to wait for. `fallback_settled` was
- * added under exactly that rule and deliberately left out here, and so were
- * `fallback_returned` / `fallback_return_blocked` when the three move arms were
- * split apart.
+ * As with `providerNoticeKindSchemaPreHarnessMessage`, older peers reject
+ * unknown enum values. Fallback attribution starts at 1.10.
+ * `.extract()` checks membership but silently excludes new live kinds.
  * Do NOT add new kinds.
  */
 export const providerNoticeKindSchemaPreFallback = lazySchema(() =>
@@ -540,14 +501,14 @@ export const botSendSlackPostSchema = lazySchema(() =>
 export type BotSendSlackPost = z.infer<typeof botSendSlackPostSchema>;
 
 // The channel post a bot's `traycer_reply`, `traycer_ask` or
-// `traycer_announce` call wrote (Tracy Bots T94): the conversation it went to
+// `traycer_announce` call wrote, the conversation it went to
 // (the bot's channel or the session's thread), the post's message id, and for
 // a question the request it opened. The host stamps it at
 // `tool_call.completed` from the post it committed while serving the call,
 // so the session view's card can read the post's state. Null for every other
 // tool call and for every block persisted before this field.
 //
-// A send posted in Slack instead (Slack for Tracy, S4b) carries `slack`: the
+// A send posted in Slack instead carries `slack`, the
 // Slack channel and the thread root it went under (null for an announcement
 // at the channel's top level and for a DM), so the card says where it went
 // and links nowhere - no Traycer post exists. Its `messageId` is then the
@@ -567,12 +528,11 @@ export type BotSendReceipt = z.infer<typeof botSendReceiptSchema>;
 
 // Where a cross-host `traycer_send_message` call stands. A send to an agent on
 // another host is queued through the cloud rather than delivered while the
-// call runs, and the sending host learns only of a failure (traycer#2421):
+// call runs, and the sending host learns only of a failure:
 //
 // - `queued`: sent, and no failure has been reported for it.
-// - `delivered`: written only by hosts built between the stamp's arrival and
-//   traycer#2421, from the receiving host's delivered report. Current hosts
-//   never write it, and the card reads it as `queued`.
+// - `delivered`: older hosts wrote this from a receiving host's report.
+//   The card shows no delivery note for it.
 // - `expired`: it waited past the delivery window and was dropped unread.
 // - `failed`: it will not be delivered for any other terminal reason: the
 //   receiving host refused it, or that host was removed and its queue purged.
@@ -632,8 +592,7 @@ export type ToolInputDetail = z.infer<typeof toolInputDetailSchema>;
 // todo item(s) at block-build time, so the GUI's pinned-todo stack reads
 // structured items instead of re-parsing raw input (no longer persisted). The
 // status/action vocabularies mirror `RuntimeTodoStatus` / `TaskTodoAction` in
-// the host layer; re-declared here because persistence cannot import that
-// layer (the dependency runs host -> persistence).
+// the host runtime. Importing it here would create a dependency cycle.
 const taskTodoItemStatusSchema = lazySchema(() =>
   z.enum(["pending", "in_progress", "completed", "cancelled"]),
 );
@@ -2119,11 +2078,8 @@ export type PlanBlock = z.infer<typeof planBlockSchema>;
 /**
  * The stopped-reason taxonomy a typed failure payload names.
  *
- * Re-declared here rather than imported: this is the persistence layer and the
- * canonical list lives in the host layer
- * (`HOST_NOTIFICATION_STOPPED_REASONS`, `host/notifications/payloads.ts`), and
- * the dependency runs host -> persistence. Same reason `taskTodoItemStatusSchema`
- * above re-declares `RuntimeTodoStatus`. The two lists are held together at
+ * Repeat the host's `HOST_NOTIFICATION_STOPPED_REASONS` here to avoid a
+ * dependency on `host/notifications/payloads.ts`. The lists agree at
  * COMPILE time, not by review: `runtimeFailureReason()`
  * (`host/agent/gui/agent-runtime.ts`) proves host ⊆ persisted and
  * `fallbackReasonLabel()` (`host/notifications/presentation.ts`) proves
@@ -2148,16 +2104,9 @@ export const AGENT_FAILURE_REASONS = [
   "turn_start_timeout",
   "missing_terminal_event",
   "background_work_failed",
-  // EXEMPT from the rule stated directly above, and only because it ships in
-  // the SAME release as `failure` itself. The rule binds a member added to a
-  // list a released peer parses; no released peer parses this one yet. `failure`
-  // joined the error block at `chat.subscribe@1.10`, every released 1.0-1.9 line
-  // binds `errorBlockSchemaPreFallback` / `errorEventSchemaPreFallback`, and
-  // those are hand-written `z.object`s that omit `failure` outright rather than
-  // aliases over the live schema - so there is no shipped reader to hand a
-  // reason it has never heard of. Do NOT copy this exemption for the next
-  // member: once 1.10 is released, that one needs the frozen pre-image and the
-  // emission gate the rule asks for.
+  // Introduced with `failure` in chat.subscribe 1.10. Minors 1.0-1.9 bind
+  // errorBlockSchemaPreFallback / errorEventSchemaPreFallback, which omit
+  // the field. Future reasons need the freeze and emission gate above.
   "session_budget",
 ] as const;
 export const agentFailureReasonSchema = lazySchema(() =>
@@ -2199,34 +2148,12 @@ export const agentFailureSchema = lazySchema(() =>
       providerDetail: z.string().optional(),
     })
     .superRefine((failure, ctx) => {
-      // The pair is what makes the `resetsAt` bullet above true for a CONSUMER,
-      // and a consumer is already spending it: the error card reads
-      // `attempt.failure.resetsAt` straight into a clock time
-      // (`fallback-manual-rungs.tsx`) and never looks at `resetsAtSource`. That
-      // is correct only while the source is what certifies the boundary - a
-      // `resetsAt` arriving alone renders as a verified time with nothing behind
-      // it, which is exactly the gauge estimate this payload exists to keep off
-      // the wire.
+      // The card trusts resetsAt without reading its source. Require both
+      // or neither. Scope only labels a provider's window and proves no time.
       //
-      // Refused in both directions, not only the dangerous one: a
-      // `resetsAtSource` with no boundary names who verified a time that is not
-      // there, which no reader can act on either.
-      //
-      // Deliberately NOT extended to `scope`. It is documented as free text
-      // labelling the window, not as part of the boundary's proof, and the
-      // vocabulary is per provider - binding it here would hold emitters to a
-      // rule this contract has never stated.
-      //
-      // Narrowing a PERSISTED schema is normally breaking (see
-      // `src/persistence/COMPATIBILITY.md`); it is free here because nothing has
-      // shipped. `failure` joined the error block for `chat.subscribe@1.10`, and
-      // every released `1.0`-`1.9` line binds `errorBlockSchemaPreFallback` /
-      // `errorEventSchemaPreFallback` instead, so no shipped peer reaches this
-      // schema and no released host has ever written the key to disk. The frozen
-      // JSON-Schema surfaces do not move either - a Zod refinement has no
-      // JSON-Schema form, which is why `providerNoticeMetadataSchema`'s own
-      // `superRefine` leaves no trace in `epic-schema-surface.ts`. After a
-      // release pins the record, the same edit needs a new major.
+      // This Zod refinement does not appear in the generated JSON Schema.
+      // Narrowing a released persisted record still requires a new major
+      // (COMPATIBILITY.md).
       if (
         (failure.resetsAt === undefined) ===
         (failure.resetsAtSource === undefined)
@@ -2342,8 +2269,8 @@ export type AutonomousResumeConversationImage = z.infer<
   typeof autonomousResumeConversationImageSchema
 >;
 
-// The member's message a bot conversation delivery carried (Tracy Bots
-// T159): the row as its conversation stores it (`conversationId` is the
+// The member's message a bot conversation delivery carried, as stored
+// in its conversation (`conversationId` is the
 // channel for a post and a thread's own record for a message in the thread),
 // the request it opened, and who wrote it when - so a reader whose
 // conversation row is gone still says who wrote and when.
@@ -2451,7 +2378,7 @@ export const autonomousResumeTriggerSchema = lazySchema(() =>
       .nullable()
       .default(null),
     // The member's message a bot conversation delivery carried into the
-    // session (Tracy Bots T159), so a reader of the session can show the
+    // session, so a reader of the session can show the
     // message that prompted the turn. A defaulted key, for the reason `mcp`
     // and `managedCommand` are. `null` for every other trigger, for a
     // delivery that carried no member's message (a thread's resume
@@ -2923,10 +2850,8 @@ function splitWakeTriggers<Trigger extends AutonomousResumeTriggerPreShellHost>(
   };
 }
 
-// Total over every shape ever persisted: a pre-`wakeTriggers` block (absent
-// key) and an already-domain-shaped block are both returned unchanged - the
-// function itself tolerates the missing key rather than relying on a schema
-// parse the raw storage path never runs.
+// Raw storage skips schema parsing. Keep the trigger array when wakeTriggers
+// is absent or empty, and normalize missing deliveryPlacement to null.
 export function decodeAutonomousResumeBlock(
   stored: RawStoredAutonomousResumeBlock,
 ): AutonomousResumeBlock {
@@ -3774,10 +3699,8 @@ export const contentBlockSchemaPreReasonix = lazySchema(() =>
 // `interview` swapped for its pre-settlement freeze so those lines never
 // observe canonical interview settlement or answer selection evidence, and
 // `text`/`plan`/`steer` swapped for their pre-Reasonix freezes so they never
-// observe a harness id their enum cannot decode. The name records the FIRST
-// freeze only - see the stacked comments on each swapped member. Every other
-// member reuses the live sub-schema (same convention as
-// `messageSchemaPreInReplyTo`).
+// observe a harness id their enum cannot decode. The name records only the
+// first freeze. Freeze any live member here before extending it.
 export const contentBlockSchemaPreImage = lazySchema(() =>
   z.discriminatedUnion("type", [
     textBlockSchemaPreReasonix,
@@ -3806,8 +3729,7 @@ export const contentBlockSchemaPreImage = lazySchema(() =>
 // it was shipped with. `text`/`plan`/`steer` additionally take their
 // pre-Reasonix freezes: `1.6` is released with a nineteen-id harness enum, so
 // it cannot observe a Reasonix id either. Bound to `@1.6` via
-// `messageSchemaPreSettlement` / `chatSchemaV16`. Every other member reuses
-// the live sub-schema.
+// `messageSchemaPreSettlement` / `chatSchemaV16`.
 export const contentBlockSchemaPreSettlement = lazySchema(() =>
   z.discriminatedUnion("type", [
     textBlockSchemaPreReasonix,
@@ -3903,9 +3825,8 @@ export const contentBlockSchemaPreFallback = lazySchema(() =>
 // `1.10` ships the full live vocabulary of its day - provider fallback
 // included - and holds back exactly one thing `1.11` added: the host a resume
 // trigger's shell runs on (`autonomousResumeTriggerSchemaPreShellHost`, bound
-// through `autonomousResumeBlockSchemaPreShellHost`). Every other member binds
-// its live schema, so a field added to one of them later reaches this line
-// too: freeze the member here before adding it.
+// through `autonomousResumeBlockSchemaPreShellHost`). Freeze any live
+// member here before extending it.
 export const contentBlockSchemaPreShellHost = lazySchema(() =>
   z.discriminatedUnion("type", [
     textBlockSchemaPreBrowser,

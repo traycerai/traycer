@@ -32,7 +32,7 @@ import {
 } from "@/stores/replica-memory/memory-telemetry";
 import { readProcessMemoryRuntime } from "@/stores/replica-memory/process-memory-accountant";
 import { getLogLevelsBridge } from "@/lib/desktop-log-levels";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { runnerMutationKeys } from "@/lib/query-keys/runner-mutation-keys";
 import { toastFromRunnerError } from "@/lib/runner-error-toast";
 import { resolveDesktopSupportBridge } from "@/lib/windows/desktop-capabilities";
@@ -49,11 +49,7 @@ const PANEL_DESCRIPTION =
  *
  * Everything here describes this desktop window: its own log verbosity, its own
  * log file, its own heap. None of it varies with the sidebar's host picker, and
- * that is the whole reason this page exists. All three used to render on the
- * host-scoped Diagnostics page, which meant a person with four hosts saw four
- * copies of one App log level select, four Capture heap snapshot buttons and
- * four Desktop Log entries — each pair of them writing the same single value,
- * and none of them belonging to the host named at the top of the screen.
+ * that is the whole reason this page exists.
  *
  * The rule the sidebar encodes is "if it varies by host it sits under the
  * picker" (see `settings-sections.ts`). These three never did.
@@ -63,13 +59,13 @@ const PANEL_DESCRIPTION =
  * capability question is which desktop bridges this shell actually has, asked
  * once per bridge, so a shell missing one still gets the others.
  *
- * The installed mobile app has none of them. Its offered list drops the
- * section (`MOBILE_APP_OMITTED_SECTION_IDS`); this route does not redirect, so
- * a direct link still lands here. With nothing to do, that landing is one
- * sentence and no cards. A bridge that does exist still draws its group, and
- * the groups it lacks stay off the page. Desktop and a browser keep every
- * group, including the "only on the desktop app" line, because those shells
- * still offer the page and its search anchors have to land on a card.
+ * The installed mobile app and the website have none of them. Their offered
+ * lists drop the section (`visibleSettingsSections`); this route does not
+ * redirect, so a direct link still lands here. With nothing to do, that
+ * landing is one sentence and no cards. A bridge that does exist still draws
+ * its group, and the groups it lacks stay off the page. Desktop keeps every
+ * group, including the "only on the desktop app" line, because it still offers
+ * the page and its search anchors have to land on a card.
  */
 export function AppDiagnosticsSettingsPanel(): ReactNode {
   const compact = useSettingsDensity() === "compact";
@@ -89,14 +85,14 @@ export function AppDiagnosticsSettingsPanel(): ReactNode {
   const memoryAvailable =
     getDesktopHeapSnapshotBridge() !== null ||
     getDesktopJsHeapBridge() !== null;
-  const nativeShell = isMobileApp();
-  // Desktop and the browser still draw a group whose bridge is missing, so
-  // search can land on it. The native shell draws only a group it can act on.
-  const showLogDetail = !nativeShell || levelsAvailable;
-  const showMemory = !nativeShell || memoryAvailable;
-  const showRecentLogs = !nativeShell || support !== null;
+  const sectionWithheld = isMobileApp() || isWebApp();
+  // Desktop still draws a group whose bridge is missing, so search can land on
+  // it. A shell that does not list the page draws only a group it can act on.
+  const showLogDetail = !sectionWithheld || levelsAvailable;
+  const showMemory = !sectionWithheld || memoryAvailable;
+  const showRecentLogs = !sectionWithheld || support !== null;
 
-  if (nativeShell && !showLogDetail && !showMemory && !showRecentLogs) {
+  if (sectionWithheld && !showLogDetail && !showMemory && !showRecentLogs) {
     return (
       <SettingsPanelShell
         title="Diagnostics"

@@ -1,11 +1,7 @@
 import type { ReactNode } from "react";
 
-/**
- * The plain elements an `ImportLoginsFlow` step's chrome renders as on a
- * surface with no dialog: a heading, a paragraph and a right-aligned row.
- * Assembled into a frame by `PLAIN_IMPORT_LOGINS_FRAME`; this file exports
- * components only (fast refresh).
- */
+// Keep exports component-only for Fast Refresh. PLAIN_IMPORT_LOGINS_FRAME
+// assembles these elements for surfaces without a dialog.
 
 export function PlainImportLoginsHeader(props: {
   readonly children: ReactNode;

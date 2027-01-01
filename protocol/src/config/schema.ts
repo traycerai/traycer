@@ -63,9 +63,7 @@ export type LogsConfig = z.infer<typeof logsConfigSchema>;
  * The `browser` block in `~/.traycer/cli/config.json`: the machine-user-global
  * switch for whether agents may drive the in-app browser. Defaults to `true` -
  * the capability existed before the switch did, so an install that has never
- * touched Settings keeps the behaviour it already had. Additive and
- * `.default()`-ed like every other block, so older config files keep validating
- * without a `CLI_CONFIG_VERSION` bump.
+ * touched Settings keeps the behaviour it already had.
  */
 export const browserConfigSchema = lazySchema(() =>
   z
@@ -110,9 +108,7 @@ export type AgentWorktreeCreatePolicy =
  * The `worktrees` block in `~/.traycer/cli/config.json`: the
  * machine-user-global policy for worktrees agents create. Defaults to `allow` -
  * agents could create worktrees before the policy existed, so an install that
- * has never touched Settings keeps that behaviour. Additive and `.default()`-ed
- * like every other block, so older config files keep validating without a
- * `CLI_CONFIG_VERSION` bump.
+ * has never touched Settings keeps that behaviour.
  */
 export const worktreesConfigSchema = lazySchema(() =>
   z
@@ -161,10 +157,9 @@ export type VisualizationConfig = z.infer<
  * Terminal interface (`./session-name-template`). Read at the launch that
  * creates the session, so a change applies to sessions started after it.
  *
- * Read and written on its own, never through `cliConfigSchema`, for the same
- * reason the `visualization` block is: the top level of that schema is
- * passthrough, so the block survives every other writer, and an unrelated
- * defect elsewhere in the document cannot decide the name.
+ * The synchronous launch reader isolates naming from unrelated schema
+ * errors. Settings reads and writes use the full config, whose top-level
+ * passthrough preserves this block.
  */
 export const sessionNamesOnlyConfigSchema = lazySchema(() =>
   z.object({
@@ -208,10 +203,8 @@ export type AgentFeedbackConfig = z.infer<
  * repository folder is used, a missing folder is detached - instead of refused.
  * On when absent; off when it holds anything but a boolean.
  *
- * Its own top-level block, not a key of `worktrees`, for the reason
- * `agentFeedback` is: the value that must survive is the user's `false`, and an
- * older binary strips an unknown key inside `worktrees` on its next write. The
- * top level of `cliConfigSchema` is passthrough, so this block survives.
+ * Keep this at the top level like `agentFeedback`. Older writers would
+ * strip a nested `false` inside `worktrees` and re-enable recovery.
  */
 export const worktreeRecoveryOnlyConfigSchema = lazySchema(() =>
   z.object({
@@ -234,10 +227,9 @@ export type WorktreeRecoveryConfig = z.infer<
  * block existed, and turning it on installs software and grants agents the
  * device, so an absent block must never read as on.
  *
- * Read and written on its own, never through `cliConfigSchema`, for the same
- * reason the `visualization` block is: the top level of that schema is
- * passthrough, so the block survives every other writer, and an unrelated
- * defect elsewhere in the document cannot decide this gate.
+ * The synchronous simulator gate validates this block in isolation.
+ * Settings reads and writes use the full config, whose top-level
+ * passthrough preserves this block.
  */
 export const SIMULATOR_CONFIG_DEFAULT = {
   enabled: false,
@@ -298,13 +290,11 @@ export function clampCatalogProbeTimeoutSeconds(seconds: number): number {
 /**
  * The `catalog` block in `~/.traycer/cli/config.json`: how long the host waits
  * for a provider to list its models or commands - the value every provider
- * shares unless it has its own in `catalogOverrides`. Additive and
- * `.default()`-ed like every other block, so older config files keep
- * validating without a `CLI_CONFIG_VERSION` bump. Any positive whole number
- * parses; the range is applied by `clampCatalogProbeTimeoutSeconds` on read
- * and enforced by the host on write.
+ * shares unless it has its own in `catalogOverrides`. The schema requires
+ * a positive integer. `clampCatalogProbeTimeoutSeconds` applies the range
+ * on read, and the host enforces it on write.
  *
- * Frozen at the shape traycer#2450 shipped. A binary built at that schema
+ * Keep this shape fixed. An older writer that recognizes this schema
  * knows this block, so it STRIPS any key added inside it on its next write;
  * per-provider values therefore live in their own top-level block, which the
  * file's top-level passthrough carries through that binary's writes.
@@ -328,7 +318,7 @@ export type CatalogConfig = z.infer<typeof catalogConfigSchema>;
  * off. A provider without an entry follows `catalog.probeTimeoutSeconds`.
  *
  * A TOP-LEVEL block, not a key inside `catalog`, so that a binary which knows
- * `catalog` but not this block (traycer#2450) preserves it on a
+ * `catalog` but not this block preserves it on a
  * read-modify-write instead of stripping it. Keys are open strings, not the
  * harness enum, for the same reason: a key a newer binary wrote must not fail
  * an older one's read. Values are clamped on read like the shared value.
@@ -443,8 +433,7 @@ export type FeatureSettings = z.infer<typeof featureSettingsSchema>;
  * created by adding a program or by the first flag edit on the selected shell,
  * and persists until removed - so it is both the "remembered" half of the
  * picker's list (detection finds the rest) and where a shell's custom flags
- * live. Additive and `.default([])`-ed, so config files written before the
- * feature keep validating without a version bump.
+ * live. Older files without entries default to an empty list.
  *
  * `args` stores DEVIATIONS ONLY: `null` means "no flag deviation - resolution
  * uses `defaultShellArgs(path)`". Presence (an entry exists) and flag-deviation
@@ -472,8 +461,8 @@ export const cliConfigSchema = lazySchema(() =>
     .object({
       version: z.literal(CLI_CONFIG_VERSION),
       // Each section defaults so a partial file (e.g. only `shell.path` set, or
-      // `envOverrides` absent) still reads - restoring the tolerance the previous
-      // hand-rolled reader had. Defaults fill ONLY missing/`undefined` fields;
+      // `envOverrides` absent) still reads without a version bump.
+      // Defaults fill only missing or undefined fields and
       // a present-but-wrong-typed value (e.g. `path: 5`) is still rejected, so
       // genuine corruption is still surfaced.
       shell: z

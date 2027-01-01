@@ -40,7 +40,10 @@ import {
   endDraftMirrorWrites,
   mirroredDraftWriteSignal,
 } from "./draft-mirror-write-lifetime";
-import { landingAuthoredDigest } from "./landing-authored-digest";
+import {
+  landingAuthoredDigest,
+  landingWriteSettings,
+} from "./landing-authored-digest";
 import {
   closingDraftCopyId,
   landingDraftContentFingerprint,
@@ -149,6 +152,7 @@ import {
   landingDocumentWorkspace,
   landingDraftHasUnsyncedEdit,
   landingDraftIsDirty,
+  landingDraftRememberOwn,
   landingDraftRememberSynced,
   landingDraftsUseDesktopProjection,
   landingDraftOpenHere,
@@ -176,7 +180,9 @@ import {
   composerDraftRememberSynced,
   composerDraftsRememberSynced,
   composerDraftRowIsForeign,
+  catchUpWithStoredComposerDraft,
   composerDraftWriteIsRetired,
+  composerAuthorElsewhere,
   dispatchComposerDelete,
   dropComposerAbsentFromList,
   findComposerDraftAddressByDraftId,
@@ -185,6 +191,7 @@ import {
   submittedDraftReceiptsForHost,
   admittedComposerDraftId,
   readComposerDraftSnapshot,
+  composerEditGoesOnFrom,
   reconcileComposerDraft,
   renumberComposerDraft,
   useComposerDraftStore,
@@ -317,6 +324,24 @@ export function readSessionEpoch(): number {
  */
 export function hasDraftMirrorSession(hostId: string): boolean {
   return sessions.has(hostId);
+}
+
+const saveFailingListeners = new Set<() => void>();
+
+/** Whether `hostId` saves the draft: false too while its saves keep failing. */
+export function draftMirrorTakes(hostId: string, draftId: string): boolean {
+  const entry = sessions.get(hostId);
+  return entry !== undefined && !entry.session.failsToSave(draftId);
+}
+
+/** Hears a computer stop taking a draft, see {@link draftMirrorTakes}. */
+export function subscribeDraftSavesFailing(listener: () => void): () => void {
+  saveFailingListeners.add(listener);
+  stoppedSessionListeners.add(listener);
+  return () => {
+    saveFailingListeners.delete(listener);
+    stoppedSessionListeners.delete(listener);
+  };
 }
 
 export function listedDeleteWitness(
@@ -665,15 +690,10 @@ async function convertStashDocument(
   // installed before it would be dropped while the converted map recorded it
   // as done.
   //
-  // WAITING rather than bailing, because nothing inside this session asks
-  // again. The mirror mount can acquire its host session before the async
-  // per-window projection marks landing drafts ready, and a `drafts.list`
-  // replays only on reconnect; the cloud path is worse, because
-  // `use-cloud-drafts-ingest` marks the head ingested BEFORE the apply and
-  // only an unmount or a thrown error releases that key - an abandoned apply
-  // is neither. So a stash row that arrived a moment early stayed invisible
-  // until the app restarted. This is the same bounded ~10s poll the local
-  // database migration already waits on.
+  // The mirror can start before the per-window projection is ready. Readiness
+  // alone does not trigger another drafts.list, so waiting avoids relying on
+  // a later refresh or reconnect. Share the local database migration's bounded
+  // readiness poll (40 attempts, 250ms apart, about 10s in all).
   if (!(await landingDraftsAreReady())) return false;
   // Re-proved after that wait. It is an await like any other, and the owner
   // check above is now the stale side of it: a sign-out or a user switch
@@ -1115,6 +1135,8 @@ const sink: DraftMirrorSink = {
     applyInterviewHostDelete(draftId);
     applyNewChatHostDelete(draftId);
   },
+  catchUpWithStored: catchUpWithStoredComposerDraft,
+  authorElsewhere: composerAuthorElsewhere,
   collectDirtyWrites(hostId) {
     return Promise.resolve(collectAllDirtyWrites(hostId));
   },
@@ -1124,6 +1146,10 @@ const sink: DraftMirrorSink = {
         [{ ...sync, confirmedOwn: true }],
         new Map(),
       );
+  },
+  composerEditGoesOnFrom,
+  rememberOwnLanding(draftId, ownerHostId) {
+    landingDraftRememberOwn(draftId, ownerHostId);
   },
   rememberSynced(draftId, hostRevision, collectedGeneration, ownerHostId) {
     rememberDraftSynced({
@@ -1603,8 +1629,8 @@ class ComposerListingInstalls {
               currentDraftBlobOwnerId() !== row.sessionOwner
             )
               return row.settle(false);
-            if (!saved)
-              return row.fail(new Error("Could not persist composer draft"));
+            // Its journal tries the save again, not another listing.
+            if (!saved) return row.settle(false);
             installed();
           })
           .catch(row.fail);
@@ -1808,11 +1834,10 @@ function applyWasAbandoned(
 /**
  * Pull this document's blobs into the local partition before it is applied.
  *
- * Extracted from `applyHostDocument` to keep it under the complexity ceiling,
- * and the three outcomes are its whole contract: `"abandoned"` when a newer
- * apply or an identity change has made this one moot, `"ingested"` when a stash
- * document was fully handled here, and `"continue"` when the caller should go
- * on applying.
+ * Return `"abandoned"` for a superseded apply, an identity change, or a
+ * stash conversion that installed nothing. `"ingested"` means conversion
+ * handled the stash. For `"continue"`, the caller still needs to apply
+ * the document.
  */
 async function prefetchDocumentBlobs(
   document: DraftDocument,
@@ -1929,8 +1954,8 @@ export async function settleLandingAppliesForTests(): Promise<void> {
 /**
  * @returns whether a row actually took this document, and therefore whether
  * its hashes are now ROOTED. Every abandonment path answers `false`: a retired
- * draft, a pending submitted delete, a newer apply, an identity change, and -
- * since the revision fences landed - an older revision the store refuses.
+ * draft, a pending submitted delete, a newer apply, an identity change, or an
+ * older revision the store refuses.
  *
  * Callers that write bytes on the strength of this apply need that answer.
  * `LandingImageRestore.putAtHash` seeds a session entry which is itself a GC root, so
@@ -2026,12 +2051,9 @@ function dispatchAppliedHostDocument(
     return applyInterviewHostDocumentForOwner(document, sessionOwner);
   }
   if (document.kind === "landing") {
-    // A listing can establish a different numbering line. A stream in
-    // an already bound store continues that listing's line.
-    const incoming =
-      context.keepLandingView || queue !== null
-        ? { ...document, mirrorStoreId: context.storeId }
-        : document;
+    // A returned source can reappear in either a listing or a stream.
+    // Compare its revision only against the store that numbered it.
+    const incoming = { ...document, mirrorStoreId: context.storeId };
     if (context.keepLandingView)
       return context.keepLandingView(
         () => stillCurrent() && applyLandingViewConflict(incoming),
@@ -2544,7 +2566,7 @@ function landingComposerWrite(hostId: string, draft: LandingDraftTab) {
     lastTouchedAt: draft.lastTouchedAt,
     content: draft.content,
     selection: draft.selection,
-    runSettings: draft.settings,
+    runSettings: landingWriteSettings(draft),
     workspace: landingDocumentWorkspace(draft),
     closed,
     supersedes: draft.supersedes,
@@ -2689,11 +2711,9 @@ function collectAllDirtyWrites(hostId: string): readonly DraftDirtyWrite[] {
     const boundTo = newChatHostByEpicId.get(epicId);
     if ((boundTo ?? patch.ownerHostId) !== hostId) continue;
     if (patch.draftId === null) continue;
-    // The host a write is sent to owns the row. Nothing else records it on
-    // this plane - the upsert path only calls `rememberSynced`, never an
-    // `applyUpsert` - so without this a modal that published normally kept
-    // `ownerHostId: null`, and the drafts list lost the row the moment the
-    // epic was unbound and the `newChatBoundHostId` fallback went with it.
+    // The modal save calls `rememberSynced` without applying the row.
+    // Record the write host as owner so the draft stays listed when
+    // unbinding removes the `newChatBoundHostId` fallback.
     useNewConversationModalStore
       .getState()
       .setNewChatOwnerHostId(epicId, hostId);
@@ -3257,6 +3277,9 @@ function buildDraftMirrorSession(
         notifyStoppedSessionListeners();
       }
     },
+    onSaveFailing: () => {
+      for (const listener of saveFailingListeners) listener();
+    },
   });
   return session;
 }
@@ -3751,9 +3774,8 @@ export async function ingestCloudDraftSummary(
   // chat-composer draft
   // overwrites the row for a chat that lives on THAT host - flipping the
   // owning host's own live draft to `origin: "replica"`, which would make
-  // the chat composer fork it on the next keystroke. Every tile mount
-  // re-ran this. Settled for this head: the decision is about the KIND, so
-  // nothing a later mount could read would change it.
+  // the chat composer fork it on the next keystroke. Settle this head because
+  // a later mount cannot change its kind.
   if (draftKindIsHostBound(input.document.kind)) {
     settleCloudDraftHead(input.summary, SETTLED_WITHOUT_MIRROR);
     return;
@@ -3772,17 +3794,12 @@ export async function ingestCloudDraftSummary(
     sessionOwner: summaryOwner,
   });
   if (!desktopReadMaySettle()) return;
-  // What the guard remembers about this head. An installed landing head is
-  // remembered WITH its mirror's id, so the record ends when that mirror
-  // leaves the store. An installed new-chat or stash document has no mirror
-  // the store can vouch for and is settled for this renderer: a patch the
-  // user discards locally comes back on the next head, not the next mount
-  // (stash already worked this way, `retiredStashIdsThisSession`). A landing
-  // head refused because its id is RETIRED here is settled too (a landing
-  // pending delete is such a retirement receipt). Every other refusal - a
-  // newer apply or a dirty local row
-  // - is about this moment, not this head, so the record is released and
-  // the next mount asks again, as it always did.
+  // Remember an installed landing head while its mirror stays in the store.
+  // New-chat and stash heads have no mirror. Remounting alone should not
+  // restore a discarded patch, but a later publication can be read again.
+  // Settle retired landing IDs too, including pending deletes. Release
+  // other refusals so a later mount can retry if a newer apply or a dirty
+  // local row blocked installation.
   if (installed) {
     settleCloudDraftHead(input.summary, installedHeadSettlement(input));
   } else if (
@@ -3814,9 +3831,9 @@ export async function ingestCloudDraftSummary(
  * The transfer verifies each digest. An unrooted stash hash stays ephemeral
  * until conversion admits it through the landing image budget.
  *
- * Answers an EMPTY map for every failure, including a fetch that raises: the
- * caller applies the document either way, and a stash entry whose images are
- * missing is the behaviour this replaces, not a new one.
+ * Return null for no requested hashes, no client, a different owner or
+ * an initial fetch that throws. Later misses can leave a partial or empty
+ * map. The caller can still apply the document without images.
  */
 async function recoverCloudStashImages(input: {
   readonly hostId: string;
@@ -4060,8 +4077,8 @@ export function cloudDraftHeadKey(summary: CloudChatSummary): string {
  * reading it now, or this renderer has settled it. A head settled with a
  * mirror id answers true only while that mirror is still in the landing
  * store; a mirror removed by any road ends the record, and the next mount
- * reads the head again. A record for a DIFFERENT head of the same row is not
- * this head's and answers false.
+ * reads the head again. A different digest counts as settled only if the
+ * listing predates the record.
  */
 export function cloudDraftHeadSettled(summary: CloudChatSummary): boolean {
   const key = cloudDraftIdentityKey(summary);
@@ -4315,10 +4332,8 @@ export function subscribeCloudDraftHeadAbandoned(
 /**
  * A mount on `hostId` skipped this head: register that host's requester as a
  * source for the head's images, once per host, if its mirror session is
- * mounted. Before the coordinator held the record, that mount's own ingest
- * did this; a window whose only mounted session is on another host than the
- * one that ingested the head would otherwise have no live source for those
- * images once the ingesting host's session is released. A head still being
+ * mounted. Otherwise a window with only another host mounted loses its live
+ * image source when the ingesting host's session ends. A head still being
  * read keeps the host on its record and registers it when the read settles:
  * nothing calls this again for that mount until its next directory
  * delivery, and the ingesting mount can be gone by then.
@@ -4420,11 +4435,9 @@ export function releaseCloudDraftHeadRead(summary: CloudChatSummary): void {
 }
 
 /**
- * The read answered a settled refusal - unpublished, corrupt, needs a newer
- * app, the wrong owner - which is terminal for THIS head: a head that later
- * publishes arrives under a new `headSha256`. Without this record the row
- * was resolved again on every mount, forever, which for an app older than the
- * heads it is shown was the whole fan-out over again.
+ * Remember an unpublished or corrupt head, or one requiring a newer app,
+ * across mounts. Recheck the same digest if both timestamps show a later
+ * publication. Ambiguous ownership stays retryable.
  */
 export function settleCloudDraftHeadWithoutApply(
   summary: CloudChatSummary,

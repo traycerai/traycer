@@ -79,6 +79,7 @@ const PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -159,17 +160,7 @@ function controllerFor(
   };
 }
 
-/**
- * Moves the app-wide pointer - which is what "switching hosts" IS since P4.2
- * deleted the active slot.
- *
- * These cases used to drive `hostClient.bind(entry)` on one client instance,
- * because the slot's change event was the switch. There is no slot now: the
- * selection authority names the effective host, the readiness controller
- * resolves a requester from that id, and a switch is this store moving. The
- * assertions are unchanged - what a switch means changed, not what the app
- * must do across one.
- */
+// Move the effective host in the selection authority store.
 function setEffectiveHost(hostId: string): void {
   useSelectionAuthorityStore.getState().applyKernelSnapshot({
     attached: true,
@@ -209,18 +200,12 @@ function buildHostClient(): HostClient<HostRpcRegistry> {
 }
 
 interface SwitchHarness {
-  readonly hostClient: HostClient<HostRpcRegistry>;
   readonly setReadiness: (
     readiness: SurfaceReadiness,
     presentation: DefaultHostReadinessPresentation,
   ) => void;
 }
 
-/**
- * Mounts the gate under a real HostClient so a genuine `host-bound` switch and
- * the cold-start latch are exercised together - the acceptance line "switching
- * hosts keeps the app mounted" for both directions.
- */
 function mountSwitchSurface(
   initialReadiness: SurfaceReadiness,
   presentation: DefaultHostReadinessPresentation,
@@ -270,7 +255,6 @@ function mountSwitchSurface(
 
   const view = render(tree(readiness, currentPresentation));
   return {
-    hostClient,
     setReadiness: (next, nextPresentation) => {
       if (next.kind === "ready") hasBeenReady = true;
       readiness = next;
@@ -295,23 +279,8 @@ afterEach(() => {
   useSelectionAuthorityStore.getState().reset();
 });
 
-/**
- * TITLES CORRECTED TO WHAT THIS SUITE MEASURES.
- *
- * It was called "switching hosts keeps the app mounted", and it does not
- * measure that: the harness supplies `HostReadinessControllerContext` from a
- * hand-made `controllerFor(...)`, so the controller that would read the host
- * never mounts and a host move has no path to the subject. Neutering the move
- * entirely leaves both cases passing - and that was equally true BEFORE the
- * migration, measured by neutering the pre-P4.2 `bind()` drives on the same
- * file at HEAD. Inherited vacuity, not introduced.
- *
- * What it does measure is worth keeping: the gate does not remount the app
- * when its readiness CONTEXT changes. The acceptance line "the app stays
- * mounted across a host switch" is carried by no case here and is recorded as
- * an open residual - a title is a claim, and a false one left standing green
- * is how the next reader inherits a hole.
- */
+// This harness supplies readiness context directly. The real controller
+// and host switch are exercised in app-stays-mounted-across-host-switch.
 describe("the ready gate does not remount the app when readiness context changes", () => {
   it("ready→ready under a pointer move keeps the app mounted and narrates nothing at window scope", async () => {
     // Local → remote never produces a non-ready readiness kind (remote targets

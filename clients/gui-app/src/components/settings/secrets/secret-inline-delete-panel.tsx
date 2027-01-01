@@ -24,9 +24,8 @@ interface SecretInlineDeletePanelProps {
 }
 
 /**
- * Remove, inside the key's own row: what it costs on the left, Cancel and
- * Remove bottom right, or Close alone once the answer was final. Its menu
- * entry hands focus to Cancel; Escape discards.
+ * The row menu sends focus to Cancel on entry, or Close for a final result.
+ * Escape cancels unless removal is pending.
  */
 export function SecretInlineDeletePanel(
   props: SecretInlineDeletePanelProps,

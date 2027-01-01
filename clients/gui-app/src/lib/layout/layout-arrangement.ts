@@ -1,3 +1,4 @@
+import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import { rateLimitCapableProviderIdSchema } from "@traycer/protocol/host/rate-limit";
 import { CONTEXT_USAGE_ROW_KEYS } from "@/lib/context-usage-rows";
 import type { ContextBreakdownField } from "@/lib/layout/layout-values";
@@ -24,22 +25,13 @@ import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 import { providerOrderRank } from "@/lib/provider-ordering";
 
 /**
- * Where every region LIVES: order, side and host, and the per-provider picks
- * that are a choice about what is read rather than about how much of it shows.
- *
- * The counterpart of `layout-values.ts`, and the reason a preset cannot move
- * anything: nothing in this file is reachable from a `LayoutValues`, so a
- * density is density by construction (L-20).
- *
- * The shape, the shipped defaults, the accessors and the writers only. The
- * invariants an arrangement is held to and the read of a stored one are in
- * `arrangement-persist.ts`; the rail's own shape is `rail.ts`.
+ * Order, side, host and provider picks stay outside LayoutValues so density
+ * presets cannot move regions. See arrangement-persist.ts for validation and
+ * storage reads and rail.ts for rail structure.
  */
 
-/** Which of the two bars hosts a reading that can live in either (L-156). */
 export type BarHost = "status-bar" | "header";
 
-/** Which end of its surface an edge-anchored region sits at. */
 export type EdgeSide = "left" | "right";
 
 /**
@@ -101,13 +93,11 @@ export const BAR_REGION_IDS: ReadonlyArray<BarRegionId> = [
   "resourceMonitor",
 ];
 
-/** Where one of the two readings draws: a bar, and an end of it. */
 export interface BarPlacement {
   readonly host: BarHost;
   readonly side: EdgeSide;
 }
 
-/** Every list a drag can reorder. */
 export type OrderGroupId =
   | "dock"
   | "toolbarLeft"
@@ -124,18 +114,9 @@ export const ORDER_GROUP_IDS: ReadonlyArray<OrderGroupId> = [
 ];
 
 /**
- * The order groups a CANVAS drag can reorder: the ones whose every member
- * draws its own element beside its siblings, which is what there is to pick up.
- *
- * The rail is one of them since L-115 (which supersedes L-68 and L-82 and
- * restores L-25): its icon column is the cluster, and every divider in
- * `arrangement.rail` is drawn as a real element there, so a drop between two
- * icons names the two entries it landed between and the boundary a panel
- * crossed is unambiguous.
- *
- * `usageProviders` is still the inspector list's alone: it is a list of
- * segments inside ONE region, so its members carry no identity of their own on
- * the canvas to place by.
+ * Canvas drag needs a distinct element per member. Rail dividers have elements,
+ * so drops name an unambiguous boundary. usageProviders segments share a single
+ * region and are reordered only in the inspector.
  */
 export type CanvasOrderGroupId =
   | "dock"
@@ -197,12 +178,7 @@ export type StatusBarShownProfiles = Readonly<
  * The task menu's actions that can also show as buttons beside the task's
  * title, in the menu's order, which is the order the buttons draw in.
  */
-export const TASK_TITLE_ACTION_IDS = [
-  "dashboard",
-  "botsDepth",
-  "workerOffice",
-  "cleanUpWorktrees",
-] as const;
+export const TASK_TITLE_ACTION_IDS = ["dashboard", "cleanUpWorktrees"] as const;
 
 export type TaskTitleActionId = (typeof TASK_TITLE_ACTION_IDS)[number];
 
@@ -216,11 +192,8 @@ export interface LayoutArrangement {
   readonly providerLimits: StatusBarProviderLimits;
   readonly shownProfiles: StatusBarShownProfiles;
   /**
-   * The two readings' four picks, two per region: which bar, and which end of
-   * it (L-156). They are four independent fields rather than one shared
-   * placement because moving one reading must never move the other - which is
-   * what a single `usageHost` did, taking the resource monitor with it and
-   * removing the strip underneath both.
+   * Keep the bar and side independent for each reading so moving one never
+   * moves the other.
    */
   readonly usageHost: BarHost;
   readonly usageSide: EdgeSide;
@@ -274,6 +247,10 @@ export interface LayoutArrangement {
    * Shipped off: a new task opens with its sidebar expanded.
    */
   readonly sidebarStartCollapsed: boolean;
+  /** Default worker visibility for a tab without a menu choice. */
+  readonly showWorkers: boolean;
+  /** Ordering for tasks without a saved ordering choice. */
+  readonly botsOrdering: BotsOrdering;
   /**
    * The menu actions shown as buttons beside the task's title, always in the
    * menu's order. Arrangement rather than a value, so a preset leaves it alone.
@@ -281,7 +258,6 @@ export interface LayoutArrangement {
   readonly taskTitleActions: ReadonlyArray<TaskTitleActionId>;
   /** What a task's row lists in the side tab list; ignored while the tabs are at the top. */
   readonly sideTabView: SideTabView;
-  /** Tab overflow: scroll the tabs, or shrink them to fit. */
   readonly taskTabLayout: TaskTabLayout;
   /**
    * Which unread messages stand out. Arrangement rather than a value: it says
@@ -319,13 +295,13 @@ export const USAGE_PROVIDER_IDS: ReadonlyArray<RateLimitProviderId> =
  * the joined frame is Todo, then the three rows that were reorderable before
  * L-142 made all of them so. A default is what a user who never opens the
  * editor sees, so it has to be today's frame rather than the order the rows
- * happened to be added in. The Message queue is not in it: it is not a dock
- * member, and always sits below every row, directly on the composer (G1-G2).
+ * happened to be added in. The Message queue is not in it: its place is fixed,
+ * ahead of the dock's other chips or, as a full row, directly on the composer.
  *
  * `mergeOrder` reads this as the canonical sequence. Todo has no canonical
  * predecessor, so a dock order written before it existed rehydrates with it
- * at the FRONT, and a stored `queue` from before G1-G2 is an id this build
- * does not know and is dropped. Sandboxes CLOSES the list, so a dock order
+ * at the FRONT, and a stored `queue` is an id this order does not hold and is
+ * dropped. Sandboxes CLOSES the list, so a dock order
  * written before it existed rehydrates with it directly after Background,
  * wherever Background was put. A Codex chat's Goal follows Todo, so it
  * rehydrates directly after Todo, wherever Todo was put.
@@ -369,10 +345,8 @@ export const DEFAULT_TOOLBAR_RIGHT: ReadonlyArray<ToolbarRegionId> = [
  * Which canvas order group a region's element belongs to, or `null` for a
  * region the canvas cannot reorder.
  *
- * Membership is a MODEL fact rather than a registry one, and it is static:
- * `normalizeArrangement` puts a toolbar region found in the wrong cluster back
- * where it belongs, so a dock region is one because its id is a
- * `DockRegionId`, and the default lists are where that is written down.
+ * Use the default lists for a stable canvas group even when a toolbar
+ * region moves to the other side. Only model is pinned to the right.
  *
  * It lives here rather than being read off the region registry's own
  * `position-order` row for a second reason, which is load order:
@@ -423,6 +397,8 @@ export const DEFAULT_ARRANGEMENT: LayoutArrangement = {
   tabStripPlacement: "left",
   sidebarSide: "right",
   sidebarStartCollapsed: false,
+  showWorkers: false,
+  botsOrdering: null,
   taskTitleActions: [],
   sideTabView: "tabs",
   taskTabLayout: "scroll",
@@ -439,11 +415,8 @@ export const AUTOMATIC_LIMIT_SELECTION: StatusBarProviderLimitSelection = {
 /**
  * Whether a stored selection says anything the DEFAULT does not.
  *
- * The one definition of "this provider is on Automatic", read by the writer
- * that refuses to store it (`provider-level.tsx`) and by the predicate that
- * decides whether a provider counts as changed (`layout-diff.ts`). Both used
- * to answer from PRESENCE, which made a return to Automatic a permanent mark
- * on a layout byte-identical to the shipped one (R1-03).
+ * Writers and change detection must agree that an empty selection is Automatic.
+ * Testing presence alone would mark the default as changed.
  */
 export function isAutomaticLimitSelection(
   selection: StatusBarProviderLimitSelection,
@@ -518,7 +491,6 @@ export function asBarRegionId(region: string): BarRegionId | null {
   return BAR_REGION_IDS.find((id) => id === region) ?? null;
 }
 
-/** Where one reading draws right now, as the one pair both axes make. */
 export function barPlacement(
   arrangement: LayoutArrangement,
   region: BarRegionId,
@@ -528,7 +500,6 @@ export function barPlacement(
     : { host: arrangement.resourceHost, side: arrangement.resourceSide };
 }
 
-/** One reading moved to the other bar, leaving the other reading alone. */
 export function withBarHost(
   arrangement: LayoutArrangement,
   region: BarRegionId,
@@ -539,7 +510,6 @@ export function withBarHost(
     : { ...arrangement, resourceHost: host };
 }
 
-/** One reading moved to the other end of its bar, on its own. */
 export function withBarSide(
   arrangement: LayoutArrangement,
   region: BarRegionId,
@@ -553,10 +523,8 @@ export function withBarSide(
 /**
  * What ONE cluster holds, in drawing order.
  *
- * Every surface that draws a cluster - the strip, the header, the settings
- * band, the preset miniature - asks this rather than testing the two fields
- * itself, so "usage limits precede the resource monitor when they share a
- * bar and a side" (L-156) is written once.
+ * Share one ordering rule across surfaces. Usage limits precede the resource
+ * monitor when both share a bar and side.
  */
 export function barClusterRegions(
   arrangement: LayoutArrangement,
@@ -608,9 +576,7 @@ function barRegionsIn(
  *
  * A press sends whatever the strip is holding to the header and REMEMBERS
  * that set; the next press brings exactly that set back down and forgets it.
- * So a mixed arrangement - the gauge up, the readout down, which is the
- * arrangement L-156 exists to let a person build - survives the round trip
- * instead of being flattened into "both down" by the second press.
+ * This preserves mixed placements across both presses.
  *
  * With nothing remembered and an empty strip the answer is both, which is the
  * only sensible reading of "show the status bar" for a user who emptied it
@@ -648,11 +614,8 @@ function movedToBar(
 }
 
 /**
- * Whether the strip has anything to hold, which is whether it exists at all on
- * a desktop viewport.
- *
- * Either reading keeps it: since L-156 the two pick their bar separately, so
- * usage moved up no longer takes the strip - and the monitor - with it.
+ * Either reading can occupy the strip. The shell also checks whether
+ * the hosted readings are enabled or the editor is open.
  */
 export function statusBarHostsAnyRegion(
   arrangement: LayoutArrangement,
@@ -761,7 +724,6 @@ export function moveCanvasOrderMember(input: {
   }
 }
 
-/** Where a member was picked up and where it was put down. */
 interface CanvasOrderDrop {
   readonly fromId: string;
   readonly toId: string;
@@ -912,9 +874,7 @@ function railPlacedBesideRaw(
 }
 
 // ── The rail's writers ──────────────────────────────────────────────────────
-// Arrangement in, arrangement out. The rail's own shape is `rail.ts`, which
-// knows nothing of an arrangement; these are the three gestures that put a new
-// rail back beside the rest of one, and they live here for that reason.
+// Keep arrangement writers here so rail.ts stays independent of arrangements.
 
 /**
  * One entry dragged to a new index, panels and dividers alike, since the rail
@@ -1001,14 +961,9 @@ export function removeRailDivider(
  * One rail icon's stack, or one panel, placed beside another panel, for the
  * app's own sidebar drag.
  *
- * The same mover the editor's canvas drop uses, reached the same way:
- * the drag at rest and the drag in a session differ in what the
- * user grabs, not in what a drop means, and two copies of "take it out and
- * put it back beside that one" would drift the first time either is fixed.
- * The sidebar speaks panel ids, so what is added here is the bijection onto
- * the rail's region ids, and the one fact only the sidebar knows: whether the
- * user grabbed the rail's icon, which carries its whole stack, or one panel's
- * section header (L-181).
+ * Share canvas drop behavior to keep both gestures consistent. Translate
+ * sidebar panel IDs to rail region IDs and distinguish an icon drag (whole
+ * stack) from a section header drag (one panel).
  */
 export function moveRailPanelBeside(
   arrangement: LayoutArrangement,

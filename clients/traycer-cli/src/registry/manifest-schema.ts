@@ -10,11 +10,6 @@ import type {
   HostVersionsManifest,
 } from "./types";
 
-// Structured warning emitted alongside the parsed manifest when an
-// individual entry was skipped. Callers can surface these via Doctor /
-// runner output without aborting the whole install - a single
-// malformed future entry must not soft-brick every version's install
-// path.
 export interface ManifestParseWarning {
   readonly entryIndex: number;
   readonly entryLabel: string;
@@ -26,12 +21,6 @@ export interface HostVersionsManifestParseResult {
   readonly warnings: readonly ManifestParseWarning[];
 }
 
-// Strict validator for the hosted versions.json manifest. The manifest
-// shape is the durable contract between the registry publisher (release
-// workflows in scripts/native-packaging/) and the CLI consumer - any
-// drift between writer and reader is a hard failure here so a corrupt
-// or partially-published manifest never reaches the installer.
-//
 // Legacy documents use schema 1; verified envelope payloads use schema 2.
 // Both normalize to the existing manifest API after feed acceptance.
 
@@ -91,9 +80,6 @@ export function parseHostVersionsManifestWithWarnings(
     try {
       entry = parseVersionEntry(obj.versions[i], entryLabel);
     } catch (err) {
-      // Skip this entry but keep parsing the rest. Surface enough detail
-      // for the operator-facing Doctor / installer log to identify which
-      // entry was dropped.
       warnings.push({
         entryIndex: i,
         entryLabel,
@@ -112,15 +98,9 @@ export function parseHostVersionsManifestWithWarnings(
     seen.add(entry.version);
     versions.push(entry);
   }
-  // `latest` must resolve to a usable entry. When it doesn't name a
-  // successfully-parsed version, distinguish two cases:
-  //   - It named an entry that WAS present in versions[] but failed to parse
-  //     (forward compat: a newer host wrote a shape this CLI can't read, so it
-  //     was skip-and-warned above). Degrade gracefully: repoint `latest` to the
-  //     newest parsed non-yanked version (versions are newest-first) so a single
-  //     bad entry never soft-bricks every install path, defeating skip-and-warn.
-  //   - It named a version absent from versions[] entirely (corrupt/tampered
-  //     manifest). Fail closed, as before.
+  // Reject a latest target absent from the manifest. If parsing dropped
+  // it, use the first non-yanked entry in manifest order (normally newest
+  // first), then the first parsed entry. Fail if none remain.
   let effectiveLatest = obj.latest;
   if (!seen.has(obj.latest)) {
     const latestNamesADroppedEntry = obj.versions.some(
@@ -193,13 +173,8 @@ function parseVersionEntry(
     sourceLabel,
     "deprecationReason",
   );
-  // No longer parse-only. `client-floor.ts` enforces this at the one place a
-  // host version is selected (`resolveAsset`), as a REFUSAL rather than as
-  // version resolution - so the deferred compat-RANGE work stays deferred
-  // while the floor itself is real. The connect-time per-method handshake
-  // remains the authoritative runtime compatibility check; what it cannot do
-  // is stop an old client from installing a host it will misrepresent, since
-  // by then the handshake has already succeeded.
+  // resolveAsset refuses installs below this floor. The per-method
+  // handshake still governs runtime compatibility.
   const requiredCliVersion = parseNullableString(
     obj.requiredCliVersion,
     sourceLabel,
@@ -208,18 +183,10 @@ function parseVersionEntry(
   // The host build's baked compatibility floor, recorded for RELEASE TOOLING -
   // nothing on the client acts on it (the host enforces its own floor at
   // connection time from its own bytes).
-  //
-  // ADDITIVE-SAFE IN BOTH DIRECTIONS, which is the whole reason it is parsed
-  // this leniently. Every entry written before this field existed omits it, and
-  // a rerun of an older workflow revision still writes entries without it, so
-  // requiring it would reject the manifest this client depends on to install
-  // anything at all. A present-but-malformed value is a different matter and
-  // throws: this parser is the boundary, and silently mapping "not a number" to
-  // "no floor" is the one reading that fails permissively.
+  // Older publishers can omit either field. Accept null or missing values
+  // but reject malformed ones to avoid silently removing a floor.
   const minimumEpoch = parseNullableEpoch(obj.minimumEpoch, sourceLabel);
-  // Same additive-nullable rule as `minimumEpoch`, for the same reason: every
-  // entry published before 1.3.0 omits the field, and the downgrade floor
-  // covers those from its fixed table. Present-but-malformed still throws.
+  // The downgrade check uses a fixed table for pre-1.3.0 store formats.
   const storeFormats = parseNullableStoreFormats(obj.storeFormats, sourceLabel);
   if (
     obj.platforms === null ||
@@ -255,11 +222,6 @@ function parseVersionEntry(
   };
 }
 
-/**
- * A nullable, absent-tolerant `{ chatDb }` object. `undefined` and `null` both
- * mean the entry was published before the field existed; anything else must
- * be an object whose `chatDb` is a positive safe integer.
- */
 function parseNullableStoreFormats(
   raw: unknown,
   sourceLabel: string,
@@ -282,15 +244,6 @@ function parseNullableStoreFormats(
   return { chatDb };
 }
 
-/**
- * A nullable, absent-tolerant positive-integer field.
- *
- * `undefined` (the key is absent) and `null` are the same claim - no floor -
- * because both are how a manifest entry written by a workflow revision that
- * predates the field looks. Anything else present must be a positive safe
- * integer or the manifest is invalid; there is no coercion arm, so a stringly
- * `"2"` is refused rather than read.
- */
 function parseNullableEpoch(raw: unknown, sourceLabel: string): number | null {
   if (raw === undefined || raw === null) return null;
   if (typeof raw !== "number" || !isValidCompatibilityEpoch(raw)) {

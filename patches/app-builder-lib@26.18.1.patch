@@ -1,0 +1,48 @@
+diff --git a/out/targets/FpmTarget.js b/out/targets/FpmTarget.js
+--- a/out/targets/FpmTarget.js
++++ b/out/targets/FpmTarget.js
+@@ -49,6 +49,7 @@
+             sanitizedProductName: bashSingleQuoteEscape(packager.appInfo.sanitizedProductName),
+             productFilename: packager.appInfo.productFilename,
+             ...packager.platformSpecificBuildOptions,
++            packageType: this.name,
+         };
+         // The AppArmor profile template uses these values inside double-quoted
+         // AppArmor path patterns — no single-quote escaping needed or wanted.
+@@ -149,7 +150,9 @@
+         const args = [
+             "--architecture",
+             (0, builder_util_1.toLinuxArchString)(arch, target),
+-            "--after-install",
++            // A shipped RPM's %postun removes the launcher and AppArmor profile
++            // even on upgrade. Install them once, after that script has run.
++            target === "rpm" ? "--rpm-posttrans" : "--after-install",
+             scripts.afterInstall,
+             "--after-remove",
+             scripts.afterRemove,
+diff --git a/scheme.json b/scheme.json
+--- a/scheme.json
++++ b/scheme.json
+@@ -6032,6 +6032,10 @@
+     "ReleaseInfo": {
+       "additionalProperties": false,
+       "properties": {
++        "minimumSystemVersion": {
++          "description": "Minimum os.release() for electron-updater. On macOS this is the Darwin kernel version.",
++          "type": "string"
++        },
+         "releaseDate": {
+           "description": "The release date.",
+           "type": "string"
+diff --git a/templates/linux/after-remove.tpl b/templates/linux/after-remove.tpl
+--- a/templates/linux/after-remove.tpl
++++ b/templates/linux/after-remove.tpl
+@@ -3,3 +3,8 @@
++# RPM passes the number of installed instances remaining after removal.
++if [ '${packageType}' = rpm ] && [ "$1" != 0 ]; then
++    exit 0
++fi
++
+ # Delete the link to the binary
+ # update-alternatives --remove <name> <path>: 'path' must be the registered alternative binary,
+ # not the generic symlink — see https://man7.org/linux/man-pages/man1/update-alternatives.1.html

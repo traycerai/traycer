@@ -338,6 +338,43 @@ afterEach(() => {
 });
 
 describe("a proposed PagerDuty trigger", () => {
+  it("resolves service names on a dismissed thread proposal through its parent bot", async () => {
+    const server = createServer({
+      descriptors: { providers: [PAGERDUTY_DESCRIPTOR] },
+      options: [...UNSEEN.places],
+      intercept: (request) =>
+        request.op === "options.list" &&
+        request.query.botChatId !== BOT.botChatId
+          ? Promise.resolve({ kind: "unavailable" })
+          : null,
+    });
+    drawIn(
+      server,
+      newQueryClient(),
+      false,
+      <TriggerProposalProvider
+        bot={{ ...BOT, botChatId: "thread-chat" }}
+        threadBot={{ key: BOT, hostId: "host-1" }}
+        hostId="host-1"
+        canEdit={false}
+        canWrite={false}
+        canDismissConnect={false}
+      >
+        <TriggerProposalLive
+          blockId={BLOCK_ID}
+          proposal={{
+            ...PROPOSAL,
+            dismissed: true,
+            filters: { serviceIds: ["P1"] },
+          }}
+        />
+      </TriggerProposalProvider>,
+    );
+    await screen.findByText(
+      "Checkout · Incident triggered · High and low urgency",
+    );
+  });
+
   it("leaves reconnect directions off a disconnected trigger", async () => {
     mount(
       pagerdutyServer({ ...UNSEEN, decision: { state: "disconnected" } }),

@@ -3,13 +3,19 @@ import { ArrowRight, Check, ListTree, type LucideIcon } from "lucide-react";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import type { EnvironmentPick } from "@/lib/settings-environment-pages";
+import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
+import { useSettingsScopeStore } from "@/stores/settings/settings-scope-store";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
-import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import { downloadPageUrl } from "@/lib/auth/platform-base-url";
 import { useOpenLink, type OpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
+import {
+  accountUserId,
+  signedInUserId,
+  useAuthStore,
+} from "@/stores/auth/auth-store";
 import { openHostPage } from "@/stores/settings/hosts-page-store";
 import { useMoveProgressDialogStore } from "@/stores/settings/move-progress-dialog-store";
 import {
@@ -25,10 +31,7 @@ import {
   useThisComputersMove,
   type ThisComputersMove,
 } from "@/components/settings/move/use-this-computers-move";
-import {
-  type GettingStartedCardId,
-  type GettingStartedEntry,
-} from "@/components/onboarding/getting-started-checklist";
+import { type GettingStartedEntry } from "@/components/onboarding/getting-started-checklist";
 import { GETTING_STARTED } from "@/components/settings/panels/getting-started-settings.definitions";
 import type { SettingsRowDefinition } from "@/lib/settings-search/settings-definitions";
 import "@/components/settings/panels/getting-started-settings.css";
@@ -49,8 +52,7 @@ export function GettingStartedCards(props: {
     computer.hostId === null
       ? null
       : { hostId: computer.hostId, hostName: computer.hostName };
-  const signInUrl = useRunnerHostOrNull()?.signInUrl;
-  const downloadUrl = `${resolvePlatformBaseUrl(signInUrl === undefined || signInUrl.length === 0 ? "https://traycer.ai/sign-in" : signInUrl)}/download`;
+  const downloadUrl = downloadPageUrl(useRunnerHostOrNull()?.signInUrl);
   return (
     <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))] gap-3">
       {props.entries.map((entry) => (
@@ -58,7 +60,7 @@ export function GettingStartedCards(props: {
           key={entry.card.id}
           entry={entry}
           onOpen={(event) => {
-            openGettingStartedCard(entry.card.id, {
+            openGettingStartedCard(entry, {
               navigate,
               openLink,
               setPick,
@@ -97,7 +99,7 @@ export function MigrationLessonCard(props: {
 }
 
 function openGettingStartedCard(
-  id: GettingStartedCardId,
+  entry: GettingStartedEntry,
   ctx: {
     readonly navigate: UseNavigateResult<string>;
     readonly openLink: OpenLink;
@@ -117,7 +119,7 @@ function openGettingStartedCard(
 ): void {
   // The provider and secret steps read this window's own machine, so their
   // cards open its configuration (the default row) whatever was picked.
-  switch (id) {
+  switch (entry.card.id) {
     case "provider":
       ctx.setPick(null);
       navigateToSettingsSection("providers");
@@ -143,9 +145,33 @@ function openGettingStartedCard(
         }
       })();
       return;
-    case "credits":
-      navigateToSettingsSection("credits");
+    case "credits": {
+      if (entry.credits === undefined) return;
+      const credits = {
+        userId: accountUserId(useAuthStore.getState()),
+        ...entry.credits,
+      };
+      const api = getSystemTabModalApi();
+      if (api === null) return;
+      if (api.isOverlayActive("settings")) {
+        useSettingsScopeStore.setState({ credits });
+        api.setSection("credits");
+        return;
+      }
+      api.openSettings({
+        section: "credits",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: null,
+        credits,
+        onRejected: () => {
+          if (useSettingsScopeStore.getState().credits === credits)
+            useSettingsScopeStore.setState({ credits: null });
+        },
+      });
       return;
+    }
   }
 }
 

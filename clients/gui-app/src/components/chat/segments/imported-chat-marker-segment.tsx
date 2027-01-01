@@ -42,13 +42,9 @@ export function ImportedChatMarkerSegment(
         sideOffset={undefined}
         align={undefined}
       >
-        {/* A real button, not the span this used to be: Radix merges focus
-            handlers onto whatever it is given but cannot make a span focusable,
-            and the tooltip is the only disclosure of the source directory - so
-            a span left keyboard users with no way to reach it at all. The
-            directory rides in the accessible name for the same reason: a
-            tooltip that only opens on hover or focus is not a place a screen
-            reader will find it. */}
+        {/* Radix needs a focusable trigger for keyboard access. Include
+            the directory in its name so screen readers can find it
+            without opening the tooltip. */}
         <button
           type="button"
           aria-label={`${label}. Source directory ${sourceCwd}`}

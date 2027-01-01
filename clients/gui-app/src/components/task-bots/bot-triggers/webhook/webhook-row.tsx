@@ -126,7 +126,6 @@ export function WebhookViewerRow(props: WebhookRowProps) {
 
 const CARD = "min-w-0 rounded-lg border border-border/60";
 
-/** One webhook: its line, and while open its text, address and key. */
 export function WebhookRow(
   props: WebhookRowProps & {
     readonly form: BotWebhooksForm;

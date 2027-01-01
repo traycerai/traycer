@@ -114,13 +114,8 @@ vi.mock("@/lib/notifications", async (importOriginal) => ({
   routeNotificationForHost: route,
 }));
 
-/**
- * Expanding an html artifact raises the instance the tile rendered. These
- * tests expand the REAL tile wiring - the comment surface with the version
- * picker as its toolbar control and a caller row in its More actions menu,
- * which is what the object tile passes - and look at what the reader can do
- * from the expanded surface. Only the sandboxed iframe is a stand-in.
- */
+// Expansion raises the existing tile instance. Exercise the comment surface,
+// version picker and caller menu item with a stand-in for the sandbox frame.
 
 const frames = vi.hoisted(() => ({
   latest: null as SandboxFrameProps | null,
@@ -253,7 +248,6 @@ const historyOptions = queryOptions<
   initialData: HISTORY,
 });
 
-/** The real picker over a real query result, holding its own selection. */
 function PickerControl(props: {
   readonly initiallyOn: HtmlArtifactVersion | null;
 }) {
@@ -265,12 +259,8 @@ function PickerControl(props: {
     manifest: null,
     entryPath: null,
     selectedVersion: selected,
-    // What the hook's own `numberForHtmlSelection` answers first: a selection
-    // carries its number. The picker only ever hands back a whole
-    // `HtmlArtifactVersion` it found in this history, and `initiallyOn` is one
-    // too, so that is every selection this fixture can hold. The hook's other
-    // branch - matching a selection by identity - is for a STAMPED selection,
-    // which a chat card builds without a number and this surface never makes.
+    // Both the initial selection and picker use numbered history entries.
+    // Chat cards can need identity lookup for unnumbered stamped selections.
     selectedVersionNumber: selected?.versionNumber ?? null,
     currentVersionNumber: 3,
     undecided: false,
@@ -286,8 +276,9 @@ function PickerControl(props: {
 }
 
 function Providers(props: { readonly children: ReactNode }) {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <EpicSessionHostClientContext.Provider value={host.client}>
         <TooltipProvider>{props.children}</TooltipProvider>
       </EpicSessionHostClientContext.Provider>
@@ -335,9 +326,6 @@ function commentTile(
         viewTabId={viewTabId}
         source={sourceNamed("html-1")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
         onStatus={() => undefined}
         toolbarControls={<PickerControl initiallyOn={null} />}
         menuItems={
@@ -644,9 +632,8 @@ describe("one expansion at a time", () => {
     fireEvent.click(firstExpand);
     expect(screen.getByRole("dialog", { name: "First" })).toBeTruthy();
 
-    // A reader cannot reach this press in a browser - the document behind a
-    // modal surface is inert - so what it exercises is the window's one claim:
-    // it moves to the second artifact in this press and is never held twice.
+    // A synthetic click bypasses modal inertness to test that the window's
+    // single expansion transfers without ever raising two artifacts.
     fireEvent.click(secondExpand);
 
     const raised = screen.getByRole("dialog", { name: "Second" });
@@ -773,9 +760,8 @@ describe("the comment draft of an expanded html artifact", () => {
       });
       const mention = screen.getByRole("listbox", { hidden: true });
       expect(root.contains(document.activeElement)).toBe(true);
-      // What conceals them is whatever sits ABOVE them, so each is asked for
-      // its own ancestry: a concealed host with the draft elsewhere proves
-      // nothing.
+      // Check each node's ancestors. A hidden host alone proves nothing
+      // if the draft or mention rendered elsewhere.
       for (const node of [draft, mention]) {
         expect(
           node.closest('[data-slot="artifact-comment-host"]'),
@@ -822,9 +808,7 @@ describe("Escape in a pane that holds two cards", () => {
         viewTabId="tab-1"
         source={sourceNamed("html-a")}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}
@@ -944,9 +928,7 @@ describe("the comment draft of a card that comments only while raised", () => {
               viewTabId="tab-1"
               source={sourceNamed("html-1")}
               caption={null}
-              height={null}
-              className="h-full w-full"
-              onSize={() => undefined}
+              preview={{ open: null }}
               onStatus={() => undefined}
               toolbarControls={null}
               menuItems={undefined}
@@ -1027,9 +1009,7 @@ describe("a first comment whose stamp moves the artifact past the page on show",
           viewTabId="tab-1"
           source={sourceNamed("html-1")}
           caption={null}
-          height={null}
-          className="h-full w-full"
-          onSize={() => undefined}
+          preview={{ open: null }}
           onStatus={() => undefined}
           toolbarControls={null}
           menuItems={undefined}
@@ -1169,9 +1149,7 @@ describe("a card whose draft a blocker has parked", () => {
         viewTabId="tab-1"
         source={sourceNamed(artifactId)}
         caption={null}
-        height={null}
-        className="h-full w-full"
-        onSize={() => undefined}
+        preview={{ open: null }}
         onStatus={() => undefined}
         toolbarControls={null}
         menuItems={undefined}
@@ -1205,10 +1183,7 @@ describe("a card whose draft a blocker has parked", () => {
     );
   }
 
-  /**
-   * The first card is raised, a draft opened on it and typed into, and a
-   * blocker lowers it: the draft is parked, answering no Escape or press.
-   */
+  // A blocker parks the draft so it ignores Escape and presses.
   function parkFirstCardsDraft(text: string | null, second: ReactNode): void {
     raiseFirstCard(second);
     act(() =>
@@ -1262,7 +1237,6 @@ describe("a card whose draft a blocker has parked", () => {
     });
   }
 
-  /** The second card's pick. */
   function startSecondCardsComment(): Promise<void> {
     return pickElement({
       tileId: SECOND_TILE,

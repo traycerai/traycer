@@ -350,6 +350,7 @@ function Rows(): ReactNode {
       summary,
       configuration: LISTED_UNDER,
       credits: mocks.configuration,
+      payerLost: false,
       unreachable: false,
       frozenOffersAddCredits: mocks.offersAddCredits,
       now,
@@ -544,7 +545,6 @@ export async function waitForEnvironmentList(
   );
 }
 
-/** The row's one control, its "⋯". */
 export function menuButton(row: HTMLElement): HTMLElement {
   return within(row).getByRole("button", { name: /^Actions for / });
 }

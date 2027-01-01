@@ -1,3 +1,5 @@
+import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
+import { useRunnerTraycerRemoved } from "@/hooks/runner/use-runner-traycer-removed";
 import { HostsListNavigationContext } from "@/components/settings/hosts/hosts-list-navigation";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import {
@@ -65,14 +67,8 @@ import type {
  *
  * `HostOverviewPanel` reads the SCOPED HOST'S OWN RPC, and a machine on this
  * desk renders the same components from the same answers as a machine in a
- * datacenter. There used to be a second page beside it — a CLI-bridge recovery
- * console, picked when the subject was THIS COMPUTER and no host process was up
- * — and the pair is what this file no longer does. The bridge can only ever
- * speak for the local machine, so anything built on it is a surface a remote
- * host can never have; a page whose layout depends on which machine you are
- * looking at, and on whether its process happens to be up, is two products
- * wearing one name. That is how the offline surface drifted a full redesign
- * behind the online one without anyone noticing.
+ * datacenter. A bridge-based page can only speak for this computer and
+ * would let offline and online layouts drift apart.
  *
  * When a host cannot answer, the page says so and shows what the ACCOUNT
  * REGISTRY already knows — never a hidden local fallback. Restarting a host
@@ -82,10 +78,9 @@ import type {
  */
 export function HostSettingsPanel() {
   const scope = useHostScope();
-  // The selected tab lives HERE, above the key below, and that split is the
-  // whole host-switch rule: every host has the same four tabs, so the page
-  // stays on the one the reader chose, while everything open for the previous
-  // host dies with the remount.
+  // Keep selection above the key so a host switch preserves the chosen
+  // tab when available. HostOverviewTabs falls back to the default when
+  // the new host lacks that tab. The remount clears host-specific state.
   const { tab, selectTab, scopePending } = useHostOverviewTabSelection(scope);
   // Keyed by scoped host: every piece of page state below — an open restart
   // confirmation, a half-typed rename, a doctor sheet — belongs to ONE host.
@@ -231,17 +226,7 @@ function useOverviewCapabilityProbe(scope: HostScope): void {
 }
 
 /**
- * Two outcomes, not three.
- *
- * There used to be a third — a CLI-bridge "recovery console" that replaced this
- * whole page whenever the local host had no process to answer for itself. It is
- * gone, and deliberately not replaced by a fallback data source: the bridge can
- * only ever speak for THIS computer, so anything built on it is a surface a
- * remote host can never have. A page whose layout depends on which machine you
- * are looking at, and on whether its process happens to be up, is two products
- * wearing one name — which is exactly how the offline surface drifted a full
- * redesign behind the online one without anyone noticing.
- *
+ * The bridge cannot report on remote machines.
  * So: either the scope cannot name a host at all, or `HostOverviewPanel`
  * describes it from whatever source can answer — the host's own RPCs when it is
  * reachable, the account registry when it is not, and it says which.
@@ -382,8 +367,17 @@ function useEmptyAccountLocalRecoveryZone(
       staleTime: 30_000,
     }),
   );
+  const removal = useRunnerHostRemovalStateQuery({
+    enabled: management !== null && emptyAccountLocalRecovery,
+  });
+  const removed = useRunnerTraycerRemoved();
   if (!emptyAccountLocalRecovery || management === null) return null;
-  if ((installedRecord.data ?? null) === null) return null;
+  if (
+    (installedRecord.data ?? null) === null &&
+    !removal.data?.removalIncomplete &&
+    removed === null
+  )
+    return null;
   return <LocalRecoveryDangerZone />;
 }
 
@@ -412,8 +406,7 @@ function doctorRepairIntentFor(
  *
  * These stay local by design and not for want of an RPC: they repair a host
  * that is down or broken, and such a host generally cannot answer one. The
- * remote degrade is the terminal command, not a remote verb — the plan dropped
- * those deliberately, because they would be dead controls.
+ * remote fallback is a terminal command because a remote verb could be dead.
  *
  * The issue shape crosses transports here. The RPC report and the bridge report
  * describe the same CLI diagnostics, and `runFixAction` reads only `fixAction`
@@ -492,13 +485,8 @@ function useLocalDoctorFixMutation(
     },
     onSuccess: (outcome, issue) => {
       if (!outcome.applied) {
-        // WHICH action was refused decides the wording. Before the refusing
-        // repair path existed, `declined` could only ever come from
-        // `restartHost`, so "Host not restarted" was always true; now
-        // `runDoctorRepairIfIdle` refuses Install host and Register service
-        // through the same arm. React Query hands the mutation's own
-        // variables back here, so the intent is read from the issue that was
-        // clicked rather than re-derived or carried in the outcome.
+        // Restart, install and registration can all be refused. Use the
+        // clicked issue from the mutation to name the declined action.
         const fixAction = issue.fixAction;
         if (fixAction === "host-start" || fixAction === "host-restart") {
           toastHostRestartDeclined(outcome.declinedMessage);

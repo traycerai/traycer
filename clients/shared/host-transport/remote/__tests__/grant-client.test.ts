@@ -26,10 +26,7 @@ import {
 } from "../../../host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "../../../host-client/host-directory";
 import type { RemoteHostDirectoryEntry } from "../../../host-client/remote-fetcher";
-import {
-  SANDBOX_FROZEN_MESSAGE,
-  SANDBOX_OUT_OF_CREDITS,
-} from "../../../host-client/sandbox-control";
+import { SANDBOX_OUT_OF_CREDITS } from "../../../host-client/sandbox-control";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "../../../test-fixtures/authenticated-user";
 
 const AUTHN = "https://authn.test";
@@ -264,7 +261,6 @@ describe("mintAttachGrantViaHttp", () => {
       sessionGrant: null,
     });
 
-    // POST with the user bearer + a role:"client" body to the T9 endpoint.
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toBe(
       "https://authn.test/api/v3/hosts/host-1/attach-grant",
@@ -439,7 +435,6 @@ describe("createAttachGrantProvider", () => {
 
 describe("mint failure detail", () => {
   it("carries a 500 body through the provider - the body frequently names the outage", async () => {
-    // The real staging outage body: authn had no attach-grant signing key.
     vi.stubGlobal(
       "fetch",
       vi.fn<typeof fetch>(async () =>
@@ -516,11 +511,8 @@ describe("mint failure detail", () => {
       details.add(result.detail);
       contexts.push(result.context);
     }
-    // One unchanged fault: one unchanged key.
     expect(details.size).toBe(1);
     expect([...details][0]).toContain("ECONNREFUSED");
-    // ...and the address is still REPORTED, just as context rather than as
-    // identity - so a reader can still see which endpoint refused.
     expect(contexts).toEqual([
       "fetch failed: connect ECONNREFUSED 10.0.0.1:443",
       "fetch failed: connect ECONNREFUSED 10.0.0.2:443",
@@ -906,8 +898,6 @@ describe("createSandboxAttachGrantProvider membership outcomes", () => {
       throw new Error("expected terminal membership refusals");
     }
     expect(typedResult.detail).toBe(missingResult.detail);
-    expect(typedResult.fatal.reason).not.toContain("fake-1");
-    expect(missingResult.fatal.reason).not.toContain("fake-2");
   });
 
   it("keeps an unavailable typed membership check retryable and does the same for network and 5xx failures", async () => {
@@ -1132,10 +1122,10 @@ describe("attach grant providers on a frozen sandbox", () => {
       });
     }
 
-    it("keeps the paused-credits sentence for a sandbox its row names as the reader's own", async () => {
+    it("names no one's credits for a sandbox its row names as the reader's own, which a team may pay for", async () => {
       stub402({ code: "sandbox_frozen" });
       installRows([PERSONAL_ROW]);
-      expectFatal(await refusedProvision(), SANDBOX_FROZEN_MESSAGE);
+      expectFatal(await refusedProvision(), SANDBOX_OUT_OF_CREDITS);
     });
 
     it("says the sandbox is out of credits, with no remedy, for a team's sandbox", async () => {
@@ -1181,10 +1171,10 @@ describe("attach grant providers on a frozen sandbox", () => {
       });
     }
 
-    it("keeps the paused-credits sentence for a frozen sandbox its row names as the reader's own", async () => {
+    it("names no one's credits for a frozen sandbox its row names as the reader's own", async () => {
       stub402({ code: "sandbox_frozen" });
       installRows([PERSONAL_ROW]);
-      expectReason(await refusedMint(), SANDBOX_FROZEN_MESSAGE);
+      expectReason(await refusedMint(), SANDBOX_OUT_OF_CREDITS);
     });
 
     it("says the sandbox is out of credits when the directory has no row for the host", async () => {

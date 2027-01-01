@@ -23,9 +23,7 @@ const testMutationVerifier = async (): Promise<void> => undefined;
 type SpawnOverride = (command: string, args: readonly string[]) => ChildProcess;
 
 const mocks = vi.hoisted(() => ({
-  // `null` delegates to the real `spawn` so the Finding 7 tests below (which
-  // launch genuine fake-`lsof` scripts off `PATH`) are untouched; only the
-  // "post-kill release verification" describe block sets this.
+  // By default, real spawn runs the fake lsof on PATH.
   spawnOverride: null as SpawnOverride | null,
 }));
 
@@ -46,12 +44,8 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-// Finding 7 (ticket-2 review round 1): the `lsof`/`netstat` ownership
-// probes now run entirely inside `cli-lock`. Before `PORT_PROBE_TIMEOUT_MS`
-// existed, a wedged/hijacked probe binary would hang `execFileAsync`
-// forever - the lock holder stays positively alive, so ticket-1's
-// hardened stale-lock breaking correctly refuses to break it, and every
-// other host mutation wedges until a human kills the process by hand.
+// Bound lsof and netstat in the free-port commands. A hung probe would
+// keep a live holder blocking other mutations that need the same CLI lock.
 // This forces a REAL TERM-ignoring probe binary (not a mocked error shape)
 // to hang past the bound, proving the SIGKILL escalation rather than merely
 // `execFile`'s soft SIGTERM timeout wiring.
@@ -101,9 +95,6 @@ describe.skipIf(process.platform === "win32")(
           details: { probe: "timeout" },
         });
         const elapsedMs = Date.now() - start;
-        // Bounded, not indefinite: the TERM-ignoring fixture proves the
-        // SIGKILL escalation settles the promise shortly after the soft
-        // deadline, instead of waiting for its infinite loop.
         expect(elapsedMs).toBeGreaterThanOrEqual(PORT_PROBE_TIMEOUT_MS);
         expect(elapsedMs).toBeLessThan(PORT_PROBE_TIMEOUT_MS + 3_000);
       },
@@ -160,9 +151,7 @@ function makeStubProbeChild(): StubProbeChild {
   return emitter;
 }
 
-// The ONE place this file bridges `StubProbeChild` to `ChildProcess` (see
-// `host-start.test.ts`'s identical convention) - one reviewed bridge rather
-// than a scattered `as unknown as ChildProcess` at every call site.
+// Keep the stub's unsafe ChildProcess cast in one place.
 function asChildProcess(child: StubProbeChild): ChildProcess {
   const bridged: unknown = child;
   return bridged as ChildProcess;
@@ -262,7 +251,6 @@ describe.skipIf(process.platform === "win32")(
     // caller a restart that races the replacement.
     it("does not certify a release from one free sample when the port is retaken", async () => {
       responseQueue = [ownsPort(TARGET_PID), NO_LISTENER];
-      // The replacement binds immediately after the single free sample.
       defaultResponse = ownsPort(7777);
 
       const pending = killConflictingPortOwner({
@@ -301,11 +289,8 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("still-held: the target died but a replacement listener took the port", async () => {
-      // The CLI-011 regression that three reviewers caught. A supervised
-      // foreign listener respawning under a NEW pid leaves the conflict fully
-      // intact even though the pid we signalled is gone. Reporting `released` here
-      // would restart the host onto an occupied port and call it a completed
-      // repair - the exact false success this change exists to remove.
+      // A supervisor can replace the target under a new pid. Reporting
+      // release would restart the host on an occupied port.
       responseQueue = [ownsPort(TARGET_PID)];
       defaultResponse = ownsPort(7777);
 

@@ -9,6 +9,7 @@ import {
   landingTarget,
   workspaceSnapshotOrNull,
   portableComposerFromLocal,
+  runSettingsFromDraftEcho,
 } from "./draft-write-codec";
 
 type AuthoredLanding = Pick<
@@ -47,13 +48,18 @@ export function landingAuthoredDigest(row: AuthoredLanding): string {
   });
 }
 
+export function landingWriteSettings(row: LandingDraftTab) {
+  const settings = row.mirrorBase?.portableSettings;
+  return settings ? runSettingsFromDraftEcho(settings, null) : row.settings;
+}
+
 export function localLandingAuthoredDigest(row: LandingDraftTab): string {
   return landingAuthoredDigest({
     target: landingTarget(),
     workspace: workspaceSnapshotOrNull(landingDocumentWorkspace(row)),
     portable: portableComposerFromLocal({
       content: row.content,
-      runSettings: row.settings,
+      runSettings: landingWriteSettings(row),
       selection: null,
       closed: row.closed,
     }),

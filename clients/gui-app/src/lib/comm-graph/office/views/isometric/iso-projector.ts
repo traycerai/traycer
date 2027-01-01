@@ -43,8 +43,7 @@ export const ISO_HALF_HEIGHT = OFFICE_TILE / 2;
  *
  * A storey is one `block-left` / `block-right` slab, and those slabs are
  * authored as parallelograms that stack at this pitch. It is deliberately
- * shorter than a tile: seven storeys have to fit above a tile without the
- * skyline swallowing the streets it stands on.
+ * shorter than a tile so tall buildings leave the streets visible.
  */
 export const ISO_STOREY_HEIGHT = 8;
 

@@ -232,11 +232,7 @@ function openIpcSession(
         args.callbacks.onTabReleased(event.capability);
         return;
       default: {
-        // A new envelope kind is a COMPILE error here, not a tab release. The
-        // old `default` read `event.capability` off whatever arrived, so an
-        // added kind was delivered as a release and failed only if it happened
-        // to lack that field. Same discipline the coordinator's frame router
-        // states for the server-frame union.
+        // New envelope kinds must fail compilation until handled explicitly.
         const unreachable: never = event;
         void unreachable;
       }

@@ -434,9 +434,8 @@ export type DroidChatSessionAnchor = z.infer<
   typeof droidChatSessionAnchorSchema
 >;
 
-// Kimi (ACP) resumes at session granularity only — `session/load` reloads the
-// whole ACP session, with no per-message truncation/fork point — so the anchor
-// carries just the ACP session id. `sessionId` is that ACP session id.
+// For Kimi, `sessionId` identifies the ACP session. `session/load` reloads
+// it whole without per-message truncation or a fork point.
 export const kimiChatSessionAnchorSchema = lazySchema(() =>
   z.object({
     harnessId: z.literal("kimi"),
@@ -450,9 +449,6 @@ export const kimiChatSessionAnchorSchema = lazySchema(() =>
 );
 export type KimiChatSessionAnchor = z.infer<typeof kimiChatSessionAnchorSchema>;
 
-// Copilot (ACP) resumes at session granularity only — `session/load` reloads
-// the whole ACP session, with no per-message truncation/fork point. `sessionId`
-// is the ACP session id.
 export const copilotChatSessionAnchorSchema = lazySchema(() =>
   z.object({
     harnessId: z.literal("copilot"),
@@ -499,9 +495,6 @@ export const ampChatSessionAnchorSchema = lazySchema(() =>
 );
 export type AmpChatSessionAnchor = z.infer<typeof ampChatSessionAnchorSchema>;
 
-// Devin (ACP) resumes at session granularity only — `session/load` reloads the
-// whole ACP session, with no per-message truncation/fork point — so the anchor
-// carries just the ACP session id. `sessionId` is that ACP session id.
 export const devinChatSessionAnchorSchema = lazySchema(() =>
   z.object({
     harnessId: z.literal("devin"),
@@ -533,9 +526,6 @@ export const piChatSessionAnchorSchema = lazySchema(() =>
 );
 export type PiChatSessionAnchor = z.infer<typeof piChatSessionAnchorSchema>;
 
-// Hermes (ACP) resumes at session granularity only — `session/load` reloads
-// the whole ACP session, with no per-message truncation/fork point — so the
-// anchor carries just the ACP session id. `sessionId` is that ACP session id.
 export const hermesChatSessionAnchorSchema = lazySchema(() =>
   z.object({
     harnessId: z.literal("hermes"),
@@ -607,10 +597,6 @@ export type ReasonixChatSessionAnchor = z.infer<
   typeof reasonixChatSessionAnchorSchema
 >;
 
-// Antigravity (`agy_acp_server`) resumes at session granularity only —
-// `session/load` reloads the whole ACP session and there is no per-message
-// truncation/fork point — so the anchor carries just the ACP session id.
-// `sessionId` is that ACP session id.
 export const antigravityChatSessionAnchorSchema = lazySchema(() =>
   z.object({
     harnessId: z.literal("antigravity"),
@@ -626,10 +612,6 @@ export type AntigravityChatSessionAnchor = z.infer<
   typeof antigravityChatSessionAnchorSchema
 >;
 
-// Command Code (`cmd acp`) resumes at session granularity only — `session/load`
-// reloads the whole ACP session, with no per-message truncation/fork point — so
-// the anchor carries just the ACP session id. `sessionId` is that ACP session
-// id.
 export const commandCodeChatSessionAnchorSchema = lazySchema(() =>
   z.object({
     harnessId: z.literal("commandcode"),
@@ -673,17 +655,10 @@ export const chatSessionAnchorSchema = lazySchema(() =>
 );
 export type ChatSessionAnchor = z.infer<typeof chatSessionAnchorSchema>;
 
-// Wire-freeze copy of the LIVE anchor union minus every variant added since the
-// freeze (Reasonix, then Antigravity), bound to every released line
-// (`chat.subscribe@1.0–1.6`). It keeps every live anchor field (including the
-// Claude `turnTailUuid` - the released baseline proves all of those minors
-// shipped it) and drops only the discriminants a released client cannot
-// decode, plus the one anchor FIELD no released line shipped: the grok arm is
-// the pre-`grokPromptIndex` copy, because that field postdates every release
-// (it rides `@1.9`) and the released-baseline test proves it. A separate
-// "pre-turnTailUuid" copy used to serve `1.0–1.5` on the belief the field
-// postdated them; the released-line-narrowing test showed that transcription
-// was a retroactive narrowing of what actually shipped, and it was removed.
+// The nineteen variants shipped on `chat.subscribe@1.0–1.6` exclude
+// Reasonix, Antigravity and Command Code. The released baseline confirms
+// that each minor included Claude's `turnTailUuid`. Keep the Grok arm
+// without `grokPromptIndex`, which first appears in `@1.9`.
 export const chatSessionAnchorSchemaPreReasonix = lazySchema(() =>
   z.discriminatedUnion("harnessId", [
     claudeChatSessionAnchorSchema,
@@ -709,16 +684,12 @@ export const chatSessionAnchorSchemaPreReasonix = lazySchema(() =>
 );
 
 /**
- * Wire-freeze copy of the LIVE anchor union minus the Antigravity variant,
- * bound to `chat.subscribe@1.7` and `@1.8` - the two lines `cli-v1.3.0` /
- * `host-v1.3.0` shipped that follow the live anchor rather than the
- * pre-Reasonix freeze above.
+ * Freeze the anchor union for `chat.subscribe@1.7` and `@1.8`, shipped
+ * with `cli-v1.3.0` and `host-v1.3.0`. These include Reasonix and exclude
+ * both Antigravity and Command Code.
  *
- * `@1.7`'s own comment says it "admits the ids added since (`reasonix`,
- * `antigravity`)". That was written while `@1.7`/`@1.8` were unreleased; the
- * 1.3.0 tag was cut from a branch without Antigravity, so both lines shipped
- * with a twenty-arm union and a released peer's `discriminatedUnion` rejects
- * the twenty-first outright. `@1.9` is where Antigravity actually rides.
+ * `@1.7` and `@1.8` shipped with twenty arms. Those peers reject the
+ * Antigravity discriminant introduced in `@1.9`.
  *
  * Derived from the pre-Reasonix freeze plus Reasonix rather than re-listing
  * twenty arms: the two freezes then cannot drift, and a variant added above is

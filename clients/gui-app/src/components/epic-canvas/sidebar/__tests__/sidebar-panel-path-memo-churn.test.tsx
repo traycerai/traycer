@@ -4,12 +4,8 @@
  *
  * ## Why this exists beside the subscription pin
  *
- * `sidebar-row-tree-subscription-churn.test.tsx` pins the row's own store
- * subscription and it is green - but the field still rendered all forty rows
- * after that fix landed. The reason is structural: that pin renders a bare probe
- * under `EpicSessionContext` with NO PANEL ABOVE IT, so there is no parent to
- * propagate and it cannot exercise the parent path even in principle. It pins
- * one of two stacked mechanisms. This pins the other.
+ * A bare row can test its own subscription. Mount the panel here so a
+ * sibling's update can also reach the row through its parent.
  *
  * ## The mechanism
  *
@@ -37,12 +33,8 @@
  *
  * ## Why it regressed
  *
- * `usePanelRootIds` carries a comment describing this precise chain from an
- * earlier round - it moved off `useEpicArtifactRecords()` because "the tree
- * index (`s.tree`) does NOT change on chat tokens". True for chat tokens. Body
- * writes move `updatedAt`, `TreeNode` carries it, and the premise is false. The
- * guard rail is present and correctly written; it is keyed on something that now
- * moves. Same class as the row-level half, one level up the same tree.
+ * Body writes can change the tree through `updatedAt` even when chat
+ * tokens leave it unchanged.
  *
  * ## The instrument
  *
@@ -53,11 +45,8 @@
  * implementation, so hook order and behaviour are unchanged and the count is
  * exactly "renders of the row with this id".
  *
- * The harness renders the REAL `ArtifactTreePanelBody` against a REAL store. The
- * only wrapper is a `QueryClientProvider`, which the row's mutation hooks
- * require. Nothing is mocked: the sibling suites that mock `use-epic-store` with
- * a fake state object cannot serve here at all, because a fake state never
- * re-mints the tree slice and the re-mint IS the stimulus.
+ * Use a real store to regenerate the tree slice and a QueryClientProvider
+ * for the row's mutation hooks.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -244,12 +233,7 @@ describe("a memoized sidebar row, through the panel", () => {
     return session;
   }
 
-  // NOTE: this case does NOT cover the field, and must not be read as doing so.
-  // It bumps ONE record in a list whose `updatedAt`s are all tied, so the
-  // recency order does not move and the reorder chain the last case pins never
-  // fires. It pins a real and distinct property - a row must not re-render for
-  // a sibling's change when nothing about the list moved - and it stays for
-  // that. The field's stimulus is the last case in this file.
+  // Tied timestamps keep the order fixed here, isolating sibling updates.
   it("does not re-render when a DIFFERENT row's record changes", async () => {
     const session = await renderPanel();
     const before = new Map(rowRenders);

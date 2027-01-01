@@ -295,20 +295,17 @@ describe("<AppearanceSettingsPanel /> groups", () => {
     expect(useSettingsStore.getState().artifactIconColorMode).toBe("byType");
     expect(enableSwitch.getAttribute("data-state")).toBe("checked");
 
-    // Palette visible while type colors are on.
     const ticketColorInput = colorInput("Ticket icon color");
     expect(ticketColorInput.value.toLowerCase()).toBe(
       DEFAULT_EPIC_NODE_ICON_COLORS.ticket,
     );
 
-    // Set a custom color while enabled.
     fireEvent.change(ticketColorInput, { target: { value: "#ff00aa" } });
     expect(useSettingsStore.getState().artifactIconColors.ticket).toBe(
       "#ff00aa",
     );
     expect(ticketColorInput.value.toLowerCase()).toBe("#ff00aa");
 
-    // Toggle off - palette collapses; custom color stays in the store.
     fireEvent.click(enableSwitch);
     expect(useSettingsStore.getState().artifactIconColorMode).toBe("none");
     expect(screen.queryByLabelText("Ticket icon color")).toBeNull();
@@ -316,7 +313,6 @@ describe("<AppearanceSettingsPanel /> groups", () => {
       "#ff00aa",
     );
 
-    // Toggle back on - palette reappears with the preserved custom color.
     fireEvent.click(enableSwitch);
     expect(useSettingsStore.getState().artifactIconColorMode).toBe("byType");
     const restoredInput = colorInput("Ticket icon color");

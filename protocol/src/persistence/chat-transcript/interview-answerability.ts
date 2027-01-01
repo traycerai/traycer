@@ -37,8 +37,7 @@ import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
  * accumulates them, and the client would filter them all back down to the
  * pending set anyway.
  *
- * The cost is that the derivation is no longer keyed on the transcript alone -
- * see `ChatTranscriptDerivedCache`, whose key had to grow with it.
+ * Key cached answers by the pending interview IDs the host can judge.
  *
  * ## Why a MISSING entry is not the same as `ordinal: null`
  *

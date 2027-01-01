@@ -13,11 +13,8 @@ import {
 /**
  * Read + payload list + presentation + display, composed once.
  *
- * The composition ORDER is the whole reason this exists rather than four calls
- * at a call site, and the rule it enforces lives in
- * `composeCloudChatTranscriptState` as a pure function so it can be asserted
- * without a renderer. This hook is only the wiring: two queries in, one state
- * out.
+ * Keep composition order in the pure `composeCloudChatTranscriptState`
+ * so it can be tested without a renderer.
  */
 export function useCloudChatTranscript(
   args: UseCloudChatReadArgs,
@@ -26,11 +23,7 @@ export function useCloudChatTranscript(
   // edge, so a new publication moves the two together.
   const read = useCloudChatRead(args);
   const payloads = useCloudChatPayloadList(args);
-  // Read here rather than inside `composeCloudChatTranscriptState`: that
-  // function is pure over the two query results and is asserted without a
-  // renderer, and "may this session spend a cloud capability" is not a
-  // property of either result. The hook is the wiring, so the wiring answers
-  // it - the same split the file's doc already describes.
+  // Neither query result establishes the session's cloud authorization.
   const cloudAuthorized = useCloudChatHasCloudAuthorization();
 
   const readData = read.data;

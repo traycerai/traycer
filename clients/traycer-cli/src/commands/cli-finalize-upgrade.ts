@@ -24,7 +24,6 @@ import {
   formatCredentialProvisionNote,
   maybeProvisionCredential,
 } from "../host/install-auth";
-import { writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { uptime } from "node:os";
 import { probeHostReady } from "@traycer-clients/shared/host-client/host-activity-probe";
@@ -326,11 +325,8 @@ export type FinalizeSwapOutcome =
       readonly errorMessage: string;
       readonly serviceStartError: string | null;
     }
-  // The manifest still records a pendingUpgrade, but the file it points
-  // at is gone (audit CLI-015). Kept distinct from `no-pending`: the two
-  // describe opposite persisted states, and collapsing them reported
-  // "nothing to finalize" while the manifest was still asking every
-  // future restart to finalize a file that no longer exists.
+  // The manifest still requests the upgrade on restart even when the staged
+  // file is missing or unavailable. Keep this distinct from `no-pending`.
   | {
       readonly status: "staged-binary-missing";
       readonly stagedVersion: string;
@@ -1034,7 +1030,6 @@ async function runFinalizeUpgradeSwapWithStart(
     };
   }
 
-  // swap.status === "finalised"
   const serviceStartError = await handBack();
   await writeReceipt({
     status: "swapped",

@@ -9,25 +9,8 @@ import {
   type ProcessIdentityToken,
 } from "../process-identity";
 
-// RED-FIRST, through the real spawn boundary rather than a reader seam.
-//
-// These tests call ONLY `verifyProcessIdentity`, `verifyProcessIdentityAsync`,
-// `getPublishedProcessIdentityVerdict` and `readLiveProcessStartTimeMs` - the
-// four entry points that exist, unchanged in shape, on both sides of the
-// Windows denied-read fix. On the pre-fix bytes an exact read that is DENIED
-// (a session-0 service, an elevated holder read by an unelevated caller) has
-// no fallback at all, so every one of these verdicts stays `"indeterminate"`
-// forever. A test built on the NEW reader seams
-// (`__setWindowsDeniedReadCreationReaderForTest` and friends) would fail on
-// the pre-fix bytes with an IMPORT error - those seams do not exist yet -
-// rather than a wrong verdict, so this file goes around the readers entirely
-// and drives the real `tasklist` / `powershell` spawn `execFileSync` and
-// `execFile` make, faked here.
-//
-// See `process-identity-windows-denied-read-seams.test.ts` for the
-// post-fix-only seam-based coverage (the tolerance edge, the "no fallback for
-// a non-Windows token" gate) - that file needs the new seams to exist, so it
-// is deliberately kept out of the red-proof swap.
+// Fake tasklist and PowerShell calls through `execFileSync` and `execFile`.
+// `process-identity-windows-denied-read-seams.test.ts` injects readers.
 
 interface Win32Scenario {
   readonly pid: number;
@@ -159,6 +142,10 @@ beforeEach(() => {
     configurable: true,
   });
   vi.stubEnv("SystemRoot", `${SYSTEM_ROOT}\\`);
+  // No fixture pid should resolve to a process on the machine running this test.
+  vi.spyOn(process, "kill").mockImplementation(() => {
+    throw Object.assign(new Error("denied"), { code: "EPERM" });
+  });
   calls.length = 0;
   scenario = null;
 });
@@ -166,6 +153,7 @@ beforeEach(() => {
 afterEach(() => {
   Object.defineProperty(process, "platform", ORIGINAL_PLATFORM_DESCRIPTOR);
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   scenario = null;
 });
 
@@ -264,6 +252,21 @@ describe("verifyProcessIdentity (sync): Windows denied-read fallback", () => {
 });
 
 describe("verifyProcessIdentityAsync: Windows denied-read fallback", () => {
+  it("checks the lock holder's stamp after a successful signal-zero probe", async () => {
+    scenario = {
+      pid: TEST_PID,
+      livenessAlive: true,
+      exactRead: { iso: RECORDED_ISO },
+      fallback: "unexpected",
+    };
+    vi.mocked(process.kill).mockReturnValue(true);
+
+    await expect(
+      verifyProcessIdentityAsync(tokenFor(RECORDED_TOKEN)),
+    ).resolves.toBe("alive-same");
+    expect(calls.map((call) => call.command)).toEqual([POWERSHELL]);
+  });
+
   it("the elevated holder: exact read denied, WMI creation matches within tolerance -> alive-same", async () => {
     scenario = {
       pid: TEST_PID,
@@ -325,6 +328,53 @@ describe("verifyProcessIdentityAsync: Windows denied-read fallback", () => {
 });
 
 describe("getPublishedProcessIdentityVerdict: Windows denied-read fallback", () => {
+  it("skips tasklist on a live pid but still rejects a different creation stamp", async () => {
+    scenario = {
+      pid: TEST_PID,
+      livenessAlive: true,
+      exactRead: { iso: "2026-01-02T03:04:05.1234568Z" },
+      fallback: "unexpected",
+    };
+    vi.mocked(process.kill).mockReturnValue(true);
+
+    await expect(
+      getPublishedProcessIdentityVerdict(TEST_PID, RECORDED_TOKEN),
+    ).resolves.toBe("mismatch");
+    expect(calls.map((call) => call.command)).toEqual([POWERSHELL]);
+    expect(process.kill).toHaveBeenCalledWith(TEST_PID, 0);
+  });
+
+  it("asks tasklist even after ESRCH and accepts its evidence of life", async () => {
+    scenario = {
+      pid: TEST_PID,
+      livenessAlive: true,
+      exactRead: { iso: RECORDED_ISO },
+      fallback: "unexpected",
+    };
+    vi.mocked(process.kill).mockImplementation(() => {
+      throw Object.assign(new Error("gone"), { code: "ESRCH" });
+    });
+
+    await expect(
+      getPublishedProcessIdentityVerdict(TEST_PID, RECORDED_TOKEN),
+    ).resolves.toBe("current");
+    expect(calls.map((call) => call.command)).toEqual([TASKLIST, POWERSHELL]);
+  });
+
+  it("does not treat an inaccessible, exited process as alive", async () => {
+    scenario = {
+      pid: TEST_PID,
+      livenessAlive: false,
+      exactRead: "denied",
+      fallback: "unexpected",
+    };
+
+    await expect(
+      getPublishedProcessIdentityVerdict(TEST_PID, RECORDED_TOKEN),
+    ).resolves.toBe("dead");
+    expect(calls.map((call) => call.command)).toEqual([TASKLIST]);
+  });
+
   it("the elevated holder: exact read denied, WMI creation matches within tolerance -> current", async () => {
     scenario = {
       pid: TEST_PID,

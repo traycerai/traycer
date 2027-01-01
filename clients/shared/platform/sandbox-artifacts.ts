@@ -18,6 +18,14 @@ import type { Disposable } from "./uri-callback";
  */
 export const ARTIFACT_OBJECT_SPAN_BYTES = 512 * 1024;
 
+/**
+ * The base policy every sandbox document runs under. The sandbox loader's own
+ * `<meta>` carries the same text, and a page's stricter policy is added on top
+ * as another meta.
+ */
+export const SANDBOX_CONTENT_SECURITY_POLICY =
+  "default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; form-action 'none'; base-uri 'none'";
+
 /** One representation within a mount, compared by the shell across a response. */
 export function sandboxArtifactRepresentationId(
   parts: readonly string[],
@@ -47,9 +55,9 @@ export interface SandboxArtifactCancel {
   readonly requestId: string;
 }
 
-export type SandboxArtifactReply =
+/** What one bounded read of an artifact's file came to. */
+export type SandboxArtifactSpan =
   | {
-      readonly requestId: string;
       readonly kind: "bytes";
       readonly bytes: Uint8Array;
       readonly offset: number;
@@ -58,11 +66,14 @@ export type SandboxArtifactReply =
       readonly representationId: string;
     }
   | {
-      readonly requestId: string;
       readonly kind: "unavailable";
       readonly reason: string;
       readonly status: 404 | 503;
     };
+
+export type SandboxArtifactReply = SandboxArtifactSpan & {
+  readonly requestId: string;
+};
 
 export interface SandboxArtifactOriginParts {
   readonly artifactId: string;
@@ -73,8 +84,20 @@ export interface SandboxArtifactOriginParts {
 export interface SandboxArtifactBridge {
   /** An extra CSP scheme source, including its colon; HTTPS needs none. */
   readonly policySource: string | null;
+  /**
+   * Non-null in a browser tab, where a worker on a site of its own serves the
+   * files. Then only a page on that site can load them, and the worker can be
+   * lost while a page is open.
+   */
+  readonly workerServing: {
+    /** The worker serving this mount was lost and is back. */
+    onInterrupted(
+      handler: (event: { readonly mountId: string }) => void,
+    ): Disposable;
+  } | null;
   artifactOrigin(parts: SandboxArtifactOriginParts): string;
-  register(mountId: string): Promise<void>;
+  /** Settles once a page may load from the mount's address. */
+  register(mountId: string, artifactId: string): Promise<void>;
   unregister(mountId: string): Promise<void>;
   onRequest(handler: (request: SandboxArtifactRequest) => void): Disposable;
   onCancel(handler: (cancel: SandboxArtifactCancel) => void): Disposable;

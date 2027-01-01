@@ -67,7 +67,6 @@ async function handOff(): Promise<void> {
   await pass(0);
 }
 
-/** The sandbox answers for its agents, a second after its last answer. */
 async function answerAfter(ms: number, answers: HostAnswers): Promise<void> {
   await pass(ms);
   act(() => answerHost(SANDBOX_HOST, answers));

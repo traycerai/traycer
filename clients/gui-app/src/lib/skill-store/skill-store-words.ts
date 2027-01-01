@@ -278,7 +278,6 @@ export function possessive(name: string): string {
   return `${name}'s`;
 }
 
-/** Joins items with `, ` and ` and ` before the final item. */
 export function formatNaturalList(items: readonly string[]): string {
   if (items.length === 0) return "";
   if (items.length === 1) return items[0];
@@ -395,7 +394,7 @@ export function ownerEnvironmentName(owner: SkillOwner): string {
 }
 
 /** Of a deletion that counts where it was made: the rest are the other places the skill reaches. */
-export const DECIDES_FOR_THE_REST = "An admin decides for the rest.";
+export const DECIDES_FOR_THE_REST = "An admin or editor decides for the rest.";
 
 /** The environment whose skills the page shows, as in "Deleted in your Personal". */
 export function whereShown(environment: SkillsPickEnvironment): string {
@@ -460,7 +459,7 @@ export function runsOnYourOwn(sandbox: boolean): string {
 /** Of what a member adds for everyone's Personal too, where the team's agents need no approval. */
 export function usedHereFirst(environment: string, count: number): string {
   const it = count === 1 ? "it" : "them";
-  return `Agents in ${environment} use ${it} at once. Members' own agents get ${it} once an admin approves.`;
+  return `Agents in ${environment} use ${it} at once. Members' own agents get ${it} once an admin or editor approves.`;
 }
 
 /** Why a skill cannot have the name in its `SKILL.md`, with one it can have. */

@@ -246,7 +246,6 @@ export interface ConversationList extends PairConversation {
   readonly hasFailed: boolean;
 }
 
-/** Where a message is in the list. */
 export function conversationPlace(event: CommGraphEvent): PairPosition {
   return { capturedAt: event.timestamp, eventId: event.eventId ?? "" };
 }

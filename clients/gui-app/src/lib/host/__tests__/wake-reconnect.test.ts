@@ -16,7 +16,6 @@ describe("onWakeReconnect", () => {
     const unsubscribe = onWakeReconnect(listener);
 
     window.dispatchEvent(new Event("online"));
-    // Debounced - not yet.
     expect(listener).not.toHaveBeenCalled();
 
     vi.advanceTimersByTime(250);

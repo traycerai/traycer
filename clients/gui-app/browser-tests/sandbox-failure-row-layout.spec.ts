@@ -65,6 +65,10 @@ test("at 1280px the sandbox rows share their columns and each keeps its actions 
   expect(second.costEnd).toBeCloseTo(first.costEnd, 0);
   expect(second.menu).toBeCloseTo(first.menu, 0);
 
+  await checkFailedMenu(page);
+});
+
+async function checkFailedMenu(page: Page): Promise<void> {
   const failed = page.locator('[data-sandbox-row="settings-failure"]');
   const trigger = failed.getByTestId("sandbox-row-menu");
   await expect(trigger).toHaveAccessibleName(
@@ -75,13 +79,14 @@ test("at 1280px the sandbox rows share their columns and each keeps its actions 
   await expect(menu.getByRole("menuitem")).toHaveText([
     "Retry applying",
     "Open terminal",
+    "Suspend",
     "Stop",
     "Choose another host",
     "Rename",
     "Destroy",
   ]);
   await expect(menu).toBeInViewport({ ratio: 1 });
-});
+}
 
 test("at 1280px a cost wider than its share is cut at 24% of the list, and leaves the name and the status their room", async ({
   page,
@@ -231,6 +236,7 @@ test("at 390px a sandbox row puts its status under the name and cuts a long name
       };
     }),
   ).toEqual({ overflows: true, textOverflow: "ellipsis", lines: 1 });
+  await checkFailedMenu(page);
 });
 
 test("at 390px ticking a row brings the Destroy bar into view without moving the rows, and it ends up below them", async ({

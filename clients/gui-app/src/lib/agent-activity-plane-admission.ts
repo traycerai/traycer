@@ -26,12 +26,8 @@ export { AGENT_ACTIVITY_LOCAL_ONLY_MINOR };
  * made and arrives after the room has been acquired, so by the time it could
  * answer, the spend this gate exists to prevent has happened.
  *
- * FAILS CLOSED on both non-version answers:
- *  - `false` - handshook, no such stream method (a host old enough to predate
- *    the whole activity stream).
- *  - `null` - unknown: no handshake settled yet, or no bound client. The
- *    stream client re-derives on its next handshake and the provider reopens,
- *    so refusing here strands nothing.
+ * Fail closed on null until a negotiated version confirms support.
+ * A later handshake lets the provider reconsider admission.
  *
  * A `signed-in` session never consults this - it opens on the released line
  * exactly as before, with the plane left to the host.

@@ -47,16 +47,6 @@ import type { TaskFailures } from "./task-failures";
 import { UnreadWord } from "./unread-word";
 import { useTouchPress } from "./use-touch-press";
 
-/**
- * One open tab in the task list, as paint only: one line, the same height
- * selected or not, so a change of selection moves no row. The row holds the
- * tab element, whose behaviour (activate, drag, middle-click close, long-press
- * menu) arrives through `frame`; the selected row says its state in short
- * words where the others draw a mark, and adds beside the tab element a
- * control of its own that shows or hides what is in the task. A press on that
- * control reaches none of the tab's handlers, so it neither activates nor
- * drags the tab.
- */
 export interface TaskListRowPin {
   /** Accessible button label, e.g. "Unpin <title> from top". */
   readonly label: string;
@@ -67,6 +57,11 @@ export interface TaskListRowPin {
   readonly onUnpin: () => void;
 }
 
+/**
+ * Keep strip rows the same height on selection. The selected row's
+ * panel toggle sits outside the tab handlers supplied by frame so pressing
+ * it cannot activate or drag the tab.
+ */
 export function TaskListRow(props: {
   /** The tab element's own props: role, aria, handlers, drag listeners. */
   readonly frame: SideRowFrame;
@@ -591,10 +586,6 @@ function RowEdgeMark(props: {
   );
 }
 
-/**
- * The row's fill: the layout session's solid fill while it is active, with
- * the background's text; else the selected fill, or a hover fill.
- */
 function rowFill(selected: boolean, session: "active" | "rest" | null): string {
   if (session === "active") {
     return cn(SIDE_TAB_SESSION_ACTIVE_CLASS, SESSION_TAB_LABEL_CLASS);

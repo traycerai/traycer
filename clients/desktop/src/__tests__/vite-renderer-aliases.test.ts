@@ -13,9 +13,7 @@ import { fileURLToPath } from "node:url";
  * `src/` via the `@/` alias. Vite only resolves these when a matching entry
  * lives in the renderer config's `resolve.alias` block. A missing alias
  * surfaces at dev-server startup as `Failed to run dependency scan ... could
- * not be resolved` - exactly how the notifications-store /
- * notification-formatter / notification-room imports broke the stack
- * previously.
+ * not be resolved`.
  *
  * Rather than rely on an in-browser reproducer, this test parses the vite
  * config, walks every production source file under `gui-app/src`, and

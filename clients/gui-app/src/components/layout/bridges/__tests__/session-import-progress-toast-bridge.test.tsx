@@ -163,7 +163,6 @@ describe("<SessionImportProgressToastBridge />", () => {
       expect.objectContaining({ id: "session-import-progress:host-b" }),
     );
 
-    // A's progress does not move B's line, and each names its own machine.
     progressToastMock.mockClear();
     act(() => {
       useSessionImportRunStore.getState().applyProgress("host-a", {
@@ -180,7 +179,6 @@ describe("<SessionImportProgressToastBridge />", () => {
       expect.objectContaining({ id: "session-import-progress:host-a" }),
     );
 
-    // A completes: its own summary, under its own id; B's toast is untouched.
     act(() => {
       useSessionImportRunStore.getState().applyComplete("host-a", {
         runId: "run-a",
@@ -196,7 +194,6 @@ describe("<SessionImportProgressToastBridge />", () => {
     );
     expect(toastDismissMock).not.toHaveBeenCalled();
 
-    // Retiring B's slice takes B's progress toast down, and only B's.
     act(() => {
       useSessionImportRunStore.getState().reset("host-b");
     });

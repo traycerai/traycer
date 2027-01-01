@@ -22,9 +22,7 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () => ({ data: undefined }),
 }));
 
-// The model catalogues alone, as a slug passthrough - the degradation the
-// resolver falls back to with no catalogue. None of this file's cases assert a
-// model name (only `openFallbackSettings` navigation is under test here).
+// Slugs suffice for testing settings navigation without catalogue reads.
 vi.mock(
   "@/components/chat/fallback/fallback-identity",
   async (importOriginal) => {
@@ -69,7 +67,6 @@ const DETAILS = [
 ];
 
 function assertSettingsLandedOnTabHost(): void {
-  // Falsification: delete the carryViewedHostIntoSettingsScope call in open-fallback-settings.ts and THIS assertion must go red.
   expect(useSettingsHostScopeStore.getState().pendingHostId).toBe(TAB_HOST);
   expect(useSettingsHostScopeStore.getState().pendingHostId).not.toBe(APP_HOST);
   expect(mocks.openSettings).toHaveBeenCalledWith({
@@ -168,9 +165,7 @@ describe("fallback settings links carry the tab host", () => {
     assertSettingsLandedOnTabHost();
   });
 
-  // Clutter cuts (2026-09-27): the notice and the resumed marker no longer
-  // carry a "Model routing" text action; the gear on the live cards above is
-  // the one way to settings, and neither notice opens settings on its own.
+  // Settings belong on the live card's gear, outside the notices.
   it.each(["fallback_applied", "fallback_wait_resumed"] as const)(
     "offers no settings action from an expanded %s notice",
     (noticeKind) => {

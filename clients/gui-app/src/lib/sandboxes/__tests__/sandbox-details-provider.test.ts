@@ -1,5 +1,9 @@
 import "@/components/settings/details/environment-details-providers";
-import { QueryClient, queryOptions } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryObserver,
+  queryOptions,
+} from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   SandboxCost,
@@ -11,6 +15,8 @@ import {
   sandboxOperationFixture,
   sandboxSummaryFixture,
 } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
+import { sandboxListQueryOptions } from "@/hooks/sandboxes/use-sandbox-list-query";
+import { createFakeSandboxBinding } from "@/hooks/sandboxes/__tests__/sandbox-binding-fixture";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { frozenDestroyAt } from "@/lib/sandboxes/sandbox-balance";
 import { sandboxDetailsEntry } from "@/lib/sandboxes/sandbox-details-provider";
@@ -42,6 +48,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     }).export();
     expect(exported.sandboxId).toBe("sbx_support_42");
@@ -59,6 +66,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
 
@@ -78,6 +86,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
     const rows = entry.status.map((row) => [row.label, row.value]);
@@ -116,6 +125,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
 
@@ -133,6 +143,7 @@ describe("sandboxDetailsEntry", () => {
         wakeString: null,
         viewerUserId: null,
         personal: true,
+        payerLost: false,
         now: NOW,
       });
 
@@ -152,6 +163,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
     expect(entry.export().status.Region).toBe("United States (West)");
@@ -166,6 +178,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
 
@@ -204,10 +217,35 @@ describe("sandboxDetailsEntry", () => {
         wakeString: null,
         viewerUserId: null,
         personal: true,
+        payerLost: false,
         now: NOW,
       }).history.find((event) => event.label === "Awake")?.value;
     expect(history(3)).toMatch(/ · under \$0\.01$/);
     expect(history(20)).toMatch(/ · \$0\.02$/);
+  });
+
+  it("attributes the freeze to a lost seat in both Status and History", () => {
+    const entry = sandboxDetailsEntry({
+      summary: sandboxSummaryFixture({
+        state: "suspended",
+        frozen: true,
+        frozenAt: 1,
+        payerTeamId: "former",
+      }),
+      cost: null,
+      wakeString: null,
+      viewerUserId: null,
+      personal: true,
+      payerLost: true,
+      now: NOW,
+    });
+    expect(entry.export().status["The team no longer pays"]).toContain("since");
+    expect(entry.history).toContainEqual({
+      at: 1,
+      label: "The team no longer pays",
+      value: "",
+    });
+    expect(JSON.stringify(entry.export())).not.toMatch(/out of credits/i);
   });
 
   it("dates a frozen sandbox's destroy to the minute, and says Out of credits once in Status and History", () => {
@@ -218,6 +256,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
 
@@ -240,6 +279,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
     const kept = entry.history.find((event) => event.label === "Kept");
@@ -266,6 +306,7 @@ describe("sandboxDetailsEntry", () => {
         wakeString: null,
         viewerUserId: null,
         personal: true,
+        payerLost: false,
         now: NOW,
       }).export(),
     );
@@ -283,6 +324,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: "u-me",
       personal: false,
+      payerLost: false,
       now: NOW,
     });
     expect(entry.export().status["Started by"]).toBeUndefined();
@@ -295,6 +337,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: "u-me",
       personal: true,
+      payerLost: false,
       now: NOW,
     });
     expect(mine.export().status["Started by"]).toBe("you");
@@ -312,6 +355,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: "u-me",
       personal: true,
+      payerLost: false,
       now: NOW,
     });
     const startedBy = entry.status.find((row) => row.label === "Started by");
@@ -332,6 +376,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: false,
+      payerLost: false,
       now: NOW,
     });
     expect(entry.export().status.Idle).toMatch(/destroys itself/);
@@ -348,6 +393,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
 
@@ -382,6 +428,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: false,
+      payerLost: false,
       now: NOW,
     });
     const status = entry.export().status;
@@ -431,6 +478,7 @@ describe("sandboxDetailsEntry", () => {
       wakeString: null,
       viewerUserId: null,
       personal: false,
+      payerLost: false,
       now: NOW,
     });
     const status = entry.export().status;
@@ -474,6 +522,7 @@ describe("sandboxDetailsEntry", () => {
         wakeString: null,
         viewerUserId: null,
         personal: false,
+        payerLost: false,
         now: NOW,
       }).export().status;
 
@@ -536,6 +585,34 @@ describe("the Settings Details drawer's sandbox provider", () => {
   });
   afterEach(() => {
     useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  it("attributes a details export independently of the last dock read", async ({
+    onTestFinished,
+  }) => {
+    const { auth } = createFakeSandboxBinding();
+    const summary = sandboxSummaryFixture({ id: "sbx-export" });
+    const response: SandboxListResponse = { sandboxes: [summary] };
+    auth.listSandboxes.mockResolvedValue({ kind: "ok", response });
+    const client = new QueryClient();
+    const options = sandboxListQueryOptions(
+      auth,
+      "u-me",
+      true,
+      "chat-dock:timer",
+    );
+    client.setQueryData(options.queryKey, response);
+    const observer = new QueryObserver(client, {
+      ...options,
+      staleTime: Infinity,
+    });
+    onTestFinished(observer.subscribe(() => undefined));
+    const entry = await loadSandboxDetails(client, summary.id);
+    await entry.exportDiagnostics();
+    expect(auth.listSandboxes.mock.calls).toEqual([
+      ["sandbox-query:user-action"],
+      ["sandbox-query:user-action"],
+    ]);
   });
 
   it("gives the drawer the sandbox's state, its host and its timed history", async () => {
@@ -671,6 +748,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
         wakeString: null,
         viewerUserId: null,
         personal: true,
+        payerLost: false,
         now: NOW,
       }).export().status["Last report"];
     expect(lastReport(0)).toBe("No report yet");
@@ -689,6 +767,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
     const status = entry.export().status;
@@ -707,6 +786,7 @@ describe("the Settings Details drawer's sandbox provider", () => {
       wakeString: null,
       viewerUserId: null,
       personal: true,
+      payerLost: false,
       now: NOW,
     });
     expect(Object.keys(entry.export().status)).not.toContain("Region");
@@ -803,6 +883,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       wakeString: null,
       viewerUserId: ME.userId,
       personal: true,
+      payerLost: false,
       now: at(12, 0),
     }).history.map((event) => ({ label: event.label, value: event.value }));
   }
@@ -1198,6 +1279,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
           wakeString: null,
           viewerUserId: ME.userId,
           personal: true,
+          payerLost: false,
           now: at(12, 0),
         });
         return {
@@ -1281,6 +1363,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         wakeString: null,
         viewerUserId: ME.userId,
         personal: true,
+        payerLost: false,
         now: at(13, 0),
       });
       return {
@@ -1627,6 +1710,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
         wakeString: null,
         viewerUserId: ME.userId,
         personal: true,
+        payerLost: false,
         now: at(13, 0),
       }).history;
     }
@@ -1889,6 +1973,7 @@ describe("sandboxDetailsEntry History from the server's operations", () => {
       wakeString: null,
       viewerUserId: ME.userId,
       personal: true,
+      payerLost: false,
       now: at(12, 0),
     });
 

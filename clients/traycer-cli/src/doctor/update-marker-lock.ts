@@ -46,12 +46,8 @@ export interface ProbeUpdateMarkerLockOptions {
 }
 
 /**
- * `null` when there is nothing to say: no lock; a lock that was gone,
- * re-taken, or only just taken by the second read (a writer in flight); an
- * empty or corrupt file inside its grace window; or a stale lock the next
- * acquisition will break. An issue for a holder that is still running or
- * cannot be verified, for a stale lock whose break arbitration is wedged,
- * and for a file that cannot be read.
+ * Recheck to distinguish a persistent holder from a writer in flight.
+ * Read errors need immediate attention even without a known holder.
  */
 export async function probeUpdateMarkerLock(
   opts: ProbeUpdateMarkerLockOptions,
@@ -97,10 +93,7 @@ export async function probeUpdateMarkerLock(
   return staleLockIssue(opts.lockPath, null);
 }
 
-/**
- * A stale canonical lock is silent unless the arbitration behind it is
- * wedged - then the next acquisition cannot break it, however stale.
- */
+/** Report obstacles to breaking a stale lock on the next acquisition. */
 async function staleLockIssue(
   lockPath: string,
   holder: CliLockMetadata | null,

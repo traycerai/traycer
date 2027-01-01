@@ -162,6 +162,8 @@ const indexReadRowSchema = lazySchema(() =>
       artifact: epicIndexArtifactSchema,
       childCount: epicIndexCountSchema,
       parent: epicLanePositionSchema.nullable(),
+      // The row can be served even when its references cannot be given.
+      // A supplied reference set can itself be empty.
       refs: epicIndexLocalContentRefsSchema.nullable(),
     })
     .refine(
@@ -485,3 +487,19 @@ export const epicArtifactsChangedSchema = lazySchema(() =>
   }),
 );
 export type EpicArtifactsChanged = z.infer<typeof epicArtifactsChangedSchema>;
+
+export const EPIC_INDEX_NOTICE_MAX_IDS = 256;
+export const EPIC_INDEX_NOTICE_MAX_BYTES = 128 * 1024;
+
+/** Both ID lists share a budget. Overflow keeps both lists empty. */
+export const epicArtifactsChangedWithRestoresSchema = lazySchema(() =>
+  epicArtifactsChangedSchema.extend({
+    restoredIds: z.array(epicIndexArtifactIdSchema),
+  }),
+);
+
+export type EpicArtifactsChangedWithRestores = z.infer<
+  typeof epicArtifactsChangedWithRestoresSchema
+>;
+export type EpicArtifactIndexNotice = EpicArtifactsChanged &
+  Partial<Pick<EpicArtifactsChangedWithRestores, "restoredIds">>;

@@ -367,11 +367,6 @@ describe("chat-sync session anchors", () => {
     ],
   };
 
-  it("does not reject a shard whose message carries a future-harness anchor", () => {
-    // Interpreted, not degraded to unknown-variant passthrough.
-    expect(parseShard(anchoredShard).messages[0].value).not.toBeNull();
-  });
-
   it("round-trips that anchor losslessly, on the message and in hostPrivate", () => {
     expect(encodeChatShard(parseShard(anchoredShard))).toEqual(
       canonicalizeJsonValue(anchoredShard),
@@ -520,9 +515,8 @@ describe("chat-sync harness-id leaf sweep", () => {
 
   /**
    * Structural check: any property NAMED for a harness must be an open string.
-   * Deliberately value-blind - an earlier version keyed off the literal
-   * `"claude"`, so a future closed subset (or a bare `z.literal("codex")`)
-   * would have walked straight past it.
+   * Checking names catches closed subsets regardless of which values they
+   * allow.
    */
   it("spells every harness-named property as an open string", () => {
     const closed: string[] = [];
@@ -776,9 +770,8 @@ describe("chat-sync content-block union parity", () => {
   }
 
   it("mirrors every member of the epic content-block union", () => {
-    // The chat-sync union re-lists members so three of them can be reopened. A
-    // new epic block type must be added to that list too, or it silently
-    // degrades to unknown-variant passthrough here.
+    // Keep the reopened union in sync with the epic union or new block types
+    // silently fall back to unknown-variant passthrough.
     expect(unionDiscriminants(snapshotContentBlockSchema, "type")).toEqual(
       unionDiscriminants(contentBlockSchema, "type"),
     );

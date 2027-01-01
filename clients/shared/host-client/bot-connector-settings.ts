@@ -228,6 +228,7 @@ import {
   connectorWebhookKeyRevealResponseReaderSchema,
   connectorWebhookParamsSchema,
   connectorWebhookRequestAnswerReaderSchema,
+  connectorWebhookRequestCursorSchema,
   connectorWebhookRequestParamsSchema,
   connectorWebhookRequestsResponseReaderSchema,
   connectorWebhookUpdateSchema,
@@ -631,6 +632,7 @@ export const botConnectorSettingsRequestSchema = z.discriminatedUnion("op", [
   }),
   z.strictObject({
     op: z.literal("webhooks.requests"),
+    before: connectorWebhookRequestCursorSchema.optional(),
     ...connectorWebhookParamsSchema.shape,
     bot: connectorBotKeySchema,
   }),
@@ -932,6 +934,7 @@ export type BotConnectorSettingsAnswer =
   | { readonly op: "webhooks.key.reveal"; readonly key: string }
   | {
       readonly op: "webhooks.requests";
+      readonly nextCursor?: string;
       readonly requests: ReadonlyArray<ConnectorWebhookRequest>;
     }
   | {
@@ -1063,13 +1066,21 @@ function botQuery(bot: ConnectorBotKey): Record<string, string> {
 function webhookRoute(
   method: EnvironmentHttpMethod,
   path: string,
-  sent: { readonly query: ConnectorBotKey } | { readonly body: unknown },
+  sent:
+    | { readonly query: ConnectorBotKey; readonly before?: string }
+    | { readonly body: unknown },
 ): RouteCall {
   return {
     root: "connector-bindings",
     method,
     path: path === "" ? "webhooks" : `webhooks/${path}`,
-    query: "query" in sent ? botQuery(sent.query) : null,
+    query:
+      "query" in sent
+        ? {
+            ...botQuery(sent.query),
+            ...(sent.before !== undefined && { before: sent.before }),
+          }
+        : null,
     body: "body" in sent ? sent.body : null,
   };
 }
@@ -1683,6 +1694,7 @@ function routeOf(request: BotConnectorSettingsRequest): RouteCall {
     case "webhooks.requests":
       return webhookRoute("GET", `${request.bindingId}/requests`, {
         query: request.bot,
+        before: request.before,
       });
     case "webhooks.requests.send":
       return webhookRoute(
@@ -2148,9 +2160,7 @@ function answerOf(
     case "webhooks.requests": {
       const parsed =
         connectorWebhookRequestsResponseReaderSchema.safeParse(body);
-      return parsed.success
-        ? { op: request.op, requests: parsed.data.requests }
-        : null;
+      return parsed.success ? { op: request.op, ...parsed.data } : null;
     }
     case "webhooks.requests.send": {
       const parsed = connectorWebhookRequestAnswerReaderSchema.safeParse(body);

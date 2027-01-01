@@ -119,6 +119,7 @@ type CreateEpicVariables = SendableEpicCreate & {
   /** Checks on an earlier create of the same task, which may already exist. */
   readonly openingRetry?: true;
   readonly repairSignal?: AbortSignal;
+  readonly restoreBindingSeed?: () => void;
   /** The action can outlive a render that changed the mutation's requester. */
   readonly issueCurrent?:
     | ((client: HostClient<HostRpcRegistry> | null) => boolean)
@@ -249,19 +250,10 @@ async function reuploadRefusedImages(input: {
 }
 
 /**
- * `epic.create` on an explicit client.
- *
- * There is no app-wide variant on purpose. Epic creation is PLACEMENT - the
- * epic and its folded chat live on the created-on host for life - so the
- * caller must name the machine rather than inherit whichever one the window
- * happens to be bound to. The landing composer resolves it from its surface
- * pin (`pin ?? newBotHost`), re-validated at submit.
- *
- * The folded chat seed carries its own `hostId`, and a mismatch between it and
- * the client this hook would send on is refused here, in the same shape (and
- * for the same reason) as `useEpicCreateChatForHostClient`'s pre-flight: a
- * create that lands anyway puts the chat on a machine the caller never named.
- * A `null` client is refused by `useHostMutation`'s own guard.
+ * Create the epic and its folded chat on the same explicitly chosen host.
+ * Require a client so the landing composer can revalidate its pinned or
+ * new-bot host at submit. Refuse a mismatched chat host before dispatch.
+ * useHostMutation guards against a missing client.
  */
 export function useEpicCreateForClient(
   client: HostClient<HostRpcRegistry> | null,
@@ -312,6 +304,7 @@ export function useEpicCreateForClient(
         openingIntent: _openingIntent,
         openingRetry: _openingRetry,
         repairSignal: _repairSignal,
+        restoreBindingSeed: _restoreBindingSeed,
         issueCurrent: _issueCurrent,
         ...request
       } = variables;
@@ -324,23 +317,12 @@ export function useEpicCreateForClient(
     // The task ID stays stable over transport retries. A create carrying an
     // opening also compares its original content at the destination.
     idempotencyKey: (variables) => variables.epic.id,
-    // The `missing-attachment-bytes` retry, and it lives HERE - inside the
-    // mutation function, below every refusal arm - for a reason the arms
-    // themselves make plain. Three of them fire on the first refusal they see:
-    // `onSuccess` below, `createLandingEpic`'s own `.then` (which tears down
-    // the binding seed) and `finalizeSubmission`'s `.then` (which settles the
-    // attempt). A retry one layer up would have destroyed the seed before
-    // succeeding, so only the FINAL outcome may reach them.
-    //
-    // One re-upload and one re-dispatch, and exactly one: `resolveResponse` is
-    // not re-entered for the response `redispatch` returns, so a second refusal
-    // is what the arms see. The re-dispatch is under the SAME key on purpose -
-    // the host compares the opening with its durable receipt on every retry.
-    //
-    // NOT the `local-store-unavailable` path. That refusal's remedy is a
-    // person's (rebind the store) and its Repair button starts a NEW submit
-    // with a fresh `epicId`; this one's remedy is the client's own and reuses
-    // the id it already minted.
+    // Retry missing attachment bytes here before onSuccess, createLandingEpic
+    // or finalizeSubmission can tear down the seed or settle the attempt.
+    // Re-upload and redispatch once under the original key so the host can
+    // compare the opening to its durable receipt. Redispatch bypasses this
+    // handler. Repairing an unavailable local store needs user action and
+    // starts a new submission with a fresh epic ID.
     resolveResponse: async (response, variables, redispatch, press) => {
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
@@ -361,18 +343,11 @@ export function useEpicCreateForClient(
       if (client === null || hostId === null) return finish(response);
       const content = variables.chat?.initialMessage?.content ?? null;
       if (content === null) return finish(response);
-      // The hash-only nodes, which are exactly the ones the host was asked to
-      // resolve. `putDraftBlobs` directly rather than the submit path's
-      // confirm helper: the whole point is to re-upload bytes this renderer
-      // already believes are on the host, so the confirmed-blob memo must be
-      // bypassed, not consulted.
+      // Re-upload hash-only images directly, bypassing the confirmation memo.
       const hashes = hashOnlyImageHashes(content);
       if (hashes.length === 0) return finish(response);
-      // RETRACTED FIRST, which bypassing alone does not do. This refusal is the
-      // client's only evidence that the memo is wrong; leaving the entries
-      // standing means any hash whose re-upload fails here (no local bytes, a
-      // digest mismatch) still reads as confirmed to the NEXT message that
-      // carries it, which then skips the upload on a disproved ack.
+      // Invalidate first so even a failed upload cannot leave a disproved
+      // confirmation that would make the next message skip its upload.
       invalidateDraftBlobConfirmations(hostId, hashes);
       try {
         const issuing = await reuploadRefusedImages({
@@ -455,35 +430,23 @@ export function useEpicCreateForClient(
         Analytics.getInstance().track(AnalyticsEvent.TaskCreated, {
           mode: "chat",
         });
-        // ARM THE BACKSTOP BEFORE THE `ctx.hostId === null` RETURN BELOW, and
-        // per PAIR rather than per epic. A no-op unless this exact create
-        // registered a marker entry, and it reads that entry's own captured
-        // host - so a create whose `onMutate` captured no host (a pinned client
-        // whose directory row resolved between `onMutate` and the pre-flight)
-        // cannot leave a HELD entry with no timer to ever release it.
+        // A listing fetched before the create landed can leave the chip empty.
+        // Restore the picked folders before invalidation. A later cache write
+        // would mark the placeholder fresh and skip the first Git lookup.
+        variables.restoreBindingSeed?.();
         armEpicCreateSeedHoldTimer(
           variables.epic.id,
           variables.chat?.chatId ?? null,
         );
-        if (ctx.hostId === null) return;
-        // The new epic's workspace folders are seeded into the host's
-        // warm-slot create context by `epic.create`, but the just-mounted
-        // chat tile's `worktree.listBindingsForEpic` may have fetched before that
-        // seed landed (and the chat flow has no follow-up worktree RPC to
-        // refresh it). Refetch now that the epic exists so the workspace chip
-        // reflects the attached folders.
-        //
-        // Through the shared helper, which skips an epic a DEFERRED create is
-        // still holding on this host: on that path the host has no binding row
-        // to answer with until the queued drain's `git worktree add` lands, so
-        // this refetch would return `{ rows: [] }` and clobber the seed for the
-        // whole provisioning window. Every other epic's listing refetches here
-        // exactly as before.
-        invalidateBindingListingsExceptHeld(queryClient, ctx.hostId);
-        // Ingest the freshly-created TaskLight (returned by the cloud-side
-        // create step) into the cached cloud-tasks history so the new epic
-        // shows up in the history list immediately. The cloud query is
-        // otherwise manual-refresh-only (`staleTime: Infinity`).
+        // Preflight verifies the chat's host even if its directory entry
+        // was still missing when onMutate captured the client.
+        const bindingHostId = variables.chat?.hostId ?? ctx.hostId;
+        if (bindingHostId === null) return;
+        // Deferred worktrees keep the seed until provisioning releases the
+        // hold. Until then the host would still return an empty listing.
+        invalidateBindingListingsExceptHeld(queryClient, bindingHostId);
+        // Cached cloud task pages stay fresh indefinitely. Insert the task so it
+        // appears without a refresh.
         if (ctx.userId === null) return;
         const task = createdTaskOf(response);
         if (task === null) return;
@@ -531,7 +494,6 @@ export function useEpicCreateForClient(
   });
 }
 
-/** Whether the caller itself says what became of a create nobody answered. */
 function callerReportsUnansweredCreate(
   error: HostRpcError,
   variables: CreateEpicVariables,
@@ -715,12 +677,8 @@ function taskProjectionMatchesRequest(
   if (!matchesRepoFilter(projection.repoLabels, filters)) {
     return false;
   }
-  // A host filter cannot be evaluated from a create projection: the response
-  // carries no `chatHostIds`, and the epic has no chats to own a host yet.
-  // Refuse the optimistic insert rather than guess - inserting would place an
-  // UNVERIFIED row into a host-filtered list, which is the one thing this
-  // filter's fail-closed design exists to prevent. The row appears on the next
-  // fetch, once the server can answer for it.
+  // The projection lacks chatHostIds. Wait for the next fetch instead of
+  // inserting an unverified row into a host-filtered list.
   if (filters.chatHostIds !== undefined && filters.chatHostIds.length > 0) {
     return false;
   }
@@ -746,20 +704,8 @@ function mergeProjectionIntoFacets(
     facets.ownershipScopes,
     projection.createdBy === userId ? "mine" : "shared",
   );
-  if (
-    repos === facets.repos &&
-    workspaces === facets.workspaces &&
-    ownershipScopes === facets.ownershipScopes
-  ) {
-    return facets;
-  }
-  // `chatHosts` is CARRIED, never rebuilt. Dropping it makes the history gate
-  // read the response as one from a server that cannot filter by host, which
-  // withholds every row behind "Can't filter by host here" - and these entries
-  // never refetch on their own (`staleTime`/`gcTime` at Infinity), so a single
-  // create would strand the list there. It is carried UNCHANGED because a
-  // brand-new epic has no published chats yet, so it contributes to no host's
-  // count; the next real fetch is what introduces one.
+  // Preserve chatHosts so host-filtered History recognizes support. The
+  // projection lacks chat host IDs, so leave counts for the next fetch.
   return { repos, workspaces, ownershipScopes, chatHosts: facets.chatHosts };
 }
 
@@ -1173,19 +1119,9 @@ function liveOpenEpicTitle(epicId: string): string | null {
  * until this very request's handshake lands - and `epic.create@1.0` on the
  * older process is the cloud-backed create, on the retained credential.
  *
- * This used to force its own handshake with a probe RPC and decide on what
- * that wrote, which narrowed the window without closing it: the probe and the
- * create are two connections, and the host can be replaced between them. So
- * the floor now rides on the create's own request and the transport answers it
- * from the connection carrying the frame ({@link HostRequestOptions}).
- *
- * The subject is now `epic.create`'s own line, `@1.1`. It used to be
- * `epic.listTasks@1.6` - a proxy adopted because `epic.create` advertised no
- * version of its own, resting on "a host on the local-first list line is the
- * host on the local-first create line". That held, but it tied two methods'
- * release histories together with a claim nothing enforced, and it asked the
- * floor about a method this request does not call. Both halves are fixed by
- * asking the method being dispatched.
+ * Check epic.create@1.1 on the connection carrying the request. A host can
+ * change after a separate probe, and another method's version cannot prove
+ * support for local-first creation.
  *
  * `null` for a `signed-in` session: it may spend the capability whatever the
  * peer's minor is, and pays no floor.
@@ -1203,10 +1139,6 @@ function createFloorFor(
   });
 }
 
-/**
- * The guidance for a retry that reached an older host below the create floor,
- * said in the outcome-unknown notice's "The retry was refused" line.
- */
 const CREATE_FLOOR_RETRY_REFUSED_GUIDANCE =
   "Traycer couldn't confirm your sign-in on the device that answered. Sign in again, or update that device, then check your tasks before trying again.";
 
@@ -1242,17 +1174,12 @@ class CreateWithoutCloudVerdictError extends HostRpcError {
   }
 }
 
-/**
- * Re-shapes the transport's pre-send refusal into the copy the composer
- * already shows inline for this condition, so where the refusal is DECIDED
- * moved but what the user reads did not.
- */
+/** Preserve the composer's inline message for a pre-send refusal. */
 function asCreateWithoutCloudVerdictError(cause: unknown): unknown {
   if (!isCreateWithoutCloudVerdictRefusal(cause)) return cause;
   return new CreateWithoutCloudVerdictError(cause);
 }
 
-/** The slug of a team owner among the person's teams, or `null`. */
 function teamSlugFor(owner: EpicCreateOwner | null): string | null {
   if (owner?.kind !== "team") return null;
   return (

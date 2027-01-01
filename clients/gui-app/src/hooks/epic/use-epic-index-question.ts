@@ -108,7 +108,6 @@ function refused(): HostRequestControlFlowError {
   return new HostRequestControlFlowError("request-superseded");
 }
 
-/** Whether the client's own retry policy retries a failed ask, as Query reads it. */
 function clientRetries(
   queryClient: QueryClient,
   failureCount: number,
@@ -162,21 +161,14 @@ export interface UseEpicIndexQuestionArgs<
 }
 
 /**
- * One `epic.index.*` question, asked of the computer that serves the task's
- * index lane while the lane says that computer's index is confirmed.
+ * Ask only for active readers under the current session's index
+ * confirmation. A new confirmation gets a fresh cache key.
  *
- * Each answer is filed under the confirmation it was asked in, so a question
- * is asked afresh each time the index is confirmed, and in each session, and
- * an answer from an earlier confirmation is never shown. Every request is
- * sent only while a reader wants the answer and that confirmation is still in
- * force. An `unavailable` answer is not asked again under the confirmation it
- * came in, by a timer, a retry, a refetch or a recovery sweep, with one
- * exception: a `loading` answer, once it is in the cache, is asked once more
- * while the lane still says the confirmation it came in under is in force,
- * and a reader wants it. If that ask fails or is cancelled, the
- * `unavailable` answer stands; a failure is not retried, and stands with it.
- * Export eligibility is refreshed by the toolbar on interaction or new
- * evidence.
+ * For noninteractive stream queries, keep unavailable answers under the
+ * same confirmation. Allow one recovery attempt for a cached loading
+ * answer while the reader is active and the host ready. Failure or
+ * cancellation leaves the cached answer in place without retrying.
+ * The toolbar refreshes export eligibility on interaction or new evidence.
  */
 export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
   args: UseEpicIndexQuestionArgs<Method>,
@@ -292,10 +284,7 @@ export function useEpicIndexQuestion<Method extends EpicIndexQuestionMethod>(
       });
     });
   }, [confirmation, entryHash, interactive, policy, queryClient, session]);
-  // The recovery ask for a cached `loading` answer, sent while a reader wants
-  // the entry and the lane still holds the index confirmed under the
-  // confirmation it is filed under. `isEnabled` is the query's own, which
-  // also waits for the host to be ready.
+  // The query's isEnabled also waits for host readiness.
   const { data, fetchStatus, isEnabled, refetch } = result;
   useEffect(() => {
     if (interactive || !policy.recoversLoading) return;

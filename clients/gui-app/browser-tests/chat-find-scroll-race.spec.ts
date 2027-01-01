@@ -3,20 +3,10 @@ import { fixture, nextFrames } from "./support/fixtures";
 import { findBox, openFindFixture, reading } from "./support/page-find.ts";
 
 /**
- * Real-browser coverage for the in-chat Find scrolling race
- * (`use-chat-find-controller.ts`'s `requestFindReveal`/`scheduleFindRevealStep`
- * gate against `issueFreeTimelineNavigation`'s `afterSettle`/`onCancelled`):
- * against `chat-find-scroll-model.tsx`'s real `ChatMessages` + `TileFindScope`
- * + `TileFindBar`, with real `requestAnimationFrame`/`scrollIntoView` timing
- * instead of a mocked `scrollToLocation`.
- *
- * The claim is the exact matched SENTENCE, not the find unit it lives in: a
- * needle reply's unit is one whole text segment, built far taller than the
- * fixture's viewport (`NEEDLE_UNIT_FILLER_PARAGRAPHS`), so a reveal that
- * lands only SOME part of the unit in view - the original bug's symptom -
- * is a real, catchable miss here, not a pass. One test drives both the
- * initial reveal and the find-next hop in sequence, so the heavy initial
- * app load (an unbundled dev-server boot of the real app) is paid once.
+ * Exercise real animation frames and scrollIntoView during initial reveal
+ * and find-next. The containing unit is taller than the viewport, so only
+ * the matched sentence being visible proves the reveal landed. Test both
+ * hops in sequence to pay for one app load.
  */
 
 declare global {

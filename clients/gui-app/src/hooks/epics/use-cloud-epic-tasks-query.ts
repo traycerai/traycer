@@ -1,4 +1,8 @@
 import {
+  requestedFirstPage,
+  type RefreshReason,
+} from "@/lib/cloud-epic-tasks-query/first-page-refresh";
+import {
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -250,18 +254,17 @@ export interface CloudEpicTasksQueryResult {
    * else reads it, which is accepted on purpose: a read would put the person
    * back on the first page.
    */
-  readonly refetchOnScreen: (minAgeMs: number) => Promise<unknown>;
+  readonly refetchOnScreen: (
+    minAgeMs: number,
+    reason: RefreshReason,
+  ) => Promise<unknown>;
   /**
    * The local-first revalidation leg is outstanding: the rendered first page is
    * a renderable LOCAL snapshot whose cloud half has not landed.
    *
-   * It is not on `query` and cannot be derived from one - the follow-up runs
-   * under its own ephemeral key (see `localFirstRevalidationQueryOptions`), so
-   * `query.isFetching` is false throughout it. Without this signal a page of
-   * `{tasks: [], completeness.cloudPage: "pending"}` - which the host returns
-   * for a caller-owned tombstone with no positive local rows - reaches the
-   * panel's empty branch and renders "No tasks yet" for an account that has
-   * simply not been asked about yet.
+   * Revalidation uses a separate query key, so query.isFetching can be
+   * false. Use this flag to avoid showing an empty list while a cloud
+   * page is pending.
    */
   readonly isCloudPagePending: boolean;
   /**
@@ -331,12 +334,6 @@ function registerCloudEpicTasksClientIfAvailable(
   if (hostId === null || client === null) return;
   registerCloudEpicTasksClient(hostId, client);
 }
-
-// `negotiatedListTasksServesLocalFirst` - the gate an unverified session
-// applies before constructing the local-first initial leg - lives in
-// `@/lib/cloud-epic-tasks-query/local-first-admission` so the route loaders'
-// prefetch of that same leg and the landing composer's create admission share
-// it. Its doc there explains why the decision must precede the request.
 
 interface InitialLegAdmission {
   /** The initial (non-cursor) leg may be dispatched. */
@@ -802,12 +799,9 @@ export function useCloudEpicTasksQueryForClient(
     [queryClient],
   );
 
-  // The revalidation below waits out a fetch of a pending local-first page,
-  // and that is all this hook needs of the fetch state. Reading
-  // `query.isFetching` subscribed every observer of this list to it, so each
-  // refetch re-rendered all of them - the composer's mention list among them -
-  // even when the page came back unchanged. This changes only while such a
-  // page is in flight.
+  // Wait for the pending local page to finish fetching before revalidating.
+  // Tracking query.isFetching directly would also re-render every observer
+  // on refetches that leave the page unchanged.
   const fetchingPendingPage = useFetchingPendingLocalFirstPage(queryClient, {
     dispatchable: initialLeg.dispatchable,
     hostId,
@@ -827,19 +821,9 @@ export function useCloudEpicTasksQueryForClient(
     }
     const queryKey = cloudEpicTasksQueryKey(hostId, userId, effectiveRequest);
     if (!authorizesCloudLeg) {
-      // No `/api/v3/user` verdict is held, so this session may not ask the
-      // account's servers for anything. SETTLE the page rather than leaving it
-      // `pending` forever: `pending` is an in-flight claim, and with no leg in
-      // flight it would strand `cloudPagePending` true and make the status line
-      // promise a cloud page that is never coming.
-      //
-      // `unavailable` is not a downgrade of the outcome - it is the outcome.
-      // An unverified session reaches this state because authn was unreachable
-      // or refused the credential, so the very same request would have failed
-      // at the host's cloud leg and landed on this exact mark through
-      // `startLocalFirstRevalidation`'s rejection arm. Gating it here only
-      // avoids re-spending a refresh the server has already refused (see the
-      // `refresh-rejected-account` ruling in `auth-store.ts`).
+      // Without a /api/v3/user verdict we cannot contact the account's
+      // servers or retry a rejected refresh. Mark the cloud page unavailable
+      // so the UI stops waiting for a request that cannot run.
       queryClient.setQueryData<ListTasksResponse>(queryKey, (current) =>
         markLocalFirstCloudUnavailable(current),
       );
@@ -884,32 +868,10 @@ export function useCloudEpicTasksQueryForClient(
     wasCloudLegAuthorized.current = authorizesCloudLeg;
     if (wasAuthorized || !authorizesCloudLeg) return;
     if (userId === null) return;
-    // Reopening to `pending` is the whole action: the revalidation effect above
-    // takes `queryData` as a dependency, so it re-runs, and this time both its
-    // pending check and its authorization check pass.
-    //
-    // EVERY cached scope for this user, on EVERY host - not just the one this
-    // hook is currently observing. An unverified user who visited several
-    // History filters left a settled `unavailable` page behind each one, and
-    // the settings that make this edge necessary at all - `staleTime:
-    // Infinity` with mount/focus/reconnect refetches disabled - apply to those
-    // pages just as much. Reopening only `effectiveRequest` would leave every
-    // other filter permanently cloud-less for the rest of the session, and
-    // revisiting one would serve its infinite-stale cache rather than ask
-    // again. The same holds across hosts: the verdict that was missing is the
-    // SESSION's, and the account's cloud tasks are the same list whichever
-    // host serves it, so a page left `unavailable` under host B while the
-    // session was unverified is just as stale once host A's History observes
-    // the promotion. Its own hook runs this edge only if it is mounted at the
-    // moment of promotion - a History tab bound to B that is opened later
-    // would otherwise serve B's infinite-stale `unavailable` page for the
-    // rest of the session. `hostId: null` is the matcher's any-host scope,
-    // the one the session provider's cache syncs use for the same reason.
-    //
-    // The scope match deliberately spans all requests: `cloudEpicTasksQueryKeyMatchesScope`
-    // keys on host and user only. It also excludes the `lastKnown` placeholder
-    // keys, which is correct - that cache is overwritten by whichever real page
-    // settles next, and `reopenLocalFirstCloudPage` describes a first page.
+    // Reopen this user's first pages across all hosts. Unmounted filters
+    // otherwise keep their unavailable pages indefinitely. Mounted observers
+    // revalidate when queryData changes. Skip lastKnown placeholders, which
+    // the next settled page replaces.
     queryClient.setQueriesData<ListTasksResponse>(
       {
         predicate: (query) =>
@@ -1140,20 +1102,10 @@ export function useCloudEpicTasksQueryForClient(
     follow: followRefresh,
   } = useAskedRefresh(identity, query);
   const refetch = useCallback(() => {
-    // `refetch()` is a caller OVERRIDE of `enabled` in TanStack v5 -
-    // `refetch → fetch → #executeFetch`, with no gate consulted - so the
-    // declarative refusal above does not cover the refresh button or
-    // pull-to-refresh. Without this, the one gesture a user reaches for when
-    // History looks wrong is the gesture that dispatches the very cloud
-    // request the refusal exists to prevent.
-    //
-    // Both the render's answer AND the dispatch-time one: the render-captured
-    // flag covers a surface that re-rendered, the live read covers a callback
-    // captured under a verdict (or a negotiation) that no longer holds.
-    //
-    // Returns the fetch's own promise so a surface that awaits the refresh
-    // (pull-to-refresh ends its spinner on it) follows the real request, and
-    // a refusal resolves at once rather than leaving that surface hanging.
+    // TanStack refetch bypasses enabled. Recheck at dispatch because a
+    // captured callback can outlive a verdict or negotiated version.
+    // Pull-to-refresh awaits this promise. Resolve a refusal immediately
+    // and otherwise follow the request so its spinner ends with the fetch.
     if (initialLegRefused || !mayDispatchInitialLegNow()) {
       return Promise.resolve(undefined);
     }
@@ -1296,24 +1248,22 @@ export function useCloudEpicTasksQueryForClient(
     [readPageUnasked],
   );
   const refetchOnScreen = useCallback(
-    (minAgeMs: number) => {
-      const held =
-        hostId === null || userId === null
-          ? undefined
-          : queryClient.getQueryState<ListTasksResponse>(
-              cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
-            );
-      const isReplaceable =
-        held?.data !== undefined &&
-        held.fetchStatus === "idle" &&
-        !isPendingLocalFirstResponse(held.data) &&
-        Date.now() - Math.max(held.dataUpdatedAt, held.errorUpdatedAt) >=
-          minAgeMs;
+    (minAgeMs: number, reason: RefreshReason) => {
+      if (hostId === null || userId === null) return Promise.resolve(undefined);
+      const page = queryClient.getQueryCache().find<ListTasksResponse>({
+        queryKey: cloudEpicTasksQueryKey(hostId, userId, effectiveRequest),
+        exact: true,
+      });
+      if (!page) return Promise.resolve(undefined);
+      const held = page.state.data;
+      if (held === undefined || isPendingLocalFirstResponse(held))
+        return Promise.resolve(undefined);
+      const read = requestedFirstPage(identity, page, reason, minAgeMs);
       const losesPages =
         hasInFlightCloudEpicTasksNextPage(identity) ||
         (!keepsPages && hasCloudEpicTasksCursorPages(identity));
-      return isReplaceable && !losesPages
-        ? readPageUnasked("list", Date.now())
+      return read !== null && !losesPages
+        ? readPageUnasked(read, Date.now())
         : Promise.resolve(undefined);
     },
     [
@@ -1735,26 +1685,9 @@ function hasSameCloudTasksPlaceholderIdentity(
 }
 
 /**
- * The cache authority for this list, or `null` when this session must issue no
- * request at all.
- *
- * A SURFACE TEST, NOT A CAPABILITY TEST, and the distinction is the whole
- * reason this is not `status === "signed-in"`. The first `epic.listTasks` leg
- * is a local-first read of the epics the host already serves off this machine's
- * disk - it draws no cloud credential (see the resolver's `localFirstInitial`
- * arm, which projects before `buildCloudHeadersFromContext` is ever called) -
- * so every identity {@link admitsLocalPlane} admits belongs here. `unverified`
- * is exactly that cohort: `root-landing-page.tsx` renders `/epics` for it, and
- * gating this call site on the verdict admitted those users to History and then
- * showed them "No tasks yet" over their own rows.
- *
- * The CLOUD leg keeps the verdict. It is gated separately on
- * {@link authorizesCloudCapability} in the revalidation effect above, so
- * widening this predicate spends no capability an `unverified` session does not
- * hold.
- *
- * `signed-out` still resolves `null` and issues nothing: there is no stored
- * identity to scope a cache to, so there is no local plane to read either.
+ * Scope History to a stored identity matching the host RequestContext.
+ * Unverified users can see local rows without cloud credentials.
+ * {@link authorizesCloudCapability} gates cloud reads separately.
  */
 function resolveCloudTasksUserId(
   authIdentity: {
@@ -1764,7 +1697,6 @@ function resolveCloudTasksUserId(
   requestContextUserId: string | null,
 ): string | null {
   if (!admitsLocalPlane(authIdentity.status)) return null;
-  if (authIdentity.userId === null) return null;
   if (authIdentity.userId !== requestContextUserId) return null;
   return requestContextUserId;
 }

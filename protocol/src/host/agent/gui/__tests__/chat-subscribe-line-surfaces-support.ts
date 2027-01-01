@@ -5,48 +5,10 @@
  * A stream peer negotiates the highest shared minor and there is no downgrade
  * bridge, so the version IS the behaviour: a surface that leaks one minor down
  * reaches every peer of that minor, and a surface missing from the line that
- * owns it reaches nobody. Two boundaries are pinned here:
- *
- * - `1.9` is mainline's windowed line as the `v1.3.x` staging builds shipped
- *   it (delivery placement, Antigravity anchors), frozen;
- * - `1.10` is provider fallback, minted above it, frozen as the staging
- *   builds shipped it;
- * - `1.11` is the shell host on a resume trigger and on the queued
- *   managed-command item, minted above that;
- * - `1.13` is the `auto` permission mode, minted above THAT. It carries the
- *   whole fallback and shell-host surface too - what it holds back from `1.11`
- *   is the queue and approval-card shape, pinned in `chat-subscribe.test.ts`;
- * - `1.14` is the port-forward surface, minted above `1.13`: the agent's
- *   forwards on the snapshot, the `portForwardsChanged` frame, and the queue
- *   item that reports one going `interrupted`;
- * - `1.15` is the message-delivery surface, minted above `1.14`: the one
- *   `messageDeliveryRestored` client acknowledgement and the
- *   `messageDeliveryChanged` push. Its own shape/freeze coverage lives in
- *   `chat-subscribe-message-delivery-v115.test.ts`; it is listed here only so
- *   the line-count and ceiling assertions below stay truthful;
- * - `1.16` is the approval-tier surface, minted above `1.15`: the optional
- *   `tier` on the approval card's judge reason. It is tolerance, not
- *   projection (written at every minor, dropped by an older decoder), so no
- *   needle can pin a boundary for it; its shape coverage lives in
- *   `chat-subscribe-approval-tier-v116.test.ts` and it is listed here for the
- *   same line-count and ceiling reason as `1.15`;
- * - `1.17` is the sender-host surface, minted above `1.16`, and tolerance for
- *   the same reason `1.16` is; listed for the same line-count and ceiling
- *   reason;
- * - `1.18` is the model-routing surface, minted above `1.17`: the settled
- *   notice's `receipt` and the queue's `pausedReason`, which the older lines
- *   bind frozen schemas without, so needles pin the boundary;
- * - `1.19` is skeleton resume, minted above `1.18`: a claim on the open request
- *   and `retainedRows` on a resumed stream's first chunk. No projected key, so
- *   it is listed for the same line-count and ceiling reason as `1.15`;
- * - `1.20` is the Claude-parity surface, minted above `1.19`: the suggested
- *   prompt, the thinking-tokens estimate and frame, the cron background item
- *   kind, and the approval card's display facts / cautious / rule-forced
- *   keys. Unlike `1.16` these are PROJECTED for an older peer, and the older
- *   lines bind frozen schemas without them, so needles do pin the boundary;
- * - `1.31` is the tool-call `artifact` stamp, minted above `1.30`: the
- *   manifest an inline `traycer_render_inline` artifact showed. PROJECTED,
- *   like `1.23`'s MCP App stamp, so a needle pins the boundary.
+ * owns it reaches nobody. Check projected keys from their first supported
+ * minor onward. Older decoders can drop tolerated fields like approval tier
+ * and sender host, so those need separate shape tests. Inspect the specific
+ * schema branch for keys that also occur elsewhere.
  *
  * The needles are searched in the whole stringified schema, both `io`
  * directions, so a leak through ANY binding shows up - a snapshot key, a
@@ -149,7 +111,8 @@ const CLAUDE_PARITY_MINOR = 20;
 // `1.82` carries relayed permission requests.
 // Earlier thresholds still read `>=` against the live line.
 // `1.83` adds ordered record updates.
-const LIVE_MINOR = 83;
+// `1.84` lets an edit keep the comments of the message it replaces.
+const LIVE_MINOR = 84;
 // `1.40`: `queueSteerNow.restartConfirmed` on the client frames and
 // `actionAck.steerRestartReasons` on the server frames.
 const STEER_RESTART_CONFIRM_MINOR = 40;
@@ -505,7 +468,7 @@ export function checkLineSurfaces(range: Range) {
 
 function registerSurfaces(range: Range) {
   if (range === "early") {
-    it("covers chat.subscribe@1.0 through @1.83 (a line added later cannot drop out)", () => {
+    it("covers chat.subscribe@1.0 through @1.84 (a line added later cannot drop out)", () => {
       // RESTATED on purpose: this is the change-detector for the line SET, so a
       // derived list would assert the registry against itself. When a new minor
       // lands, extending this by hand is the acknowledgement.
@@ -514,7 +477,7 @@ function registerSurfaces(range: Range) {
         20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37,
         38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55,
         56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73,
-        74, 75, 76, 77, 78, 79, 80, 81, 82, 83,
+        74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84,
       ]);
       expect(chatSubscribeLine.latestMinor).toBe(LIVE_MINOR);
     });

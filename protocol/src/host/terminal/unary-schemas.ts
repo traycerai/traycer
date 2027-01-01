@@ -1,13 +1,7 @@
 /**
- * Host ↔ client wire shapes for the `terminal.*` RPC surface.
- *
- * Terminal sessions are local to a host - they don't round-trip through
- * the cloud and have no Y.Doc projection. The host owns the live PTY plus
- * a rolling scrollback buffer in memory; renderers attach via the streaming
- * `terminal.subscribe` contract (see `protocol/stream/terminal-subscribe.ts`).
- *
- * Allowed dependencies: `zod` and other protocol modules only - this file
- * must stay browser-safe.
+ * The host keeps the PTY and rolling scrollback in memory. Renderers attach
+ * via terminal.subscribe. Sessions have no cloud or Y.Doc projection.
+ * Keep this browser-safe. Import only Zod and protocol modules.
  */
 import { z } from "zod";
 import { tuiHarnessIdSchema } from "@traycer/protocol/host/agent/shared";
@@ -35,17 +29,9 @@ export type TerminalSessionExitReason = z.infer<
   typeof terminalSessionExitReasonSchema
 >;
 
-// Session scope: `{ kind: "epic" }` sessions belong to an epic; `{ kind:
-// "independent" }` sessions are landing-scope (epic-less). A discriminated
-// union rather than `epicId: string | null` - self-describing on the wire,
-// and extensible to future scopes without another schema change. Used by the
-// major-2 unary lines and `terminal.subscribe@1.4` (see
-// `canonicalTerminalSessionInfoSchema` below); the frozen
-// `terminalSessionInfoSchema` predates scoping and stays
-// `epicId`. `scope` replacing `epicId` is a breaking change to the request
-// shape - the unary framework's minor-additivity checker
-// (`assertSchemaCompatibility` in `versioned-rpc.ts`) rejects a field rename
-// within a minor line, so this rides a new major (`@2.0`), not a minor.
+// Use a discriminated scope for epic and independent (epic-less landing)
+// sessions so new scopes remain distinguishable. Replacing epicId breaks unary
+// minor compatibility and requires major 2.
 export const terminalScopeSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("epic"), epicId: z.string() }),
@@ -54,12 +40,7 @@ export const terminalScopeSchema = lazySchema(() =>
 );
 export type TerminalScope = z.infer<typeof terminalScopeSchema>;
 
-// Frozen `epicId: string` session-info shape, shared by every RELEASED
-// terminal contract (`create@1.0`/`list@1.0` responses; `subscribe@1.0`-
-// `1.3` frames). Never mutate in place - replacing `epicId` with a scope
-// union would change an already-shipped host->client slot, which the compat
-// checker blocks. The major-2 unary lines (`create@2.0`, `list@2.0`) and
-// `subscribe@1.4` use `canonicalTerminalSessionInfoSchema` below instead.
+// Keep epicId frozen for create/list 1.0 and subscribe 1.0–1.3.
 export const terminalSessionInfoSchema = lazySchema(() =>
   z.object({
     sessionId: z.string(),
@@ -90,12 +71,7 @@ export const terminalSessionInfoSchema = lazySchema(() =>
 );
 export type TerminalSessionInfo = z.infer<typeof terminalSessionInfoSchema>;
 
-// Canonical session-info shape for the scope-bearing terminal lines: `scope`
-// replaces `epicId` - `{ kind: "independent" }` denotes a landing-scope
-// (epic-less) session. Every other field is identical to the frozen
-// `terminalSessionInfoSchema` above - this is a parallel export, not a
-// replacement, so released contracts keep parsing the frozen shape
-// untouched.
+// Unary create/list 2.0 and subscribe 1.4 use scope in place of epicId.
 export const canonicalTerminalSessionInfoSchema = lazySchema(() =>
   z.object({
     sessionId: z.string(),
@@ -118,17 +94,9 @@ export type CanonicalTerminalSessionInfo = z.infer<
   typeof canonicalTerminalSessionInfoSchema
 >;
 
-// Latest canonical session-info shape. `cwd` remains the immutable launch
-// directory; `currentCwd` tracks the shell's live working directory when the
-// terminal reports it via a supported OSC sequence. Current hosts initialize
-// it to `cwd`, so it is also the explicit fallback when live discovery is
-// absent. The wire schema accepts an empty compatibility value because the
-// frozen v2.1 `cwd` field did; clients treat it as unavailable.
-//
-// This is a parallel schema rather than an in-place edit of
-// `canonicalTerminalSessionInfoSchema`: the latter already shipped in
-// `terminal.list@2.0`/`@2.1`, `terminal.create@2.0`, and
-// `terminal.subscribe@1.4` and must remain frozen.
+// Keep launch cwd immutable. Initialize currentCwd from it until the shell
+// reports a supported OSC update. Empty means unavailable for compatibility.
+// Keep list 2.0–2.1, create 2.0 and subscribe 1.4 on the frozen base schema.
 export const canonicalTerminalSessionInfoWithCurrentCwdSchema = lazySchema(() =>
   canonicalTerminalSessionInfoSchema.extend({
     currentCwd: z.string(),
@@ -138,12 +106,9 @@ export type CanonicalTerminalSessionInfoWithCurrentCwd = z.infer<
   typeof canonicalTerminalSessionInfoWithCurrentCwdSchema
 >;
 
-// Who owns the session's lifetime. `registry` is a persistent plain-terminal
-// record (a `terminal.list` shadow of `terminal.plain.*`); `manager` is a
-// TerminalSessionManager session such as setup or provider-login. Updated
-// hosts tag every `terminal.list@2.3` row from the actual list composition,
-// not from title, cwd, or session kind. This is a parallel schema: the v2.2
-// currentCwd shape already shipped and stays frozen.
+// From list 2.3 use the actual source of each row, never title, cwd or kind.
+// Registry rows shadow persistent plain terminals. Manager sessions include
+// setup and provider login. Keep 2.2 frozen.
 export const terminalLifecycleOwnerSchema = lazySchema(() =>
   z.enum(["registry", "manager"]),
 );
@@ -201,10 +166,7 @@ export type CreateTerminalResponse = z.infer<
   typeof createTerminalResponseSchema
 >;
 
-// `terminal.create@2.0` - `scope: { kind: "independent" }` requests a
-// landing-scope (epic-less) session; every other field is unchanged from
-// `@1.0`. The response's `session` carries the canonical (scope-bearing)
-// session info instead of the frozen `@1.0` shape.
+// Create 2.0 carries scope on both request and response.
 export const createTerminalRequestSchemaV20 = lazySchema(() =>
   z.object({
     scope: terminalScopeSchema,
@@ -232,17 +194,11 @@ export type CreateTerminalResponseV20 = z.infer<
   typeof createTerminalResponseSchemaV20
 >;
 
-// Spawning client's resolved terminal appearance, carried on
-// `terminal.create@2.1` so the host can answer a TUI's OSC 10/11
-// foreground/background queries (which otherwise time out - no client is
-// subscribed yet when a TUI probes at startup, and the snapshot emulator
-// deliberately never records queries). The hint is a HEURISTIC, not a truth:
-// a session outlives and outspans any single viewer, so the host answers
-// with the spawner's theme and a cross-theme second viewer sees a
-// mismatched-but-readable TUI (the renderer's minimumContrastRatio carries
-// readability). Colors are strict lowercase-or-uppercase `#rrggbb` because
-// the host interpolates them into an escape sequence written to the PTY -
-// nothing wider than a hex literal may cross this boundary.
+// At startup no viewer may be attached and snapshots omit queries. Answer
+// TUI OSC 10/11 from the spawning client's theme hint or the dark fallback.
+// Other viewers may rely on minimumContrastRatio for readability. Allow
+// only six hex digits after # because the host interpolates these colors
+// into PTY escape sequences.
 export const terminalThemeHintColorSchema = lazySchema(() =>
   z.string().regex(/^#[0-9a-fA-F]{6}$/),
 );
@@ -255,10 +211,8 @@ export const terminalThemeHintSchema = lazySchema(() =>
 );
 export type TerminalThemeHint = z.infer<typeof terminalThemeHintSchema>;
 
-// `terminal.create@2.1` - additive request-side `themeHint`. `null` - the
-// v2.0-upgraded default - means "no spawner theme known" and the host falls
-// back to a fixed dark answer (what a TUI assumes on query timeout anyway).
-// The response is unchanged from `@2.0`.
+// The 2.0 upgrade sets themeHint to null. In that case the host uses
+// a fixed dark theme for OSC color replies.
 export const createTerminalRequestSchemaV21 = lazySchema(() =>
   createTerminalRequestSchemaV20.extend({
     themeHint: terminalThemeHintSchema.nullable().default(null),
@@ -303,9 +257,7 @@ export const listTerminalsResponseSchema = lazySchema(() =>
 );
 export type ListTerminalsResponse = z.infer<typeof listTerminalsResponseSchema>;
 
-// `terminal.list@2.0` - `scope: { kind: "independent" }` lists landing-scope
-// (epic-less) sessions instead of an epic's. Sessions carry the canonical
-// (scope-bearing) session info instead of the frozen `@1.0` shape.
+// List 2.0 accepts independent scope to list landing sessions.
 export const listTerminalsRequestSchemaV20 = lazySchema(() =>
   z.object({
     scope: terminalScopeSchema,
@@ -324,11 +276,8 @@ export type ListTerminalsResponseV20 = z.infer<
   typeof listTerminalsResponseSchemaV20
 >;
 
-// `terminal.list@2.1` - additive `homeCwd` on the response. A current host
-// returns the process-account home directory (non-empty string). `null` is
-// reserved for compatibility: the v2.0 → v2.1 response upgrade supplies
-// `homeCwd: null` because an older host cannot authoritatively provide it.
-// Request shape is unchanged from `@2.0`.
+// List 2.1 reports the host process account's home. Upgrade 2.0 with null
+// because only the host can supply it authoritatively.
 export const listTerminalsResponseSchemaV21 = lazySchema(() =>
   z.object({
     sessions: z.array(canonicalTerminalSessionInfoSchema),
@@ -339,10 +288,7 @@ export type ListTerminalsResponseV21 = z.infer<
   typeof listTerminalsResponseSchemaV21
 >;
 
-// `terminal.list@2.2` - additive live `currentCwd` on every session. An older
-// host upgraded from v2.1 fills it from the immutable launch `cwd`. That frozen
-// field allowed an empty compatibility value, which current clients interpret
-// as "directory unavailable" rather than inventing a path.
+// Upgrade list 2.1 to 2.2 using launch cwd for currentCwd, even if empty.
 export const listTerminalsResponseSchemaV22 = lazySchema(() =>
   z.object({
     sessions: z.array(canonicalTerminalSessionInfoWithCurrentCwdSchema),
@@ -353,11 +299,9 @@ export type ListTerminalsResponseV22 = z.infer<
   typeof listTerminalsResponseSchemaV22
 >;
 
-// `terminal.list@2.3` - additive lifetime-owner discriminator on every
-// session. A v2.2 host upgraded to v2.3 fills `lifecycleOwner: "registry"`
-// so a capable client fail-closes missing origin as a durable shadow rather
-// than promoting it. Genuinely older hosts remain full `terminal.list`
-// after positive legacy negotiation and do not consult the field.
+// Upgrade list 2.2 to 2.3 with registry so clients treat unknown origin as a
+// durable shadow and avoid promoting it. After explicit legacy negotiation,
+// use the full list and ignore lifecycleOwner.
 export const listTerminalsResponseSchemaV23 = lazySchema(() =>
   z.object({
     sessions: z.array(canonicalTerminalSessionInfoWithLifecycleOwnerSchema),
@@ -368,24 +312,11 @@ export type ListTerminalsResponseV23 = z.infer<
   typeof listTerminalsResponseSchemaV23
 >;
 
-// `terminal.readOutput@1.0` - read-only access to one session's output for a
-// caller that is an AGENT rather than a renderer. The host materializes the
-// session's scrollback, current screen and a short metadata header to a file
-// and returns that path; the caller reads or greps the file with its own
-// tools. A path rather than the text itself because a terminal's scrollback
-// is far larger than an RPC response should carry, and the reader is already
-// on this host - the same shape the managed-command log directory takes.
-//
-// The file is a regenerable projection of live emulator state, rewritten on
-// every call, so a path is never worth caching past the read that returned
-// it. Only plain `terminal` sessions are readable; a `terminal-agent`
-// session's conversation is `agent.getTranscript`'s job.
-//
-// Addressed to an epic like `agent.getTranscript` is, and for the same
-// reason: the host resolves `sessionId` among that epic's terminals only, so
-// what an agent can read is exactly what `terminal.list` shows it for the
-// same epic. A session in another epic is not readable here even for its
-// owner.
+// terminal.readOutput returns a local file path for agents because scrollback
+// can exceed RPC budgets. Read it immediately. Each call rewrites the header,
+// scrollback and current screen from live emulator state.
+// Only plain terminals in the requested epic are readable, even for the same
+// owner. Use agent.getTranscript for terminal-agent conversations.
 export const readTerminalOutputRequestSchema = lazySchema(() =>
   z.object({
     epicId: z.string(),

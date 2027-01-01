@@ -187,8 +187,6 @@ export function SwitcherArtifactsList(props: SwitcherListProps) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <SwitcherListHeader
-        // Gated exactly as the sidebar's affordance is: withheld only on an epic
-        // with nothing to match, never rendered as a dead control.
         search={
           hasSource && searchAvailable ? (
             <SwitcherSearchField
@@ -614,9 +612,21 @@ function IndexedSwitcherTreeItem(
         active={false}
         expanded={undefined}
       >
-        <div className="flex min-h-11 items-center" aria-hidden="true">
-          <Skeleton className="h-4 w-24" />
-        </div>
+        {row.kind === "pending" ? (
+          <div role="status" className="flex min-h-11 items-center gap-2">
+            <AgentSpinningDots
+              className="shrink-0"
+              testId={undefined}
+              variant={undefined}
+              tone="muted"
+            />
+            <span className="truncate">{row.name}</span>
+          </div>
+        ) : (
+          <div className="flex min-h-11 items-center" aria-hidden="true">
+            <Skeleton className="h-4 w-24" />
+          </div>
+        )}
       </SwitcherTreeRow>
     );
   }

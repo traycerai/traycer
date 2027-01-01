@@ -389,14 +389,9 @@ async function superviseRootMaintenanceExecutor(
   //   emit ENOENT asynchronously; with no `error` listener that emission is
   //   an uncaught event that kills the lease process on exactly the failure
   //   the guard reports politely.
-  // - With the first terminal subscription after the liveness rebind — a
-  //   filesystem round trip — an executor that died in that window emitted
-  //   into no listener: the error crashed the process, the exit left the
-  //   supervision promise pending forever with the attempt lock held.
-  // - With the `data` subscription after that same await, a short-lived
-  //   executor's `complete` frame sat in a paused stream while the recorded
-  //   `close` was reconciled, so a completed operation classified as
-  //   `completed === null` — a confident failure over finished root work.
+  // - Bind terminal and data listeners before awaiting the liveness rebind.
+  //   Missing termination can strand the lock. A paused stream can hide
+  //   the completion frame when a short-lived executor closes.
   //
   // `close`, not `exit`, for the terminal event: `exit` can be delivered
   // while the final stdout chunk is still in the pipe; `close` fires only
@@ -451,14 +446,8 @@ async function superviseRootMaintenanceExecutor(
   }
   const supervisorPid = child.pid;
   let settled = false;
-  // A BOX, not the value itself. `undefined` was doing double duty as "no
-  // completion frame has arrived", which made an actuator that legitimately
-  // completes with `undefined` indistinguishable from one that never
-  // completed at all — and `JSON.stringify({ value: undefined })` drops the
-  // key outright, so that is exactly what an executor returning nothing
-  // sends. The close handler would then take the failure path on a clean
-  // exit 0 and report `maintenance executor exited (0, none)` for a
-  // successful operation.
+  // Box completion separately. JSON omits the value key when a successful
+  // executor returns undefined.
   //
   // `null` is not usable as the sentinel either: it is a legitimate actuator
   // result with its own meaning (the Linux platform install returns it for
@@ -485,14 +474,9 @@ async function superviseRootMaintenanceExecutor(
   // dispatch keeps the publication order the protocol assumes, while the
   // early capture means no frame is ever lost to the await.
   let frameDispatchArmed = false;
-  // ONE dispatch tail, and settlement awaits it. Handlers are asynchronous —
-  // an `execute` runs a real service stop or uninstall — and a fire-and-
-  // forget dispatch let the close path restore the holder and reject while
-  // that destructive handler was still mid-flight: the outer execution
-  // segment then released its lock and admitted the next contender INTO the
-  // running operation. A buffered `bind-actuator` had the analogous race,
-  // able to land its group-bound publication after the restoration it was
-  // supposed to precede. Serializing on the tail also matches the executor
+  // Await one serial dispatch tail before classifying the result or restoring
+  // the holder. Otherwise a contender could enter during a stop or uninstall,
+  // or a group binding could land after restoration. This matches the executor
   // protocol, which is strictly request/response; every link catches into
   // `refuse`, so the tail itself never rejects and awaiting it cannot throw.
   let dispatchTail: Promise<void> = Promise.resolve();
@@ -628,9 +612,7 @@ async function superviseRootMaintenanceExecutor(
         // teardown: `completed` is set by a handler QUEUED on the tail, so
         // an executor that wrote its `complete` frame and closed during the
         // initial liveness rebind has its completion still in flight right
-        // here. Reading `completed` first classified that clean exit 0 as
-        // `maintenance executor exited (0, none)` — a finished platform
-        // install or uninstall reported as a failure.
+        // here.
         await dispatchTail;
         const completion: { readonly value: unknown } | null = completed;
         if (completion !== null && event.code === 0) {
@@ -740,13 +722,6 @@ async function handleRootExecutorRequest(
     // dead on the evidence it is required to have: it breaks the lock, claims
     // it, and writes its own record while B is still mid-teardown. B then
     // finishes removing the tree and unlinks the SUCCESSOR's fresh record.
-    //
-    // The window is not new here - `main` runs the same in-process
-    // `host-uninstall-all` under the same rebind-to-C, so the install dir, the
-    // install record and `staged/` already race a broken lock today. What is
-    // new is the attempt-record discard, which destroys a successor's LIVE
-    // state instead of leaving litter behind, so the window gets closed rather
-    // than inherited.
     //
     // Publishing B for the duration only ever ADDS coverage. The actuator
     // group stays bound with `retainOnPublisherDeath`, so a hard B death is
@@ -880,8 +855,7 @@ async function executeAction(
   // Enforced HERE, at the single boundary every dispatch route funnels
   // through, rather than at the call sites: there are two of them (the direct
   // `execute` frame in `serveMaintenanceLease` and the root executor's
-  // `execute` request), and guarding one leaves the other open - which is
-  // exactly the hole a first pass at this left. `requireCliUpdateMutationCapability`
+  // `execute` request). Guard both. `requireCliUpdateMutationCapability`
   // upstream checks lock ownership and the target home, never the admission.
   if (!leaseAdmissionPermitsAction(contenderOptions.admission, action)) {
     throw new Error(
@@ -901,9 +875,8 @@ async function executeAction(
       );
       return;
     }
-    // The plain stop: on Windows, where this lease runs the app's uninstall,
-    // every stop already ends in a kill sweep, and a host that still will not
-    // stop keeps its install rather than lose it from under itself.
+    // Never forced: a host with work in progress refuses, and keeps its
+    // install and its registration.
     const args: HostUninstallArgs = { all: true, force: false };
     await runHostUninstallWithAttempt(
       args,

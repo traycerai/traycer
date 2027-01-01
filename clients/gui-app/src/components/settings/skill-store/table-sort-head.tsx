@@ -5,7 +5,6 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { cn } from "@/lib/utils";
 import type { SortWords, TableSort } from "./table-sort";
 
-/** A column's name, which sorts by it. */
 export function TableSortHead<Column extends string>(props: {
   readonly column: Column;
   readonly label: string;

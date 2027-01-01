@@ -37,6 +37,7 @@ interface CreateArgs {
 }
 interface Created {
   readonly artifactId: string;
+  readonly committedSeq: null;
 }
 const rpc = {
   calls: [] as CreateArgs[],
@@ -191,7 +192,7 @@ describe.each(["root", "child"] as const)(
           screen.getByRole("button", { name: "Cancel selection" }),
         );
         await act(async () => {
-          rpc.response.resolve({ artifactId: "created" });
+          rpc.response.resolve({ artifactId: "created", committedSeq: null });
           await rpc.response.promise;
         });
         await waitFor(() =>
@@ -221,7 +222,7 @@ describe.each(["root", "child"] as const)(
         await screen.findByTestId("epic-sidebar-item-peer");
         progress();
         await act(async () => {
-          rpc.response.resolve({ artifactId: "created" });
+          rpc.response.resolve({ artifactId: "created", committedSeq: null });
           await rpc.response.promise;
         });
         await screen.findByTestId("epic-sidebar-pending-create");

@@ -1,5 +1,4 @@
-// Same boundary as the sibling Overview suites: mock `useHostScope` and
-// `@/lib/host`'s `useHostBinding` rather than standing up a host runtime.
+// Mock scope and binding to avoid starting a host runtime.
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
@@ -19,9 +18,7 @@ vi.mock("@/lib/host", async (importOriginal) => {
   return { ...actual, useHostBinding: () => hostBindingMock.current };
 });
 
-// The scoped TRANSPORT, stubbed at the hook the panel re-provides from. The
-// real one dials a transient socket; every assertion here is about which
-// binding reaches the rows, not about how it was built.
+// Stub the transport hook to avoid dialing a transient socket.
 const scopedStreamMock = vi.hoisted((): { current: unknown } => ({
   current: null,
 }));
@@ -29,8 +26,7 @@ vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => scopedStreamMock.current,
 }));
 
-// A host RPC, faked like every other network boundary in these suites. What the
-// import row does with a cold status answer is the wizard suite's subject.
+// The wizard suite covers cold status responses.
 const importStatusProbe = vi.hoisted((): { calls: number } => ({ calls: 0 }));
 vi.mock("@/hooks/session-import/use-session-import-status-query", () => ({
   useSessionImportStatus: () => {
@@ -123,18 +119,9 @@ import {
   resetSettingsOpenIntentForTests,
 } from "@/stores/tabs/settings-open-intent-store";
 
-/**
- * Import & migration moved off General and onto the Overview of the host it
- * acts on, because both rows move ONE MACHINE'S local data and General names no
- * machine.
- *
- * The rows ride the STREAM transport, not the unary one, so this suite's real
- * subject is the second re-provision `HostSettingsPanel` now performs: the
- * binding the rows read has to be the PICKED host's, and the run handle has to
- * receive that same object. The scope here is an explicit non-following pick
- * (host-b) with the ambient window on host-a, which is the only arrangement
- * where a wrong answer is visible at all.
- */
+// Both rows move data on one computer over its stream, not unary RPC.
+// Pick host-b while the window follows host-a to expose accidental
+// fallback. Pass the picked binding itself to the run handle.
 
 const PICKED_HOST = "host-b";
 const AMBIENT_HOST = "host-a";
@@ -163,11 +150,7 @@ const runningState: MigrationRunState = {
   finalSuccess: null,
 };
 
-/**
- * A stream binding standing in for a resolved scoped transport. Nothing calls
- * through the client: what every assertion below turns on is WHICH host the
- * binding names and whether that exact object reaches the run handle.
- */
+// Expose scan support and binding identity without opening a stream.
 function fakeStreamBinding(input: {
   readonly hostId: string;
   readonly scanSupport: StreamMethodSupport;
@@ -208,7 +191,6 @@ function makeRunnerHost(): IRunnerHost {
   });
 }
 
-/** Ambient window on host-a, Overview explicitly picked to host-b. */
 function arrangePickedHost(): void {
   const ambient = buildOverviewHostFixture({
     hostId: AMBIENT_HOST,
@@ -239,13 +221,7 @@ function arrangePickedHost(): void {
   };
 }
 
-/**
- * Import & migration now lives on the Data tab, not the default Status one,
- * so every assertion in this suite needs it open. Arming the open intent
- * before mounting lands the page directly on Data — the same mechanism a
- * real deep link uses — rather than every test clicking through the tab bar
- * first for content the suite's own subject has nothing to do with.
- */
+// Use the deep-link intent to open Data directly. Overview is the default.
 function renderPanel(): void {
   armSettingsOpenIntent({
     section: "host",
@@ -395,8 +371,8 @@ describe("Host Overview · Import & migration", () => {
     ).toBeTruthy();
   });
 
-  // A submitted run is active before the host has said how big it is, and the
-  // row must not report a size it does not have yet.
+  // Show a submitted run as starting. Wait for the host's total before
+  // displaying counts.
   it("says the import is starting until the host confirms a total, then counts", () => {
     useSessionImportRunStore.getState().markStarting(PICKED_HOST, new Map());
 
@@ -404,7 +380,6 @@ describe("Host Overview · Import & migration", () => {
 
     expect(screen.getByText("Starting import…")).toBeTruthy();
     expect(screen.queryByText("Importing 0 of 0…")).toBeNull();
-    // Same run, same spinner - only the sentence was waiting on the total.
     expect(screen.getByTestId("settings-import-sessions-spinner")).toBeTruthy();
 
     cleanup();
@@ -420,8 +395,7 @@ describe("Host Overview · Import & migration", () => {
   // The whole group goes, not just its contents: an empty titled card reads as
   // a page that failed to load.
   it("withholds the group while the stream still names another host", () => {
-    // What a resolving pick looks like for a commit or two: the provider has
-    // fallen back to the ambient stream, which is still dialing host-a.
+    // While a pick resolves, the provider can fall back to host-a.
     scopedStreamMock.current = fakeStreamBinding({
       hostId: AMBIENT_HOST,
       scanSupport: "unknown",
@@ -431,10 +405,7 @@ describe("Host Overview · Import & migration", () => {
 
     expect(screen.queryByTestId("host-import-migration")).toBeNull();
     expect(screen.queryByTestId("settings-reattempt-migration")).toBeNull();
-    // The rest of the page is unaffected - this is a withheld group, not a
-    // withheld panel. The header sits above every tab, so it is the proof
-    // that survives the move to a tabbed page (its old counterpart,
-    // "host-installation", is on a different tab and is not mounted here).
+    // The header spans tabs and shows the panel itself is still mounted.
     expect(screen.getByTestId("host-identity-card")).toBeTruthy();
   });
 

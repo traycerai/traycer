@@ -17,6 +17,7 @@ import { botDraftStamp } from "@/components/task-bots/bot-channels/use-bot-chann
 import {
   useCodeEntry,
   useSlackRow,
+  type CodeEntry,
   type SlackRow,
 } from "@/components/task-bots/bot-channels/use-slack-row";
 import { openBotTab } from "@/components/task-bots/bot-settings-dialog-store";
@@ -31,7 +32,11 @@ import {
   useBotSlackApp,
   useSlackAppArrivalRefresh,
 } from "@/hooks/bot-connectors/use-bot-slack-app";
-import type { ServiceRowProps, ServiceRowView } from "./service-row-view";
+import {
+  serviceStanding,
+  type ServiceRowProps,
+  type ServiceRowView,
+} from "./service-row-view";
 import { StandingStatus } from "./standing-status";
 
 function unreadSlack(
@@ -90,6 +95,7 @@ export function SlackRowInChat(props: ServiceRowProps): ReactNode {
     onHandle: openChannels,
   });
   const state = stateInChat(slack, look);
+  const code = useCodeEntry(state === null ? null : state.attempt);
   const { app } = slackApp;
   const added =
     app?.state === "connected" ? { name: app.name, url: app.openUrl } : null;
@@ -109,9 +115,7 @@ export function SlackRowInChat(props: ServiceRowProps): ReactNode {
   }
   return children({
     added,
-    standing: (
-      <SlackStanding slack={slack} state={state} locked={locked} look={look} />
-    ),
+    ...slackStanding({ slack, state, code, locked, look }),
     add: null,
     leave: leaveOf(slack, state),
   });
@@ -127,6 +131,7 @@ function stateInChat(
   { service, state }: SlackRow,
   look: ServiceRowProps["look"],
 ): SlackRowState | null {
+  if (look === "line" && service?.removed) return null;
   if (state !== null || look === "line") return state;
   if (service === null) return null;
   return service.canEdit === false
@@ -167,28 +172,27 @@ function asLine(state: SlackRowState): SlackRowState {
   return { ...state, buttons };
 }
 
-function SlackStanding(props: {
+function slackStanding(props: {
+  readonly code: CodeEntry;
   readonly slack: SlackRow;
   readonly state: SlackRowState;
   readonly locked: boolean;
   readonly look: ServiceRowProps["look"];
-}): ReactNode {
-  const { slack } = props;
-  const state = props.look === "line" ? asLine(props.state) : props.state;
-  const code = useCodeEntry(state.attempt);
-  if (code.view !== null)
-    return (
-      <div className="min-w-0 flex-1">
-        <ReturnCodeEntry
-          view={code.view}
-          look="row"
-          name="Slack"
-          onBack={code.close}
-          locked={props.locked}
-        />
-      </div>
+}): Pick<ServiceRowView, "standing" | "below"> {
+  const { slack, code } = props;
+  const entry =
+    code.view === null ? null : (
+      <ReturnCodeEntry
+        view={code.view}
+        look="row"
+        name="Slack"
+        onBack={code.close}
+        locked={props.locked}
+      />
     );
-  return (
+  const state = props.look === "line" ? asLine(props.state) : props.state;
+  return serviceStanding(
+    code,
     <>
       <StandingStatus status={state.status} look={props.look} />
       <SlackRowButtons slack={slack} state={state} locked={props.locked} />
@@ -199,6 +203,7 @@ function SlackStanding(props: {
         locked={props.locked}
         cancelLocked={props.locked}
       />
-    </>
+    </>,
+    entry,
   );
 }

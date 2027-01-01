@@ -63,7 +63,7 @@ it("keeps a woken terminal tab uncovered while the directory still lists its san
   const client = new QueryClient();
   const view = render(
     <QueryClientProvider client={client}>
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <div data-testid="terminal-body" />
       </SandboxTileStateFrame>
     </QueryClientProvider>,

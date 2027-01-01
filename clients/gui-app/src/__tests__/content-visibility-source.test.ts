@@ -67,7 +67,6 @@ function namesTheProperty(node: ts.Node): boolean {
   return name === "contentVisibility" || name === "content-visibility";
 }
 
-/** CSS or a class in a string, a template or JSX text. */
 function saysTheRule(node: ts.Node): boolean {
   return (
     (ts.isStringLiteralLike(node) ||
@@ -87,7 +86,6 @@ const ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
 /** `style.setProperty(name, value)` and `attributeStyleMap.set(name, value)`. */
 const SETTERS: ReadonlySet<string | null> = new Set(["setProperty", "set"]);
 
-/** The value a style object, an assignment or a setter gives the property. */
 function valueGiven(node: ts.Node): ts.Expression | null {
   if (ts.isShorthandPropertyAssignment(node) && namesTheProperty(node.name)) {
     return node.name;

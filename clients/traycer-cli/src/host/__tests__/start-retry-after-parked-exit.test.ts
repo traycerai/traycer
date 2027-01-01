@@ -1,5 +1,14 @@
+import { join } from "node:path";
 import { rmSync } from "node:fs";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import {
   afterAll,
   afterEach,
@@ -17,44 +26,16 @@ import type {
 import type { ProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-record";
 
-// `admitSupervisorLifecycle`
-// (`lifecycle-admission.ts`) already re-consumes the adoption proof ONCE
-// more right before it parks (a later fix), so a proof published BEFORE that
-// late consume is never lost. But a proof published AFTER it - in the window
-// between the late consume and the parking supervisor's own `exitSupervisor
-// (0)` - still is:
+// A parking supervisor checks the adoption proof one last time before
+// exiting. If a starter publishes after that check but before exit, the
+// service manager can see an active unit and do nothing. The supervisor
+// exits without acknowledging the proof and the starter times out.
 //
-//   1. the gate's late consume finds the proof file absent and decides park;
-//   2. an explicit starter's `startHostServiceWithAttempt` publishes ITS OWN
-//      proof (`atServiceSpawnEdge` inside `controller.start`) and asks its
-//      service manager to start the service;
-//   3. the manager sees the (still-parking) supervisor's service as ACTIVE
-//      and does nothing (`systemctl start` on an active unit, a plain
-//      `kickstart`, `/Run` under IgnoreNew) - it has no way to know that
-//      supervisor already decided to park;
-//   4. the parking supervisor exits WITHOUT ever looking at the proof again
-//      (it already made its one park decision);
-//   5. nobody ever consumes the starter's proof, and its
-//      `lease.waitForSpawn()` (`host-start-adoption.ts`,
-//      `HOST_START_ADOPTION_ACK_WAIT_MS` = 76s) times out.
-//
-// The review's ruling: closed with a STARTER-SIDE retry. If the ack wait times out,
-// the starter must look again before giving up:
-//   - the service is genuinely running (another starter, or this same manager,
-//     already got it up) - report `started` and stop, no second `start`;
-//   - the service's own supervisor is now alive on record (someone else's
-//     relaunch beat the retry to it) - report `supervisor-relaunching` and
-//     stop, no second `start`;
-//   - otherwise the service is genuinely stopped - ask the manager again with
-//     a FRESH proof, which the newly launched supervisor consumes and
-//     acknowledges.
-// A failed status read during that check must never invent its own error: it
-// must fall back to the ORIGINAL ack-timeout, not retry blindly and not
-// surface "status read failed" instead.
-//
-// This file asserts THAT RULE, not what production currently does. Every row
-// but the sanity check and control (a) is expected to fail until the retry is
-// built.
+// After an acknowledgement timeout, confirm registration before checking
+// for an answering host or an admitted service supervisor relaunch. Either
+// avoids a second start. Retry once with fresh proof only if neither is
+// found, no service supervisor remains and the PID record is absent or the
+// process is provably gone. A failed registration read keeps the timeout.
 //
 // HOME is redirected to a private temp dir before anything reads it (in
 // addition to `vitest.setup.ts`'s file-wide isolation) - the real
@@ -73,27 +54,9 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current };
 });
 
-// Test-only seam, NOT a production change: this overrides the imported
-// BINDING our own test module sees, exactly like the `node:os` mock above -
-// it never touches `spawn-edge-bounds.ts` on disk. Faking `Date`/`setTimeout`
-// wholesale (`vi.useFakeTimers()`) was tried first and deadlocked: the real
-// lock acquisition and `findLiveServiceSupervisor` this scenario also runs
-// through use real `setTimeout`-based polling of their own
-// (`cross-process-lock.ts`), which never fires while fake timers sit
-// un-advanced - and advancing them only after the fact races the internal
-// `waitForSpawn()` deadline computation, which can equally land before or
-// after the advance. Shrinking the constant itself sidesteps both problems:
-// every wait in this file runs on the REAL clock, just against a much
-// smaller ack-wait budget, so ordering is whatever it would really be and
-// nothing needs advancing.
-// Targets the shared leaf directly, not this project's own
-// `../../service/spawn-edge-bounds` (a thin `export *` wrapper post-#2267
-// extraction): `publishHostStartAdoption`'s `waitForSpawn` reads
-// `HOST_START_ADOPTION_ACK_WAIT_MS` from
-// `@traycer-clients/shared/host-start-adoption/index.ts`'s own `"./spawn-
-// edge-bounds"` import - the SHARED file, a different module specifier than
-// the CLI wrapper - so mocking the wrapper alone would never shrink the
-// budget this test actually waits on.
+// Shrink the production 76 s acknowledgement budget at its shared source.
+// waitForSpawn bypasses the CLI wrapper. Fake timers can stall real lock
+// and supervisor polling, and advancing them races the deadline.
 const ACK_WAIT_MS_FOR_TEST = vi.hoisted(() => 300);
 vi.mock(
   "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds",
@@ -106,13 +69,8 @@ vi.mock(
   },
 );
 
-// `status()` reporting "running" is not, by itself, evidence a host is
-// positively serving - on Linux/Windows it is derived from pid metadata
-// alone, and a dead host can leave that behind. The retry's "is this already
-// satisfied?" check must ask `findLiveIncumbentHost` too, exactly as
-// `commands/service-start.ts`'s own `isHostPositivelyServing` does. Mocked
-// with a switchable flag, exactly as `commands/__tests__/service-start.test.ts`
-// does, rather than standing up a real reachable endpoint.
+// Linux and Windows status can reflect stale PID metadata. Simulate an
+// answering incumbent independently of the reported status.
 const incumbent = vi.hoisted(() => ({ hostServing: false }));
 vi.mock("../incumbent-check", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../incumbent-check")>()),
@@ -138,16 +96,24 @@ import {
   relaunchHostAfterRestartWithAttempt,
   startHostServiceWithAttempt,
 } from "../update-mutation";
-import { atServiceSpawnEdge } from "../../service/spawn-edge";
+import {
+  recordWindowsRestartTimeout,
+  atServiceSpawnEdge,
+} from "../../service/spawn-edge";
 import { HOST_START_ADOPTION_ACK_WAIT_MS } from "../../service/spawn-edge-bounds";
-import { hostHomeDir, hostPidMetadataPath } from "../../store/paths";
+import {
+  bootstrapLogPath,
+  hostHomeDir,
+  hostPidMetadataPath,
+} from "../../store/paths";
 import { readProcessStartIdentity } from "../../store/process-identity";
 import {
   writeSupervisorRecords,
   type SupervisorRunState,
 } from "../lifecycle-files";
 import { readHostPidMetadataEvidence } from "../pid-metadata";
-import { CLI_ERROR_CODES, cliError } from "../../runner/errors";
+import { CLI_ERROR_CODES } from "../../runner/errors";
+import { WindowsStartEvidenceTimeout } from "../../service/windows-start-evidence";
 import type { ServiceLabel, RestartStop } from "../../service";
 import type { LifecycleRecordRead } from "../lifecycle-files";
 
@@ -188,11 +154,7 @@ function linkedPolicy(): LifecycleRecordRead<HostLifecyclePolicy> {
   };
 }
 
-/** The gate deps every supervisor instance (parking, or newly launched) in
- * this file shares: Linked mode, no desktop presence record, and the REAL
- * proof consumer against the isolated home. `probePresence` must never be
- * reached - `readPresence` is absent, so `presence` stays `null` and the
- * park rule never asks liveness. */
+/** Linked mode uses the real proof consumer. Absent presence skips probing. */
 function gateDeps(): SupervisorLifecycleGateDeps {
   return {
     readPolicy: async () => linkedPolicy(),
@@ -229,7 +191,6 @@ const CONTENDER_OPTIONS = {
   admission: "service-maintenance" as const,
 };
 
-/** The facade's own outcome, once the real contender admitted the start. */
 async function runStarter(controller: FakeController) {
   const admitted = await withUpdateContender(
     {
@@ -277,37 +238,19 @@ interface FakeControllerHandle {
     relaunchRegistration: number;
   };
   readonly service: { active: boolean };
-  /** Incremented every time a `start()` call's OWN fresh proof is consumed as
-   * a grant and acknowledged by the fake new supervisor it runs - i.e. every
-   * time a launch (not a no-op) genuinely succeeds end to end. */
+  /** Count grants consumed by the fake supervisor before it acknowledges. */
   readonly grants: { count: number };
   /**
-   * Resolves the instant a `start()` call has made its "already active"
-   * no-op decision (the branch this whole race depends on). `publish`
-   * (`atServiceSpawnEdge`) does real, un-fake-timer-affected async fs I/O
-   * before that decision is reachable, so a caller that flips
-   * `service.active` to `false` right after invoking `start()` - without
-   * awaiting this - races ahead of the check itself: `service.active` would
-   * already read `false` by the time the no-op branch runs, and `start()`
-   * would take the "launch" branch instead, defeating the whole scenario
-   * (this is exactly what the first, unsynchronized version of this file
-   * did, and why it failed with `{ kind: "started" }` instead of a
-   * rejection). Awaiting this signal before flipping `service.active` is
-   * what makes "the manager already said no-op, and only THEN the parked
-   * supervisor exits" a real, ordered fact rather than a coin flip.
+   * Wait for the manager’s no-op before marking the service inactive.
+   * Publishing the proof does asynchronous file I/O before the active
+   * check. Flipping early would launch a supervisor instead.
    */
   readonly noOpDecided: Promise<void>;
 }
 
 /**
- * The OS service manager's-eye view: `start` publishes the real proof at the
- * real spawn edge, then behaves exactly as a manager would -
- * - service already ACTIVE (the parking supervisor hasn't exited yet):
- *   no-op, same as `systemctl start` on an active unit;
- * - service STOPPED (the parking supervisor already exited): "launches" -
- *   marks the service active and runs a fake NEW supervisor instance (the
- *   real gate again), which finds THIS call's own just-published proof,
- *   consumes it as a grant, and acknowledges the spawn.
+ * Publish the real proof at the spawn edge. An active service ignores
+ * the start. A stopped one runs the real gate in a fake supervisor.
  */
 function fakeManagedController(): FakeControllerHandle {
   const calls = { start: 0, status: 0, relaunchRegistration: 0 };
@@ -336,13 +279,10 @@ function fakeManagedController(): FakeControllerHandle {
         calls.start += 1;
         await atServiceSpawnEdge();
         if (service.active) {
-          // "already active" - the manager does nothing.
           resolveNoOpDecided();
           return;
         }
         service.active = true;
-        // "launches" - a fake new supervisor consumes and acknowledges the
-        // proof THIS call just published.
         const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
         const gate = await admitSupervisorLifecycle(
           {
@@ -374,22 +314,14 @@ function fakeManagedController(): FakeControllerHandle {
  * the still-parking supervisor's active service, so no spawn evidence ever
  * appears inside its 15s poll, and it throws this instead of returning. */
 function windowsSpawnEvidenceTimeout() {
-  return cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      "schtasks /Run for ai.traycer.host accepted the request but no host spawn evidence appeared within 15000ms",
-    details: { task: "ai.traycer.host", registrationCommitted: true },
-    exitCode: 1,
-  });
+  return new WindowsStartEvidenceTimeout("ai.traycer.host", "267009", 15_000);
 }
 
 /**
- * Gap 1: on Windows the same race (§ file doc) is reported differently.
- * `runWithLeaseAtServiceSpawnEdge` sees `didServiceRegistrationCommit` on
- * this thrown error, waits out the (swallowed) ack, and RETHROWS it - so the
- * retry, keyed on `SpawnAcknowledgementTimeoutError`, never even sees this
- * shape. Only the no-op branch differs from `fakeManagedController`: the
- * launch branch (a genuine, later relaunch) is unchanged and still resolves.
+ * On Windows the active service can report SERVICE_CONTROL_FAILED
+ * after registration commits. The lease waits for acknowledgement, then
+ * rethrows the original error. A timeout marks that error so the starter
+ * can recognize a lost launch.
  */
 function fakeWindowsNoOpThrowsController(): FakeControllerHandle {
   const calls = { start: 0, status: 0, relaunchRegistration: 0 };
@@ -449,13 +381,8 @@ function fakeWindowsNoOpThrowsController(): FakeControllerHandle {
 }
 
 /**
- * Control (h): the service was already genuinely stopped (no race at all -
- * "the parked supervisor is NOT parked"), the launch fully succeeds - the
- * fresh proof is consumed and acknowledged for real - but the Windows
- * verify-loop STILL reports no evidence (a false-negative report on a
- * genuine success). `runWithLeaseAtServiceSpawnEdge` rethrows the original
- * error regardless of how its swallowed wait-out went, so this must surface
- * unchanged, and the retry (keyed on the OTHER error type) must never fire.
+ * A Windows verification failure can follow a genuine acknowledgement.
+ * Surface the original error without retrying a successful launch.
  */
 function fakeWindowsAcknowledgedButReportedLostController(): FakeControllerHandle {
   const calls = { start: 0, status: 0, relaunchRegistration: 0 };
@@ -537,11 +464,7 @@ function sampleRunState(
   };
 }
 
-/** Stands up a genuinely LIVE service supervisor record for THIS process -
- * what `findLiveServiceSupervisor` looks for - the way
- * `update-mutation-supervisor-relaunch.test.ts` does. Models someone else's
- * relaunch beating the retry to it: a supervisor that is not this file's fake
- * launch branch at all. */
+/** Model another supervisor beating the retry using this process’s identity. */
 async function writeLiveServiceSupervisorRecord(): Promise<void> {
   const identity = readProcessStartIdentity(process.pid);
   await writeSupervisorRecords(ENVIRONMENT, {
@@ -550,12 +473,7 @@ async function writeLiveServiceSupervisorRecord(): Promise<void> {
   });
 }
 
-/** A real pid.json naming a genuinely LIVE process - THIS test process - with
- * its real start identity, so `publishedHostProcessGone` reads it as NOT
- * proven gone. Models the case the retry must NOT treat as "genuinely
- * stopped": the manager's own status/liveness signals disagree (nothing
- * answers, no supervisor), but the pid record names a process that is, in
- * fact, still alive, so the retry has no positive evidence to act on. */
+/** A live process in pid.json rules out positive evidence of a stop. */
 async function writeLivePidMetadata(): Promise<void> {
   const home = hostHomeDir(ENVIRONMENT);
   await mkdir(home, { recursive: true });
@@ -576,10 +494,7 @@ async function writeLivePidMetadata(): Promise<void> {
   );
 }
 
-/** A present but corrupt pid.json - `readHostPidMetadataEvidence` must read
- * this as `unreadable`, never as absence or as a live/gone verdict. Models
- * the retry's "no positive evidence either way" case: it must not treat a
- * parse failure as proof the host is gone and safe to retry over. */
+/** An unreadable PID record cannot establish that the process is gone. */
 async function writeCorruptPidMetadata(): Promise<void> {
   const home = hostHomeDir(ENVIRONMENT);
   await mkdir(home, { recursive: true });
@@ -610,19 +525,13 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(2);
     expect(calls.relaunchRegistration).toBeGreaterThanOrEqual(1);
     expect(grants.count).toBe(1);
-    // No pid.json is ever written in this scenario - the retry's evidence
-    // that the service is genuinely stopped must come from status/incumbent/
-    // supervisor alone here, not from a pid record that was never there.
+    // With registration confirmed and no incumbent or service supervisor,
+    // an absent PID record permits a retry.
     expect((await readHostPidMetadataEvidence(ENVIRONMENT)).kind).toBe(
       "absent",
     );
   });
 
-  // Control (a): a failing registration probe during the retry's own look-again must
-  // not be treated as "still down, retry blindly" - it must surface the
-  // ORIGINAL ack-timeout, never the status error itself. Already true today
-  // (nothing calls status at all, so there is nothing to fail), and must stay
-  // true once the retry exists and calls it.
   it("control (a): a failing relaunch-registration probe must not cause a retry, and must not replace the ack-timeout error", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedController();
@@ -642,11 +551,8 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(1);
   });
 
-  // Control (b): if, by the time the ack wait times out, another starter has
-  // already gotten the service RUNNING - and a host is POSITIVELY serving,
-  // not just stale pid metadata - the retry is a no-op: the goal is already
-  // met, so it must resolve rather than surface a stale ack-timeout for a
-  // host that is, in fact, up.
+  // Once registration is confirmed, an answering host satisfies the start
+  // even if the acknowledgement timed out.
   it("control (b): the service already running, and positively serving, by the timeout means no second start", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedController();
@@ -666,13 +572,8 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(1);
   });
 
-  // Control (d): "running" alone is not evidence. A pid record naming a
-  // process that is genuinely still alive (this test process itself) but
-  // with no host answering and no supervisor relaunching it either is not
-  // positive proof the service is down - the retry must not treat that as
-  // satisfied; the ack-timeout must stand. Realistic, not synthetic: the
-  // pid.json is real, naming this process with its real start identity, the
-  // same record `publishedHostProcessGone` reads to decide "provably gone".
+  // A live PID without an answering host proves neither that the host is
+  // serving nor that it is safe to retry.
   it("control (d): a stale 'running' status, with no host positively serving and no live supervisor, keeps the timeout", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedController();
@@ -697,14 +598,8 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(1);
   });
 
-  // Control (e): a Desktop-owned macOS registration reports `status` as
-  // `externally-managed` whether or not its host is running -
-  // `service/platforms/macos.ts` - and provisioning already routes that state
-  // to a start. So the retry cannot rest on `status === "stopped"`; it must
-  // treat a successful, REGISTERED read (anything but `not-installed`) the
-  // same way once no host answers, no supervisor is alive, and the pid
-  // record is absent (or provably gone). No pid.json here at all - absence
-  // is itself one of the two positive "gone" readings.
+  // Desktop-owned macOS services report externally-managed regardless of
+  // liveness. Use registration and direct liveness evidence for the retry.
   it("control (e): macOS Desktop-owned (externally-managed) is retried exactly like a stopped service", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, grants, noOpDecided } =
@@ -726,12 +621,6 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(grants.count).toBe(1);
   });
 
-  // Control (f): a PRESENT but corrupt pid record is no evidence either way -
-  // `readHostPidMetadataEvidence` reads it as `unreadable`, never as absence
-  // and never as a live/gone verdict. The retry must not treat a parse
-  // failure as proof the host is gone and safe to retry over; the
-  // ack-timeout must stand, exactly as an unreadable status read does
-  // (control (a)).
   it("control (f): an unreadable pid record keeps the timeout", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedController();
@@ -756,11 +645,6 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(1);
   });
 
-  // Control (c): if, by the time the ack wait times out, the service reads
-  // STOPPED but its own supervisor is now alive on record (someone else's
-  // relaunch beat the retry to it), the retry must defer to it exactly as
-  // `startHostServiceWithAttempt`'s own up-front check does - no second
-  // `start`, and the outcome is `supervisor-relaunching`, not `started`.
   it("control (c): stopped, but a live service supervisor is now on record - no second start, reports supervisor-relaunching", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedController();
@@ -783,9 +667,6 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(calls.start).toBe(1);
   });
 
-  // Gap 1 (sibling sweep): Windows reports the SAME race differently - a
-  // thrown, registration-committed `SERVICE_CONTROL_FAILED`, never the
-  // `SpawnAcknowledgementTimeoutError` the retry keys on.
   it("(g) a Windows-shaped lost start (verify timed out, registration committed, no acknowledgement) is retried once with a fresh proof", async () => {
     await runParkingSupervisor();
     const { controller, calls, grants, service, noOpDecided } =
@@ -801,10 +682,7 @@ describe("a starter's proof published after the gate's late-consume window", () 
     expect(grants.count).toBe(1);
   });
 
-  // Control (h): an acknowledged spawn is never retried, even when the
-  // Windows verify-loop reports it lost anyway - the raw
-  // `SERVICE_CONTROL_FAILED` must surface unchanged.
-  it("control (h): an acknowledged Windows spawn still reports SERVICE_CONTROL_FAILED, and is never retried", async () => {
+  it("a Windows start outside the restart scope preserves a committed failure despite an acknowledgement", async () => {
     await runParkingSupervisor();
     const { controller, calls } =
       fakeWindowsAcknowledgedButReportedLostController();
@@ -904,8 +782,10 @@ function fakeManagedRelauncher(): FakeRelauncherHandle {
 
 const STOPPED: RestartStop = { forcedRecycle: false };
 
-/** The facade's own outcome, once the real contender admitted the relaunch. */
-async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
+async function runRelauncher(
+  controller: Parameters<typeof relaunchHostAfterRestartWithAttempt>[3],
+  stopped: RestartStop,
+) {
   const admitted = await withUpdateContender(
     {
       hostHomeDir: hostHomeDir(ENVIRONMENT),
@@ -933,6 +813,414 @@ async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
 }
 
 describe("the restart/update relaunch leg", () => {
+  it.each([
+    ["poll", "starting", true],
+    ["poll", "failed-to-spawn", true],
+    ["poll", "recovered", true],
+    ["poll", "retry restart", true],
+    ["poll", "retry update", true],
+    ["deadline", "failed-to-spawn", false],
+    ["query", "failed-to-spawn", false],
+    ["deadline", "starting", false],
+    ["query", "starting", false],
+    ["query", "older host PID", false],
+    ["query", "reused PID", false],
+    ["query", "another supervisor", false],
+    ["query", "old log becomes readable", false],
+    ["query", "starting after exit", false],
+    ["query", "old PID becomes readable", false],
+    ["query", "old PID changes mtime", false],
+    ["query", "recovered", true],
+    ["query", "update", true],
+    ["query", "plain start", false],
+    ["query", "recovery", false],
+  ] as const)(
+    "checks Windows start results at %s with %s",
+    async (when, phase, started) => {
+      const windows = await import("../../service/platforms/windows");
+      const { spawn } = await import("node:child_process");
+      const { writeBootstrapMarker } = await import("../bootstrap-log");
+      const { captureSpawnEvidenceBaseline, createSpawnEvidenceReader } =
+        await import("../spawn-evidence");
+      const cli = { command: "C:\\Traycer\\traycer.exe", args: [] };
+      const sid = "S-1-5-21-100-200-300-1001";
+      const xml = windows.buildScheduledTaskXml(
+        { label: LABEL, cli, windowsBootRunLevel: null },
+        sid,
+        true,
+      );
+      windows.setWindowsTaskUserSidReaderForTests(() => sid);
+      windows.setWindowsTaskHiddenProbeForTests(async () => false);
+      windows.setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () => ({ kind: "xml", xml }),
+        resolveCli: async () => cli,
+        predictCli: async () => cli,
+      });
+      let now = Date.now();
+      const retry = phase === "retry restart" || phase === "retry update";
+      const grants = new Set<string>();
+      const clock = vi.spyOn(Date, "now");
+      if (!retry) clock.mockImplementation(() => now);
+      let elapsed = 0;
+      let demands = 0;
+      let queries = 0;
+      const fields = {
+        attemptId: "old-supervisor",
+        supervisorPid: process.pid,
+        bundle: "unavailable",
+        shell: undefined,
+        args: undefined,
+        exitCode: undefined,
+        signal: undefined,
+        error: undefined,
+        exitMeaning: undefined,
+        report: undefined,
+        stderrTail: undefined,
+      };
+      const pidPath = hostPidMetadataPath(ENVIRONMENT);
+      const logPath = bootstrapLogPath(ENVIRONMENT);
+      // Hide pre-existing files until the diagnostic query, preserving their
+      // contents and timestamps across the period when they are unreadable.
+      if (phase === "old log becomes readable") {
+        await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        await writeBootstrapMarker(ENVIRONMENT, "exited", fields);
+        await rename(logPath, logPath + ".hidden");
+      }
+      if (
+        phase === "old PID becomes readable" ||
+        phase === "old PID changes mtime"
+      ) {
+        await writeLivePidMetadata();
+        await rename(pidPath, pidPath + ".hidden");
+      }
+      const publish = async () => {
+        const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+        const consumed = await consumeHostStartAdoption(
+          ENVIRONMENT,
+          LABEL.id,
+          nonce,
+        );
+        if (consumed.kind !== "grant") throw new Error("expected a grant");
+        if (nonce !== null) grants.add(nonce);
+        if (phase === "recovered") {
+          await writeBootstrapMarker(ENVIRONMENT, "failed-to-spawn", {
+            ...fields,
+            attemptId: "earlier",
+          });
+        }
+        if (phase !== "old log becomes readable")
+          await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        if (retry) {
+          if (demands === 1) {
+            await consumed.grant.abandon();
+            await writeBootstrapMarker(ENVIRONMENT, "failed-to-spawn", {
+              ...fields,
+              error: "spawn EBUSY",
+            });
+          } else {
+            expect(
+              await consumed.grant.acknowledgeSpawnWithPid(process.pid),
+            ).toBe(true);
+          }
+          return;
+        }
+        const confirmed =
+          phase === "recovered" ||
+          phase === "update" ||
+          phase === "recovery" ||
+          phase === "plain start";
+        // The old supervisor wrote its own PID even when spawn returned no child PID.
+        if (phase === "failed-to-spawn" || phase === "starting") {
+          const child = spawn(join(osHome.current, "missing-executable"), [], {
+            stdio: "ignore",
+          });
+          const failure = new Promise<NodeJS.ErrnoException>((resolve) =>
+            child.once("error", resolve),
+          );
+          expect(child.pid).toBeUndefined();
+          expect((await failure).code).toBe("ENOENT");
+        }
+        await writeFile(
+          join(hostHomeDir(ENVIRONMENT), `.host-start-adoption.${nonce}.ack`),
+          JSON.stringify({
+            version: 2,
+            nonce,
+            childPid: process.pid,
+            hostSpawned: confirmed ? true : undefined,
+          }),
+        );
+        await consumed.grant.abandon();
+        if (phase === "older host PID" || phase === "reused PID") {
+          await writeLivePidMetadata();
+          if (phase === "reused PID") {
+            const old = JSON.parse(await readFile(pidPath, "utf8"));
+            await writeFile(
+              pidPath,
+              JSON.stringify({ ...old, processStartIdentity: "linux:1" }),
+            );
+          }
+        } else if (phase === "another supervisor") {
+          const other = { ...fields, supervisorPid: process.pid + 1 };
+          await writeBootstrapMarker(ENVIRONMENT, "starting", other);
+          await writeBootstrapMarker(ENVIRONMENT, "exited", other);
+        } else if (phase === "starting after exit") {
+          await writeBootstrapMarker(ENVIRONMENT, "exited", fields);
+          await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        } else if (phase === "old log becomes readable") {
+          await rename(logPath + ".hidden", logPath);
+        } else if (
+          phase === "old PID becomes readable" ||
+          phase === "old PID changes mtime"
+        ) {
+          await rename(pidPath + ".hidden", pidPath);
+          if (phase === "old PID changes mtime") {
+            const bumped = new Date((await stat(pidPath)).mtimeMs + 1000);
+            await utimes(pidPath, bumped, bumped);
+          }
+        } else if (phase === "failed-to-spawn")
+          await writeBootstrapMarker(ENVIRONMENT, phase, fields);
+      };
+      windows.setWindowsStartEvidenceDepsForTests({
+        captureBaseline: async (environment) => {
+          const baseline = await captureSpawnEvidenceBaseline(environment);
+          if (phase !== "old PID changes mtime") return baseline;
+          // stat succeeded but reading the PID failed at the baseline.
+          return {
+            ...baseline,
+            pidMetadata: {
+              ...baseline.pidMetadata,
+              exists: true,
+              mtimeMs: (await stat(pidPath + ".hidden")).mtimeMs,
+            },
+          };
+        },
+        createEvidenceReader: createSpawnEvidenceReader,
+        verifyTimeoutMs: 15_000,
+        verifyPollMs: 250,
+        sleep: async (ms) => {
+          elapsed += ms;
+          now += ms;
+          if (when === "deadline" && elapsed === 15_000) {
+            now -= 100;
+            await publish();
+            now += 100;
+          }
+        },
+      });
+      const controller = windows.createWindowsController(
+        async (_command, args) => {
+          if (args[0] === "/Run") {
+            demands++;
+            if (when === "poll") await publish();
+          }
+          if (args.includes("/V")) {
+            queries++;
+            if (when === "query") await publish();
+          }
+          return { stdout: "3", stderr: "", exitCode: 0 };
+        },
+        { now: () => now * 1000 },
+      );
+      try {
+        const stopped: RestartStop =
+          phase === "retry update" || phase === "update"
+            ? {
+                ...STOPPED,
+                shutdownMode: "require-cooperative",
+                cooperativeExit: true,
+                windowsRestartBaseline:
+                  await captureSpawnEvidenceBaseline(ENVIRONMENT),
+              }
+            : STOPPED;
+        const acknowledged = vi.fn();
+        const result =
+          phase === "plain start" || phase === "recovery"
+            ? withUpdateContender(
+                { ...CONTENDER_OPTIONS, hostHomeDir: hostHomeDir(ENVIRONMENT) },
+                (capability) =>
+                  startHostServiceWithAttempt(
+                    capability,
+                    CONTENDER_OPTIONS,
+                    "maintenance",
+                    controller,
+                    LABEL,
+                    phase === "recovery" ? acknowledged : undefined,
+                  ),
+              )
+            : runRelauncher(controller, stopped);
+        if (started) await expect(result).resolves.toEqual({ kind: "started" });
+        else {
+          await expect(result).rejects.toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+            grant: "acknowledged",
+            message: expect.stringContaining("no host spawn evidence"),
+          });
+        }
+        if (phase === "recovery")
+          expect(acknowledged).toHaveBeenCalledWith(process.pid);
+        expect(demands).toBe(retry ? 2 : 1);
+        expect(grants.size).toBe(demands);
+        expect(queries).toBe(when === "poll" ? 0 : 1);
+      } finally {
+        clock.mockRestore();
+        windows.setWindowsStartEvidenceDepsForTests(null);
+        windows.setWindowsDefinitionDepsForTests(null);
+        windows.setWindowsTaskHiddenProbeForTests(null);
+        windows.setWindowsTaskUserSidReaderForTests(null);
+      }
+    },
+  );
+
+  it.each([
+    ["win32", "failed spawn"],
+    ["win32", "spawn then exit"],
+    ["win32", "legacy supervisor"],
+    ["darwin", "failed spawn"],
+    ["linux", "failed spawn"],
+  ])(
+    "checks child launch evidence on %s after the restart poll expires (%s)",
+    async (platform, scenario) => {
+      const { spawn } = await import("node:child_process");
+      const { defaultRunHostStartDeps } =
+        await import("../../commands/host-start");
+      const { controller, calls } = fakeManagedRelauncher();
+      const timeout = windowsSpawnEvidenceTimeout();
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        recordWindowsRestartTimeout(timeout);
+        const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+        const consumed = await consumeHostStartAdoption(
+          ENVIRONMENT,
+          LABEL.id,
+          nonce,
+        );
+        if (consumed.kind !== "grant") throw new Error("expected a grant");
+        if (scenario === "legacy supervisor") {
+          // The old wire acknowledgement carries only the supervisor PID.
+          await writeFile(
+            join(hostHomeDir(ENVIRONMENT), `.host-start-adoption.${nonce}.ack`),
+            JSON.stringify({ version: 2, nonce, childPid: process.pid }),
+          );
+          await consumed.grant.abandon();
+        } else {
+          const ending = Promise.withResolvers<string | number | null>();
+          const failed = scenario === "failed spawn";
+          const original = process.platform;
+          await defaultRunHostStartDeps
+            .admitHostStartSpawn(
+              {
+                environment: ENVIRONMENT,
+                cwd: null,
+                serviceLabel: LABEL.id,
+                adoptionNonce: nonce,
+              },
+              async () => {
+                const child = failed
+                  ? spawn(osHome.current + "/does-not-exist", [], {
+                      stdio: "ignore",
+                    })
+                  : spawn(process.execPath, ["-e", "process.exit(3)"], {
+                      stdio: "ignore",
+                    });
+                child.once("error", (error: NodeJS.ErrnoException) =>
+                  ending.resolve(error.code ?? null),
+                );
+                child.once("exit", (code) => ending.resolve(code));
+                // Use native spawn, then exercise the specified supervisor policy.
+                Object.defineProperty(process, "platform", { value: platform });
+                return child;
+              },
+              () => undefined,
+              {
+                attemptId: "test-restart",
+                isRelaunch: false,
+                consumed,
+                onGranted: () => undefined,
+                stopRequested: async () => null,
+              },
+            )
+            .finally(() =>
+              Object.defineProperty(process, "platform", { value: original }),
+            );
+          expect(await ending.promise).toBe(failed ? "ENOENT" : 3);
+        }
+        throw timeout;
+      };
+      // Do not let a second demand mask the result of the first.
+      controller.relaunchRegistration = async () => ({ kind: "none" });
+      const result = runRelauncher(controller, STOPPED);
+      if (scenario === "spawn then exit") {
+        await expect(result).resolves.toEqual({ kind: "started" });
+      } else {
+        await expect(result).rejects.toBe(timeout);
+        expect(timeout.grant).toBe("acknowledged");
+      }
+      expect(calls.relaunch).toBe(1);
+    },
+  );
+
+  it.each(["win32", "darwin", "linux"])(
+    "handles an indeterminate supervisor identity on %s before retry",
+    async (platform) => {
+      const original = process.platform;
+      const { controller, calls } = fakeManagedRelauncher();
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        await writeSupervisorRecords(ENVIRONMENT, {
+          record: sampleSupervisorRecord(process.pid),
+          runState: sampleRunState(process.pid, "granted", null),
+        });
+        if (platform === "win32") {
+          const timeout = windowsSpawnEvidenceTimeout();
+          recordWindowsRestartTimeout(timeout);
+          throw timeout;
+        }
+      };
+      controller.relaunchRegistration = async () => {
+        Object.defineProperty(process, "platform", { value: platform });
+        return { kind: "registered" };
+      };
+      try {
+        const result = runRelauncher(controller, STOPPED);
+        await expect(result).rejects.toThrow();
+        expect(calls.relaunch).toBe(2);
+      } finally {
+        Object.defineProperty(process, "platform", { value: original });
+      }
+    },
+  );
+
+  it.each(["unknown", "stopped"])(
+    "keeps the final Windows failure after a %s observation",
+    async (state) => {
+      await runParkingSupervisor();
+      incumbent.hostServing = false;
+      const { controller, calls } = fakeManagedRelauncher();
+      if (state === "unknown")
+        controller.relaunchRegistration = async () => ({ kind: "none" });
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        const timeout = windowsSpawnEvidenceTimeout();
+        recordWindowsRestartTimeout(timeout);
+        throw timeout;
+      };
+      const failure = await runRelauncher(controller, STOPPED).catch(
+        (error: unknown) => error,
+      );
+      if (!(failure instanceof WindowsStartEvidenceTimeout))
+        throw new Error("expected a Windows timeout");
+      expect(calls.relaunch).toBe(state === "unknown" ? 1 : 2);
+      expect(failure.sentryTags()).toMatchObject({
+        windows_start_grant: "timed-out",
+        windows_start_retry: state === "unknown" ? "withheld" : "retried",
+        windows_start_readiness: state === "unknown" ? "unknown" : "unchecked",
+      });
+    },
+  );
+
   it("(r1) an unacknowledged relaunch whose service is positively stopped is relaunched once more with a fresh proof", async () => {
     await runParkingSupervisor();
     const { controller, calls, grants, service, noOpDecided } =
@@ -948,9 +1236,6 @@ describe("the restart/update relaunch leg", () => {
     expect(grants.count).toBe(1);
   });
 
-  // Control (r2): already true today - a failed registration probe cannot replace the acknowledgement error.
-  // leg, so a failing read cannot be reached, and the plain ack-timeout
-  // stands.
   it("control (r2): a failing relaunch-registration probe keeps the ack-timeout rejection", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedRelauncher();
@@ -970,9 +1255,6 @@ describe("the restart/update relaunch leg", () => {
     expect(calls.relaunch).toBe(1);
   });
 
-  // Control (r3): the host is POSITIVELY serving by the timeout - the goal is
-  // already met, so this must resolve with no second relaunch, exactly as
-  // control (b) does for the start leg.
   it("control (r3): the host positively serving means no second relaunch", async () => {
     await runParkingSupervisor();
     const { controller, calls, service, noOpDecided } = fakeManagedRelauncher();

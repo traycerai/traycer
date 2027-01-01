@@ -407,7 +407,11 @@ function ChangeAnswers(props: ChangeAnswersProps): ReactNode {
             return;
           }
           if (!hadBefore && outcome.settled?.outcome !== "allowedAlways") {
-            await standing.askAgain().catch(() => undefined);
+            await standing.askAgain().catch(() => {
+              toast.error(
+                "The bot may still have permission. Check its settings.",
+              );
+            });
           }
         },
         () => {

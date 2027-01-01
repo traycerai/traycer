@@ -1,5 +1,10 @@
 import { imageBlobCache } from "@/lib/attachments/image-blob-cache";
 import { rememberSentPictures } from "@/lib/attachments/sent-chat-pictures";
+import {
+  confirmDraftDestination,
+  releaseDraftStop,
+  closeSentDraft,
+} from "@/stores/epics/initial-chat-handoff-store";
 import { bindDraftFollowUps, returnDraftFollowUps } from "./draft-follow-ups";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -18,15 +23,24 @@ import {
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import { isWebApp } from "@/lib/mobile-app";
+import { pendingPhoneDraftWrite } from "@/lib/persist/phone-draft-commits";
+import { isTraycerAccountRefusal } from "@/lib/traycer-accounts/traycer-account-hint";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
 import {
   changeChatDraft,
+  useChatDrafts,
+  knownUnsentDraft,
+  noteDraftRefusal,
   type ChatDraft,
 } from "@/stores/task-bots/chat-draft-store";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
-import { retainUnsentOpening } from "@/stores/composer/composer-draft-store";
+import {
+  addUnsentText,
+  readComposerDraftSnapshot,
+} from "@/stores/composer/composer-draft-store";
 import { readChatPowers } from "./use-chat-powers";
 import {
   fileAttachmentIdentities,
@@ -47,6 +61,10 @@ import {
   stripInlineImageHashes,
 } from "@/lib/composer/image-atoms";
 import { buildQuoteBlockquote } from "@/components/chat/quote/append-quote-to-draft";
+import {
+  recordModelStandIn,
+  type SentRun,
+} from "@/stores/composer/model-stand-in-store";
 
 /** The most of an anchor message a thread away from its bot quotes. */
 const ANCHOR_QUOTE_MAX_CHARS = 4096;
@@ -90,6 +108,13 @@ interface FirstSend {
    * keeps its picks, and a thread's bot its settings.
    */
   showsAnotherPick: boolean;
+  /** Absent while the agent shown is a default's, not yet the thread's own. */
+  run?: SentRun;
+  /**
+   * The account shown to pay where neither the draft nor its thread's bot names
+   * one. It is sent as a pick: the computer fills in nothing for it.
+   */
+  shownPayer: string | null;
   /**
    * Whether this is a thread on another computer than its bot's, which can read
    * neither the bot's settings and folders nor the message the thread is from.
@@ -118,6 +143,11 @@ interface FirstSend {
    */
   readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
+  /**
+   * Whether the computer holds this chat, asked before a draft whose earlier
+   * attempt was not confirmed is changed. Rejects when that cannot be told.
+   */
+  chatWasMade: (chatId: string) => Promise<boolean>;
   dispatch: (request: CreateChatRequestV18) => Promise<CreateChatResponseV18>;
 }
 
@@ -143,6 +173,11 @@ function openingSettings(
     return { settings, overrideMask: OVERRIDES_EVERY_SETTING };
   }
   const picks = threadPicks(draft, settings);
+  if (input.shownPayer !== null)
+    return {
+      settings: { ...picks, profileId: input.shownPayer },
+      overrideMask: { ...draft.overrideMask, profileId: true },
+    };
   return {
     settings: Object.keys(picks).length > 0 ? picks : null,
     overrideMask: draft.overrideMask,
@@ -245,9 +280,14 @@ function freeze(
   const opening = settings === null ? {} : { settings };
   const content = withCaptures(draft, input.content ?? draft.content);
   return {
+    ...(input.run === undefined ? {} : { run: input.run }),
     revision: draft.revision,
     typed: draft.content,
     files: attachedFiles(draft, content),
+    pick:
+      thread === null && input.workspaceMode !== null && !input.showsAnotherPick
+        ? input.settings
+        : null,
     request: {
       epicId,
       hostId,
@@ -271,7 +311,7 @@ function freeze(
         sender: { type: "user", userId },
         content: withAnchorQuote(draft, input.threadIsAway, content),
         sentFromHostId: readLocalHostIdSnapshot(),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(input.settings, hostId),
         ...opening,
         ...(browserAnnotations.length === 0 ? {} : { browserAnnotations }),
       },
@@ -351,6 +391,7 @@ function failure(error: unknown): Outcome {
       "unconfirmed",
     );
   const { code } = error;
+  if (isTraycerAccountRefusal(error)) return refused(error.message, true, code);
   if (isTransientHostRpcFailure(error))
     return refused("Connection interrupted. Try again.", true, code);
   return hostIssue(code);
@@ -443,6 +484,81 @@ function withFoldedEdit(
       };
 }
 
+/** A draft nothing was made of: it can be changed, and says `issue` meanwhile. */
+type Released = Pick<ChatDraft, "issue">;
+
+/**
+ * Only a refusal before anything was made proves that no message was issued.
+ * A retry otherwise keeps its frozen request and IDs.
+ */
+async function afterFailure(
+  pending: ChatDraft,
+  error: unknown,
+  firstAttempt: boolean,
+  chatWasMade: FirstSend["chatWasMade"],
+): Promise<{
+  readonly outcome: Outcome;
+  readonly released: Released | null;
+}> {
+  const outcome = failure(error);
+  const kept = { outcome, released: null };
+  if (firstAttempt && error instanceof FirstSendValidationError)
+    return { outcome, released: { issue: null } };
+  if (!isTraycerAccountRefusal(error)) return kept;
+  const released = { outcome, released: { issue: outcome.issue } };
+  if (firstAttempt) return released;
+  // A message on another one can have joined the thread already there.
+  if ((pending.thread?.anchorMessageId ?? null) !== null) return kept;
+  try {
+    return (await chatWasMade(pending.chatId))
+      ? {
+          outcome: { destination: pending.chatId, issue: null },
+          released: null,
+        }
+      : released;
+  } catch {
+    return kept;
+  }
+}
+
+/** A definite refusal ends the press even when Retry keeps the frozen
+ * request. A lost RPC answer can still belong to a running message. */
+function draftWasRefused(error: unknown, outcome: Outcome): boolean {
+  if (
+    error instanceof FirstSendValidationError ||
+    error instanceof HostMethodVersionUnsatisfiedError ||
+    error instanceof OlderComputerError ||
+    isTraycerAccountRefusal(error) ||
+    outcome.issue?.retryable === false
+  )
+    return true;
+  if (!(error instanceof HostRpcError)) return false;
+  switch (error.code) {
+    case "THREAD_WORKSPACE_PENDING":
+    case "E_WRITE_NOT_STARTED":
+    case "TASK_UPDATING":
+    case "CHAT_BEING_UPDATED":
+    case "UNAUTHORIZED":
+      return true;
+    default:
+      return false;
+  }
+}
+
+async function acceptDestination(
+  pending: ChatDraft,
+  destination: string,
+  imageGeneration: number,
+) {
+  const run = pending.submission?.run;
+  if (run !== undefined) recordModelStandIn(destination, run.sent, run.picked);
+  confirmDraftDestination(pending, destination);
+  rememberDraftPictures(pending, destination, imageGeneration);
+  if (destination !== pending.chatId)
+    await bindDraftFollowUps(pending, destination);
+  keepStartMessage(pending, destination);
+}
+
 async function dispatchDraft(
   pending: ChatDraft,
   firstAttempt: boolean,
@@ -452,44 +568,38 @@ async function dispatchDraft(
   if (!pending.submission) return null;
   const imageGeneration = imageBlobCache.generation;
   keepStartMessage(pending, pending.chatId);
-  let releaseClaim = false;
+  let beforeDispatch = true;
+  let refusedAttempt = false;
+  let released: Released | null = null;
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
     await bindDraftFollowUps(pending, pending.chatId);
     if (!signedIn()) return null;
+    beforeDispatch = false;
     const result = await input.dispatch(pending.submission.request);
     outcome = settle(pending, result);
-    if (outcome.destination !== null && signedIn()) {
-      const initial = pending.submission.request.initialMessage;
-      if (initial && imageGeneration === imageBlobCache.generation)
-        rememberSentPictures(
-          {
-            hostId: pending.hostId,
-            epicId: pending.epicId,
-            chatId: outcome.destination,
-          },
-          initial,
-          initial.content,
-          undefined,
-        );
-      if (outcome.destination !== pending.chatId)
-        await bindDraftFollowUps(pending, outcome.destination);
-      keepStartMessage(pending, outcome.destination);
-    }
+    refusedAttempt = result.refusal !== undefined;
+    if (outcome.destination !== null && signedIn())
+      await acceptDestination(pending, outcome.destination, imageGeneration);
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;
   } catch (error) {
-    // Only a local validation refusal before the first RPC proves that no
-    // message was issued. A retry must keep its frozen request and IDs.
-    releaseClaim = firstAttempt && error instanceof FirstSendValidationError;
-    outcome = failure(error);
+    ({ outcome, released } = await afterFailure(
+      pending,
+      error,
+      firstAttempt,
+      input.chatWasMade,
+    ));
+    refusedAttempt = beforeDispatch || draftWasRefused(error, outcome);
+    if (outcome.destination !== null && signedIn())
+      await acceptDestination(pending, outcome.destination, imageGeneration);
   }
   const returned =
-    (releaseClaim || outcome.issue?.retryable === false) && signedIn()
+    (released !== null || outcome.issue?.retryable === false) && signedIn()
       ? await returnDraftFollowUps(pending)
       : null;
-  return { outcome, mismatch, returned, releaseClaim };
+  return { outcome, mismatch, returned, released, refusedAttempt };
 }
 
 /** The proposal remains the retry address, even after a claim redirects it. */
@@ -500,6 +610,7 @@ export async function sendChatDraft(
   const signedIn = () =>
     useAuthStore.getState().profile?.userId === draft.userId;
   if (!signedIn()) return;
+  const previouslyUnsent = knownUnsentDraft(draft);
   const pending = await claim(draft, input);
   if (!pending?.submission || !signedIn()) return;
   const result = await dispatchDraft(
@@ -509,6 +620,33 @@ export async function sendChatDraft(
     signedIn,
   );
   if (!result) return;
+  if (previouslyUnsent && result.refusedAttempt) noteDraftRefusal(pending);
+  try {
+    await saveDraftResult(draft, pending, input, result);
+  } finally {
+    // A mismatch transfers an edit to the other chat's draft. Even if its
+    // address matches the proposal, that is not a receipt for our message.
+    if (result.mismatch) {
+      releaseDraftStop(pending);
+      // A pending transfer still needs the draft box to restore its text
+      // before returnSentText closes the preview.
+      if (useChatDrafts.getState().get(pending.id)?.destination !== null)
+        closeSentDraft(pending.id);
+    }
+  }
+}
+
+async function saveDraftResult(
+  draft: ChatDraft,
+  pending: ChatDraft,
+  input: FirstSend,
+  result: {
+    outcome: Outcome;
+    mismatch: ChatDraftAddress | null;
+    returned: (() => Promise<void>) | null;
+    released: Released | null;
+  },
+) {
   const { outcome, mismatch, returned } = result;
   const flushFailed = await tryFlushLocalDraft(input.flushLocalDraft);
   const { readLaterText } = input;
@@ -528,9 +666,9 @@ export async function sendChatDraft(
       handsOver || input.readPendingEdit === null
         ? null
         : input.readPendingEdit(current, outcome.destination);
-    if (result.releaseClaim)
+    if (result.released !== null)
       return withFoldedEdit(
-        { ...current, later: null, issue: null, submission: null },
+        { ...current, ...result.released, later: null, submission: null },
         folded.edit,
       );
     return handsOver
@@ -557,7 +695,6 @@ export async function sendChatDraft(
   }
 }
 
-/** Keeps the message a thread from one starts on, for the thread to show. */
 function keepStartMessage(draft: ChatDraft, chatId: string): void {
   if (!draft.startMessage || (draft.thread?.anchorMessageId ?? null) === null)
     return;
@@ -660,6 +797,8 @@ interface RecoverCommitContext {
   readonly address: ChatDraftAddress;
   readonly readPendingEdit: (() => PendingLocalDraftEdit | null) | null;
   edit: PendingLocalDraftEdit | null;
+  /** On the website, whether the chat's box is saved with the edit. */
+  saving: Promise<boolean> | null;
 }
 
 function commitRecoveredDraft(
@@ -677,17 +816,48 @@ function commitRecoveredDraft(
   if (
     current.revision !== snapshotRevision ||
     !canRecoverChatDraft(current, address) ||
-    !retainUnsentOpening(address, current.content, current.browserAnnotations)
+    !addUnsentText(address, current.content, current.browserAnnotations)
   )
     return current;
-  return address.epicId === current.epicId
+  if (isWebApp()) {
+    // The draft has the only saved copy until then.
+    const { draftId } = readComposerDraftSnapshot(address);
+    context.saving =
+      (draftId === null ? null : pendingPhoneDraftWrite(draftId)) ??
+      Promise.resolve(true);
+    return current;
+  }
+  return movedDraft(current, address);
+}
+
+function movedDraft(draft: ChatDraft, address: ChatDraftAddress): ChatDraft {
+  return address.epicId === draft.epicId
     ? {
-        ...current,
+        ...draft,
         destination: address.chatId,
         transfer: null,
         issue: null,
       }
-    : { ...current, transfer: null };
+    : { ...draft, transfer: null };
+}
+
+/**
+ * Lets go of an edit once the chat's box is saved with it. One made since stays
+ * owed to the chat.
+ */
+async function settleMovedDraft(
+  draft: ChatDraft,
+  { address, saving, snapshotRevision }: RecoverCommitContext,
+): Promise<void> {
+  if (saving === null || !(await saving)) return;
+  await changeChatDraft(draft, (current) => {
+    const target = pendingTransferAddress(current);
+    return current.revision === snapshotRevision &&
+      target?.epicId === address.epicId &&
+      target.chatId === address.chatId
+      ? movedDraft(current, address)
+      : current;
+  });
 }
 
 /** Only the draft transfer may be repeated after a receipt, never the send.
@@ -720,11 +890,13 @@ export async function recoverChatDraft(
       address,
       readPendingEdit: options ? options.readPendingEdit : null,
       edit: null,
+      saving: null,
     };
     const saved = await changeChatDraft(draft, (current) =>
       commitRecoveredDraft(current, context),
     );
     if (saved !== undefined) context.edit?.markSaved(saved);
+    await settleMovedDraft(draft, context);
   } catch {
     // The durable unsent state offers another transfer, including after restart.
     return;
@@ -732,4 +904,23 @@ export async function recoverChatDraft(
     restore?.end();
     kept?.end();
   }
+}
+
+function rememberDraftPictures(
+  pending: ChatDraft,
+  destination: string,
+  imageGeneration: number,
+): void {
+  const initial = pending.submission?.request.initialMessage;
+  if (initial && imageGeneration === imageBlobCache.generation)
+    rememberSentPictures(
+      {
+        hostId: pending.hostId,
+        epicId: pending.epicId,
+        chatId: destination,
+      },
+      initial,
+      initial.content,
+      undefined,
+    );
 }

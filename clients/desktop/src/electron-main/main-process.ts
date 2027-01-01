@@ -4,6 +4,7 @@
 // the local host over exactly that kind of connection.
 import "@traycer-clients/shared/platform/install-socket-tos-guard";
 import { app, dialog } from "electron";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import {
   currentDataRootResolution,
@@ -39,6 +40,24 @@ if (
   resolutionTestUserDataDir.length > 0
 ) {
   app.setPath("userData", resolutionTestUserDataDir);
+}
+
+// "quit" is past both cancellable quit events, including on an update.
+// Register now, but leave the timer off until libc starts running finalizers.
+if (process.platform === "darwin") {
+  app.once("quit", () => {
+    try {
+      const addon = createRequire(__filename)(
+        join(__dirname, "native", "exit_deadline.node").replace(
+          "app.asar",
+          "app.asar.unpacked",
+        ),
+      ) as { register(): void };
+      addon.register();
+    } catch (error) {
+      log.warn("[desktop] exit deadline unavailable", error);
+    }
+  });
 }
 
 // Single-instance lock applies uniformly so deep links and dock relaunches

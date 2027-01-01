@@ -24,7 +24,10 @@ import {
   ChatLowerDock,
   type DockRowHotspot,
 } from "@/components/chat/chat-lower-dock";
-import { dockMemberFolded } from "@/components/chat/chat-dock-fold";
+import {
+  dockMemberFolded,
+  dockMemberMaterialised,
+} from "@/components/chat/chat-dock-fold";
 import { ChatDockCompactStripProvider } from "@/components/chat/chat-dock-compact-strip";
 import { ComposerTopJoinContext } from "@/components/home/composer/composer-top-join-context";
 import type { ChatDockSection } from "@/lib/chat/chat-dock-sections";
@@ -75,6 +78,7 @@ import {
   SAMPLE_MINIMAP_ITEMS,
   SAMPLE_NO_PENDING_STOPS,
   SAMPLE_QUEUE,
+  SAMPLE_QUEUE_CHIP,
   SAMPLE_RESTORE,
   SAMPLE_SANDBOXES,
   SAMPLE_SELF_AGENT,
@@ -146,23 +150,23 @@ export function SampleWorkspaceBody() {
     regionId: "sandboxes",
     instanceId: SAMPLE_TILE_ID,
   });
-  // Todo is a dock region with the same Full row / Chip / Hidden semantics as
-  // the other three (L-139), so the canvas has to draw it the same way.
   const todoValues = useRegionValues("todo");
   const todo = useLayoutRegion({
     regionId: "todo",
     instanceId: SAMPLE_TILE_ID,
   });
-  // Goal stands beside Todo with the same semantics.
   const goalValues = useRegionValues("goal");
   const goal = useLayoutRegion({
     regionId: "goal",
     instanceId: SAMPLE_TILE_ID,
   });
+  const queueFolded = useRegionValues("messageQueue").size === "chip";
+  const queue = useLayoutRegion({
+    regionId: "messageQueue",
+    instanceId: SAMPLE_TILE_ID,
+  });
   const panelId = useId();
-  // Every dock member HAS content here (L-98): the sample scene feeds the real
-  // panels, so a row draws its own header, its actions and its body exactly as
-  // a live chat's does rather than a look-alike header.
+  // Every hotspot has content because the sample fills the real dock panels.
   const hotspots: Readonly<Record<ChatDockSection, DockRowHotspot>> = {
     filesChanged: {
       hotspotRef: files.ref,
@@ -245,12 +249,22 @@ export function SampleWorkspaceBody() {
   const folded = new Set<ChatDockSection>(
     dockOrder.filter((section) => chipFolded[section]),
   );
-  const chips = dockOrder.flatMap((section) => {
+  const sectionChips = dockOrder.flatMap((section) => {
     const sample = SAMPLE_DOCK.find((item) => item.section === section);
     return folded.has(section) && sample
       ? [{ ...sample, hotspotRef: hotspots[section].hotspotRef }]
       : [];
   });
+  const chips = queueFolded
+    ? [{ ...SAMPLE_QUEUE_CHIP, hotspotRef: queue.ref }, ...sectionChips]
+    : sectionChips;
+  // The frame holds something: the queue's full row, or a member's.
+  const frameFilled =
+    !queueFolded ||
+    dockOrder.some(
+      (section) =>
+        dockMemberMaterialised(hotspots[section]) && !folded.has(section),
+    );
   const sidebarSide = useArrangementValue("sidebarSide");
   // The real composer draws no mic while Voice input is off; the scene still
   // draws it so the user can find it, dimmed the way the form greys its row,
@@ -299,6 +313,11 @@ export function SampleWorkspaceBody() {
                   folded={folded}
                   dockOrder={dockOrder}
                   hotspots={hotspots}
+                  queueRegion={{
+                    hotspotRef: queue.ref,
+                    editing: queue.editing,
+                    folded: queueFolded,
+                  }}
                   backgroundItems={SAMPLE_BACKGROUND_ITEMS}
                   sandboxes={SAMPLE_SANDBOXES}
                   sandboxRow={sampleSandboxRow}
@@ -312,10 +331,7 @@ export function SampleWorkspaceBody() {
                   canAct
                   readOnly={false}
                   editingQueueItemId={null}
-                  // "normal" (`pt-4`), the same answer the real tile gives
-                  // whenever no approval surface is drawn above the dock
-                  // (`pinnedStackTopSpacing`). The scene had "compact"
-                  // (`pt-2`) with nothing above it to be compact for.
+                  // Match a live tile with no approval surface above the dock.
                   topSpacing="normal"
                   scrollRegionMaxHeightClass="max-h-[min(24dvh,12rem)]"
                   onQueueEdit={sampleNoop}
@@ -329,32 +345,19 @@ export function SampleWorkspaceBody() {
                   onBackgroundItemsStopAll={sampleNoopAction}
                   onBackgroundSessionStop={sampleNoopAction}
                 />
-                {/* The REAL composer stack, not a copy of its classes
-                    (L-87): `ComposerSlotShell` owns the edge lanes, the
-                    reading column, the canvas fill, the top and bottom
-                    spacing and the seam seal, and `relative flex flex-col
-                    gap-3` is the composer's own inner rhythm
-                    (`chat-composer.tsx`). The scene used to hand-roll both
-                    and had drifted to no vertical spacing at all, which is
-                    why the pills read as stuck to the input here and nowhere
-                    else (L-153).
-
-                    `shrink-0` is the one thing the sample adds, and it is
-                    about this scene rather than about the composer: the real
-                    lower surfaces are an absolutely positioned overlay, while
-                    here they are a flex child under a scrolling transcript.
-
-                    Always `connected`, the answer the real tile gives
-                    whenever its frame has anything in it: the sample queue
-                    is never empty, and the queue always sits in the frame,
-                    tucked into the input with `-mb-px` (G1-G2), so the box
-                    squares its top corners under it as the real one does. */}
+                {/* ComposerSlotShell owns spacing and the seam. Keep the live
+                    composer’s gap-3 inside it. This flex child needs shrink-0
+                    below the transcript. The queue always has content, so
+                    keep the dock connected. The frame squares both top
+                    corners, the tab just the end corner. */}
                 <div className="shrink-0">
                   <ComposerSlotShell
                     topSpacing="connected"
                     bottomSpacing="normal"
                   >
-                    <ComposerTopJoinContext value="frame">
+                    <ComposerTopJoinContext
+                      value={frameFilled ? "frame" : "tab"}
+                    >
                       {/* Its Model chip anchors the sample picker
                         (`layout-editor.css`). */}
                       <div
@@ -402,10 +405,7 @@ export function SampleWorkspaceBody() {
                               stopDisabled
                               onStopTurn={null}
                               composerDisabledHint="Sample content"
-                              // The mic slot draws nothing without a control, so a
-                              // Microphone set to Shown had no chip to point at
-                              // (L-116). The scene's idle control is what the real
-                              // `ComposerMicButton` renders from.
+                              // Show the mic button with idle dictation.
                               dictation={SAMPLE_DICTATION}
                               dictationPreparing={null}
                               settingsLocked
@@ -458,7 +458,7 @@ function sampleSandboxRow(sandbox: SandboxSummary): ReactNode {
   return (
     <SandboxStatusRow
       name={sandbox.displayName}
-      pills={sandboxStatusPills(sandbox)}
+      pills={sandboxStatusPills(sandbox, false)}
       timer={sandboxStatusTimer(sandbox, null)}
       details={idleTag === null ? shape : [...shape, idleTag]}
       actions={
@@ -536,13 +536,7 @@ function SampleTranscript() {
     const scroller = viewport.current;
     const turns = content.current;
     if (!scroller || !turns) return;
-    // Open at the latest turn, the way a real chat does.
-    //
-    // This is the slice the owner's recording shows: the scroller opened at
-    // the TOP, so its bottom edge landed wherever a line happened to be and
-    // the dock's opaque band cut that line in half. Scrolled to the end, the
-    // scroller's bottom edge lands on the content's own `py-6`, and the last
-    // thing above the dock is whitespace rather than half a sentence.
+    // Scroll to the end so padding keeps the dock clear of the last line.
     scroller.scrollTop = scroller.scrollHeight;
     const measure = () => {
       const nodes = Array.from(
@@ -629,8 +623,7 @@ function SampleTranscript() {
               >
                 {SAMPLE_TURNS.map((turn, index) => (
                   <div key={turn.prompt} data-sample-turn className="space-y-4">
-                    {/* The real sender overline, so the stamp in it is the
-                      Timestamps region itself. */}
+                    {/* The stamp is the editor’s Timestamps region. */}
                     <div className="flex flex-col items-end gap-1.5">
                       <ChatSenderOverline
                         label="You"

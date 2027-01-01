@@ -39,3 +39,16 @@ export function useSandboxArrival(hostId: string): SandboxArrival {
   if (!reached) return "late";
   return hadSessionFor === awakeAt ? null : "connecting";
 }
+
+/**
+ * Whether the app already had its session with the woken sandbox when this chat
+ * opened: the chat then loads as on any other computer. A later wake counts
+ * again.
+ */
+export function useReachedBeforeOpening(hostId: string): boolean {
+  const woken = useWokenSandboxStore((state) => state.byHostId[hostId]);
+  const reachedWake = woken?.reached === true ? woken.awakeAt : null;
+  const [opened, setOpened] = useState({ hostId, reachedWake });
+  if (opened.hostId !== hostId) setOpened({ hostId, reachedWake });
+  return woken !== undefined && opened.reachedWake === woken.awakeAt;
+}

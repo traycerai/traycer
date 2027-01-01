@@ -8,10 +8,8 @@ import type { ResolvedTheme } from "@/lib/theme-applier";
 export const PAGE_INSET_TOP_VARIABLE = "--traycer-page-inset-top";
 
 /**
- * Our theme, spoken in the MCP Apps standard variable names, so an agent page,
- * a wireframe and an MCP App all style themselves the same way. The frame
- * cannot read the app's cascade, so the values are resolved here and written
- * into the page's first `<style>` by the loader.
+ * Frames cannot read the app's cascade. Resolve the standard MCP Apps
+ * variables here, with extra chart colors for pages and wireframes.
  */
 export interface SandboxTheme {
   /**
@@ -81,9 +79,6 @@ export function sandboxThemeVariables(
       `color-mix(in oklab, ${color} 15%, ${background})`;
     variables[`--color-text-${role}`] = color;
   }
-  CHART_TOKENS.forEach((token, index) => {
-    variables[`--traycer-chart-${index + 1}`] = read(token);
-  });
   return variables;
 }
 
@@ -91,12 +86,10 @@ export function sandboxThemeVariables(
  * The theme a frame of this kind paints with.
  *
  * A page blends into the transcript: the app's color scheme, and the
- * transcript surface as its root background. An MCP App gets the same values
- * only through its host context and applies them itself. A wireframe keeps the look
- * it had as a srcdoc frame - a light canvas whatever the app theme - because
- * wireframes written before this change rely on default black text over
- * their own white panels. It still gets the variables, for wireframes that
- * opt in to them.
+ * transcript surface as its root background. An MCP App applies the standard
+ * variables from its host context itself. Keep wireframes light because
+ * some rely on default black text over white panels. Supply the theme
+ * variables for wireframes that opt in.
  */
 export function sandboxTheme(
   kind: "page" | "wireframe" | "app",
@@ -104,6 +97,12 @@ export function sandboxTheme(
   read: ThemeTokenReader,
 ): SandboxTheme {
   const variables = sandboxThemeVariables(read);
+  // The MCP Apps SDK rejects unknown style keys on initialization and updates.
+  if (kind !== "app") {
+    CHART_TOKENS.forEach((token, index) => {
+      variables[`--traycer-chart-${index + 1}`] = read(token);
+    });
+  }
   if (kind === "wireframe") {
     return {
       appliesToRoot: true,

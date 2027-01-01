@@ -162,9 +162,7 @@ export function createProcessBackedAccountingPort(
 
     // ── Reporting ─────────────────────────────────────────────────────────
     //
-    // Which of these reconcile is preserved EXACTLY from the pre-4e call
-    // sites, and the asymmetry is deliberate rather than an oversight:
-    // a settle is a new floor and can put a plane over its limit, while a
+    // A settle is a new floor and can put a plane over its limit, while a
     // provisional charge is an increment the tier will settle shortly and a
     // release only ever frees. The command overlay does not reconcile because
     // it is republished on every queue change and reconciling there would walk

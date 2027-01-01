@@ -53,7 +53,7 @@ describe("Linear's panel", () => {
 
     expect(rowsOf(panel)).toEqual([
       "EngineeringIssue triage · 12 todayAll comments",
-      "ENG-42 Checkout fails on expired cardsIts own threadEvery reply",
+      "ENG-42 Checkout fails on expired cardsIts own threadPeople’s replies",
       "Everywhere elseReviewer · Mentions and replies",
     ]);
   });
@@ -77,7 +77,7 @@ describe("Linear's panel", () => {
 
       expect(rowsOf(panel)).toEqual([
         "EngineeringIssue triage · 12 todayAll comments",
-        "ENG-42 Checkout fails on expired cardsIts own threadEvery reply",
+        "ENG-42 Checkout fails on expired cardsIts own threadPeople’s replies",
         "Everywhere elseReviewer · Mentions and replies",
       ]);
     },
@@ -112,7 +112,7 @@ describe("Linear's panel", () => {
     },
     {
       name: ISSUE.name,
-      choices: ["All comments", "Every reply", "Mentions only"],
+      choices: ["All comments", "People’s replies", "Mentions only"],
       picked: "Mentions only",
       row: ISSUE,
       level: "mentions",
@@ -151,9 +151,7 @@ describe("Linear's panel", () => {
     const panel = await openPanel(user);
 
     expect(rowsOf(panel)).toEqual(["Mentions and repliesReviewer"]);
-    expect(
-      within(panel).getByRole("button", { name: "Teams All teams" }),
-    ).not.toBeNull();
+    within(panel).getByRole("button", { name: "Teams All teams" });
     expect(within(panel).queryByRole("alert")).toBeNull();
   });
 
@@ -181,7 +179,7 @@ describe("Linear's panel", () => {
     await waitFor(() =>
       expect(screen.queryByRole("dialog", { name: "Teams" })).toBeNull(),
     );
-    expect(screen.getByRole("dialog", { name: "Linear" })).not.toBeNull();
+    screen.getByRole("dialog", { name: "Linear" });
   });
 
   it("is open when the bot's settings were opened for Linear", async () => {

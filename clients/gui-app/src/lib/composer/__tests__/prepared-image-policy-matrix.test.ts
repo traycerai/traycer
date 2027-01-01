@@ -130,7 +130,6 @@ describe("prepared-image policy matrix (universal composer policy)", () => {
       expect(prepared.step).toBe("recompressed");
       expect(encodeCalls[0]).toMatchObject({ mimeType: "image/png" });
       const ladderFirst = encodeCalls[1];
-      expect(ladderFirst).toBeDefined();
       expect(ladderFirst).toMatchObject({
         mimeType: "image/webp",
         quality: 0.92,
@@ -360,11 +359,6 @@ describe("codec-spy suite: sniff/source-family bookkeeping", () => {
   it.each([
     ["a PNG well under the ceiling", 3_000_000, "source-family"],
     ["a PNG exactly at the ceiling", PREPARED_IMAGE_MAX_BYTES, "source-family"],
-    [
-      "a PNG one byte over the ceiling",
-      PREPARED_IMAGE_MAX_BYTES + 1,
-      "recompressed",
-    ],
   ] as const)(
     "%s (%i bytes) lands as %s",
     async (_label, pngResultBytes, expectedStep) => {

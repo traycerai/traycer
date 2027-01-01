@@ -24,8 +24,6 @@ import { HostRuntimeTestProvider } from "@/lib/host/__tests__/host-runtime-test-
 import { useHostBinding } from "@/lib/host";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 
-// The rows' way to a service's own page needs the host runtime, which this
-// tree does not mount.
 vi.mock(
   "@/hooks/bot-connectors/use-slack-page",
   () => import("./slack-page-mock"),

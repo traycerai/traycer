@@ -1,10 +1,5 @@
-// A contract patch: `IHostManagement.freePortAndRestart` now resolves
-// `FreePortAndRestartResult = FreePortAndRestartApplied | HostMutationDeclined`
-// — main resolves `declined` for a refusal and never rejects for one (an
-// identity mismatch still rejects). Two renderer callers still assume every
-// resolution is an apply: the bridge card's own `freePortMutation`
-// (`host-doctor-card.tsx` ~:180-197) and `runFixAction`'s free-port arm
-// (`host-doctor-actions.ts` ~:154-161). Both ignore `kind` entirely today.
+// freePortAndRestart resolves a refusal as declined. An identity
+// mismatch still rejects.
 vi.mock("sonner", () => ({
   toast: {
     success: vi.fn(),
@@ -40,9 +35,6 @@ import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { HostDoctorCard } from "@/components/settings/panels/host-doctor-card";
 import { runFixAction } from "@/components/settings/panels/host-doctor-actions";
 
-// Exact wording, reused from the earlier deferred-refusal tests — the not-service-run
-// text and the `none`-quiesce text, both plausible refusal reasons for a
-// free-port-and-restart repair.
 const FOREGROUND_REFUSAL_MESSAGE =
   "A host you started in a terminal is running, and Traycer leaves it alone. Stop it there to continue.";
 const NONE_QUIESCE_MESSAGE =

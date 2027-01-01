@@ -24,16 +24,9 @@ import {
 } from "@/components/layout/shell/use-edge-nav-swipe";
 import { setMobileApp } from "@/lib/mobile-app";
 
-/**
- * The terminal grid is the one surface where a hold-then-drag from the screen
- * edge is a text selection, and a drag from the edge is also the shell's
- * navigation swipe. The grid declares itself the gesture's owner, so the shell
- * stands down and the selection is the terminal's. Driven through the REAL
- * terminal host (its container is built by the host, not by this test), the
- * real touch-gesture hook that sits on it and the real shell recognizer; only
- * the xterm engine is a stand-in. A plain sibling in the same screen keeps its
- * edge swipe, so the stand-down is the grid's and not the shell being dead.
- */
+// The grid owns edge gestures so a hold followed by a drag can select text.
+// Exercise the real terminal host, touch hook and shell with a stub xterm.
+// A plain sibling proves the shell can still navigate.
 type SelectMock = Mock<(column: number, row: number, length: number) => void>;
 
 const xtermMocks = vi.hoisted(() => ({
@@ -296,7 +289,6 @@ describe("the terminal grid at the screen edge", () => {
     expect(move.defaultPrevented).toBe(false);
   });
 
-  // The control: the same screen, the same edge, a surface that owns nothing.
   it("still navigates and reserves the touch for a plain surface beside it", async () => {
     const { probe, plain } = await renderScreen();
 
@@ -311,9 +303,8 @@ describe("the terminal grid at the screen edge", () => {
     expect(probe.navigations).toEqual(["back"]);
   });
 
-  // The marker exists for the phone shell's swipe. Outside the installed app
-  // there is no such recognizer, and a surface that claims the gesture there
-  // would only change how a desktop browser treats a horizontal pan.
+  // Outside the app there is no shell recognizer. Claiming the gesture
+  // could change horizontal panning in a desktop browser.
   it("does not mark the grid as a gesture owner outside the installed app", async () => {
     setMobileApp(false);
     const { grid } = await renderScreen();

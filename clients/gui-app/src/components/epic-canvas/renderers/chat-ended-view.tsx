@@ -108,7 +108,6 @@ export function ChatEndedView(props: {
   );
 }
 
-/** A host list left open by a shortcut to another tab is closed on the way back. */
 function useHostListLeft(epicId: string, visible: boolean): void {
   const wasVisible = useRef(visible);
   useEffect(() => {

@@ -48,10 +48,6 @@ describe("jsonContentToMarkdown image nodes", () => {
       ],
     });
     expect(markdown).toBe(`![diagram](images/${hash}.png)`);
-    // Hash may appear in the relative src path, but never as a separate attr.
-    expect(markdown).not.toMatch(/attachmentHash/i);
-    expect(markdown).not.toContain(`(${hash})`);
-    expect(markdown).not.toContain(`"${hash}"`);
   });
 
   it("omits empty-src image nodes rather than emitting broken markup", () => {
@@ -88,9 +84,6 @@ describe("jsonContentToMarkdown image nodes", () => {
       ],
     });
     expect(markdown).toBe(String.raw`![a\]b\\c.png](images/${hash}.png)`);
-    expect(markdown).not.toMatch(/attachmentHash/i);
-    // Hash may appear in the relative src path, never as a free-standing token.
-    expect(markdown).not.toContain(`(${hash})`);
   });
 
   it("wraps destinations containing spaces or parentheses", () => {

@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { EditorState, type Transaction } from "@tiptap/pm/state";
 import {
   prosemirrorJSONToYXmlFragment,
+  prosemirrorToYXmlFragment,
   yXmlFragmentToProseMirrorRootNode,
 } from "@tiptap/y-tiptap";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -24,6 +26,150 @@ import { READERS, imageAttrsOf } from "./artifact-ingest-readers";
 const { markdownManager, schema } = artifactDocumentBundle;
 
 const OPTIONS = { mentionFormat: "llm", platform: "POSIX" } as const;
+
+describe("page export through repeated saves", () => {
+  function exportsOf(source: string | Y.XmlFragment): string[] {
+    let input = source;
+    return Array.from({ length: 5 }, () => {
+      const fragment =
+        typeof input === "string" ? fragmentOf(parseJson(input)) : input;
+      input = artifactDocumentBundle.markdown.serialize(fragment);
+      fragment.doc?.destroy();
+      return input;
+    });
+  }
+
+  it.each([
+    "Read <u>**this**</u> and <U>that</U>.",
+    "<u>https://foo.org</u>",
+    "<u>[go](https://example.org/p)</u>",
+    "<u>FTP://example.org/p</u>",
+    "<u>www.example.org</u>",
+    "<u>user+tag@example.org</u>",
+  ])("keeps %j as text without adding a link", (text) => {
+    const expected = [textParagraph([plainText(text)])];
+    expect(read(text).content).toEqual(expected);
+    for (const markdown of exportsOf(text)) {
+      expect(markdownManager.parse(markdown).content).toEqual(expected);
+      for (const reader of READERS) {
+        expect(reader.stored(markdown).content, reader.name).toEqual(expected);
+      }
+    }
+  });
+
+  function markedFragment(tr: Transaction): Y.XmlFragment {
+    const fragment = prosemirrorToYXmlFragment(
+      tr.doc,
+      new Y.Doc().getXmlFragment("body"),
+    );
+    expect(yXmlFragmentToProseMirrorRootNode(fragment, schema).eq(tr.doc)).toBe(
+      true,
+    );
+    return fragment;
+  }
+
+  it.each([
+    { text: "<u>https://foo.org</u>", comments: ["https"] },
+    { text: "<u>https://foo.org</u>", comments: ["ps://f"] },
+    { text: "<u>https://foo.org</u>", comments: ["org"] },
+    { text: "<u>[go](https://example.org/p)</u>", comments: ["https"] },
+    { text: "<u>www.example.org</u>", comments: ["www"] },
+    { text: "<u>www.example.org</u>", comments: ["w.ex"] },
+    { text: "<u>www.example.org</u>", comments: ["org"] },
+    { text: "<u>user@sample.io</u>", comments: ["user"] },
+    { text: "<u>user@sample.io</u>", comments: ["@sam"] },
+    { text: "<u>user@sample.io</u>", comments: ["io"] },
+    { text: "<u>https://foo.org</u>", comments: ["htt", "ps:"] },
+  ])("keeps $text literal with comments on $comments", ({ text, comments }) => {
+    const tr = EditorState.create({
+      doc: schema.nodeFromJSON(parseJson(text)),
+    }).tr;
+    comments.forEach((part, index) => {
+      const from = text.indexOf(part) + 1;
+      tr.addMark(
+        from,
+        from + part.length,
+        schema.marks.threadAnchor.create({ threadId: String(index) }),
+      );
+    });
+    for (const markdown of exportsOf(markedFragment(tr))) {
+      for (const reader of READERS) {
+        expect(reader.stored(markdown).content, reader.name).toEqual([
+          textParagraph([plainText(text)]),
+        ]);
+      }
+    }
+  });
+
+  it("ignores an underline boundary but keeps bold in the middle of a URL", () => {
+    const text = "<u>https://foo.org</u>";
+    const tr = EditorState.create({
+      doc: schema.nodeFromJSON(parseJson(text)),
+    }).tr;
+    const scheme = text.indexOf("https") + 1;
+    const domain = text.indexOf("org") + 1;
+    tr.addMark(scheme, scheme + 5, schema.marks.underline.create());
+    tr.addMark(domain, domain + 3, schema.marks.bold.create());
+    for (const markdown of exportsOf(markedFragment(tr))) {
+      for (const reader of READERS) {
+        expect(reader.stored(markdown).content, reader.name).toEqual([
+          textParagraph([
+            plainText("<u>https://foo."),
+            { ...plainText("org"), marks: [{ type: "bold" }] },
+            plainText("</u>"),
+          ]),
+        ]);
+      }
+    }
+  });
+
+  it("keeps distinct destinations when one comment spans two links", () => {
+    const source = "[first](https://one.org)[second](https://two.org)";
+    const tr = EditorState.create({
+      doc: schema.nodeFromJSON(parseJson(source)),
+    }).tr;
+    tr.addMark(
+      1,
+      1 + tr.doc.textContent.length,
+      schema.marks.threadAnchor.create({ threadId: "both" }),
+    );
+    for (const markdown of exportsOf(markedFragment(tr))) {
+      expect(markdown).toBe(source);
+    }
+  });
+
+  it("keeps the text and destinations of real links and leaves code alone", () => {
+    const source =
+      "[https://label.org](https://target.org/p) https://foo.org `www.example.org`";
+    for (const markdown of exportsOf(source)) {
+      expect(markdown).toBe(
+        "[https://label.org](https://target.org/p) [https://foo.org](https://foo.org) `www.example.org`",
+      );
+      for (const reader of READERS) {
+        expect(reader.stored(markdown).content, reader.name).toMatchObject([
+          {
+            type: "paragraph",
+            content: [
+              {
+                text: "https://label.org",
+                marks: [
+                  { type: "link", attrs: { href: "https://target.org/p" } },
+                ],
+              },
+              plainText(" "),
+              {
+                text: "https://foo.org",
+                marks: [{ type: "link", attrs: { href: "https://foo.org" } }],
+              },
+              plainText(" "),
+              { text: "www.example.org", marks: [{ type: "code" }] },
+            ],
+          },
+        ]);
+      }
+    }
+  });
+});
 
 const CORPUS: ReadonlyArray<{
   readonly name: string;
@@ -1026,7 +1172,6 @@ describe("a trailing hard break is dropped (traycer#1563)", () => {
  * sits behind `> `, and the kept space must still be written.
  */
 describe("an empty list item marker inside a quote keeps its space (traycer#1563)", () => {
-  const PLACEHOLDER = /[\uFDD0-\uFDEF\uE000-\uF8FF]/u;
   const emptyTask: JsonContent = {
     type: "taskList",
     content: [
@@ -1085,14 +1230,12 @@ describe("an empty list item marker inside a quote keeps its space (traycer#1563
   it.each(rows)("%s", (_name, block, expectedMd) => {
     const md1 = serialize(fragmentOf({ type: "doc", content: [block] }));
     expect(md1).toBe(expectedMd);
-    expect(md1).not.toMatch(PLACEHOLDER);
 
     const json1 = parseJson(md1);
     expect(typesOf(json1)).toContain("blockquote");
     const fragment1 = fragmentOf(json1);
     const md2 = serialize(fragment1);
     expect(md2).toBe(md1);
-    expect(md2).not.toMatch(PLACEHOLDER);
     const fragment2 = fragmentOf(parseJson(md2));
     expect(proseMirrorJsonOf(fragment2)).toEqual(proseMirrorJsonOf(fragment1));
   });
@@ -1883,7 +2026,6 @@ describe("a multiline unresolved image label is the reader's call (traycer#1563)
     it("is read with the carriage return gone from the alt", () => {
       const read = readImage("![a\r\nb](images/missing.png)");
       expect(read).toEqual({ alt: "a\nb", src: "images/missing.png" });
-      expect(read?.alt.includes("\r")).toBe(false);
     });
 
     it("escapes a fallback text node holding CRLF, which is not the text the reader reads, and then settles on the image", () => {

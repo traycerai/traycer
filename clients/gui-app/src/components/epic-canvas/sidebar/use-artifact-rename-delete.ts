@@ -20,10 +20,7 @@ import { useRenameEditor } from "@/hooks/epic/use-rename-editor";
 import { readWriteFieldBusy } from "@/hooks/epic/use-write-field-busy";
 import { ExpiredEpicWriteOutcomeError } from "@/lib/local-epic-write-outcome";
 import { useArtifactIndexDisplaySession } from "@/stores/epics/artifact-index/artifact-index-session-context";
-import {
-  findOpenArtifactInTab,
-  useEpicCanvasStore,
-} from "@/stores/epics/canvas/store";
+import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 
 /** An artifact row's inline rename and delete. */
@@ -57,9 +54,6 @@ export function useArtifactRenameDelete(args: {
 }): ArtifactRenameDelete {
   const { epicId, tabId, nodeId, nodeName, canMutate, rowBaseline } = args;
   const navigateNested = useEpicNestedFocusNavigation();
-  const prepareCloseCanvasTabFocusTarget = useEpicCanvasStore(
-    (s) => s.prepareCloseCanvasTabFocusTarget,
-  );
   const renameArtifact = useEpicRenameArtifact(nodeId, true);
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
   const epicHandle = useOpenEpicHandle();
@@ -124,11 +118,8 @@ export function useArtifactRenameDelete(args: {
     // Settle the editor on COMMIT, not on the ack. The overlay stamped below
     // IS the feedback, and `useInlineRename` — the shared state machine both
     // tab strips rename through — already calls `setIsEditing(false)` before
-    // its `onCommit`. Holding the input open for the round trip made this row
-    // the one surface where a rename did not feel instant: every other surface
-    // bound to the node repainted from the overlay while the row the cursor
-    // was in sat there for the whole RPC (~1.2 s against a local host, and
-    // unbounded against a slow one).
+    // its `onCommit`. Waiting for the RPC would leave the editor open while
+    // other surfaces already display the new name.
     //
     // Failure is not silent: the mutation hook toasts (`Couldn't rename
     // artifact.`) and `retire("failed")` rolls the overlay back to the old
@@ -181,21 +172,7 @@ export function useArtifactRenameDelete(args: {
     epicId,
     tabId,
     artifactId: nodeId,
-    onDeleted: () => {
-      const found = findOpenArtifactInTab(tabId, nodeId);
-      if (found === null) return;
-      navigateNested(
-        epicId,
-        tabId,
-        () =>
-          prepareCloseCanvasTabFocusTarget(
-            tabId,
-            found.paneId,
-            found.instanceId,
-          ),
-        "user",
-      );
-    },
+    navigateNested,
   });
 
   return {

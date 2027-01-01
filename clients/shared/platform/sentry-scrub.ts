@@ -41,14 +41,10 @@ import {
 } from "@traycer/protocol/utils/text/sentry-scrub";
 
 /**
- * Every string these hooks walk: recognized credentials, then the OS
- * home-folder name an absolute path carries (an installed app's paths sit
- * under it, and the SDK's own worker and child-process breadcrumbs quote them).
- */
-/**
- * The credential and home-folder redaction every hook below applies to text.
- * The phone's transport applies it to each string it keeps as well, so a
- * report the hooks never see (the SDK's own processing failures) gets it too.
+ * For free text, redact credentials before home-folder names. SDK worker and
+ * child-process breadcrumbs can include absolute installation paths. The phone
+ * also scrubs free text in transport, including SDK processing failures that
+ * bypass the hooks.
  */
 export function scrubClientText(value: string): string {
   return redactHomeDirectoryNames(redactSensitiveText(value));
@@ -226,13 +222,12 @@ export interface ClientSentrySpan {
 /** Span attributes holding a URL or a request target. */
 const URL_BEARING_SPAN_ATTRIBUTES = ["url.full", "http.url", "http.target"];
 
-/** The attribute that is nothing but the query string. */
 const QUERY_SPAN_ATTRIBUTE = "url.query";
 
 /**
  * `beforeSendTransaction`. Where tracing is on, the http / undici
  * instrumentations stamp the full request URL - query string and all - onto
- * every span with no `sendDefaultPii` gate, so the tracing envelope needs its
+ * every span with no data collection gate, so the tracing envelope needs its
  * own hooks: `beforeSend` never sees a transaction. Registered even where no
  * tracing integration is installed yet, so that adding one cannot reopen
  * `url.full`.
@@ -282,3 +277,24 @@ function reduceSpanAttributesInPlace(data: unknown): void {
     }
   }
 }
+
+export const clientSentryPrivacy = {
+  // SDK 11 collects request and instrumentation payloads by default. Keep
+  // them out of every transport, including logs which bypass beforeSend.
+  dataCollection: {
+    userInfo: false,
+    cookies: false,
+    httpHeaders: false,
+    httpBodies: [],
+    urlQueryParams: false,
+    graphQL: { document: false, variables: false },
+    genAI: { inputs: false, outputs: false },
+    mcp: { inputs: false, outputs: false },
+    databaseQueryData: false,
+    queues: false,
+    stackFrameVariables: false,
+  },
+  beforeSendLog: () => null,
+  // Streaming bypasses the transaction scrubber.
+  traceLifecycle: "static" as const,
+};

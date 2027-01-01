@@ -110,24 +110,27 @@ async function subscribe(
   );
   await nextFrames(page, 5);
 }
-function visible(frame: Paint, queued: boolean, detailedPublished: boolean) {
-  return ["focused", "detailed"].every((pane) => {
+/** `published` names the panes whose transcript has a row for the message. */
+function visible(
+  frame: Paint,
+  queued: boolean,
+  published: ReadonlySet<Pane>,
+): boolean {
+  return (["focused", "detailed"] as const).every((pane) => {
     const rows = frame.rows.filter(
       (r) => r.pane === pane && r.id !== "assistant:live",
     );
-    // Detailed keeps a waiting item in the queue panel until it has a transcript row.
-    if (
-      queued &&
-      pane === "detailed" &&
-      !detailedPublished &&
-      rows.length === 1
-    )
-      return rows[0].text.includes("Start here");
+    // A waiting item is in the Message queue until it has a transcript row.
+    const waiting = queued && !published.has(pane);
+    const expected = waiting ? ["Start here"] : ["Start here", "Next prompt"];
     return (
-      rows.length === 2 &&
-      rows[0].text.includes("Start here") &&
-      rows[1].text.split("Next prompt").length === 2 &&
-      rows[1].top >= rows[0].bottom - 1
+      rows.length === expected.length &&
+      rows[0].id === "first" &&
+      rows.every(
+        (row, index) =>
+          row.text === expected[index] &&
+          (index === 0 || row.top >= rows[index - 1].bottom - 1),
+      )
     );
   });
 }
@@ -188,17 +191,26 @@ for (const first of ["focused", "detailed"] as const)
               window.__recordPaint.phase = "both";
               window.__beside.deliver(frame);
             }, turn);
-            const published = new Set(["both"]);
-            if (first === "detailed") {
-              published.add("second");
-              published.add("drained");
-              if (!acceptedFirst) {
-                published.add("first");
-                published.add("disconnect");
-              }
+            const inFirstPane = new Set([
+              "second",
+              "drained",
+              "both",
+              "broken",
+            ]);
+            if (!acceptedFirst) {
+              inFirstPane.add("first");
+              inFirstPane.add("disconnect");
             }
+            // `read` breaks a row on purpose after both panes have it.
+            const inSecondPane = new Set(["both", "broken"]);
+            const publishedIn = (phase: string): ReadonlySet<Pane> => {
+              const panes = new Set<Pane>();
+              if (inFirstPane.has(phase)) panes.add(first);
+              if (inSecondPane.has(phase)) panes.add(second);
+              return panes;
+            };
             const valid = (frame: Paint) =>
-              visible(frame, queued, published.has(frame.phase));
+              visible(frame, queued, publishedIn(frame.phase));
             const frames = await read(page, info, valid, "Next prompt");
             const from = frames.findIndex((f) => f.phase === "press");
             expect(from).toBeGreaterThanOrEqual(0);

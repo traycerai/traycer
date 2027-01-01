@@ -549,7 +549,9 @@ describe("<WindowsBridgeProvider />", () => {
     const tabA = { kind: "epic", id: "tab-a" } as const;
     const tabB = { kind: "epic", id: "tab-b" } as const;
     const tabC = { kind: "epic", id: "tab-c" } as const;
-    const route = "/epics/epic-c/tab-c";
+    // Saved in the old shape; loading the file turns it into the new one.
+    const savedRoute = "/epics/epic-c/tab-c";
+    const restoredRoute = "/task/epic-c/tab-c";
     try {
       const disk = new DesktopStateStore({ filePath, logger });
       await disk.load();
@@ -583,7 +585,7 @@ describe("<WindowsBridgeProvider />", () => {
           leftRatio: 0.4,
         });
         tabs.focusRef(tabC);
-        updateDesktopTabsActiveRoute(route);
+        updateDesktopTabsActiveRoute(savedRoute);
         await flushDesktopTabsPersistence();
         return useTabsStore.getState().items;
       });
@@ -594,6 +596,7 @@ describe("<WindowsBridgeProvider />", () => {
         tabB,
       ]);
       await disk.flush();
+      expect(await readFile(filePath, "utf8")).toContain(savedRoute);
       mounted.unmount();
       resetStores();
 
@@ -602,7 +605,7 @@ describe("<WindowsBridgeProvider />", () => {
       const restarted = new PerWindowState(restartedDisk);
       expect(restarted.landingProjection(windowId)).toMatchObject({
         tabStripLayout: { items: savedLayout },
-        activeRoute: route,
+        activeRoute: restoredRoute,
       });
       mountWindow(restarted);
       await waitFor(() => {
@@ -612,7 +615,7 @@ describe("<WindowsBridgeProvider />", () => {
       });
       expect(getTabSplitCompatibility().supported).toBe(true);
       expect(useTabsStore.getState().items).toEqual(savedLayout);
-      expect(consumeDesktopRestoredRoute()).toBe(route);
+      expect(consumeDesktopRestoredRoute()).toBe(restoredRoute);
     } finally {
       cleanup();
       await rm(directory, { recursive: true, force: true });
@@ -1048,6 +1051,7 @@ describe("<WindowsBridgeProvider />", () => {
   });
 
   it("flushes file-edit recovery on pagehide/beforeunload without a desktop bridge (web path)", async () => {
+    const close = vi.spyOn(fileEditRuntimeRegistry, "flushForWindowClose");
     const flushRecoverySpy = vi
       .spyOn(fileEditRuntimeRegistry, "flushRecovery")
       .mockResolvedValue(undefined);
@@ -1074,6 +1078,8 @@ describe("<WindowsBridgeProvider />", () => {
     });
     expect(flushRecoverySpy).toHaveBeenCalledTimes(2);
 
+    expect(close).not.toHaveBeenCalled();
+    close.mockRestore();
     flushRecoverySpy.mockRestore();
   });
 
@@ -1241,14 +1247,9 @@ describe("<WindowsBridgeProvider />", () => {
 
 // ── Renderer parking's cross-window channel, as the PROVIDER installs it ────
 //
-// `installCrossWindowEpicVisibility` is itself well pinned in
-// `lib/epics/__tests__/epic-parking.test.ts` - which calls it DIRECTLY. That
-// left the one line that ever calls it in production
-// (`installDesktopWindowsBridge`) unpinned, and the gap is not cosmetic:
-// deleting that call leaves every one of those tests green while the whole
-// cross-window arm goes inert, so window A parks an Epic that is on screen in
-// window B and nothing in the suite notices. Measured before these pins
-// existed: the call replaced by a no-op teardown, 37/37 still passing.
+// Direct tests of installCrossWindowEpicVisibility cannot catch a missing
+// call in installDesktopWindowsBridge. Without it, window A can park an
+// epic still visible in window B.
 //
 // So these render the REAL provider and observe the channel from the far side
 // of the bridge - the outbound report main receives, an inbound map deciding a

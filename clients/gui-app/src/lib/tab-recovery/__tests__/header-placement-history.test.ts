@@ -137,8 +137,6 @@ describe("closed header placement history", () => {
       ),
     ).toEqual({});
 
-    // Every recoverable kind still parses, so the subtraction removed exactly
-    // one member and did not narrow the schema by accident.
     for (const kind of ["epic", "draft", "history", "settings"] as const) {
       const placement = split({ kind: "tab", ref: { kind, id: `${kind}-1` } });
       expect(closedHeaderPlacementSchema.parse(placement)).toEqual(placement);

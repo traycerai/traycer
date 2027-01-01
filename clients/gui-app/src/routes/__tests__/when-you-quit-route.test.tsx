@@ -4,7 +4,7 @@
 // the session becomes admitted, the route hands off to the SAME tab-controller
 // Settings intent the admitted command uses. This file pins that behavior.
 //
-// Sibling-bridge stubs mirror `routes/__tests__/epics-tab-route.test.tsx`
+// Sibling-bridge stubs mirror `routes/__tests__/task-tab-route.test.tsx`
 // (same boundary: keep the router and its root route real, stub everything
 // that would otherwise need its own provider tree) - EXCEPT
 // `MenuCommandListener` stays REAL here, since it is the thing under test.
@@ -343,8 +343,6 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
   });
 
   it("signed out, an unavailable card (no hostLifecycle bridge) ends on / with sign-in", async () => {
-    // With no lifecycle bridge the card is unavailable, so the route sends
-    // the user to `/` with the sign-in page.
     const runnerHost = makeRunnerHost({
       menu: createMenu(),
       hostLifecycle: null,
@@ -550,11 +548,8 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
     );
     expect(useSettingsSectionStore.getState().section).toBe("general");
     expect(useTabsStore.getState().systemTabs.settings).toBeNull();
-    // The memory history starts with the single entry /when-you-quit
-    // (index 0). A REPLACE keeps that as the only entry (still index 0, so
-    // `canGoBack()` reads false); a PUSH would land on index 1, and Back
-    // would return to /when-you-quit, which hands off again and traps the
-    // user.
+    // History starts with one entry. A push lets Back repeat the handoff
+    // and traps the user, so the handoff must replace that entry.
     expect(router.history.canGoBack()).toBe(false);
   });
 
@@ -601,9 +596,7 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
 
   it("admission drives exactly one navigation to /settings/general on a phone, with no landing-correction race and no stray draft", async () => {
     setWindowWidth(PHONE_WIDTH);
-    // Same setup as the sign-in hand-off case's second run: signed-out cold
-    // mount on /when-you-quit, then admit with no manual hydration and no
-    // explicit emit.
+    // Start signed out and let admission run without manual hydration or emit.
     const menu = createMenu();
     const runnerHost = makeRunnerHost({
       menu,
@@ -621,13 +614,8 @@ describe("Settings ▸ General ▸ When you quit Traycer - reachable signed out"
     await waitFor(() => {
       expect(router.state.location.pathname).toBe("/settings/general");
     });
-    // The route's hand-off must be the ONLY navigation admission drives: a
-    // controller landing correction would commit extra legs (`/` and then a
-    // freshly minted `/draft/$id`) into this list.
+    // A landing correction would add `/` and a fresh `/draft/$id`.
     expect(committed).toEqual(["/settings/general"]);
-    // And nothing should have been created along the way: the landing
-    // correction's fallback mints a fresh draft tab, which the strip records
-    // as a `{kind: "tab", ref: {kind: "draft", ...}}` item.
     const hasDraftTab = useTabsStore
       .getState()
       .items.some((item) => item.kind === "tab" && item.ref.kind === "draft");

@@ -92,11 +92,6 @@ export function MobileFrontTabInHeader(props: {
   );
 }
 
-/**
- * The name of the tab in front: a tap opens the task's open tabs, and a hold
- * renames the tab in place, as the tile bar's title does where the header
- * does not carry it (#4588).
- */
 function FrontTabButton(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -204,7 +199,6 @@ function FrontTabButton(props: {
   );
 }
 
-/** Opens the task's panel. */
 function TaskPanelButton(props: { readonly tabId: string }): ReactNode {
   const setOpen = useMobileTaskPanelStore((state) => state.setOpen);
   return (

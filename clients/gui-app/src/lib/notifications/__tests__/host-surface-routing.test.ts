@@ -198,9 +198,7 @@ describe("host surface notification routing", () => {
   });
 
   it("opens Settings → Alerts for a hooks-removed notice, and does not scope Settings to the computer it names", () => {
-    // Notification hooks are gone from the app, so the host page that listed
-    // them is too. The notice still names its computer on the wire, but Alerts
-    // is not a host's page, so nothing is carried into the Settings scope.
+    // The wire notice names a computer, but Alerts applies across hosts.
     const navigate = vi.fn();
     routeNotificationForHost(
       navigate,
@@ -296,12 +294,8 @@ describe("host surface notification routing", () => {
     expect([...after.tierFilters]).toEqual([...before.tierFilters]);
   });
 
-  // Forward-compatibility placeholder, NOT coverage of focus-resolution
-  // logic: `focus` is parsed and typed but no surface consumes it yet, and no
-  // producer emits one. The router dispatches on `surface` alone, so a hint it
-  // cannot use is structurally incapable of blocking navigation. This pins
-  // that property so the first surface to actually READ a hint has to keep
-  // the parent-surface fallback rather than inherit a dead-end activation.
+  // An unusable focus hint must still open the parent surface. This
+  // checks fallback only, without testing focus resolution.
   it("ignores a focus hint it cannot use and still opens the parent surface", () => {
     const navigate = vi.fn();
     routeNotification(
@@ -428,12 +422,7 @@ describe("host surface notification routing", () => {
     });
   });
 
-  /**
-   * The manual worktree-deletion row is UNCHANGED by the cleanup work: same
-   * payload shape, same destination, no host retarget, and the inventory - not
-   * the new sub-view - is what it lands on even when history is what the panel
-   * happened to be showing.
-   */
+  // Manual deletion opens inventory even from history, keeping the host.
   it("leaves a manual worktree-deletion row's behavior exactly as it was", () => {
     useWorktreeCleanupViewStore.getState().openHistory("run-42");
     setSettingsHostSelection("host-a");

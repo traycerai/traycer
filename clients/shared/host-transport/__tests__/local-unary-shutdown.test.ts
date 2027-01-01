@@ -214,13 +214,14 @@ it("seals the originating socket while keeping both replies and allows a success
   const acquire = LocalUnarySessionDirectory.prototype.acquireDialHold;
   const hold = vi
     .spyOn(LocalUnarySessionDirectory.prototype, "acquireDialHold")
-    .mockImplementation(
-      function (this: LocalUnarySessionDirectory<typeof registry>, key) {
-        const result = acquire.call(this, key);
-        held.resolve();
-        return result;
-      },
-    );
+    .mockImplementation(function (
+      this: LocalUnarySessionDirectory<typeof registry>,
+      key,
+    ) {
+      const result = acquire.call(this, key);
+      held.resolve();
+      return result;
+    });
   onTestFinished(() => {
     hold.mockRestore();
   });

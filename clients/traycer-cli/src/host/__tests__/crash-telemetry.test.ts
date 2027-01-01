@@ -95,12 +95,6 @@ const {
   HOST_CRASH_TRANSPORT_TIMEOUT_MS,
 } = await import("../crash-telemetry");
 
-// `reportHostCrashToSentry` is deliberately NOT destructured from the shared
-// top-level import above: it now runs through crash-telemetry's
-// module-level `HostCrashReportThrottle` singleton (see the
-// "reportHostCrashToSentry" describe block below, which imports a fresh
-// module instance per test instead).
-
 const { resolveCliVersion } = await import("../../cli-version");
 
 const TEST_ENVIRONMENT: Environment = "production";
@@ -203,6 +197,22 @@ describe("buildHostCrashEvent", () => {
       "0xC0000409",
     ]);
   });
+
+  it.each(["missing", "unloadable"] as const)(
+    "adds only the %s label and preserves grouping",
+    (runtimeFailure) => {
+      const before = buildHostCrashEvent(sampleTelemetry({}), null);
+      const after = buildHostCrashEvent(
+        sampleTelemetry({ runtimeFailure }),
+        null,
+      );
+      expect(after.fingerprint).toEqual(before.fingerprint);
+      expect(after.tags).toEqual({
+        ...before.tags,
+        host_runtime_failure: runtimeFailure,
+      });
+    },
+  );
 
   it("pins the exact tag and extra key sets - no stderr tail, no bundle path", () => {
     const telemetry = sampleTelemetry({});
@@ -669,16 +679,8 @@ describe("reportHostCrashToSentry", () => {
     rmSync(workHome, { recursive: true, force: true });
   });
 
-  // Every test below imports a FRESH crash-telemetry module instance rather
-  // than reusing the file's shared top-level import. reportHostCrashToSentry
-  // now runs through the module-level HostCrashReportThrottle singleton
-  // (HOST_CRASH_REPORTS_BEFORE_THROTTLE = 3), and sampleTelemetry's default
-  // fixture (exitCode 7, signal null) is the SAME crash "kind" across every
-  // test in this describe block. Without a fresh module per test, only the
-  // first 3 reportHostCrashToSentry calls across the WHOLE FILE would ever
-  // reach Sentry.captureMessage - every later test's assertions would fail
-  // not because reporting broke, but because an EARLIER test already spent
-  // this kind's throttle budget.
+  // Import afresh per test. The module-level throttle sends the first three
+  // crashes of a kind in full. The fixtures share exit code 7 and a null signal.
   async function freshReportHostCrashToSentry(): Promise<
     (telemetry: HostCrashTelemetry) => Promise<void>
   > {

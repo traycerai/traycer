@@ -58,7 +58,6 @@ export const OPENING_BOT_VIEW: SkillListView = {
   sort: NEAREST_FIRST,
 };
 
-/** `view` with these ticks, nothing searched and no heading folded. */
 export function showingAll(
   view: SkillListView,
   ticks: SkillTicks,

@@ -4,6 +4,7 @@ import {
   MINIMUM_HOST_VERSION,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
+import { isPersonalComputer } from "@/lib/host/host-repair-version";
 import type { EnvironmentHostSummary } from "@traycer-clients/shared/environment/configuration-hosts";
 import {
   HOST_SANDBOX_STATES,
@@ -37,11 +38,6 @@ import type {
 
 export type HostSandboxBucket = "awake" | "suspended" | "offline" | "excluded";
 
-/**
- * Exhaustive 12-state mapping of `HOST_SANDBOX_STATES` onto the Hosts list's
- * three visible sandbox groups (`Awake`, `Suspended`, `Offline`) plus
- * `excluded` (`destroyed`, `destroying`).
- */
 export function classifySandboxBucket(
   state: HostSandboxState,
 ): HostSandboxBucket {
@@ -105,6 +101,7 @@ export interface HostListRowItem {
   /** Plain text label (`<name>` or `<name> · <shortId>` when duplicated). */
   readonly displayLabel: string;
   readonly kind: "computer" | "sandbox";
+  readonly isPersonalComputer: boolean;
   readonly isStillLocal: boolean;
   readonly localLabel: string | null;
   readonly platformLabel: string | null;
@@ -140,7 +137,6 @@ export function resolveHostOverviewRow(
 }
 
 export const SUSPENDED_SANDBOXES_INITIAL_LIMIT = 4;
-export const SEARCH_FIELD_VISIBLE_ROW_THRESHOLD = 8;
 
 /**
  * An update was asked that the host does not run yet: its desired version is
@@ -162,10 +158,6 @@ export function isUpdateAsked(
   return (compareSemver(currentNorm, desiredNorm) ?? 0) < 0;
 }
 
-/**
- * Determines whether a host row can be updated via Traycer's update policy /
- * `Update N hosts` batch action.
- */
 export function computeHostUpdateEligibility(input: {
   readonly kind: "computer" | "sandbox";
   readonly isOnline: boolean;
@@ -212,7 +204,6 @@ export function computeHostUpdateEligibility(input: {
 /** A host's update facts, including registry fallbacks for older records. */
 export interface HostRowVersionFacts {
   readonly currentVersion: string | null;
-  /** The version line; `null` says nothing. */
   readonly line: string | null;
   readonly autoUpdate: boolean;
   /** An update was asked and the host does not run it yet. */
@@ -298,6 +289,7 @@ export function summaryByHostIdFromAnswer<TEntry>(
 }
 
 export interface BuildHostsPageRowsInput {
+  readonly environmentId?: string | null;
   readonly isTeamEnvironment: boolean;
   readonly envRecords: readonly EnvironmentHostSummary[];
   readonly fallbackMembers: ReadonlyArray<{
@@ -341,6 +333,14 @@ function collectOrderedEnvHostIds(input: BuildHostsPageRowsInput): {
 } {
   const seenEnvIds = new Set<string>();
   const orderedEnvIds: string[] = [];
+  // Registry membership can switch before the serving restart. Keep the
+  // source row for display without granting it any new authority.
+  for (const host of input.scopeHosts) {
+    if (input.environmentId && host.movingFrom === input.environmentId) {
+      seenEnvIds.add(host.hostId);
+      orderedEnvIds.push(host.hostId);
+    }
+  }
   if (input.fallbackMembers.length > 0) {
     for (const member of input.fallbackMembers) {
       if (!seenEnvIds.has(member.hostId)) {
@@ -548,6 +548,8 @@ function resolveComputerDisplayStatus(
   readonly statusWord: string | null;
 } {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
+  if (scopeHost?.movingFrom !== undefined)
+    return { dotTone: "idle", isOnline, statusWord: "Moving…" };
   if (scopeHost?.settingUp) {
     return { dotTone: "idle", isOnline, statusWord: "Setting up" };
   }
@@ -785,6 +787,16 @@ function resolveRowPlatformLabel(
   return formatPlatform(scopeHost?.platform ?? record?.hostPlatform ?? null);
 }
 
+function isPersonalRow(
+  ctx: RowBuildContext,
+  scopeHost: HostScopeOption | undefined,
+  isSandbox: boolean,
+): boolean {
+  const owner = scopeHost?.item?.owner ?? scopeHost?.entry?.owner;
+  const team = ctx.input.isTeamEnvironment || scopeHost?.kind === "machine";
+  return isPersonalComputer(isSandbox, owner?.kind ?? (team ? "team" : "user"));
+}
+
 function buildSingleHostRow(
   ctx: RowBuildContext,
   hostId: string,
@@ -883,6 +895,7 @@ function buildSingleHostRow(
     hostId,
     ...identity,
     kind,
+    isPersonalComputer: isPersonalRow(ctx, scopeHost, isSandbox),
     isStillLocal,
     platformLabel: resolveRowPlatformLabel(scopeHost, record),
     dotTone: displayStatus.dotTone,
@@ -894,7 +907,7 @@ function buildSingleHostRow(
     sandboxSummary: sbSummary,
     ...versions,
     policyRoute,
-    canUpdate,
+    canUpdate: scopeHost?.movingFrom === undefined && canUpdate,
     isQueuedForUpdate,
     versionFacts,
     hasDifferences,
@@ -960,7 +973,13 @@ export function buildHostsPageRows(input: BuildHostsPageRowsInput): {
   for (const hostId of orderedEnvIds) {
     const row = buildSingleHostRow(ctx, hostId, false, null);
     if (row !== null)
-      envHosts.push(withFailedRead(row, unavailableMemberIds.has(hostId)));
+      envHosts.push(
+        withFailedRead(
+          row,
+          unavailableMemberIds.has(hostId) &&
+            scopeById.get(hostId)?.movingFrom === undefined,
+        ),
+      );
   }
   envHosts.sort(
     (left, right) =>
@@ -1023,7 +1042,6 @@ export type HostsVirtualItem =
       readonly hiddenCount: number;
     }
   | {
-      /** Folds an opened group back to what it showed at first. */
       readonly kind: "fold-group";
       readonly key: string;
       readonly group: HostsListFold;
@@ -1049,7 +1067,6 @@ export interface BuildHostsListPresentationInput {
 }
 
 export interface HostsListPresentation {
-  readonly searchVisible: boolean;
   readonly totalHosts: number;
   readonly ownCount: number;
   readonly segmentToggleVisible: boolean;
@@ -1299,11 +1316,6 @@ export function buildHostsListPresentation(
   const { envHosts, stillLocalHosts, envName } = input;
   const normalizedQuery = input.query.trim().toLowerCase();
 
-  const searchVisible =
-    input.ownOnly ||
-    normalizedQuery.length > 0 ||
-    envHosts.length + stillLocalHosts.length >
-      SEARCH_FIELD_VISIBLE_ROW_THRESHOLD;
   const ownCount = envHosts.filter((h) => h.hasDifferences).length;
 
   const computers = envHosts.filter((h) => h.kind === "computer");
@@ -1320,7 +1332,6 @@ export function buildHostsListPresentation(
   if (input.ownOnly || normalizedQuery.length > 0) {
     const { hits, virtualItems } = buildSearchOnlyItems(input, normalizedQuery);
     return {
-      searchVisible,
       totalHosts: envHosts.length + stillLocalHosts.length,
       ownCount,
       segmentToggleVisible: false,
@@ -1355,7 +1366,6 @@ export function buildHostsListPresentation(
         });
 
   return {
-    searchVisible,
     totalHosts: envHosts.length + stillLocalHosts.length,
     ownCount,
     segmentToggleVisible: hasComputers && sandboxes.length > 0,
@@ -1368,11 +1378,6 @@ export function buildHostsListPresentation(
   };
 }
 
-/**
- * Prototype `reach()` subtitle for environment pages and the Hosts page header:
- * `in Personal · Studio, Linux VM`, `in Personal · 283 hosts`,
- * `in traycerai · 5 hosts · View only`, or `on Pro`.
- */
 export function formatHostsPageSubtitle(input: {
   readonly isLocalPick: boolean;
   readonly envName: string;

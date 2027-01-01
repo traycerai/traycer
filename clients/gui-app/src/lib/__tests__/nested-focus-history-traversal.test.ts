@@ -1,12 +1,7 @@
 /**
- * The traversal observer's policy, against a REAL `createMemoryHistory`.
- *
- * Every case here exists because of something the installed
- * `@tanstack/history` actually does, not because of what a traversal sounds
- * like it should mean. The destination-level consequences - which artifact
- * ends up focused on the canvas - are pinned in
- * `components/epic-canvas/__tests__/route-focus-opens-requested-artifact.test.tsx`
- * through the real route hook; this file pins the decision the observer makes.
+ * Pins `observeNestedFocusTraversals` against a real `createMemoryHistory`
+ * (`@tanstack/history`); destination-level canvas focus is covered in
+ * `route-focus-opens-requested-artifact.test.tsx` in epic-canvas.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -23,24 +18,18 @@ import {
 const EPIC_ID = "epic-traversal";
 const TAB_ID = "tab-traversal";
 
-/** The pending request's own entry: an artifact asked for, no tile named. */
 const REQUEST = `/epics/${EPIC_ID}/${TAB_ID}?focusArtifactId=a1&focusedAt=2800`;
-/** A destination naming a tile, under the SAME request key. */
 const TILE_Y = `${REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-y`;
 const TILE_Z = `${REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-z`;
 /** What a return to each request stamps it under. */
 const REQUEST_IDENTITY = "artifact:a1|2800";
 const AGENT_REQUEST_IDENTITY = "agent:agt-1|2800";
-/** An agent asked for by its public id, no tile named. */
 const AGENT_REQUEST = `/epics/${EPIC_ID}/${TAB_ID}?focusAgentPublicId=agt-1&focusedAt=2800`;
-/** A destination naming a tile, under the SAME agent request key. */
 const AGENT_TILE_Y = `${AGENT_REQUEST}&focusPaneId=pane-1&focusTileInstanceId=inst-y`;
 
 /**
- * Whether the tab's signals currently say the person has turned AWAY from a
- * waiting request - the ordering route sync reads, not the raw stamp. A return
- * does not erase the earlier choice; it outranks it, because both are stamped
- * from one sequence and the higher stamp is what happened last.
+ * Route sync compares stamps from one monotonic sequence: a return outranks an
+ * earlier explicit choice instead of erasing it.
  */
 function claimsTheRequestWasLeft(request: string): boolean {
   const chose = lastExplicitNestedFocusIntentSeq(EPIC_ID, TAB_ID);
@@ -63,13 +52,8 @@ describe("observeNestedFocusTraversals", () => {
     expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(true);
   });
 
-  // A traversal ACTION is not proof that anything committed. Memory history
-  // clamps (`index = Math.max(index - 1, 0)`) and `createHistory` still calls
-  // `handleIndexChange` → `notify({type:"BACK"})` with the location
-  // unchanged, so all three of these notify while standing still. Claiming a
-  // choice here would cancel the artifact the route is opening because a step
-  // did NOT happen - which is why the observer reads entry identity and not
-  // the action alone.
+  // Back and Forward at a boundary and go(0) can notify without moving.
+  // Compare entry identity so a no-op cannot cancel pending focus.
   it("claims nothing when a traversal notifies without moving", () => {
     const history = createMemoryHistory({ initialEntries: [TILE_Y] });
     observeNestedFocusTraversals(history);
@@ -94,11 +78,8 @@ describe("observeNestedFocusTraversals", () => {
     expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(false);
   });
 
-  // The sequence that abstention alone does not fix. Retirement is
-  // `lastIntentSeq > baseline.lastIntentSeq` against a baseline captured when
-  // the request's key first arrived and never recut, so a stamp left by the
-  // first Back outlives it: without RESTORING on the return, the person's own
-  // Back permanently cancels the artifact they asked for.
+  // Retirement compares `lastIntentSeq` against a fixed initial baseline, so a
+  // return traversal must stamp a restoration rather than merely abstaining.
   it("restores the request when a traversal returns to its own entry", () => {
     const history = createMemoryHistory({ initialEntries: [REQUEST] });
     observeNestedFocusTraversals(history);
@@ -113,9 +94,6 @@ describe("observeNestedFocusTraversals", () => {
     expect(claimsTheRequestWasLeft(REQUEST_IDENTITY)).toBe(false);
   });
 
-  // An agent request carries its public id and no artifact id. The return to
-  // its entry is the same question, and answering "nothing" for it would leave
-  // the request's refusal standing for the person who came back.
   it("stamps a return when a traversal reaches an entry that names an agent by its public id and no tile", () => {
     const history = createMemoryHistory({
       initialEntries: [AGENT_REQUEST, AGENT_TILE_Y],

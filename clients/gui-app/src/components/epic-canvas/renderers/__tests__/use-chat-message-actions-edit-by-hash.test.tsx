@@ -38,10 +38,7 @@ import { resetHostConnectionRegistryForTest } from "@traycer-clients/shared/host
  * Item A: EDIT-AND-RESEND UPLOADS THE IMAGES THE USER ADDED, AND SENDS THEM AS
  * HASHES.
  *
- * An edit-and-resend is a send - same stream, same host-side materializer - and
- * it was the one send path still inlining unconditionally after
- * `useChatComposerSubmit` had been routed through the draft-blob bridge. These
- * cases pin the outcomes that distinguish the arm from the plain re-inline: a
+ * Edit and resend uses the same stream and materializer as a send. A
  * bridge-capable host gets hashes, one without the bridge gets base64, a MIXED
  * message inlines exactly the refused node, and a hash INHERITED from the sent
  * message is never uploaded at all.
@@ -223,6 +220,7 @@ function inlineEdit(edit: {
     originalMessage: originalMessage(edit.initialContent),
     initialContent: edit.initialContent,
     currentContent: edit.currentContent,
+    comments: null,
     revision: 0,
     dirty: true,
     pendingClientActionId: null,
@@ -314,6 +312,7 @@ function inputFor(
     queuedCount: 0,
     supplyFiles: supplyWithNoComputer,
     getDraftBlobBridgeSupported: () => bridgeSupported,
+    getEditCommentsSupported: () => false,
   };
 }
 

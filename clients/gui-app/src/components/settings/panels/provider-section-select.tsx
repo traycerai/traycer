@@ -63,12 +63,8 @@ export function ProviderSectionSelect<Key extends Section>({
         if (next !== undefined) onSelect(next);
       }}
     >
-      {/* Not disabled for a one-section provider. The grid this replaced
-          disabled its expander there, because "All sections" over a grid of one
-          promised a choice that was not there - but a select's closed state is
-          a VALUE, not that promise, and opening it onto its own single row is
-          what every select does. Disabling would instead fade the only section
-          name on the screen to `opacity-50`. */}
+      {/* Keep a single section selectable. Disabling the trigger would
+          fade the only visible section name. */}
       <SelectTrigger
         ref={triggerRef}
         aria-label="Section"

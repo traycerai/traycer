@@ -1,10 +1,9 @@
 import { redactSensitiveText, SENSITIVE_KEY_PATTERN } from "./redaction";
 
 /**
- * The support-specific scrubber (ticket 09 / tech-plan T6): applied at
- * serialization to every private string, log tail, local diagnostic bundle,
- * and derived title before any of it can leave the machine (Sentry, the
- * local diagnostic bundle file, or the public GitHub draft).
+ * Support senders scrub report text, log tails, diagnostic fields
+ * and derived titles before serialization for Sentry, local diagnostic
+ * bundles and public GitHub drafts.
  *
  * It lives in the protocol package because two senders use it: the desktop's
  * "Report an issue" and the host's agent-feedback diagnostics. Both ship the
@@ -124,11 +123,8 @@ function scrubSupportTextWithPseudonyms(
   text: string,
   pathPseudonyms: Map<string, string>,
 ): string {
-  // Split-map-join per line rather than one global replace over the whole
-  // blob: the ticket calls this out explicitly ("applied line-wise") because
-  // a multi-hundred-KB log tail is exactly the input `redactLogText`'s
-  // whole-string cap was breaking on, and per-line application keeps the
-  // regexes working against bounded input regardless of overall tail size.
+  // Run regexes one line at a time so large log tails need no whole-string
+  // truncation and each match sees at most one line.
   return text
     .split("\n")
     .map((line) => scrubLine(line, pathPseudonyms, true))

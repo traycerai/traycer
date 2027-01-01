@@ -308,12 +308,8 @@ function resolveOwnEnvironmentTargetHost(
   };
 }
 
-/**
- * Live gesture-edge counterpart to {@link useSettingsEnvironmentDefaultHost}:
- * evaluates the exact same own-computer rule against freshly read rows and
- * current viewer/authority store state, preserving vanished-row, viewer-change,
- * and target-change checks.
- */
+/** Recheck the viewer, target and current host rows at the time of the
+ * gesture using the same rule as useSettingsEnvironmentDefaultHost. */
 export function readLiveSettingsOwnHostId(
   list: SettingsEnvironmentHostList,
 ): string | null {
@@ -337,10 +333,9 @@ export function readLiveSettingsOwnHostId(
 }
 
 /**
- * The computer the unpicked Environment default belongs to. Once Settings
- * knows which computer is this machine's own, that identity holds across every
- * list gap of a restart — whichever of the live entry, directory row or
- * registry row disappears first — and ends only on genuine removal or sign-out.
+ * Keep the viewer's own computer as the unpicked Environment default
+ * across gaps in live, directory or registry rows during restart.
+ * Removal or sign-out ends that association.
  */
 export function useSettingsEnvironmentDefaultHost(
   list: SettingsEnvironmentHostList,

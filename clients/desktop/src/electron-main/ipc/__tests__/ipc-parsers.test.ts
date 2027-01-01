@@ -18,11 +18,7 @@ vi.mock("../../app/logger", () => ({
   },
 }));
 
-// F6: `parseQuitDecision` used to accept its known members through an `if`
-// chain and fall back to "proceed" - i.e. quit - for everything else. Adding
-// `userCancelled` to the `QuitDecision` union left that chain compiling, so a
-// renderer answering "do not quit" would have been parsed as "quit". This
-// pins the new member is actually recognized, not just added to the type.
+// Cancel on unknown replies so an unrecognized refusal cannot trigger quit.
 describe("parseQuitDecision", () => {
   it('accepts "userCancelled"', () => {
     expect(parseQuitDecision("userCancelled")).toBe("userCancelled");
@@ -161,8 +157,17 @@ describe("parseSandboxCreateRequest", () => {
     clientRequestId: null,
   };
 
+  it("preserves a program period and rejects invalid minutes", () => {
+    const body = { ...VALID, keepProgramsMinutes: 4320 };
+    expect(parseSandboxCreateRequest(body)).toStrictEqual(body);
+    for (const value of [null, 719, 720.5, "1440", 2147483648])
+      expect(() =>
+        parseSandboxCreateRequest({ ...VALID, keepProgramsMinutes: value }),
+      ).toThrow();
+  });
+
   it("returns a valid request unchanged, nulls kept as the server's defaults", () => {
-    expect(parseSandboxCreateRequest(VALID)).toEqual(VALID);
+    expect(parseSandboxCreateRequest(VALID)).toStrictEqual(VALID);
   });
 
   it("passes a resting period of 0, which is never", () => {
@@ -222,6 +227,14 @@ describe("parseSandboxCreateRequest", () => {
     }
   });
 
+  it.each([{ type: "PERSONAL" }, { type: "TEAM", teamId: "acme" }])(
+    "forwards the $type payer",
+    (accountContext) => {
+      const request = { ...VALID, accountContext };
+      expect(parseSandboxCreateRequest(request)).toStrictEqual(request);
+    },
+  );
+
   it("throws on each bad field, naming it", () => {
     const cases: readonly [string, Record<string, unknown>][] = [
       ["os", { os: "plan9" }],
@@ -236,6 +249,7 @@ describe("parseSandboxCreateRequest", () => {
       ["region", { region: undefined }],
       ["idleMinutes", { idleMinutes: undefined }],
       ["region", { region: "" }],
+      ["accountContext", { accountContext: { type: "TEAM" } }],
       ["displayName", { displayName: "" }],
       ["idleMinutes", { idleMinutes: 0 }],
       ["createdByHostId", { createdByHostId: "" }],
@@ -286,8 +300,17 @@ describe("parseSandboxPatchRequest", () => {
     ).toThrow(/patchSandbox\.request\.displayName/);
   });
 
+  it("preserves a program period and rejects invalid minutes", () => {
+    const body = { ...VALID, keepProgramsMinutes: 4320 };
+    expect(parseSandboxPatchRequest(body)).toStrictEqual(body);
+    for (const value of [null, 719, 720.5, "1440", 2147483648])
+      expect(() =>
+        parseSandboxPatchRequest({ ...VALID, keepProgramsMinutes: value }),
+      ).toThrow();
+  });
+
   it("returns a valid request unchanged, 0 kept as a resting period of never", () => {
-    expect(parseSandboxPatchRequest(VALID)).toEqual(VALID);
+    expect(parseSandboxPatchRequest(VALID)).toStrictEqual(VALID);
     expect(
       parseSandboxPatchRequest({
         displayName: null,
@@ -309,8 +332,17 @@ describe("parseSandboxPatchRequest", () => {
     }
   });
 
+  it.each([{ type: "PERSONAL" }, { type: "TEAM", teamId: "acme" }])(
+    "forwards the $type payer",
+    (accountContext) => {
+      const request = { ...VALID, accountContext };
+      expect(parseSandboxPatchRequest(request)).toStrictEqual(request);
+    },
+  );
+
   it("throws on each bad field, naming it", () => {
     const cases: readonly [string, Record<string, unknown>][] = [
+      ["accountContext", { accountContext: { type: "TEAM" } }],
       ["displayName", { displayName: "" }],
       // A missing key is not a null: only an explicit null leaves it as is.
       ["displayName", { displayName: undefined }],

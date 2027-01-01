@@ -7,10 +7,10 @@ import { TextOnlyBoxContext } from "./text-only-box-context";
  * The top of a message box that takes text only while `textOnly`: a new
  * task's box before its create is answered, when the person can type, edit
  * and queue, or before its computer has started, when they can type, edit and
- * ask why Send is off. Nothing else. It is not the active composer then, so no
- * shortcut or palette command reaches its controls, and files dropped on the
- * pane are not offered to it. The same elements stay mounted as `textOnly`
- * turns off, so the box keeps its node, text, caret and focus.
+ * ask why Send is off. An existing call's bar still takes its own controls.
+ * The box is inactive for composer shortcuts, palette commands and file drops.
+ * The same elements stay mounted as `textOnly` turns off, so the box keeps
+ * its node, text, caret and focus.
  */
 export function TextOnlyBoxGate(props: {
   readonly textOnly: boolean;

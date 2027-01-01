@@ -9,6 +9,7 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Browser, BrowserType, Page } from "@playwright/test";
+import type { Box } from "./fixtures.ts";
 
 // A fixture page in the engine the desktop app ships: the desktop package's own
 // Electron binary, running the one-window app in
@@ -152,10 +153,8 @@ async function electronBinary(): Promise<ElectronBinary> {
     throw new Error("electron-binary.cjs does not export its three helpers");
   }
   return withPrepareLock(() => {
-    // Inside the lock: resolving `electron` is what downloads a missing
-    // binary. Two workers doing that at once on a fresh runner left one
-    // launching a half-written binary ("Electron exited before it was
-    // ready"); here the second finds it complete.
+    // Resolving Electron can download a missing binary. Hold the lock so
+    // another worker cannot launch a partially written copy.
     const defaultBinary: unknown = requireFromDesktop("electron");
     if (typeof defaultBinary !== "string") {
       throw new Error(
@@ -237,6 +236,8 @@ export interface ElectronPageApp {
   readonly page: Page;
   /** Applies a zoom factor in the app and resolves once it has been painted. */
   setZoom(zoom: number): Promise<void>;
+  /** Pixel hashes of CSS boxes cropped from one native Electron frame. */
+  captureRegions(regions: readonly Box[]): Promise<readonly string[]>;
   close(): Promise<void>;
 }
 
@@ -350,6 +351,36 @@ export async function launchElectronPageApp(options: {
     return {
       page,
       close,
+      captureRegions: async (regions) => {
+        requests += 1;
+        const id = `capture-${String(requests)}`;
+        child.stdin.write(`${JSON.stringify({ id, regions })}\n`);
+        const line = await waitForValue({
+          read: () => {
+            failIfExited();
+            return stdout
+              .split("\n")
+              .slice(0, -1)
+              .find((row) => row.includes(`"id":"${id}"`));
+          },
+          isReady: (row) => row !== undefined,
+          label: `Electron frame ${id} for ${String(regions.length)} regions`,
+          describe: () => stderr,
+          timeoutMs: 5_000,
+        });
+        const result: unknown = JSON.parse(line ?? "null");
+        if (
+          typeof result !== "object" ||
+          result === null ||
+          !("hashes" in result) ||
+          !Array.isArray(result.hashes) ||
+          result.hashes.length !== regions.length ||
+          !result.hashes.every((value: unknown) => typeof value === "string")
+        ) {
+          throw new Error(`Invalid Electron frame: ${String(line)}`);
+        }
+        return result.hashes;
+      },
       setZoom: async (zoom) => {
         requests += 1;
         const id = `zoom-${String(requests)}`;

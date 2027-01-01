@@ -28,20 +28,10 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
  *
  * ## Null is the live path, and it is byte-identical
  *
- * The default is `null` and nothing provides it except a published tile. A live
- * chat therefore behaves exactly as before: the cloud hooks below are mounted
- * but DISABLED, so no cloud request is ever issued and no query key is created.
- * That is the property `published-chat-source.test.tsx` pins - not "the live
- * path still works", but "the cloud reader is never consulted".
- *
- * Each consumer DISPATCHES on the context without hooks, into a live sibling
- * and a published one - the shape `ChatNodeShell` already uses. Two arms inside
- * one component was the first design and it failed its own purpose: a
- * mounted-but-disabled cloud query still creates an observer and still demands
- * a `QueryClientProvider`, which three untouched segment suites proved by going
- * red. A component boundary means the live arm is the code that shipped, mounts
- * nothing extra, and a transcript holding dozens of file-change blocks pays for
- * none of them.
+ * Only published tiles supply the context. With the default null context,
+ * consumers render a separate live component without cloud hooks. Even a
+ * disabled cloud query would allocate an observer per block and require a
+ * QueryClientProvider.
  */
 
 export interface PublishedChatSource {
@@ -107,10 +97,7 @@ export interface PublishedSnapshotDiff {
  * cannot detect: `blob_missing` says the owner never uploaded these bytes, so
  * looking again is pointless and the surface correctly offers nothing. An
  * exhausted retry says the request never completed - the bytes may be sitting
- * in the cloud, one reconnect away. Both reached this surface as the same
- * sentence ("snapshot blob missing") because both arrive here as
- * `payloadText(...) === null`, and separating them costs one flag plus the
- * affordance that acts on it.
+ * in the cloud, one reconnect away.
  *
  * `useCloudChatPayload` retries twice on its own, so anything that gets this
  * far has already spent them; `retry` is the reader asking for a fresh set, not
@@ -139,20 +126,16 @@ interface SnapshotSideAnswer {
  *
  * The hash gate is not decoration: a side with no hash runs a disabled query,
  * and a disabled query that still holds an old error would otherwise fail a
- * diff that never needed it. Its own function only so the caller stays under
- * this repo's complexity ceiling, which its own doc-comment records it was
- * already brushing.
+ * diff that never needed it.
  */
 function sideFailed(hash: string | null, side: SnapshotSideAnswer): boolean {
   return hash !== null && side.isError;
 }
 
 /**
- * The two payload answers turned into the segment's shape - the whole tail of
- * {@link usePublishedSnapshotDiff}, lifted out because that hook's branching
- * (two queries, a pending rule, a missing rule and a truncation rule) was over
- * this repo's complexity ceiling. Pure, and the checks are in their original
- * order.
+ * Combine both payload answers in the shape the segment expects. Separate
+ * this logic and sideFailed to stay within the complexity limit. Check
+ * pending reads before failures, and failures before missing blobs.
  */
 function snapshotDiffResult(input: {
   readonly enabled: boolean;
@@ -270,11 +253,8 @@ export function usePublishedSnapshotDiff(args: {
 /**
  * A published plan's full markdown, or `null` when the cloud cannot serve it.
  *
- * `markdown: null` means the plan's content is genuinely not there, and the
- * modal says so and falls back to the saved preview. A FAILED read used to
- * arrive as that same `null` - a permanent-sounding refusal for a transport
- * fault - so it now arrives in `failure` instead, and the modal offers the
- * retry that answer earns. See {@link PayloadReadFailure}.
+ * Missing content falls back to the saved preview. A failed read also returns
+ * null markdown but supplies a retry through {@link PayloadReadFailure}.
  */
 export function usePublishedPlanContent(args: {
   readonly source: PublishedChatSource | null;
@@ -331,12 +311,8 @@ export function usePublishedPlanContent(args: {
  * How much of a payload this actually is.
  *
  * The cloud reader deliberately serves a bounded PREFIX of a large payload and
- * says so on the response. Dropping that flag was a restoration regression in
- * the strictest sense: the viewer this replaced rendered a truncation
- * notice, so a surface that silently presents 64 KiB of a 65,547-byte file as
- * the whole thing is worse than the thing it replaced. Every consumer of these
- * hooks must be able to say "this is a prefix", so it travels beside the text
- * rather than being folded into it.
+ * says so on the response. Keep the flag beside the text so every consumer can
+ * disclose truncation.
  */
 export interface PayloadExtent {
   readonly isTruncated: boolean;
@@ -357,8 +333,6 @@ function payloadExtent(
 }
 
 /**
- * The notice a partial payload earns, in the words the demolished viewer used.
- *
  * Kept as one function so the diff and the plan cannot drift into describing
  * the same limit two ways.
  */

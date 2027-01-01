@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { useSetupSummary } from "@/hooks/sandboxes/use-sandbox-setup-summary";
 import { SandboxSetupSettingsSection } from "@/components/sandbox-setup/sandbox-setup-settings";
 import { useOpenSandboxSetupDraft } from "@/hooks/sandbox-setup/use-open-sandbox-setup-draft";
@@ -17,7 +18,11 @@ import {
 } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useStore } from "zustand";
-import { replaceEqualDeep, type UseQueryResult } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  replaceEqualDeep,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { openNewEpicIntent } from "@/lib/commands/actions/new-epic";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { ListFilter, Search, X } from "lucide-react";
@@ -95,8 +100,9 @@ import {
 import { useSandboxAutomation } from "@/hooks/sandboxes/use-sandbox-automation-query";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useTeamBillingAdminOf } from "@/hooks/sandboxes/use-team-billing-admin";
+import { sandboxCreditsOf } from "@/hooks/sandboxes/sandbox-credits";
+import { useSandboxPayerLost } from "@/hooks/sandboxes/use-account-credits";
 import {
-  sandboxConfigurationOf,
   useSandboxConfigurations,
   type SandboxConfigurations,
 } from "@/hooks/sandboxes/use-sandbox-configurations";
@@ -406,7 +412,8 @@ function useConfigurationStageShape(configuration: SandboxPageConfiguration): {
  * Today's total for the configuration, as the server totals each
  * configuration's day: sandboxes destroyed today count, which the listed rows
  * no longer carry. Personal is every environment that is none of the viewer's
- * teams'. A server before those totals: the configuration's rows summed.
+ * teams', and only the person's own share of it: a team can pay for a sandbox
+ * of theirs. A server before those totals: the configuration's rows summed.
  */
 function todayTotalMc(input: {
   readonly configuration: SandboxPageConfiguration;
@@ -417,18 +424,28 @@ function todayTotalMc(input: {
   const { configuration, rows, costs } = input;
   if (rows === null || costs === null) return null;
   if (costs.todayByEnvironment.length > 0) {
-    return costs.todayByEnvironment
-      .filter((day) =>
-        configuration.kind === "team"
-          ? day.environmentId === configuration.environmentId
-          : !input.teamEnvironmentIds.has(day.environmentId),
-      )
-      .reduce((sum, day) => sum + day.todayMillicredits, 0);
+    return configuration.kind === "team"
+      ? costs.todayByEnvironment
+          .filter((day) => day.environmentId === configuration.environmentId)
+          .reduce((sum, day) => sum + day.todayMillicredits, 0)
+      : costs.todayByEnvironment
+          .filter((day) => !input.teamEnvironmentIds.has(day.environmentId))
+          .reduce((sum, day) => sum + day.todayYoursMillicredits, 0);
   }
-  const ids = new Set(rows.map((row) => row.id));
+  const ids = new Set(rowsPaidHere(rows, configuration).map((row) => row.id));
   return costs.sandboxes
     .filter((cost) => ids.has(cost.sandboxId))
     .reduce((sum, cost) => sum + cost.todayMillicredits, 0);
+}
+
+/** The configuration's rows without those a team pays for on Personal. */
+function rowsPaidHere(
+  rows: readonly SandboxSummary[],
+  configuration: SandboxPageConfiguration,
+): readonly SandboxSummary[] {
+  return configuration.kind === "team"
+    ? rows
+    : rows.filter((row) => !row.payerTeamId);
 }
 
 /**
@@ -725,6 +742,7 @@ function useTeamPodAccess(
 }
 
 function SandboxListSection(props: SandboxListSectionProps): ReactNode {
+  const queryClient = useQueryClient();
   const { configurationKey, configuration, configurations } = props;
   const { list, rows, unstartedAutomations, rowCount, total } = props.listed;
   // One reader of the minute clock for every row: a new reader wakes all.
@@ -839,7 +857,11 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
       <SandboxListPending
         failed={list.isError ? (list.data ?? null) === null : false}
         refetching={list.isFetching}
-        onRetry={() => void list.refetch()}
+        onRetry={() =>
+          void withListTrigger(queryClient, "sandbox-query:user-action", () =>
+            list.refetch(),
+          )
+        }
       />
     );
   }
@@ -862,7 +884,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
         <SandboxesSummaryStrip
           awake={awake}
           total={total}
-          price={sandboxesAwakePrice(rows)}
+          price={sandboxesAwakePrice(rowsPaidHere(rows, configuration))}
           todayMc={costDashboard.stripTodayMc}
           onOpenTeamUsage={onOpenTeamUsage}
           nothingRunning={nothingRunningIds.size}
@@ -934,6 +956,7 @@ function SandboxListSection(props: SandboxListSectionProps): ReactNode {
                     refetchList={list.refetch}
                     configuration={configuration}
                     credits={account.credits}
+                    payerLost={account.payerLost}
                     teamBillingAdmin={account.teamBillingAdmin}
                     cost={costBySandboxId.get(row.id) ?? null}
                     viewerUserId={viewerUserId}
@@ -1390,16 +1413,18 @@ const PERSONAL_CREDITS: SandboxPageConfiguration = { kind: "personal" };
 
 /**
  * What each row needs from account-wide reads, read once for the list rather
- * than once per row: whose credits pay for it, and whether the viewer is that
- * team's billing Admin.
+ * than once per row: whose credits pay for it, whether the viewer is that
+ * team's billing Admin, and whether it is no longer a team of theirs.
  */
 function useListRowFacts(
   configuration: SandboxPageConfiguration,
   configurations: SandboxConfigurations,
 ): (summary: SandboxSummary) => {
   readonly credits: SandboxPageConfiguration | null;
+  readonly payerLost: boolean;
   readonly teamBillingAdmin: boolean;
 } {
+  const payerLost = useSandboxPayerLost();
   const isTeamBillingAdmin = useTeamBillingAdminOf(
     useMemo(
       () =>
@@ -1413,6 +1438,7 @@ function useListRowFacts(
     const credits = rowCredits(summary, configuration, configurations);
     return {
       credits,
+      payerLost: payerLost(summary),
       teamBillingAdmin:
         credits?.kind === "team" && isTeamBillingAdmin(credits.teamId),
     };
@@ -1430,7 +1456,7 @@ function rowCredits(
   configurations: SandboxConfigurations,
 ): SandboxPageConfiguration | null {
   if (configuration.kind === "team") return configuration;
-  const credits = sandboxConfigurationOf(summary, configurations);
+  const credits = sandboxCreditsOf(summary, configurations);
   return credits?.kind === "personal" ? PERSONAL_CREDITS : credits;
 }
 
@@ -1462,6 +1488,7 @@ interface SandboxListRowProps {
   readonly refetchList: UseQueryResult<SandboxListResponse | null>["refetch"];
   readonly configuration: SandboxPageConfiguration;
   readonly credits: SandboxPageConfiguration | null;
+  readonly payerLost: boolean;
   readonly teamBillingAdmin: boolean;
   readonly cost: SandboxCost | null;
   readonly viewerUserId: string | null;
@@ -1531,6 +1558,7 @@ const SandboxListRow = memo(function SandboxListRow(
       resumePending: sessions.resumePending,
       setupFailed,
       credits,
+      payerLost: props.payerLost,
       viewerUserId,
       now,
     };
@@ -1581,6 +1609,7 @@ const SandboxListRow = memo(function SandboxListRow(
       pod={pod}
       configuration={configuration}
       credits={credits}
+      payerLost={props.payerLost}
       unreachable={unreachable}
       // Never while whose credits it uses is unknown.
       frozenOffersAddCredits={

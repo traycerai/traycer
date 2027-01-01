@@ -140,7 +140,7 @@ describe("a change on Sources while it is slow, and when it fails", () => {
 
       const notice = await findNotice(failure);
       expect(
-        within(notice).getByText("Only an admin can do this."),
+        within(notice).getByText("Only an admin or editor can do this."),
       ).toBeTruthy();
       await waitFor(() => {
         expect(shows()).toBe(before);

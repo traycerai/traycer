@@ -23,14 +23,13 @@ const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
 const emailInviteKey = (email: string): string =>
   inviteKey({ identifier: email, identifierType: "email" });
 
-/** The task owner's controls: a public link, and people invited by email. */
+/** Sharing controls for the task owner. */
 export function PersonalArtifactShareControls(props: {
   readonly epicId: string;
   readonly artifactId: string;
   readonly share: PersonalArtifactShare;
   /** Whether `share` may no longer be how the artifact is shared. */
   readonly locked: boolean;
-  /** The change these controls are waiting for. */
   readonly pending: ArtifactShareChange | null;
   /** `null` where the change failed, which the person has been told. */
   readonly onChange: (
@@ -76,6 +75,7 @@ export function PersonalArtifactShareControls(props: {
       </p>
       {share.publicLinkAvailable ? (
         <PublicLinkControls
+          key={share.publicUrl}
           url={share.publicUrl}
           locked={locked}
           pending={pending?.publicLink !== undefined}
@@ -177,7 +177,6 @@ function PublicLinkControls(props: {
       {url === null ? null : (
         <div className="flex flex-wrap items-center gap-2">
           <CopyShareLinkButton
-            key={url}
             url={url}
             label="Copy public link"
             disabled={locked}

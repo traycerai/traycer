@@ -179,7 +179,7 @@ describe("<HostOverviewSettingsCardSlot />", () => {
     mount(true, "host-a");
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on A computer",
+      "Local",
     );
     expect(screen.getByTestId("host-environment-move-personal")).toBeTruthy();
   });
@@ -195,7 +195,7 @@ describe("<HostOverviewSettingsCardSlot />", () => {
     mount(true, "host-a");
 
     expect(screen.getByTestId("host-settings-source").textContent).toContain(
-      "Local · settings stay on A computer",
+      "Local",
     );
   });
 

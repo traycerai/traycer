@@ -23,7 +23,11 @@ import {
 } from "@/components/ui/notice-clearance";
 import { ProgressToastIcon } from "@/components/ui/progress-toast-icon";
 import { cn } from "@/lib/utils";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import { isPhoneOrTabletBrowser } from "@/hooks/ui/use-coarse-pointer";
+import { useKeyboardCoversPageWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
+import { canvasDevice } from "@/components/canvas-artifact/canvas-model";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import { APP_HEADER_HEIGHT } from "@/components/layout/header/app-header-height";
 import {
@@ -95,8 +99,11 @@ const ERROR_TOAST_TEXT_SELECTOR =
 // that position. Size is measured from those lists so toast placement can
 // prefer anchors that miss live browser tiles.
 const SONNER_TOASTER_LIST_SELECTOR = "[data-sonner-toaster]";
-// The installed phone app shows toasts at the top, where a notification is
-// expected on a phone; sonner derives swipe-up-to-dismiss from the position.
+// The installed phone app, and the website at phone width or on a phone, show
+// toasts at the top, where a notification is expected on a phone and no on-screen keyboard
+// covers it; sonner derives swipe-up-to-dismiss from the position. iOS Safari
+// slides the website's page up for the keyboard, so there the offset follows
+// `--visible-top`, which only the website writes.
 // The toaster is `fixed` and paints above everything, so it is offset past
 // the app header rather than over it - the header row sits directly under
 // `#root`'s top inset and never scrolls. The extra 1.5rem keeps the close
@@ -105,11 +112,43 @@ const SONNER_TOASTER_LIST_SELECTOR = "[data-sonner-toaster]";
 // 44px hit area reaches 4px above the toast rather than the 18px sonner's own
 // off-corner placement produced, and the header's own 44px hit areas overhang
 // its 40px row by 2px.
-const MOBILE_APP_TOASTER_ANCHOR: ToasterAnchor = "top-center";
-const MOBILE_APP_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_HEIGHT} + 1.5rem)`;
+const PHONE_TOASTER_ANCHOR: ToasterAnchor = "top-center";
+const PHONE_TOASTER_TOP = `calc(var(--safe-area-inset-top) + ${APP_HEADER_HEIGHT} + 1.5rem + var(--visible-top, 0px))`;
 // Both offsets: sonner reads `mobileOffset` at <=600px and `offset` above
 // it, and a phone in landscape is wider than that.
-const MOBILE_APP_TOASTER_OFFSET = { top: MOBILE_APP_TOASTER_TOP };
+const PHONE_TOASTER_OFFSET = { top: PHONE_TOASTER_TOP };
+// A wider website can be a tablet, whose keyboard covers the foot of the page
+// without shrinking it. 1.5rem is sonner's own offset. `offset` alone: at
+// <=600px the website is at phone width.
+const WEB_TOASTER_OFFSET = {
+  bottom:
+    "calc(1.5rem + max(var(--safe-area-inset-bottom), var(--keyboard-inset)))",
+};
+
+/** Which edge the toasts stand on, and when they wait out of sight. */
+function useToasterPlace() {
+  // Read at render, not at module load: the entries set these before the
+  // first render, which is after this module has been imported.
+  const website = isWebApp();
+  const phoneWidth = useIsMobileViewport();
+  // A phone in landscape is wider than phone width, and what is typed into
+  // fills the foot of its screen.
+  const onPhone =
+    website &&
+    (phoneWidth ||
+      canvasDevice(isPhoneOrTabletBrowser(), window.screen) === "phone");
+  const atTop = isMobileApp() || onPhone;
+  const wideOffset = website ? WEB_TOASTER_OFFSET : undefined;
+  // On the website at phone width toasts stand over the open menu's first
+  // rows. They wait out of sight, not dismissed: hidden, not removed, so
+  // sonner keeps their measured places.
+  const navOpen = useMobileNavStore((state) => state.open);
+  const underMenu = website && phoneWidth && navOpen;
+  // With the keyboard up, a card that waits for the person would stay on what
+  // they type. `sonner.css` keeps those out of sight until it goes.
+  const keyboardUp = useKeyboardCoversPageWhen(onPhone);
+  return { atTop, wideOffset, underMenu, keyboardUp, menuOpen: navOpen };
+}
 
 // Sonner's own three, and one for each offer that can wait behind Settings: a
 // hidden card still takes its place in the stack.
@@ -158,18 +197,21 @@ const Toaster = ({ ...props }: ToasterProps) => {
   // size - see `toaster-anchor.ts`.
   const toasterSizeRef = useRef<ToasterSize | null>(null);
   const [anchor, setAnchor] = useState<ToasterAnchor>(DEFAULT_TOASTER_ANCHOR);
-  // Read at render, not at module load: the phone entry sets it before the
-  // first render, which is after this module has been imported.
+  const { atTop, wideOffset, underMenu, keyboardUp, menuOpen } =
+    useToasterPlace();
   const mobileApp = isMobileApp();
   const lift = useSyncExternalStore(
     subscribeNoticeLift,
     () => noticeLift(anchor),
     () => null,
   );
-  // The phone app's stand at the top, clear of any foot.
-  const lifted = lift === null ? undefined : { bottom: lift };
-  const offset = mobileApp ? MOBILE_APP_TOASTER_OFFSET : lifted;
-  const menuOpen = useMobileNavStore((state) => state.open);
+  let offset: ToasterProps["offset"] = wideOffset;
+  if (atTop) offset = PHONE_TOASTER_OFFSET;
+  else if (lift !== null) {
+    offset = {
+      bottom: wideOffset ? `max(${wideOffset.bottom}, ${lift}px)` : lift,
+    };
+  }
 
   const recomputeAnchor = useCallback(() => {
     if (toastVisibleRef.current) return;
@@ -193,7 +235,9 @@ const Toaster = ({ ...props }: ToasterProps) => {
         const rect = first.getBoundingClientRect();
         toasterSizeRef.current = { width: rect.width, height: rect.height };
       }
+      const wasVisible = toastVisibleRef.current;
       toastVisibleRef.current = first !== null;
+      if (wasVisible && first === null) recomputeAnchor();
       // The invitation can outlive the Start page. Keep timed notices readable
       // beside it, whichever arrived first, until the invitation leaves.
       setMoveInvitationVisible(
@@ -213,13 +257,14 @@ const Toaster = ({ ...props }: ToasterProps) => {
     return () => {
       observer.disconnect();
     };
-  }, [accountGeneration]);
+  }, [accountGeneration, recomputeAnchor]);
 
   useEffect(() => subscribeTileRects(recomputeAnchor), [recomputeAnchor]);
 
   const toaster = (
     <DismissableLayer.Branch
       data-slot="toaster-branch"
+      data-keyboard-up={keyboardUp}
       onClick={activateNotificationToastSurface}
       onMouseDown={keepFocusOffPressedToastButton}
       onPointerDownCapture={allowErrorToastTextSelection}
@@ -227,7 +272,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
       <Sonner
         key={accountGeneration}
         ref={sectionRef}
-        className="toaster group"
+        className={cn("toaster group", underMenu && "invisible")}
         icons={{
           success: <CircleCheckIcon className="size-4" />,
           info: <InfoIcon className="size-4" />,
@@ -259,9 +304,7 @@ const Toaster = ({ ...props }: ToasterProps) => {
         visibleToasts={visibleToastCount(props.visibleToasts, offerHidden)}
         theme={props.theme ?? resolvedTheme}
         closeButton={props.closeButton ?? true}
-        position={
-          props.position ?? (mobileApp ? MOBILE_APP_TOASTER_ANCHOR : anchor)
-        }
+        position={props.position ?? (atTop ? PHONE_TOASTER_ANCHOR : anchor)}
         offset={props.offset ?? offset}
         mobileOffset={props.mobileOffset ?? offset}
       />

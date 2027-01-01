@@ -77,18 +77,6 @@ function seedPersistentHistory(
   return createPersistentMemoryHistory(null, WINDOW_ID);
 }
 
-function closedLegacy(instanceId: string): EpicCanvasTileRef {
-  return {
-    id: TERMINAL_ID,
-    instanceId,
-    type: "terminal",
-    name: "Late closed",
-    hostId: HOST_ID,
-    titleSource: "manual",
-    cwd: "/legacy",
-  };
-}
-
 describe("<TopLevelTabHost /> evicted epic tombstone restore", () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -157,7 +145,15 @@ describe("<TopLevelTabHost /> evicted epic tombstone restore", () => {
       }),
     ).toBe(true);
 
-    const legacy = closedLegacy("late-closed-legacy");
+    const legacy: EpicCanvasTileRef = {
+      id: TERMINAL_ID,
+      instanceId: "late-closed-legacy",
+      type: "terminal",
+      name: "Late closed",
+      hostId: HOST_ID,
+      titleSource: "manual",
+      cwd: "/legacy",
+    };
     const future: EpicCanvasTileRef = {
       id: TERMINAL_ID,
       instanceId: "late-closed-future",

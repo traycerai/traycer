@@ -1,4 +1,10 @@
-import type { ComponentProps, ReactNode, UIEvent } from "react";
+import {
+  useId,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+  type UIEvent,
+} from "react";
 import type { FileDiffContentsLoader } from "@pierre/diffs";
 import type { GitGetFileDiffResponse } from "@traycer/protocol/host";
 import {
@@ -40,9 +46,24 @@ interface FileDiffContentProps {
  * parse cache invalidates on file/oid change.
  */
 export function FileDiffContent(props: FileDiffContentProps) {
+  // Readers can share highlighted lines. Isolate the editor before it can
+  // mutate them, then start fresh on release even if Git still has the old OID.
+  const surface = useId();
+  const editing = props.editSession !== undefined;
+  const [session, setSession] = useState({ editing, generation: 0 });
+  if (session.editing !== editing) {
+    setSession({
+      editing,
+      generation: editing ? session.generation : session.generation + 1,
+    });
+  }
   const stagedOid = props.diff.stagedOid ?? "null";
   const worktreeOid = props.diff.worktreeOid ?? "null";
-  const cacheScope = `${props.diff.filePath}:${stagedOid}:${worktreeOid}`;
+  const comparison = `${props.diff.filePath}:${stagedOid}:${worktreeOid}`;
+  const cacheScope =
+    session.generation === 0
+      ? comparison
+      : `${comparison}:${surface}:${session.generation}`;
 
   return (
     <>
@@ -53,7 +74,7 @@ export function FileDiffContent(props: FileDiffContentProps) {
         onScroll={props.onScroll}
         onKeyDownCapture={props.editAdapter?.onKeyDownCapture}
         onPointerDownCapture={props.editAdapter?.onPointerDownCapture}
-        editorBoundary={props.editSession !== undefined}
+        editorBoundary={editing}
         fileIdentity={props.fileIdentity}
         banner={
           props.diff.isTruncated ? (

@@ -17,7 +17,6 @@ import {
 } from "@/stores/comments/anchored-draft-store";
 import {
   followInsertedIds,
-  noteServedRevision,
   showBoardFiles,
 } from "@/lib/comments/board-file-order";
 import { openingIn, watchReader } from "@/lib/comments/comment-editor-registry";
@@ -31,6 +30,7 @@ import {
   CanvasCommentsControl,
 } from "./canvas-comments";
 import { useHtmlCommentedSurface } from "./canvas-commented-surface";
+import { commentedElementGuard } from "./commented-element-now";
 import { commentedOnPage, useCommentedInPage } from "./commented-in-page";
 import { CanvasCommentedSpotProvider } from "./canvas-commented-spot-provider";
 import { CanvasNoteOutline } from "./canvas-outlines";
@@ -87,11 +87,9 @@ import {
 } from "./canvas-annotation-action";
 
 /**
- * The selection owners whose pane has focus, each with the tile it is in. Every
- * one of them hears each Escape, and of those it is for, the one that made the
- * window's selection is the one to clear it. Each owner is in it only while its
- * Escape listener is attached with its pane focused: the listener's effect
- * removes it when the pane loses focus and when the provider unmounts.
+ * When several views in a focused pane hear Escape, defer to the eligible
+ * selection owner unless a raised surface owns the key. Track each tile
+ * while its pane is focused and its listener is attached.
  */
 const focusedSelectionOwners = new Map<symbol, string | null>();
 
@@ -208,6 +206,9 @@ export function CanvasSelectionProvider(
             bridge === entry.bridge &&
             sha256 !== null &&
             followInsertedIds(selection, sha256) !== null &&
+            // Its board can be out of sight by now: a teammate moved it, or the
+            // reader went back to the comment they have open.
+            isBoardOnShow(registry, selection.boardPath) &&
             useCanvasSelectionStore.getState().generation === generation
           );
         },
@@ -533,24 +534,36 @@ export function CanvasSelectionProvider(
     if (state.selection?.artifactId === artifactId) state.clear();
   }, [artifactId, selectionOwner]);
   /**
-   * Whether a board element is picked, or being picked, that is this view's to
-   * let go. Another view of the same artifact (a tile beside a chat card) keeps
-   * the selection it made; a selection nobody owns, such as a revealed
-   * comment's element, is this view's.
+   * The boards with an element that is picked, or being picked, and is this
+   * view's to let go. Another view of the same artifact (a tile beside a chat
+   * card) keeps the selection it made; a selection nobody owns, such as a
+   * revealed comment's element, is this view's.
    */
-  const holdsElement = useCallback((): boolean => {
-    const state = useCanvasSelectionStore.getState();
-    return (
-      (state.selection?.artifactId === artifactId &&
-        (state.selectionOwner === selectionOwner ||
-          state.selectionOwner === null)) ||
-      state.pendingPick?.owner === selectionOwner
-    );
+  const boardsHeld = useCallback((): readonly string[] => {
+    const {
+      selection,
+      selectionOwner: holder,
+      pendingPick,
+    } = useCanvasSelectionStore.getState();
+    const boards: string[] = [];
+    if (
+      selection?.artifactId === artifactId &&
+      (holder === selectionOwner || holder === null)
+    )
+      boards.push(selection.boardPath);
+    if (pendingPick?.owner === selectionOwner)
+      boards.push(pendingPick.boardPath);
+    return boards;
   }, [artifactId, selectionOwner]);
+  /** For an Escape, which is not spent on what is out of sight here. */
+  const holdsElementOnShow = useCallback(
+    (): boolean => boardsHeld().some((path) => isBoardOnShow(registry, path)),
+    [boardsHeld, registry],
+  );
   const escapeSelection = useCallback((): void => {
     registry.view?.setCommenting(false);
     requestSequence.current += 1;
-    const hadElement = holdsElement();
+    const hadElement = holdsElementOnShow();
     useCanvasSelectionStore.getState().retire(selectionOwner, null);
     const left = useCanvasSelectionStore.getState();
     if (
@@ -563,7 +576,7 @@ export function CanvasSelectionProvider(
       parent?.onBoardSelect?.(null);
     }
     setErrorAttachment(null);
-  }, [artifactId, selectionOwner, holdsElement, registry, parent]);
+  }, [artifactId, selectionOwner, holdsElementOnShow, registry, parent]);
   // Leaving comment mode settles this view's unsent comment the way Escape
   // does: typed text is asked about, and kept along with the mode if the
   // person says so; an empty box just closes.
@@ -610,7 +623,7 @@ export function CanvasSelectionProvider(
         parent?.onCanvasView?.(gated);
       },
       onLeaveCommentMode: leaveCommentMode,
-      holdsElement,
+      holdsElement: holdsElementOnShow,
       onPaneComment: (point) => {
         if (!commentsEnabled) return;
         const { byEpicId, setDraft } = useAnchoredDraftStore.getState();
@@ -625,7 +638,6 @@ export function CanvasSelectionProvider(
             ? current
             : null;
         if (!yieldOpenDraft(epicId, kept !== null)) return;
-        // The comment is on this spot now, so no element stays picked for it.
         dropElement();
         useCommentThreadsStore.getState().setActiveThread(epicId, null);
         const rect = { ...point.canvas, width: 0, height: 0 };
@@ -702,7 +714,7 @@ export function CanvasSelectionProvider(
             if (
               !yielded &&
               registry.view?.commenting === true &&
-              holdsElement()
+              boardsHeld().length > 0
             )
               dropElement();
           }}
@@ -728,7 +740,9 @@ export function CanvasSelectionProvider(
           }}
           sendToChat={{
             scope,
+            revisions,
             frameFor: (path) => registry.get(path).frame,
+            guardOf: (draft) => commentedElementGuard(registry, draft),
             authorityFor: (path) =>
               canvasSourceAuthority(registry.get(path).source),
           }}
@@ -758,7 +772,7 @@ export function CanvasSelectionProvider(
             ? source.manifest.files[source.entryPath]
             : undefined;
         if (served !== undefined)
-          noteServedRevision({ artifactId, boardPath: path }, served.sha256);
+          revisions.noteServed({ artifactId, boardPath: path }, served.sha256);
         registry.update(path, { source });
         parent?.onSource?.(path, source);
       },
@@ -819,7 +833,13 @@ export function CanvasSelectionProvider(
       },
       onStatus: (path, status) => {
         parent?.onStatus(path, status);
-        registry.setCrashed(path, status === "crashed");
+        // A board without its page can't carry a failed comment's pin.
+        if (
+          status === "ready" ||
+          status === "unavailable" ||
+          status === "crashed"
+        )
+          registry.setCrashed(path, status !== "ready");
         const bridge = registry.get(path).bridge;
         registry.update(path, {
           readyDocument:
@@ -961,7 +981,8 @@ export function CanvasSelectionProvider(
       retire,
       dropElement,
       escapeSelection,
-      holdsElement,
+      boardsHeld,
+      holdsElementOnShow,
       leaveCommentMode,
       scope,
       selectionOwner,
@@ -1109,6 +1130,7 @@ export function CanvasSelectionProvider(
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
                 captureRect={() => null}
+                onSend={null}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

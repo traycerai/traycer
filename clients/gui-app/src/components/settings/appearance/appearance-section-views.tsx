@@ -36,9 +36,9 @@ import { APPEARANCE } from "@/components/settings/panels/appearance-settings.def
 import { SettingsGroup } from "@/components/settings/settings-group";
 import { StartPageSettingsSection } from "@/components/settings/start-page-settings-section";
 import { ThemeGallery } from "@/components/settings/themes/theme-gallery";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import type { SettingsGroupDefinition } from "@/lib/settings-search/settings-definitions";
 
-/** How one section of Appearance looks (`appearance-sections.ts`). */
 interface AppearanceSectionView {
   readonly icon: LucideIcon;
   /** The one line under the section's name, above its rows. */
@@ -78,7 +78,12 @@ export const APPEARANCE_SECTION_VIEWS: Readonly<
   typography: {
     icon: Type,
     description: "Fonts and sizes for the interface, code and prompts.",
-    detail: "Zoom, fonts, ligatures",
+    // Read when shown: the website sets its flag after this file loads.
+    get detail() {
+      return isWebApp() || isMobileApp()
+        ? "Fonts, ligatures"
+        : "Zoom, fonts, ligatures";
+    },
     body: rowsOf(
       APPEARANCE.definitions.typography,
       <>

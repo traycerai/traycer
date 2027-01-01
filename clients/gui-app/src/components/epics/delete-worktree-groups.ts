@@ -40,7 +40,7 @@ function groupKind(
   const status = candidate.branchStatus;
   if (status === null) return "unchecked";
   if (status.mergedIntoDefault || status.ahead === 0) return "clean";
-  return "local-commits";
+  return status.ahead === null ? "unchecked" : "local-commits";
 }
 
 /** Null when there are few enough to list one by one. */

@@ -4,9 +4,7 @@ import { Collapsible as CollapsiblePrimitive } from "radix-ui";
 
 import { cn } from "@/lib/utils";
 
-// Two shapes the app draws a disclosure as, each written out at four or five
-// call sites before this variant existed:
-//
+// Disclosure styles for the dock and transcript
 //   - `panel` — a chat dock strip (accumulated changes, active agents,
 //     background items, the pinned stack, the queue). A tinted band that is
 //     part of the dock's chrome rather than a thing sitting on it.

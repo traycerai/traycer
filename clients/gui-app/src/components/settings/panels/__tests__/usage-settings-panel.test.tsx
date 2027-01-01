@@ -35,11 +35,10 @@ type UsageSummaryRequest = RequestOfMethod<
   "host.usage.summary"
 >;
 
-/** How many `host.usage.summary` requests reached the mock host. */
+/** The `host.usage.summary` requests received by the mock host. */
 const usageRequests: {
-  count: number;
   requests: UsageSummaryRequest[];
-} = { count: 0, requests: [] };
+} = { requests: [] };
 const usageResponseOverride: {
   current: ((request: UsageSummaryRequest) => UsageSummaryResponse) | null;
 } = { current: null };
@@ -60,7 +59,6 @@ afterEach(() => {
   cleanup();
   resetNegotiatedManifests();
   useAuthStore.getState().setSignedOut();
-  usageRequests.count = 0;
   usageRequests.requests.length = 0;
   usageResponseOverride.current = null;
 });
@@ -142,9 +140,7 @@ function makeUsageSummaryResponse(): UsageSummaryResponse {
   };
 }
 
-function renderPanel(usageSummary: UsageSummaryResponse | undefined): {
-  readonly client: HostClient<HostRpcRegistry>;
-} {
+function renderPanel(usageSummary: UsageSummaryResponse | undefined): void {
   const spine = new HostClient<HostRpcRegistry>({
     registry: hostRpcRegistry,
     schedulingPolicy: hostRpcSchedulingPolicy,
@@ -156,7 +152,6 @@ function renderPanel(usageSummary: UsageSummaryResponse | undefined): {
       requestId: () => "req-1",
       handlers: {
         "host.usage.summary": (params) => {
-          usageRequests.count += 1;
           usageRequests.requests.push(params);
           if (usageResponseOverride.current !== null) {
             return usageResponseOverride.current(params);
@@ -182,15 +177,13 @@ function renderPanel(usageSummary: UsageSummaryResponse | undefined): {
     </QueryClientProvider>
   );
   render(<UsageSettingsPanelForClient client={client} />, { wrapper });
-  return { client };
 }
 
 describe("<UsageSettingsPanel />", () => {
   it("withholds the dashboard - and its request - from a session without a cloud verdict", async () => {
-    // `host.usage.summary` is served by whichever reader the HOST picks, and
-    // the client has no local-only selector to ask for, so an `unverified`
-    // session would read account-wide usage through the retained credential.
-    // The whole panel is withheld, which also covers Retry and window changes.
+    // Without a local-only selector, the host could read account-wide
+    // usage through a retained credential. Withhold the panel for an
+    // unverified session, including retries and window changes.
     useAuthStore
       .getState()
       .setUnverifiedSession(
@@ -208,7 +201,7 @@ describe("<UsageSettingsPanel />", () => {
     await waitFor(() => {
       expect(screen.getByTestId("usage-unverified-notice")).not.toBeNull();
     });
-    expect(usageRequests.count).toBe(0);
+    expect(usageRequests.requests).toHaveLength(0);
   });
 
   it("admits an unverified session only on usage.summary@2.0 and carries local-only through the window and both activity reads", async () => {

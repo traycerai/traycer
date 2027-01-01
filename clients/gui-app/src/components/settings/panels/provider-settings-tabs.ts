@@ -71,10 +71,7 @@ export const PROVIDER_TAB_ORDER: readonly ProviderTabKey[] = [
  * be exercised without constructing a whole `ProviderCliState` (or rendering
  * the panel) just to ask which tabs a provider should show.
  *
- * Carries no `providerId` on purpose. It used to, for the sole benefit of the
- * `hidesCliCandidates` id check below; keeping it once that check went would
- * leave an unread field sitting here as an invitation to write the next
- * per-provider rule against an id instead of a fact.
+ * Use capabilities to decide visibility. A provider id invites special cases.
  */
 export interface ProviderTabInputs {
   readonly apiKeySupported: boolean;
@@ -85,11 +82,7 @@ export interface ProviderTabInputs {
    * Permissions tab worth drawing. A host that predates it has no judge to
    * name, so the tab would describe a reviewer that does not exist there.
    *
-   * The CALLER decides it, and what it reads has moved twice: first
-   * `autoJudge.get` (a different method's fact - that one names the HOST-WIDE
-   * judge, while this tab holds the per-provider classifier), then the harness
-   * catalog's mode union (which an unconstrained row contributes nothing to),
-   * and now the negotiated `agent.gui.listHarnesses` line via
+   * The caller checks the negotiated `agent.gui.listHarnesses` line via
    * `catalogLineKnowsAutoMode`. Whether the tab then holds a switch, a
    * read-only line or a can't-write panel is the section's own question,
    * answered from `nativeAutoJudge` and `providers.setAutoJudge` support.
@@ -101,20 +94,10 @@ export interface ProviderTabInputs {
  * The visible tab set: what the provider ADVERTISES, minus what would render
  * EMPTY, plus what must stay reachable.
  *
- * - `general` holds exactly the CLI candidate table, and is now shown whenever the host advertises it. It used to be
- *   suppressed for cursor/amp by a `hidesCliCandidates(providerId)` id check on
- *   the premise that those two have no CLI-binary concept - which was never
- *   true: both route their MCP write verbs through the Traycer-resolved binary
- *   (`runAmpCliCapture`, `runCursorMcpCli`), so the candidate table is the only
- *   control over the binary those verbs spawn and the only way to point Traycer
- *   at one when none is found. Hiding it turned "no amp on PATH" into an MCP
- *   tab with no Add button and no route back.
- *
- *   Nothing replaced the id check: the emptiness worry it encoded is already
- *   answered upstream. `baseBinaryName` (host) is an exhaustive switch, so
- *   every provider has a binary name to search for, and the candidates section
- *   renders a real empty state when nothing is found rather than nothing at
- *   all.
+ * - Show `general` whenever advertised. Cursor and Amp use the selected
+ *   CLI for MCP writes. Each provider has a binary name to search for.
+ *   When PATH finds none, show the empty state and allow a custom path
+ *   if the host supports it and the user can edit.
  * - `account` is client-derived and shows exactly when the provider takes an
  *   API key — the key field is the only way to authenticate those providers,
  *   so its visibility must not depend on a host advertisement that (for amp)
@@ -149,13 +132,7 @@ export function providerTabInputs(
   };
 }
 
-/**
- * The tab that holds this provider's key on the Providers page, named as the
- * pane names it.
- *
- * Account holds the key. A provider with no key has no such tab.
- * A link that names the label opens `tab`.
- */
+/** Links use the pane's label and open its tab for API-key providers. */
 export type ProviderKeyTab = {
   readonly tab: "account";
   readonly label: "Account";
@@ -166,33 +143,6 @@ export function providerKeyTab(input: {
 }): ProviderKeyTab | null {
   if (!input.apiKeySupported) return null;
   return { tab: "account", label: "Account" };
-}
-
-/**
- * Whether this provider has MANAGED PROFILES at all.
- *
- * A deliberate mirror of the host's `providerSupportsManagedProfiles`
- * (`traycer-host/src/domain/providers/provider-profile-support.ts`), which is
- * itself an id check - there is no capability on the wire to read instead,
- * because the host answers this question before it builds one. For a provider
- * outside this set `profiles` is empty BY RULE rather than by chance
- * (`resolveProfileWireEntries` returns `[]` without consulting the registry),
- * so the array cannot stand in for the rule: an unseeded claude-code is empty
- * too.
- *
- * Adding a profile-capable provider means updating BOTH sides.
- *
- * Exported for the Fallback section, whose "switch to another profile" step is
- * inert for a user with no second account anywhere - and which must decide
- * that from the same set, not from a second id list that would answer
- * differently the day a fourth provider gains profiles.
- */
-export function providerSupportsManagedProfiles(
-  providerId: ProviderId,
-): boolean {
-  return (
-    providerId === "kiro" || providerSupportsPersonalProfileSignIn(providerId)
-  );
 }
 
 // Synced Personal profiles require browser OAuth. Kiro signs in locally in a terminal.

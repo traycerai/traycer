@@ -17,19 +17,12 @@ import {
 } from "./schemas";
 
 /**
- * `simulator.sessions@1.1` and `simulator.stream@1.0`: the two `/stream`
- * methods of the simulator domain. Both are new names (never `browser.*`,
- * whose namespace is frozen), registered at major 1 and accepted by the
- * released-stream-surface tests under the subset rule.
- *
- * `simulator.sessions` publishes the service's inventory for one epic: a
- * `snapshot` on subscribe, then a `stateChanged` carrying only the fields
- * that changed. `simulator.stream` relays one simulator's video bytes to one
- * viewer as binary `video` frames and carries the viewer's input back to the
- * hub; the host remaps, translates and gates it on session ownership.
- *
- * Every schema is a `lazySchema` stand-in so importing this module builds
- * nothing (the eager-schema census pins that).
+ * Keep simulator streams outside the frozen browser.* namespace and build
+ * schemas lazily to avoid constructing them on import. simulator.sessions
+ * sends an epic snapshot, then stateChanged with a revision and a patch of
+ * changed fields. simulator.stream pairs video frames with binary data for
+ * one viewer. The host checks ownership and remaps and translates viewer
+ * input before forwarding it to the hub.
  */
 
 const textFrameFields = {
@@ -125,7 +118,6 @@ export const simulatorSessionsServerFrameSchemaV11 = lazySchema(() =>
       .strict(),
   ]),
 );
-/** The live line's server frames; the same object as the `@1.1` schema. */
 export const simulatorSessionsServerFrameSchema =
   simulatorSessionsServerFrameSchemaV11;
 export type SimulatorSessionsServerFrame = z.infer<
@@ -284,7 +276,6 @@ export const simulatorStreamServerFrameSchemaV10 = lazySchema(() =>
       .strict(),
   ]),
 );
-/** The live line's server frames; the same object as the `@1.0` schema. */
 export const simulatorStreamServerFrameSchema =
   simulatorStreamServerFrameSchemaV10;
 export type SimulatorStreamServerFrame = z.infer<

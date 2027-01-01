@@ -4,7 +4,6 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { disposeManagedCommandChatSessions } from "@/stores/managed-commands/test-support/managed-command-chat-session";
 import type { BackgroundItem } from "@traycer/protocol/host/agent/gui/subscribe";
 
-// Same single faked boundary as `chat-background-items-panel.test.tsx`.
 vi.mock(
   "@/hooks/managed-command/use-managed-command-lifecycle-mutations",
   () => ({

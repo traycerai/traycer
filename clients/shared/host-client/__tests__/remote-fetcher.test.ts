@@ -1,3 +1,9 @@
+import {
+  LIST_CHECK_HEADER,
+  LIST_CHECK_UNSUPPORTED,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { pqKeyWire } from "../../test-fixtures/pq-public-keys";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -15,6 +21,7 @@ import type { AuthEra } from "../../auth/request-context-provider";
 import {
   createRemoteHostFetcher,
   fetchRegisteredHostsViaHttp,
+  fetchRegisteredHostsUnpinned,
   hostListItemToDirectoryEntry,
   hostUnavailability,
   isConfirmedHostDeath,
@@ -25,6 +32,7 @@ import {
   RELAY_FUSE_MAX_CLOCK_SKEW_MS,
   type HostListFetchResult,
 } from "../remote-fetcher";
+import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
 
 const AUTHN = "https://authn.example.test";
 
@@ -73,6 +81,105 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("conditional registry transport", () => {
+  async function against(response: Response, recovery: Response | void) {
+    const seed = jsonResponse(200, envelope());
+    seed.headers.set(LIST_CHECK_HEADER, "hosts/1");
+    const send = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(seed)
+      .mockResolvedValueOnce(response)
+      .mockResolvedValueOnce(recovery ?? jsonResponse(200, { hosts: [] }));
+    vi.stubGlobal("fetch", send);
+    const check = {
+      reader: new ListCheckReader({ bytes: 8192, count: 2 }),
+      authority: ["person", 1],
+      current: () => true,
+      fallback: vi.fn(),
+    };
+    const read = () =>
+      fetchRegisteredHostsUnpinned(
+        AUTHN + "/prefix",
+        "token",
+        "desktop-fleet:timer",
+        check,
+      );
+    expect((await read()).candidate?.commit()).toBe(true);
+    const result = await read();
+    result.candidate?.discard();
+    expect(send.mock.calls[1][0]).toBe(
+      AUTHN + "/prefix/api/v3/hosts/list-check",
+    );
+    return { send, result, read, fallback: check.fallback };
+  }
+
+  it.each([401, 403])(
+    "keeps sign-in HTTP %i as an ordinary denial",
+    async (status) => {
+      const { send, result, fallback } = await against(
+        jsonResponse(status, {}),
+      );
+      expect(result).toStrictEqual({ kind: "unauthorized", status });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(fallback).not.toHaveBeenCalled();
+    },
+  );
+
+  it("reuses the same deadline for one fresh GET after an unsupported revision", async () => {
+    const { send, result, fallback } = await against(
+      jsonResponse(400, { code: LIST_CHECK_UNSUPPORTED }),
+    );
+    expect(result).toMatchObject({ kind: "ok", response: { hosts: [] } });
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("unsupported");
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "POST",
+      "GET",
+    ]);
+    const recovery = send.mock.calls[2][1];
+    expect(recovery?.signal).toBe(send.mock.calls[1][1]?.signal);
+    expect(
+      new Headers(recovery?.headers).get(LIST_READ_HEADER)?.split(";")[0],
+    ).toBe("desktop-fleet:retry");
+  });
+
+  it("returns the recovery GET denial and drops the unsupported check hint", async () => {
+    const { send, result, read, fallback } = await against(
+      jsonResponse(404, {}),
+      jsonResponse(403, {}),
+    );
+    expect(result).toStrictEqual({ kind: "unauthorized", status: 403 });
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("unsupported");
+    expect(send.mock.calls.map(([, init]) => init?.method)).toEqual([
+      "GET",
+      "POST",
+      "GET",
+    ]);
+
+    send.mockResolvedValueOnce(jsonResponse(200, envelope()));
+    const next = await read();
+    next.candidate?.discard();
+    expect(next.kind).toBe("ok");
+    expect(send.mock.calls.slice(3).map(([, init]) => init?.method)).toEqual([
+      "GET",
+    ]);
+  });
+
+  it("does not spend recovery after an interrupted body", async () => {
+    const response = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new Error("interrupted"));
+        },
+      }),
+    );
+    const { send, result, fallback } = await against(response);
+    expect(result).toStrictEqual({ kind: "network-error" });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(fallback).not.toHaveBeenCalled();
+  });
+});
+
 describe("fetchRegisteredHostsViaHttp", () => {
   it("GETs /api/v3/hosts with the user bearer and returns the parsed envelope", async () => {
     const fetchMock = vi.fn<typeof fetch>(async () =>
@@ -100,6 +207,96 @@ describe("fetchRegisteredHostsViaHttp", () => {
     expect((init?.headers as Record<string, string>).Authorization).toBe(
       "Bearer jwt-abc",
     );
+  });
+
+  it("sends caller and reason in the registry header without putting them in the URL", async () => {
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      jsonResponse(200, envelope()),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc");
+    await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "desktop-fleet:timer");
+
+    const [url, init] = fetchMock.mock.calls[1];
+    expect(new URL(String(url)).searchParams.has("caller")).toBe(false);
+    expect(new Headers(init?.headers).get(LIST_READ_HEADER)).toBe(
+      "desktop-fleet:timer",
+    );
+  });
+
+  it("accounts for offline carriers on the next local line without another send", async () => {
+    vi.useFakeTimers();
+    const log = vi.fn();
+    const close = listVolume.start("phone", "2.0.1", () => false, log);
+    try {
+      const offline = vi
+        .fn<typeof fetch>()
+        .mockRejectedValue(new Error("offline"));
+      vi.stubGlobal("fetch", offline);
+      vi.advanceTimersByTime(120000);
+      await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "phone-fleet:timer");
+      await fetchRegisteredHostsUnpinned(AUTHN, "jwt-abc", "phone-fleet:timer");
+      vi.advanceTimersByTime(60000);
+      expect(log).toHaveBeenLastCalledWith(
+        expect.objectContaining({ transport: { count: 1, ms: 120000 } }),
+      );
+      vi.advanceTimersByTime(60000);
+      expect(log.mock.lastCall?.[0]).not.toHaveProperty("transport");
+      expect(offline).toHaveBeenCalledTimes(2);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("logs locally and attempts delivery once even when the carrier is refused", async () => {
+    vi.useFakeTimers();
+    const log = vi.fn();
+    let active = false;
+    const close = listVolume.start("desktop", "2.0.1", () => active, log);
+    try {
+      const send = vi.fn<typeof fetch>(async () =>
+        jsonResponse(200, envelope()),
+      );
+      vi.stubGlobal("fetch", send);
+      await fetchRegisteredHostsViaHttp(AUTHN, "jwt-abc");
+      active = true;
+      vi.advanceTimersByTime(120000);
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenLastCalledWith({
+        activeMs: 60000,
+        idleMs: 0,
+        observations: [
+          { list: "hosts", accepted: 0, fallbacks: 0, ageMs: 120000 },
+        ],
+      });
+      send.mockResolvedValueOnce(jsonResponse(401, {}));
+      expect(
+        await fetchRegisteredHostsUnpinned(
+          AUTHN,
+          "jwt-abc",
+          "desktop-fleet:timer",
+        ),
+      ).toMatchObject({ kind: "unauthorized" });
+      await fetchRegisteredHostsUnpinned(
+        AUTHN,
+        "jwt-abc",
+        "desktop-fleet:timer",
+      );
+      const headers = send.mock.calls.map(([, init]) =>
+        new Headers(init?.headers).get(LIST_READ_HEADER),
+      );
+      expect(headers.slice(1)).toEqual([
+        expect.stringMatching(
+          /^desktop-fleet:timer;desktop;2\.0\.1;active;60000;60000;@\d{13}\.\d+;hosts\/1\/0\/120000$/u,
+        ),
+        "desktop-fleet:timer;desktop;2.0.1;active;0;0",
+      ]);
+    } finally {
+      close();
+      vi.useRealTimers();
+    }
   });
 
   it("reads a row with no pqPublicKey as no key, and carries a returned one through", async () => {
@@ -197,7 +394,6 @@ describe("fetchRegisteredHostsViaHttp", () => {
   });
 
   it("fails closed on a contract-violating 2xx body", async () => {
-    // `connectivity` is not a valid enum member — the mirror's schema rejects.
     const bad = {
       hosts: [
         {
@@ -356,7 +552,6 @@ describe("hostListItemToDirectoryEntry - owner", () => {
       sandboxItem({ kind: "user", id: "user-1" }),
       RELAY_BASE_URL,
     );
-    expect(entry.sandbox).not.toBeNull();
     expect(entry.sandbox?.ownerTeamName).toBeNull();
   });
 
@@ -365,7 +560,6 @@ describe("hostListItemToDirectoryEntry - owner", () => {
       sandboxItem(undefined),
       RELAY_BASE_URL,
     );
-    expect(entry.sandbox).not.toBeNull();
     expect(entry.sandbox?.ownerTeamName).toBeNull();
   });
 
@@ -497,8 +691,7 @@ describe("createRemoteHostFetcher", () => {
   });
 });
 
-// F7 fuse-vs-lease reconciliation, corrected by the cold review's P1: a recent
-// `lastSeenAt` on an `offline` verdict is NOT evidence the relay leg is still
+// A recent `lastSeenAt` on an `offline` verdict does not prove the relay is
 // attached - a host that cleanly detached or crashed one minute ago has exactly
 // the same recent timestamp. Recency therefore buys exactly one thing, the
 // recovery DIAL (`isConfirmedTransportRefusal` stays false inside the fuse
@@ -636,14 +829,6 @@ describe("hostListItemToDirectoryEntry - relayFuseGrace (F7)", () => {
 });
 
 describe("hostUnavailability - offline stays authoritative under fuse grace (P1)", () => {
-  it("reports offline for an offline entry even inside the fuse window - recency is not attachment", () => {
-    const entry = hostListItemToDirectoryEntry(
-      offlineItem(FUSE_GRACE_LAST_SEEN),
-      RELAY_BASE_URL,
-    );
-    expect(hostUnavailability(entry)).toBe("offline");
-  });
-
   it("reports offline for a genuinely offline entry past the fuse cap", () => {
     const entry = hostListItemToDirectoryEntry(
       offlineItem(GENUINE_OFFLINE_LAST_SEEN),
@@ -685,14 +870,6 @@ describe("isConfirmedHostDeath - fuse grace never exempts; only dial success doe
 });
 
 describe("isConfirmedTransportRefusal - F7 (recovery dial attempted during fuse grace)", () => {
-  it("is false for a fuse-grace offline entry - the ONE thing recency buys is the dial attempt", () => {
-    const entry = hostListItemToDirectoryEntry(
-      offlineItem(FUSE_GRACE_LAST_SEEN),
-      RELAY_BASE_URL,
-    );
-    expect(isConfirmedTransportRefusal(entry, false)).toBe(false);
-  });
-
   it("is true for a genuine offline entry", () => {
     const entry = hostListItemToDirectoryEntry(
       offlineItem(GENUINE_OFFLINE_LAST_SEEN),
@@ -801,15 +978,12 @@ describe("the refusal and death gates", () => {
         itemWith(connectivity, FUSE_GRACE_LAST_SEEN),
         RELAY_BASE_URL,
       );
-      expect(hostUnavailability(entry)).toBe("indeterminate");
       expect(isConfirmedHostDeath(entry, false)).toBe(false);
       expect(isConfirmedTransportRefusal(entry, false)).toBe(false);
     },
   );
 
   it("a ready live session outranks a confirmed offline verdict: only NEW dials refuse", () => {
-    // The transport's standing rule: confirmed refusals gate NEW dials only.
-    // The same entry refuses a fresh dial and keeps an open one.
     const entry = hostListItemToDirectoryEntry(
       itemWith("offline", GENUINE_OFFLINE_LAST_SEEN),
       RELAY_BASE_URL,

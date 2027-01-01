@@ -73,9 +73,11 @@ function renderOpenDialog(image: ExpandedImageState): void {
     <QueryClientProvider client={queryClient}>
       <Dialog open modal={false}>
         <ExpandedImageDialogContent
+          aside={null}
           title="a misty pier"
           navigation={{ index: 0, count: 1, onNavigate: () => {} }}
           onCloseAutoFocus={() => {}}
+          onFocusReturnComplete={undefined}
         >
           <ExpandedImageBody
             alt="a misty pier"

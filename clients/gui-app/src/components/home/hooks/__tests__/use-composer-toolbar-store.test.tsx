@@ -1,3 +1,5 @@
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import type { ReactNode } from "react";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -174,14 +176,21 @@ vi.mock("@/hooks/command-palette/use-register-composer-controls", () => ({
   },
 }));
 
-// None of this file's cases exercise the seeded-profile host-liveness check
-// (that's `profile-durability-*` coverage) - a plain pass-through here mirrors
-// exactly what the real hook does for `client: null` (every test below passes
-// `null`): hold the profileId verbatim, no `providers.list` query attempted.
+// Profile durability tests cover host liveness. Keep the seed here without
+// querying `providers.list`.
 vi.mock("@/hooks/providers/use-resolved-seeded-profile-id", () => ({
   useResolvedSeededProfileId: (_harnessId: string, profileId: string | null) =>
     profileId,
 }));
+
+// Who owns the computer is a signed-in read these cases have no use for.
+vi.mock(
+  import("@/hooks/sandboxes/use-on-team-sandbox"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostOwner: () => null,
+  }),
+);
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -236,12 +245,9 @@ function buildTestHostClient(hostId: string): HostClient<HostRpcRegistry> {
   return spine.createRequester(entry);
 }
 
-// The catalog scope every test in this file used before `hostClient` became
-// part of it - a fixed, non-null client so the mocked catalog hooks keep
-// returning `harnessesData.value` / `modelsData.value` exactly as before.
+// A fixed non-null client lets the mocked catalog hooks return data.
 const DEFAULT_TEST_HOST_CLIENT = buildTestHostClient("default-host");
-// The host id every test in this file commits selections/memory writes
-// under, once `catalog.hostId` became a required per-host memory key.
+// Default host id for selections and per-host memory writes in catalogScope.
 const TEST_HOST_ID = "host-a";
 
 function catalogScope(): ComposerToolbarCatalogScope {
@@ -300,6 +306,7 @@ function inactiveWrapper(props: { children: ReactNode }) {
     </SurfaceActivityProvider>
   );
 }
+import * as lastPick from "@/stores/composer/account-last-pick-store";
 
 describe("useComposerToolbarStore selection reconciliation", () => {
   beforeEach(() => {
@@ -883,10 +890,7 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     expect(result.current.getState().values.permission).toBe("supervised");
   });
 
-  // FIX 2: the HOST's own negotiated line, which no catalog ROW can
-  // answer - a pre-`auto` host serves unconstrained rows like any other, so
-  // without this a sticky `auto` survived the clamp on a machine whose
-  // `chat.subscribe` line cannot carry the enum.
+  // An unconstrained row cannot prove the host understands `auto`.
   it("clamps a sticky auto permission until the negotiated manifest proves this host knows auto, then keeps it", async () => {
     useSettingsStore.setState({
       defaultSelection: {
@@ -1709,12 +1713,8 @@ describe("useComposerToolbarStore selection reconciliation", () => {
   });
 
   it("does not emit the first-model substitute when a delisted remembered slug loads absent", async () => {
-    // Regression: a remembered slug absent on load used to "self-heal" X -> Y
-    // and EMIT Y from the catalog load alone - so a single bad catalog (a
-    // harness probe that timed out and answered with a fabricated one-row
-    // list) rewrote the chat's persisted model on every device sharing it.
-    // The load now presents Y for display only: no emit, no raw rewrite, not
-    // confirmed.
+    // A failed probe can omit the remembered model. Persisting a display
+    // substitute would change the chat on every device.
     useSettingsStore.setState({
       defaultSelection: {
         harnessId: "codex",
@@ -1931,21 +1931,9 @@ describe("useComposerToolbarStore selection reconciliation", () => {
   });
 
   it("ticket 07 round 2: converges the store's committed profileId when the resolved seed clears a stale pin, closing the fork-dialog transition window", () => {
-    // Models a fork dialog's seed transitioning from a stale non-null
-    // profileId (persisted seed) to null - exactly what
-    // `resolveSeededProfileId` now produces once `providers.list` settles
-    // empty. The production fix uses `useLayoutEffect`
-    // (not a passive `useEffect`) for the re-seed, since only a layout
-    // effect is guaranteed by React to complete before the next paint - the
-    // real-world window a submit-on-click could otherwise land in. NOTE:
-    // this synchronous `rerender()` + immediate assertion (no `waitFor`)
-    // does NOT distinguish `useLayoutEffect` from `useEffect` here -
-    // Testing Library's `act()` flushes both effect types before
-    // `rerender()` returns in this harness (verified empirically), so this
-    // test is a regression guard on the OUTCOME (the store converges to the
-    // resolved seed), not a proof of the specific scheduling mechanism; the
-    // `useLayoutEffect` choice itself rests on React's documented layout-
-    // effect/paint ordering guarantee, not on this test.
+    // When `providers.list` clears a stale pin, reseed before paint to avoid
+    // submission with the old profile. This checks convergence only. `act()`
+    // flushes both layout and passive effects before rerender returns.
     const seeds: { current: ChatRunSettings } = {
       current: {
         ultracode: false,
@@ -2024,6 +2012,32 @@ describe("useComposerToolbarStore selection reconciliation", () => {
     // The write lands in this host's bucket, never the legacy
     // pre-host-scoping fallback.
     expect(memory.legacy.lastModelByHarness).toEqual({});
+  });
+
+  it("holds the selected model while the Start page computer restarts twice", () => {
+    seedDefault("codex");
+    const previous = useAuthStore.getState().contextMetadata;
+    useAuthStore.setState({
+      contextMetadata: { userId: "owner", username: "owner" },
+    });
+    harnessesData.value = { harnesses: [{ id: "codex", available: true }] };
+    modelsData.value = { models: [modelOption("codex", "saved-model")] };
+    const live = catalogScope();
+    const { result, rerender } = renderHook(
+      (scope: ComposerToolbarCatalogScope) =>
+        useComposerToolbarStore("landing", { kind: "none" }, null, scope),
+      { initialProps: live },
+    );
+    const model = () => result.current.getState().selectedModel?.slug;
+    expect(model()).toBe("saved-model");
+    const finish = moveComputer(TEST_HOST_ID, "owner", "team");
+    for (const client of [null, live.hostClient, null]) {
+      rerender({ ...live, hostClient: client });
+      expect(model()).toBe("saved-model");
+    }
+    finish();
+    expect(model()).toBeUndefined();
+    useAuthStore.setState({ contextMetadata: previous });
   });
 
   it("detaches harness queries and command registration when inactive", () => {
@@ -2395,5 +2409,116 @@ describe("useComposerToolbarStore on an awake sandbox host", () => {
     expect(after({ status: "installed" })).toBe(false);
     expect(after({ status: "downloading", percent: 10 })).toBe(true);
     expect(after(FAILED_WITH_RETRY)).toBe(false);
+  });
+});
+
+describe("useComposerToolbarStore and the account's last pick", () => {
+  const PICK = {
+    harnessId: "codex",
+    model: "picked-model",
+    reasoningEffort: null,
+    serviceTier: null,
+  } as const;
+
+  beforeEach(() => {
+    seedDefault("claude");
+    harnessesData.value = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    providerListData.value = undefined;
+    modelsDataByProfile.clear();
+    failedModelProfiles.clear();
+    modelsData.value = {
+      models: [
+        modelOption("claude", "saved-model"),
+        modelOption("codex", "first-model"),
+        modelOption("codex", "picked-model"),
+      ],
+    };
+    useComposerHarnessMemoryStore.getState().resetForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  function renderBox(
+    startPick: ComposerToolbarCatalogScope["startPick"],
+    onSettingsChange: (() => void) | null,
+  ) {
+    return renderHook(
+      (props: {
+        readonly startPick: ComposerToolbarCatalogScope["startPick"];
+      }) =>
+        useComposerToolbarStore(null, { kind: "none" }, onSettingsChange, {
+          ...catalogScope(),
+          startPick: props.startPick,
+        }),
+      { initialProps: { startPick } },
+    );
+  }
+
+  it("takes a pick that arrives after it opened, and records nothing for it", async () => {
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
+    const { result, rerender } = renderBox(undefined, vi.fn());
+
+    rerender({ startPick: PICK });
+
+    await waitFor(() =>
+      expect(result.current.getState().selection).toMatchObject({
+        harnessId: "codex",
+        modelSlug: "picked-model",
+      }),
+    );
+    expect(record).not.toHaveBeenCalled();
+  });
+
+  it("does not move once the person has chosen something in it", async () => {
+    const { result, rerender } = renderBox(null, vi.fn());
+    await waitFor(() =>
+      expect(result.current.getState().selectionCatalogConfirmed).toBe(true),
+    );
+
+    act(() => {
+      result.current.getState().setReasoning("high");
+    });
+    rerender({ startPick: PICK });
+
+    expect(result.current.getState().selection.harnessId).toBe("claude");
+  });
+
+  it("records a model the person picks", async () => {
+    const record = vi.spyOn(lastPick, "recordAccountLastPick");
+    const { result } = renderBox(null, vi.fn());
+    await waitFor(() =>
+      expect(result.current.getState().selectionCatalogConfirmed).toBe(true),
+    );
+
+    act(() => {
+      registeredComposerControls.at(-1)?.selectModel("codex", "picked-model");
+    });
+
+    expect(record).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ harnessId: "codex", model: "picked-model" }),
+    );
+  });
+
+  it("passes over a model this computer's list does not have", async () => {
+    modelsData.value = {
+      models: [modelOption("codex", "first-model")],
+    };
+
+    const { result } = renderBox({ ...PICK, model: "gone-model" }, null);
+
+    await waitFor(() =>
+      expect(result.current.getState().selection).toMatchObject({
+        harnessId: "codex",
+        modelSlug: "first-model",
+      }),
+    );
   });
 });

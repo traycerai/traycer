@@ -6,41 +6,19 @@ import {
   type ArtifactSessionRecordV18,
 } from "@traycer/protocol/host/epic/artifact-subscribe";
 /**
- * The main-thread <-> runtime-worker message contract.
+ * Events travel both ways without replies. Projections are broadcasts.
+ * Calls require answers. Main asks the worker about the replica, and the worker
+ * uses MainCallMap for requests only main can serve. Keep current-user
+ * separate from stream/manifest because auth and transport change independently.
  *
- * Two shapes of traffic, and the split is an architectural fact rather than a
- * convenience:
+ * Keep transport on main. A worker copy of the module-scoped RemoteSession
+ * cache would open a second Noise session and relay socket per host and user,
+ * including on remote-only mobile. The worker builds proxy sessions locally,
+ * so stream operations need only events (see stream-proxy-protocol.ts).
  *
- *   - EVENTS travel in both directions and are fire-and-forget. Everything the
- *     worker produces for the UI is an event (projections, patches, logs),
- *     because a projection is a broadcast to whoever is listening and has no
- *     reply.
- *   - CALLS travel ONE way: the main thread asks the worker for what the
- *     replica knows. The worker asks the main thread for NOTHING, and that is
- *     DERIVED rather than assumed - it was assumed once, and wrongly.
- *
- *     Two worker->main calls lived here (`main/auth-revalidate`,
- *     `main/mint-credential`) because the plan was to move the SOCKET into the
- *     worker, which would have needed the app-wide single-flights the socket
- *     depends on. That plan was withdrawn: `buildHostStreamClient`'s remote
- *     branch reaches a module-scoped process-wide `RemoteSession` cache, so a
- *     worker importing it opens a second Noise session and relay socket per
- *     (hostId, userId) - and mobile is remote-only. The transport stays on
- *     main and the worker holds an `IStreamClient` PROXY over this bridge
- *     instead; see `stream-proxy-protocol.ts`.
- *
- *     Every member of that proxy is an event or a push, because every
- *     worker->main member of `IStreamClient` / `IStreamSession` returns `void`
- *     and the two returning a session return one the worker builds itself. The
- *     count is therefore zero, and machinery for a direction with no members is
- *     deleted rather than kept behind a pin asserting nothing travels on it.
- *     A worker->main CALL must not reappear without a paragraph here naming the
- *     synchronous main-thread-only fact that forced it.
- *
- * Payloads are structured-clone values only. Nothing here may carry a live
- * `Y.Doc`, an `Awareness`, a function, or a class instance - a `DataCloneError`
- * from `postMessage` surfaces at the boundary with no indication of which field
- * caused it.
+ * Use structured-clone data only. A live Y.Doc, Awareness, function or class
+ * instance can lose its behavior or cause a postMessage DataCloneError that
+ * does not identify the offending field.
  */
 import type {
   StreamProxyFrame,
@@ -74,191 +52,14 @@ import type { ChatRecordDelta } from "../../host-transport/chat-records-stream-c
  * it is a stale chunk surviving a dev HMR reload, which otherwise presents as
  * a worker that connects and then quietly ignores half its traffic. The
  * handshake turns that into one loud error at startup.
- *
- * **17** sends a pinned body cut and settles carried edits on the target.
- *
- * **16** adds pool-replacement write custody and scopes replay traffic to
- * its body GUID. It also lets tile Reload retry a single body subscription.
- *
- * **15** adds `expire-pending-chat-creation-for-cloud-row`. A v14 worker
- * throws on the unknown command after its handshake passed, which is fatal
- * for the runtime.
- *
- * **14** adds incremental replica-data settlements and provisional root
- * updates. A v13 worker leaves lane rows and post-snapshot root growth
- * invisible to the main accountant while the app appears to work.
- *
- * **13** adds `apply-confirmed-chat-mutation`; an older worker cannot dispatch
- * the renderer-local archive/delete reconciliation command.
- *
- * **12** since `main/lane-unary` and the first production emitter of
- * `stream/manifest`. The two moved together because they are the lane arm's
- * two halves: the manifest is what lets a worker SELECT the lanes at all, and
- * the unary is what the lane arm needs once selected. A v11 worker never
- * receives a manifest, so it reads every method's support as `"unknown"`
- * forever and holds the fail-closed legacy arm for its whole life - an epic
- * that works, on the arm this cutover exists to retire, with no symptom. A v11
- * MAIN answers `unserved` to the call, so a v12 worker's workspace context
- * never arrives and its migration retry never reaches a host. Both are the
- * quiet-degradation failure this constant exists to make loud.
- *
- * **11** since the body plane's RETURN leg: `body/doc-in`,
- * `body/awareness-out`, `body/awareness-in` and `body/release`. A v10 worker
- * pushes no collaborator edits and no presence, so an epic looks alive and
- * edits one-way - the failure a version check exists to make loud - and it
- * has no handler for a forward-only release, so every `@1` body it ever
- * materializes is held for the life of the session on both sides.
- *
- * **10** since `attachment/await` / `attachment/cancel`: the WAITING half of
- * the attachment class, which `attachment/read` alone could not serve without
- * turning "still replicating" into "missing". One bump for the pair - they
- * land together, so a peer is either before both or after both.
- *
- * **9** since `root/encode` / `root/apply`: the root-state transfer the merge
- * sites depend on. A v8 worker answers `unserved`, so a session replacement
- * silently transfers nothing - the failure the `applied` boolean exists to
- * make impossible.
- *
- * **8** since `command/enqueue`: the write-command queue's enqueue crossed as a
- * call, because the queue mints the id and refuses from its own state. A v7
- * worker answers `unserved`, so every write is refused at the call site - loud
- * rather than silent, but every write.
- *
- * **7** since `runtime/command`: the fifteen fire-and-forget members the store
- * used to call directly on the runtime. A v6 worker hits its own `assertNever`
- * on the first one, which is loud - but only because the event union is
- * exhaustively switched; the version is what stops a v6 worker being adopted
- * at all.
- *
- * **6** since `mutation/apply`: the main thread asks the replica to perform
- * metadata mutations and to stamp its optimistic overlay. A v5 worker has no
- * handler for the call and answers `unserved`, so every rename, delete and
- * reparent silently does nothing while the UI shows its optimistic result -
- * the worst arm of this failure mode, because it looks like it worked.
- *
- * **5** since the accounting vocabulary: the worker reports its bytes rather
- * than reaching a process accountant it would have COPIED, so a v4 worker
- * pushes no settlements and a v4 main answers no demote request. Both sides
- * would run - and the books would silently hold nothing for that runtime,
- * which is the failure mode that has no symptom until a plane never evicts.
- *
- * **4** since the body payloads carry `docGuid`: a v3 worker materializes
- * without an identity and a v3 demote cannot be refused on one, so the two
- * sides disagree about when a body may be replaced.
- *
- * **3** was the composition root: `current-user` was added and the
- * worker->main call direction returned with one member. A v2 worker hits its
- * own `assertNever` on the first `current-user` push.
- *
- * **2** was the stream proxy. v1's vocabulary was gone, not extended:
- * the bearer and endpoint pushes, the bearer probe call and the `main-call` /
- * `main-result` frames were removed and the `stream/*` events added. A v1
- * worker and a v2 spawner share no traffic worth the name.
- *
- * This number did NOT move when that vocabulary was replaced, and the comment
- * above was already describing the exact failure it then permitted: both sides
- * read `1`, the handshake matched, the stale worker answered `ready` and was
- * adopted, and it ignored every stream frame it was sent - which is
- * indistinguishable from a runtime that is merely slow. A version constant
- * that does not move with its contract is not a check; it is a comment that
- * looks like one.
- *
- * Version 19 publishes exact renderer cut coverage on the private return leg.
- *
- * Version 20 adds `carry-pending-chat-creations` and `chat-creations/read`. A
- * v19 worker throws on the unknown command, which is fatal for the runtime, and
- * answers the call `unserved`.
- *
- * Version 21 adds `carry-provisional-records` and `retire-provisional-records`.
- * A v20 worker throws on either, which is fatal for the runtime.
- *
- * Version 22 adds `body/offered`. A v21 worker never says that a batch is
- * unanswered, so main would read "none in flight" while one is.
- *
- * Version 23 adds `body/pause-sending`. A v22 worker answers it `unserved` and
- * goes on sending, so main would never read a pause as in force.
- *
- * Version 24 carries `pendingMove` on every chat record row and drops the
- * terminal-agent record commands (`apply-tui-agent-records`,
- * `apply-tui-agent-record-delta`, `apply-tui-agent-record-touches` and the two
- * `mark-tui-agent-records-*`) and the terminal-agent half of version 21's two.
- * A v23 peer would project a row the host is still converting as an openable
- * chat, and a v23 main's terminal-agent command throws in a v24 worker as an
- * unknown command.
- *
- * Version 25 adds the candidate body's published-position demand command.
- *
- * Version 26 shares a held-body prepare ruling across repeated deliveries.
- * An older worker would supersede a pending equality check on the second call.
- *
- * Version 27 removes the seed requirements from the body carry manifest.
- * An older renderer can wait indefinitely for that field before installing a body.
- *
- * Version 28 adds `retry-chat-migration` and its `main/lane-unary` request. A
- * v27 worker throws on the unknown command, which is fatal for the runtime.
- * (It was 26 until main took 26 and 27.)
- *
- * Version 29 removes the root-state transfer calls and direct root mutations,
- * scopes endpoint-change refresh requests to refused task lanes, and carries
- * the status stream's own handshake evidence.
- *
- * Version 30 adds the remote archive confirmation variant. A v29 worker
- * would dispatch it as a confirmed removal.
- *
- * Version 31 removes the attachment calls. A v30 renderer's picture read would
- * come back `unserved` and reject, where it used to answer `null`.
- *
- * Version 32 adds the session records call. A v31 worker would leave it
- * unserved, and every held edit would be placed again.
- *
- * Version 33 adds `body/placed-refused`, the position of a materialized copy
- * and what a carry or replay states of the edits it places. A v32 renderer
- * would keep showing a copy the host refused.
- *
- * Version 34 carries both state-resume candidates in provider-form params.
- * Main chooses by wire major and reports each state declaration to the worker.
- *
- * Version 35 adds `observe-lane-pins`, the index lane's pin answers for this
- * device's lane writes and main's dispatch marks, the attempt on
- * `main/write-command`, and on its reply what main's pin showed of a lane
- * write's artifact. An older worker throws on the unknown command, which is
- * fatal for the runtime.
- *
- * Version 36 adds `proven` to the `command/adopt-replacement` activation: the
- * carried lane writes main's pins proved as its wait ended. An older worker
- * would send the rest.
- *
- * Version 37 binds a task-authorized state line to the status subscription
- * cycle that selected it.
- *
- * Version 38 adds `taskStateSelectionSupported` to the bootstrap, the page's
- * answer for the worker's lane selection.
- *
- * Version 39 adds `apply-unlisted-chat-rows`. An older worker throws on the
- * unknown command, which is fatal for the runtime.
- *
- * Version 40 adds `fieldValues` to `main/write-command`: what a lane write's
- * field may show with no peer's edit, for main to judge the write on. Its
- * failed reply gains `mayHaveRun` and `attemptDidNotRun`.
- *
- * Version 41 adds the artifact membership refresh call and its projection.
  */
-export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 41;
+export const RUNTIME_BRIDGE_PROTOCOL_VERSION = 42;
 
 /**
- * The runtime facts main's books read between settlements.
- *
- * Three of {@link EpicRuntimeAccountingSource}'s four members are pure reads,
- * and after relocation they are read SYNCHRONOUSLY by an accountant on main
- * while their answers live in the worker. This snapshot is how that is possible
- * at all: every settlement carries the current values, so main's cache is never
- * more than one push stale, and the accountant's synchronous questions are
- * answered from it rather than from a call that cannot exist.
- *
- * `projectionCounts` is `unknown` here for the same reason `projection.value`
- * is: its shape belongs to the gui-app budget module, and a copy of that
- * contract in this file would rot against it. The composition root narrows it,
- * exactly as it does a projection slice.
+ * Main's accountant reads synchronously between settlements. Carry the current
+ * values on every settlement so it can answer from its cache without a call.
+ * The composition root narrows projectionCounts because the GUI budget module
+ * owns its shape. Duplicating the type here would risk drift.
  */
 export interface RuntimeAccountingSnapshot {
   readonly materializedRoomIds: readonly string[];
@@ -266,25 +67,16 @@ export interface RuntimeAccountingSnapshot {
   readonly replicaDataRawBytes: number;
   readonly replicaDataEstimatedHeapBytes: number;
   /**
-   * The tier's LAST KNOWN protected breakdown, and the reason this member
-   * exists rather than being defaulted to empty on main.
-   *
-   * A deferred eviction answers `reclaimedBytes: 0`, which is also what "there
-   * was nothing to free" answers. The breakdown is the only thing that
-   * distinguishes them, and reporting an empty one would tell the accountant a
-   * plane is unprotected at the exact moment it is entirely pinned.
+   * Keep the last known protection breakdown. A deferred eviction and an empty
+   * tier both reclaim zero bytes. Defaulting to empty would hide pinned bytes.
    */
   readonly protectedBytesByKind: readonly ProtectedBytes[];
   readonly projectionCounts: unknown;
 }
 
 /**
- * One settlement, in the runtime's own vocabulary.
- *
- * A nested union rather than six top-level event kinds, so the mapping to
- * `EpicRuntimeAccountingPort`'s six reporting members stays one-to-one and a
- * member added there fails to compile here - while the event vocabulary itself
- * grows by two rather than by eight.
+ * Nest the reporting cases to keep the event union small while checking
+ * each settlement against the accounting port.
  */
 export type RuntimeAccountingSettlement =
   | { readonly kind: "root"; readonly bytes: number }
@@ -313,59 +105,28 @@ export type RuntimeAccountingSettlement =
   | { readonly kind: "hot-doc-release"; readonly artifactRoomId: string };
 
 /**
- * What the worker was told about the surface it is serving.
- *
- * Deliberately scalar, and deliberately minimal. `hostId`/`userId` rode here
- * while the plan was to move the socket; with the transport on main nothing in
- * the worker read either, and a field nobody reads is the design-by-accident
- * this bridge keeps deleting. The rule that replaced them is the one `epicId`
- * and `hostId` below satisfy: a field returns WITH a reader, named at the
- * field.
- *
- * `hostId` is back under exactly that rule; its reader is named at the field.
- * `userId` remains absent and remains without a reader.
+ * Keep bootstrap data minimal. Name the worker reader at each new field.
+ * Transport stays on main, so no bootstrap userId is needed.
  */
 export interface RuntimeWorkerBootstrap {
   readonly protocolVersion: number;
   /**
-   * The epic this worker serves, for its whole life.
-   *
-   * Back, WITH a reader - which is the condition this doc comment set when
-   * `hostId`/`userId` were removed. The reader is the composition root: it
-   * cannot construct a runtime without an epic id, and the id cannot arrive
-   * later because the composition is what every subsequent frame is answered
-   * by. One worker serves one epic, so this is a constant of the worker rather
-   * than a parameter of its traffic.
+   * The composition root needs the epic id to create the runtime.
+   * One worker serves one epic throughout its lifetime.
    */
   readonly epicId: string;
   /**
-   * The host this session is bound to, for its whole life.
+   * Each send targets the current host. Writes stay queued while it is missing.
+   * The write queue uses `attemptedHostByCommandId` to credit a late
+   * confirmation to the host that received the attempt.
    *
-   * Back, WITH a reader, under the condition this interface's doc set when
-   * `hostId` was removed. **The reader is the write-command send gate**:
-   * `epic-replica-runtime.ts`'s queue reads `writeCommandSender.currentHostId()`
-   * and refuses with `EpicWriteCommandTransportUnavailableError` when it is
-   * null, BEFORE calling `send`. While the worker had no host id it answered
-   * null unconditionally, so every write command a worker-hosted runtime
-   * enqueued stalled in `queued` forever - rename, delete, reparent, epic
-   * title, all of them. That is the reader, and it is why the field is not
-   * optional.
-   *
-   * It is also the attribution key: the queue records
-   * `attemptedHostByCommandId` from this value, which is what a retry reads to
-   * know where the previous attempt went.
-   *
-   * A BOOTSTRAP fact rather than a per-call parameter because it is a session
-   * constant - a tab is bound to its `hostId` for life, and cross-host
-   * continuation is clone-not-migrate, so a worker never serves two hosts.
+   * The binding lasts for the session. Cross-host continuation clones the
+   * session, so one worker never needs a second host.
    */
   readonly hostId: string;
   /**
-   * Identifies this renderer window in log lines the worker emits.
-   *
-   * Per-window, because the worker is per-window: a user with three windows
-   * open on one epic has three workers, three durable stores, and three sets
-   * of log lines that are otherwise indistinguishable.
+   * The renderer uses the epic id as the stream proxy's log label.
+   * It cannot distinguish windows showing the same epic.
    */
   readonly windowLabel: string;
   /**
@@ -385,13 +146,8 @@ export interface RuntimeWorkerLogEntry {
   readonly message: string;
   readonly fields: RuntimeLogFields;
   /**
-   * The caught value, already reduced to a string on the worker side.
-   *
-   * `RuntimeLogger.error` takes `unknown`, which is what a `catch` binding is,
-   * and an arbitrary caught value is exactly the thing structured clone
-   * refuses (a `DOMException`, a class instance, a value holding a function).
-   * Reducing it before it crosses means a logging call can never be the reason
-   * a message is lost. `null` for `debug` / `warn`, which have no error arm.
+   * Stringify caught values in the worker because arbitrary errors may fail
+   * structured clone and lose the entire log message. Null for debug and warn.
    */
   readonly error: string | null;
 }
@@ -421,17 +177,10 @@ export type MainToWorkerEvent =
     }
   | {
       /**
-       * The signed-in user, as the auth store sees it right now.
-       *
-       * Its OWN event, not a field on `stream/manifest`, and the rule is one
-       * event per PRODUCER: the manifest's producer is the transport, this
-       * one's is `useAuthStore`. Folding them together would make a
-       * re-negotiation republish auth state and an identity change republish
-       * method support - two unrelated edges each pretending to be the other.
-       *
-       * `null` is a real state (nobody signed in), read live because a session
-       * constructed before the profile hydrates must pick the id up on its next
-       * projection rather than freezing the absence.
+       * Keep useAuthStore changes separate from transport negotiation so
+       * neither republishes unrelated state. Null can mean signed out or
+       * awaiting profile hydration. Read changes live so the next projection
+       * sees the user once the profile loads.
        */
       readonly kind: "current-user";
       readonly userId: string | null;
@@ -439,50 +188,33 @@ export type MainToWorkerEvent =
     }
   | {
       /**
-       * A local presence frame for one artifact body, on its way to the arm.
-       *
-       * An EVENT, not a call: presence is fire-and-forget and self-corrects on
-       * the next frame, so a dropped one costs a stale cursor rather than
-       * data. An unknown `docKey` is dropped silently at the far end for the
-       * same reason - there is no answer a sender could act on.
+       * Presence corrects itself on the next frame. Unknown docKeys can be
+       * dropped without a reply because only cursor freshness is at stake.
        */
       readonly kind: "body/awareness-out";
       readonly docKey: string;
       readonly docGuid: string | null;
       readonly frame: Uint8Array;
       /**
-       * The `clientID` of the main-side `Awareness` this frame speaks for.
-       *
-       * Carried explicitly rather than decoded from `frame` at the far end:
-       * the receiving room has to EXCLUDE this identity from "is a remote peer
-       * present", which is a materialisation pin, and a pin that depends on
-       * parsing an opaque payload fails open - it would hold the room hot
-       * forever. See `ArtifactRoomReplicaEntry.relayedLocalClientId`.
+       * Exclude main's Awareness clientID from remote presence or the local
+       * cursor could keep a room hot forever. Pass it explicitly so the pin
+       * does not depend on decoding an opaque frame.
        */
       readonly localClientId: number;
     }
   | {
       /**
-       * One fire-and-forget command for the relocated runtime.
-       *
-       * See {@link RuntimeCommandMap} for why this is one kind rather than
-       * fifteen, and for the FIFO-ordering invariant that makes it safe.
+       * Keep commands FIFO with interleaved frames. See RuntimeCommandMap.
        */
       readonly kind: "runtime/command";
       readonly command: RuntimeCommand;
     }
   | {
       /**
-       * Free `overBytes` from the hot-doc tier, which lives in the worker.
-       *
-       * The one INBOUND half of the accounting seam, and the only one of
-       * `EpicRuntimeAccountingSource`'s four members that is not a pure read:
-       * it performs the eviction. The accountant calls it synchronously during
-       * a reconcile, so main's proxy answers `reclaimedBytes: 0` with the last
-       * known protected breakdown and dispatches this; what was actually
-       * freed arrives as the settlements that follow, and the next reconcile
-       * sees them. A deferral, not a refusal - the two are distinguished by
-       * the breakdown, and the accountant counts them apart.
+       * Main flags a deferral before asking the worker to evict hot docs.
+       * It reports zero reclaimed bytes and the last known protection
+       * breakdown until the worker sends settlements. A refusal can return
+       * the same breakdown without the deferral flag.
        */
       readonly kind: "accounting/demote";
       readonly overBytes: number;
@@ -547,21 +279,12 @@ export type WorkerToMainEvent =
   | { readonly kind: "log"; readonly entry: RuntimeWorkerLogEntry }
   | {
       /**
-       * A published projection slice.
+       * The store owns the slice shape. The composition root narrows value
+       * so the bridge need not duplicate the contract.
        *
-       * `value` is `unknown` at this layer, and deliberately so: the shape it
-       * carries is the STORE's published slice, which this module has no
-       * business knowing and which would drift the moment the store's owner
-       * added a field. The composition root supplies the narrowing, exactly as
-       * it does for a call response, and the spawner owns the one reducer
-       * that applies them in order (`createRuntimeProjectionOrdering`).
-       *
-       * `revision` is the sink's own (`ProjectionSink.revision()`), so the two
-       * sides share one ordering. It is strictly increasing per worker, and
-       * the main side DROPS a revision it has already applied: a re-delivered
-       * publication that rolled the UI back to an older slice would be
-       * indistinguishable from a legitimate update, because the sink publishes
-       * WHOLE values rather than patches.
+       * The worker host assigns one increasing revision sequence per worker.
+       * Main drops stale revisions through createRuntimeProjectionOrdering.
+       * Replaying an older whole value would roll back the UI.
        */
       readonly kind: "projection";
       readonly revision: number;
@@ -594,17 +317,9 @@ export type WorkerToMainEvent =
     }
   | {
       /**
-       * A collaborator's edit, for the live body doc MAIN holds.
-       *
-       * The return leg of the body plane, and the one whose absence made
-       * collaborative editing one-way: the tier applies a remote update
-       * worker-side, and without this nothing carries it to the doc the editor
-       * is actually bound to.
-       *
-       * Pushed only for a docKey main is known to hold. Main stamps these with
-       * the same module-private origin it stamps an install with, so its own
-       * observer does not forward a collaborator's edit straight back out -
-       * the echo loop's second entrance.
+       * Forward collaborator edits to the live editor doc for keys main
+       * holds. Main applies the private install origin so its observer
+       * does not echo the edits back.
        */
       readonly kind: "body/doc-in";
       readonly docKey: string;
@@ -625,16 +340,9 @@ export type WorkerToMainEvent =
     }
   | {
       /**
-       * The runtime's books came up, or went away.
-       *
-       * Separate from the settlements because registration is what makes main
-       * ATTACH this runtime to the process planes, and attaching on the first
-       * settlement instead would leave a runtime that has settled nothing
-       * invisible to the books - which is exactly a freshly opened epic.
-       *
-       * `snapshot` is `null` on deregistration: there is no runtime left to
-       * describe, and carrying the last one's numbers would let a reconcile
-       * racing the teardown read facts about a runtime that is gone.
+       * Register separately so the accountant sees a newly opened epic
+       * before its first settlement. Send null on deregistration so a
+       * concurrent reconcile cannot use a departed runtime's snapshot.
        */
       readonly kind: "accounting/books";
       readonly registered: boolean;
@@ -642,48 +350,23 @@ export type WorkerToMainEvent =
     }
   | {
       /**
-       * One settled byte fact, plus the reads main's accountant needs.
-       *
-       * The snapshot rides EVERY settlement rather than being its own event on
-       * a timer: the accountant's questions are synchronous, so the only way to
-       * answer them from main is to have the answer already, and the cheapest
-       * moment to refresh it is the one where the runtime already knows it has
-       * changed.
+       * Refresh main's cache before applying each settlement because the
+       * settlement can trigger a synchronous reconciliation.
        */
       readonly kind: "accounting/settle";
       readonly settlement: RuntimeAccountingSettlement;
       readonly snapshot: RuntimeAccountingSnapshot;
     };
 
-/**
- * The fire-and-forget commands the main thread issues to the relocated runtime.
- *
- * ONE inbound event kind carries all of them, the same collapse `mutation/apply`
- * makes for calls: +1 top-level kind instead of +15. There is no response map
- * because there are no responses - every member of this vocabulary is a
- * runtime member that already returned `void`, and the projection stream is
- * the feedback plane. The handler table alone carries exhaustiveness: a kind
- * added here without a handler fails to compile.
- *
- * **These are fire-and-forget, but they are NOT unordered, and that is the
- * invariant to protect.** A record apply racing an edit would reorder a user's
- * view of their own data - the record plane and the doc plane both feed one
- * projector, and the projector's output is what the UI reads. What preserves
- * the order is that they all ride ONE `postMessage` channel, which is FIFO
- * per channel. A second channel added "for the hot path" would silently break
- * this, and nothing in the types would say so; if one is ever added, these
- * commands must stay together on whichever channel also carries the frames
- * they interleave with.
- *
- * **Membership is checked per member, at mint time, not by bucket.** Five
- * runtime members that LOOK like they belong here do not:
- * `start` (the worker's own composition root calls `runtime.start()` after
- * `installCore`), `dispose` (`shutdown`), `detachTransport` (the spawner's
- * `detach()`, which reports every session closed and lets the adapters run
- * their own close handling), and `applyLocalUpdate` / `sendAwareness`, which
- * have ZERO production callers on either side of the boundary - minting them
- * would be dead wire with a test-only reader.
- */
+// RuntimeCommandMap groups void commands under one event. The dispatch
+// switch checks exhaustiveness and projections carry feedback. Keep
+// commands on the same FIFO postMessage channel as their frames. Record
+// and document changes feed one projector, so separate channels could
+// reorder the user's view without a type error.
+//
+// Require a production caller for each command. The worker starts the
+// runtime after core installation and disposes it on shutdown. Detaching
+// transport leaves the replica alive.
 /** Renderer-confirmed results of this person's own writes, apart from the host stream's deltas. */
 export type ConfirmedChatMutation =
   | { readonly kind: "upsert"; readonly record: CompatibleChatRecordSummary }
@@ -715,6 +398,12 @@ export interface UnlistedChatRows {
   readonly read: readonly CompatibleChatRecordSummary[];
   /** Rows held now that the next list answer leaves out. */
   readonly kept: readonly ChatRowIdentity[];
+  /**
+   * Rows the next list answer leaves out that the stream named after it was
+   * asked. They stay through that answer. A row nothing else holds makes the
+   * answer incomplete.
+   */
+  readonly streamed: readonly ChatRowIdentity[];
   /** Rows that go. That is no word on whether their chats still exist. */
   readonly ended: readonly ChatRowIdentity[];
 }
@@ -817,15 +506,9 @@ export interface RuntimeCommandMap {
     readonly issuedAtSeq: number | null;
   };
   /**
-   * The recency patches a revision-gated list read's `unchanged` arm carried:
-   * the rows this client holds are still current, and only what a QUIET write
-   * moved (`updatedAt`, and the per-row `revision` that rides with it) is left
-   * to deliver.
-   *
-   * Its OWN command rather than a nullable `records` on the one above, because
-   * the two arms are different statements and the difference is load-bearing
-   * at the far end: a rows answer authorizes RETRACTING what it omits, and
-   * this one omits every row and retracts none.
+   * An unchanged list reports only quiet changes to updatedAt and revision.
+   * Keep it separate from a rows answer, which can retract omitted rows.
+   * Omitting rows here retracts nothing.
    */
   "apply-chat-record-touches": {
     readonly touched: readonly RecordListRecencyPatch[];
@@ -838,10 +521,8 @@ export interface RuntimeCommandMap {
   "note-chat-record-list-cycle": { readonly statusCycle: number };
   "mark-chat-records-not-authoritative": Record<string, never>;
   /**
-   * `pending` is `unknown` for the same reason `projectionCounts` and the
-   * manifest's `docArm` are: `PendingChatCreation` belongs to gui-app, and a
-   * copy of it here would rot against the original. The composition root
-   * narrows it.
+   * The GUI owns PendingChatCreation. Narrow it in the composition root
+   * to avoid copying a type that can drift.
    */
   "begin-pending-chat-creation": { readonly pending: unknown };
   /** Creations an outgoing session retained, each as `{ pending, ownerUserId, createdAt }`. */
@@ -889,18 +570,10 @@ export interface RuntimeCommandMap {
    */
   "observe-lane-pins": LanePinEvidence;
   /**
-   * End the TRANSPORT while the replica lives on - the retained-dirty /
-   * window-repoint path.
-   *
-   * A COMMAND, and re-derived rather than assumed after `body/release` taught
-   * that "no answer needed" is worth checking: the worker's member is void and
-   * refusal-free (it guards on `disposed` / already-detached and returns
-   * silently), and everything main must learn flows back through the
-   * PROJECTION - `control.noteTransportDetached()` publishes the sync state
-   * the UI renders. A response would be a second, weaker copy of a channel
-   * that already exists.
-   *
-   * The worker closes the transport once, even if a caller detaches twice.
+   * Retained dirty replicas can outlive their transport when a window
+   * changes targets. Detach closes the transport once. Repeated calls
+   * and calls after disposal return silently. The UI gets the sync state
+   * from the projection, so no reply is needed.
    */
   "detach-transport": Record<string, never>;
 }
@@ -956,25 +629,12 @@ export const RUNTIME_COMMAND_KINDS: readonly RuntimeCommandKind[] = Object.keys(
 );
 
 /**
- * The metadata mutations the main thread asks the worker to perform.
+ * Pair each mutation request with its response so the dispatch switch
+ * checks each kind without widening the mutation/apply call.
  *
- * ONE call kind (`mutation/apply`) carries all of them, for the same reason the
- * accounting settlements are one nested union rather than six events: the
- * top-level vocabulary stays small while the per-member typing stays exact.
- *
- * The exactness is not decoration. `EpicMutationResponse<K>` resolves through
- * this map, and the worker's handler table is
- * `{ [K in EpicMutationKind]: (request) => response }` - so a kind added here
- * WITHOUT its `response` half fails to compile at that table rather than
- * shipping with a widened or defaulted answer. That is the whole point of
- * declaring request and response together instead of as two unions that happen
- * to have matching arms.
- *
- * Why these eight and not the four doc writes alone: the optimistic overlay
- * (`begin-*`, `retire-pending`, `is-latest-rename-stamp`) is the projector's
- * FOLD INPUT - read at projection time, inside the worker - so it cannot move
- * to main without moving the projector with it. None of its members is read
- * during render, so crossing them is a call-shape change and nothing more.
+ * The worker's projector folds the optimistic overlay into its output.
+ * Keep the overlay with that projector. Rendering needs no synchronous
+ * access to its methods.
  */
 export interface EpicMutationMap {
   "begin-rename": {
@@ -1021,11 +681,7 @@ export type EpicMutation = {
 }[EpicMutationKind];
 
 /**
- * One answer, carrying its kind back.
- *
- * The kind rides the response so a CALLER can narrow with a literal check
- * rather than an assertion: `result.kind === "begin-rename"` gives it
- * `{ requestId: string | null }` and nothing wider.
+ * Echo the kind so callers can narrow the answer without a cast.
  */
 export type EpicMutationResult = {
   [K in EpicMutationKind]: {
@@ -1035,18 +691,9 @@ export type EpicMutationResult = {
 }[EpicMutationKind];
 
 /**
- * The "nothing happened" answer for any mutation kind.
- *
- * ONE source, because four places need it and they must agree: the host before
- * a core is installed, the core after it stops serving, the in-process port
- * that serves body calls only, and the stub handlers. Four hand-written
- * switches over the same union is four places for a new kind to be given a
- * DIFFERENT default, and the dangerous default is the optimistic one - a
- * `changed: true` from a replica that did nothing lets the caller's follow-on
- * view write run against a mutation that never happened.
- *
- * Every arm fails closed: nothing changed, nothing stamped, nothing retired,
- * no stamp is the latest.
+ * Use the same fail-closed result before startup, after shutdown and in
+ * body-only ports and stubs. An optimistic result could trigger a view
+ * write for a mutation the replica never applied.
  */
 export function inertMutationResult(
   mutation: EpicMutation,
@@ -1080,15 +727,9 @@ export const EPIC_MUTATION_KINDS: readonly EpicMutationKind[] = Object.keys(
 );
 
 /**
- * The event vocabulary, as values.
- *
- * Derived from mapped coverage records so a member added to either union fails
- * to compile here, exactly as `MainCallKind` was. Their PURPOSE is different
- * though: these exist so that changing the vocabulary reddens a test sitting
- * next to {@link RUNTIME_BRIDGE_PROTOCOL_VERSION}, because the version failing
- * to move with the vocabulary is a defect nothing else can see - both sides
- * read the same number, the handshake matches, and a stale worker is adopted
- * and then ignores half its traffic.
+ * Mapped records require every event kind. Tests pin these lists to the
+ * protocol version so stale workers cannot pass the handshake and then
+ * silently ignore new traffic.
  */
 const MAIN_TO_WORKER_EVENT_COVERAGE: {
   readonly [K in MainToWorkerEvent["kind"]]: true;
@@ -1140,12 +781,8 @@ export const WORKER_TO_MAIN_EVENT_KINDS: readonly WorkerToMainEvent["kind"][] =
   );
 
 /**
- * The stream-proxy family of worker->main events, as ONE type.
- *
- * These five are the only members `stream-proxy-host` serves, and the only
- * ones `worker-stream-client` produces. Naming the family is what lets both
- * ends declare it instead of taking the whole union and sorting at runtime -
- * and taking the whole union is how the gap below opened.
+ * Give the stream proxy and worker client the same event subset so neither
+ * has to filter the full union independently.
  */
 export type StreamProxyWorkerEvent = Extract<
   WorkerToMainEvent,
@@ -1153,19 +790,9 @@ export type StreamProxyWorkerEvent = Extract<
 >;
 
 /**
- * Recognises the family, ONE definition for every consumer.
- *
- * It lives here rather than beside either end because both ends need it and a
- * second copy is the "two lists, one checked" shape: main peeling by prefix
- * while the host switched on five labels meant the two could disagree with
- * nothing to catch it.
- *
- * Why a prefix test rather than a membership check against a coverage record:
- * the family is defined BY the prefix at type level ({@link
- * StreamProxyWorkerEvent} is a template-literal `Extract`), so the runtime test
- * and the type-level one are the same rule stated twice in the same place. A
- * new `stream/*` member joins both at once - and now, unlike before, it also
- * fails to compile in the host's exhaustive switch until it is handled.
+ * Match the prefix used by StreamProxyWorkerEvent so new stream events
+ * automatically reach the host's exhaustive switch. Separate membership
+ * lists could silently diverge.
  */
 export function isStreamProxyEvent(
   event: WorkerToMainEvent,
@@ -1173,13 +800,6 @@ export function isStreamProxyEvent(
   return event.kind.startsWith("stream/");
 }
 
-/**
- * Every call the main thread may issue, paired with its answer.
- *
- * One map rather than two parallel unions so a request and its response cannot
- * drift: `call("body/demote", ...)` is typed by construction, and adding a
- * member without its response arm does not compile.
- */
 export type RuntimeWriteAdoptionRequest =
   | { readonly phase: "prepare"; readonly commands: readonly unknown[] }
   | {
@@ -1195,13 +815,9 @@ export type RuntimeWriteAdoptionRequest =
 
 export interface RuntimeWorkerCallMap {
   /**
-   * The chat creations the worker holds open, for a session swap to carry.
-   *
-   * A CALL rather than the projected state, because the answer is ordered: it
-   * follows every command the worker applied before it, so a retirement or a
-   * retraction still on its way to main's projection is already reflected.
-   * `creations` crosses as `unknown` for the reason `pending` does on
-   * `begin-pending-chat-creation`; the carry command narrows each one.
+   * Read open creations for a session swap after earlier worker commands.
+   * The projection on main may still lack a retirement or retraction.
+   * The carry command narrows each GUI-owned creation.
    */
   "chat-creations/read": {
     request: Record<string, never>;
@@ -1214,30 +830,16 @@ export interface RuntimeWorkerCallMap {
   };
 
   /**
-   * Enqueue one epic write command on the runtime's queue.
-   *
-   * A CALL and not a `runtime/command` push, because the caller needs two
-   * answers the worker alone can give: the queue MINTS the id
-   * (`CommandQueue.enqueue` - "Mints an id, records the command as pending"),
-   * and it REFUSES from queue state the main thread does not hold. Pushing an
-   * intent and minting an id on main would hand back an id for a command the
-   * queue may have refused, and the caller's `waitForWriteCommand` would then
-   * watch the projection for a record that never arrives.
-   *
-   * Its own kind rather than a `mutation/apply` member: write commands ride the
-   * host-command queue, the metadata mutations ride the records doc. Two
-   * planes, two vocabularies.
-   *
-   * `intent` is `unknown` for the same reason `main/write-command`'s is - it is
-   * the caller's clonable wire form, and the worker carries it opaquely.
+   * The worker queue mints the id and can refuse a command. An id minted
+   * on main could leave waitForWriteCommand watching for a record that
+   * never arrives. Host writes use the queue, metadata mutations the
+   * records doc. The worker carries the caller's clonable intent opaquely.
    */
   "command/enqueue": {
     request: { readonly intent: unknown };
     /**
-     * The refusal is its OWN arm, not a nullable id. A bare `string | null`
-     * makes "refused" and "something went wrong" the same value at the call
-     * site, and this is the one place where telling them apart decides whether
-     * the caller waits forever.
+     * Distinguish queue refusal from a failed call so the caller knows
+     * when to stop waiting.
      */
     response:
       | { readonly outcome: "enqueued"; readonly commandId: string }
@@ -1250,12 +852,8 @@ export interface RuntimeWorkerCallMap {
   };
 
   /**
-   * One metadata mutation, applied by the replica.
-   *
-   * A single member carrying {@link EpicMutation} rather than eight members,
-   * so the call vocabulary does not grow by eight for one relocation. The
-   * per-kind typing lives in {@link EpicMutationMap}, and callers narrow on the
-   * `kind` the answer carries back.
+   * One call covers metadata mutations. EpicMutationMap preserves the
+   * per-kind response types so callers can narrow on the returned kind.
    */
   "mutation/apply": {
     request: EpicMutation;
@@ -1263,19 +861,12 @@ export interface RuntimeWorkerCallMap {
   };
 
   /**
-   * Materialize an artifact body: the worker hands back the cold bytes, the
-   * main thread builds the live `Y.Doc` from them.
+   * Tiptap binds a Y.XmlFragment synchronously by reference, so main must
+   * build the live Y.Doc from the worker's encoded history.
    *
-   * The split is the hard constraint made concrete. Tiptap binds a
-   * `Y.XmlFragment` synchronously by reference, so the live doc must be a
-   * main-thread object; the ENCODED history is what the worker keeps, and it
-   * is the expensive part.
-   *
-   * `docKey` is the identity the lease is held under - the room id on the `@1`
-   * arm, the artifact id on the lane arm - and it comes from the worker
-   * because only the worker knows which arm is serving. `update: null` means
-   * the body is not available (no such artifact, or not served yet), which is
-   * the `unavailable` lease grant.
+   * The worker supplies the room id on @1 or the artifact id on the lane
+   * arm. A null docKey means unavailable. A key with a null update means
+   * the worker retained demand while awaiting a seed. Keep a release handle.
    */
   readonly "body/materialize": {
     readonly request: {
@@ -1289,41 +880,26 @@ export interface RuntimeWorkerCallMap {
       readonly docKey: string | null;
       readonly update: Uint8Array | null;
       /**
-       * The document identity these bytes were cut at, or `null` on the
-       * not-held arm - which has no document to identify.
-       *
-       * Rides the response so a later demote can be REFUSED when the body was
-       * replaced in between: a deleted-and-recreated body arrives under the
-       * same artifact id with a new guid and a history sharing no ancestor,
-       * and merging the two is unrecoverable rather than lossy. `generation`
-       * beside it answers a different question - the bridge's own ordering -
-       * and the demote arm refuses on either.
+       * A seed without a guid is forward-only. For named seeds, guard
+       * demotion by guid and ignore stale replies after a generation change.
+       * A recreated artifact can have unrelated history under the same id.
        */
       readonly docGuid: string | null;
       readonly seedMode: ArtifactBodySeedMode;
       /**
-       * The host watermark the bytes were encoded against, base64, or `null`
-       * for the named not-established state. Never a defaulted `""` - T12
-       * ruled that a null watermark is a state with its own meaning.
+       * Base64 host watermark at encoding. Null means not established
+       * and must never default to an empty string.
        */
       readonly hostStateVector: string | null;
       /** The position the server named for the copy these bytes are. */
       readonly publishedSeq?: number;
       /**
-       * The room's currently-known REMOTE peers, for main's fresh `Awareness`.
+       * Install known remote presence with the doc. Awareness reports
+       * changes, so existing peers could otherwise be invisible until
+       * their next heartbeat. A push from this handler could arrive before
+       * main installs Awareness and be discarded as an unknown docKey.
        *
-       * Rides the RESPONSE rather than arriving as a `body/awareness-in` push,
-       * and that is an ordering fact rather than a preference. `Awareness`
-       * notifies on change, so an observer attached to a room that already has
-       * peers hears nothing until one of them next moves - up to a heartbeat
-       * of looking alone in a room that is not empty. But the observer is
-       * attached INSIDE this handler, so a push from there would reach main
-       * before `install` created the `Awareness` to receive it and be dropped
-       * as an unknown docKey. Carried here, main installs the doc and applies
-       * presence in the same step.
-       *
-       * Empty on the not-held arm, and empty for a room with no peers - both
-       * are "nothing to replay" and neither is an error.
+       * No hold or no peers means nothing to replay.
        */
       readonly awarenessFrames: readonly Uint8Array[];
       readonly replay?: ArtifactBodyReplaySource;
@@ -1336,43 +912,14 @@ export interface RuntimeWorkerCallMap {
     };
   };
   /**
-   * Hand a body's encoded state back to the worker and ask it to keep it.
+   * Release retained demand separately from settling bytes. This includes
+   * holds awaiting a seed and forward-only bodies without a guid. Local
+   * divergence or remote presence can pin the room, so release must
+   * return a verdict using the same reasons as demotion.
    *
-   * Answered only once the worker has settled the bytes; the main thread holds
-   * the live doc until then. `accepted: false` means the worker declined this
-   * generation - it has already accepted a newer one, or the lease was
-   * re-acquired - and the main thread must NOT drop the doc.
-   */
-  /**
-   * Let go of a FORWARD-ONLY body: the worker releases its retained hold.
-   *
-   * The counterpart to `body/demote`, and deliberately a different shape
-   * rather than a flag on it. `body/demote` NAMES an identity and settles
-   * bytes back; a forward-only body has neither, and routing it through that
-   * call would be refused on the identity it cannot supply - which is why it
-   * was skipped, and why its memory then leaked.
-   *
-   * A body has exactly ONE of the two lifecycles, decided by whether its seed
-   * stated an identity: identity-named bodies settle, forward-only bodies
-   * release. Neither handler may touch the other's state.
-   *
-   * **A CALL, not an event, and the ordering argument had to be redone.** As
-   * an event its justification was `postMessage` FIFO - "a release can never
-   * overtake its replacement". That argument does not transfer as written:
-   * the worker dispatches calls with `void serve(...)`, so handlers are
-   * INVOKED in arrival order but an async one's continuation can interleave
-   * with a later handler. What makes this safe is causal rather than
-   * positional: main posts a release only for a docKey whose `body/materialize`
-   * has already RESOLVED - the grant it releases comes from that resolution -
-   * so a release can never overtake the materialize that created the hold it
-   * names. The release handler is synchronous at the worker, so once invoked
-   * it completes without interleaving at all.
-   *
-   * It answers because the tier can REFUSE it. A forward-only body still has
-   * pins that live in tier state (local divergence, remote presence), and with
-   * no settle to be refused this is the only channel they have; the reason
-   * vocabulary is shared with `body/demote` so "the tier says no" has one
-   * shape.
+   * FIFO orders invocation but async handlers can interleave. Main releases
+   * a hold only after body/materialize resolves with the grant, so release
+   * cannot overtake its creation. The worker releases synchronously.
    */
   readonly "body/release": {
     readonly request: {
@@ -1399,16 +946,10 @@ export interface RuntimeWorkerCallMap {
       readonly accepted: boolean;
       readonly settledBytes: number;
       /**
-       * WHY a demote was refused. `null` when it was accepted.
-       *
-       * Main keeps the live doc on every refusal, and a named body that is
-       * refused as `pinned` keeps following its proof, because the room stays
-       * in use. The reasons are not interchangeable: `pinned` says
-       * the room is still in use and will settle later, `newer-generation`
-       * says these bytes belong to a body that has been replaced, and
-       * `not-held` says the worker has nothing to settle into. A demote
-       * refused for identity where you expected pinned is a real bug, and
-       * without this it is indistinguishable at the seam.
+       * Main must retain the live doc until the worker accepts the bytes.
+       * Null means accepted. A pinned room is still in use, so keep following
+       * its proof. A newer generation can mean replacement or reacquisition.
+       * With no hold the worker has nowhere to settle the bytes.
        */
       readonly reason: "not-held" | "newer-generation" | "pinned" | null;
     };
@@ -1516,21 +1057,10 @@ export interface RuntimeWorkerCallMap {
     readonly response: Readonly<Record<string, never>>;
   };
   /**
-   * A local edit leaving the main-thread `Y.Doc` for the body lane.
-   *
-   * The outbound half of the split: the live doc is main-thread because Tiptap
-   * binds it by reference, so an edit made in the editor has to CROSS to reach
-   * the lane that sends it.
-   *
-   * `SendOutcome` is the lane's own verdict, mirrored exactly rather than
-   * re-invented - three arms, no fourth. `queued` is not a failure and must not
-   * be retried (a retry is a duplicate update, not an idempotent one); only
-   * `dropped` is loss, and it is the only arm a caller surfaces.
-   *
-   * A CALL rather than an event because the outcome belongs to the update that
-   * produced it. Nothing awaits it on the hot path - the editor does not block
-   * on the lane - but the correlation is what lets a `dropped` name which edit
-   * went nowhere.
+   * Forward the editor's local update to the worker lane without blocking
+   * the editor. A call correlates the lane's SendOutcome with this edit.
+   * Surface dropped updates. Never retry queued ones because that would
+   * duplicate the update.
    */
   readonly "body/update": {
     readonly request: {
@@ -1553,12 +1083,9 @@ export interface RuntimeWorkerCallMap {
 }
 
 /**
- * How a materialized body's bytes relate to what the client already had.
- *
- * Mirrors T5's tier signature rather than re-inventing it: `"full"` with a
- * CHANGED doc guid REPLACES (splicing two histories under one artifact id is
- * the failure that rule exists for), `"full"` with an unchanged guid installs,
- * and `"delta-against-offer"` merges into the offer's replica.
+ * Merge a delta into the offered replica. Install a full seed with the same
+ * guid but replace the body on a guid change to avoid joining unrelated
+ * histories under one artifact id.
  */
 export type ArtifactBodySeedMode = "full" | "delta-against-offer";
 
@@ -1693,57 +1220,19 @@ export interface ArtifactBodyReplayCompletion {
 }
 
 /**
- * The calls the WORKER may issue to the main thread. TWO, and the count is the
- * contract - see the header's rule.
+ * Worker calls use main's unary requester because it shares the transport's
+ * process-wide RemoteSession cache. Main reduces errors to cloneable data
+ * so the worker need not reconstruct exception types.
  *
- * This doc used to describe `main/auth-revalidate` and `main/mint-credential`,
- * which were deleted with the socket-relocation plan. It survived them, which
- * is worth naming rather than quietly fixing: a member list in prose does not
- * fail to compile when its members go, so the file's own introduction to this
- * interface named two calls neither of which existed, while the member below
- * correctly said the count was one. Prose describing a set is stale the moment
- * the set moves, and this one had been stale since the deletion.
- *
- * Both surviving members are unaries on the MAIN-THREAD REQUESTER, and that is
- * the single fact that forces the direction for both: the unary messenger
- * shares the same module-scoped process-wide `RemoteSession` cache the stream
- * client does, so a worker copy is a second Noise session and relay socket per
- * (hostId, userId) - the identical fact that kept the socket on main. Every
- * other member of the composition root's options is a value, a push or an
- * event; these two are the only "ask, and act on the answer" shapes, which has
- * no push or event spelling.
- *
- * MAIN OWNS THE ERROR in both, for one reason: an `Error` does not survive
- * structured clone. So main catches, reduces the failure to a clonable value,
- * and the worker acts on that - never on a thrown object it would have to
- * reconstruct.
+ * Document the main-only dependency and the need for an answer for every
+ * new call. The MAIN_CALL_KINDS test pins both current kinds.
  */
 export interface MainCallMap {
   /**
-   * Send one epic write command through the main thread's unary requester.
-   *
-   * The ONE worker->main call, and the count is the contract. Every other
-   * member of the composition root's options is a value, a push or an event;
-   * this one is not, and the difference is structural rather than stylistic:
-   * `send` is async, its RETURN VALUE is consumed (`{ hostId }`), and its
-   * typed throws are classified into a verdict the command queue acts on.
-   * There is no push or event spelling of "ask, and act on the answer".
-   *
-   * Why the requester cannot simply move, which is the question the earlier
-   * two calls got wrong: the unary messenger shares the same module-scoped
-   * process-wide `RemoteSession` the stream client does, so a worker copy is a
-   * second Noise session and relay socket per (hostId, userId) - the identical
-   * fact that kept the socket on main. See `stream-proxy-protocol.ts`.
-   *
-   * MAIN CLASSIFIES; the wire carries the verdict. An `Error` does not survive
-   * structured clone, so the worker must never see one: main runs the real
-   * send, catches, applies `classifyEpicWriteCommandFailure`, and returns the
-   * classifier's own union. The worker's `send` re-throws it as a carrier and
-   * its `classifyFailure` unwraps it, which leaves the SHARED
-   * `CommandQueueOptions` contract untouched.
-   *
-   * A FURTHER worker->main call must not appear without a paragraph like this
-   * one, and `MAIN_CALL_KINDS` pins the count at 2.
+   * The queue needs the host receipt or a classified failure. Main sends
+   * through the shared requester and classifies errors before crossing the
+   * bridge. The worker throws a carrier and unwraps it in classifyFailure
+   * to preserve the shared queue contract.
    */
   readonly "main/write-command": {
     readonly request: {
@@ -1760,45 +1249,19 @@ export interface MainCallMap {
        * on them: it can be behind the pin, and main holds the pin's answer.
        */
       readonly fieldValues: readonly (string | number | null)[] | null;
+      /** The records view of the original Delete press, when known. */
+      readonly deleteViewId?: string | undefined;
     };
     readonly response: WriteCommandOutcome;
   };
   /**
-   * The two unary reads that complete the epic LANE surface -
-   * `epic.getWorkspaceContext@1.0` and `epic.retryMigration@1.0` - issued on
-   * the main thread's requester.
+   * Use main's requester for these unary calls so they share the remote
+   * session with the stream. The worker refreshes workspace context for
+   * snapshotMeta. A migration retry needs a reply to confirm acceptance.
    *
-   * The paragraph this member owes, and it starts with why they are here at
-   * all. Both are on `hostRpcRegistry`, not the stream registry: they are
-   * unaries, so they ride the main-thread messenger, and the messenger reaches
-   * the same process-wide `RemoteSession` cache as the socket. That is the
-   * whole justification, and it is the same one `main/write-command` gives -
-   * these are not a new kind of coupling, they are two more members of the one
-   * class this bridge already carries.
-   *
-   * Why they cannot be pushes. The workspace context IS a payload the runtime
-   * consumes (it is `earlyMeta`, which the legacy arm receives as a frame and
-   * projects into `snapshotMeta`), so there is nothing to push. The retry is a
-   * COMMAND whose whole reason for becoming a unary was that the monolith's
-   * fire-and-forget client frame made "the host refused" and "the host never
-   * received it" the same observation - so spelling it as a bridge EVENT here
-   * would reintroduce, one layer over, the exact defect the protocol change
-   * removed.
-   *
-   * ONE kind carrying both rather than two kinds, because they are one class
-   * and move as one: `lane-unaries.ts` defines them together, the registry
-   * degrades them together (`degrade: { kind: "unsupported" }`, both off the
-   * released floor), and both are unreachable on the legacy arm. A caller that
-   * has one has the other.
-   *
-   * `epic.retryChatMigration@1.0` rides the same kind, for the chat
-   * migration's Try again. It is newer than the two, so a host can serve them
-   * and not it; its caller hides the button for such a host.
-   *
-   * Neither is on the hot path: the context is read at open and on named
-   * refresh triggers, and the retry is a user gesture on a failed migration.
-   * Neither is reached while frames are flowing, which is what keeps this from
-   * re-creating the stall the relocation removes.
+   * Workspace context and epic.retryMigration@1.0 share the lane support
+   * floor and degrade together on unsupported hosts. Check support for
+   * epic.retryChatMigration@1.0 separately before offering Try again.
    */
   readonly "main/lane-unary": {
     readonly request: LaneUnaryRequest;
@@ -1807,12 +1270,8 @@ export interface MainCallMap {
 }
 
 /**
- * Which lane unary to issue.
- *
- * No `epicId`: the SESSION owns it, exactly as it does for
- * `main/write-command`, so main's handler supplies it rather than trusting a
- * value that crossed a boundary. A worker naming an epic would be a worker
- * able to name the WRONG one.
+ * Main supplies the session's epicId for lane calls and writes. Never trust
+ * a worker to select the epic across this boundary.
  */
 export type LaneUnaryRequest =
   | { readonly kind: "workspace-context" }
@@ -1820,21 +1279,9 @@ export type LaneUnaryRequest =
   | { readonly kind: "retry-chat-migration" };
 
 /**
- * What main answers a lane unary with.
- *
- * `ok: false` carries a `reason` STRING rather than a classified union,
- * and the asymmetry with `WriteCommandOutcome` is deliberate rather than an
- * omission. A write command's failure drives a queue that retries, defers or
- * rejects, so its arms are load-bearing and are reconstructed field by field.
- * These two have no queue: a failed context read is retried by the refresh
- * policy's next trigger and is otherwise a log line, and a failed retry is a
- * log line too. Inventing arms nothing branches on would be a contract that
- * looks richer than the behaviour behind it.
- *
- * The success arm is DISCRIMINATED because one parser serves both kinds - the
- * pending table is keyed by call id and cannot carry each entry's response
- * type - so `{ ok: true }` alone could not tell a context answer from a retry
- * acknowledgement.
+ * Lane failures need only a reason string because no command queue
+ * chooses a retry policy. Context reads retry on refresh. Tag successes
+ * by kind because all lane calls share one reply parser.
  */
 export type LaneUnaryOutcome =
   | {
@@ -1850,16 +1297,16 @@ export type LaneUnaryOutcome =
     }
   | { readonly ok: false; readonly reason: string };
 
+/** Time left on an unanswered computer Delete after its first handoff. */
+export interface ArtifactDeleteReplyExpiry {
+  readonly wallDeadlineMs: number;
+  readonly remainingMs: number;
+}
+
 /**
- * What main answers a write command with.
- *
- * `failure` is `CommandSendFailure` - the CONTRACT's own type, imported rather
- * than restated. It has THREE arms, not two: `queued` (carrying
- * `boundedRetry`), `unknown-outcome`, and `rejected` (carrying a
- * `CommandResolution`). A response typed `"queued" | "dropped"` would drop
- * `unknown-outcome` - the arm that exists precisely so an ambiguous keyed
- * attempt is NOT retried blindly - and would flatten `rejected`, which carries
- * the authority's own code and reason.
+ * Preserve the queue's CommandSendFailure contract. Queued writes need their
+ * retry policy and unknown outcomes must not be retried blindly. Preserve
+ * the full resolution, including code and reason for authority rejections.
  */
 export type WriteCommandOutcome =
   | {
@@ -1872,6 +1319,7 @@ export type WriteCommandOutcome =
   | {
       readonly ok: false;
       readonly failure: CommandSendFailure;
+      readonly deleteExpiry?: ArtifactDeleteReplyExpiry;
       /**
        * Whether this attempt may have run at the host, or for a lane write
        * any attempt of it. A `queued` failure says only that the write waits
@@ -1889,6 +1337,11 @@ export type WriteCommandOutcome =
 export type MainCallKind = keyof MainCallMap;
 
 export type MainCallRequest<K extends MainCallKind> = MainCallMap[K]["request"];
+
+export type WriteCommandSendContext = Pick<
+  MainCallRequest<"main/write-command">,
+  "fieldValues" | "deleteViewId"
+>;
 export type MainCallResponse<K extends MainCallKind> =
   MainCallMap[K]["response"];
 
@@ -1897,13 +1350,8 @@ export const MAIN_CALL_KIND_COVERAGE: {
 } = { "main/write-command": true, "main/lane-unary": true };
 
 /**
- * The worker->main call kinds, DERIVED from the record so there is one place a
- * member can be added - and that place fails to compile when incomplete.
- *
- * A hand-written array beside a coverage record is two lists and only one is
- * checked: TypeScript cannot verify an array's ELEMENTS exhaust a union, so a
- * second member added to the map and the record but not the array leaves the
- * count pin green while the union has grown.
+ * Derive the kinds from the exhaustive record. A separate array can omit
+ * a new kind and leave the membership test passing.
  */
 export const MAIN_CALL_KINDS: readonly MainCallKind[] = Object.keys(
   MAIN_CALL_KIND_COVERAGE,
@@ -1959,11 +1407,25 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
     }
     if (value.ok !== false) return null;
     const failure = parseCommandSendFailure(value.failure);
+    const { deleteExpiry } = value;
     return failure === null
       ? null
       : {
           ok: false,
           failure,
+          ...(isRecord(deleteExpiry) &&
+          typeof deleteExpiry.wallDeadlineMs === "number" &&
+          Number.isFinite(deleteExpiry.wallDeadlineMs) &&
+          typeof deleteExpiry.remainingMs === "number" &&
+          Number.isFinite(deleteExpiry.remainingMs) &&
+          deleteExpiry.remainingMs >= 0
+            ? {
+                deleteExpiry: {
+                  wallDeadlineMs: deleteExpiry.wallDeadlineMs,
+                  remainingMs: deleteExpiry.remainingMs,
+                },
+              }
+            : {}),
           ...(typeof value.mayHaveRun === "boolean"
             ? { mayHaveRun: value.mayHaveRun }
             : {}),
@@ -1990,13 +1452,8 @@ export const MAIN_CALL_RESPONSE_PARSERS: {
         : null;
     }
     if (value.kind !== "workspace-context") return null;
-    // The PROTOCOL's own schema, not a hand-rolled walk of it. The two other
-    // parsers in this file rebuild their payloads field by field because those
-    // payloads are the bridge's own vocabulary and have no schema anywhere
-    // else; this one's does exist, is the same schema the legacy `earlyMeta`
-    // frame is decoded with, and carries five nested collections. A second
-    // hand-written narrowing of it here would be a copy that rots against the
-    // contract - silently, by admitting a shape the host stopped sending.
+    // Use the legacy earlyMeta frame schema so nested context validation
+    // cannot drift from the protocol.
     const parsed = earlyMetaEpicSchema.safeParse(value.context);
     return parsed.success
       ? { ok: true, kind: "workspace-context", context: parsed.data }
@@ -2064,21 +1521,14 @@ function parseLiveLaneAnswer(
 }
 
 /**
- * Narrows the classifier's verdict without asserting.
- *
- * Rebuilt arm by arm, and the verbosity is the check: `boundedRetry` decides
- * whether a queued command may wait offline without a deadline, and a payload
- * that merely CLAIMED `queued` while missing it would reach the queue as a
- * command with no retry policy at all.
+ * Check every verdict field. Without boundedRetry the queue cannot decide
+ * whether the command can wait offline without a deadline.
  */
 function parseCommandSendFailure(value: unknown): CommandSendFailure | null {
   if (!isRecord(value)) return null;
   if (value.kind === "queued") {
-    // `retryAfterMs` gets the same treatment as `boundedRetry` and for the
-    // same reason: a payload that claimed `queued` while dropping it would
-    // reach the queue as a command nothing is ever owed to wake, which is
-    // exactly the wedge this field exists to prevent. `null` is a legal value
-    // and a missing field is not.
+    // A missing retryAfterMs could strand a command with no wakeup.
+    // An explicit null waits for an external drain.
     const retryAfterMs: unknown = value.retryAfterMs;
     return typeof value.reason === "string" &&
       typeof value.boundedRetry === "boolean" &&
@@ -2102,12 +1552,8 @@ function parseCommandSendFailure(value: unknown): CommandSendFailure | null {
 }
 
 /**
- * Narrows a command resolution, arm by arm.
- *
- * Every arm is plain data - checked at source rather than assumed, because
- * `rejected` is the one that would have carried a live object across if the
- * authority's answer had ever been wrapped. `abandoned` is main's refusal to
- * send a lane write at its last check.
+ * Rebuild plain data even for authority rejections. Abandoned means main
+ * refused a lane write at its last check.
  */
 function parseCommandResolution(value: unknown): CommandResolution | null {
   if (!isRecord(value)) return null;
@@ -2137,13 +1583,8 @@ function parseCommandResolution(value: unknown): CommandResolution | null {
 export type RuntimeWorkerCallKind = keyof RuntimeWorkerCallMap;
 
 /**
- * The main->worker call vocabulary, as values.
- *
- * The same job {@link MAIN_TO_WORKER_EVENT_KINDS} does for events, and it did
- * not exist until a call was added without the version moving. Events were
- * coupled to the version and calls were not, so `mutation/apply` could have
- * shipped against a stale worker that answers `ready` and then `unserved` for
- * every mutation - which presents as renames that silently do nothing.
+ * Pin calls to the protocol version too. A stale worker could otherwise
+ * answer ready and then leave every mutation unserved.
  */
 const RUNTIME_WORKER_CALL_COVERAGE: {
   readonly [K in RuntimeWorkerCallKind]: true;
@@ -2177,15 +1618,9 @@ export type RuntimeWorkerCallResponse<K extends RuntimeWorkerCallKind> =
   RuntimeWorkerCallMap[K]["response"];
 
 /**
- * A call as it travels, indexed by kind.
- *
- * Named rather than inlined into the union below, because the name is what
- * makes the union CONSTRUCTIBLE from generic code. A function generic in
- * `K extends RuntimeWorkerCallKind` cannot build `{ kind: K, request: … }` and
- * have TypeScript relate it to a bare distributed union - the literal's type
- * mentions the type parameter, the union does not, and there is no rule that
- * connects them (TS2322). Indexing this map at `K` gives a type that IS
- * related, because `Map[K]` is assignable to `Map[AllKinds]` by construction.
+ * Index the map by K so a generic caller can construct a member assignable
+ * to the union. TypeScript cannot relate a generic literal directly to the
+ * distributed union (TS2322).
  */
 export type RuntimeWorkerCallByKind = {
   readonly [K in RuntimeWorkerCallKind]: {
@@ -2195,26 +1630,14 @@ export type RuntimeWorkerCallByKind = {
 };
 
 /**
- * A call as it travels: the kind and its request, in one clonable value.
- *
- * Distributed over the map's keys so `kind` and `request` stay correlated
- * inside the union - a frame naming `"body/release"` cannot carry
- * `body/demote`'s request.
+ * Index by kind to preserve the link between each kind and its request.
  */
 export type RuntimeWorkerCall = RuntimeWorkerCallByKind[RuntimeWorkerCallKind];
 
 /**
- * Per-kind envelope constructors.
- *
- * One line per call rather than one generic builder, and the repetition is the
- * safety. Inside each arrow `K` is a concrete literal, so TypeScript checks the
- * object against that call's own member of {@link RuntimeWorkerCallByKind} -
- * meaning a constructor that paired `"body/demote"` with the probe's
- * request would not compile. The generic alternative can only be made to
- * compile with an assertion, and an assertion here is the worst possible
- * place for one: the envelope's discriminant is the single point where a
- * request is bound to its kind, so a cast would let a wrong-kind request
- * through exactly the check that exists to stop it.
+ * Use literal kinds in each builder so TypeScript checks the request
+ * against that exact envelope. A cast in a generic builder would bypass
+ * the check where the request first binds to its kind.
  */
 const CALL_BUILDERS: {
   readonly [K in RuntimeWorkerCallKind]: (
@@ -2258,13 +1681,9 @@ export function buildRuntimeWorkerCall<K extends RuntimeWorkerCallKind>(
 }
 
 /**
- * A call's outcome.
- *
- * `Error` does not survive structured clone with its prototype, so a rejection
- * crosses as its name and message and is rebuilt on the other side. Losing the
- * subclass is deliberate: the worker's error types are its own, and a main
- * thread branching on them would be reaching across the boundary this module
- * exists to draw.
+ * Send error names and messages because structured clone cannot preserve
+ * custom exception prototypes reliably. Main must not depend on worker
+ * error subclasses.
  */
 export type BridgeCallResult<TResponse> =
   | { readonly outcome: "ok"; readonly value: TResponse }
@@ -2282,7 +1701,6 @@ export type MainToWorkerFrame =
       readonly call: RuntimeWorkerCall;
     }
   | {
-      /** The main thread ANSWERING the worker's one call. */
       readonly frame: "main-result";
       readonly callId: number;
       readonly result: BridgeCallResult<MainCallResponse<MainCallKind>>;
@@ -2299,10 +1717,7 @@ export type WorkerToMainFrame =
     }
   | {
       /**
-       * The worker ASKING the main thread. Exactly ONE kind - see
-       * {@link MainCallMap}. Its own frame tag rather than reusing `"call"`, so
-       * a reader of either union never has to work out which direction a `call`
-       * frame was travelling.
+       * A distinct tag identifies calls to main without inferring direction.
        */
       readonly frame: "main-call";
       readonly callId: number;
@@ -2310,15 +1725,10 @@ export type WorkerToMainFrame =
     };
 
 /**
- * Narrows a structured-clone payload to a frame this side understands.
- *
- * The discriminants are checked, the payload beneath them is trusted. Both
- * ends are built from this module in one bundle graph, so the failure this
- * guards is skew (a stale worker chunk, a foreign `postMessage` reaching the
- * same port), not a malformed payload - and for skew, the discriminant IS the
- * evidence. A frame that fails the check is dropped rather than thrown on: a
- * throw inside a `message` listener becomes an unhandled error with no route
- * back to whoever is waiting.
+ * Both ends ship together. Check frame tags and envelope shape for stale
+ * chunks or stray messages without validating every nested field. Drop
+ * unrecognized frames because throwing in a message listener leaves an
+ * unhandled error with no route to the waiting caller.
  */
 export function isMainToWorkerFrame(
   value: unknown,
@@ -2401,19 +1811,10 @@ export function isWorkerToMainFrame(
 }
 
 /**
- * Per-call response parsers, keyed by call kind.
- *
- * These exist so the endpoint can hand a caller of `call("body/demote",
- * …)` a value of that call's response type without an assertion anywhere. The
- * pending-call table is keyed by call id and therefore cannot carry each
- * entry's response type; a parser indexed by the kind restores it, and does so
- * by CHECKING rather than by asserting.
- *
- * The check is not ceremony. A worker answering call 7 with call 8's payload
- * is exactly what a stale chunk or a mis-wired handler produces, and without
- * this the wrong-shaped value is handed to the caller as the right type and
- * fails somewhere with no trace back to the boundary. `null` means "not this
- * call's answer", which the endpoint reports as a rejection naming the kind.
+ * The pending table indexes replies by call id. Parse each reply with
+ * the expected kind's parser to recover the type without a cast. A stale
+ * handler can answer with another call's payload. Return null on mismatch
+ * so the endpoint rejects it at the boundary and names the kind.
  */
 export const CALL_RESPONSE_PARSERS: {
   readonly [K in RuntimeWorkerCallKind]: (
@@ -2602,10 +2003,8 @@ export const CALL_RESPONSE_PARSERS: {
     const { accepted, settledBytes, reason } = value;
     if (typeof accepted !== "boolean") return null;
     if (typeof settledBytes !== "number") return null;
-    // NARROWED, not passed through: the reason is a closed set, and a foreign
-    // string reaching a reader that switches on it would be a silent default
-    // rather than a refusal. An unrecognised value is REFUSED here, because a
-    // demote answer whose verdict we cannot read is not one to act on.
+    // Reject unknown reasons here so readers cannot silently default on
+    // a verdict they do not understand.
     if (
       reason !== null &&
       reason !== "not-held" &&
@@ -2733,24 +2132,9 @@ export const CALL_RESPONSE_PARSERS: {
 };
 
 /**
- * Realm-independent `Uint8Array` test.
- *
- * `instanceof` is the obvious spelling and it is wrong here, because it asks
- * "was this built by MY realm's constructor" rather than "is this a byte
- * array". Bytes reaching this parser were built by structured clone, and a
- * structured clone deserializes into the RECEIVING realm - which is this one
- * in a browser, but is not in every environment that runs this code. Under
- * jsdom the clone comes from Node's realm while the module's `Uint8Array`
- * binding is jsdom's, so `instanceof` answers false for a perfectly good
- * payload and the parser rejects a reply it should have accepted.
- *
- * That is not merely a testing inconvenience: it is a validator whose verdict
- * depends on which realm minted the object, and the first thing it did was
- * push a suite into asserting on frame metadata instead of on the bytes the
- * caller receives. `ArrayBuffer.isView` reads an internal slot and the
- * `toStringTag` is the type's own, so both cross realms intact - and together
- * they still reject a `DataView` or an `Int16Array`, which is the whole point
- * of checking.
+ * Under jsdom the cloned bytes can come from Node's realm. instanceof
+ * would reject them against jsdom's constructor. Check the view and type
+ * tag across realms to exclude DataView and Int16Array.
  */
 function isUint8Array(value: unknown): value is Uint8Array {
   return (

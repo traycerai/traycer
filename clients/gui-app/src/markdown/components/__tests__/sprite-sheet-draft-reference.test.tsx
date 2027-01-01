@@ -100,17 +100,11 @@ const pace: {
   additionAnswered: Promise.resolve(),
 };
 
-/** A promise and the call that resolves it. */
-function gate<T>(): {
-  readonly held: Promise<T>;
-  readonly release: (value: T) => void;
-} {
-  let release: (value: T) => void = () => undefined;
-  const held = new Promise<T>((resolve) => {
-    release = resolve;
-  });
+function gate<T>() {
+  const { promise: held, resolve: release } = Promise.withResolvers<T>();
   return { held, release };
 }
+
 vi.mock("@/lib/host/runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host/runtime")>()),
   useHostBinding: () => bound.binding,
@@ -140,9 +134,7 @@ interface Mounted {
   readonly imagesRead: ReadRequest[];
   /** The artifact paths whose file a press asked the task for. */
   readonly filesAsked: string[];
-  /** How many times the environment's sheets have been read. */
   readonly listReads: () => number;
-  /** The task's computer. */
   readonly client: HostClient<HostRpcRegistry>;
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }

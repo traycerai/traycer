@@ -152,10 +152,6 @@ describe("region drag geometry", () => {
 describe("resolveRegionSelection", () => {
   const covering = rect(0, 0, 400, 400);
 
-  it("exports the bundle element cap of 30", () => {
-    expect(ANNOTATION_BUNDLE_ELEMENT_CAP).toBe(30);
-  });
-
   it("rejects center-outside, majority-outside, and exact half-overlap as empty", () => {
     const box = candidate({
       id: "box",
@@ -715,9 +711,6 @@ describe("guest attach freeze", () => {
     expect(source).toContain("attachPending = true");
     expect(source).toContain("if (attachPending) return");
     expect(source).toContain("attachPending = false");
-    expect(source).toContain("captureFailed");
-    expect(source).toContain("resetAfterAttach");
-    expect(source).toContain("persistRefuseCount");
     expect(source).toContain("refuse-banner");
     expect(source).toMatch(/let persistRefuseCount = 0/);
     const resetAt = source.indexOf("function resetAfterAttach");

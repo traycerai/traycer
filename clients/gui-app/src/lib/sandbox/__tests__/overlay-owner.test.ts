@@ -267,8 +267,6 @@ describe("blocked while something needs the reader", () => {
 
     const release = block();
     expect(holder.exit).toHaveBeenCalledTimes(1);
-    // The same app asking again, and any other app, are both refused - as
-    // many times as they ask.
     for (let attempt = 0; attempt < 5; attempt += 1) {
       expect(claimFullscreen(holder)).toBe(false);
       expect(claimFullscreen(makeClaim(null))).toBe(false);

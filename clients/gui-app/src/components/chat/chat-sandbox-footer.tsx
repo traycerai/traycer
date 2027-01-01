@@ -20,8 +20,18 @@ import type {
   ChatSandboxState,
   RestingChatSandbox,
 } from "@/lib/sandboxes/chat-sandbox-state";
+import {
+  useAccountCredits,
+  useSandboxPayerLost,
+} from "@/hooks/sandboxes/use-account-credits";
 import { useSampledNow } from "@/lib/relative-time";
-import { costLine } from "@/lib/sandboxes/sandbox-strings";
+import { sandboxPayerAccount } from "@/lib/sandboxes/sandbox-payer";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
+import {
+  CHANGE_WHO_PAYS,
+  TEAM_NO_LONGER_PAYS,
+  costLine,
+} from "@/lib/sandboxes/sandbox-strings";
 import { requestSandboxPage } from "@/stores/sandboxes/sandbox-page-request-store";
 import {
   sandboxFrozenCause,
@@ -64,9 +74,41 @@ export function ChatSandboxFooter(props: {
         )}
       </div>
     );
-  if (state.sandbox.frozen)
-    return <FrozenSandboxFooter state={state} changeHost={props.changeHost} />;
-  const { sandbox } = state;
+  return (
+    <RestingSandboxFooter
+      state={state}
+      text={props.line.text}
+      typingStarts={props.typingStarts}
+      changeHost={props.changeHost}
+    />
+  );
+}
+
+function RestingSandboxFooter(props: {
+  readonly state: RestingChatSandbox;
+  readonly text: string;
+  readonly typingStarts: boolean;
+  readonly changeHost: ReactNode;
+}): ReactNode {
+  const accountCredits = useAccountCredits(null);
+  const payerLost = useSandboxPayerLost();
+  const { sandbox } = props.state;
+  if (payerLost(sandbox))
+    return (
+      <UnpaidSandboxFooter sandbox={sandbox} changeHost={props.changeHost} />
+    );
+  const credits = accountCredits(
+    props.state.configuration,
+    sandboxPayerAccount(sandbox),
+  );
+  if (sandbox.frozen)
+    return (
+      <FrozenSandboxFooter
+        sandbox={sandbox}
+        credits={credits}
+        changeHost={props.changeHost}
+      />
+    );
   const stopped = sandbox.state === "stopped";
   const wake = stopped
     ? " · starts from a cold boot when you type"
@@ -77,7 +119,7 @@ export function ChatSandboxFooter(props: {
       : ` · ${costLine(
           sandbox.priceMcPerHour.awakeMc,
           sandbox.priceMcPerHour.offer ?? null,
-          state.configuration,
+          credits,
         )}`;
   return (
     <div
@@ -85,7 +127,7 @@ export function ChatSandboxFooter(props: {
       className="flex shrink-0 flex-wrap items-center gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
     >
       <p className="min-w-0 flex-1">
-        {props.line.text}
+        {props.text}
         {props.typingStarts ? wake : ""}
         {price}
       </p>
@@ -124,29 +166,60 @@ function RestingChatActions(props: {
   );
 }
 
-function FrozenSandboxFooter(props: {
-  readonly state: RestingChatSandbox;
+const PERSONAL_CREDITS: StageConfiguration = { kind: "personal" };
+
+/** A resting sandbox whose team stopped paying: only its owner's own change starts it. */
+function UnpaidSandboxFooter(props: {
+  readonly sandbox: RestingChatSandbox["sandbox"];
   readonly changeHost: ReactNode;
 }): ReactNode {
-  const { sandbox, configuration } = props.state;
+  const { sandbox } = props;
+  const removal = sandboxFrozenClock(sandbox.frozenAt);
+  return (
+    <div
+      data-chat-sandbox-footer=""
+      className="flex min-w-0 shrink-0 flex-col items-start gap-2 border-t border-border px-4 py-2 text-ui-sm text-muted-foreground"
+    >
+      <p className="min-w-0 w-full wrap-anywhere font-medium">
+        {hostSandboxStateWord(sandbox.state)}
+      </p>
+      <p className="min-w-0 w-full wrap-anywhere">{TEAM_NO_LONGER_PAYS}</p>
+      {removal === null ? null : (
+        <p className="min-w-0 w-full wrap-anywhere">{removal}</p>
+      )}
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => requestSandboxPage(sandbox.id, null)}
+        >
+          {CHANGE_WHO_PAYS}
+        </Button>
+        {props.changeHost}
+      </div>
+    </div>
+  );
+}
+
+function FrozenSandboxFooter(props: {
+  readonly sandbox: RestingChatSandbox["sandbox"];
+  readonly credits: StageConfiguration | null;
+  readonly changeHost: ReactNode;
+}): ReactNode {
+  const { sandbox, credits } = props;
+  const personal = credits?.kind === "personal";
   const verb = useSandboxVerb(sandbox);
   const operation = useSandboxOperation(sandbox.id);
   const pending = operation?.kind === "pending";
-  const wakeVerb = sandbox.state === "stopped" ? "start" : "resume";
-  const showPending =
-    pending && (operation.verb !== "resume" || wakeVerb === "resume");
   const retryVerb =
-    configuration.kind === "team" &&
+    !personal &&
     operation?.kind === "failed" &&
     (operation.verb === "start" || operation.verb === "resume")
       ? operation.verb
       : null;
-  const billingUrl = useConfigurationBillingUrl(configuration);
+  const billingUrl = useConfigurationBillingUrl(PERSONAL_CREDITS);
   const openLink = useOpenLink();
-  const pageConfiguration = {
-    ...configuration,
-    environmentId: sandbox.environmentId,
-  };
   const removal = sandboxFrozenClock(sandbox.frozenAt);
   return (
     <div
@@ -157,30 +230,13 @@ function FrozenSandboxFooter(props: {
         {hostSandboxStateWord(sandbox.state)} · {HOST_FROZEN_WORD}
       </p>
       <p className="min-w-0 w-full wrap-anywhere">
-        {sandboxFrozenCause(pageConfiguration)}
+        {sandboxFrozenCause(credits)}
       </p>
       {removal === null ? null : (
         <p className="min-w-0 w-full wrap-anywhere">{removal}</p>
       )}
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        {configuration.kind === "team" ? (
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            disabled={pending}
-            onClick={() => verb.mutate(wakeVerb)}
-          >
-            {showPending ? (
-              <AgentSpinningDots
-                className={undefined}
-                testId={undefined}
-                variant={undefined}
-              />
-            ) : null}
-            Resume
-          </Button>
-        ) : (
+        {personal ? (
           <Button
             type="button"
             size="sm"
@@ -189,6 +245,8 @@ function FrozenSandboxFooter(props: {
           >
             Add credits ↗
           </Button>
+        ) : (
+          <FrozenResumeButton sandbox={sandbox} />
         )}
         <RestingChatActions
           sandboxId={sandbox.id}
@@ -198,13 +256,41 @@ function FrozenSandboxFooter(props: {
       <SandboxOperationFailure
         sandboxId={sandbox.id}
         name={sandbox.displayName}
-        configuration={configuration}
+        configuration={credits ?? undefined}
         operation={retryVerb === null ? null : operation}
         busy={pending}
         onDetails={() => requestSandboxPage(sandbox.id, null)}
         onRetry={retryVerb === null ? null : () => verb.mutate(retryVerb)}
       />
     </div>
+  );
+}
+
+function FrozenResumeButton(props: {
+  readonly sandbox: RestingChatSandbox["sandbox"];
+}): ReactNode {
+  const { sandbox } = props;
+  const verb = useSandboxVerb(sandbox);
+  const operation = useSandboxOperation(sandbox.id);
+  const pending = operation?.kind === "pending";
+  const wakeVerb = sandbox.state === "stopped" ? "start" : "resume";
+  return (
+    <Button
+      type="button"
+      size="sm"
+      variant="ghost"
+      disabled={pending}
+      onClick={() => verb.mutate(wakeVerb)}
+    >
+      {pending && (operation.verb !== "resume" || wakeVerb === "resume") ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+      Resume
+    </Button>
   );
 }
 

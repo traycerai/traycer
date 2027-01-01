@@ -75,7 +75,7 @@ export function FileTreeWorkspacePicker(props: FileTreeWorkspacePickerProps) {
       secondaryLabel={triggerSecondaryLabel}
       triggerClassName={undefined}
       triggerTestId="file-tree-workspace-picker-trigger"
-      contentClassName="w-[min(90vw,28rem)] gap-0 p-0"
+      contentClassName="w-[min(90vw,28rem)]"
       contentTestId="file-tree-workspace-picker-popover"
     >
       <WorktreePickerHostSection
@@ -87,8 +87,6 @@ export function FileTreeWorkspacePicker(props: FileTreeWorkspacePickerProps) {
         isError={listQuery.isError}
         rows={rows}
         selectedRow={selectedRow}
-        // Secondary line per row = its full path, preserving the path info
-        // the previous folder-row UI showed.
         secondaryLabel={(row) => row.runningDir}
         onSelect={(row) => {
           props.onSelectPath(row.runningDir);

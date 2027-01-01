@@ -21,7 +21,7 @@ import {
 import {
   getViewportForBounds,
   ReactFlow,
-  useStore,
+  useViewportStore,
   type Edge,
   type NodeChange,
   type NodeMouseHandler,
@@ -41,7 +41,10 @@ import type {
   CanvasLayoutSnapshot,
 } from "@traycer/protocol/persistence/epic/canvas-layout";
 import { canvasNoteQuote } from "@traycer/protocol/comments/canvas-comment-places";
-import type { SandboxSource } from "@/components/sandbox/sandbox-frame";
+import {
+  UNSUPPORTED_BROWSER_NOTICE,
+  type SandboxSource,
+} from "@/components/sandbox/sandbox-frame";
 import type { CollabUser } from "@/editor-core/awareness/derive-collab-user";
 import { getResolvedTheme, subscribeResolvedTheme } from "@/lib/theme-applier";
 import type {
@@ -338,7 +341,6 @@ function useCanvasControlsPlace(
   return phone && readOnly ? "row" : "over-canvas";
 }
 
-/** The pills at the top of a canvas: its pages and tools, and its view. */
 function CanvasFloatingControls(props: {
   readonly readOnly: boolean;
   readonly commenting: boolean;
@@ -426,7 +428,7 @@ function CanvasShownViewport({
 }: {
   readonly onShown: (viewport: Viewport) => void;
 }) {
-  const [x, y, zoom] = useStore((state) => state.transform);
+  const [x, y, zoom] = useViewportStore((state) => state.transform);
   useLayoutEffect(() => {
     onShown({ x, y, zoom });
   }, [x, y, zoom, onShown]);
@@ -447,8 +449,8 @@ function CanvasFlowSize({
 }: {
   readonly onSize: (next: CanvasPaneSize) => void;
 }): null {
-  const width = useStore((state) => state.width);
-  const height = useStore((state) => state.height);
+  const width = useViewportStore((state) => state.width);
+  const height = useViewportStore((state) => state.height);
   const report = useEffectEvent(onSize);
   useLayoutEffect(() => {
     if (!(width > 0 && height > 0)) return;
@@ -459,9 +461,8 @@ function CanvasFlowSize({
 
 /** How long after a reveal a pane resize still refits it. */
 const REVEAL_REFIT_WINDOW_MS = 1000;
-/** How long a reveal glides to its target viewport. */
 const REVEAL_GLIDE_MS = 200;
-const REVEAL_AREA_PADDING = 0.15;
+const REVEAL_AREA_PADDING = "6.52%";
 
 type RevealTarget =
   | {
@@ -475,6 +476,7 @@ type RevealTarget =
     }
   | {
       readonly kind: "point";
+      readonly board?: string;
       readonly x: number;
       readonly y: number;
       readonly zoom: number;
@@ -558,6 +560,7 @@ interface CanvasRevealController {
 function useCanvasReveal({
   flow,
   fallbackSize,
+  setRevealingBoard,
   viewportRef,
   minZoom,
   maxZoom,
@@ -565,6 +568,7 @@ function useCanvasReveal({
 }: {
   readonly flow: ReactFlowInstance<CanvasFlowNode> | null;
   readonly fallbackSize: CanvasPaneSize;
+  readonly setRevealingBoard: (path: string | null) => void;
   readonly viewportRef: { current: Viewport };
   readonly minZoom: number;
   readonly maxZoom: number;
@@ -585,8 +589,9 @@ function useCanvasReveal({
     if (glideFrameRef.current !== null) {
       window.cancelAnimationFrame(glideFrameRef.current);
       glideFrameRef.current = null;
+      setRevealingBoard(null);
     }
-  }, []);
+  }, [setRevealingBoard]);
   const clearWindow = useCallback((): void => {
     if (windowTimerRef.current !== null) {
       window.clearTimeout(windowTimerRef.current);
@@ -618,6 +623,8 @@ function useCanvasReveal({
           : fallbackSizeRef.current;
       if (!(pane.width > 0 && pane.height > 0)) return;
       cancelGlide();
+      if (reveal.kind === "point" && reveal.board !== undefined)
+        setRevealingBoard(reveal.board);
       const from = viewportRef.current;
       const to = revealTargetViewport(reveal, pane, minZoom, maxZoom);
       const startedAt = performance.now();
@@ -625,6 +632,7 @@ function useCanvasReveal({
         const elapsed = performance.now() - startedAt;
         if (elapsed >= REVEAL_GLIDE_MS) {
           glideFrameRef.current = null;
+          setRevealingBoard(null);
           viewportRef.current = to;
           void flow.setViewport(to);
           return;
@@ -641,7 +649,7 @@ function useCanvasReveal({
       };
       glideFrameRef.current = window.requestAnimationFrame(step);
     },
-    [flow, viewportRef, minZoom, maxZoom, cancelGlide],
+    [flow, viewportRef, minZoom, maxZoom, cancelGlide, setRevealingBoard],
   );
 
   const start = useCallback(
@@ -679,9 +687,18 @@ function useCanvasReveal({
  * provider for.
  */
 export function CanvasArtifactEditor(props: CanvasArtifactEditorProps) {
+  // A fact about the browser, so any one board's report speaks for them all.
+  const [unsupported, setUnsupported] = useState(false);
+  // One sentence for the whole tile: no board will draw, so no control works.
+  if (unsupported)
+    return (
+      <div className="p-4 text-muted-foreground">
+        {UNSUPPORTED_BROWSER_NOTICE}
+      </div>
+    );
   return (
     <ArtifactExpansion title="Canvas" commentsInline>
-      <CanvasEditorSurface {...props} />
+      <CanvasEditorSurface {...props} onUnsupported={setUnsupported} />
     </ArtifactExpansion>
   );
 }
@@ -843,6 +860,7 @@ function buildBoardFlowNode(input: {
   readonly editingDisabled: boolean;
   readonly hidden: boolean;
   readonly live: boolean;
+  readonly readMode: "visible" | "preload" | "paused";
   readonly play: boolean;
 }): CanvasFlowNode {
   const frame = boardFrame(input.board);
@@ -865,6 +883,7 @@ function buildBoardFlowNode(input: {
       board: input.board,
       note: null,
       live: input.live,
+      readMode: input.readMode,
       play: input.play,
     },
   };
@@ -983,7 +1002,10 @@ function CanvasEditorSurface({
   boardByteLengths,
   viewOnly,
   onAddError,
-}: CanvasArtifactEditorProps) {
+  onUnsupported,
+}: CanvasArtifactEditorProps & {
+  readonly onUnsupported: (unsupported: boolean) => void;
+}) {
   const state = useCanvasLayoutState(store);
   const readOnly = viewOnly === true || state.readOnly;
   const activeStore = useRef<CanvasLayoutStorePort | null>(null);
@@ -1120,6 +1142,13 @@ function CanvasEditorSurface({
     () => canvasDrawnItems(snapshot, boardFiles),
     [snapshot, boardFiles],
   );
+  const presentationSnapshot = useMemo(() => {
+    if (boardFiles === null) return snapshot;
+    const boards = Object.fromEntries(
+      Object.entries(snapshot.boards).filter(([path]) => boardFiles.has(path)),
+    );
+    return { ...snapshot, boards };
+  }, [snapshot, boardFiles]);
   const {
     presentation,
     activeFullscreen,
@@ -1129,12 +1158,14 @@ function CanvasEditorSurface({
     sizing,
     setSizing,
     rememberBoard,
+    setRevealingBoard,
     liveBoards,
+    activeBoards,
     onBoardStatus,
     renderedBoards,
     shownViewport,
   } = useCanvasPresentation({
-    snapshot,
+    snapshot: presentationSnapshot,
     items,
     boardByteLengths,
     liveSlotBudget,
@@ -1229,6 +1260,7 @@ function CanvasEditorSurface({
             editingDisabled,
             hidden: isBoardNodeHidden(path, activeFullscreen, items.boards),
             live: liveBoards.has(path),
+            readMode: activeBoards.get(path) ?? "paused",
             play: playingBoard === path,
           },
           buildBoardFlowNode,
@@ -1261,13 +1293,14 @@ function CanvasEditorSurface({
       remoteBoardDrags,
       placedNotes,
       liveBoards,
+      activeBoards,
       editingDisabled,
       playingBoard,
       activeFullscreen,
     ],
   );
   const changeNodes = useCallback(
-    (changes: NodeChange<CanvasFlowNode>[]): void => {
+    (changes: Iterable<NodeChange<CanvasFlowNode>>): void => {
       // A playing board is being tried out, not edited: the press the focus
       // relay replays on its frame when Play gives it the keyboard, or a click
       // inside it, must not select it, or the first Escape would only clear
@@ -1324,6 +1357,7 @@ function CanvasEditorSurface({
   } = useCanvasReveal({
     flow,
     fallbackSize: size,
+    setRevealingBoard,
     viewportRef,
     minZoom: presentation.minZoom,
     maxZoom: presentation.maxZoom,
@@ -1418,7 +1452,8 @@ function CanvasEditorSurface({
       // A move on the current page glides so the eye can follow it. Between
       // pages it jumps: another page's boards are shown, so a glide would have
       // nothing to follow.
-      if (boardPage === page) startReveal({ kind: "point", x, y, zoom });
+      if (boardPage === page)
+        startReveal({ kind: "point", board: path, x, y, zoom });
       else void flow?.setCenter(x, y, { zoom });
     },
     [
@@ -1475,7 +1510,6 @@ function CanvasEditorSurface({
       cancelWheelSettlement();
       const current = viewportRef.current;
       pageViews.moveTo(pageId, current);
-      // A page switch stops play, here as everywhere.
       if (pageId !== page) stopPlay();
       // The pins of a board being tried out wait for comment mode, and someone
       // who asked to see a comment on it is no longer trying it out.
@@ -1561,7 +1595,6 @@ function CanvasEditorSurface({
       const board = snapshot.boards[path];
       rememberBoard(path);
       const boardPage = canvasItemPage(snapshot.pages, board);
-      // A page switch stops play, here as everywhere.
       if (boardPage !== page) stopPlay();
       if (activeFullscreen !== null) {
         // For when full view closes: the board is on the canvas then too.
@@ -1833,6 +1866,7 @@ function CanvasEditorSurface({
           if (iframe !== undefined && keyboardIsFree(surfaceRef.current))
             focusBoardFrame(iframe);
         }
+        if (status === "unsupported") onUnsupported(true);
         onBoardStatus(path, status);
         frameEvents?.onStatus(path, status);
       },
@@ -1880,6 +1914,7 @@ function CanvasEditorSurface({
     [
       frameEvents,
       onBoardStatus,
+      onUnsupported,
       readOnly,
       ignoresPresses,
       onAddError,
@@ -2276,7 +2311,7 @@ function CanvasEditorSurface({
             {frameEvents?.renderTextUndo?.(store)}
             <CanvasFullscreen
               path={activeFullscreen}
-              snapshot={snapshot}
+              snapshot={presentationSnapshot}
               errors={pageErrors}
               events={boardEvents}
               viewOnly={readOnly}
@@ -2351,7 +2386,7 @@ function CanvasEditorSurface({
                     viewport={shownViewport}
                     minZoom={presentation.minZoom}
                     maxZoom={presentation.maxZoom}
-                    colorMode={theme}
+                    forceColorMode={theme}
                     proOptions={PRO_OPTIONS}
                     noDragClassName="touch-auto"
                     noPanClassName="canvas-nopan"

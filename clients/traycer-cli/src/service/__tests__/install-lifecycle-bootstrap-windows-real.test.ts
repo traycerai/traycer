@@ -12,23 +12,14 @@ vi.mock("../home-binding", async (importOriginal) => {
     ...actual,
     OS_HOME_PROBE: {
       ...actual.OS_HOME_PROBE,
-      accountHome: () => os.homedir(),
+      accountHome: () => os.homedir(), // home-use homedir fixture service account probe
     },
   };
 });
 
-// Test 31b's bootstrap half (T08 ruling 11), where finding 4 lived: the
-// lifecycle's `not-installed` branch with a bootstrap (`host install`, and
-// ensure's register, on a machine read as not installed) registers through
-// the REAL Windows controller's `install`, on a fake process runner. The
-// caller's task appears, disabled by its owner, before the create's own
-// read. The write must carry Enabled=false, make no `/Run`, and the
-// lifecycle must end with the typed kept-disabled warning - the report that
-// crosses the controller -> lifecycle seam, which this branch once dropped.
-// `install-lifecycle.test.ts` 49a pins the same seam from the lifecycle side
-// with a controller that only reports; this drives the report's real source.
-// (`host apply` never reaches this branch: with no bootstrap it leaves an
-// unregistered service alone.)
+// Exercise the kept-disabled warning through the real Windows controller
+// with a fake runner. install-lifecycle.test.ts stubs the controller report.
+// Without a bootstrap, `host apply` leaves unregistered services alone.
 
 const TEST_HOME = mkdtempSync(join(tmpdir(), "traycer-bootstrap-31b-"));
 const TEST_CLI_PATH = join(TEST_HOME, "production", "bin", "traycer.exe");

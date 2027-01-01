@@ -27,15 +27,9 @@ import { landingDraftOwnSurfaceKey } from "@/stores/host/surface-host-selection-
 import { LandingComposer } from "@/components/home/composer/landing-composer";
 
 /**
- * The landing composer must hand its actions the FROZEN
- * submit target, not the mutable read one.
- *
- * `useComposerPlacement` freezing the client is worthless if the composer
- * passes the other target - and that swap is a one-word edit with no type
- * error, because both fields are `LandingPlacementTarget`. Nothing else in the
- * suite notices it: every single-RPC path behaves identically, and only a
- * derivation move between two awaits of the terminal chain tells them apart.
- * So the wiring itself is what gets pinned here.
+ * Both targets have the same type. A host change between awaits can
+ * expose a submit wired to the mutable read target. Check the frozen
+ * target directly.
  */
 
 const DIRTY_CONTENT: JsonContent = {
@@ -77,16 +71,9 @@ const PREVIOUS_HOST_SLOT: WorktreeStagingKey = {
   draftId: null,
 };
 
-// The composer's mutable READ target, for the §54-notice suite below: the
-// `useComposerPlacement` mock reads this on every call, so mutating it and
-// forcing a re-render is how a test presents a DIFFERENT resolved host to an
-// already-mounted composer. A plain top-level `let` (not `vi.hoisted`, unlike
-// `testState`) because it is assigned from `READ_TARGET`, itself a `const`
-// declared below the imports - referencing it from a `vi.hoisted` factory
-// (which runs hoisted above every other module-level statement) would hit the
-// TDZ. Safe here because `vi.mock` factories are only ever CALLED lazily, at
-// the point React first invokes the mocked hook - long after this module's
-// top-level code, including this assignment, has finished running.
+// Change this read target and rerender to move the mounted composer. A hoisted
+// initializer would access READ_TARGET before its declaration. The hook reads
+// it at render time.
 let landingTarget: LandingPlacementTarget = READ_TARGET;
 
 const testState = vi.hoisted(() => ({
@@ -97,37 +84,28 @@ const testState = vi.hoisted(() => ({
   ingesting: false,
   createPending: false,
   pasteDisabled: false,
-  /** The `pathsReachTarget` the composer handed `useLandingComposerPaste`. */
   pastePathsReachTarget: null as boolean | null,
   resolvingPaths: false,
   runPendingImageJob: null as
     | ((job: (signal: AbortSignal) => Promise<void>) => void)
     | null,
-  /** The target `useLandingComposerActions` was actually constructed with. */
   actionsTarget: null as { readonly hostLabel: string } | null,
   /** The host picked on the Start page, or `null` while the rule answers. */
   pickedHostId: null as string | null,
-  /** The hosts the directory has a row for. */
   listedHostIds: new Set<string>(),
-  // `pin.isPinned` varies INDEPENDENTLY of `followsEffective` - a deposed pin
-  // is the case where both are `true` at once (the pin survives death;
-  // `honoredSelection` going null is what makes it follow). Fixed `true` by
-  // default so the deposed-pin arm below is the realistic shape, not a case
-  // `isPinned` would never actually take.
+  // A lost host can leave the pin's stored selection intact while
+  // `honoredSelection` is null. `isPinned` and `followsEffective` can
+  // then both be true.
   composerIsPinned: true,
   namedDraftHostId: null as string | null,
   poolUnavailable: false,
   poolAvailabilityReads: [] as Array<string | null>,
   placementInputs: [] as Array<string | null>,
   /**
-   * The placement refusal `useLandingComposerActions().submit` hands back - `null`
-   * for a create that goes through, `{message}` for a submit-time refusal.
-   * Real refusal DERIVATION (`resolveLandingPlacement`) has its own unit
-   * suite; this file only needs to pin that the composer's `hostNotice` slot
-   * reacts correctly to whatever `actions.submit` returns.
+   * Stub the submit result to test the notice independently of placement
+   * refusal derivation. Null means admission.
    */
   submitRefusal: null as { readonly message: string } | null,
-  /** Every argument object `LandingComposer` handed `useComposerPickerItems`. */
   pickerCalls: [] as Array<{
     readonly harnessId: string;
     readonly profileId: string | null;
@@ -145,6 +123,9 @@ const testState = vi.hoisted(() => ({
   } | null,
 }));
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   const { hostOptionsFixture } =
     await import("@/components/settings/host-scope/host-scope-fixture");
@@ -152,8 +133,6 @@ vi.mock("@/components/settings/host-scope/use-host-options", async () => {
   return { useHostOptions: () => options };
 });
 
-// The G4 toast, mocked so these tests assert the composer's decision to fire
-// it (and with what label) rather than sonner's internals.
 const toastMocks = vi.hoisted(() => ({
   toastRepointedStagingReset: vi.fn<(hostLabel: string) => void>(),
 }));
@@ -170,15 +149,11 @@ vi.mock("@/components/home/composer/composer-body", async () => {
       testState.installEditor = () => {
         props.editorRef.current = editorHandle();
       };
-      // Drives `handleDocumentChange` so a §54-notice test can make
-      // `hasSubmittableContent` true without a real editor mount - the same
-      // seam `landing-composer-submit-gate.test.tsx` uses.
+      // Make content submittable without mounting an editor.
       testState.snapshot = () => {
         props.onDocumentChange(DIRTY_CONTENT, { from: 1, to: 1 });
       };
-      // Renders `topBanner` for real (unlike every other prop here) so the
-      // G4 tests below can assert on `ComposerHostNotice`'s actual DOM output
-      // instead of reaching into component-internal state.
+      // Render the actual notice so assertions can use its DOM.
       return React.createElement("div", null, props.topBanner);
     },
   };
@@ -196,9 +171,6 @@ vi.mock("@/hooks/host/use-composer-placement", () => ({
         isPinned: testState.composerIsPinned,
         latchOnFirstUse: () => undefined,
       },
-      // Read fresh on every call (not captured once) so a test can mutate
-      // `landingTarget` and force a re-render to present a different resolved
-      // host to an already-mounted composer - see the §54-notice suite below.
       target: landingTarget,
       submitTarget: SUBMIT_TARGET,
       hostLabelFor: () => "Studio Mac",
@@ -247,9 +219,7 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     setDraftAccountFollowsDefault: vi.fn(),
     seedUnseededDraft: vi.fn(() => false),
     createDraft: vi.fn(() => "draft-for-test"),
-    // handleSnapshot's unbound-create branch now calls createDraftWithId
-    // (reusing a pre-minted pendingCreateId when present) rather than
-    // createDraft directly.
+    // Unbound edits can reuse the pending draft id.
     createDraftWithId: vi.fn(() => "draft-for-test"),
     restoreDraftWorkspaceForHost: vi.fn(),
     settleDraftPlacement: vi.fn(),
@@ -265,7 +235,6 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     useLandingDraftStore,
     useLandingSiblingPending: () => false,
     landingSiblingPending: () => false,
-    // No draft in this suite was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
     // Off desktop no draft holds an account-scoped run selection.
     useLandingDraftRunSelection: () => null,
@@ -276,10 +245,8 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   const state = {
     globalLastRunSettings: null,
     setGlobalRunSettings: vi.fn(),
-    // The imperative draft-mint path (`handleDocumentChange`) reads this
-    // directly off `getState()`, not through the selector hook below - the
-    // §54-notice suite exercises that path (it types content), which
-    // `landing-composer-submit-gate.test.tsx` already required this for.
+    // Off desktop, draft creation can read the store snapshot through
+    // selectHostRunSettings when no current pick supplies settings.
     getGlobalRunSettings: () => null,
   };
   const selectGlobalLastRunSettings = () => null;
@@ -290,6 +257,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   return {
     useComposerRunSettingsStore,
     selectGlobalLastRunSettings,
+    selectLastRunSettingsBeforeAccountPick: selectGlobalLastRunSettings,
     selectHostRunSettings: () => null,
   };
 });
@@ -445,7 +413,6 @@ vi.mock("@/providers/use-runner-host", () => ({
   }),
 }));
 
-/** This renderer's own host id, which the composer compares its placement host with. */
 const localHost = vi.hoisted(() => ({ id: null as string | null }));
 vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
   useReactiveLocalHostId: () => localHost.id,
@@ -464,8 +431,7 @@ vi.mock("@/hooks/composer/use-landing-composer-paste", async (importActual) => {
     }) => {
       testState.pasteDisabled = params.disabled;
       testState.pastePathsReachTarget = params.pathsReachTarget;
-      // Mirror runPendingImageJob → isIngestingImages so submit gating covers
-      // the in-place paste path (not the deleted attach-at-anchor path).
+      // Mirror pending image jobs so in-place paste gates submission.
       const runPendingImageJob = (
         job: (signal: AbortSignal) => Promise<void>,
       ) => {
@@ -532,10 +498,7 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useLandingRunWorkingDirectory: () => null,
 }));
 vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
-  // Same treatment as `use-composer-dictation` above: a host-backed readiness
-  // hook stubbed to its "nothing to report" answer so these gate tests stay
-  // about the gate they name. `blocked: false` is also the hook's real
-  // fail-open answer before `providers.list` resolves.
+  // Use the gate's fail-open state while `providers.list` is pending.
   useProviderPackGateForClient: () => ({
     blocked: false,
     hint: null,
@@ -603,10 +566,8 @@ vi.mock("@/hooks/providers/use-refresh-providers-list-on-turn", () => ({
   useRefreshProvidersListOnTurn: () => undefined,
 }));
 
-// `useDraftAuthorityControl` no longer claims anything (the fork rule is a
-// synchronous local re-key, no host RPC) - the Query client here is kept
-// for the other host-RPC hooks `LandingComposer` still uses. Shadows RTL's
-// `render` so each case below keeps reading as a plain render.
+// The local draft fork needs no RPC, but other composer hooks still need a
+// Query client.
 function render(ui: ReactElement): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -671,6 +632,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -766,7 +728,6 @@ describe("landing composer forwards the selected toolbar profile to the picker h
       harnessId: "claude",
       profileId: "profile-a",
     });
-    // A render that forwarded no profile (or null) must not have happened.
     expect(
       testState.pickerCalls.every((call) => call.profileId === "profile-a"),
     ).toBe(true);
@@ -977,12 +938,8 @@ describe("landing composer tells its draft where it is", () => {
   });
 });
 
-// A placement refusal names the placement it refused, so ANY
-// change of the RESOLVED host retires it - a derivation move, or the picker
-// writing a new pin. Real refusal DERIVATION has its own unit suite
-// (`resolveLandingPlacement`); this only pins that the composer's own
-// `hostNotice` slot reacts to a resolved-host change, whatever produced the
-// refusal it is currently showing.
+// A refusal names the placement it rejected, so any resolved host change
+// retires it, whether caused by automatic placement or a new pin.
 describe("landing composer clears a refused §54 notice on host change", () => {
   it("clears the notice once the resolved host moves, even to a placement that is itself usable", () => {
     landingTarget = {
@@ -1021,9 +978,6 @@ describe("landing composer clears a refused §54 notice on host change", () => {
       "Build Box is not reachable.",
     );
 
-    // The resolved host moves to a DIFFERENT, itself-usable placement - the
-    // point is that the notice clears on the move alone, not on whether the
-    // new placement would also refuse.
     landingTarget = {
       resolvedHostId: "host-c",
       client: null,
@@ -1046,12 +1000,8 @@ describe("landing composer clears a refused §54 notice on host change", () => {
   });
 
   it("P2 FIX - does not resurrect it on the way back: a sticky pin's A -> B -> A round trip leaves the refusal retired", () => {
-    // A pin is a preference, not a binding: a surface whose pinned host dies
-    // auto-follows and RETURNS when the host is usable again, so A -> B -> A
-    // is an ordinary Tuesday rather than a corner case. Holding the refusal
-    // beside the host it was raised for and rendering it whenever they match
-    // would make that return re-open a stale alert with no submit in between -
-    // hiding the notice instead of retiring it.
+    // A sticky pin can return to the original host after failover. Merely
+    // hiding the refusal while away would revive it without another submit.
     landingTarget = {
       resolvedHostId: "host-b",
       client: null,
@@ -1104,13 +1054,9 @@ describe("landing composer clears a refused §54 notice on host change", () => {
       });
     };
 
-    // The pinned host goes away and the surface follows `effective`...
     resolveTo("host-c", "Home Mac");
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
 
-    // ...and then comes back, which is what the pin's stickiness is FOR. The
-    // refusal was retired on the first move, so there is nothing left to
-    // resurrect.
     resolveTo("host-b", "Build Box");
     expect(screen.queryByTestId("composer-host-notice")).toBeNull();
   });

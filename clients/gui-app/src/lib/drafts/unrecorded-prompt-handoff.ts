@@ -4,18 +4,14 @@
  *
  * ## Why retention was not enough
  *
- * The first answer to "a recovering chat must not be disposed" was to hold the
- * session: `holdsUnrecordedPrompt` refuses warm eviction and defers the idle
- * clock. That is necessary and it is not sufficient, because **every hold in
- * this registry is bounded**. The idle deferral caps at
+ * `holdsUnrecordedPrompt` prevents warm eviction and defers the idle clock.
+ * Every hold is bounded. The idle deferral caps at
  * `MAX_ACTIVE_CHAT_IDLE_DEFER_MS` - one hour - measured from the moment the
  * session went lease-free, and at that boundary the shared registry disposes
  * whatever `hasActiveWork` says. An unread hand-back going unread for an hour
  * is not an exotic case; it is a user who opened another tab.
  *
- * Raising the cap would not fix it either, and this phrasing is the
- * right one to keep: **a longer timer is not a handoff.** Something has to take
- * ownership of the text before the session goes.
+ * A longer timer still requires a handoff before disposal.
  *
  * ## Why a closed start-page draft
  *
@@ -25,10 +21,6 @@
  * start-page draft is the put-away shape of exactly that - it is a row in the
  * list and nothing is mounted on it. Inventing a second place would mean
  * inventing a second UI for finding it.
- *
- * This module used to write the prompt stash, which was the same argument
- * against a different plane; the stash is gone and the drafts control took its
- * place, so the handoff follows it.
  *
  * ## Why this goes through `importImagesIntoLanding`
  *
@@ -62,9 +54,8 @@
  *
  * The caller passes `reason` ALREADY account-qualified - the full
  * `deadSendAccountClauses` text, naming every staged entry, its branch and
- * whether it still exists. An earlier version took a single `workspacePath`
- * and silently dropped an import worktree's ref, its branch, and every folder
- * after the first.
+ * whether it still exists. A single path loses worktree refs, branches and
+ * additional folders.
  */
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -309,7 +300,7 @@ export async function buildUnrecordedPromptHandoff(args: {
           droppedImages: raced.droppedInline,
           droppedImageCause: raced.droppedInline > 0 ? "unsupported" : null,
           // The sidecar is dropped unconditionally: a landing draft has no
-          // annotation sidecar to carry it in (M02). A record's comment, the
+          // annotation sidecar to carry it in. A record's comment, the
           // page it was taken on and which elements were marked are none of
           // them in the document text, and a draft that looks complete is how
           // the user finds that out far too late, if at all - so the count is
@@ -339,9 +330,8 @@ export async function buildUnrecordedPromptHandoff(args: {
  * Materialize every image the prompt carries into this window's landing
  * partition, and answer content that names only landing hashes.
  *
- * Two kinds arrive here and only one of them used to be handled. A HASHED node
- * names bytes the resolver can fetch. An INLINE node carries its bytes in
- * `attrs.b64content` and no resolver is ever consulted for it - and both
+ * A hashed node names bytes the resolver can fetch. An inline node carries
+ * its bytes in `attrs.b64content` and skips the resolver. Both
  * landing persistence seams (`partialize` and the desktop per-window
  * projection) STRIP such a node, because ordinarily it is a paste whose
  * background rewrite has not landed yet. A closed handoff draft has no mounted
@@ -464,13 +454,9 @@ async function materializeInlineImages(
 /**
  * The same handoff with every image REMOVED - inline and hash alike.
  *
- * Separate and explicit, because the previous shape induced this path by
- * passing a resolver that returns `null` and relying on the import to fail.
- * That does not work for an INLINE image: its bytes ride in `attrs.b64content`
- * and no resolver is consulted for it at all, so the import succeeds with the
- * bytes still in the document and a capacity refusal repeats forever - losing
- * the words to protect a picture, which is the one trade this module exists to
- * refuse. Stripping is a decision, so it is expressed as one.
+ * Returning `null` from a resolver cannot drop an inline image because its
+ * bytes are in `attrs.b64content`. Strip it explicitly or capacity refusals
+ * can repeat until the text is lost too.
  */
 export interface TextOnlyPromptHandoffInput {
   readonly recovery?: PromptHandoffRecovery;

@@ -9,7 +9,7 @@ import {
   resetTabsStoreForTest,
   seedActiveEpicTabInTabsStore,
 } from "@/stores/tabs/test-support/tabs-store-fixtures";
-import { useContext, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -65,7 +65,14 @@ import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-a
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useCanvasSelectionStore } from "../canvas-selection-store";
-import { textSelection } from "./canvas-edit-test-support";
+import {
+  canvasElement,
+  disposeBridges,
+  realBridge,
+  textSelection,
+} from "./canvas-edit-test-support";
+import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type { CanvasFrameEvents } from "../canvas-frame";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import {
   activateTile,
@@ -87,6 +94,12 @@ const artifact = {
 const projections = {
   available: true,
   layout: null as RecordsCanvasLayoutStore | null,
+};
+const epicHandle = {
+  store: createStore(() => ({
+    chats: {},
+    artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
+  })),
 };
 vi.mock("@/lib/epic-selectors", async (original) => ({
   ...(await original<typeof import("@/lib/epic-selectors")>()),
@@ -131,12 +144,7 @@ vi.mock("@/providers/use-open-epic-handle", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/providers/use-open-epic-handle")
   >()),
-  useOpenEpicHandle: () => ({
-    store: createStore(() => ({
-      chats: {},
-      artifacts: { byId: { [ARTIFACT_ID]: artifact }, allIds: [ARTIFACT_ID] },
-    })),
-  }),
+  useOpenEpicHandle: () => epicHandle,
 }));
 vi.mock("@/hooks/ui/use-coarse-pointer", () => ({
   useCoarsePointer: () => false,
@@ -166,8 +174,14 @@ function emptyCanvas() {
   });
 }
 
+/** What the provider last gave the editor, for what a board's page tells it. */
+const editorEvents: { current: CanvasFrameEvents | null } = { current: null };
+
 function EditorInProvider() {
   const events = useContext(CanvasFrameEventsContext);
+  useEffect(() => {
+    editorEvents.current = events;
+  }, [events]);
   const [layout] = useState(() => projections.layout ?? emptyCanvas());
   // The editor renders the provider's draft box itself.
   return (
@@ -456,7 +470,6 @@ describe("a comment on an item drawn on the canvas", () => {
     fireEvent.click(drawnItem("box"), { clientX: 40, clientY: 30 });
     typeIntoEditor(composerEditorAt(0), "about the box");
     const first = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
-    // The item is rewritten between the two clicks.
     act(() => layout.updateNote("box", { text: "Start here" }, false));
 
     fireEvent.click(drawnItem("box"), { clientX: 90, clientY: 70 });
@@ -482,7 +495,6 @@ describe("a comment on an item drawn on the canvas", () => {
     expect(useAnchoredDraftStore.getState().byEpicId["epic-1"]).toEqual(kept);
   });
 
-  /** The drawn items that have an outline on them. */
   function outlinedItems(): (string | null | undefined)[] {
     return Array.from(
       document.querySelectorAll("[data-canvas-selection-outline]"),
@@ -1006,7 +1018,10 @@ describe("a comment on an item drawn on the canvas", () => {
 describe("Escape with a board playing and an element of the canvas picked", () => {
   const BOARD = "boards/home.html";
 
-  afterEach(() => useCanvasSelectionStore.getState().clear());
+  afterEach(() => {
+    disposeBridges();
+    useCanvasSelectionStore.getState().clear();
+  });
 
   /** An element picked by the view `by`, or by none, as an opened comment's is. */
   function pickElement(by: symbol | null): void {
@@ -1053,6 +1068,66 @@ describe("Escape with a board playing and an element of the canvas picked", () =
       ).toBe(stops);
     },
   );
+
+  // Which page a press was on is what says whether its pick is on show, not
+  // which page the element selected before it is on. A press in the app selects
+  // the board too, and a selected board keeps the key off the board playing by
+  // itself, so the page's part is played here with no board selected.
+  it("ends at Escape a pick its page has not answered, and leaves the board playing, with an element of another page selected", async () => {
+    const other = "boards/other.html";
+    const details = "boards/details.html";
+    projections.layout = storeFromFixture({
+      pages: [
+        { id: "page-1", name: "Flow" },
+        { id: "page-2", name: "Details" },
+      ],
+      boards: {
+        [BOARD]: { x: 0, y: 0, w: 400, h: 300, title: "Home" },
+        [other]: { x: 500, y: 0, w: 400, h: 300, title: "Other" },
+        [details]: { x: 0, y: 0, w: 400, h: 300, page: "page-2" },
+      },
+      notes: {},
+      order: [BOARD, other, details],
+    });
+    render(tree("canvas-tile"));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Play Home on canvas" }),
+    );
+    act(() =>
+      useCanvasSelectionStore.getState().select({
+        ...textSelection(null, {}),
+        artifactId: ARTIFACT_ID,
+        boardPath: details,
+      }),
+    );
+    const events = editorEvents.current;
+    if (events === null) throw new Error("the editor was given no events");
+    const bridge = realBridge();
+    const answer = Promise.withResolvers<CanvasElement | null>();
+    vi.spyOn(bridge, "hitTest").mockReturnValue(answer.promise);
+    act(() => {
+      events.onBridge(other, bridge);
+      events.onServedSource?.(other, "sha-served");
+      events.onEditPointer(other, { x: 5, y: 5 });
+    });
+    expect(useCanvasSelectionStore.getState().pendingPick?.boardPath).toBe(
+      other,
+    );
+
+    fireEvent.keyDown(screen.getByLabelText("Canvas"), {
+      key: "Escape",
+      code: "Escape",
+    });
+    await act(async () => {
+      answer.resolve(canvasElement({}));
+      await answer.promise;
+    });
+
+    expect(
+      screen.queryByRole("button", { name: "Stop Home (Escape)" }),
+    ).not.toBeNull();
+    expect(useCanvasSelectionStore.getState().selection).toBeNull();
+  });
 });
 
 describe("a click in comment mode while a zoom is under way", () => {

@@ -1,3 +1,19 @@
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import {
+  createLegacyChatSessionHarness,
+  emitLegacySnapshot,
+} from "@/stores/chats/__tests__/chat-session-test-support";
+import {
+  disposeAllChatSessions,
+  getChatSessionRegistry,
+} from "@/lib/registries/chat-session-registry";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  sharedUser,
+  legacyUser,
+  trialLine,
+} from "@/lib/auth/__tests__/credit-left-fixture";
 import type { ProviderRateLimits as ProviderRateLimitSnapshot } from "@traycer/protocol/host";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -14,6 +30,10 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import {
+  recordNegotiatedHostManifest,
+  resetNegotiatedManifests,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   act,
   cleanup,
@@ -203,6 +223,10 @@ const segmentsState = vi.hoisted<{ cluster: StatusBarRateLimitCluster }>(
     cluster: { kind: "hidden" },
   }),
 );
+vi.mock("@/hooks/auth/use-refresh-credits-at-change", () => ({
+  useRefreshCreditsAtChange: () => {},
+}));
+
 vi.mock("@/hooks/rate-limits/use-status-bar-rate-limit-segments", () => ({
   useStatusBarRateLimitSegments: () => ({
     cluster: segmentsState.cluster,
@@ -433,11 +457,7 @@ function setViewportWidth(width: number): void {
   });
 }
 
-/**
- * One host, followed. The picker row only appears when there is a choice to
- * make, so this is the scope under which every assertion in this suite about
- * the rail/detail layout is the same one it made before the picker existed.
- */
+/** Follow one host so no picker row affects the layout. */
 const SINGLE_HOST_SCOPE = hostScopeFixture({});
 
 function resultKey(providerId: string, profileId: string | null): string {
@@ -459,11 +479,8 @@ function toggleStatusBarProvider(providerId: RateLimitProviderId): void {
 }
 
 /**
- * Both readings, because the strip stays on screen for either one of them
- * (L-156). The eye's own gate is no longer whether this physical STRIP is
- * drawn - see `setUsageLimitsShown` below - but moving a reading off the
- * strip entirely (`"header"`) is still exercised by the placement tests, so
- * this stays.
+ * Move both readings together because either can keep the strip visible.
+ * Eye visibility follows usageLimits across placements.
  */
 function setStatusBarPlacement(usageHost: "status-bar" | "header"): void {
   useLayoutStore.getState().setArrangement({
@@ -1159,7 +1176,12 @@ beforeEach(() => {
     lastProfileByHarness: {},
   };
   mocks.authUser = coldAuthUser();
+  useComposerHarnessMemoryStore.getState().resetForTests();
   useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+  // A computer whose Traycer chats name no account.
+  recordNegotiatedHostManifest("host-1", {
+    "providers.list": { major: 10, minor: 25 },
+  });
   useRateLimitPopoverStore.setState({
     activeTab: "overview",
     size: null,
@@ -1182,6 +1204,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetNegotiatedManifests();
   setMobileApp(false);
   setViewportWidth(DESKTOP_VIEWPORT_WIDTH);
   useDesktopDialogStore.setState({
@@ -1806,7 +1829,6 @@ describe("<RateLimitPopover /> rail", () => {
     expect(screen.getByText("Default Claude")).toBeTruthy();
     expect(screen.getByText("Work")).toBeTruthy();
     expect(screen.getByText("Personal")).toBeTruthy();
-    // The `Active` badge went with the focused-chat rule it described.
     expect(screen.queryByText("Active")).toBeNull();
     // Nothing checked: each provider's last-used account is the one the strip
     // draws, and its card carries the accent - with the eye OFF, since
@@ -1825,8 +1847,6 @@ describe("<RateLimitPopover /> rail", () => {
     expect(eyes.map((element) => element.getAttribute("aria-pressed"))).toEqual(
       ["false", "false", "false", "false"],
     );
-    // The labelled `Status bar` switch the eye replaced is gone, and the
-    // enable switch is the only switch left on a card.
     expect(
       screen.queryByTestId("rate-limit-profile-status-bar-switch"),
     ).toBeNull();
@@ -2002,15 +2022,9 @@ describe("<RateLimitPopover /> rail", () => {
     ).toBeTruthy();
   });
 
-  // The eye governs a segment wherever the reading currently draws - the
-  // status bar, the tab strip, or the phone header - every
-  // placement reads through the same selector. What used to gate the eye on
-  // "is the physical status-bar strip on screen" (`useStatusBarShown`) now
-  // gates it on the usageLimits region's own Shown
-  // (`useRegionShown("usageLimits")`, `ProfileRateLimitProviderBlock`'s
-  // `readingShown`): with no reading anywhere there is no segment for the
-  // highlight to point at and none for the eye to govern, so both go until it
-  // returns - and neither cares which placement it returns to.
+  // The eye and highlight follow the usageLimits region across placements.
+  // Hide both when no reading is visible because there is no segment to
+  // point to or control.
   describe("while the reading is hidden", () => {
     function expectNoEyeAndNoHighlight(): void {
       expect(
@@ -2081,11 +2095,6 @@ describe("<RateLimitPopover /> rail", () => {
       );
     });
 
-    // The placement the reading currently lives at is no longer the gate.
-    // Moving it off the physical status bar and into the header (the tab
-    // strip) used to blank the eye, because that specific surface stopped
-    // rendering - now the reading itself moved with the placement and is
-    // still on screen, so the eye and the highlight stay with it.
     it("keeps the eye and the highlight under the header placement, since the reading still draws there", () => {
       configureTwoAccountProviders();
       checkWorkProfile();
@@ -2901,18 +2910,11 @@ describe("<RateLimitPopover /> rail", () => {
       "claude-code": readyResult(claudeReady()),
     };
     renderPopover();
-    // The "All providers" header (and its divider) is gone; only the
-    // between-block dividers remain: 2 providers -> 1 divider. PopoverContent
-    // portals to body.
+    // PopoverContent portals to body. Two providers share one divider.
     expect(document.querySelectorAll('[class*="bg-border/70"]').length).toBe(1);
   });
 
   it("wraps an ambient (profile-less) provider's block in the same card codex/claude profiles use, in both tabs", () => {
-    // Design-language fix: grok/openrouter/kilocode render via the
-    // profile-less block, which used to float flat while codex/claude's
-    // per-profile rows sat in a `rounded-lg border ... bg-background/40 p-2`
-    // card. The ambient block now reuses that exact card container so every
-    // provider's usage sits inside a card - in Overview and the detail tab.
     mocks.configured = [
       { providerId: "grok", lane: "ephemeralProcess", profiles: undefined },
     ];
@@ -3157,11 +3159,7 @@ describe("<RateLimitPopover /> Overview progressive reveal", () => {
   });
 
   it("reveals an uncached signed-out provider with its signed-out message instead of leaving Overview loading forever", async () => {
-    // A signed-out, never-cached provider now renders `SignedOutRateLimitMessage`
-    // rather than the cold-state skeleton (production: `signedOutWithoutUsage`
-    // short-circuits before `RateLimitProviderBody`) - the point either way is
-    // that Overview reveals it instead of leaving it stuck behind the combined
-    // "Fetching usage limits" loader forever.
+    // A signed-out provider with no cached usage must bypass the skeleton.
     mocks.configured = [
       {
         providerId: "codex",
@@ -3395,9 +3393,7 @@ describe("<RateLimitPopover /> per-provider states", () => {
     // Regression: every dark theme preset sets `--muted` equal to
     // `--popover`, so a plain `bg-muted` skeleton block is the same color as
     // the popover background and reads as an empty section, not a loading
-    // one. This popover used to carry its own `bg-foreground/15` override;
-    // the fill now comes from the `Skeleton` primitive itself, so what has
-    // to hold here is that no block falls back to a muted-valued fill.
+    // one. Keep the Skeleton primitive's foreground fill.
     const blocks = skeleton.querySelectorAll('[data-slot="skeleton"]');
     expect(blocks.length).toBeGreaterThan(0);
     blocks.forEach((block) => {
@@ -3775,10 +3771,6 @@ describe("<RateLimitPopover /> Refresh all", () => {
   });
 
   it("is disabled while an httpFetch provider is fetching, even though no ephemeralProcess target is", () => {
-    // Regression: "Refresh all" used to read only the ephemeralProcess lane's
-    // shared draining flag, so an all-httpFetch popover (or one
-    // mid-invalidation on just its httpFetch providers) never visibly spun
-    // despite actively refreshing.
     mocks.configured = [
       { providerId: "kilocode", lane: "httpFetch", profiles: undefined },
     ];
@@ -3802,11 +3794,9 @@ describe("<RateLimitPopover /> Refresh all", () => {
   });
 
   it("passes the httpFetch lane's real query options (e.g. retry: false) to useHostQueries for every configured httpFetch provider", () => {
-    // Regression 1: an earlier version passed `options: null`, so this batch
-    // of queries silently inherited the global QueryClient's default retry
-    // policy for the exact same query key `RateLimitProviderBlock`'s own
-    // `useHostProviderRateLimitsQuery` deliberately sets `retry: false` for.
-    // Regression 2: both httpFetch providers are configured
+    // Use the provider query's retry policy. Inheriting QueryClient defaults
+    // would give the same key two different policies.
+    // Both httpFetch providers are configured
     // here - not just one - because production derives the shared options from
     // `httpFetchProviders[0]` (safe today: `providerRateLimitQueryOptions`
     // branches on lane, never provider id, so all httpFetch options are
@@ -3947,9 +3937,7 @@ describe("<RateLimitPopover /> Refresh all", () => {
   });
 
   it("targets the managed profile id, not null, when refreshing a provider with exactly one managed profile", () => {
-    // Regression: refreshTargetsForProvider used to short-circuit to [null]
-    // whenever profiles.length <= 1, so a lone managed profile's card
-    // (keyed by work-profile) never received the Refresh-all invalidation.
+    // A null target would miss the card keyed by work-profile.
     mocks.configured = [
       {
         providerId: "codex",
@@ -4330,8 +4318,6 @@ describe("<RateLimitPopover /> per-provider refresh", () => {
       },
     };
     renderPopover();
-    // The per-provider refresh only lives in the single-provider detail tab now
-    // (item 2 feedback: Overview keeps only the rail's "Refresh all").
     fireEvent.click(screen.getByRole("tab", { name: "Kilo Code" }));
     // The mount-refresh hook's own cold-start reads (Overview's block plus the
     // now-mounted detail tab's own instance) already exercise `refetch` before
@@ -4443,12 +4429,8 @@ describe("<RateLimitPopover /> per-provider refresh", () => {
     expect(screen.getAllByText("Refreshing")).toHaveLength(1);
   });
 
-  // Pinned direction: a control reflects ONLY its own targets' own
-  // `query.isFetching`, never a shared or lane-wide flag. There is no longer
-  // any shared state a control even COULD read instead - `fetchProviderRateLimits`
-  // dispatches one independent request per target with no serialization, so a
-  // background sweep of one provider cannot hold a DIFFERENT provider's
-  // control dead for its response budget the way the old shared queue could.
+  // Each control tracks only its own targets' query.isFetching. Independent
+  // requests must not block another provider's refresh.
   it("leaves each ephemeralProcess provider's control live while only a DIFFERENT provider's targets are fetching", () => {
     mocks.configured = [
       {
@@ -4522,9 +4504,6 @@ describe("<RateLimitPopover /> per-provider refresh", () => {
   });
 });
 
-// Guards that a stacked Overview keeps each provider's block scoped, and that
-// it has no per-provider refresh controls (item 2 feedback: only the rail's
-// "Refresh all" - the single-provider detail tab keeps its own).
 describe("<RateLimitPopover /> Overview block scoping", () => {
   it("shows no per-provider refresh controls on Overview, only Refresh all", () => {
     mocks.configured = [
@@ -4595,6 +4574,111 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     ]);
   });
 
+  it("highlights a plan at 80% used without repeating its amount", () => {
+    const base = authUserFixture({ status: "PRO_V3", withTeam: false });
+    const credit = base.userSubscription.credit;
+    if (!credit) throw new Error("Missing plan credit");
+    mocks.authUser = readyAuthUser({
+      ...base,
+      userSubscription: {
+        ...base.userSubscription,
+        credit: { ...credit, consumedFromPlan: 80 },
+      },
+      creditLeft: {
+        total: 20,
+        lines: [
+          {
+            pays: "any",
+            left: 20,
+            low: true,
+            parts: [
+              {
+                source: "plan",
+                name: null,
+                left: 20,
+                endsAt: null,
+                renewsAt: null,
+              },
+            ],
+          },
+        ],
+      },
+    });
+    renderPopover();
+    const summary = screen.getByTestId("credit-left-summary");
+    expect(summary.textContent).toBe("$20.00 left");
+    expect(
+      within(summary)
+        .getByText("$20.00 left")
+        .classList.contains("text-warning-foreground"),
+    ).toBe(true);
+  });
+
+  it("shows the Traycer tab only while a free account has trial credit left", () => {
+    const base = authUserFixture({ status: "FREE", withTeam: false });
+    const free = {
+      ...base,
+      userSubscription: {
+        ...base.userSubscription,
+        totalPlanCredits: 0,
+        credit: undefined,
+      },
+    };
+    mocks.authUser = readyAuthUser({
+      ...free,
+      creditLeft: { total: 2, lines: [trialLine] },
+    });
+    const { rerenderPopover } = renderPopover();
+    expect(screen.getByRole("tab", { name: "Traycer Inference" })).toBeTruthy();
+    expect(screen.getByText("$2.00 left")).toBeTruthy();
+    mocks.authUser = readyAuthUser({
+      ...free,
+      creditLeft: {
+        total: 0,
+        lines: [{ pays: "model", left: 0, low: true, parts: [] }],
+      },
+    });
+    rerenderPopover();
+    expect(screen.queryByRole("tab", { name: "Traycer Inference" })).toBeNull();
+  });
+
+  it.each([false, true])(
+    "shows only a total and low-credit notes per account (installed mobile: %s)",
+    (mobile) => {
+      setMobileApp(mobile);
+      mocks.authUser = readyAuthUser(sharedUser);
+      renderPopover();
+      fireEvent.click(screen.getByRole("tab", { name: "Traycer Inference" }));
+      const personal = within(
+        screen.getByRole("button", { name: "Use Personal account" }),
+      );
+      const member = within(
+        screen.getByRole("button", { name: "Use acme account" }),
+      );
+      const personalSummary = personal.getByTestId("credit-left-summary");
+      const memberSummary = member.getByTestId("credit-left-summary");
+      expect(
+        Array.from(personalSummary.children, (line) => line.textContent),
+      ).toEqual(
+        mobile
+          ? [
+              "88.00 credits left",
+              "Model use: 2.00 left, For anything: 86.00 left",
+            ]
+          : ["$88.00 left", "Model use: $2.00 left, For anything: $86.00 left"],
+      );
+      expect(
+        Array.from(memberSummary.children, (line) => line.textContent),
+      ).toEqual(
+        mobile
+          ? ["23.00 credits left", "Your budget: 3.00 of 15.00 left"]
+          : ["$23.00 left", "Your budget: $3.00 of $15.00 left"],
+      );
+      expect(screen.queryByTestId("credit-left")).toBeNull();
+      expect(screen.queryByText("Plan")).toBeNull();
+    },
+  );
+
   it("keeps paid team accounts selectable when Personal is ineligible", () => {
     mocks.configured = [];
     mocks.authUser = readyAuthUser(
@@ -4638,15 +4722,14 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     ]);
   });
 
-  it("shows one subscription card per Traycer account and marks the active one", () => {
-    mocks.configured = [];
-    mocks.authUser = readyAuthUser(
-      authUserFixture({ status: "PRO_V3", withTeam: true }),
-    );
+  it("shows fallback meters per Traycer account and marks the active one", () => {
+    mocks.authUser = readyAuthUser(legacyUser);
     renderPopover();
     fireEvent.click(screen.getByRole("tab", { name: "Traycer Inference" }));
-    // Shared subscription view: personal plan credit breakdown (30 of 100).
     expect(screen.getByText("$30.00 / $100.00")).toBeTruthy();
+    expect(screen.getByText("$3.00 / $10.00")).toBeTruthy();
+    expect(screen.getByText("$0.00 / $9.00")).toBeTruthy();
+    expect(screen.getByText("$0.00 / $20.00")).toBeTruthy();
     expect(
       screen.getByRole("button", { name: "Use Personal account" }),
     ).toBeTruthy();
@@ -4733,6 +4816,70 @@ describe("<RateLimitPopover /> Traycer tab", () => {
     expect(activeCards[0].textContent).toContain("acme");
     expect(screen.getByText("Ultra")).toBeTruthy();
     expect(screen.getByText("Pro")).toBeTruthy();
+  });
+
+  it("shows another team's credit without moving the first Traycer default", () => {
+    const prior = useAuthStore.getState();
+    useAuthStore.setState({
+      status: "signed-in",
+      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
+    });
+    const identity = {
+      hostId: "host-1",
+      snapshotHostId: "host-1",
+      userId: "u1",
+      epicId: "epic-1",
+      chatId: "chat-1",
+    };
+    const session = createLegacyChatSessionHarness(identity);
+    const { handle, sent } = session;
+    getChatSessionRegistry().acquire(
+      {
+        hostId: identity.hostId,
+        epicId: identity.epicId,
+        chatId: identity.chatId,
+        scopeKey: "credit",
+      },
+      () => handle,
+    );
+    onTestFinished(() => {
+      disposeAllChatSessions();
+      useAuthStore.setState(prior);
+    });
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+    });
+    const chat = handle.store.getState().chat;
+    if (!chat) throw new Error("missing chat");
+    const settings = {
+      ...PICKED_SETTINGS,
+      harnessId: "traycer" as const,
+      profileId: "traycer:personal",
+    };
+    handle.store.setState({ chat: { ...chat, settings } });
+    recordNegotiatedHostManifest("host-1", {
+      "providers.list": { major: 10, minor: 26 },
+    });
+    mocks.configured = [];
+    mocks.authUser = readyAuthUser(
+      authUserFixture({ status: "PRO_V3", withTeam: true }),
+    );
+    renderPopover();
+    fireEvent.click(screen.getByRole("tab", { name: "Traycer Inference" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Show credit for acme" }),
+    );
+    expect(useAccountContextStore.getState().accountContext).toEqual({
+      type: "TEAM",
+      teamId: "team-1",
+    });
+    expect(sent).toEqual([]);
+    expect(handle.store.getState().chat?.settings).toEqual(settings);
+    expect(
+      useComposerHarnessMemoryStore.getState().lastExplicitProfileByHarness
+        .traycer,
+    ).toBe("traycer:personal");
   });
 
   it("switches the active Traycer account from its profile card", () => {

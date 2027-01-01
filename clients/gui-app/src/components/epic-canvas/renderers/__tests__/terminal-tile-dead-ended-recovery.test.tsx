@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 import type { TerminalSessionExitReason } from "@traycer/protocol/host/terminal/unary-schemas";
@@ -11,15 +17,9 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { collectPanes } from "@/stores/epics/canvas/tile-tree";
 import type { EpicTerminalRef } from "@/stores/epics/canvas/types";
 
-// `terminal-tile.tsx` drives automatic recovery off a handle that can no
-// longer address its PTY: `if (status === "lost" || status === "reaped")
-// onSessionLost()`. Both statuses now follow the SAME bounded-recovery
-// overlay path (`resolveTerminalOverlayState` - see its own test file) - a
-// mounted "reaped" handle is no longer a definitive dead end that renders a
-// standalone "sessionLost" Close affordance, so this file no longer pins
-// that (formerly this file's whole purpose, hence the rename from
-// `terminal-tile-session-lost-overlay-close`). It now only pins the
-// recovery-callback contract shared with `tui-agent-tile-dead-ended-recovery`.
+// Both lost and reaped handles can no longer reach their PTY and must
+// trigger bounded recovery via onSessionLost. Overlay rendering is
+// covered by the resolveTerminalOverlayState tests.
 
 const testState = vi.hoisted(() => ({
   canMutate: true,
@@ -40,8 +40,6 @@ const testState = vi.hoisted(() => ({
   }>,
 }));
 
-// A handle whose lifecycle status starts healthy and is flipped in-test, to
-// pin the `onSessionLost` recovery effect's status contract.
 const recoveryHandle = {
   scope: { kind: "epic" as const, epicId: "epic-1" },
   sessionId: "terminal-1",
@@ -50,7 +48,8 @@ const recoveryHandle = {
     // Not `as const`: the tests below mutate `status` post-mount, which a
     // single-literal-narrowed type would reject at the `setState` call site.
     status: "running",
-    connectionStatus: "open" as const,
+    connectionStatus: "open",
+    lastInputLostAt: null as number | null,
     exitCode: null as number | null,
     exitReason: null as TerminalSessionExitReason | null,
     effectiveCols: 80,
@@ -297,6 +296,7 @@ describe("<TerminalTile /> automatic recovery on a dead-ended handle", () => {
       connectionStatus: "open",
       exitCode: null,
       exitReason: null,
+      lastInputLostAt: null,
     });
     testState.canMutate = true;
     testState.closeMutateAsync.mockReset();
@@ -350,10 +350,49 @@ describe("<TerminalTile /> automatic recovery on a dead-ended handle", () => {
     },
   );
 
+  it("says keys were lost once the terminal is back, until dismissed", () => {
+    const fixture = openHostTerminalFixture();
+    render(
+      withTabHost(
+        <TerminalTile
+          viewTabId={fixture.viewTabId}
+          node={fixture.node}
+          tileId={fixture.paneId}
+          isActive
+        />,
+      ),
+    );
+    act(() => {
+      vi.advanceTimersByTime(MEASURE_GRID_TIMEOUT_MS);
+    });
+    const notice = "Some keys you typed while disconnected weren't sent.";
+
+    act(() => {
+      recoveryHandle.store.setState({
+        connectionStatus: "reconnecting",
+        lastInputLostAt: 1,
+      });
+    });
+    expect(screen.queryByText(notice)).toBeNull();
+
+    act(() => {
+      recoveryHandle.store.setState({ connectionStatus: "open" });
+    });
+    expect(screen.getByText(notice)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByText(notice)).toBeNull();
+
+    act(() => {
+      recoveryHandle.store.setState({ lastInputLostAt: 2 });
+    });
+    expect(screen.getByText(notice)).toBeTruthy();
+  });
+
   // A reopened terminal in a pane that cannot measure itself falls back to the
   // kept-alive engine's grid after the measure wait. The engine's grid moves
-  // while the tile waits (the host echoes a new effective size); a stale memo
-  // of the first peek subscribed the session at the old grid.
+  // while the tile waits (the host echoes a new effective size), so read
+  // it at timeout.
   it("subscribes at the kept-alive engine's grid as it is when the measure wait ends", () => {
     const fixture = openHostTerminalFixture();
     const term = acquireMountedXtermEngine({

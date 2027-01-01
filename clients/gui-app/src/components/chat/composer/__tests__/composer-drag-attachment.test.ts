@@ -204,6 +204,7 @@ function pickerMentionFor(
     epicId: SCOPE.epicId,
     epicTitle,
     currentChatId,
+    cloudOnly: { bots: [], threads: new Map() },
   });
   const targetId = `chat:${SCOPE.epicId}:${chatId}`;
   const titleQuery = Object.hasOwn(state.chats.byId, chatId)
@@ -1059,6 +1060,7 @@ describe("mentionAttachmentFromDragSource for chats, as the @-menu offers them",
       epicId: "epic-1",
       epicTitle: EPIC_TITLE,
       currentChatId: null,
+      cloudOnly: { bots: [], threads: new Map() },
     });
   }
 

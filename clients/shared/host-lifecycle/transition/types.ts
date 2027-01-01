@@ -29,12 +29,9 @@ export type TransitionPhase =
 /**
  * Every `TransitionPhase`, as a table rather than a list.
  *
- * `satisfies Record<TransitionPhase, true>` is the load-bearing part: adding a
- * member to the union without adding it here is a COMPILE error. That is what
- * makes phase handling fail loudly instead of silently, which matters because
- * the failure mode it replaces was invisible - Ticket 05 classified unknown
- * phases as in-flight and permanently vetoed packaged-mac ownership, with
- * nothing failing at compile time or in a table-driven test.
+ * `satisfies Record<TransitionPhase, true>` makes missing phases a compile
+ * error. Treating an unknown phase as in flight could block packaged macOS
+ * ownership indefinitely.
  */
 export const TRANSITION_PHASE_TABLE = {
   "fallback-journaled": true,

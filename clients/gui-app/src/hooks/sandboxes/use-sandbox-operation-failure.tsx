@@ -119,9 +119,11 @@ function failureReaderOf(
   configuration: StageConfiguration | null,
   offersAddCredits: boolean,
 ): SandboxFailureReader {
+  const team = configuration?.kind === "team" ? configuration : null;
   return {
     buysTeamCredits: offersAddCredits,
-    teamName: configuration?.kind === "team" ? configuration.teamName : null,
+    teamName: team?.teamName ?? null,
+    paysForOwn: team?.paysForOwn === true,
   };
 }
 
@@ -137,16 +139,16 @@ export function useSandboxOperationFailure(
   const openLink = useOpenLink();
   const offersAddCredits = useOffersAddCredits(configuration);
   if (operation?.kind !== "failed") return null;
-  const creditFailure = creditRefusalOf(operation.error);
+  const shortfall = shortfallRefusalOf(operation.error);
   const message =
-    creditFailure === null
+    shortfall === null
       ? operationFailureLine(
           operation,
           props.name,
           configuration,
           offersAddCredits,
         )
-      : `Couldn't ${operation.verb} ${props.name} · ${creditFailureLine(configuration, creditFailure, "clause")}`;
+      : `Couldn't ${operation.verb} ${props.name} · ${creditFailureLine(configuration, shortfall, "clause")}`;
   return (
     <div
       role="alert"
@@ -161,7 +163,7 @@ export function useSandboxOperationFailure(
       <span className="text-muted-foreground">
         {`Support reference: ${operation.reference}`}
       </span>
-      {creditFailure === null ||
+      {creditRefusalOf(operation.error) === null ||
       !offersAddCredits ||
       configuration === null ? null : (
         <Button

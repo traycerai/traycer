@@ -1,13 +1,8 @@
 import type { z } from "zod";
 import { htmlArtifactVersionSelectionSchema } from "@traycer/protocol/host/epic/html-artifact-versions";
 import { fileArtifactVersionSchema } from "@traycer/protocol/host/epic/file-artifact-versions";
-/**
- * Schema for artifact-backed (`EpicArtifactRef`) and renderer-local
- * terminal (`EpicTerminalRef`) / file-preview (`WorkspaceFileRef`) tiles -
- * together `EpicNodeRef`. The schema objects differ only in
- * `isRecordBacked`: chat / agents / collab docs are Y.Doc-backed;
- * terminal / workspace-file are not.
- */
+// Artifact, terminal and workspace-file tiles have distinct parsers but
+// share the EpicNodeRef serializer. Only artifacts are record-backed.
 import type { DesktopJsonValue } from "@/lib/windows/types";
 import { providerIdSchema } from "@traycer/protocol/host/provider-schemas";
 import { DEFAULT_TERMINAL_TITLE } from "@/lib/terminals/terminal-title";
@@ -43,11 +38,6 @@ function isDesktopJsonValue(value: unknown): value is DesktopJsonValue {
   return isRecord(value) && Object.values(value).every(isDesktopJsonValue);
 }
 
-// `undefined` for every ref written before this field existed, and for every
-// ordinary shell tile - both read as "the tile owns this session". Only the
-// exact `"provider-login"` marker suppresses the tile's own `terminal.create`.
-// `"setup"` skips durable import but may still recreate as an ordinary shell.
-// An unrecognized future value degrades to the safe, existing behaviour.
 function parseTerminalLifecycleOwner(
   value: unknown,
 ): EpicTerminalRef["lifecycleOwner"] {

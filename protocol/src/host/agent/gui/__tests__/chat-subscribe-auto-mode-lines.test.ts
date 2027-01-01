@@ -85,6 +85,7 @@ import {
   chatSubscribeV181,
   chatSubscribeV182,
   chatSubscribeV183,
+  chatSubscribeV184,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import { supportsAutoPermissionMode } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import {
@@ -318,27 +319,13 @@ const CHAT_SUBSCRIBE_LINES = [
   { label: "1.81", contract: chatSubscribeV181 },
   { label: "1.82", contract: chatSubscribeV182 },
   { label: "1.83", contract: chatSubscribeV183 },
+  { label: "1.84", contract: chatSubscribeV184 },
 ] as const;
 
-// The boundary is never restated as a literal - that minor has been renumbered
-// FOUR times (see `chatSubscribeV113`'s doc comment).
-//
-// Nor is it read from a `chatSubscribeV1NN` symbol, and that distinction is the
-// whole lesson of the second renumber. This line used to say
-// `chatSubscribeV111.schemaVersion.minor`, which looks derived and is not: when
-// main took `1.11` for the shell host and the auto line moved to `1.12`, that
-// symbol kept resolving - to a DIFFERENT contract - so the boundary silently
-// became `11` again and 25 assertions in this file and its sibling went red
-// pointing at the wrong line.
-//
-// Nor, any longer, from the registry's `latestMinor`. That held only while the
-// auto line WAS the newest line; the port-forward line took `1.14` above it,
-// and a boundary read off the ceiling would have slid up with it and asserted
-// that `1.13` refuses `auto`. What cannot be redirected by a rename OR by a
-// later line is the production predicate's own cliff: the smallest minor at
-// which `supportsAutoPermissionMode` turns true. The schemas below are then
-// checked AGAINST that predicate, which is the agreement that matters - the
-// client offers `auto` by the predicate and the host parses by the schema.
+// The client offers `auto` by predicate and the host parses it by schema.
+// Derive the boundary from the first minor where the predicate holds. A
+// numbered contract can be reassigned and the registry ceiling can rise
+// independently.
 function smallestMinorWhereAutoPermissionModeIsSupported(): number {
   for (let minor = 0; minor <= 51; minor += 1) {
     if (supportsAutoPermissionMode({ major: 1, minor })) return minor;
@@ -352,13 +339,8 @@ const CHAT_SUBSCRIBE_AUTO_MINOR =
 const CHAT_SUBSCRIBE_LATEST_MINOR =
   hostStreamRpcRegistry["chat.subscribe"][1].latestMinor;
 
-// Deriving the boundary is only half of it: the TABLE above is still a hand
-// written list, and the fourth renumber moved the boundary to a minor the list
-// did not yet have. Every row's `acceptsAuto` then read false, so the suite
-// went on asserting that thirteen lines refuse `auto` and quietly stopped
-// asserting that any line accepts it - green, and no longer testing the thing
-// it is named for. A derived boundary over a restated population is vacuous
-// unless the two are checked against each other, so check them.
+// The hand-written table must cover the boundary and every negotiated minor.
+// Otherwise all rows could reject `auto` and still pass.
 describe("chat.subscribe: the auto line is in the table under test", () => {
   it(`has exactly one line at the derived auto minor (${CHAT_SUBSCRIBE_AUTO_MINOR})`, () => {
     const atAutoMinor = CHAT_SUBSCRIBE_LINES.filter(
@@ -480,22 +462,9 @@ describe("sessionImport.run: the auto permission mode is pinned below 1.2", () =
 
 // ─── Position guard: the live-rebuilt middle segment cannot have moved ─────
 //
-// `subscribe.ts` destructures the shared pre-`1.11` middle client-frame
-// segment by POSITION into named consts, then rebuilds a live copy of it
-// (`chatSubscribeClientFrameSchemaMiddleOptionsLive`) with exactly the four
-// mode-bearing frames re-bound to the live enum.
-//
-// **What catches a mis-counted position is the block above, not this one.** An
-// off-by-one destructure re-lists the same handles in the same order, so the
-// ordered `kind` list is UNCHANGED by it - what moves is which frame received
-// the widening, and `1.11` then rejects `auto` on the frame that should have
-// got it. Verified by mutation: dropping the `.extend(...)` off the live
-// `queueSteerNow` entry turns exactly one test red, `1.11`'s `queueSteerNow >
-// accepts permissionMode: "auto"`.
-//
-// This block covers the other half - a frame DROPPED, DUPLICATED or REORDERED
-// by the rebuild, which the by-`kind` assertions above cannot see because they
-// only ever address the frames that are still there.
+// A misplaced enum widening can preserve the ordered kind list, so test each
+// frame by kind above. Compare positions too, since per-kind checks alone can
+// miss dropped, duplicated or reordered frames.
 describe("chat.subscribe client-frame position guard for the auto widen", () => {
   it("1.12's client frame admits the exact same ordered kind list as 1.11's", () => {
     const v112Kinds = chatSubscribeV112.clientFrameSchema.options.map(
@@ -508,9 +477,6 @@ describe("chat.subscribe client-frame position guard for the auto widen", () => 
     expect(v112Kinds).toEqual(v111Kinds);
   });
 
-  // `1.11` binds the SAME frozen client union as `1.10`, which is the half of
-  // the shell-host tier that is easy to get wrong: its server frames moved and
-  // its client frames deliberately did not.
   it("1.11's client frame is byte-for-byte 1.10's kind list - the tier widened only the server direction", () => {
     const v111Kinds = chatSubscribeV111.clientFrameSchema.options.map(
       (option) => option.shape.kind.value,

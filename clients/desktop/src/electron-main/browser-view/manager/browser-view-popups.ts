@@ -43,12 +43,9 @@ interface PopupGestureOpener {
 }
 
 /**
- * The opener context `handleWindowOpen` resolves a `window.open` against. For a
- * tile it is a live view of the tile's entry; for a popup it is the POPUP's own
- * context, so a popup-of-popup resolves relative URLs against the popup's
- * current location and routes tiles onto the popup's surface - never the
- * original tile's. `currentUrl` is read at open time, so a tracked popup that
- * has navigated resolves against where it actually is.
+ * Resolve relative URLs against the tile or popup's current URL at open time.
+ * Nested popups track their own navigation but inherit the surface of the tile
+ * that started the chain.
  */
 interface BrowserViewPopupOpener {
   readonly guest: WeakRef<BrowserViewEntry>;
@@ -149,7 +146,6 @@ export class BrowserViewPopups {
     return false;
   }
 
-  /** The tile an open popup was opened from, or null for anything else. */
   openerSurfaceFor(webContentsId: number): BrowserViewEntryKey | null {
     return this.openerSurfaceByWebContentsId.get(webContentsId) ?? null;
   }
@@ -170,10 +166,8 @@ export class BrowserViewPopups {
   }
 
   /**
-   * Whether a real user gesture landed on this guest recently, without
-   * consuming it (unlike the native-popup gate). The external-scheme hand-off
-   * uses it to let a clicked `mailto:`/`tel:` open straight through while an
-   * on-load or scripted one falls to the confirm dialog.
+   * A recent gesture lets safe schemes such as mailto: skip confirmation.
+   * Peeking leaves the gesture available for a native popup.
    */
   hadRecentGuestGesture(opener: PopupGestureOpener): boolean {
     return this.gestures.get(opener)?.peek() ?? false;
@@ -185,11 +179,8 @@ export class BrowserViewPopups {
     gestureOpener: PopupGestureOpener,
   ): BrowserViewWindowOpenResult {
     const { surface, guest } = opener;
-    // The third door the guest scheme gate has to cover: a guest CAN open
-    // windows, and both outcomes below carry the target onward - one into a
-    // new tile, one into a real popup on the opener's jar. Resolved against
-    // the opener first, because `window.open("/x")` is relative and a scheme
-    // check on the raw string would be checking the wrong string.
+    // Resolve relative URLs against the opener before checking schemes for
+    // both tiles and native popups.
     const target = normalizeOpenedUrl(details.url, opener.currentUrl);
     if (connectorGuestAction(target, config) === "deny") {
       this.reportOpenerRefusal(guest);
@@ -197,11 +188,8 @@ export class BrowserViewPopups {
     }
     if (surface === null) return { action: "deny" };
     if (!isAllowedGuestNavigationUrl(target)) {
-      // Chromium must never open a non-web scheme, but a real external one
-      // (mailto:, an app deep link) is handed to the OS rather than dropped;
-      // handleExternalGuestScheme traces the refusal for a dangerous scheme.
-      // window.open needs a gesture, so the safe-scheme fast-path is gated on
-      // the opener actually having had a recent click.
+      // Keep non-web schemes out of Chromium. The handler traces dangerous
+      // schemes and requires a recent gesture for direct OS handoff.
       handleExternalGuestScheme(
         target,
         "window-open",
@@ -232,9 +220,8 @@ export class BrowserViewPopups {
       });
       return { action: "deny" };
     }
-    // Native popup: allowed only for a real, recent user gesture on the opener
-    // and while the concurrent-popup cap has room. A gesture-less open is spam;
-    // GSI's post-async open still rides the click that started the flow.
+    // Cap native popups and consume one recent gesture per open. GSI can open
+    // asynchronously after the initiating click.
     const gesture = this.gestures.get(gestureOpener);
     if (
       this.openWindows.size >= MAX_BROWSER_VIEW_POPUPS ||
@@ -257,9 +244,8 @@ export class BrowserViewPopups {
       createWindow: (createWindowOptions) => {
         const adopted = createWindowOptions.webContents;
         if (adopted === undefined) {
-          // ponytail: Chromium always pre-creates contents for a scripted
-          // popup that reaches the allow path; fail closed if that ever stops
-          // holding rather than open an opener-less window that breaks OAuth.
+          // Fail closed without Chromium's pre-created contents. Some
+          // OAuth popups rely on window.opener.
           throw new Error("browser popup created without pre-created contents");
         }
         const window = this.createPopupWindow({
@@ -313,10 +299,6 @@ export class BrowserViewPopups {
       () => this.hadRecentGuestGesture(webContents),
       () => this.reportOpenerRefusal(guest),
     );
-    // The popup's OWN opener context: its surface is the opener's (a popup
-    // belongs to the tile that spawned the chain), but its `currentUrl` tracks
-    // where the popup itself has navigated so a nested `window.open` resolves
-    // against the popup, not the original tile.
     const popupOpener = { surface, currentUrl: initialUrl };
     webContents.on("did-navigate", (_event: Event, url: string) => {
       popupOpener.currentUrl = url;
@@ -335,7 +317,6 @@ export class BrowserViewPopups {
     );
   }
 
-  /** Closes every popup window a guest opened. */
   closeAll(): void {
     for (const window of Array.from(this.openWindows)) {
       this.openWindows.delete(window);

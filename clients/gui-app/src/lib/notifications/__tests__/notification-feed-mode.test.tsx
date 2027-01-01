@@ -244,19 +244,10 @@ describe("useNotificationFeedMode", () => {
   });
 
   /**
-   * The boundary the cloud feed's re-mint CREATED, and the one case the minor
-   * floors above cannot express on their own.
-   *
-   * `partitionSnapshot` was authored as `@1.1` and re-minted to `@1.2` when
-   * mainline shipped its own `@1.1` (the widened `entry` union). So `@1.1` is a
-   * real, negotiable, whole-origin feed rather than a gap in the line — and it
-   * is the dangerous one, because its whole-origin `snapshot` still PARSES
-   * against the `@1.2` frame union and `cloud-notifications-store` applies it
-   * through the same `applySnapshot` case as a partition. Admitting it would
-   * put every local-homed row in both lanes with no parse error to catch it.
-   *
-   * Held one minor apart across the boundary with all three other floors met,
-   * so the cloud minor is the only thing that moves the answer.
+   * Cloud @1.1 still delivers whole-origin snapshots. They parse under
+   * @1.2 and reach applySnapshot, so admitting @1.1 to mixed mode can
+   * silently duplicate local rows. Hold all other floors constant to
+   * isolate the @1.2 partitionSnapshot requirement.
    */
   it("withholds mixed mode from a whole-origin @1.1 cloud feed, and admits @1.2", () => {
     cloudFeedSupport.value = "supported";
@@ -356,7 +347,6 @@ describe("useNotificationFeedMode", () => {
     unaryVersions.clearAll = { major: 1, minor: 1 };
 
     // Both unary floors met, with the stream minors already there → mixed.
-    unaryVersions.markAllRead = { major: 1, minor: 1 };
     expect(
       renderHook(() => useNotificationFeedModeFor(null, null, computer, null))
         .result.current,

@@ -64,16 +64,12 @@ const TRANSIENT_WINDOWS_RENAME_ERROR_CODES: ReadonlySet<string> = new Set([
 
 // Re-exported so existing `@traycer/protocol/config/store` importers (the CLI's
 // `../shell/defaults`) keep resolving the `defaultShellArgs` name from here.
-// Note the signature changed with the per-shell-flags model: it now takes the
-// program path. The flag logic lives in the browser-safe `./shell-family`.
 export { defaultShellArgs } from "./shell-family";
 
-/**
+/*
  * Filesystem-backed config store for `~/.traycer/cli/config.json`, shared
  * by the CLI (`traycer config …` CRUD) and the host (per-spawn shell
- * lookup, provider-CLI PATH discovery). Every read and write goes through
- * `cliConfigSchema`, so neither side can corrupt the file or drift from
- * the other's expectations.
+ * lookup, provider-CLI PATH discovery).
  */
 
 /**
@@ -84,11 +80,8 @@ export { defaultShellArgs } from "./shell-family";
  *
  * The passwd entry (`os.userInfo().shell`) is preferred over `$SHELL` because
  * launchers routinely leak an inherited `$SHELL` into the app's environment
- * that is NOT the user's real login shell - the desktop dev stack (make →
- * Electron) leaks `SHELL=/bin/bash` even when the user's login shell is zsh, so
- * trusting `$SHELL` reported bash as the "system default". The passwd `shell`
- * field is the authoritative login shell; `$SHELL` is only a fallback for the
- * rare case with no passwd entry.
+ * that differs from the login shell. Fall back to `$SHELL` when passwd
+ * supplies no usable path.
  */
 export function defaultShellPath(): string {
   if (osPlatform() === "win32") {
@@ -748,7 +741,6 @@ async function writeCliConfigFile(
     await renameCliConfig(tmp, target, 0);
     return true;
   } catch (err) {
-    // Don't leave an orphaned temp file behind if the write/rename failed.
     await rm(tmp, { force: true });
     throw err;
   }
@@ -759,7 +751,6 @@ async function writeCliConfigFile(
 // `updateCliConfig`. `args` is nullable - `null` is "no flag deviation".
 type StoredShellEntry = { path: string; args: string[] | null };
 
-/** The `shell.entries` launch spec matching `path`, or `undefined`. */
 function shellEntryFor(
   entries: readonly StoredShellEntry[],
   path: string,
@@ -899,9 +890,6 @@ export async function setShell(
     let nextArgs: string[] | null;
     let entries = current.shell.entries;
     if (args !== null) {
-      // Flag customisation. The selection is the shell being set, else the one
-      // already stored; when neither exists the effective shell is the OS default,
-      // whose entry we write while leaving the mirror in pure-auto.
       const selectionPath = path !== null ? path : current.shell.path;
       const effectivePath = selectionPath ?? defaultShellPath();
       entries = upsertShellEntry(entries, effectivePath, args, isWindows);
@@ -913,7 +901,6 @@ export async function setShell(
         nextArgs = [...args];
       }
     } else if (path !== null) {
-      // Picking a shell: materialise its args, remember nothing new.
       nextPath = path;
       nextArgs = materialisedArgs(current, path, isWindows);
     } else {

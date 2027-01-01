@@ -101,9 +101,7 @@ describe("a refusal while a decision is out", () => {
 
     expect(queue.decided).toHaveLength(1);
     expect(queue.read).toHaveLength(readsBefore);
-    expect(
-      screen.getByText("You're not an admin of this environment."),
-    ).toBeTruthy();
+    screen.getByText("You're not an admin or editor of this environment.");
     expect(screen.queryAllByTestId("a2a-review-queue-row")).toEqual([]);
     expect(screen.queryByTestId("a2a-review-queue-approve")).toBeNull();
     // The refusal came first: the chunk is abandoned, and nothing is claimed of it.
@@ -147,9 +145,7 @@ describe("a refusal while a decision is out", () => {
 
     expect(queue.decided).toHaveLength(1);
     expect(queue.read).toHaveLength(readsBefore);
-    expect(
-      screen.getByText("You're not an admin of this environment."),
-    ).toBeTruthy();
+    screen.getByText("You're not an admin or editor of this environment.");
     expect(
       screen.getByTestId("a2a-review-queue-session-summary").textContent,
     ).toBe("Before access ended: 100 approved.");
@@ -191,9 +187,7 @@ describe("a refusal while a decision is out", () => {
     });
     await settle();
 
-    expect(
-      screen.getByText("You're not an admin of this environment."),
-    ).toBeTruthy();
+    screen.getByText("You're not an admin or editor of this environment.");
     expect(
       screen.getByTestId("a2a-review-queue-session-summary").textContent,
     ).toBe("Before access ended: 1 approved.");
@@ -228,7 +222,7 @@ describe("a refusal while a decision is out", () => {
     await settle();
 
     expect(
-      screen.queryByText("You're not an admin of this environment."),
+      screen.queryByText("You're not an admin or editor of this environment."),
     ).toBeNull();
     expect(rowIds()).toHaveLength(PAGE - 1);
   });

@@ -13,7 +13,10 @@ import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { flushFile, flushRename } from "../installer/flush-tree";
 import { hashFileSha256 } from "../installer/sha256";
-import { downloadToFile } from "../registry/fetch-resource";
+import {
+  downloadCliAsset,
+  withCliDownloadSignals,
+} from "../registry/download-cli";
 import {
   cliAssetVersion,
   currentCliPlatformKey,
@@ -34,6 +37,7 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 import {
   CLI_ERROR_CODES,
   CliError,
+  CommandCancelled,
   cliError,
   isErrnoException,
 } from "../runner/errors";
@@ -95,9 +99,7 @@ import {
 //   own `version` - the one its `platforms` map describes - and
 //   `--target` is a GUARD, not a selector: it asserts which build the
 //   caller expected and fails when the feed no longer serves it. That
-//   keeps installed bytes and recorded version inseparable; the
-//   previous behaviour downloaded the feed's build and recorded the
-//   caller's arbitrary string.
+//   keeps the recorded version in sync with the installed bytes.
 //
 // Downgrade contract:
 //
@@ -186,9 +188,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           });
         }
 
-        // Package-manager-owned CLIs must go through the package
-        // manager. We refuse self-replace even with --force to honour
-        // the ownership contract spelled out in the Tech Plan.
+        // Even --force must respect package-manager ownership.
         if (PACKAGE_MANAGER_CLI_SOURCES.has(manifest.source)) {
           const hint = UPGRADE_HINT_FOR_SOURCE[manifest.source];
           ctx.runtime.logger.warn(
@@ -221,10 +221,6 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           workUnits: null,
         });
         const versions = await fetchCliVersions();
-        // The feed's own `version`, never `latest` and never the
-        // caller's string: this is the only version whose bytes we can
-        // actually resolve, so it is the only one we may install or
-        // record. See the target-version contract at the top of the file.
         const targetVersion = cliAssetVersion(versions);
         if (
           args.targetVersion !== null &&
@@ -385,9 +381,7 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
               source: manifest.source,
               binaryPath: manifest.binaryPath,
               downloadUrl: asset.url,
-              // Emitted so callers (and the end-to-end test the audit
-              // asks for) can tie the reported version to the exact
-              // bytes it names, rather than trusting the number alone.
+              // Tie the reported version to the exact download bytes.
               downloadSha256: asset.sha256,
             },
             human: `would ${direction} cli ${currentVersion} → ${targetVersion} (source=${manifest.source}, url=${asset.url})`,
@@ -446,46 +440,48 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           message: `downloading cli ${targetVersion} for ${platformKey}`,
           percent: 0,
           bytes: 0,
-          totalBytes: asset.sizeBytes,
+          totalBytes: asset.gzip?.sizeBytes ?? asset.sizeBytes,
           workUnits: null,
         });
         try {
-          await downloadToFile({
-            url: asset.url,
-            destPath: stagedBinaryPath,
-            expectedSizeBytes: asset.sizeBytes,
-            expectedSha256: asset.sha256,
-            onProgress: ({ downloadedBytes, totalBytes }) =>
-              ctx.progress({
-                stage: "download",
-                message: `downloading cli ${targetVersion}`,
-                percent:
-                  totalBytes > 0
-                    ? Math.round((downloadedBytes / totalBytes) * 100)
-                    : null,
-                bytes: downloadedBytes,
-                totalBytes,
-                workUnits: null,
-              }),
-            onHeartbeat: (heartbeat) =>
-              ctx.progress({
-                stage: `registry-cli-${heartbeat.phase}`,
-                message:
-                  heartbeat.phase === "watchdog"
-                    ? "CLI download stalled; retrying"
-                    : `CLI download ${heartbeat.phase} ${heartbeat.attempt}`,
-                percent: null,
-                // Attempt counters are not a transfer measurement. Feeding
-                // them to the byte fields made the progress bar redraw as
-                // "1 of 200" on every retry; all three stay null so the
-                // renderer holds the last real download values.
-                bytes: null,
-                totalBytes: null,
-                workUnits: null,
-              }),
-            signal: null,
-          });
+          await withCliDownloadSignals((signal) =>
+            downloadCliAsset(asset, {
+              livePath: manifest.binaryPath,
+              environment: ctx.runtime.environment,
+              destPath: stagedBinaryPath,
+              onProgress: ({ downloadedBytes, totalBytes }) =>
+                ctx.progress({
+                  stage: "download",
+                  message: `downloading cli ${targetVersion}`,
+                  percent:
+                    totalBytes > 0
+                      ? Math.round((downloadedBytes / totalBytes) * 100)
+                      : null,
+                  bytes: downloadedBytes,
+                  totalBytes,
+                  workUnits: null,
+                }),
+              onHeartbeat: (heartbeat) =>
+                ctx.progress({
+                  stage: `registry-cli-${heartbeat.phase}`,
+                  message:
+                    heartbeat.phase === "watchdog"
+                      ? "CLI download stalled; retrying"
+                      : `CLI download ${heartbeat.phase} ${heartbeat.attempt}`,
+                  percent: null,
+                  // Attempt counters are not a transfer measurement. Feeding
+                  // them to the byte fields made the progress bar redraw as
+                  // "1 of 200" on every retry; all three stay null so the
+                  // renderer holds the last real download values.
+                  bytes: null,
+                  totalBytes: null,
+                  workUnits: null,
+                }),
+              signal,
+            }),
+          );
         } catch (cause) {
+          if (cause instanceof CommandCancelled) throw cause;
           ctx.runtime.logger.error(
             "CLI upgrade download failed",
             {
@@ -509,7 +505,6 @@ export function buildCliUpgradeCommand(args: CliUpgradeArgs): CommandFn {
           });
         }
 
-        // Make sure the staged binary is executable on POSIX.
         if (process.platform !== "win32") {
           await chmod(stagedBinaryPath, 0o755);
         }
@@ -856,10 +851,8 @@ async function replaceLiveBinary(
 
 // Windows and cross-filesystem publication of the staged binary.
 //
-// The bytes are copied beside the live path: an interrupted process, a
-// full disk, or a short write there leaves the user holding a truncated
-// executable, and the previous implementation's digest check then
-// unlinked the live path outright - turning a corrupt CLI into no CLI.
+// Copying directly over the live executable risks truncation on interruption,
+// a full disk or a short write.
 //
 // Instead the copy lands on a sibling temp file on the DESTINATION
 // filesystem, is verified there, and is published with the same atomic
@@ -1200,9 +1193,12 @@ async function refreshWellKnownSlot(
 }
 
 async function directoryWritable(dirPath: string): Promise<boolean> {
-  const probe = join(dirPath, `.traycer-upgrade-probe-${process.pid}`);
+  const probe = join(
+    dirPath,
+    `.traycer-upgrade-probe-${process.pid}-${randomUUID()}`,
+  );
   try {
-    await writeFile(probe, "");
+    await writeFile(probe, "", { flag: "wx" });
     await unlink(probe);
     return true;
   } catch {
@@ -1214,9 +1210,7 @@ function binaryExtension(): string {
   return process.platform === "win32" ? ".exe" : "";
 }
 
-// Probe whether a pending-upgrade can now be finalised - invoked by
-// future CLI bootstrap paths and Doctor checks. Exported so the
-// Desktop bridge can call it via NDJSON without subprocessing twice.
+// Readiness here means the staged path points to a nonempty file.
 export async function pendingUpgradeFinalisable(opts: {
   readonly stagedBinaryPath: string;
 }): Promise<boolean> {
@@ -1308,8 +1302,7 @@ export type FinalizePendingCliUpgradeOutcome =
 //
 // This is intentionally idempotent and tolerant of "nothing to do"
 // states: callers can invoke it on every restart without checking
-// readiness first, and Doctor uses the same function to surface the
-// "still locked" diagnostic without re-running the upgrade download.
+// readiness first.
 export async function finalizePendingCliUpgrade(opts: {
   readonly environment: Environment;
   readonly platform?: NodeJS.Platform;
@@ -1363,16 +1356,9 @@ export async function finalizePendingCliUpgrade(opts: {
   // The same floor `cli upgrade` applies when it STAGES, re-asked here
   // where the bytes are actually published.
   //
-  // This guard was removed once, on the argument that no writer of this
-  // manifest produces a pending record below the installed version - which
-  // is true of our writers and is the WRONG TEST for this function. What
-  // runs here reads a FILE and publishes an executable from what it says,
-  // so the question is what the input can express, not what today's
-  // writers emit. A JSON record below the install is expressible, and a
-  // concrete population already holds one: every machine where a pre-fix
-  // `cli upgrade` staged the feed's older stable over a prerelease while
-  // the binary was locked wrote exactly that record. Treating the manifest
-  // as untrusted input is validation, not a branch for an impossible state.
+  // Treat the stored manifest as untrusted input. Older CLIs could stage
+  // an older stable build over a newer prerelease while the live binary
+  // was locked. Current writers cannot rule out such records on disk.
   //
   // `pendingUpgrade` is RETAINED, like every other outcome here that does
   // not swap: the record is superseded, not false, and Doctor's card reads
@@ -1382,10 +1368,8 @@ export async function finalizePendingCliUpgrade(opts: {
   // guard asks the ordering AND the consent, because the two states it has to
   // separate carry identical versions: a pre-floor accidental record, and a
   // downgrade the person asked for by name whose publish was deferred because
-  // the live binary was locked. Reading the ordering alone refused both -
-  // which made `cli upgrade --target X --allow-downgrade` unable to complete
-  // on a locked binary at all, and sent Doctor's own card at the command that
-  // could not finish. Consent travels on the record for exactly this hop.
+  // the live binary was locked. Persist `allowDowngrade` with the record
+  // so the deferred swap can honor that consent.
   const declaredVersion =
     (opts.platform ?? process.platform) === "win32"
       ? await readAuthenticatedWindowsCliVersion(manifest.binaryPath)

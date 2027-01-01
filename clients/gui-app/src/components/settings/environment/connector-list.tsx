@@ -48,19 +48,26 @@ export function ConnectorListControls(props: {
   const { onAddCustom, searchRef } = props;
   return (
     <>
-      <InputGroup className="max-sm:order-last max-sm:basis-full sm:max-w-64 sm:flex-1">
-        <InputGroupAddon align="inline-start">
-          <Search className="size-4" aria-hidden />
-        </InputGroupAddon>
-        <InputGroupInput
-          ref={searchRef}
-          type="search"
-          aria-label={COPY.search}
-          placeholder={COPY.search}
-          value={props.search}
-          onChange={(event) => props.onSearch(event.target.value)}
-        />
-      </InputGroup>
+      {/* When the field shares a narrow line with the title and actions,
+          give the query the icon's space and half the gap on each side. */}
+      <div className="flex min-w-0 max-sm:order-last max-sm:basis-full sm:max-w-64 sm:flex-1 sm:not-last:@container/connector-search">
+        <InputGroup className="flex-1 @max-[13rem]/connector-search:-mx-1">
+          <InputGroupAddon
+            align="inline-start"
+            className="@max-[13rem]/connector-search:hidden"
+          >
+            <Search className="size-4" aria-hidden />
+          </InputGroupAddon>
+          <InputGroupInput
+            ref={searchRef}
+            type="search"
+            aria-label={COPY.search}
+            placeholder={COPY.search}
+            value={props.search}
+            onChange={(event) => props.onSearch(event.target.value)}
+          />
+        </InputGroup>
+      </div>
       {onAddCustom === null ? null : (
         <Button
           type="button"
@@ -239,7 +246,6 @@ export function ConnectorParts(props: {
   const root = useRef<HTMLDivElement>(null);
   const press = (part: ListPart): void => {
     if (part === open) return;
-    // The part it opens starts at its top.
     rewindPaneTo(root.current);
     onOpen(part);
   };

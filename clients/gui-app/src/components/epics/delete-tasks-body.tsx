@@ -250,10 +250,7 @@ function WorktreeCleanupRow(props: {
 }) {
   const { candidate, checked, onToggle } = props;
   const branch = candidate.branch ?? "detached HEAD";
-  // Per-row loss/uncertainty hint. Dirty rows name the concrete uncommitted
-  // loss; clean rows with local-only commits name that concrete loss; clean rows
-  // whose branch status could not be probed carry a neutral "unverified" note
-  // (never "safe" / "loss-free"). A clean, proven row is quiet.
+  // A failed branch probe must never imply that removal is safe.
   const status = candidate.branchStatus;
   let hint: ReactNode = null;
   if (candidate.uncommittedCount > 0) {
@@ -288,20 +285,9 @@ function WorktreeCleanupRow(props: {
       </span>
     );
   } else if (
-    status !== null &&
-    status.ahead === null &&
-    !status.mergedIntoDefault
+    status === null ||
+    (status.ahead === null && !status.mergedIntoDefault)
   ) {
-    // Never-pushed and not contained in the default branch: local-only commits
-    // exist but the count is unknown (no upstream). The branch ref survives
-    // removal, so this names the state without claiming unrecoverable loss.
-    hint = (
-      <span className="mt-0.5 flex items-center gap-1 text-ui-xs text-warning-foreground">
-        <AlertTriangle className="size-3 shrink-0" aria-hidden />
-        Local-only commits not on the default branch — never pushed
-      </span>
-    );
-  } else if (status === null) {
     hint = (
       <span className="mt-0.5 block text-ui-xs text-muted-foreground">
         Branch status unverified — unpushed work not proven

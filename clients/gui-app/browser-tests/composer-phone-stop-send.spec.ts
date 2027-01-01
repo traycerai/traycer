@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
+import { expectQueued } from "./support/message-queue.ts";
 
 async function openRunningChat(page: Page, search: string): Promise<void> {
   await page.goto(`${fixture("chat-send-follow")}${search}`);
@@ -153,7 +154,7 @@ test.describe("phone composer mid-turn", () => {
 
     expect(await stopCount(page)).toBe(0);
     expect(await lastMessageId(page)).toBe(firstMessageId);
-    await expect(page.getByText(message)).toHaveCount(1);
+    await expectQueued(page, 1);
     await expect(
       page.getByRole("button", { name: "Queue", exact: true }),
     ).toHaveCount(0);

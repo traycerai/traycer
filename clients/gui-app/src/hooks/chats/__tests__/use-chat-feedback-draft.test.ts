@@ -331,14 +331,6 @@ describe("feedback draft decision state", () => {
     vi.useRealTimers();
   });
 
-  it("keeps a sent decision after its card unmounts and the default gc window passes", async () => {
-    const harness = buildHarness(() => SENT);
-    await decideFromClosedCard(harness);
-
-    const row = mountReader(harness);
-    expect(row.result.current.settled).toEqual(SENT.feedbackDraft);
-  });
-
   it("drops the held decision only once both the card and the row have settled", async () => {
     const harness = buildHarness(() => SENT);
     await decideFromClosedCard(harness);

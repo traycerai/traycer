@@ -39,7 +39,6 @@ export interface TelegramMounted {
 // not depend on it.
 export { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 
-/** The row for `bot` on a runner host of the caller's. */
 function telegramTree(
   server: Server,
   runnerHost: IRunnerHost,

@@ -1,5 +1,4 @@
 import { vi } from "vitest";
-import type { ReactNode } from "react";
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
@@ -68,16 +67,12 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", async (original) => ({
   useCloudChatViewerId: () => "user-me",
 }));
 
-function Picker(): ReactNode {
-  return createElement(EnvironmentsPage);
-}
-
 registerSweepHarness("phone");
 afterEach(cleanup);
 
 describe("Settings' computers list, served by Traycer cloud", () => {
   it("lists both computers from the cloud's answer and sends no computer-only method to it", async () => {
-    render(sweepTree(createElement(Picker)));
+    render(sweepTree(createElement(EnvironmentsPage)));
     await settle();
     await userEvent.click(screen.getByTestId("environments-row-personal"));
 

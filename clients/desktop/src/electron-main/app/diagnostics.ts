@@ -198,9 +198,6 @@ function withTimeout<T>(
  * isolate and nothing else. The renderer also runs one V8 isolate per
  * dedicated worker - an epic runtime worker per live epic session, a pool of
  * diff highlighter workers - and none of their memory shows up in that file.
- * The 2026-09-03 staging investigation had a 1.5 GB renderer whose snapshot
- * accounted for 190 MB; this readout is what was missing to say where the rest
- * lived.
  *
  * HOW. Chrome DevTools Protocol over `webContents.debugger`, the same channel
  * the browser tiles use. A page-scoped session cannot list targets
@@ -396,7 +393,6 @@ const MEMORY_WARN_THROTTLE_MS = 60 * 60_000;
 
 interface RendererMemoryWarnState {
   readonly lastWarnAt: number;
-  readonly captured: boolean;
 }
 
 const memoryWarnStateByPid = new Map<number, RendererMemoryWarnState>();
@@ -452,10 +448,9 @@ function sampleRendererMemory(): void {
     const state = memoryWarnStateByPid.get(renderer.pid);
     const lastWarnAt = state?.lastWarnAt ?? 0;
     if (now - lastWarnAt < MEMORY_WARN_THROTTLE_MS) continue;
-    const firstCrossing = state === undefined || !state.captured;
+    const firstCrossing = state === undefined;
     memoryWarnStateByPid.set(renderer.pid, {
       lastWarnAt: now,
-      captured: true,
     });
     const fields = {
       pid: renderer.pid,

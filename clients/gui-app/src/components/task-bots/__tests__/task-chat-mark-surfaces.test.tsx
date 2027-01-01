@@ -10,7 +10,10 @@ import {
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { iconForSuggestion } from "@/lib/composer/mentions/mention-entry-display";
-import type { MentionAttachment } from "@/lib/composer/types";
+import type {
+  EpicChatMentionEntry,
+  MentionAttachment,
+} from "@/lib/composer/types";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -101,7 +104,10 @@ const MENU_STATE = {
   chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
 };
 
-function entryIcon(chatId: string): ReactNode {
+function entryIcon(
+  chatId: string,
+  cloudRole: EpicChatMentionEntry["cloudRole"],
+): ReactNode {
   const entry = taskChatMentionEntry({
     state: MENU_STATE,
     epicId: EPIC_ID,
@@ -110,7 +116,7 @@ function entryIcon(chatId: string): ReactNode {
     currentChatId: null,
   });
   if (entry === null) throw new Error(`the menu offers no row for ${chatId}`);
-  return iconForSuggestion(entry);
+  return iconForSuggestion({ ...entry, cloudRole });
 }
 
 function chip(chatId: string, epicId: string): ReactNode {
@@ -156,23 +162,41 @@ const GLYPH = { mascots: [], thread: 0, worker: 0, glyph: 1 };
 
 describe("the @-menu's chat row icon", () => {
   it("wears the mark of the chat's kind", () => {
-    expect(marks(renderIn(true, entryIcon("bot-1")))).toEqual(MASCOT("bot-1"));
+    expect(marks(renderIn(true, entryIcon("bot-1", null)))).toEqual(
+      MASCOT("bot-1"),
+    );
     cleanup();
-    expect(marks(renderIn(true, entryIcon("thread-1")))).toEqual(THREAD);
+    expect(marks(renderIn(true, entryIcon("thread-1", null)))).toEqual(THREAD);
     cleanup();
-    expect(marks(renderIn(true, entryIcon("agent-1")))).toEqual(WORKER);
+    expect(marks(renderIn(true, entryIcon("agent-1", null)))).toEqual(WORKER);
   });
 
   it("wears its own mascot for an archived bot that states no kind", () => {
-    expect(marks(renderIn(true, entryIcon("bot-archived")))).toEqual(
+    expect(marks(renderIn(true, entryIcon("bot-archived", null)))).toEqual(
       MASCOT("bot-archived"),
     );
   });
 
   it("keeps the chat glyph with no open task or for a chat it does not hold", () => {
-    expect(marks(renderIn(false, entryIcon("bot-1")))).toEqual(GLYPH);
+    expect(marks(renderIn(false, entryIcon("bot-1", null)))).toEqual(GLYPH);
     cleanup();
-    expect(marks(renderIn(true, entryIcon("stranger")))).toEqual(GLYPH);
+    expect(marks(renderIn(true, entryIcon("stranger", null)))).toEqual(GLYPH);
+  });
+});
+
+describe("the @-menu's icon for a chat only the cloud list has", () => {
+  it("wears the mark of what the list says it is", () => {
+    expect(marks(renderIn(true, entryIcon("stranger", "bot")))).toEqual(
+      MASCOT("stranger"),
+    );
+    cleanup();
+    expect(marks(renderIn(true, entryIcon("stranger", "thread")))).toEqual(
+      THREAD,
+    );
+  });
+
+  it("wears the mark of its own record once the task has one", () => {
+    expect(marks(renderIn(true, entryIcon("agent-1", "bot")))).toEqual(WORKER);
   });
 });
 

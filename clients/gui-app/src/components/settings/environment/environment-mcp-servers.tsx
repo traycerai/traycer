@@ -82,7 +82,6 @@ import {
 import { notifyManager, useQueryClient } from "@tanstack/react-query";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   connectorServiceConnection,
   type EnvironmentConnectorSummary,
@@ -114,6 +113,7 @@ import { useOpenLink } from "@/lib/links/open-link";
 import {
   useCanEditConfiguration,
   useCanEditConfigurationNow,
+  useConfigurationEnvironmentId,
   useConfigurationIsPersonal,
   useConfigurationSource,
 } from "./configuration-source";
@@ -172,11 +172,9 @@ import {
   EditConnectorDialog,
 } from "./mcp-server-dialog";
 import type { ConnectorFormTarget } from "./use-custom-connector-form";
-import { OnHostOnlyServersLine } from "./on-host-only-entries";
 import {
   useConfigurationName,
   useKnownConfigurationName,
-  providersUsing,
   useMcpProviders,
 } from "./mcp-servers-model";
 import { dropSecondPress } from "./drop-second-press";
@@ -185,11 +183,10 @@ import {
   disconnectTitle,
   connectorsReadFailed,
 } from "./mcp-skills-copy";
+import { FunnyMessagesRow } from "./funny-messages-row";
 import { RemoveServerDialog } from "./remove-server-dialog";
 import { TeamReadFailed } from "./team-read-failed";
-import { reachedServer } from "./connector-reach";
 import { McpToolPolling } from "./connector-tool-reads";
-import { TeamViewingHostBinding } from "./team-viewing-host-binding";
 import {
   ownAppsListings,
   ownTeamsConnection,
@@ -671,7 +668,6 @@ interface ServiceDisconnect {
 
 /** What one of the page's own forms last saved. */
 interface SavedByForm {
-  /** How many saves there have been. */
   readonly count: number;
   readonly target:
     | { readonly key: string }
@@ -1058,7 +1054,6 @@ function resolveConnectorUsageEnvironmentId(
   return environmentId;
 }
 
-/** Teams is read for the whole list, or for a visit that is about Teams. */
 function teamsEnvironmentId(
   visit: ConnectorVisit | undefined,
   environmentId: string | null,
@@ -1100,7 +1095,7 @@ function EnvironmentMcpServers({
   const canEdit = useCanEditConfiguration();
   const personal = useConfigurationIsPersonal();
   const name = useConfigurationName();
-  const source = useConfigurationSource();
+  const environmentId = useConfigurationEnvironmentId();
   const cloudSource = useEnvironmentCloud();
   // Captured in the render the rows below are built from, so every stamp this
   // page sends travels with the answer it was read from.
@@ -1141,7 +1136,6 @@ function EnvironmentMcpServers({
   const [findingCreatedServer, setFindingCreatedServer] = useState(false);
   const { writing, addingKey } = changingConnectors(action, disconnectSlot.key);
   const actionsHeld = writing || findingCreatedServer;
-  const environmentId = source.kind === "pool" ? source.environmentId : null;
   const openedAddToTeam = useConnectorServiceRereads(
     environmentId,
     services,
@@ -1688,7 +1682,7 @@ function EnvironmentMcpServers({
       runService(service, entry, opener);
       return;
     }
-    if (source.kind !== "pool") return;
+    if (environmentId === null) return;
     if (!model.connected && catalogueEntry(server.url)?.id === "square") {
       startPress();
       setEditingToken({
@@ -1700,7 +1694,6 @@ function EnvironmentMcpServers({
       return;
     }
     if (model.connected) {
-      const { environmentId } = source;
       setDisconnect({
         ends: { catalogueId: null, serverId: server.serverId },
         server: null,
@@ -1959,12 +1952,20 @@ function EnvironmentMcpServers({
     <>
       <McpPage
         headerControls={
-          <ConnectorListControls
-            searchRef={searchRef}
-            search={search}
-            onSearch={setSearch}
-            onAddCustom={onAddCustom}
-          />
+          <>
+            <ConnectorListControls
+              searchRef={searchRef}
+              search={search}
+              onSearch={setSearch}
+              onAddCustom={onAddCustom}
+            />
+            {environmentId !== null ? (
+              <FunnyMessagesRow
+                key={environmentId}
+                environmentId={environmentId}
+              />
+            ) : null}
+          </>
         }
       >
         <ReadConnectorList
@@ -1981,52 +1982,32 @@ function EnvironmentMcpServers({
             teams={listedTeams}
             name={name}
           />
-          <EmptyConnectorHostLine
-            empty={
-              listed.length ===
-              listings.filter(({ folded }) => folded !== undefined).length
-            }
-            providers={providers}
-          />
-          <McpToolPolling
-            providers={askedProviders(listings, reachProviders)}
-          />
-          <EnvironmentConnectorList
-            onSuggest={(suggestion) => {
-              setSearch(suggestion);
-              searchRef.current?.focus();
-            }}
-            page={settings}
-            services={services}
-            listings={listings}
-            github={githubListing}
-            addingKey={addingKey}
-            offersServices={!combinedUnavailable}
-            teams={listedTeams}
-            jiraAwaited={jiraBots.awaited}
-            saved={savedRow.count}
-            search={search}
-            onSearch={setSearch}
-            onAddCustom={onAddCustom}
-          />
+          <McpToolPolling providers={reachProviders} listings={listings}>
+            <EnvironmentConnectorList
+              onSuggest={(suggestion) => {
+                setSearch(suggestion);
+                searchRef.current?.focus();
+              }}
+              page={settings}
+              services={services}
+              listings={listings}
+              github={githubListing}
+              addingKey={addingKey}
+              offersServices={!combinedUnavailable}
+              teams={listedTeams}
+              jiraAwaited={jiraBots.awaited}
+              saved={savedRow.count}
+              search={search}
+              onSearch={setSearch}
+              onAddCustom={onAddCustom}
+            />
+          </McpToolPolling>
           {writeDialogs}
         </ReadConnectorList>
       </McpPage>
       <AskedJiraBot {...askedJiraBot} onConnectTools={pressConnector} />
     </>
   );
-}
-
-/** The providers some row asks whether its server answers. */
-function askedProviders(
-  listings: readonly ConnectorListing[],
-  providers: readonly ProviderId[],
-): readonly ProviderId[] {
-  const servers = listings.flatMap((listing) => reachedServer(listing) ?? []);
-  const asked = new Set(
-    servers.flatMap((server) => providersUsing(server, providers)),
-  );
-  return providers.filter((provider) => asked.has(provider));
 }
 
 /** The list once its servers are read, settled while nothing is on its way. */
@@ -2084,21 +2065,6 @@ function ConnectorsReadNotice(props: {
       message={connectorsReadFailed(name)}
       onRetry={teams.retry}
     />
-  );
-}
-
-function EmptyConnectorHostLine(props: {
-  readonly empty: boolean;
-  readonly providers: readonly ProviderId[];
-}): ReactNode {
-  if (!props.empty) return null;
-  return (
-    <TeamViewingHostBinding unavailable={null}>
-      <OnHostOnlyServersLine
-        providers={props.providers}
-        environmentNames={[]}
-      />
-    </TeamViewingHostBinding>
   );
 }
 

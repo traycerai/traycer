@@ -97,13 +97,8 @@ type ChatMessageComparableField = Exclude<keyof ChatMessage, "id">;
  * adapted to comparators so `Object.values` below stays fully typed with no
  * cast (`Object.keys` widens to `string[]` and would need one).
  *
- * Deliberate audit disposition: keep this table because this codebase's
- * giant, heterogeneous assistant rows need per-field row-reference
- * stability. The compile-time
- * exhaustiveness this table buys (a field add/remove/rename fails the build
- * until this table is updated) is worth the upkeep, since silently missing a
- * field here would make an actually-changed row look unchanged to LegendList
- * and freeze a row's rendered content mid-stream.
+ * Missing a field could hide a changed row from LegendList and freeze
+ * its rendered content mid-stream.
  */
 export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   readonly [K in ChatMessageComparableField]: (
@@ -115,6 +110,7 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   role: (a, b) => a.role === b.role,
   content: (a, b) => a.content === b.content,
   segments: (a, b) => a.segments === b.segments,
+  splitReplySegments: (a, b) => a.splitReplySegments === b.splitReplySegments,
   structuredContent: (a, b) => a.structuredContent === b.structuredContent,
   attachments: (a, b) => a.attachments === b.attachments,
   browserAnnotations: (a, b) => a.browserAnnotations === b.browserAnnotations,
@@ -133,7 +129,8 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
       a.foldedBackgroundEvents,
       b.foldedBackgroundEvents,
     ),
-  // Rebuilt by every fold pass, so compared by content.
+  // Compare notices, send and image record IDs, and saved reactions by
+  // content because folding rebuilds the collections.
   traycerNotices: (a, b) =>
     sameTraycerNotices(a.traycerNotices, b.traycerNotices),
   closeToNext: (a, b) => a.closeToNext === b.closeToNext,
@@ -154,11 +151,9 @@ export const CHAT_MESSAGE_FIELD_UNCHANGED: {
   turnMessageIds: (a, b) => sameMessageIds(a.turnMessageIds, b.turnMessageIds),
   splitTurnRowIds: (a, b) =>
     sameSplitOrder(a.splitTurnRowIds, b.splitTurnRowIds),
-  // Rebuilt by every fold pass, so compared by content.
   sendRecordIds: (a, b) => sameSendRecordIds(a.sendRecordIds, b.sendRecordIds),
   imageRecordIds: (a, b) =>
     sameSendRecordIds(a.imageRecordIds, b.imageRecordIds),
-  // Rebuilt by every fold pass, so compared by content.
   savedReactions: (a, b) =>
     sameSavedReactions(a.savedReactions, b.savedReactions),
   senderLabel: (a, b) => a.senderLabel === b.senderLabel,
@@ -308,12 +303,8 @@ function isChatMessageUnchanged(a: ChatMessage, b: ChatMessage): boolean {
 // The windowed line: the same structural sharing over rows that may be
 // placeholders.
 //
-// Added ALONGSIDE the `ChatMessage` functions above rather than replacing
-// them. The field table is the part that must not be disturbed - it is
-// compile-time exhaustive, and its whole purpose is that a missed field
-// freezes a row's content mid-stream. So the hydrated case still runs through
-// `isChatMessageUnchanged` unchanged, and this layer only decides which rows
-// are comparable in the first place.
+// Hydrated rows still use `isChatMessageUnchanged`. This layer decides
+// which rows can be compared.
 // ---------------------------------------------------------------------------
 
 export interface IndexedTranscriptRows {

@@ -28,9 +28,8 @@ export interface EpicRouteSessionBodyProps {
 
 export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
   useInitialChatHandoff(props.epicId, props.tabId);
-  // Closing an unavailable/revoked/deleted epic tab (and redirecting an active
-  // tab to landing) is owned by the app-level `EpicAccessCoordinator`, which
-  // observes every live session - not just the active route.
+  // `EpicAccessCoordinator` watches the mounted session of each open task
+  // to close inaccessible tabs and redirect the active one to landing.
   return (
     <FirstLanding {...props}>
       <EpicShell epicId={props.epicId} tabId={props.tabId} />
@@ -49,23 +48,10 @@ export function EpicRouteSessionBody(props: EpicRouteSessionBodyProps) {
 }
 
 function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
-  // The PARKED gate, beside the deliberate placement outside the active
-  // surface below. The two are different questions and both
-  // answers are load-bearing:
-  //
-  //  - hidden-but-not-parked still polls, for the reason stated on
-  //    `EpicRecordSyncEffects`;
-  //  - parked must NOT. Each of these reads opens the epic on the host with a
-  //    request-scoped VISIBLE lease, so a parked epic that kept polling would
-  //    rebuild the slot the park just released - cloud connect, artifact rooms
-  //    and all - every 20 seconds, and the park would free nothing.
-  //
-  // A gate rather than a `poll: false`, because the queries must also stop
-  // being observers: an enabled query refetches on window focus, and the fence
-  // it would capture belongs to a store generation that no longer exists.
-  // Unmounting takes the fence question with it - on show these remount and
-  // read a fresh one, which is what `use-epic-chat-records.ts` documents as
-  // the only safe answer after an eviction.
+  // Hidden sessions poll until parked. Parking must unmount the queries
+  // because a visible lease would reopen the released host slot every 20s.
+  // Disabling polling alone permits focus refetches with a stale fence.
+  // Remount after eviction to read the new store generation's fence.
   const parked = useEpicParked(props.epicId);
   return (
     <>
@@ -86,10 +72,8 @@ function EpicRouteSessionEffects(props: EpicRouteSessionBodyProps) {
 }
 
 function EpicRecordSyncEffects(props: EpicRouteSessionBodyProps) {
-  // Deliberately OUTSIDE the active gate: the record table backs the
-  // sidebar tree and every open tile of this session, which keep rendering
-  // while another tab is in front. A background epic that stopped hearing about
-  // its own chats would lose the rows again the moment it was swept.
+  // Keep record sync outside the active gate. Background tiles and the
+  // sidebar need chat rows even after a sweep.
   const poolChats = useEpicSyncChatRecords(props.epicId);
   useRetryChatMigrationOnReturn(props.epicId);
   return (
@@ -123,7 +107,6 @@ function EpicRouteActiveEffects(
     focusTileInstanceId: address?.focusTileInstanceId,
     poolChats: props.poolChats,
   });
-  // Asks about an agent the route names by public id; a bare id wins.
   const agentPublicId =
     focusArtifactId === undefined ? focusAgentPublicId : undefined;
   return (

@@ -81,7 +81,6 @@ const TYPED_VALUE = 'p"ss\\w0rd-UNIQUE-7731';
 
 interface SecretsHostState {
   verifyAnswer: SecretVerifyResult;
-  /** The create rejects with this. */
   createError: Error | null;
 }
 
@@ -369,7 +368,6 @@ describe("the typed secret value stays out of every cache when nothing is saved"
     const dialog = screen.getByTestId("add-secret-dialog");
     expect(dialog.textContent).not.toContain(TYPED_VALUE);
 
-    // Back to the form: the dialog still holds what was typed, in its input.
     fireEvent.click(screen.getByRole("button", { name: "Back" }));
     expect(inputOf("secret-form-value").value).toBe(TYPED_VALUE);
     expectValueNowhere(cacheSnapshot(queryClient));

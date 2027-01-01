@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import {
   createContext,
   use,
@@ -74,6 +75,7 @@ import {
   readEffectiveHostIdSnapshot,
   useSelectionAuthorityStore,
 } from "@/stores/host/selection-authority-store";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { authQueryKeys } from "@/lib/query-keys";
 import { refreshHostListOnSandboxFrozen } from "@/lib/sandboxes/sandbox-frozen-terminal";
 import {
@@ -89,26 +91,11 @@ export interface HostRuntimeBinding<Registry extends VersionedRpcRegistry> {
   readonly directory: HostDirectoryService;
   readonly auth: AuthService;
   /**
-   * The host `hostClient` addresses, carried HERE rather than looked up beside
-   * it — the unary twin of `StreamRuntimeBinding.hostId`, for the same reason
-   * and after the same defect.
-   *
-   * `null` means "this binding names no host": read the app-wide effective one
-   * instead. That is the APP-WIDE binding's answer, and the whole point of the
-   * field is that a re-provided binding answers something else.
-   *
-   * Before this, a subtree that re-provided a pinned `hostClient` still had its
-   * NAME read from `useEffectiveHostId()`, and `useHostClient()` composed the
-   * two — so it rebuilt a requester for the ambient host off the pinned one and
-   * handed that back. `createRequesterForHostId` is not one of the six members
-   * `createPinnedRequester` intercepts, so the call fell through `Reflect.get`
-   * to the spine and the pin was simply gone. Every host-scoped panel shipped
-   * inert: the client moved, the name did not, and the name won.
-   *
-   * Do NOT infer this from `hostClient.getActiveHostId()`. A requester answers
-   * `null` there while its directory row is unresolved, which would drop a
-   * scoped subtree onto the ambient host for exactly that window — the same
-   * defect, re-armed on a timing condition instead of a structural one.
+   * Keep the host ID paired with its client, as in `StreamRuntimeBinding`.
+   * A null ID follows the effective host. Rebuilding a requester from the
+   * ambient ID would bypass a subtree's pin. Never infer the ID from
+   * `getActiveHostId()`. It returns `null` while a pinned directory row is
+   * unresolved and would lose the pin mid-dial.
    */
   readonly hostId: string | null;
 }
@@ -182,25 +169,10 @@ export interface TypedHostRuntime<Registry extends VersionedRpcRegistry> {
 }
 
 /**
- * Builds a typed host-runtime provider + hooks bound to a specific
- * versioned registry.
- *
- * Lifecycle on mount:
- *   1. Construct GUI-owned `AuthService` and `HostDirectoryService` over
- *      the runner host from context.
- *   2. Build the messenger (`WsRpcClient` by default; tests inject mocks).
- *   3. Construct the shared `HostRuntime` with the services + messenger.
- *   4. `await auth.startWithMainSession()` to rehydrate any persisted token
- *      (on the desktop, consulting main's session before showing one it
- *      cannot verify), then
- *      `await directory.startSeeded()` to subscribe to local-host snapshots -
- *      the registry listing is left in flight rather than waited on, because
- *      nothing that paints reads it - then `runtime.start()` to wire auth /
- *      selection / local-host transitions into `HostClient`.
- *   5. Publish the binding so descendants can read `hostClient` / `auth`
- *      / `directory` through typed hooks.
- *
- * Unmount disposes the runtime and services.
+ * Bind typed hooks to this registry. Start auth first so desktop can
+ * check main's persisted session. Seed the directory so first paint
+ * need not wait for the remote listing. Start the runtime, then publish
+ * the binding. Dispose the runtime and services on unmount.
  */
 export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   schedulingPolicy: RpcSchedulingPolicy<Registry>,
@@ -223,9 +195,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
   function HostRuntimeProvider(
     props: HostRuntimeProviderProps<Registry>,
   ): ReactNode {
-    // Destructure so the effect deps list references stable identifiers
-    // rather than `props.X` lookups - satisfies `react-hooks/exhaustive-deps`
-    // without widening the dep to the whole `props` object.
+    // Depend on individual inputs so unrelated props cannot restart the effect.
     const {
       registry,
       children,
@@ -276,67 +246,43 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       const stopClearingDoorStates = clearDoorStatesOnNewHostToken(
         runnerHost.hostTokens,
       );
-      // The auth-derived wiring lives in `createAuthBoundHostDirectory` so a
-      // test can exercise THESE accessors rather than plausible re-typings of
-      // them; that substitution is how two auth-boundary defects survived four
-      // rounds of green tests.
+      // Share the actual auth accessors with tests so doubles cannot mask
+      // errors at the credential boundary.
       const directory = createAuthBoundHostDirectory({
         auth,
         runnerHost,
         remoteFetcher,
         localHostIdSeeder: () =>
           queryClient.fetchQuery(localHostIdQueryOptions(runnerHost)),
-        // F22: one liveness timer for the window. The directory's poll is it;
-        // the registered-hosts observers refetch off this invalidation
-        // through their own credential-fenced path instead of running a
-        // second 60s interval against the same endpoint.
-        onRegistryPollTick: () => {
-          void queryClient.invalidateQueries({
-            queryKey: authQueryKeys.registeredHostsAll(),
-          });
+        // Share the directory's poll. Invalidate registered hosts so observers
+        // use their own credential checks without a second 60s timer.
+        onRegistryPollTick: (reason) => {
+          void withListTrigger(queryClient, `account-refresh:${reason}`, () =>
+            queryClient.invalidateQueries({
+              queryKey: authQueryKeys.registeredHostsAll(),
+            }),
+          );
         },
       });
 
       let runtime: HostRuntime<Registry> | null = null;
-      // Mounted with the runtime and torn down with it (below), so the
-      // window's kernel and the client it reports through can never outlive
-      // each other. It no longer writes a selection anywhere: with the active
-      // slot deleted (P4.2) the derivation lands in the authority store and is
-      // resolved from there, so this bridge publishes rather than binds.
+      // Publish into the authority store for the lifetime of the runtime.
       let selectionBridge: SelectionAuthorityBridge | null = null;
 
-      // THE window's evidence kernel (redesign P1.3), ACQUIRED rather than
-      // constructed - it belongs to the renderer load, not to this effect.
+      // Acquire before the first dial. The buffering client drops evidence
+      // produced before attach begins, and the bridge mounts only after auth
+      // and directory startup.
       //
-      // The transports below must be able to report into it from their very
-      // first dial: the buffering client DROPS evidence produced before the
-      // attach begins, and the bridge mounts only after `auth.start()` and
-      // `directory.start()` have both resolved - a window that contains those
-      // first dials. An engine deriving from an evidence vacuum is the exact
-      // failure P1.1 refused to build. The relay it binds to is module-scoped
-      // for the matching reason: the remote session POOL is (see
-      // `transport-evidence`).
-      //
-      // Owning it here was the F2 defect. `SelectionAuthorityClient` is
-      // attach-once per instance and is built once per renderer load, so
-      // StrictMode's setup -> cleanup -> setup attached a second kernel
-      // against a spent client, got `superseded`, and left the window
-      // permanently detached. `renderer-selection-kernel` matches the two
-      // lifetimes; this effect subscribes and never disposes.
+      // The authority client attaches once per renderer load. Reuse the kernel
+      // across StrictMode remounts or a second attach will be superseded.
+      // The relay shares the remote session pool's module lifetime.
       const selectionKernel = acquireRendererSelectionKernel(
         runnerHost.selectionAuthority,
       );
 
-      // Endpoint + bearer now ride the per-request `HostRequestAuthority` the
-      // coordinator mints, so neither is closed over here. The remote branch
-      // still needs the FULL directory entry (`kind`/`publicKey`) behind the
-      // hostId an authority names - that lookup is all this seam supplies.
-      //
-      // Resolved against the whole DIRECTORY, not just the active host: a
-      // transient requester (`createRequester`, Settings ▸ Worktrees / the
-      // My Hosts panel) issues authorities for a non-active host, and keying
-      // this off `getActiveHost()` would drop those onto the local WS client -
-      // i.e. dial a relay attach URL directly and never connect.
+      // Request authorities carry endpoint and bearer. Resolve kind and public
+      // key across the whole directory. An active-only lookup would send a
+      // non-active host's relay URL straight to the local WebSocket client.
       const resolveTarget = (hostId: string) =>
         runtime === null ? null : runtime.hostClient.resolveHostById(hostId);
 
@@ -365,23 +311,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
                           ?.credentials ?? null,
                     },
               requestId,
-              // Un-strands queries that errored while this binding's remote
-              // session was still dialing (a Settings host-picker selection
-              // has no other session holder). ALWAYS the silent form: the
-              // announcement's one subscriber here answers it with
-              // `runtimeMessenger.reset()`, which would tear this very binding
-              // down as a side effect of its own good news. Steady state for
-              // the effective host is still owned by the stream-runtime wiring
-              // over the SAME shared session; this path only covers the
-              // dialing window, before that wiring exists to hear anything.
-              //
-              // This used to branch on whether the recovering host was the
-              // bound one, and the branch was VACUOUS: the active arm called
-              // the silent form directly, and the other arm reached
-              // `notifyHostAvailabilityRecovered`, whose non-active path is
-              // that same silent delivery. Both arms produced one host-scope
-              // invalidation and no event. P4.2 deletes the slot the branch
-              // read; the single call below is what it always did.
+              // Silently retry this host's queries stranded during dial.
+              // Avoid signaling recovery from the binding itself. The
+              // stream runtime handles steady-state recovery over the
+              // shared session.
               onRemoteAvailabilityRecovered: (hostId) => {
                 if (runtime === null) {
                   return;
@@ -397,34 +330,23 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
                 refreshHostListOnSandboxFrozen(fatal, {
                   refreshDirectory: () => directory.refresh(),
                   invalidateRegisteredHosts: () =>
-                    queryClient.invalidateQueries(
-                      { queryKey: authQueryKeys.registeredHostsAll() },
-                      { cancelRefetch: false },
+                    withListTrigger(queryClient, "reconcile", () =>
+                      queryClient.invalidateQueries(
+                        { queryKey: authQueryKeys.registeredHostsAll() },
+                        { cancelRefetch: false },
+                      ),
                     ),
                 });
               },
             })).messenger;
-      // Closes the unary-RPC auth-recovery loop: a mid-call 401 from
-      // the Traycer cloud backend is surfaced by the host as
-      // `HostRpcError { code: "UNAUTHORIZED" }`, and this wrapper drives
-      // `AuthService.revalidateCurrentContext()` so the GUI either rotates
-      // the existing context's credential lease in place (refresh
-      // succeeded) or signs the user out (refresh rejected) instead of
-      // leaving them staring at a generic failure toast.
-      // Retry is the outermost layer: a transport failure the host provably
-      // never dispatched (`RetryableTransportError` - a pre-send dial/handshake
-      // failure, or a host-attested post-`openAck` request timeout) re-dials on
-      // a short backoff before the auth-aware wrapper or the query layer ever
-      // see it. That includes the legacy `UNAUTHORIZED` spelling of the
-      // post-open timeout, which is why the auth wrapper never sees it as a
-      // credential rejection. The auth wrapper only acts on `UNAUTHORIZED`,
-      // never a retryable transport error, so the two never contend. When auth revalidation really rotates the bearer,
-      // retry the same RPC once against the fresh lease; some usage-limit
-      // queries intentionally disable TanStack retry, so the refresh loop must
-      // complete in the transport layer.
-      // Every host but the server pool is reached with its host-only token,
-      // and a refusal there recovers that token; the pool opens with the
-      // sign-in, so its refusal recovers the sign-in.
+      // Wrap auth recovery with transport retries. RetryableTransportError
+      // covers dial failures and host-attested post-openAck timeouts. Even
+      // a legacy UNAUTHORIZED timeout must bypass credential recovery.
+      //
+      // For a credential refusal, recover the host token or, for the pool,
+      // the sign-in. A rejected sign-in refresh can sign the user out. Retry
+      // once after bearer rotation here because some usage-limit queries
+      // disable TanStack retries.
       const hostTokenRecovery = hostTokenUnaryRevalidator({
         tokens: runnerHost.hostTokens,
         hosts: processReleasedHosts,
@@ -492,13 +414,8 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         // the method and may answer it for this caller, the pool otherwise.
         servingDecision: () =>
           readHostServingDecision((hostId) => directory.findById(hostId)),
-        // The window's connection-registry wiring.
-        // Both halves are READ PORTS: the registry keeps no copy of a row or
-        // a lease, so there is still exactly one directory and exactly one
-        // lease vocabulary in the app. What it adds is the per-host verdict -
-        // "did THIS host's row move" - which neither source answers, and
-        // which is what replaces the active slot's change event for
-        // consumers pinned by host id (P4.2).
+        // Read directory rows and leases at the source. The registry detects
+        // changes for consumers pinned to each host without copying either.
         connectionRegistry: {
           directory: {
             findById: (hostId) => directory.findById(hostId),
@@ -520,27 +437,17 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
 
       const activeRuntime = runtime;
       const requestContextProvider = auth.getRequestContextProvider();
-      // Retires the previous auth context's cached remote sessions (and its
-      // discovery state - see `retireAllRemoteSessionsAndDiscovery`) on ANY
-      // context transition - which transitions sweep (and why the key is the
-      // context REFERENCE, not the userId) is `createSessionRetirementSweep`'s
-      // pinned contract.
-      //
-      // Two ordering invariants this wiring provides:
-      // `runtimeMessenger.reset()` runs FIRST in this callback, so the
-      // messenger holds no binding over an entry the sweep is about to close;
-      // and this listener is registered before `runtime.start()` and before
-      // any child mounts, so no consumer can have acquired a NEW-context
-      // session earlier in the same emit for the indiscriminate sweep to kill.
+      // Sweep retired sessions and discovery by auth context reference, not
+      // user ID. Reset the messenger first to release bindings before closure.
+      // Subscribe before runtime startup and child mounts so no consumer can
+      // acquire a new session earlier in the same emission and lose it to the
+      // sweep.
       const sweepRetiredContextSessions = createSessionRetirementSweep({
         currentContext: () => requestContextProvider.current(),
         retire: retireAllRemoteSessionsAndDiscovery,
       });
-      // SCOPED BY REASON, and it was not before - see
-      // `buildRuntimeChangeScopeHandler` for which reasons and why. The filter
-      // lives there rather than inline here so that it is a thing a test can
-      // hold: this provider's startup path has no integration coverage, so an
-      // inline closure would be unobservable.
+      // Keep the auth-change filter independently testable. Availability
+      // recovery must not reset bindings.
       const runtimeTransportUnsubscribe = activeRuntime.hostClient.onChange(
         buildRuntimeChangeScopeHandler({
           resetMessenger: () => runtimeMessenger?.reset(),
@@ -557,20 +464,11 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         auth,
         queryClient,
       });
-      // R-1: a remote host whose public key rotated under its OWN id was
-      // rebuilt, so everything cached for that id describes a machine that no
-      // longer exists. `bind()` swept it as a by-product of pointing at the
-      // host; P4.2 deleted the slot and nothing swept it after.
-      //
-      // UNANNOUNCED on purpose: a rotation is not an availability recovery,
-      // and the reason-scoped listener directly above would be answering an
-      // event that did not happen. Subscribed to the DIRECTORY rather than the
-      // connection registry because a registry record exists only for a host
-      // someone named and lingers only 60s past the last holder - a host with
-      // a populated scope and no live transport is exactly the case that needs
-      // the sweep. The diffing lives in its own module for the same reason the
-      // change-scope filter above does: a closure inside this provider's
-      // startup path is a thing no suite can observe.
+      // A changed key under the same ID invalidates cached host data. Sweep
+      // silently because rotation is not an availability recovery. Watch the
+      // directory because connection records expire 60s after the last holder
+      // and a host can still have cached data without a live transport. Keep
+      // the diff independently testable outside provider startup.
       const sweepRotatedHostScopes = buildHostKeyRotationSweep({
         sweepHostScope: (hostId) => {
           if (runtime === null) {
@@ -626,17 +524,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             return;
           }
           phase = "directory.start";
-          // SEEDED, not listed. This resolves once the local-host subscription
-          // is installed - which populates the row a launch actually binds to,
-          // synchronously and with no I/O - and leaves `GET /api/v3/hosts` in
-          // flight. Awaiting the listing held this shell on
-          // `HostRuntimeBootFallback` for a cloud round trip that nothing here
-          // reads, and it is the unbounded half of the 616 ms these two starts
-          // cost of the 968 ms to first paint. The remote rows arrive on the
-          // directory's own change notification, which fires unconditionally
-          // when the listing lands; until then the directory reports
-          // `"unknown"` rather than `"zero"`, which is a state it has always
-          // been able to be in and every consumer already handles.
+          // Seed the local ID where applicable and subscribe before
+          // publishing the binding. Let the registry listing finish later.
+          // Mobile can show remembered hosts in the meantime. An empty
+          // directory has unknown cardinality until the first listing.
           await directory.startSeeded();
           if (isDisposed()) {
             auth.dispose();
@@ -649,15 +540,14 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           void seedRememberedHosts(auth, runnerHost, directory);
           phase = "runtime.start";
           activeRuntime.start();
-          // AFTER `runtime.start()`: the runtime installs the connection
-          // registry source there, and the registry is what tells a pinned
-          // consumer its row arrived. Mounting the bridge first would publish
-          // the opening derivation into a window whose consumers have no way
-          // to hear the row that follows it.
+          // Start the runtime first so pinned consumers can hear directory
+          // row arrivals as soon as the bridge publishes its first selection.
           phase = "selection-bridge.mount";
           selectionBridge = mountSelectionAuthorityBridge({
             client: runnerHost.selectionAuthority,
             kernel: selectionKernel,
+            hostVersionOf: (hostId) =>
+              directory.findById(hostId)?.version ?? null,
           });
           // Dial the pool immediately once auth, directory, runtime and the
           // selection bridge are wired, rather than waiting for the rest of
@@ -668,11 +558,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
             hostClient: activeRuntime.hostClient,
             directory,
             auth,
-            // THE app-wide binding, and the only one that may answer `null`
-            // here: `activeRuntime.hostClient` is the spine, which addresses no
-            // host by design (P4.2 deleted the active slot). Naming a host
-            // would pin every consumer in the window to it and make the
-            // selection layer's `effectiveHostId` unreachable.
+            // Naming a host here would bypass selection for the whole window.
             hostId: null,
           };
           setLatestBindingSnapshot(nextBinding);
@@ -709,11 +595,9 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
         lifecycle.disposed = true;
         stopClearingDoorStates();
         selectionBridge?.dispose();
-        // The kernel and its relay binding are NOT torn down here - they
-        // belong to the renderer load (see `acquireRendererSelectionKernel`).
-        // Releasing them on effect cleanup is what made a StrictMode remount
-        // permanently detach the window, and it is also what left warm pooled
-        // sessions reporting into a disposed kernel across any remount.
+        // Keep the renderer kernel and relay alive across remounts. Cleanup
+        // here could detach the window and leave surviving pooled sessions
+        // reporting to a disposed kernel.
         runtimeMessenger?.dispose();
         runtimeTransportUnsubscribe();
         taskHostRefusalResetSubscription();
@@ -741,6 +625,19 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
       requestCoordinator,
       queryClient,
     ]);
+
+    // Pending claims outlive Settings, but only for the account that claimed them.
+    useEffect(
+      () =>
+        useAuthStore.subscribe((next, previous) => {
+          const userId = previous.contextMetadata?.userId;
+          if (userId !== undefined && userId !== next.contextMetadata?.userId)
+            queryClient.removeQueries({
+              queryKey: authQueryKeys.claimPlacementsFor(userId),
+            });
+        }),
+      [queryClient],
+    );
 
     useEffect(() => {
       if (binding === null) return;
@@ -816,20 +713,10 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
 }
 
 /**
- * The shell's durable answer to "which host id is THIS machine", the value
- * `HostDirectoryService` seeds itself with before its first emission.
- *
- * Query owns the read like every other `RunnerHost` request, but the directory
- * consumes it through `fetchQuery` rather than a hook: the service is
- * constructed inside the provider's effect and must recognise this machine
- * BEFORE it emits a directory, so a hook's value would arrive a render too
- * late to BE the seed. `fetchQuery` still gives it the centralized key, the
- * cache, and in-flight dedupe.
- *
- * `retry: false` deliberately. `start()` awaits this, and the service already
- * falls back to the persisted id when the shell cannot answer - so Query's
- * default backoff would delay the first directory the user sees in order to
- * reach a value there is already a fallback for.
+ * The directory needs this machine's ID before its first emission.
+ * A hook would arrive a render late. `fetchQuery` shares the cache, key
+ * and in-flight read. Skip retry backoff because the directory already
+ * falls back to its persisted ID.
  */
 function localHostIdQueryOptions(runnerHost: IRunnerHost) {
   return queryOptions({

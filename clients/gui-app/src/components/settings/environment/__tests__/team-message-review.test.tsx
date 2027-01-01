@@ -77,6 +77,23 @@ const statusHost = vi.hoisted(() => ({
   client: null as HostClient<HostRpcRegistry> | null,
 }));
 
+// These cases exercise a known personal computer's RPC responses. A failed
+// lookup followed by a team refusal uses the separate sign-in fallback.
+vi.mock("@/hooks/auth/use-registered-hosts-query", () => ({
+  useRegisteredHosts: () => ({
+    data: {
+      hosts: [
+        {
+          hostId: STATUS_HOST_ID,
+          owner: { kind: "user", id: TEAM_TEST_VIEWER },
+        },
+      ],
+    },
+    isLoading: false,
+    isError: false,
+  }),
+}));
+
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: () => statusHost.client,
 }));
@@ -96,9 +113,9 @@ afterEach(() => {
 
 const GET_METHOD = "environment.configuration.a2aScreeningPolicy.get";
 const HUMAN_COPY =
-  "Admins approve or reject messages from other environments before the bot sees them.";
+  "Admins and editors approve or reject messages from other environments before the bot sees them.";
 const AUTO_COPY =
-  "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins review any message Auto flags, is unsure about, or can't check.";
+  "Auto checks messages from other environments, counting toward your team's usual AI usage. Admins and editors review any message Auto flags, is unsure about, or can't check.";
 const UNAVAILABLE = "Message review is unavailable right now.";
 
 const putBodySchema = z.object({
@@ -106,7 +123,6 @@ const putBodySchema = z.object({
   change: environmentA2aScreeningPolicyChangeSchema,
 });
 
-/** What the host answers `a2aReview.screening.status`, changed per test. */
 const screeningStatus: {
   answer: (
     environmentId: string,
@@ -125,10 +141,6 @@ const screeningStatus: {
   arrival: deferred(),
 };
 
-/**
- * The page, with a host that negotiates `a2aReview.screening.status` and
- * answers it through the real contract, as the review queue's tests do.
- */
 function mountWithStatus(source: ConfigurationSource): TeamPageHarness {
   const { client } = buildEnvironmentClient({
     hostId: STATUS_HOST_ID,
@@ -153,7 +165,6 @@ function policyPath(environmentId: string): string {
 
 interface FakeAuthn {
   policy: EnvironmentA2aScreeningPolicy;
-  /** Every body a PUT carried, in order. */
   readonly puts: z.infer<typeof putBodySchema>[];
   /** When set, the next PUT answers this instead of applying the change. */
   nextPut: { readonly status: number; readonly body: unknown } | null;
@@ -311,7 +322,6 @@ function expectNoEditor(): void {
   expect(screen.queryByRole("button", { name: "Human review" })).toBeNull();
 }
 
-/** Resolves once no read is in flight. */
 async function readsIdle(harness: TeamPageHarness): Promise<void> {
   const client = harness.queryClient;
   await act(async () => {
@@ -463,7 +473,6 @@ function twoEnvironments(harness: TeamPageHarness) {
   };
 }
 
-/** The queries that read the Auto status. */
 function statusQueries(harness: TeamPageHarness): Query[] {
   return harness.queryClient
     .getQueryCache()
@@ -473,7 +482,6 @@ function statusQueries(harness: TeamPageHarness): Query[] {
     );
 }
 
-/** The Auto segment, once the status read has made it choosable. */
 async function enabledAuto(): Promise<HTMLElement> {
   await waitFor(() => {
     expect(
@@ -2021,14 +2029,25 @@ describe("TeamMessageReview", () => {
       expect(authn.gets).toBe(0);
     }
 
-    it("shows it to a current Admin", async () => {
-      mountReview(teamSource("admin"), SAVED);
-      expect(
-        await screen.findByRole("heading", { name: "Message review" }),
-      ).toBeTruthy();
-    });
+    it.each(["admin", "editor"] as const)(
+      "shows it to a current %s, with the guide and queue",
+      async (role) => {
+        vi.stubEnv("DEV", false);
+        mountReview(teamSource(role), SAVED);
+        expect(
+          await screen.findByRole("heading", { name: "Message review" }),
+        ).toBeTruthy();
+        expect(
+          screen.queryByText(
+            "Only team admins and editors can review messages.",
+          ),
+        ).toBeNull();
+        expect(await screen.findByLabelText("Judge instructions")).toBeTruthy();
+        expect(screen.getByTestId("inline-review-queue")).toBeTruthy();
+      },
+    );
 
-    it.each(["editor", "viewer"] as const)(
+    it.each(["viewer"] as const)(
       "does not offer the queue to a team %s",
       async (role) => {
         await expectNothingShown(teamSource(role));

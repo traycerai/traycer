@@ -536,8 +536,6 @@ export function useEnvironmentCloudOwnRead<
         ...stampHostRpcMethod(undefined, method),
         ...signInReadMeta(viewerId, null),
       },
-      // The context is handed on whole, so its `signal` is touched only by a
-      // read that uses it.
       queryFn: (query) =>
         beginEnvironmentCloudRead(cloud, method, (bound) => read(bound, query)),
       enabled:

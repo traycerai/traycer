@@ -287,11 +287,8 @@ export const useProviderLoginTerminalsStore =
           providerBySessionKey: state.providerBySessionKey,
           recentKeys: state.recentKeys,
         }),
-        // The default merge is a shallow spread, so a persisted
-        // `providerBySessionKey: null` would REPLACE the map and the next read
-        // would throw on `null[key]`. Version-gating does not cover it - a
-        // malformed value can carry the current version - so the merge itself
-        // validates.
+        // Malformed current-version data bypasses migration. Validate here so a
+        // shallow merge cannot replace the provider map with null.
         merge: (persisted, current) => ({
           ...current,
           ...sanitizeRecords(persisted),
@@ -318,9 +315,7 @@ export const useProviderLoginTerminalsStore =
 // this window writes the in-memory set back out, so the peer's wipe does not
 // even win the disk for long.
 //
-// This closes the window-to-window gap, not the general one: the durable answer
-// is still an origin field on `terminal.list`, which would also cover a client
-// that never saw the write at all.
+// Covers other windows only, not a client that never saw the write.
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (event) => {
     if (event.key !== PROVIDER_LOGIN_TERMINALS_PERSIST_KEY) return;

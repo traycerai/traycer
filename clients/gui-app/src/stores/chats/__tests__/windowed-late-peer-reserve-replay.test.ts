@@ -25,8 +25,7 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 
 /**
  * Replay of the frames a late windowed peer (schema 1.13) received from a
- * live ChatSessionManager, through the real chat session store. Harness only
- * so far: the fixtures (diag4 / diag5) and the assertions land with them.
+ * live ChatSessionManager, through the real chat session store.
  */
 
 const EPIC_ID = "epic-windowed-emit";

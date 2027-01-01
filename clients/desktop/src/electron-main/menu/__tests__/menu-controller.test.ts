@@ -353,15 +353,7 @@ class FakeZoomController implements MenuZoomController {
   }
 }
 
-/**
- * Fake `MenuLocalHostLanes`. `active` starts the object's
- * `localHostLanesActive()` answer and can be flipped directly between
- * assertions; `foreground` starts `localHostRunIsForeground()`'s answer
- * (a person started the running host in a terminal) and is likewise
- * mutable; `fireChange()` replays what `HostLifecycleService` does on a
- * real lane transition, and `listenerCount` lets a test prove `dispose()`
- * actually unsubscribed rather than merely not crashing.
- */
+/** Model lane changes and track listeners so tests can verify disposal. */
 class FakeLocalHostLanes implements MenuLocalHostLanes {
   active: boolean;
   foreground: boolean;
@@ -1642,7 +1634,7 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  // Cold-review #3 / review finding 5: the version dispatched with
+  // The version dispatched with
   // `host.installUpdate` is the value captured into the tray item callback
   // when the row was labelled - not live MenuController state - so a stale
   // open-menu click after presentation moves on still pins the version the
@@ -1690,12 +1682,6 @@ describe("MenuController", () => {
     controller.dispose();
   });
 
-  // Stale open-menu capture of version A after presentation moves to B is
-  // covered end-to-end at the tray boundary in tray.test.ts (DesktopTrayController
-  // private fields make a real tray fixture impractical here). The cases above
-  // prove MenuController dispatches the callback-captured version rather than
-  // live hostUpdateAvailableVersion.
-
   // Every host status broadcast sets the version, moved or not. A rebuild
   // replaces the native menu and, off macOS, every window's menu, tells every
   // window to fetch it again, and rebuilds the tray: none of it for a version
@@ -1738,7 +1724,6 @@ describe("MenuController", () => {
         localHostLanes: new FakeLocalHostLanes(true, false),
       });
       controller.install();
-      /** Everything one rebuild does, counted. */
       const builds = () => ({
         applicationMenus: electronState.setApplicationMenu.mock.calls.length,
         windowMenus: registry.window.menus.length,

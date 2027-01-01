@@ -4,9 +4,8 @@ import { useSettingsDensity } from "@/providers/settings-density-context";
 import { PersonalPageHeaderStatus } from "@/components/settings/personal/personal-page-frame";
 import { SettingsPhoneScopeLine } from "@/components/settings/settings-phone-scope-line";
 
-// 1536px: a wide page fills the Settings pane up to a window of about 2300px,
-// and on a 2560px screen its detail beside the list stays near 1150px, where a
-// row's label and its control still read as one line.
+// Cap wide panels at 1536px at default scale so labels and controls read as a
+// pair even on a large display.
 const WIDE_PANEL_MAX_WIDTH = "max-w-[96rem]";
 
 interface SettingsPanelShellProps {
@@ -23,29 +22,22 @@ interface SettingsPanelShellProps {
    */
   headerControls?: ReactNode;
   /**
-   * The page's own tab row, between the header and the body card. A page that
-   * has one is the container `settings-page`, as wide as its card, and a narrow
-   * one (under 37.75rem) lets go of `fillHeight`: its header, tabs and card take
-   * their own height, and the settings pane scrolls the lot, as on a phone.
+   * Tabbed panels establish the `settings-page` container. Below 37.75rem,
+   * release the fixed height so the settings pane scrolls the whole page.
    */
   tabs?: ReactNode;
   /**
-   * Stretch the panel to the settings scroll container's height so its body can
-   * own an internal scroll instead of growing the outer settings overlay scroll.
-   * The body's root element must stretch (e.g. `h-full`). Screen-size aware: the
-   * height follows the modal/route scroll container, never overflowing it.
+   * Stretch the panel to let its body own scrolling. The body’s root must
+   * stretch too.
    */
   fillHeight?: boolean;
   /**
-   * With `fillHeight`, never shorter than the body's own content: in a window
-   * too short for it the settings scroll container scrolls the whole page. For
-   * a body whose inner scroll keeps a least height of its own.
+   * Keep the body’s minimum height under `fillHeight`. Short windows scroll the
+   * whole page.
    */
   growWithContent?: boolean;
   /**
-   * Widen the column past the standard `max-w-5xl` to `WIDE_PANEL_MAX_WIDTH`,
-   * for a two-pane page whose detail beside a list needs the room. Relaxed
-   * density only: the compact modal keeps the standard column.
+   * Give two-pane layouts more space. Compact modals keep the standard width.
    */
   wide?: boolean;
   /** Extra classes for the body card - e.g. a `max-h-*` cap under `fillHeight`. */
@@ -108,8 +100,7 @@ export function SettingsPanelShell(props: SettingsPanelShellProps) {
               {description}
             </p>
           ) : null}
-          {/* A Personal page's header content (Secrets' Details, the page's
-              notices); nothing on any other page. */}
+          {/* Only Personal pages supply header status. */}
           <PersonalPageHeaderStatus />
           {props.scopeControl}
         </div>
@@ -160,8 +151,6 @@ function shellClassName(
   return cn(
     "mx-auto w-full",
     props.wide === true && !compact ? WIDE_PANEL_MAX_WIDTH : "max-w-5xl",
-    // Phone gutters are tighter than the desktop panel's; the compact
-    // (modal) density has its own, narrower pair.
     compact ? "px-5 py-5" : "px-4 py-6 sm:px-8 sm:py-10",
     props.fillHeight && "flex h-full flex-col",
     props.growWithContent && "min-h-fit",
@@ -169,7 +158,6 @@ function shellClassName(
   );
 }
 
-/** What a page with tabs draws in its container, as tall as `tabs` says. */
 function TabbedPage(props: {
   readonly fillHeight: boolean;
   readonly compact: boolean;

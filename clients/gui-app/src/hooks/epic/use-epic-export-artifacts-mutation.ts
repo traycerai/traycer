@@ -6,10 +6,14 @@ import {
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { displayTitle } from "@/lib/display-title";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import type { IFileSaveHost } from "@traycer-clients/shared/platform/runner-host";
+import type {
+  FileSaveViewer,
+  IFileSaveHost,
+} from "@traycer-clients/shared/platform/runner-host";
 import type { HostRpcRegistry } from "@traycer/protocol/host/registry";
 import {
   captureArtifactExportPeer,
+  captureArtifactExportViewer,
   readArtifactExportWithRetry,
   waitForArtifactExportEdits,
   waitForArtifactExportStructure,
@@ -73,6 +77,8 @@ export interface EpicExportArtifactsInput {
   readonly includeNested: boolean;
 }
 
+const exportViewers = new WeakMap<EpicExportArtifactsInput, FileSaveViewer>();
+
 interface EpicExportArtifactsOutcome {
   readonly saved: SavedFile | null;
   /** Artifacts written, nested ones included. */
@@ -96,6 +102,7 @@ function leftOutSentence(titles: readonly string[]): string {
 async function underWholeListAuthority(
   { store }: OpenEpicStoreHandle,
   includeNested: boolean,
+  viewer: FileSaveViewer,
   run: (admission: SaveAdmission) => Promise<EpicExportArtifactsOutcome>,
 ): Promise<EpicExportArtifactsOutcome> {
   const initial = store.getState();
@@ -136,6 +143,7 @@ async function underWholeListAuthority(
     }
     return await run({
       signal: controller.signal,
+      viewer,
       check: () => controller.signal.throwIfAborted(),
     });
   } finally {
@@ -147,6 +155,7 @@ interface HostExport {
   readonly handle: OpenEpicStoreHandle;
   readonly requester: HostClient<HostRpcRegistry> | null;
   readonly input: EpicExportArtifactsInput;
+  readonly viewer: FileSaveViewer;
   readonly fileSave: IFileSaveHost | null;
 }
 
@@ -154,6 +163,7 @@ async function exportLatestFromHost({
   handle,
   requester,
   input,
+  viewer,
   fileSave,
 }: HostExport): Promise<EpicExportArtifactsOutcome> {
   if (input.artifacts.length === 0)
@@ -262,6 +272,7 @@ async function exportLatestFromHost({
         fileSave,
         {
           signal: abort.signal,
+          viewer,
           check: () => {
             check();
             abort.signal.throwIfAborted();
@@ -291,23 +302,27 @@ function useWholeListExport(source: "host" | "recovery") {
   const fileSave = useFileSaveHost();
   const openSaved = useOpenSavedFile();
 
-  return useMutation<
+  const mutation = useMutation<
     EpicExportArtifactsOutcome,
     Error,
     EpicExportArtifactsInput
   >({
     mutationKey: epicMutationKeys.exportArtifacts(),
-    mutationFn: (input) =>
-      source === "host"
+    mutationFn: (input) => {
+      const viewer = exportViewers.get(input);
+      if (!viewer?.isCurrent()) throw new Error("The export was interrupted.");
+      return source === "host"
         ? exportLatestFromHost({
             handle: epicHandle,
             requester,
             input,
+            viewer,
             fileSave,
           })
         : underWholeListAuthority(
             epicHandle,
             input.includeNested,
+            viewer,
             async (admission) => {
               const { check: checkAuthority } = admission;
               checkAuthority();
@@ -315,17 +330,9 @@ function useWholeListExport(source: "host" | "recovery") {
               if (firstArtifact === undefined) {
                 throw new Error("Select at least one artifact to export.");
               }
-              // Artifact-room docs are only materialized while leased, and export is
-              // the one fragment reader with no editor mounted behind it. Take a lease
-              // per artifact for the duration of the read - without one, exporting a
-              // body nobody has opened in this session reads as "still loading".
-              //
-              // ONE lease at a time, and the body is serialized before the next is
-              // materialized. Holding them all was the byte spike the accountant
-              // exists to prevent: a lease is what keeps a room resident, so retaining
-              // every hold until the build made the whole selection hot at once, with
-              // no bound on how much a user may select. Sequential MATERIALIZATION was
-              // never the property that mattered - sequential RETENTION is.
+              // Export leases Markdown bodies without mounting an editor.
+              // Release each lease after serialization so the selection does
+              // not keep all the rooms resident at once.
               const current = epicHandle.store.getState();
               if (
                 input.includeNested &&
@@ -381,12 +388,8 @@ function useWholeListExport(source: "host" | "recovery") {
                 const hold = await holdArtifactBody(
                   epicHandle,
                   artifact.id,
-                  // NO LINGER. The release below was already ordered before the next
-                  // materialize, but the lease bridge answers a last release by arming
-                  // the 60s cooldown - a bet that the user is coming back to this
-                  // body. An export reads each body once and moves on, so that bet is
-                  // known wrong here, and taking it left every already-serialized body
-                  // hot behind the one this loop thought was the only resident.
+                  // Export reads each body once. Skip the 60s cooldown so
+                  // finished bodies need not stay resident during later reads.
                   "immediate",
                   null,
                 ).catch((cause: unknown) => {
@@ -413,11 +416,7 @@ function useWholeListExport(source: "host" | "recovery") {
                     markdown: serializeArtifactMarkdown(hold.fragment),
                   });
                 } finally {
-                  // Before the next materialize, so at most one body is resident -
-                  // including on the throw path, where the loop is abandoned. The
-                  // `"immediate"` retention above is the other half of that claim:
-                  // ordering the release early bounds nothing on its own if the
-                  // release only arms a cooldown.
+                  // Release before the next read, even on serialization errors.
                   hold.release();
                 }
               }
@@ -433,11 +432,7 @@ function useWholeListExport(source: "host" | "recovery") {
                 archiveTitle: input.archiveTitle ?? firstArtifact.title,
               });
               checkAuthority();
-              // No leases are held here any more - each was released as its body was
-              // serialized - so `saveBlobToDisk` can block on native OS UI (a save
-              // dialog, a share sheet) the user leaves open for minutes without
-              // pinning a single room. That wait is why holding leases across the
-              // build was worth removing rather than merely bounding.
+              // A native save dialog may block for minutes. Hold no leases.
               return {
                 saved: await saveBlobToDiskWithAdmission(
                   output.blob,
@@ -450,8 +445,10 @@ function useWholeListExport(source: "host" | "recovery") {
                 leftOut: leftOut.map((artifact) => artifact.title),
               };
             },
-          ),
+          );
+    },
     onSuccess: ({ saved, artifactCount, skipped, leftOut }, input) => {
+      if (!exportViewers.get(input)?.isCurrent()) return;
       if (saved !== null) {
         Analytics.getInstance().track(AnalyticsEvent.ArtifactExported, {
           format: input.format,
@@ -483,6 +480,7 @@ function useWholeListExport(source: "host" | "recovery") {
       }
     },
     onError: (error, input) => {
+      if (!exportViewers.get(input)?.isCurrent()) return;
       appLogger.errorSummary(
         "[artifact-export] export failed",
         { artifactCount: input.artifacts.length, format: input.format },
@@ -491,4 +489,19 @@ function useWholeListExport(source: "host" | "recovery") {
       toastFromRunnerError(error, "Failed to export artifacts");
     },
   });
+
+  // Capture on submission, before TanStack Query can yield. Each call owns
+  // its own viewer even when callers reuse the same selection object.
+  const submissionOf = (
+    input: EpicExportArtifactsInput,
+  ): EpicExportArtifactsInput => {
+    const submission = { ...input };
+    exportViewers.set(submission, captureArtifactExportViewer());
+    return submission;
+  };
+  const mutate: typeof mutation.mutate = (input, perCall) =>
+    mutation.mutate(submissionOf(input), perCall);
+  const mutateAsync: typeof mutation.mutateAsync = (input, perCall) =>
+    mutation.mutateAsync(submissionOf(input), perCall);
+  return { ...mutation, mutate, mutateAsync };
 }

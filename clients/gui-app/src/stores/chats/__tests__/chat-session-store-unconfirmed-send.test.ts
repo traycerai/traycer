@@ -63,7 +63,6 @@ const SEEDED_MESSAGE: Message = {
 interface Harness {
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatSubscribeClientFrame[];
-  readonly resnapshots: number[];
   readonly factoryCalls: number[];
   readonly wakes: number[];
   callbacks(): ChatStreamCallbacks;
@@ -71,7 +70,6 @@ interface Harness {
 
 function createHarness(): Harness {
   const sent: ChatSubscribeClientFrame[] = [];
-  const resnapshots: number[] = [];
   const factoryCalls: number[] = [];
   const wakes: number[] = [];
   let callbacks: ChatStreamCallbacks | null = null;
@@ -97,9 +95,7 @@ function createHarness(): Harness {
         sameTurnSteeringProtocolSupported: () => true,
         draftBlobBridgeSupported: () => true,
         requestTranscriptRange: () => undefined,
-        requestResnapshot: () => {
-          resnapshots.push(resnapshots.length);
-        },
+        requestResnapshot: () => undefined,
         heldRecordsLine: () => null,
         close: () => undefined,
       };
@@ -108,7 +104,6 @@ function createHarness(): Harness {
   return {
     handle,
     sent,
-    resnapshots,
     factoryCalls,
     wakes,
     callbacks: () => {
@@ -281,7 +276,8 @@ describe("a typed send at the end of the relay mask", () => {
       const retry = () =>
         harness?.handle.store.getState().recoverUnsentMessage(send.messageId, {
           kind: "retry",
-          prepare: (dispatch) => dispatch(sendable(CONTENT)),
+          prepare: (dispatch, { settings }) =>
+            dispatch(sendable(CONTENT), settings),
         });
       expect(await retry()).toBe(allowed);
       if (!allowed) {
@@ -332,7 +328,8 @@ describe("a typed send at the end of the relay mask", () => {
             .getState()
             .recoverUnsentMessage(send.messageId, {
               kind: "retry",
-              prepare: (dispatch) => dispatch(sendable(CONTENT)),
+              prepare: (dispatch, { settings }) =>
+                dispatch(sendable(CONTENT), settings),
             }),
         ).toBe(true);
         expect(sendFrames(harness)[1]).toMatchObject(send);
@@ -419,7 +416,8 @@ describe("a send unanswered at the display deadline", () => {
     const retry = () =>
       store.getState().recoverUnsentMessage(send.messageId, {
         kind: "retry",
-        prepare: (dispatch) => dispatch(sendable(CONTENT)),
+        prepare: (dispatch, { settings }) =>
+          dispatch(sendable(CONTENT), settings),
       });
     expect(await retry()).toBe(true);
     expect(await retry()).toBe(false);

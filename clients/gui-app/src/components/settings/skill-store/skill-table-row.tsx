@@ -153,6 +153,7 @@ export function SkillTableRow(props: {
             environment={environment}
             bot={bot}
             skill={skill}
+            beforeDelete={null}
             onDeleted={() => undefined}
           />
         )}

@@ -146,10 +146,9 @@ async function runServiceStart(
   // mutation IS that start. A standing update attempt parked for work, parked
   // on an activation of the installed generation, or interrupted in a phase
   // whose own next act is starting the host admits it, and every other
-  // nonterminal record refuses it as `service-maintenance` did. Under that
-  // admission every such record refused, so after a Linked teardown or a
-  // reboot over a park the explicit start could not bring the host back for
-  // as long as the record stood.
+  // nonterminal record needs a separate recovery decision. Starting a
+  // placed target requires a version match. Interrupted attempts can also
+  // allow a start before placement or after a reboot during apply.
   let started = false;
   const result = await withCliSupervisorRelaunchSegment(
     contenderOptions,

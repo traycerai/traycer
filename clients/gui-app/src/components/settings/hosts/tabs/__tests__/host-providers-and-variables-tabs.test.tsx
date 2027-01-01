@@ -510,7 +510,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     ).toBeTruthy();
     expect(rpcCalls).toBe(0);
 
-    // Adding a custom CLI path offline shows "Version check runs when online" without calling providers.detectVersion.
     await user.click(screen.getByRole("button", { name: "Add custom path" }));
     await user.type(
       screen.getByLabelText("Custom path"),
@@ -816,7 +815,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
     const user = userEvent.setup();
     render(<LiveHostHarness />, { wrapper: harness.Wrapper });
 
-    // 7 segments in exact product order on OpenCode with override count badges.
     const segmentBar = await screen.findByTestId("host-provider-segments");
     await waitFor(() => {
       expect(within(segmentBar).getAllByRole("tab")).toHaveLength(7);
@@ -992,7 +990,6 @@ describe("HostProvidersTab & HostVariablesTab offline safety, 7 segments, online
       "None",
     );
 
-    // Existing variable name input is locked/disabled (M4), while Add a variable opens editable New variable name.
     const existingVarName = await screen.findByLabelText("Name for DB_HOST");
     expect(existingVarName).toHaveProperty("disabled", true);
     await user.click(screen.getByRole("button", { name: "Add a variable" }));
@@ -2093,6 +2090,7 @@ async function renderOverviewLinks(
       environmentName="Personal"
       isTeamEnvironment
       isLocalSettingsHost={isLocalSettingsHost}
+      onOpenOwnSettings={null}
       retryInventory={null}
       sandbox={sandbox}
       overrides={
@@ -2226,8 +2224,8 @@ describe("Hosts overview settings links", () => {
   );
 });
 
-describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, P33)", () => {
-  it("P02: switching provider A -> B on Connectors resets open drafts and keeps late A writes off B", async () => {
+describe("HostProvidersTab scoped drafts, CLI paths, model providers, and plugins", () => {
+  it("switching provider A -> B on Connectors resets open drafts and keeps late A writes off B", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const enabledItems: EnvironmentConfigurationItem[] = [
       configurationItem({
@@ -2310,7 +2308,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     render(<Harness />, { wrapper: harness.Wrapper });
 
-    // Open Add connector on Codex, type a draft, then switch to Claude Code.
     await user.click(await screen.findByTestId("host-add-connector-button"));
     await user.type(screen.getByLabelText("Connector name"), "codex-draft");
     await user.type(
@@ -2364,7 +2361,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(putConnectorBodies).toEqual([{ key: "codex:codex-inflight" }]);
   });
 
-  it("P16: the inline connector form autofocuses on open, consumes Escape without closing Settings, resets its draft, and returns focus to its trigger", async () => {
+  it("the inline connector form autofocuses on open, consumes Escape without closing Settings, resets its draft, and returns focus to its trigger", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const harness = mountSignedInTeamPage(poolSource("editor"), {
       ...providerHandlers(() => []),
@@ -2404,7 +2401,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     const user = userEvent.setup();
     render(<Harness />, { wrapper: harness.Wrapper });
 
-    // Connectors inline form: open -> autofocus -> modal Escape consumer -> refocus trigger & reset draft.
     const addConnectorBtn = await screen.findByTestId(
       "host-add-connector-button",
     );
@@ -2422,7 +2418,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       );
     });
 
-    // Re-open -> empty draft -> tab-mode Escape keydown -> closes & refocuses trigger.
     await user.click(screen.getByTestId("host-add-connector-button"));
     const reopenedConn = await screen.findByLabelText("Connector name");
     expect(reopenedConn).toHaveProperty("value", "");
@@ -2435,7 +2430,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       );
     });
 
-    // Re-open -> Cancel button -> resets draft & refocuses trigger.
     await user.click(screen.getByTestId("host-add-connector-button"));
     await user.type(screen.getByLabelText("Connector name"), "temp-3");
     await user.click(screen.getByRole("button", { name: "Cancel" }));
@@ -2446,7 +2440,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     });
   });
 
-  it("P33: distinguishes unprobed offline CLI paths from known-missing online paths, updates returning candidates, and omits Managed when unsupported", async () => {
+  it("distinguishes unprobed offline CLI paths from known-missing online paths, updates returning candidates, and omits Managed when unsupported", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const savedMissingOverride = overrideRow({
       hostId: localHostId,
@@ -2491,7 +2485,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       offlineNote: null,
     };
 
-    // 1. Offline: saved path stays selected and shows unprobed "—", never "Not found".
     const view = render(
       <HostCliSegment
         environmentId="env-a"
@@ -2514,8 +2507,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(screen.queryByText("Not found")).toBeNull();
     expect(screen.getByText("—")).toBeTruthy();
 
-    // 2. Online with saved path missing and a real fallback binary present:
-    // keeps saved selection, marks missing row "Not found", and shows fallback "v1.2.0".
     const claudeMissingState = {
       ...providerState("claude-code", null),
       packId: "claude" as const,
@@ -2585,7 +2576,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(screen.getByText("Not found")).toBeTruthy();
     expect(screen.getByText("v1.2.0")).toBeTruthy();
 
-    // 3. Returning candidate clears "Not found" and shows "v1.4.0".
     const claudeReturnedState = {
       ...claudeMissingState,
       candidates: [
@@ -2616,7 +2606,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(screen.queryByText("Not found")).toBeNull();
     expect(screen.getByText("v1.4.0")).toBeTruthy();
 
-    // 4. Unbundled provider (cursor, packId=null) never manufactures Managed or Latest.
     const cursorLiveState = {
       ...providerState("cursor", null),
       packId: null,
@@ -2649,7 +2638,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(screen.getByText("v0.48.2")).toBeTruthy();
   });
 
-  it("P10: offers host-only Remove with confirmation only for disconnectable local-native model providers, never for shared keys, shell vars, Viewer, or offline", async () => {
+  it("offers host-only Remove with confirmation only for disconnectable local-native model providers, never for shared keys, shell vars, Viewer, or offline", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const authCalls: unknown[] = [];
     let deepseekConnected = true;
@@ -2805,13 +2794,11 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       { wrapper: harness.Wrapper },
     );
 
-    // Viewer sees native row but zero Remove actions.
     expect(await screen.findByText("deepseek · API key")).toBeTruthy();
     expect(
       screen.queryByRole("button", { name: "Remove DeepSeek" }),
     ).toBeNull();
 
-    // Writable editor sees Remove ONLY on removable native-only DeepSeek, never on OpenAI (shared), OpenRouter (env), or Mistral (cloud origin).
     view.rerender(
       <HostProvidersTab
         environmentId="env-a"
@@ -2863,7 +2850,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       ),
     ).toHaveLength(0);
 
-    // Offline host shows offline note and no Remove buttons.
     view.rerender(
       <HostProvidersTab
         environmentId="env-a"
@@ -2881,7 +2867,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
   });
 
-  it("P13, P14, P16: wires scoped native plugins (install, Escape/Cancel, marketplace badge, toggle, remove confirmation, read-only & Viewer gates)", async () => {
+  it("wires scoped native plugins (install, Escape/Cancel, marketplace badge, toggle, remove confirmation, read-only & Viewer gates)", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     negotiateMethodsOn(localHostId, {
       "providers.list": ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION.version,
@@ -3030,11 +3016,9 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       { wrapper: harness.Wrapper },
     );
 
-    // Installed plugin renders marketplace badge, toggle Switch, and Remove button.
     expect(await screen.findByText("figma")).toBeTruthy();
     expect(screen.getByText("marketplace")).toBeTruthy();
 
-    // Open Add plugin -> autofocus -> Escape consumes & refocuses trigger -> re-open -> Install one plugin.
     const addBtn = await screen.findByTestId("host-add-plugin-button");
     await user.click(addBtn);
     const sourceInput = await screen.findByLabelText("Plugin source");
@@ -3061,13 +3045,11 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     });
     expect(pluginMutations).toHaveLength(1);
 
-    // Toggle plugin enabled state -> setEnabled false.
     await user.click(screen.getByRole("switch", { name: "Disable figma" }));
     await waitFor(() => {
       expect(screen.getByRole("switch", { name: "Enable figma" })).toBeTruthy();
     });
 
-    // Remove plugin with confirmation.
     await user.click(screen.getByRole("button", { name: "Remove figma" }));
     const confirm = await screen.findByRole("dialog");
     await user.click(within(confirm).getByRole("button", { name: "Remove" }));
@@ -3076,7 +3058,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     });
     expect(pluginMutations).toHaveLength(3);
 
-    // Viewer gates add, toggle, and remove controls.
     view.rerender(
       <HostProvidersTab
         environmentId="env-a"
@@ -3093,7 +3074,6 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       screen.queryByRole("button", { name: "Remove playwright" }),
     ).toBeNull();
 
-    // Read-only capability hides Add plugin, toggle, and Remove even for an editor.
     pluginsReadOnly = true;
     await harness.queryClient.invalidateQueries();
     view.rerender(
@@ -3115,7 +3095,7 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
     });
   });
 
-  it("P10 review regression: gates native model-provider Remove on authoritative shared-key metadata across delayed overlap and cloud read errors", async () => {
+  it("gates native model-provider Remove on authoritative shared-key metadata across delayed overlap and cloud read errors", async () => {
     const localHostId = mockLocalHostEntry.hostId;
     const authCalls: unknown[] = [];
     const items = [
@@ -3270,15 +3250,15 @@ describe("HostProvidersTab prototype parity (P02, T03, P10, P13, P14, P15, P16, 
       { wrapper: harness.Wrapper },
     );
 
-    // 1. While shared model-provider-keys is still cold/pending, NO native Remove is offered even though native list already arrived.
+    // 1. Native rows arrive before shared keys. Hide Remove until both load.
     expect(await screen.findByText("openai · API key")).toBeTruthy();
     expect(screen.getByText("deepseek · API key")).toBeTruthy();
     expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
 
-    // 2. Warm [] settles: both OpenAI and DeepSeek are confirmed native-only and offer Remove.
     await waitFor(() => {
       expect(coldKeysRequested).toBe(true);
     });
+    // 2. An empty shared list confirms both keys are native only.
     keysMode = "empty";
     heldColdKeys.resolve(jsonEnvironmentAnswer({ modelProviderKeys: [] }));
 

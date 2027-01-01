@@ -16,13 +16,11 @@ export interface AsleepSandbox {
  */
 export const AsleepSandboxContext = createContext<AsleepSandbox | null>(null);
 
-/** Whether `hostId` is the sandbox that is asked nothing here. */
 export function useHostAsleep(hostId: string | null): boolean {
   const asleep = useContext(AsleepSandboxContext);
   return asleep !== null && asleep.hostId === hostId;
 }
 
-/** `wanted`, and `false` while `hostId` is asked nothing here. */
 export function useUnlessAsleep(
   hostId: string | null,
   wanted: boolean,

@@ -112,13 +112,9 @@ describe("auth records - major 1 is frozen", () => {
     });
   }
 
-  // The backstop: a committed, whole-fingerprint comparison per contract,
-  // generated once and pasted in by running this file and confirming the
-  // captured shape is the expected one (four provider values, no `APPLE`) -
-  // not derived from the contract at run time, or this would assert
-  // nothing. One `it()` per contract rather than a loop: inline snapshots
-  // are keyed by call site, so a loop would overwrite the same snapshot on
-  // every iteration instead of pinning each contract's own shape.
+  // Commit expected fingerprints independently of runtime schemas (four
+  // providers, no APPLE). Inline snapshots need distinct call sites because
+  // loop iterations would overwrite the same expectation.
   describe("committed fingerprints", () => {
     it("user 1.0", () => {
       expect(toJsonSchemaFingerprint(userRecordV100.schema, "user"))

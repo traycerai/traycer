@@ -70,12 +70,8 @@ interface CapturedMenuItemLike {
 }
 
 /**
- * The tray asset resolver is the load-bearing piece for the visibility
- * fix: a regression here re-introduces the invisible-tray failure mode that
- * shipped while `new Tray(nativeImage.createEmpty())` was in place. We test
- * the pure helper directly (no Electron runtime) and assert that the
- * dev-mode resolved path actually exists on disk so a missing or renamed
- * asset trips the test instead of slipping into a packaged build.
+ * Check the resolved asset on disk without Electron. A missing or renamed
+ * image can leave the tray invisible.
  */
 
 // `electron` and `electron-log` have no Node-side implementation. The tray
@@ -944,9 +940,7 @@ describe("DesktopTrayController menu structure", () => {
     ]);
   });
 
-  // Cold-review #3: an already-open native tray menu can fire the click for a
-  // row labelled with version A after presentation has rebuilt to B. The
-  // item's closure must keep A so main refuses a mismatched current target.
+  // Capture the labelled version so main can reject a stale menu click.
   it("dispatches the labelled version A when a stale open-menu click fires after presentation moves to B", () => {
     const commands: Array<{
       command: string;
@@ -1000,11 +994,8 @@ describe("DesktopTrayController menu structure", () => {
     expect(commands[0]?.hostUpdateVersion).not.toBe("1.6.0-rc.1");
   });
 
-  // Decision 9: the "Open Traycer" item is display-only for the summon
-  // chord - `registerAccelerator: false` means the OS never binds it from
-  // the menu, only the global-shortcuts registry does. Deleting either the
-  // `accelerator` assignment or the `registerAccelerator: false` line from
-  // `rebuildMenu()` must fail this test, not just checking the method exists.
+  // Only the global shortcuts registry binds the summon chord. The tray
+  // must display it without registering a second binding.
   it("shows the live summon accelerator on Open Traycer as display-only, and none when disabled", () => {
     const controller = new DesktopTrayController(makeWindow(), trayImage(), {
       onEpicSelected: null,
@@ -1073,12 +1064,8 @@ describe("DesktopTrayController menu structure", () => {
     );
   });
 
-  // Cold-review: the controller outlives its tray during quit, when
-  // subscriptions (epics, presentation, the summon accelerator, the
-  // indicator) can still push updates after `dispose()` has already
-  // destroyed the native tray. Electron throws "Object has been destroyed"
-  // on any call into a destroyed Tray, so every setter above must check
-  // `this.tray.isDestroyed()` first and become a no-op rather than crash.
+  // Subscriptions can still update the controller during quit. Electron
+  // throws on calls to a destroyed tray, so setters must stop after disposal.
   describe("dispose", () => {
     it("drives the native tray before dispose() - control for the no-op assertions below", () => {
       const controller = new DesktopTrayController(makeWindow(), trayImage(), {
@@ -1124,8 +1111,6 @@ describe("DesktopTrayController menu structure", () => {
         controller.setIndicator("attention");
       }).not.toThrow();
 
-      // None of the four setters above reached `setContextMenu` /
-      // `setToolTip` again - the destroyed tray was left alone.
       expect(tray.contextMenus.length).toBe(contextMenuCallsAfterDispose);
       expect(tray.toolTips.length).toBe(toolTipCallsAfterDispose);
     });
@@ -1363,10 +1348,8 @@ describe("DesktopTrayController host lifecycle", () => {
   });
 });
 
-// A caller can land after `dispose()`: the lifecycle line is pushed from an
-// async policy read that may resolve during quit, same as the indicator and
-// presentation setters. Electron throws on any call into a destroyed tray,
-// so `refreshToolTip` must leave a destroyed tray alone instead of crashing.
+// A policy read can finish after disposal. Skip tooltip updates then
+// because Electron throws on calls to a destroyed tray.
 describe("a destroyed tray is left alone by the host lifecycle line", () => {
   beforeEach(() => {
     mockAppState.appPath = REPO_DESKTOP_ROOT;

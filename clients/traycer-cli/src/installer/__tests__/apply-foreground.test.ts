@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -11,17 +12,7 @@ import {
   vi,
 } from "vitest";
 
-// The `applyHost` leg: "The desktop leaves
-// a host that a person started in a terminal untouched; the mode governs the
-// service run only." `applyHost` (`../apply.ts`) has NO `lifecycleOrigin`
-// field and NO foreground-run guard on current, unmodified bytes - confirmed
-// by reading the whole file. Every desktop-origin test below is RED on head
-// for that reason: nothing rejects, so the call proceeds straight through to
-// the busy check and the service lifecycle exactly as a `terminal`-origin
-// call would.
-//
-// Fixture technique copied from `../../commands/__tests__/host-restart-
-// foreground.test.ts` (this file's exact template, per the brief): a REAL
+// Desktop service updates must leave terminal-started hosts alone. A
 // live foreground run is staged as real `supervisor.json` / `supervisor-
 // run.json` records naming THIS TEST PROCESS's own pid and start identity,
 // so `readLiveSupervisorRun` (reached through `findForegroundHostRun`,
@@ -31,10 +22,8 @@ import {
 // (`../../host/incumbent-check`) is mocked, to report a fake reachable host
 // standing in for the foreground run's own "host" half.
 //
-// HOME isolation, per the brief's mandatory template: `node:os`'s `homedir`
-// is hoisted-mocked to a fresh `mkdtempSync` directory, and `store/paths` is
-// left COMPLETELY UNMOCKED (unlike `apply.test.ts`'s own sandbox, which
-// replaces `hostHomeDir` outright with a custom, non-`~/.traycer` layout).
+// Mock homedir to point at a fresh temporary directory and keep the
+// real store paths.
 // That is deliberate here: `findForegroundHostRun` reads `supervisor.json` /
 // `supervisor-run.json` through the REAL `hostHomeDir(environment)`, so
 // this suite's fixture must write those files under the REAL path shape
@@ -137,8 +126,6 @@ vi.mock("../../service/install-lifecycle", () => ({
   },
 }));
 
-// Per the brief: mock ONLY `findLiveIncumbentHost` here. `readLiveSupervisorRun`
-// (this module re-exports nothing that touches it) stays completely real.
 vi.mock("../../host/incumbent-check", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("../../host/incumbent-check")>();
@@ -236,6 +223,7 @@ async function writeStaged(
     executableSha256: null,
     ...overrides,
   };
+  writeRuntimeDependencies(stagedDir, record);
   await writeHostStagedRecordAt(stagedDir, record);
   return record;
 }
@@ -326,12 +314,7 @@ afterEach(() => {
 });
 
 describe("applyHost - foreground-run guard", () => {
-  // Test 1: desktop-origin refusal. RED on head - `ApplyHostOptions` has no
-  // `lifecycleOrigin` field and no guard reads a foreground run, so the call
-  // proceeds straight to the busy check and the service lifecycle instead of
-  // rejecting. Mechanism asserted FIRST (busy probe / lifecycle untouched),
-  // then the rejection code + details + message, mirroring `host-restart-
-  // foreground.test.ts`'s ordering.
+  // Check the busy probe and lifecycle before inspecting the rejection.
   it("rejects E_HOST_NOT_SERVICE_RUN over a live foreground run with lifecycleOrigin 'desktop', never probing busy or touching the service lifecycle", async () => {
     await writeInstall("1.0.0", {});
     await writeStaged("2.0.0", {});
@@ -394,9 +377,6 @@ describe("applyHost - foreground-run guard", () => {
     expect(existsSync(stagedDirFor())).toBe(true);
   });
 
-  // Control 2 (GREEN on head): `lifecycleOrigin: "terminal"` over the same
-  // fixture proceeds exactly as today - a plain apply that reaches the busy
-  // check and completes.
   it("(control) lifecycleOrigin 'terminal' still applies normally over the same live foreground run", async () => {
     await writeInstall("1.0.0", {});
     await writeStaged("2.0.0", {});
@@ -419,8 +399,6 @@ describe("applyHost - foreground-run guard", () => {
     }
   });
 
-  // Control 3 (GREEN on head): `lifecycleOrigin: "desktop"` with NO
-  // foreground run present (no supervisor records at all) proceeds as today.
   it("(control) lifecycleOrigin 'desktop' with no foreground run present still applies normally", async () => {
     await writeInstall("1.0.0", {});
     await writeStaged("2.0.0", {});
@@ -446,10 +424,7 @@ describe("applyHost - foreground-run guard", () => {
     expect(result.outcome).toBe("applied");
   });
 
-  // Control 4 (GREEN on head): the `--no-service` bytes-only path is
-  // unaffected by the new guard even over a live foreground run - it must
-  // remain reachable for the desktop's own packaged-macOS apply, which is
-  // exactly the caller this ruling's guard must not break.
+  // Packaged macOS desktop updates need the bytes-only --no-service path.
   it("(control) lifecycleOrigin 'desktop' with noService: true applies normally even over a live foreground run", async () => {
     await writeInstall("1.0.0", {});
     await writeStaged("2.0.0", {});
@@ -474,10 +449,7 @@ describe("applyHost - foreground-run guard", () => {
     }
   });
 
-  // Control 5 (GREEN on head): a genuine no-op apply (nothing staged) with
-  // `lifecycleOrigin: "desktop"` over a live foreground run never refuses,
-  // since nothing would happen anyway - the guard must not fire on a path
-  // that touches nothing.
+  // The guard must allow a no-op because it touches nothing.
   it("(control) lifecycleOrigin 'desktop' with nothing staged (no-op) never refuses, even over a live foreground run", async () => {
     await writeInstall("1.0.0", {});
     // No `writeStaged` call: nothing staged.

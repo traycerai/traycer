@@ -1,3 +1,13 @@
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import {
+  ListReadActivity,
+  type ListRead,
+} from "@traycer/protocol/common/list-read";
 /**
  * Desktop composition of the selection authority's engine ports (P1.1).
  *
@@ -9,8 +19,7 @@
  *    runs for CORS reasons, plus this machine's durable local-host identity.
  *  - {@link DesktopLocalHostOutageSignal} - the `HostController` mutation
  *    lane (D5's expected-outage signal).
- *  - {@link createDesktopLocalHostEnsurePort} - the provisioning controller,
- *    wired but NOT invoked until P1.3.
+ *  - {@link createDesktopLocalHostEnsurePort} - the provisioning controller.
  *
  * None of them is wire surface: they are constructor inputs to the engine.
  */
@@ -18,6 +27,8 @@ import {
   isWithinRelayFuseGrace,
   relayFleetRoute,
   type HostListFetchResult,
+  type HostRegistryCheck,
+  type HostRegistryResult,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
   applyHostKeyPinsGuarded,
@@ -41,12 +52,13 @@ import type {
   SelectionSubscription,
 } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type { AuthorityLog } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import { config } from "../../config";
 import type { RegisteredHostsPush } from "../../ipc-contracts/host-types";
 import type { DesktopAuthSessionSnapshot } from "../../ipc-contracts/window-types";
 import type { VerifiedDesktopAuthSessionSnapshot } from "../auth/desktop-auth-session";
 import type { HostControllerStatus } from "../host/host-controller-types";
 import { readLastKnownLocalHostId } from "../host/local-host-identity";
-import { registeredHostList } from "../host/registered-host-list";
+import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
 import { appliedLocalHostCapability } from "../host/local-host-capability";
 import type {
   IpcDesktopAuthSession,
@@ -169,7 +181,9 @@ export interface DesktopHostFleetSourceOptions {
   readonly listRegisteredHosts: (
     authnBaseUrl: string,
     bearerToken: string,
-  ) => Promise<HostListFetchResult>;
+    read: ListRead,
+    check: HostRegistryCheck | void,
+  ) => Promise<HostRegistryResult>;
   /**
    * Hands the FULL registry rows to whoever needs them for display, once per
    * adopted read: the rows this port serves after it, every scope merged (see
@@ -201,6 +215,7 @@ export interface DesktopHostFleetSourceOptions {
    */
   readonly now: () => number;
   readonly log: AuthorityLog;
+  readonly reportListActivity?: (counts: Record<string, number>) => void;
 }
 
 export type VerificationFleetReadResult =
@@ -249,13 +264,18 @@ const VERIFICATION_READ_CLAIM_WINDOW_MS = 2_000;
  * The 60 s cadence that drives {@link DesktopHostFleetSource.refresh} lives in
  * `ipc/registered-hosts-broadcast.ts` rather than here, and that split is the
  * point: this port owns HOW a registry read becomes a fleet snapshot, and the
- * broadcast module owns WHEN one happens and who else hears it. The earlier
- * interim ("there is no poller here") is discharged - the consolidated timer
- * this port was waiting for is that module, not a competitor to it, and every
- * race rule above applies to its ticks unchanged because they arrive through
- * `refresh()` like every other caller.
+ * broadcast module owns WHEN one happens and who else hears it. Its ticks
+ * go through refresh and follow the same ordering rules.
  */
 export class DesktopHostFleetSource implements HostFleetSource {
+  private readonly checks = new ListCheckReader({
+    bytes: BASE_TOTAL_BYTES,
+    count: BASE_COUNT,
+  });
+  private credentialGeneration = 0;
+  private readonly activity = new ListReadActivity((counts) =>
+    this.options.reportListActivity?.(counts),
+  );
   private readonly options: DesktopHostFleetSourceOptions;
   private currentSnapshot: HostFleetSnapshot;
   private revisionCounter = 0;
@@ -282,19 +302,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * adopted only if no newer same-generation completion beat it.
    *
    * ⚠ ORDERING WITHOUT IN-FLIGHT DEDUPE IS THE DESIGN, NOT A MISSING
-   * OPTIMIZATION. A perf audit (2026-08-17) filed the absent dedupe as a
-   * finding: overlapping refreshes each issue a fetch and the older completion
-   * is declined, so one of the two round trips is "wasted". The measurement is
-   * right and the conclusion is not, and this note is here because the risk is
-   * not someone breaking it by accident - it is someone FIXING it, correctly
-   * following a number.
-   *
-   * What is actually paid, and what is not: the cost of no dedupe is a
-   * duplicate FETCH. It is never a duplicate ADOPTION - the per-scope
-   * `watermarks` below already guarantee at most one completion wins each
-   * scope, in request order. So the bug the dedupe would prevent does not
-   * exist; only the network call does, bounded to roughly two in practice (the
-   * 60s poll racing a deregister).
+   * OPTIMIZATION. A 60s poll racing a deregistration can cost an extra
+   * fetch. Per-scope watermarks prevent an older completion from undoing
+   * a newer one.
    *
    * What coalescing would cost is a correctness property, and it is one this
    * port has already been bitten by. Callers refresh BECAUSE something
@@ -305,14 +315,9 @@ export class DesktopHostFleetSource implements HostFleetSource {
    * completion genuinely IS the newest completion of the only in-flight fetch,
    * so the guard agrees with it rather than declining it.
    *
-   * The proof that this is not hypothetical is the SECOND counter below.
-   * `localIdentitySeq` exists because a local-identity change that landed
-   * during a refresh's fetch was published and then overwritten by the id that
-   * refresh had read before its request - a shipped bug, from exactly the
-   * class dedupe re-introduces, and one that left the authority calling the
-   * stale host local and this machine remote until the next host event.
-   * Coalescing would recreate that shape for the ROWS, where there is no
-   * third counter to rescue it.
+   * localIdentitySeq protects an identity changed during the fetch from
+   * being overwritten by its earlier value. No equivalent counter can
+   * recover a row change hidden by a coalesced read.
    */
   private refreshSeq = 0;
   /**
@@ -411,6 +416,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       registryComplete: false,
     };
     this.identitySubscription = options.identity.onChanged(() => {
+      this.checks.clear();
       // Publish the empty fleet for the INCOMING generation immediately: the
       // outgoing account's membership must not be re-published under the new
       // identity, and the engine's own transition has already swapped to
@@ -431,6 +437,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       void this.refreshLocalIdentity();
     };
     this.onCredentialChange = () => {
+      this.credentialGeneration++;
+      this.checks.clear();
       const snapshot = this.options.authSession.get();
       this.completedVerificationRead = null;
       if (
@@ -506,6 +514,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.pendingVerificationRead !== null &&
       this.pendingVerificationRead.session === session
     ) {
+      this.activity.count("desktop-verify:cold-start", "join", 1);
       this.pendingVerificationRead.joined = true;
       return this.pendingVerificationRead.promise;
     }
@@ -533,6 +542,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     ) {
       return null;
     }
+    this.activity.count("desktop-verify:cold-start", "cache", 1);
     return Promise.resolve(completed.result);
   }
 
@@ -598,29 +608,22 @@ export class DesktopHostFleetSource implements HostFleetSource {
 
   /**
    * Re-reads this machine's identity and the account's registry rows, then
-   * publishes ONE tuple. Safe to call at any time; a failed fetch publishes
-   * nothing rather than clobbering known membership with a network error.
+   * publishes the result. A failed registry read keeps known membership
+   * and can still publish the local identity read from disk.
    *
-   * TOTAL BY CONTRACT: this never rejects, whatever its inputs do. It has
-   * THREE owners - startup's fire-and-forget `void fleet.refresh()`, the
-   * identity-change subscription, and the renderer's `refreshFleet` invoke -
-   * and only the last of those had a caller wrapping it. `listRegisteredHosts`
-   * returning a non-`ok` RESULT was already handled; `listRegisteredHosts` (or
-   * the local-host read) THROWING was not, so a genuine network exception
-   * escaped into an unhandled rejection on two of the three paths and, on the
-   * third, surfaced to the renderer as a failed invoke on an operation that had
-   * already succeeded. Containing it at the source rather than at each caller
-   * is what makes the guarantee independent of who remembers to wrap.
+   * Refresh must never reject. Contain thrown reads here so they cannot escape
+   * a background refresh or turn a successful operation into a failed renderer
+   * invoke.
    *
    * Failing to refresh costs one stale cycle, which the next identity change,
    * local-host change or explicit call re-reads anyway. The outcome says which
    * happened, for the one caller that acts on it (the renderer's directory,
    * through the `refreshFleet` invoke); a throw is `unavailable`.
    */
-  async refresh(): Promise<FleetRefreshOutcome> {
+  async refresh(trigger: ListRead | void): Promise<FleetRefreshOutcome> {
     if (this.disposed) return { kind: "superseded" };
     try {
-      return await this.refreshWith(null, null);
+      return await this.refreshWith(null, null, trigger);
     } catch (error: unknown) {
       // WARN, not debug: this is now the single place a thrown refresh is
       // reported anywhere in the process, so it must not be the quiet level.
@@ -678,6 +681,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
   private async refreshWith(
     pushed: PushedRegistryRead | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
+    trigger: ListRead | void,
   ): Promise<FleetRefreshOutcome> {
     if (pushed === null) {
       this.completedVerificationRead = null;
@@ -808,11 +812,48 @@ export class DesktopHostFleetSource implements HostFleetSource {
         isAuthorized() ? null : seq,
       );
     }
-    let result: HostListFetchResult;
+    const read =
+      trigger ??
+      (verificationSink
+        ? "desktop-verify:cold-start"
+        : "desktop-fleet:reconcile");
+    // A pending newer read does not supersede this one. Recovery is owed
+    // while either scope can still accept the original observation.
+    const current = () =>
+      !this.disposed &&
+      isAuthorized() &&
+      generation === this.options.identity.current().generation &&
+      REGISTRY_SCOPES.some((scope) => {
+        const mark = this.watermarks[scope];
+        return (
+          seq >= mark.seq &&
+          readAtMs >= readTimeFence(mark, { generation, bearer: true }, true)
+        );
+      });
+    let result: HostRegistryResult;
     try {
       result = await this.options.listRegisteredHosts(
         this.options.authnBaseUrl,
         bearerToken,
+        read,
+        identity.identityKey === null
+          ? undefined
+          : {
+              reader: this.checks,
+              // Local identity I/O may reverse the order of HTTP dispatch.
+              order: seq,
+              authority: [
+                "bearer",
+                identity.identityKey,
+                generation,
+                this.credentialGeneration,
+              ],
+              current,
+              fallback: (reason) => {
+                this.activity.count(read, `fallback-${reason}`, 1);
+                listVolume.note("hosts", "fallbacks");
+              },
+            },
       );
     } catch (error: unknown) {
       // The cloud read failing must not cost the LOCAL host: its identity was
@@ -829,6 +870,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
         this.reissueIfInitialDiscoveryPending(generation);
       }
       throw error;
+    }
+    if (result.discarded) {
+      if (!isAuthorized()) this.reissueIfInitialDiscoveryPending(generation);
+      this.activity.count(read, "discard", 1);
+      return this.fleetOutcome(
+        generation,
+        REGISTRY_SCOPES,
+        isAuthorized() ? null : seq,
+      );
     }
     if (result.kind !== "ok") {
       this.options.log.debug("[selection-fleet] registry fetch failed", {
@@ -849,19 +899,33 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }
       return { kind: "unavailable" };
     }
-    await this.publishAndAdopt(
-      identity,
-      generation,
-      seq,
-      identitySeq,
-      localHostId,
-      scopeRows(result.response, REGISTRY_SCOPES),
-      readAtMs,
-      true,
-      isAuthorized,
-      authSnapshot,
-      verificationSink,
-    );
+    try {
+      const adopted = await this.publishAndAdopt(
+        identity,
+        generation,
+        seq,
+        identitySeq,
+        localHostId,
+        scopeRows(result.response, REGISTRY_SCOPES),
+        readAtMs,
+        true,
+        isAuthorized,
+        authSnapshot,
+        verificationSink,
+      );
+      if (!adopted) this.activity.count(read, "discard", 1);
+      else {
+        // A push can win one scope during pinning or publication. Only the
+        // two watermarks from this very read authorize a combined base.
+        if (
+          REGISTRY_SCOPES.every((scope) => this.watermarks[scope].seq === seq)
+        )
+          result.candidate?.commit();
+        listVolume.note("hosts", "accepted");
+      }
+    } finally {
+      result.candidate?.discard();
+    }
     return this.fleetOutcome(
       generation,
       REGISTRY_SCOPES,
@@ -891,15 +955,15 @@ export class DesktopHostFleetSource implements HostFleetSource {
     isAuthorized: () => boolean,
     authSnapshot: VerifiedDesktopAuthSessionSnapshot | null,
     verificationSink: ((outcome: VerificationFleetReadResult) => void) | null,
-  ): Promise<void> {
+  ): Promise<boolean> {
     if (
       this.disposed ||
       generation !== this.options.identity.current().generation
     )
-      return;
+      return false;
     if (!isAuthorized()) {
       if (bearer) this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const isCurrent = (): boolean =>
       !this.disposed &&
@@ -923,7 +987,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       }),
     };
     if (admitted.personal === null && admitted.team === null) {
-      return;
+      return false;
     }
     const personal =
       admitted.personal === null
@@ -934,7 +998,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const team =
       admitted.team === null
@@ -945,19 +1009,19 @@ export class DesktopHostFleetSource implements HostFleetSource {
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     if (isScopeCurrent("personal")) personal?.notify();
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     if (isScopeCurrent("team")) team?.notify();
     if (!isCurrent()) {
       if (bearer && !isAuthorized())
         this.reissueIfInitialDiscoveryPending(generation);
-      return;
+      return false;
     }
     const stillCurrent = isCurrent();
     admitted = {
@@ -979,7 +1043,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       ),
     };
     if (admitted.personal === null && admitted.team === null) {
-      return;
+      return false;
     }
     if (stillCurrent) {
       admitted = {
@@ -993,7 +1057,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
         }),
       };
       if (admitted.personal === null && admitted.team === null) {
-        return;
+        return false;
       }
     }
     const heldKeys = new Map<HostListItem, string | null>();
@@ -1020,7 +1084,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       if (!isCurrent()) {
         if (bearer && !isAuthorized())
           this.reissueIfInitialDiscoveryPending(generation);
-        return;
+        return false;
       }
       this.pruneUntrustedRows(heldKeys);
       admitted = {
@@ -1028,7 +1092,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           admitted.personal === null ? null : admittedRows(admitted.personal),
         team: admitted.team === null ? null : admittedRows(admitted.team),
       };
-      this.applyFetched(
+      const adopted = this.applyFetched(
         generation,
         seq,
         identitySeq,
@@ -1060,11 +1124,13 @@ export class DesktopHostFleetSource implements HostFleetSource {
                 ...(team?.changedStaticKeys ?? []),
               ]),
               userId: authSnapshot.profile?.userId,
+              staging: config.environment === "staging",
             }),
           },
           adoptedInFleetRevision: adoptedInFleet ? fleetRevision : null,
         });
       }
+      return adopted;
     } finally {
       stopObserving();
     }
@@ -1114,11 +1180,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
       // rows, and is then refused on seq. Windows would be showing a fleet the
       // authority had just rejected.
       //
-      // Gated on the generation matching, which is what keeps the retired-
-      // identity path intact: a late completion for an account this process
-      // has left is still published, stamped with the generation it was
-      // fetched under, precisely so the renderer can drop it by the same rule
-      // the engine does.
+      // Check sequence numbers within the current identity. publishAndAdopt
+      // rejects a changed generation before publishing.
       this.options.log.debug(
         "[selection-fleet] dropped a superseded registry read before publish",
         {
@@ -1133,6 +1196,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
   }
 
   dispose(): void {
+    this.checks.clear();
+    this.activity.close();
     this.disposed = true;
     const displaced = this.pendingVerificationRead;
     this.pendingVerificationRead = null;
@@ -1284,8 +1349,8 @@ export class DesktopHostFleetSource implements HostFleetSource {
     observed: ScopedRows | null,
     bearer: boolean,
     heldKeys: Map<HostListItem, string | null> | null,
-  ): void {
-    if (this.disposed) return;
+  ): boolean {
+    if (this.disposed) return false;
     if (generation !== this.options.identity.current().generation) {
       // A late completion for a RETIRED identity. It is still published -
       // stamped with the generation it was fetched under, which is exactly
@@ -1301,7 +1366,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
           this.options.now(),
         ),
       );
-      return;
+      return false;
     }
     // Same-identity ordering (see `refreshSeq`), per scope: a scope whose
     // newer completion was adopted while this one awaited is declined, so an
@@ -1315,7 +1380,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       this.options.log.debug("[selection-fleet] dropped a superseded refresh", {
         seq,
       });
-      return;
+      return false;
     }
     this.completedVerificationRead = null;
     // A device push is only a personal-scope observation, even when it is
@@ -1369,6 +1434,7 @@ export class DesktopHostFleetSource implements HostFleetSource {
       });
     }
     this.publishAt(generation, heldKeys);
+    return true;
   }
 
   /**
@@ -1664,6 +1730,13 @@ export interface DesktopLocalHostOutageSignalOptions {
  * never reports completion cannot pin a host in `restarting-expected`.
  */
 export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
+  mutationKind:
+    | NonNullable<HostControllerStatus["mutation"]>["kind"]
+    | undefined;
+  mutationStarted: string | undefined;
+  lastClear: number | undefined;
+  afterClear: (() => void) | undefined;
+
   private busy = false;
   // A mutation update supersedes the initial read even if it reports idle.
   private observedUpdate = false;
@@ -1673,13 +1746,13 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
   constructor(options: DesktopLocalHostOutageSignalOptions) {
     this.unsubscribe = options.subscribe((status) => {
       this.observedUpdate = true;
-      this.apply(status.mutation !== null);
+      this.apply(status.mutation);
     });
     void options
       .readStatus()
       .then((status) => {
         if (this.observedUpdate) return;
-        this.apply(status.mutation !== null);
+        this.apply(status.mutation);
       })
       .catch((error: unknown) => {
         // A failed read leaves the subscription in charge.
@@ -1709,12 +1782,20 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
     this.listeners.clear();
   }
 
-  private apply(busy: boolean): void {
+  private apply(mutation: HostControllerStatus["mutation"]): void {
+    const busy = mutation !== null;
+    if (mutation) {
+      this.mutationKind = mutation.kind;
+      this.mutationStarted = mutation.startedAt;
+    }
     if (busy === this.busy) return;
     this.busy = busy;
+    if (!busy) this.lastClear = Date.now();
     for (const listener of Array.from(this.listeners)) {
       listener(busy);
     }
+    // The engine has now recomputed, even when no lease batch was emitted.
+    if (!busy) this.afterClear?.();
   }
 }
 
@@ -1722,10 +1803,8 @@ export class DesktopLocalHostOutageSignal implements LocalHostOutageSignal {
  * The engine's one sanctioned process action (D14/C5), wired to the real
  * provisioning controller.
  *
- * P1.1 composes it and NEVER calls it: the caller is P1.3's derivation, which
- * requests `ensure` whenever the local host is down (target-independent by
- * decision, 2026-08-19), and surfaces the outcome as the local lease's own
- * status. Wiring it now means P1.3 adds a call site, not a port.
+ * Local recovery is independent of the selected target. The result informs
+ * the local lease.
  */
 export function createDesktopLocalHostEnsurePort(
   hostController: IpcHostController,
@@ -1755,14 +1834,8 @@ export function createDesktopLocalHostEnsurePort(
         // makes the lease usable). `HostController.convergeReady`
         // short-circuits `ok {running:false}` while the removal sentinel
         // stands - it starts nothing, by consent - so collapsing every `ok`
-        // credited a host the user had removed with being alive. Harmless
-        // while the ensure only fired for a WANTED local host; since it fires
-        // whichever host is effective, a machine whose fleet still names its
-        // removed local host (enrollment or a lingering `pid.json` outlives
-        // the uninstall, and the fleet snapshot outlives both until it
-        // refreshes) would hand failover a host that is not installed, and
-        // every 30s the same no-op ensure would clear the refusal streak that
-        // failing to dial it had just built.
+        // could clear the refusal streak and let failover pick an uninstalled
+        // host still named by stale fleet or disk data.
         //
         // `running: false` reaches here from that short-circuit alone - every
         // other `ok` path returns a version it just proved reachable - so the
@@ -1773,30 +1846,20 @@ export function createDesktopLocalHostEnsurePort(
         return { ok: false, reason: "removed-by-user", deferred: false };
       }
       // NEITHER SURVIVING OUTCOME IS PROOF OF LIFE, and `busy` is the one that
-      // looks like it. It reads as "a host that is up with active work", and
-      // an earlier revision of this port resolved it `ok` on that reading, to
-      // spare a non-target local host one CLI spawn per pacing hold. The
-      // reading is wrong: `E_HOST_BUSY` is a FAIL-SAFE. `assertHostNotBusy`
+      // looks like it. E_HOST_BUSY is a fail-safe. assertHostNotBusy
       // raises it when a live PID's idle state CANNOT BE DETERMINED - the
       // `/activity` probe timed out, refused the connection, answered
       // malformed, or 404'd from a pre-feature host - as much as when the host
       // answers "I am working". A WEDGED host is exactly the first case, so
-      // crediting it handed `onHostProvedAlive` a host that cannot serve:
-      // refusal evidence cleared, the lease usable, failover free to pick it,
-      // and every following ensure clearing the refusals the failed dials had
-      // just rebuilt.
+      // treating it as alive could clear refusal evidence and let failover
+      // choose an unusable lease.
       //
       // So `busy` rejoins `deferred`: the lease is left alone and the request
       // is paced, which is the honest answer to "nothing here was
       // established". `failed` keeps its own answer - it ran and concluded, so
       // it stays the one arm allowed to arm the engine's dead-lease cooldown.
-      // The cost is the spawn that reading was meant to avoid, once per hold
-      // while a host stays busy - accepted, because it is bounded, it ends by
-      // itself when real work finishes (the next converge answers `ok` with a
-      // version it proved), and no amount of it can select a host that is not
-      // serving. Only reachability independently confirmed could restore the
-      // shortcut, and this port has no such evidence - the engine's own dial
-      // is what has it.
+      // Paced retries while busy can cost another CLI spawn. Skipping that work
+      // would need independent reachability evidence such as the engine's dial.
       return {
         ok: false,
         reason: outcome.kind,

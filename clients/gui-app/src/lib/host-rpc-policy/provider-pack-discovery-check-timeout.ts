@@ -21,9 +21,7 @@
  *
  * FOUR timeout windows per pack, not two. The signature fetch is the one that
  * is easy to miss: it is inside `getSigned`, so it does not appear at the two
- * call sites a reader counts. Under-counting it by 2x is exactly how this
- * budget was first written, and the cost is a request that expires while the
- * host is still working - the user sees a timeout on a check that succeeded.
+ * call sites. Missing it can time out a check that succeeds on the host.
  *
  * Four is the CEILING; steady state is THREE, not two. A 304 returns from
  * `getSigned` before the `.minisig` fetch is issued, so a cached head costs

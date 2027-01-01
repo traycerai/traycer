@@ -21,11 +21,7 @@ import {
   useHostNegotiatedMethodVersions,
 } from "@/hooks/host/use-host-negotiated-method-version";
 
-/**
- * Pins the tri-state contract fixed by A2: `null` for "not yet
- * negotiated" must not collapse into `false` for "negotiated but absent",
- * mirroring `useHostMethodSupport`'s precedent.
- */
+// null means version unknown. false requires a negotiated absence.
 describe("useHostNegotiatedMethodVersion", () => {
   afterEach(() => {
     cleanup();
@@ -45,7 +41,6 @@ describe("useHostNegotiatedMethodVersion", () => {
       findHostById: (hostId) =>
         hostId === mockLocalHostEntry.hostId ? mockLocalHostEntry : null,
     });
-    // `bind()` died with the active slot (D17): address via a requester.
     const client = spine.createRequester(mockLocalHostEntry);
     client.setRequestContext(
       createRequestContextFixture({
@@ -95,11 +90,7 @@ describe("useHostNegotiatedMethodVersion", () => {
     expect(result.current).toEqual({ major: 2, minor: 3 });
   });
 
-  /**
-   * A fresh legacy (name-only) recording of a PRESENT
-   * method must not read as `false` ("negotiated absent") - the method is
-   * present, only its version is unknown, which stays `null`.
-   */
+  // A legacy recording can establish presence without a version.
   it("reads null, not false, for a method present only in a legacy name-only recording", () => {
     const client = buildClient();
     recordNegotiatedHostMethods(mockLocalHostEntry.hostId, ["epic.createChat"]);
@@ -110,12 +101,7 @@ describe("useHostNegotiatedMethodVersion", () => {
     expect(result.current).toBeNull();
   });
 
-  /**
-   * Second ablation: a full-manifest version must not
-   * outlive a later legacy name-only recording for the same host. Once the
-   * name-only writer has run, the stale `{major, minor}` must not resurface -
-   * the read stays `null` (present, version unknown), not the old version.
-   */
+  // A newer name-only recording invalidates the cached version.
   it("reads null, not the old version, when a legacy recording supersedes a full manifest", () => {
     const client = buildClient();
     recordNegotiatedHostManifest(mockLocalHostEntry.hostId, {

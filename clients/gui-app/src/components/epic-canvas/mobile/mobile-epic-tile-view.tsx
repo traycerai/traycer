@@ -44,6 +44,7 @@ import { isEpicArtifactKind } from "@/lib/artifacts/node-display";
 import { holdsItselfReadOnly } from "@/components/epic-canvas/canvas/tile-read-only";
 import type { MobileTileSlot } from "@/lib/canvas/tile-open/intent";
 import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { endAttachedCommentLookUp } from "@/lib/comments/comment-editor-registry";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicHostTransportStatus, useEpicShown } from "@/lib/epic-selectors";
 import { usePublishSurfaceSync } from "@/hooks/sync/use-publish-surface-sync";
@@ -58,9 +59,11 @@ import {
   useMobileQuestionEditingForTile,
 } from "@/hooks/ui/use-mobile-question-editing";
 import { useShortLandscape } from "@/hooks/ui/use-short-landscape";
-import { useVirtualKeyboardInset } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  surfaceLiftsForKeyboard,
+  useVirtualKeyboardInset,
+} from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
-import { isMobileApp } from "@/lib/mobile-app";
 import { TakesSystemBackContext } from "@/lib/system-back-claims";
 import { cn } from "@/lib/utils";
 import { useEpicCanvas } from "@/stores/epics/canvas/store";
@@ -74,6 +77,11 @@ import "@/components/layout/shell/mobile-shell-touch-targets.css";
 interface MobileEpicTileViewProps {
   readonly epicId: string;
   readonly tabId: string;
+}
+
+function useRepointReadOnly(): boolean {
+  const presentation = use(EpicSessionPresentationContext);
+  return presentation !== null && presentation.kind !== "ready";
 }
 
 /**
@@ -95,17 +103,10 @@ interface MobileEpicTileViewProps {
  * visibility still comes from `EpicTabHost`, so a hidden keep-alive epic pane
  * stays non-visible.
  *
- * v1 keep-alive tradeoff (user-approved): only the shown tiles mount, so
- * switching tiles remounts the body - chat scroll position and terminal
- * scrollback reset, though the host PTY session itself survives. A later
- * iteration can mount hidden sibling layers like `TabGroupView` if per-tile
- * view state must persist across switches.
+ * Only shown tiles mount. Switching can remount the body, so chat scroll
+ * position depends on saved anchors and terminal scrollback can survive
+ * through a retained xterm instance. The host PTY survives the switch.
  */
-function useRepointReadOnly(): boolean {
-  const presentation = use(EpicSessionPresentationContext);
-  return presentation !== null && presentation.kind !== "ready";
-}
-
 export function MobileEpicTileView(props: MobileEpicTileViewProps) {
   const { epicId, tabId } = props;
   const readOnly = useRepointReadOnly();
@@ -234,15 +235,8 @@ export function MobileEpicTileView(props: MobileEpicTileViewProps) {
         }
       >
         <MobileDrawerTaskPaintReporter ready={tileChromePainted} />
-        {/* No bar here. The Epic's stream reports upward and the app shell renders
-          the only one, so a hand-off between surfaces changes what it says
-          rather than which element is saying it.
-
-          This view is mounted from `TileCanvasLive`'s `useIsMobileViewport()`
-          branch, which a narrow DESKTOP window also satisfies - so publishing
-          is not by itself a decision to show anything. Whether a report is
-          ever presented is the strip's call, and it gates on `isMobileApp()`
-          so the row stays absent on desktop exactly as it always has been. */}
+        {/* Narrow desktop windows also publish here. The app shell gates
+            surface reports on isMobileApp() in its single shared strip. */}
         <MobileTabSwitcherMount tabId={tabId} />
       </MobileTilePane>
       {secondary === null ? null : (
@@ -381,7 +375,11 @@ function SplitChooserPane(props: {
       epicId={epicId}
       tabId={tabId}
       slot="secondary"
-      onClose={chooser.close}
+      onClose={() => {
+        // A comment pressed beside it would open in this pane.
+        endAttachedCommentLookUp(epicId);
+        chooser.close();
+      }}
     />
   );
 }
@@ -674,15 +672,15 @@ function useHasChildren(element: HTMLElement | null): boolean {
  * foot: a terminal's key bar, or what its dock holds. iOS Safari overlays the
  * soft keyboard instead of resizing the page, so the covered strip is padded,
  * which lifts them to the visible bottom and shrinks the terminal through the
- * normal resize sync. Browser-only: the installed app also overlays (iOS
- * `resize: none`), but there the shell's safe-height tokens already subtract
- * `--keyboard-inset`, so padding here again would double it.
+ * normal resize sync. Dev browser tab only: the keyboard also overlays the
+ * installed iOS app and the website, but there the shell's safe-height tokens
+ * already subtract `--keyboard-inset`, so padding here again would double it.
  */
 function coveredByBrowserKeyboard(
   hasFoot: boolean,
   keyboardInset: number,
 ): number {
-  return hasFoot && !isMobileApp() ? keyboardInset : 0;
+  return hasFoot && surfaceLiftsForKeyboard() ? keyboardInset : 0;
 }
 
 interface MobileEmptyEpicPaneProps {

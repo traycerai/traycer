@@ -24,29 +24,21 @@ import { cn } from "@/lib/utils";
 export const BACKGROUND_ACTIVITY_TITLE = "Background activity — agent idle";
 
 /**
- * The tooltip for {@link AgentActivityCoverage} `"unserved"`. Says what is
- * missing (this device's view) rather than what is wrong (nothing is), because
- * nothing here is broken: the serving host built a narrow union and the agent
- * may be perfectly busy on another machine.
+ * The agent may still be busy. Describe the gap in this device's view.
  */
 export const UNKNOWN_ACTIVITY_TITLE =
   "Agent status unknown. This device isn't receiving activity for its computer.";
 
 /**
- * Qualifies activity read from a union that reaches some of the account's
- * hosts but not all: what it shows is real, and more may be running where it
- * cannot see. Current tasks pairs it with a Retry that reads again.
+ * Visible work can be incomplete or missing when hosts fail to answer.
+ * Current tasks offers a retry.
  */
 export const PARTIAL_ACTIVITY_NOTICE = "Couldn't check running tasks.";
 
 /**
- * Live-activity tier for the running slot. `"turn"` is the agent actually
- * processing (an active or activating turn — the busy spinner); `"background"`
- * is background-only work (Monitor / `run_in_background` / a scheduled
- * wakeup) keeping the chat non-idle while the agent itself is NOT running —
- * rendered calmer and muted so the two are distinguishable at a glance.
- * Callers resolve the tier (turn wins when both are happening); this
- * component only presents it.
+ * Callers prioritize an active or activating turn over background work.
+ * Monitoring, background commands and scheduled wakes get a quieter glyph
+ * because they can continue while the agent is idle.
  */
 export type IndicatorRunningKind = "turn" | "background" | false;
 
@@ -54,23 +46,9 @@ interface NotificationIndicatorIconProps {
   readonly state: NotificationIndicatorState;
   readonly running: IndicatorRunningKind;
   /**
-   * What the served activity plane can say about this subject's host.
-   *
-   * A SEPARATE axis from {@link running}, not a fourth member of it, and the
-   * separation is the whole point: `running` is a claim the plane MADE, and
-   * this is whether the plane was in a position to make one at all. Folding
-   * them together would put "we don't know" in the precedence slot where a
-   * spinner outranks an unread completion, which is backwards - an unknown
-   * reading must never displace a fact somebody else reported.
-   *
-   * So it is consulted LAST, in `defaultIcon`'s slot: every attention tone,
-   * every running claim, the unread-done marker and the terminal outcome are
-   * all facts a producer stated, and they outrank the absence of one.
-   *
-   * Required at every call site, never defaulted: a surface that renders an
-   * agent's status has to answer whether it can see that agent's machine, and
-   * `"indeterminate"` is the answer for one that cannot name a host - said out
-   * loud rather than inherited from a default nobody read.
+   * Require coverage separately from running state. Use indeterminate
+   * when the host is unknown. Only the idle glyph can give way to unknown
+   * activity because missing evidence must never displace a reported fact.
    */
   readonly activityCoverage: AgentActivityCoverage;
   readonly subjectId: string;
@@ -83,24 +61,15 @@ interface NotificationIndicatorIconProps {
    * indicator state means a latest outcome, not necessarily a TUI agent. */
   readonly agentSurface: AgentNotificationSurface;
   /**
-   * `glyph` draws each state as its status glyph in the icon's slot; `dot`
-   * draws it as a status dot after a title, named "Failed", "Needs you" or
-   * "Unread", and while it runs `runningTitle` or the background title;
-   * nothing where the agent's activity is not known here (`unserved`).
-   * `words` draws it after a History row's title: moving dots while it runs,
-   * the words "Needs you" or "Failed", and a dot for the quieter states.
+   * Use a glyph in the icon slot or a named dot after the title. History
+   * uses words for attention, moving dots for a turn and quiet dots otherwise.
    */
   readonly presentation: "glyph" | "dot" | "words";
 }
 
 /**
- * The single renderer for notification status icons, drawn through the shared
- * `StatusGlyph`. Notification state wins over live activity for high-attention
- * states: chat/other failures first, then unresolved prompts, followed by the
- * session-backed running glyph (turn, or the calmer background glyph), unread
- * completion, and finally terminal failure. Producers retain historical
- * failures in the feed while projecting only the latest terminal outcome into
- * this renderer.
+ * Show non-terminal failures and prompts before activity, then unread
+ * completion and finally terminal failure. The feed retains older failures.
  */
 export function NotificationIndicatorIcon(
   props: NotificationIndicatorIconProps,
@@ -136,14 +105,9 @@ export function NotificationIndicatorIcon(
   if (terminalTone !== null) {
     return <IndicatorToneStatus tone={terminalTone} indicatorProps={props} />;
   }
-  // LAST, and only here: the idle glyph is the one slot that renders a
-  // CONCLUSION drawn from silence ("nothing is happening"), and `unserved` is
-  // exactly the state in which this app is not entitled to draw it. Everything
-  // above is something a producer said, and none of it is displaced by an
-  // absent view. `indeterminate` deliberately falls through to the idle glyph
-  // (see `AgentActivityCoverage`).
-  // A dot only says a state somebody reported: with nothing known, the dot
-  // presentation draws nothing, and the tab's slot stays as it is at rest.
+  // An unserved host cannot establish idleness. Show unknown in the
+  // glyph slot only after checking reported states. Other presentations
+  // and indeterminate coverage keep the default here.
   if (props.activityCoverage === "unserved" && props.presentation === "glyph") {
     return (
       <IndicatorSpan indicatorProps={props} tooltip={UNKNOWN_ACTIVITY_TITLE}>
@@ -247,15 +211,8 @@ function IndicatorMark(props: {
 }
 
 /**
- * The one status-glyph leaf: `role="status"` + accessible name + the hover
- * tooltip. The variants above differ only in their glyph, and each used to
- * re-spell this span - including its own native `title`, which is
- * how three copies of the same "aria-label and title say the same thing"
- * pairing ended up here.
- *
- * The prop is `tooltip`, not `title`: `title` on a component that spreads onto
- * a DOM node is indistinguishable at the call site from the native attribute
- * this replaces.
+ * Share the tooltip and accessible status name. Calling the prop tooltip
+ * avoids confusing it with the native title attribute.
  */
 function IndicatorSpan(props: {
   readonly indicatorProps: NotificationIndicatorIconProps;

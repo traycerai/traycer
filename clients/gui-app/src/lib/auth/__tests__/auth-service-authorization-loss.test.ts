@@ -55,17 +55,9 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 // Companion to `auth-service.test.ts`, isolated into its own file because it
 // straddles TWO module-level singletons at once - the auth store AND the
 // process-global remote-session cache (`active-remote-sessions.ts`) - and the
-// harness for driving each is large enough on its own. See the task
-// brief: `demoteVerifiedSessionToUnverified` must sweep
-// `retireAllRemoteSessions()` when, and only when, a verified session is
-// genuinely being demoted (not on the ordinary never-verified
-// `applyUnverifiedSession` startup path, which must never sweep a cache it
-// never held a verdict for). `retireAllRemoteSessions` was widened to
-// force-close HELD entries (not just free/lingering ones) specifically to
-// cover this auth-boundary case - see `active-remote-sessions.test.ts`'s
-// "closes a HELD entry outright at the auth boundary" for the cache-level
-// half of this same fix; this file pins that the auth boundary actually
-// drives it, and only when a verdict was genuinely lost.
+// harness for driving each is large enough on its own. Losing a verified
+// verdict must close even held remote sessions. Never sweep the cache on
+// unverified startup, when there was no verdict to lose.
 
 // The identity route `validateAuthTokenIdentity*` calls FIRST (see
 // `auth-validation.ts`); every fixture in this file answers this one.
@@ -322,7 +314,6 @@ function fakeSession(): FakeSession {
     isClosed: () => closeCalls > 0,
     isReady: () => true,
     noiseSuite: () => 1,
-    // Structural member: this fake models readiness, never silence.
     isSilentFor: () => false,
     sendUnary: vi.fn(() => {
       throw new Error("not exercised by these tests");
@@ -479,12 +470,7 @@ describe("AuthService authorization-loss remote-session sweep", () => {
     await deviceSignIn(service, host, "dead-token");
     expect(useAuthStore.getState().status).toBe("signed-in");
 
-    // Terminal server verdict: BOTH the access-token validation and the
-    // refresh both reject. This is exactly the driving mechanism the sibling
-    // `auth-service-session-lifecycle.test.ts` uses for
-    // "reactive refresh-rejected demotes to unverified (file kept,
-    // session-expired)" - reused here rather than duplicated, layering the
-    // remote-session assertion on top.
+    // Reject validation and refresh to trigger the reactive terminal verdict.
     restoreFetch();
     restoreFetch = installFetch((input) => {
       const url = typeof input === "string" ? input : String(input);
@@ -509,7 +495,6 @@ describe("AuthService authorization-loss remote-session sweep", () => {
 
     const outcome = await service.revalidateCurrentContext();
     expect(outcome?.kind).toBe("rejected");
-    // The demotion this fix targets: a session that HELD a verdict lost it.
     expect(useAuthStore.getState().status).toBe("unverified");
     expect(service.getLastError()).toBe(AUTH_ERROR_SESSION_EXPIRED);
     // Once, and naming the bearer that was rejected - the fence a copy held
@@ -519,9 +504,7 @@ describe("AuthService authorization-loss remote-session sweep", () => {
     expect(revokedFanOuts).toEqual([{ token: "dead-token", revocation: null }]);
     revokedSubscription.dispose();
 
-    // THE FIX: the previously-established remote session was closed by the
-    // sweep, on the underlying session the cache entry wraps - not on the
-    // per-consumer view's own `close()`, which this test never called.
+    // The sweep must close the underlying session while the view is held.
     expect(underlying.closeCalls).toBe(1);
 
     // Clean up: release this test's own view so it does not linger and leak
@@ -534,8 +517,6 @@ describe("AuthService authorization-loss remote-session sweep", () => {
 
   it("does NOT close a held remote session when a session that never held a verdict lands unverified (cold start, network error)", async () => {
     vi.useFakeTimers();
-    // Same setup: a held remote session sitting in the cache before the auth
-    // transition runs.
     const identity = freshIdentity();
     const underlying = fakeSession();
     const view = acquireRemoteSession(
@@ -577,13 +558,8 @@ describe("AuthService authorization-loss remote-session sweep", () => {
     expect(underlying.closeCalls).toBe(0);
     expect(remoteSessionRefCountForTest(identity)).toBe(1);
 
-    // This entry was never swept (that is the point of the test), so
-    // `view.close()` alone only releases it into the keep-warm linger - it
-    // stays in the process-global cache with a real pending timer for
-    // `REMOTE_SESSION_LINGER_MS` after this test ends. `retireAllRemoteSessions`
-    // force-closes and evicts it synchronously, the same scoped cleanup the
-    // sibling `active-remote-sessions.test.ts` harness relies on via fake
-    // timers - here it is unconditional since this suite runs on real timers.
+    // Closing the view leaves the entry cached for REMOTE_SESSION_LINGER_MS.
+    // Evict it synchronously so it cannot leak into the next test.
     view.close();
     retireAllRemoteSessions();
   });
@@ -629,7 +605,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
 
     const provider = service.getRequestContextProvider();
     const contextBefore = provider.current();
-    expect(contextBefore).not.toBeNull();
     expect(contextBefore?.cloudAuthorized).toBe(true);
 
     // Terminal server verdict on both the access token and the refresh -
@@ -647,9 +622,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     expect(outcome?.kind).toBe("rejected");
     expect(useAuthStore.getState().status).toBe("unverified");
 
-    // THE FIX (edit B / `projectUnverifiedSession`'s retain branch): the
-    // SAME context object survives the demotion (retain, not re-mint) - and
-    // its verdict is withdrawn rather than left `true`.
     const contextAfter = provider.current();
     expect(contextAfter).toBe(contextBefore);
     expect(contextAfter?.cloudAuthorized).toBe(false);
@@ -772,7 +744,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     const contextBefore = provider.current();
     // A never-verified startup mints a fresh context (no live context existed
     // yet) with `cloudAuthorized: false` at construction.
-    expect(contextBefore).not.toBeNull();
     expect(contextBefore?.cloudAuthorized).toBe(false);
 
     reachable = true;
@@ -780,9 +751,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     await vi.advanceTimersByTimeAsync(1_000);
 
     expect(useAuthStore.getState().status).toBe("signed-in");
-    // THE FIX (edit A.2 / `applySignedIn`'s rotate branch): the promotion
-    // rotates the SAME context in place (the "same user => same context
-    // object" invariant) and now also restores the verdict it withdrew.
     const contextAfter = provider.current();
     expect(contextAfter).toBe(contextBefore);
     expect(contextAfter?.cloudAuthorized).toBe(true);
@@ -811,7 +779,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
 
     const provider = service.getRequestContextProvider();
     const contextBefore = provider.current();
-    expect(contextBefore).not.toBeNull();
     expect(contextBefore?.cloudAuthorized).toBe(false);
     const verifiedAnnouncements: Array<"signed-in" | "unverified"> = [];
     const verifiedSubscription = provider.onSessionVerified(() => {
@@ -841,9 +808,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
     expect(service.getCurrentSessionSnapshot().token).toBe(
       "sibling-window-token",
     );
-    // THE FIX (edit A.3 / `applyExternalSession`'s rotate branch): the SAME
-    // context object carries on (not an aborted predecessor plus a fresh
-    // successor) and its verdict is restored.
     const contextAfter = provider.current();
     expect(contextAfter).toBe(contextBefore);
     expect(contextAfter?.cloudAuthorized).toBe(true);
@@ -1658,7 +1622,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
       // and every consumer of it would have mounted around a plane that does
       // not exist and cannot be substituted (the attach-grant mint an
       // unverified session would need is gated by `cloudAuthorized`).
-      expect(useAuthStore.getState().status).not.toBe("unverified");
       expect(useAuthStore.getState().status).toBe("signed-out");
     });
 
@@ -1754,7 +1717,10 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
       trackedServices.push(service);
       await service.start();
       await deviceSignIn(service, host, "current-token");
+      expect(useAuthStore.getState().status).toBe("signed-in");
 
+      // Unordered IPC can deliver a stale revoke after a fresh sign-in.
+      // It must leave the new session verified.
       service.ingestCloudAuthorizationRevoked(
         "a-bearer-this-window-replaced",
         null,
@@ -1762,25 +1728,6 @@ describe("AuthService cloudAuthorized verdict propagation on in-place transition
 
       expect(useAuthStore.getState().status).toBe("signed-in");
       expect(useAuthStore.getState().cloudVerdictLoss).toBe("unreachable");
-    });
-
-    it("leaves a window holding a DIFFERENT bearer alone", async () => {
-      // The fence, and it is not theoretical: windows' IPC is unordered, so a
-      // revoke raised before a sibling's fresh sign-in can arrive after it. An
-      // unfenced ingest would strip the verification of a session the cloud
-      // still vouches for.
-      const { service, host } = makeService();
-      trackedServices.push(service);
-      await service.start();
-      await deviceSignIn(service, host, "current-token");
-      expect(useAuthStore.getState().status).toBe("signed-in");
-
-      service.ingestCloudAuthorizationRevoked(
-        "a-bearer-this-window-replaced",
-        null,
-      );
-
-      expect(useAuthStore.getState().status).toBe("signed-in");
     });
 
     it("does not re-announce the revoke it was told about", async () => {

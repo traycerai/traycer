@@ -24,11 +24,11 @@ import {
 import { createWaitingSendHarness } from "./waiting-send-harness";
 
 /**
- * In a bot's or a thread's chat the person's messages sent while a turn ran
- * and not delivered yet are drawn as sent rows at the end of the transcript,
- * with "Sent" under them (the row model's label for "waiting for the bot"),
- * where the queue panel used to list them; "Sending" only until the host has
- * the message.
+ * In a bot's or a thread's chat the person's messages sent into the running
+ * turn and not delivered yet are drawn as sent rows at the end of the
+ * transcript, with "Sent" under them (the row model's label for "waiting for
+ * the bot"); "Sending" only until the host has the message. Queued and paused
+ * ones are listed by the queue panel.
  */
 
 const BINDING = {
@@ -388,17 +388,6 @@ describe("a person's own send, from this device to the host to the bot", () => {
     expect(statusOf(view.result.current, "message-waiting")).toBe("Sent");
   });
 
-  it("reads Sent for the host's own queue item whether or not an acknowledgement is known", () => {
-    const view = render(
-      inputWith({
-        waitingPersonSends: [
-          waiting("message-waiting", "and add a test", 3000, {}),
-        ],
-      }),
-    );
-    expect(statusOf(view.result.current, "message-waiting")).toBe("Sent");
-  });
-
   it("reads Sending as the local copy until the host has acknowledged it, then Sent", () => {
     const pending = pendingSend(
       "action-1",
@@ -463,19 +452,20 @@ describe("a person's own send, from this device to the host to the bot", () => {
 });
 
 describe("the same waiting message as the view of its chat switches", () => {
-  const ITEM = waiting("message-waiting", "and add a test", 3000, {});
-  const QUEUE = { status: "idle" as const, items: [ITEM] };
-
   /** The transcript's rows and the panel's items for the message, as the tile hands them on. */
-  function drawn(steerByDefault: boolean): {
+  function drawn(
+    item: WaitingItem,
+    steerByDefault: boolean,
+  ): {
     readonly transcript: number;
     readonly panel: number;
   } {
-    const split = splitWaitingPersonSends(QUEUE, steerByDefault);
+    const queue = { status: "idle" as const, items: [item] };
+    const split = splitWaitingPersonSends(queue, steerByDefault);
     const { result } = render(
       inputWith({
         waitingPersonSends: split.waiting,
-        queuedPromptMessageIds: queuedPromptMessageIds(QUEUE.items),
+        queuedPromptMessageIds: queuedPromptMessageIds(queue.items),
         pendingUserMessages: [],
       }),
     );
@@ -487,10 +477,22 @@ describe("the same waiting message as the view of its chat switches", () => {
     };
   }
 
-  it("is one waiting row in the conversation view and one queue row in the Detailed view, never both and never neither", () => {
-    expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
-    expect(drawn(false)).toEqual({ transcript: 0, panel: 1 });
-    expect(drawn(true)).toEqual({ transcript: 1, panel: 0 });
+  it("is one transcript row in the conversation view and one queue row in the Detailed view when it goes into the running turn", () => {
+    const steer = waiting("message-waiting", "and add a test", 3000, {});
+
+    expect(drawn(steer, true)).toEqual({ transcript: 1, panel: 0 });
+    expect(drawn(steer, false)).toEqual({ transcript: 0, panel: 1 });
+  });
+
+  it("is one queue row and no transcript row in both views when it waits for the next turn", () => {
+    const queued = waiting("message-waiting", "and add a test", 3000, {
+      delivery: "next_turn",
+      status: "pending",
+      targetTurnId: null,
+    });
+
+    expect(drawn(queued, true)).toEqual({ transcript: 0, panel: 1 });
+    expect(drawn(queued, false)).toEqual({ transcript: 0, panel: 1 });
   });
 });
 
@@ -590,33 +592,10 @@ describe("waitingForTurn on a message held for the next turn", () => {
     expect(row?.waitingForTurn).toBeUndefined();
   });
 
-  it("keeps statusLabel Sent without waitingForTurn on a draining copy after the host removes the item from the queue", () => {
-    const harness = createWaitingSendHarness();
-    harness.open(true);
-    harness.queueAdd("message-waiting", 3000);
-
-    const waitingRow = harness
-      .rows()
-      .find((row) => row.id === "message-waiting");
-    expect(waitingRow?.waitingForTurn).toEqual({
-      queueItemId: "queue-message-waiting",
-    });
-
-    // The host removes the item from its queue before storing the message:
-    // queueWithDrainingPrompts keeps the row on screen as a draining copy,
-    // which still carries statusLabel Sent (plain "Waiting") without waitingForTurn.
-    harness.queueRemove("message-waiting");
-    const drainingRow = harness
-      .rows()
-      .find((row) => row.id === "message-waiting");
-    expect(drainingRow?.statusLabel).toBe("Sent");
-    expect(drainingRow?.waitingForTurn).toBeUndefined();
-  });
-
-  it("draws exactly one row with the edited remote text while a reconnected queued prompt drains before storage", () => {
+  it("leaves a reconnected queued prompt to the panel while it drains, then draws one row with the edited remote text once stored", () => {
     const harness = createWaitingSendHarness();
     harness.open(false);
-    const sent = harness.send("original local text");
+    const sent = harness.send("original local text", "auto");
     harness.ack(sent.clientActionId, "accepted");
 
     harness.disconnect();
@@ -624,13 +603,13 @@ describe("waitingForTurn on a message held for the next turn", () => {
 
     // Host removes the queue item (now draining) one frame before storing it.
     harness.queueRemove(sent.messageId);
-    const drainingRows = harness
-      .rows()
-      .filter((row) => row.id === sent.messageId);
-    expect(drainingRows).toHaveLength(1);
-    expect(drainingRows[0]?.content).toBe("edited remote text");
+    expect(harness.queuedMessageIds()).toEqual([sent.messageId]);
+    expect(
+      harness.rows().filter((row) => row.id === sent.messageId),
+    ).toHaveLength(0);
 
     harness.accept(sent.messageId, 4000);
+    expect(harness.queuedMessageIds()).toEqual([]);
     const storedRows = harness
       .rows()
       .filter((row) => row.id === sent.messageId);

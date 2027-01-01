@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { Move } from "lucide-react";
+import { Move, UserRound } from "lucide-react";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
   ContextMenuItem,
   ContextMenuLabel,
@@ -16,18 +17,23 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useTaskMoveAvailable } from "@/hooks/task-move/use-task-move-calls";
+import {
+  useSendTaskMoveRequest,
+  useTaskMoveAvailable,
+} from "@/hooks/task-move/use-task-move-calls";
 import {
   rowAllowsTaskMove,
   taskMoveOfferForSource,
   useTaskMoveTeams,
   type TaskMoveSource,
 } from "@/hooks/task-move/use-task-move-teams";
-import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  useTaskMoveDialogStore,
+  type TaskMoveDialogTarget,
+} from "@/stores/task-move/task-move-dialog-store";
 
 export type { TaskMoveSource };
 
-/** The menu parts of one kind of menu: a context menu or a dropdown. */
 const MENU_PARTS = {
   context: {
     Sub: ContextMenuSub,
@@ -49,16 +55,13 @@ const MENU_PARTS = {
 
 /**
  * A task menu's "Move to…": the teams the person may move the task to and,
- * for an Admin of the team that owns it, "A person…" (a member of that team,
- * who must accept). Shown only when the server offers moves, no move of the
- * task is under way, and the person may move it: its owner for their own
- * task, an Admin of the team for a team's task.
+ * for an Admin of the owning team, Personal and "A person…".
+ * The server must allow a new move and no move may be under way.
  */
 export function TaskMoveSubmenu(props: {
   readonly taskId: string;
   readonly title: string;
   readonly source: TaskMoveSource;
-  /** Drawn in a dropdown menu rather than a context menu. */
   readonly dropdown: boolean;
 }): ReactNode {
   const { source } = props;
@@ -72,6 +75,15 @@ export function TaskMoveSubmenu(props: {
   const openRequest = useTaskMoveDialogStore((state) => state.openRequest);
   if (!rowAllows) return null;
   if (teams.known && (!offered || available === false)) return null;
+  const requestTarget =
+    toPerson === null
+      ? null
+      : {
+          taskId: props.taskId,
+          taskTitle: props.title,
+          environmentId: toPerson.environmentId,
+          teamName: toPerson.name,
+        };
   const { Sub, SubTrigger, SubContent, Label, Item, Separator } =
     MENU_PARTS[props.dropdown ? "dropdown" : "context"];
   return (
@@ -81,6 +93,13 @@ export function TaskMoveSubmenu(props: {
         Move to…
       </SubTrigger>
       <SubContent className="pointer-coarse:[&_[role=menuitem]]:min-h-12">
+        {requestTarget === null ? null : (
+          <>
+            <Label>You</Label>
+            <PersonalItem target={requestTarget} Item={Item} />
+            <Separator />
+          </>
+        )}
         {targets.length === 0 ? null : <Label>Teams</Label>}
         {targets.map((team) => (
           <Item
@@ -97,19 +116,12 @@ export function TaskMoveSubmenu(props: {
             {team.name}
           </Item>
         ))}
-        {toPerson === null ? null : (
+        {requestTarget === null ? null : (
           <>
             {targets.length === 0 ? null : <Separator />}
             <Item
               data-testid="task-move-to-person"
-              onSelect={() =>
-                openRequest({
-                  taskId: props.taskId,
-                  taskTitle: props.title,
-                  environmentId: toPerson.environmentId,
-                  teamName: toPerson.name,
-                })
-              }
+              onSelect={() => openRequest(requestTarget)}
             >
               A person…
             </Item>
@@ -117,5 +129,31 @@ export function TaskMoveSubmenu(props: {
         )}
       </SubContent>
     </Sub>
+  );
+}
+
+function PersonalItem(props: {
+  readonly target: TaskMoveDialogTarget & { readonly taskTitle: string };
+  readonly Item: typeof ContextMenuItem | typeof DropdownMenuItem;
+}): ReactNode {
+  const { Item } = props;
+  const { viewerId, request, sending } = useSendTaskMoveRequest(
+    props.target,
+    props.target.taskTitle,
+    null,
+  );
+  return (
+    <Item disabled={sending} onSelect={() => request(viewerId)}>
+      {sending ? (
+        <AgentSpinningDots
+          className="h-4 min-w-4"
+          testId="task-move-personal-sending"
+          variant={undefined}
+        />
+      ) : (
+        <UserRound />
+      )}
+      Personal
+    </Item>
   );
 }

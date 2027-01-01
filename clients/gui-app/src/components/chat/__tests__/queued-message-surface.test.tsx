@@ -1,3 +1,10 @@
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   act,
   cleanup,
@@ -6,8 +13,15 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueueChatSettingsContext } from "@/components/chat/queued-message-stages";
+import {
+  installPayers,
+  atlas,
+  birch,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { onTestFinished, afterEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type {
   OpenChatQueuedItem,
@@ -55,6 +69,8 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
+import { PersonMembersContext } from "@/hooks/identity/use-person-identity";
+import { useAuthStore } from "@/stores/auth/auth-store";
 interface TestDndEvent {
   readonly active: {
     readonly data: { readonly current: unknown };
@@ -149,16 +165,8 @@ vi.mock("@dnd-kit/sortable", () => ({
     return {
       setNodeRef: () => null,
       setActivatorNodeRef: () => null,
-      // These are the attributes the REAL `useSortable` returns, and they must be
-      // here or the AX7 pin below is vacuous. That is not hypothetical: this mock
-      // returned `attributes: {}`, and under an ablation that re-threaded
-      // `{...attributes}` onto the handle the pin stayed GREEN - spreading an
-      // empty object changes no markup, so the cell asserting those attributes
-      // are ABSENT could not fail whatever production did.
-      //
-      // An under-provisioned mock reads as a missing feature. The pin's subject
-      // is "the handle does not carry dnd-kit's keyboard advertisement", so the
-      // fixture has to be able to supply that advertisement.
+      // Supply dnd-kit's keyboard attributes so an accidental spread onto
+      // the handle changes the markup and fails the accessibility checks.
       attributes: {
         role: "button",
         tabIndex: 0,
@@ -194,10 +202,178 @@ const onSteerNowSpy = vi.fn();
 describe("<QueuedMessagePanel />", () => {
   afterEach(() => {
     cleanup();
+    useAuthStore.setState(useAuthStore.getInitialState());
     vi.clearAllMocks();
     testState.providerProps = null;
     testState.sortableData.clear();
   });
+
+  it("names only the paused rows paid by a different account, without exposing an unknown team id", () => {
+    installPayers("host-a", birch);
+    const chat = {
+      ...SETTINGS,
+      harnessId: "traycer",
+      profileId: "traycer:team:team-b",
+    } as const;
+    const queue = queueState(
+      [atlas, birch, { type: "TEAM" as const, teamId: "missing-id" }].map(
+        (accountContext, index) => ({
+          ...queuedItem(
+            accountContext.teamId,
+            "Waiting message " + index,
+            "paused",
+          ),
+          settings: {
+            ...chat,
+            profileId: "traycer:team:" + accountContext.teamId,
+          },
+          accountContext,
+        }),
+      ),
+    );
+    render(
+      <TooltipProvider delayDuration={0}>
+        <QueueChatSettingsContext.Provider value={chat}>
+          <StatefulQueuePanel
+            input={{ queue, readOnly: false, canAct: true, onReorder: null }}
+          />
+        </QueueChatSettingsContext.Provider>
+      </TooltipProvider>,
+    );
+    const rows = screen.getAllByTestId("queued-message-row");
+    expect(
+      rows.map((row) => within(row).queryByText(/^Paid by/)?.textContent),
+    ).toEqual(["Paid by Atlas", undefined, "Paid by Team"]);
+    expect(screen.queryByText(/missing-id/)).toBeNull();
+  });
+
+  const person = { kind: "user", id: "owner-1" } as const;
+  const team = { kind: "team", id: atlas.teamId, name: "Atlas" } as const;
+  it.each([
+    {
+      name: "personal computer",
+      owner: person,
+      labels: ["Atlas", null, "Personal"],
+    },
+    { name: "team computer", owner: team, labels: ["Atlas", "Atlas", "Atlas"] },
+    {
+      name: "unlisted owner",
+      owner: { ...team, id: "missing-id", name: "Hidden" },
+      labels: ["Team", "Team", "Team"],
+    },
+    {
+      name: "personal default",
+      owner: person,
+      unnamed: true,
+      labels: ["Atlas", null, "Personal"],
+    },
+    {
+      name: "owner default",
+      owner: team,
+      unnamed: true,
+      labels: [null, null, null],
+    },
+    {
+      name: "Codex",
+      owner: person,
+      unnamed: true,
+      labels: ["Atlas", "Birch", "Personal"],
+    },
+    { name: "unknown owner", owner: null, labels: [null, null, null] },
+    { name: "older computer", owner: person, labels: [null, null, null] },
+    {
+      name: "other senders and Claude",
+      owner: person,
+      labels: [null, null, null],
+    },
+  ])(
+    "compares paused legacy payers with the chat on $name",
+    ({ name, owner, labels, unnamed }) => {
+      const hostId = "host-a";
+      installPayers(hostId, birch);
+      if (name === "older computer")
+        recordNegotiatedHostManifest(hostId, {
+          "providers.list": { major: 10, minor: 25 },
+        });
+      const entry = { ...remoteEntry(hostId, null), owner };
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: (id) => (id === hostId ? entry : null),
+          onDirectoryChanged: () => ({ dispose: () => undefined }),
+        },
+        leases: null,
+      });
+      onTestFinished(resetHostConnectionRegistryForTest);
+      const settings = {
+        ...SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: null,
+      };
+      const chat = {
+        ...settings,
+        harnessId: name === "Codex" ? ("codex" as const) : settings.harnessId,
+        profileId: unnamed ? null : "traycer:team:team-b",
+      };
+      const queue = queueState(
+        name === "other senders and Claude"
+          ? [
+              {
+                ...agentQueuedItem("agent", "agent reply"),
+                status: "paused",
+                settings,
+                accountContext: atlas,
+              },
+              {
+                ...externalQueuedItem("outside", "paused", "next_turn"),
+                settings,
+                accountContext: atlas,
+              },
+              {
+                ...queuedItem("other", "Claude", "paused"),
+                settings: { ...settings, harnessId: "claude" },
+                accountContext: atlas,
+              },
+            ]
+          : [atlas, birch, { type: "PERSONAL" as const }].map(
+              (accountContext, index) => ({
+                ...queuedItem("row-" + index, "waiting " + index, "paused"),
+                settings,
+                accountContext,
+              }),
+            ),
+      );
+      const client = new QueryClient();
+      onTestFinished(() => client.clear());
+      render(
+        <QueryClientProvider client={client}>
+          <TabHostContext value={hostId}>
+            <TooltipProvider delayDuration={0}>
+              <QueueChatSettingsContext value={chat}>
+                <StatefulQueuePanel
+                  input={{
+                    queue,
+                    readOnly: false,
+                    canAct: true,
+                    onReorder: null,
+                  }}
+                />
+              </QueueChatSettingsContext>
+            </TooltipProvider>
+          </TabHostContext>
+        </QueryClientProvider>,
+      );
+      expect(
+        screen
+          .getAllByTestId("queued-message-row")
+          .map(
+            (row) => within(row).queryByText(/^Paid by/)?.textContent ?? null,
+          ),
+      ).toEqual(
+        labels.map((label) => (label === null ? null : "Paid by " + label)),
+      );
+      expect(document.body.textContent).not.toContain("missing-id");
+    },
+  );
 
   it("renders drag handles for movable queued rows and removes arrow actions", () => {
     renderPanel({
@@ -248,26 +424,10 @@ describe("<QueuedMessagePanel />", () => {
       onReorder: vi.fn(),
     });
 
-    // Two rows, so reordering is possible and both handles are ENABLED - the
-    // case the old `attributes` spread applied to. The disabled single-row
-    // handle was already a hidden span; this is about the other branch.
+    // Two rows exercise enabled reorder handles.
     const handles = screen.getAllByTestId("queued-message-drag-handle");
     expect(handles).toHaveLength(2);
     for (const handle of handles) {
-      // Falsification, and it now takes TWO steps, which is the point:
-      // `useQueuedMessageRowSortable` no longer returns `attributes` at all, so
-      // re-adding the defect means restoring that field to
-      // `UseQueuedMessageRowSortableReturn` first, and only then threading it
-      // to this handle and spreading it. dnd-kit supplies `role="button"`,
-      // `tabIndex={0}`, `aria-roledescription="sortable"` and an
-      // `aria-describedby` naming the space-bar gesture - four of the six
-      // assertions in this loop redden, `aria-hidden` and `tagName` staying
-      // green.
-      //
-      // Measured, and the first attempt measured ZERO: the mock above returned
-      // `attributes: {}`, so the spread added no markup and this cell could not
-      // fail. It reddens now because that fixture was fixed - see the comment
-      // on the `useSortable` mock.
       expect(handle.getAttribute("aria-hidden")).toBe("true");
       expect(handle.getAttribute("aria-roledescription")).toBeNull();
       expect(handle.getAttribute("aria-describedby")).toBeNull();
@@ -449,11 +609,8 @@ describe("<QueuedMessagePanel />", () => {
 
     const firstRow = screen.getAllByTestId("queued-message-row")[0];
     const rowButtons = within(firstRow).getAllByRole("button");
-    // The drag handle is deliberately NOT in this list. It used to lead it as
-    // "Drag to reorder queued message"; AX7 took it out of the accessibility
-    // tree and the tab order, because dnd-kit's `attributes` advertised a
-    // space-bar gesture `PointerSensor` alone never implemented. The row's
-    // three real controls are what a keyboard reaches.
+    // Keep the drag handle out of the accessibility tree and tab order.
+    // The sole sensor here, `PointerSensor`, ignores the advertised Space key.
     expect(
       rowButtons.map((button) => button.getAttribute("aria-label")),
     ).toEqual([
@@ -625,11 +782,9 @@ describe("<QueuedMessagePanel />", () => {
     });
 
     const row = screen.getByTestId("queued-message-row");
-    // The full edit/steer toolbar stays hidden while steer-locked...
     expect(
       within(row).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
-    // ...but a single revert affordance is now offered.
     const abort = within(row).getByRole("button", { name: "Cancel steer" });
     fireEvent.click(abort);
     expect(onAbortSteerSpy).toHaveBeenCalledTimes(1);
@@ -918,6 +1073,48 @@ describe("<QueuedMessagePanel />", () => {
     ).not.toBeNull();
   });
 
+  it("names whose message a row is only where it is another person's", () => {
+    useAuthStore.setState({
+      status: "signed-in",
+      profile: { userId: "owner-1", userName: "V", email: "v@example.com" },
+      contextMetadata: { userId: "owner-1", username: "V" },
+    });
+    const resolveMember = (userId: string) =>
+      userId === "priya"
+        ? { userId, displayName: "Priya", avatarUrl: null }
+        : null;
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <PersonMembersContext value={resolveMember}>
+          <TooltipProvider delayDuration={0}>
+            <StatefulQueuePanel
+              input={{
+                queue: queueState([
+                  queuedItem("queue-mine", "My prompt", "pending"),
+                  {
+                    ...queuedItem("queue-hers", "Her prompt", "pending"),
+                    sender: { type: "user", userId: "priya" },
+                  },
+                ]),
+                readOnly: false,
+                canAct: true,
+                onReorder: null,
+              }}
+            />
+          </TooltipProvider>
+        </PersonMembersContext>
+      </QueryClientProvider>,
+    );
+
+    const [mine, hers] = screen.getAllByTestId("queued-message-row");
+    expect(
+      within(mine).queryByTestId("queued-message-person-badge"),
+    ).toBeNull();
+    expect(
+      within(hers).getByTestId("queued-message-person-badge").textContent,
+    ).toContain("Priya");
+  });
+
   it("renders received A2A items even when the queue holds only A2A items", () => {
     renderPanel({
       queue: queueState([agentQueuedItem("queue-agent", "Agent response")]),
@@ -941,7 +1138,6 @@ describe("<QueuedMessagePanel />", () => {
     });
 
     const parkedRow = screen.getByTestId("queued-message-row");
-    // Still a received row: no edit and no steer, only the cancel.
     expect(
       within(parkedRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1013,13 +1209,11 @@ describe("<QueuedMessagePanel />", () => {
     expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
     const managedRow = screen.getAllByTestId("queued-message-row")[1];
 
-    // The chip names the command it will deliver output for.
     expect(within(managedRow).getByText("bun test --watch")).not.toBeNull();
     expect(
       within(managedRow).getByTestId("queued-managed-command-badge"),
     ).not.toBeNull();
 
-    // Never editable, never hand-steerable (decision 6).
     expect(
       within(managedRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1029,7 +1223,6 @@ describe("<QueuedMessagePanel />", () => {
       }),
     ).toBeNull();
 
-    // ...but the user can cancel it.
     const cancel = within(managedRow).getByRole("button", {
       name: "Cancel queued command output",
     });
@@ -1204,7 +1397,6 @@ describe("<QueuedMessagePanel />", () => {
       within(forwardRow).getByTestId("queued-port-forward-badge"),
     ).not.toBeNull();
 
-    // Never editable, never hand-steerable - same as a managed-command row.
     expect(
       within(forwardRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1214,7 +1406,6 @@ describe("<QueuedMessagePanel />", () => {
       }),
     ).toBeNull();
 
-    // Its own cancel aria-label, distinct from the managed-command one.
     const cancel = within(forwardRow).getByRole("button", {
       name: "Dismiss port forward notice",
     });
@@ -1313,7 +1504,6 @@ describe("<QueuedMessagePanel />", () => {
     const badge = within(checkinRow).getByTestId("queued-task-checkin-badge");
     expect(badge.textContent).toBe("Check-in");
 
-    // Never editable, never hand-steerable.
     expect(
       within(checkinRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1323,7 +1513,6 @@ describe("<QueuedMessagePanel />", () => {
       }),
     ).toBeNull();
 
-    // Its own dismiss aria-label, distinct from the shell and forward ones.
     const dismiss = within(checkinRow).getByRole("button", {
       name: "Dismiss task check-in",
     });
@@ -1468,7 +1657,6 @@ describe("<QueuedMessagePanel />", () => {
     const badge = within(overdueRow).getByTestId("queued-task-overdue-badge");
     expect(badge.textContent).toBe("Overdue");
 
-    // Never editable, never hand-steerable.
     expect(
       within(overdueRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1637,7 +1825,6 @@ describe("<QueuedMessagePanel />", () => {
     ).toBeNull();
     expect(within(noticeRow).queryByText("Memory")).toBeNull();
 
-    // Never editable, never hand-steerable.
     expect(
       within(noticeRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1885,7 +2072,6 @@ describe("<QueuedMessagePanel />", () => {
 
       const row = screen.getByTestId("queued-message-row");
       expect(within(row).getByText("Agent response")).not.toBeNull();
-      // A folded agent row is one line, its reason included (#2441).
       expect(within(row).queryByText(reason)).toBeNull();
       fireEvent.click(within(row).getByTestId("queued-message-agent-fold"));
       expect(within(row).getByText(reason)).not.toBeNull();
@@ -1966,7 +2152,6 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
 
   it("exports the ruled tooltip sentences and no routing-liveness variants", () => {
     expect(QUEUE_PAUSED_AFTER_ERROR_TOOLTIP).toBe(ERROR_LITERAL);
-    // A namespace read: a type error until production adds the export.
     expect(copy.QUEUE_PAUSED_BY_ROUTING_TOOLTIP).toBe(ROUTING_LITERAL);
     expect("QUEUE_PAUSED_FOR_ROUTING_TOOLTIP" in copy).toBe(false);
     expect("QUEUE_PAUSED_AFTER_ROUTING_TOOLTIP" in copy).toBe(false);

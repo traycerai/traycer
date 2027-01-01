@@ -17,13 +17,11 @@ import {
   useBotDiscordQuery,
 } from "@/hooks/bot-connectors/use-bot-discord";
 import { cn } from "@/lib/utils";
-import type { ServiceRowProps, ServiceRowServer } from "./service-row-view";
-
-/** The tones of a row that somebody has to do something about. */
-const NEEDS_A_LOOK: ReadonlySet<ServiceRowStatus["tone"]> = new Set([
-  "blocked",
-  "failed",
-]);
+import {
+  serviceStanding,
+  type ServiceRowProps,
+  type ServiceRowServer,
+} from "./service-row-view";
 
 /** One of a bot's Discord rows, those of its Channels, in the bot's chat. */
 export function DiscordRowInChat({
@@ -43,14 +41,15 @@ export function DiscordRowInChat({
     discordMemberships(read.data).find(
       ({ serverId }) => server === null || serverId === server.id,
     ) ?? null;
-  if (discord.read.kind === "loading")
-    return children({ added, standing: null, add: null, leave: null });
   const row =
     look === "line"
       ? lineOf(discord.rows)
       : discord.rows.find(
           (shown) => shown.hears === null && isFor(shown, server),
         );
+  const code = useCodeEntry(row === undefined ? null : row.state.attempt);
+  if (discord.read.kind === "loading")
+    return children({ added, standing: null, add: null, leave: null });
   if (row === undefined) {
     // The card's server goes along, listed or not. Without one, the person
     // picks it on Discord's page.
@@ -67,15 +66,28 @@ export function DiscordRowInChat({
       leave: null,
     });
   }
+  const entry =
+    code.view === null ? null : (
+      <ReturnCodeEntry
+        look="row"
+        view={code.view}
+        name="Discord"
+        onBack={code.close}
+        locked={locked}
+      />
+    );
   return children({
     added,
-    standing: (
+    ...serviceStanding(
+      code,
       <DiscordStanding
         row={row}
         locked={locked}
         look={look}
+        onEnterCode={code.open}
         onName={openChannels}
-      />
+      />,
+      entry,
     ),
     add: null,
     leave: row.state.leaves
@@ -93,12 +105,15 @@ export function DiscordRowInChat({
  * back. An admin who is still to approve has nothing to do with either.
  */
 function lineOf(rows: readonly DiscordRow[]): DiscordRow | undefined {
-  return (
-    // One that kept its old name answers; its channels say the rest.
-    rows.find(
-      ({ state }) => !state.renames && NEEDS_A_LOOK.has(state.status.tone),
-    ) ?? rows.find(({ hears, state }) => hears === null && !state.asksAdmin)
-  );
+  let pending: DiscordRow | undefined;
+  for (const row of rows) {
+    if (row.skipChatLine) continue;
+    const { state, hears } = row;
+    const { tone } = state.status;
+    if (!state.renames && (tone === "blocked" || tone === "failed")) return row;
+    if (hears === null && !state.asksAdmin) pending ??= row;
+  }
+  return pending;
 }
 
 /** A row without a server is one whose server is picked on Discord's page. */
@@ -107,6 +122,7 @@ function isFor(row: DiscordRow, asked: ServiceRowServer | null): boolean {
 }
 
 function DiscordStanding(props: {
+  readonly onEnterCode: (() => void) | null;
   readonly row: DiscordRow;
   readonly locked: boolean;
   readonly look: ServiceRowProps["look"];
@@ -119,19 +135,6 @@ function DiscordStanding(props: {
   // A line has its own warning sign in front.
   const shown: ServiceRowStatus =
     line && status.tone === "blocked" ? { ...status, tone: "plain" } : status;
-  const code = useCodeEntry(attempt);
-  if (code.view !== null)
-    return (
-      <div className="min-w-0 flex-1">
-        <ReturnCodeEntry
-          look="row"
-          view={code.view}
-          name="Discord"
-          onBack={code.close}
-          locked={locked}
-        />
-      </div>
-    );
   return (
     <>
       <ServiceStatusLine
@@ -143,7 +146,7 @@ function DiscordStanding(props: {
         <AttemptWaysOn
           look="row"
           view={attempt}
-          onEnterCode={code.open}
+          onEnterCode={props.onEnterCode}
           onCopyRequest={null}
           onCancel={() => void row.leave()}
           locked={locked}

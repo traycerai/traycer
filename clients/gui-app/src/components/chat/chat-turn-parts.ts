@@ -1,4 +1,4 @@
-import { segmentKey } from "@/stores/chats/segment-block-ids";
+import { startsPart } from "@/stores/chats/assistant-turn-parts";
 import type { ChatActivityTimelineItem } from "@/components/chat/chat-activity-groups";
 
 /**
@@ -29,7 +29,7 @@ export function assistantTurnPartIndexes(
     if (
       nextCut < cuts.length &&
       item.kind === "segment" &&
-      segmentKey(item.segment) === cuts[nextCut]
+      startsPart(item.segment, cuts[nextCut])
     ) {
       part += 1;
       nextCut += 1;

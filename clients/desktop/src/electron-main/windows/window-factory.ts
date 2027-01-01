@@ -58,16 +58,6 @@ export interface MainWindowOptions {
   readonly placement: WindowGeometryPlacement;
 }
 
-/**
- * Creates the single top-level `BrowserWindow`.
- *
- * Loading strategy is configuration-driven (derived from `config.isDevBuild`):
- *   - On the dev slot, load the Vite dev server at the loopback
- *     `TRAYCER_DESKTOP_DEV_URL` so HMR-enabled renderer assets are served.
- *   - Otherwise, load the renderer through the privileged `app://` scheme
- *     registered in `app-protocol.ts`. The protocol handler serves files
- *     from `<process.resourcesPath>/renderer` (packaged builds).
- */
 export function createMainWindow(options: MainWindowOptions): BrowserWindow {
   const isMac = process.platform === "darwin";
   const hasOverlayControls =
@@ -218,16 +208,8 @@ export function createMainWindow(options: MainWindowOptions): BrowserWindow {
     log.error("[window] preload-error", { error: loggableError(error) });
   });
 
-  // Pipe the renderer (web) console into the desktop log. The renderer console
-  // is otherwise captured nowhere - the visibility gap that left earlier
-  // sleep/wake investigations guessing about what the renderer actually did on
-  // resume. Keeps the wake-recovery trace (wake trigger -> reconnect ->
-  // revalidate -> online) observable in one log file on a real device.
-  //
-  // Forward renderer console output into the app log so renderer-side failures
-  // (e.g. a sign-in that fails after the OAuth callback) are diagnosable from
-  // the shipped log file - production gates DevTools off, so without this the
-  // renderer's own errors are captured nowhere.
+  // Production disables DevTools. Keep renderer failures and wake recovery
+  // diagnostics in the desktop log.
   //
   // dev/staging (DevTools-enabled dogfood builds) mirror EVERY level - the full
   // firehose is wanted there. Production stays lean: only `warning`/`error` are

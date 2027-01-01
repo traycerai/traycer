@@ -8,11 +8,6 @@ import {
   teamFirstChatLine,
 } from "@/components/home/composer/landing-owner-model";
 
-/**
- * Landing owner model: who a new task belongs to, why a team create is refused
- * before any frame, and the verbatim lines the landing draft says.
- */
-
 const ACME: EpicShareableTeam = {
   teamId: "t1",
   slug: "acme",

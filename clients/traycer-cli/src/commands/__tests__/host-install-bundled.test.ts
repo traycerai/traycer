@@ -1,3 +1,8 @@
+import {
+  currentInstallArch,
+  currentInstallPlatform,
+} from "../../installer/install";
+import { writeRuntimeDependencies } from "../../installer/__tests__/runtime-fixture";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -112,7 +117,7 @@ const fake = vi.hoisted(() => ({
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => fake.home || actual.homedir() };
+  return { ...actual, homedir: () => fake.home || actual.homedir() }; // home-use homedir read fallback before the mock home is set
 });
 
 vi.mock("../../service/home-binding", async (importOriginal) => {
@@ -439,6 +444,10 @@ function writeBundleArchive(): void {
   mkdirSync(runtime);
   const executable =
     process.platform === "win32" ? "traycer-host.exe" : "traycer-host";
+  writeRuntimeDependencies(runtime, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   writeFileSync(join(runtime, executable), "fixture host runtime", {
     mode: 0o755,
   });
@@ -457,6 +466,10 @@ function writeRegistryArchive(): void {
   mkdirSync(runtime);
   const executable =
     process.platform === "win32" ? "traycer-host.exe" : "traycer-host";
+  writeRuntimeDependencies(runtime, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   writeFileSync(join(runtime, executable), "fixture host runtime", {
     mode: 0o755,
   });
@@ -464,13 +477,9 @@ function writeRegistryArchive(): void {
     join(runtime, "version.json"),
     JSON.stringify({ version: VERSION }),
   );
-  const tar = spawnSync(
-    "tar",
-    ["-czf", archive, "-C", runtime, executable, "version.json"],
-    {
-      encoding: "utf8",
-    },
-  );
+  const tar = spawnSync("tar", ["-czf", archive, "-C", runtime, "."], {
+    encoding: "utf8",
+  });
   expect(tar.status, tar.stderr).toBe(0);
 }
 

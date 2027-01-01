@@ -93,20 +93,12 @@ describe("bundled host layout beside the CLI", () => {
   it("ships the four siblings through the existing CLI extraResources filter", () => {
     const parsed: {
       build: {
-        extraResources: Array<{ from: string; to: string; filter: string[] }>;
         mac: { extraResources: Array<{ filter: string[] }> };
         win: { extraResources: Array<{ filter: string[] }> };
         linux: { extraResources: Array<{ filter: string[] }> };
       };
     } = JSON.parse(
       readFileSync(path.join(DESKTOP_ROOT, "package.json"), "utf8"),
-    );
-    const placeholder = parsed.build.extraResources.find(
-      (entry) => entry.to === "host",
-    );
-    expect(placeholder?.from).toBe("resources/host");
-    expect([...(placeholder?.filter ?? [])].sort()).toEqual(
-      [".gitkeep", "README.md"].sort(),
     );
     const readme = readFileSync(
       path.join(DESKTOP_ROOT, "resources/host/README.md"),

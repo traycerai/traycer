@@ -5,19 +5,9 @@ import {
 } from "@traycer/protocol/config/data-migration-contracts";
 import type { CliError } from "../runner/errors";
 
-export const handoffIdSchema = z.uuid();
+import { hostStopCommandSchema } from "./windows-handoff-tags";
 
-const hostStopCommandSchema = z.enum([
-  "host restart",
-  "host update",
-  "host stop",
-  "host uninstall",
-  "host service uninstall",
-  "host free-port-and-restart",
-  "host install",
-  "host ensure",
-  "host apply",
-]);
+export const handoffIdSchema = z.uuid();
 
 export function windowsHostStopCommand(
   command: string,

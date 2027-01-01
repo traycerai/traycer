@@ -118,7 +118,6 @@ function renderedRow(input: {
   };
 }
 
-/** Only the fields either resolver reads; the rest is inert scaffolding. */
 function toolSegment(input: {
   readonly id: string;
   readonly agentMessageReceipt: { readonly messageId: string } | null;
@@ -816,9 +815,8 @@ describe("coldJumpOrdinal: a `message` target", () => {
   const window = windowNaming(["m-1", "assistant:turn-1", "m-2"]);
 
   it("falls through to the host's answer when the skeleton does not name the id", () => {
-    // Without the fallback this is `null` forever: the record is an assistant
-    // one, so no skeleton entry will ever carry its id however long the jump
-    // waits.
+    // The skeleton keys this row by turn, so waiting for the record ID
+    // there cannot replace the host lookup.
     expect(
       coldJumpOrdinal(window, { kind: "message", messageId: "m-turn" }, 1),
     ).toBe(1);

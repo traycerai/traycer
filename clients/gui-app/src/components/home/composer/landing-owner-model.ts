@@ -51,12 +51,10 @@ export function landingOwnerRefusal(input: {
   return null;
 }
 
-/** The person is signed out of the cloud, verbatim. */
 export function teamCreateSignInLine(slug: string): string {
   return `Sign in to create a task for ${slug}.`;
 }
 
-/** The first-chat line under a team owner, verbatim. */
 export function teamFirstChatLine(slug: string): string {
   return `Agents here are visible to everyone in ${slug}`;
 }

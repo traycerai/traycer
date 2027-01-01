@@ -11,7 +11,13 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  skipToken,
+  useQuery,
+} from "@tanstack/react-query";
 import { useEffect, useState, type ReactNode } from "react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import {
@@ -370,7 +376,6 @@ vi.mock(
       await importOriginal<
         typeof import("@/hooks/terminal/use-plain-terminal-authority")
       >();
-    const { useQuery } = await import("@tanstack/react-query");
     return {
       ...actual,
       useHostPlainTerminalAuthority: (
@@ -384,11 +389,12 @@ vi.mock(
         coverage: null,
         servingHostId: null,
         canMutate: false,
-        query: useQuery({
-          queryKey: ["plain-terminal-authority", args.hostId, args.scope],
-          queryFn: () => Promise.resolve(undefined),
-          enabled: false,
-        }),
+        query: useQuery(
+          queryOptions({
+            queryKey: ["plain-terminal-authority", args.hostId, args.scope],
+            queryFn: skipToken,
+          }),
+        ),
       }),
     };
   },
@@ -760,6 +766,7 @@ const EMPTY_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -811,7 +818,7 @@ function renderTabOnTheWindowsComputer(): void {
               <EpicShell epicId={EPIC_ID} tabId={TAB_ID} />
             </EpicSurfaceActiveContext>
           </TestEpicSessionTab>
-          <WindowHostModalHost bypassed={false} />
+          <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
         </HostReadinessControllerContext.Provider>
       </TooltipProvider>
     </QueryClientProvider>,
@@ -1771,7 +1778,9 @@ describe("a task tab whose computer falls below the minimum host version", () =>
       publishTabRow("1.5.4");
 
       const cover = await screen.findByTestId("window-host-startup-card");
-      expect(within(cover).getByText("Host update needed")).toBeTruthy();
+      expect(
+        within(cover).getByText("Update Traycer on that computer"),
+      ).toBeTruthy();
       await waitFor(() => {
         expect(screen.queryByTestId("tile-canvas-stub")).toBeNull();
       });

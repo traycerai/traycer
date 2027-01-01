@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
 import {
   failedOnPress,
@@ -254,7 +255,9 @@ export function sandboxDestroyMutationOptions(
               ? sandbox
               : await readBatchDestroyTarget({
                   readList:
-                    request.readList ?? (() => binding.auth.listSandboxes()),
+                    request.readList ??
+                    (() =>
+                      binding.auth.listSandboxes("sandbox-destroy:mutation")),
                   sandboxId,
                   startedBy: request.startedBy,
                   guard: request.guard,
@@ -329,14 +332,14 @@ export function sandboxDestroyMutationOptions(
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       void context.directory?.refresh();
       requestFleetRefresh(runnerHost);
-      void queryClient.invalidateQueries({
+      void invalidateListAfterMutation(queryClient, {
         queryKey: authQueryKeys.registeredHostsAll(),
       });
     },
     onError: (error, _variables, context) => {
       if (feedback === "batch" || !settledForStartingAccount(context)) return;
       if (error instanceof SandboxDestroySkippedError) {
-        void queryClient.invalidateQueries({
+        void invalidateListAfterMutation(queryClient, {
           queryKey: authQueryKeys.registeredHostsAll(),
         });
         return;

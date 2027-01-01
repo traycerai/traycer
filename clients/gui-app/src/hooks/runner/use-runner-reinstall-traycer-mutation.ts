@@ -5,6 +5,7 @@ import {
 } from "@tanstack/react-query";
 import type {
   ConvergeReadyOk,
+  HostRemovalState,
   MutationOutcome,
 } from "@traycer-clients/shared/platform/runner-host";
 import { useRunnerHost } from "@/providers/use-runner-host";
@@ -18,8 +19,7 @@ import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
  * Two steps, one mutation, in this order: clear the removed-by-user sentinel,
  * THEN converge. `HostController.convergeReady` short-circuits `ok
  * {running:false}` while the sentinel stands - it never installs - so a
- * converge alone here is a silent no-op, which is exactly what the Overview's
- * old "Start host" button was in this state.
+ * converge alone here is a silent no-op.
  *
  * A STRICTER settle mapping than `useRunnerConvergeReady`: only a converge
  * that reports a RUNNING host resolves, and every other outcome rejects with
@@ -45,6 +45,17 @@ export function useRunnerReinstallTraycer(): UseMutationResult<
         throw new Error("Host provisioning is not available on this platform.");
       }
       await hostManagement.clearRemoval();
+      queryClient.setQueryData(
+        runnerQueryKeys.traycerRemoved(hostManagement),
+        null,
+      );
+      // An unfinished removal is over too, before the host is back: a page
+      // must not offer to remove again while this installs.
+      const removalState = runnerQueryKeys.hostRemovalState(hostManagement);
+      await queryClient.cancelQueries({ queryKey: removalState });
+      queryClient.setQueryData<HostRemovalState>(removalState, {
+        removedByUser: false,
+      });
       const outcome = await hostManagement.convergeReady(false);
       // SUCCESS IS "A HOST IS RUNNING ON THIS COMPUTER", and nothing weaker.
       // Two outcomes look like success and are not, and both matter more here

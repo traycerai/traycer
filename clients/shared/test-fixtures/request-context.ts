@@ -1,13 +1,6 @@
 /**
- * Test fixtures for the shared `RequestContext`.
- *
- * Provides per-origin builders (host RPC, host stream, renderer,
- * extension, and a generic "test") so test code can construct an
- * authenticated context without importing host-only transport types.
- *
- * These fixtures intentionally do NOT depend on core auth controllers or
- * host WS transport - the shared-core context surface must remain
- * platform-neutral, and tests for that surface must reflect that.
+ * Keep context fixtures platform-neutral by avoiding host transports and
+ * core auth controllers.
  */
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
@@ -29,19 +22,9 @@ export interface RequestContextFixtureOverrides {
   readonly operationId: string | undefined;
   readonly externalAbortSignal: AbortSignal | undefined;
   /**
-   * The fixture's cloud verdict. Defaults to `true`, which is what the
-   * overwhelming majority of suites mean by "a signed-in context" - pass
-   * `false` to build the `unverified` shape.
-   *
-   * There are exactly those two states to ask for; there is no third
-   * "verdict-absent" context to build. `createRequestContext` collapses
-   * `undefined` into `true` at construction and `RequestContext` exposes a
-   * plain `boolean`, so a peer that does not speak verdicts IS an authorized
-   * context - the distinction lives at the construction SITE, not in the
-   * object. `| undefined` here is only this interface's uniform shape: it is
-   * consumed as `Partial<>`, so an omitted key and an explicit `undefined`
-   * are the same request for the default, exactly as for the `bearerToken`
-   * and `origin` fields above.
+   * Pass `false` for an unverified context. Like `createRequestContext`,
+   * the fixture treats omission and `undefined` as authorized for peers
+   * without verdicts. The resulting context has only two states.
    */
   readonly cloudAuthorized: boolean | undefined;
 }

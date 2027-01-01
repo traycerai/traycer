@@ -13,9 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   data: null as AuthenticatedUser | null,
-  // Typed to the seam's own signature so the recorded call is a real
-  // `[url, kind, event]` tuple rather than `any[]` - the argument assertions
-  // below are the point of these tests.
+  // Keep the recorded [url, kind, event] tuple typed for argument checks.
   openLink: vi.fn<OpenLink>(),
 }));
 

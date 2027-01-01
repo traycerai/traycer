@@ -1,9 +1,19 @@
+import {
+  awaitsPlacement,
+  placementDrain,
+  useAwaitsPlacement,
+} from "@/lib/query/placement-read";
 import type { EpicViewTab } from "@/stores/epics/canvas/types";
+import type { LandingCallSubmission } from "@/stores/voice/voice-session-store";
 import {
   deliverStartPageOpening,
   markStartPageSending,
 } from "@/lib/sandboxes/start-page-opening";
-import { markSandboxCreate } from "@/lib/sandboxes/sandbox-delivery-timing";
+import {
+  markSandboxCreate,
+  watchSandboxFlush,
+  dropSandboxCreateTiming,
+} from "@/lib/sandboxes/sandbox-delivery-timing";
 import {
   applyAccountWrite,
   accountWriteLifetimeCurrent,
@@ -26,7 +36,7 @@ import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
-import { useQueryClient } from "@tanstack/react-query";
+import { type Query, useQueryClient } from "@tanstack/react-query";
 import { v4 as uuidv4 } from "uuid";
 import { useFirstTaskGuideStore } from "@/stores/onboarding/first-task-guide-store";
 import {
@@ -41,6 +51,10 @@ import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/workt
 import { SANDBOX_DISK_FULL_LINE } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import {
@@ -95,6 +109,8 @@ import {
   flushLandingDraftProjection,
   placeConfirmedLandingDraft,
   retireDesktopDraftRunSelection,
+  landingDraftChangedInOtherTab,
+  placeSentLandingDraft,
   landingSiblingPending,
   useLandingDraftStore,
 } from "@/stores/home/landing-draft-store";
@@ -117,9 +133,11 @@ import {
   type TaskOpening,
   type InitialChatHandoff,
   type InitialChatHandoffScope,
+  noteOpeningAnswer,
   useInitialChatHandoffStore,
   type RegisterInitialChatHandoffInput,
 } from "@/stores/epics/initial-chat-handoff-store";
+import { recordAccountLastPick } from "@/stores/composer/account-last-pick-store";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   resolveTabIdForEpic,
@@ -172,10 +190,7 @@ import {
   type SendableMessage,
   type SuppliedFiles,
 } from "@/lib/composer/message-files";
-import {
-  landingImagePartition,
-  sessionImageBytes,
-} from "@/lib/composer/landing-image-store";
+import { sessionImageBytes } from "@/lib/composer/landing-image-store";
 import {
   requireAccountStorageLock,
   supportsExclusiveDraftWrites,
@@ -189,13 +204,11 @@ import { desktopUndeliveredSends } from "@/lib/persist/undelivered-sends-port";
 import {
   captureGuardedRecoveryDraftPrune,
   pruneGuardedRecoveryDraft,
+  tabRecoveryWindowId,
 } from "@/lib/tab-recovery/history";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
 import { openLandingDraft } from "@/lib/drafts/open-landing-draft";
-import {
-  placePhoneLandingSend,
-  recordDesktopLandingDraftRetirement,
-} from "@/lib/drafts/landing-draft-retirement";
+import { recordDesktopLandingDraftRetirement } from "@/lib/drafts/landing-draft-retirement";
 import {
   draftImageByteWaitEnded,
   resolveDraftImageBytes,
@@ -244,10 +257,8 @@ import {
 } from "@/lib/persist/landing-sends-port";
 import { scheduleLandingImageReconcile } from "@/lib/composer/landing-image-gc";
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
-import {
-  useAccountContextStore,
-  type AccountContext,
-} from "@/stores/auth/account-context-store";
+import type { AccountContext } from "@/stores/auth/account-context-store";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   armEpicCreateSeedHoldTimer,
   clearEpicCreateSeedPending,
@@ -314,9 +325,14 @@ import type {
 } from "./landing-sandbox-send-handoff";
 
 export interface LandingComposerSubmitArgs {
+  /** The button can answer only after the reason mounts. */
+  readonly worktreeWait?: (() => (shown: boolean) => void) | undefined;
+  /** Called where a toast tells the person how this Send ended. */
+  readonly said?: (() => void) | undefined;
   /** The caller-owned draft; null creates one before the exact attempt starts. */
   readonly draftId: string | null;
   readonly onCreated?: ((epicId: string) => void) | undefined;
+  readonly call?: LandingCallSubmission | undefined;
   readonly editor: ComposerPromptEditorHandle | null;
   /**
    * The composer's loaded command catalog, or null when it has not loaded.
@@ -351,8 +367,31 @@ export interface LandingComposerSubmitArgs {
   readonly stagedIssueCurrent?: (() => boolean) | undefined;
 }
 
+/** A dispatch can succeed before the create itself settles. */
+function observeLandingCallSubmission(
+  runtime: DraftRuntime,
+  call: LandingCallSubmission | undefined,
+): LandingCallSubmission | undefined {
+  if (call === undefined) return undefined;
+  const stop = runtime.store.subscribe((state) => {
+    if (state.isSubmitting) return;
+    stop();
+    call.opened(null);
+  });
+  return {
+    ...call,
+    opened: (chat) => {
+      stop();
+      call.opened(chat);
+    },
+  };
+}
+
 function stagedSubmissionCurrent(args: LandingComposerSubmitArgs): boolean {
-  return args.stagedCurrent?.() ?? true;
+  return (
+    (args.stagedCurrent?.() ?? true) &&
+    (args.call?.empty !== true || args.call.current())
+  );
 }
 
 /** The editor and runtime a staged Send's create starts from, or `null` once it may not start. */
@@ -373,6 +412,11 @@ function startablePreparedSubmission(
 
 /** A press of Send, before its admission. */
 export interface LandingTaskBeginArgs {
+  /** The button can answer only after the reason mounts. */
+  readonly worktreeWait?: (() => (shown: boolean) => void) | undefined;
+  /** Called where a toast tells the person how this Send ended. */
+  readonly said?: (() => void) | undefined;
+  readonly stopDeadline?: number | null;
   readonly runtime: DraftRuntime;
   /** The editor's document at the press. */
   readonly content: JsonContent;
@@ -419,6 +463,12 @@ export interface LandingStagedSandboxTaskArgs {
  * never a toast-and-proceed, and never a silent fallback onto another host.
  */
 export interface LandingComposerActions {
+  /** One press refused after the worktree changed since the button rendered. */
+  readonly worktreeRefusal:
+    | (Pick<LandingWorkspaceContext, "hostId" | "draftId"> & {
+        readonly answered?: ((shown: boolean) => void) | undefined;
+      })
+    | null;
   readonly retryingActionId: string | null;
   readonly retryOpening: (handoff: InitialChatHandoff) => Promise<void>;
   readonly resolveOwnerForCreate: (
@@ -453,19 +503,9 @@ export interface LandingComposerActions {
    */
   readonly placementAdmitsTask: () => boolean;
   /**
-   * Whether a create started here is still running.
-   *
-   * Exposed rather than left to the composer to observe, because the composer
-   * CANNOT observe it: TanStack v5 mutation state is per-OBSERVER, so the
-   * `useEpicCreateForClient` observer the composer used to build for itself
-   * was a second, never-mutated observer and its
-   * `isPending` was permanently false. A shared `mutationKey` would not have
-   * fixed it either (keys do not sync observers; only `useIsMutating` reads
-   * across them, and that is a GLOBAL count that would also light up for a
-   * create fired from the new-conversation modal on the same key - trading an
-   * inert read for a false-positive one).
-   *
-   * The observers that actually run live here, so the honest answer does too.
+   * Whether a create started here is pending. TanStack v5 tracks each mutation
+   * observer separately even with shared keys. A global count would include
+   * unrelated creates.
    */
   readonly isPending: boolean;
   /**
@@ -510,6 +550,7 @@ function settleRetiredCreateResponse(input: {
     input.recordConfirmedDelivery();
   }
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     runtime.pendingTask.refused(
       attempt,
       response.refusal.kind,
@@ -548,6 +589,7 @@ function settleUncommittedLiveCreateResponse(input: {
     clientActionId,
   } = input;
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     if (response.refusal.kind === "mismatch") {
       keepUnsentLandingContent(attempt);
       useInitialChatHandoffStore
@@ -827,6 +869,7 @@ async function applyOpeningAnswer(input: {
   readonly settle: (row: InitialChatHandoff) => void;
 }): Promise<boolean> {
   const { scope, actionId, response, current, settle } = input;
+  if (current()) noteOpeningAnswer(scope, actionId, response);
   const desktop = desktopUndeliveredSends();
   const commit = (): boolean => {
     if (!desktop && !current()) return false;
@@ -902,7 +945,7 @@ function settleConfirmedOpening(
   placeConfirmedLandingDraft(draftId, () => {
     const released = releaseConfirmedOpening(row, opening, hostId, userId);
     if (!released) return placeCreatedEpicInBackground(epicId, "");
-    placePhoneLandingSend(draftId, opening.sentLanding, () => {
+    placeSentLandingDraft(draftId, opening.sentLanding, () => {
       if (replaceShownDraft(draftId, epicId, navigate)) return;
       placeCreatedEpicInBackground(epicId, "");
       useLandingDraftStore.getState().deleteDraft(draftId);
@@ -1054,6 +1097,27 @@ interface PreparedLandingSubmissionInput extends FinalizeLandingSubmissionInput 
   readonly files: SuppliedFiles;
 }
 
+/** The message the host gets and its hash-only handoff share a normalizer. */
+function prepareLandingContent(input: PreparedLandingSubmissionInput) {
+  const { args, resolvedContent, hashOnlyContent, files } = input;
+  const emptyCall = args.call?.empty === true;
+  const submittedContent = emptyCall
+    ? null
+    : sendableOrTold(
+        buildSubmittedChatJSONContent(resolvedContent, args.slashCatalog),
+        files,
+      );
+  if (!emptyCall && submittedContent === null) return null;
+  return {
+    submittedContent,
+    emptyCall,
+    handoffContent: buildSubmittedChatJSONContent(
+      hashOnlyContent,
+      args.slashCatalog,
+    ),
+  };
+}
+
 interface FinalizeLandingSubmissionInput {
   /** What the HOST receives: image hashes inlined back to base64. */
   readonly resolvedContent: JsonContent;
@@ -1128,6 +1192,24 @@ function createIssueCheck(
     return stop === null;
   };
 }
+
+// A press can arrive from the last render before the owner reset. Follow
+// the replacement fetch even when the previous retryer already fulfilled.
+function pendingOwnerRead(
+  query: Query<HostOwnership>,
+): Promise<unknown> | undefined {
+  const retiring = placementDrain(query);
+  if (retiring) return retiring.then(() => pendingOwnerRead(query));
+  if (awaitsPlacement(query))
+    return query.fetch(undefined, { cancelRefetch: false });
+  if (
+    query.state.status === "pending" &&
+    query.state.fetchStatus === "fetching"
+  )
+    return query.promise;
+  return undefined;
+}
+
 /**
  * Composes host mutations + store writes + navigation behind two stable
  * callbacks. Identities change only when the underlying mutation handles,
@@ -1211,6 +1293,7 @@ export function useLandingComposerActions(
       const readOwner = (): LandingOwnerTeam | null => {
         if (query.state.error instanceof SupersededAuthEraError)
           throw query.state.error;
+        if (awaitsPlacement(query)) throw new SupersededAuthEraError();
         const owner = query.state.data?.owner ?? null;
         if (owner?.kind !== "team") return null;
         return {
@@ -1223,12 +1306,9 @@ export function useLandingComposerActions(
         };
       };
       // A submit may hold a null owner from the render before this read settled.
-      if (
-        query.state.status === "pending" &&
-        query.state.fetchStatus === "fetching" &&
-        query.promise !== undefined
-      ) {
-        return query.promise
+      const pending = pendingOwnerRead(query);
+      if (pending) {
+        return pending
           .catch((error: unknown) => {
             if (error instanceof SupersededAuthEraError) throw error;
           })
@@ -1261,17 +1341,15 @@ export function useLandingComposerActions(
       const query = localOwnerQuery(hostId);
       if (query === undefined) return directoryHostOwner(hostId);
       const read = (): IntroHostOwner => {
+        if (awaitsPlacement(query)) return UNKNOWN_HOST_OWNER;
         const owner = query.state.data?.owner;
         return query.state.status === "success" && owner !== undefined
           ? owner
           : UNKNOWN_HOST_OWNER;
       };
-      if (
-        query.state.status === "pending" &&
-        query.state.fetchStatus === "fetching" &&
-        query.promise !== undefined
-      ) {
-        return query.promise.then(read, () => UNKNOWN_HOST_OWNER);
+      const pending = pendingOwnerRead(query);
+      if (pending) {
+        return pending.then(read, () => UNKNOWN_HOST_OWNER);
       }
       return read();
     },
@@ -1291,6 +1369,8 @@ export function useLandingComposerActions(
   // inside the deferred `finalizeSubmission`, so without this a second submit
   // during the IndexedDB read would create a second epic.
   const submissionInFlightRef = useRef<string | null>(null);
+  const [worktreeRefusal, setWorktreeRefusal] =
+    useState<LandingComposerActions["worktreeRefusal"]>(null);
   // Guard re-entry even when submitting the first edit in an unbound tab.
   const [preparing, setPreparing] = useState<{
     readonly retryActionId: string | null;
@@ -1303,11 +1383,6 @@ export function useLandingComposerActions(
   // epic.create request (epic light + repos + workspaces + folded chat) - and
   // therefore the optimistic history insert in `useEpicCreate.onSuccess` - is
   // built identically and cannot drift between the entry points.
-  // Resolves with the LATEST `epic.create` line's response (`@1.2`), because
-  // that is what the mutation hands back: its `refusal` is the `@1.2` instance,
-  // whose kind enum carries a member the released one does not. Annotating the
-  // frozen type would narrow nothing here - it would simply stop describing the
-  // value this returns.
   const createLandingEpic = useCallback(
     async (input: {
       readonly epicId: string;
@@ -1370,8 +1445,7 @@ export function useLandingComposerActions(
       // (e.g. chat-tile's availability query, which resolves via the tab host)
       // read this seed. Keep the create-time tab binding and the placement
       // host in lockstep, or seed under the host the initial tabs bind to
-      // instead. (Before the redesign this was the app-wide active host, which the
-      // picker rebound; it is now the surface pin's resolved host.)
+      // instead.
       const seededBindingsKey =
         optimisticRows.length > 0
           ? hostQueryKeys.method<
@@ -1503,6 +1577,7 @@ export function useLandingComposerActions(
         }
         return createEpicMutateAsync({
           ...request,
+          restoreBindingSeed: seedBindings,
           ...(pending?.intentOpening ? { openingIntent: true as const } : {}),
           ...(input.deadline === null ? {} : { deadline: input.deadline }),
           ...(input.deadlineOwnsOutcome
@@ -1546,12 +1621,6 @@ export function useLandingComposerActions(
             }
             return response;
           }
-          // Re-assert the seed after success to overwrite a racing first fetch
-          // that returned `[]` before the host's warm-slot create seed landed
-          // (no flicker). `useEpicCreateForClient`'s invalidation then
-          // reconciles to the host's truth, including later removals, so the
-          // chip can't get stuck showing removed folders.
-          seedBindings();
           // UNHELD ONLY. A held entry has to survive its own response: the hold
           // was established at submit and `onSuccess` armed its timer before
           // this arm runs, so an unconditional delete here would leave nothing
@@ -1587,7 +1656,7 @@ export function useLandingComposerActions(
   // across both paths.
   const finalizePreparedSubmission = useCallback(
     (input: PreparedLandingSubmissionInput, launch: NewChatLaunch) => {
-      const { resolvedContent, text, args, workspaceContext, attempt } = input;
+      const { text, args, workspaceContext, attempt } = input;
       const startable = startablePreparedSubmission(args, attempt);
       if (startable === null) {
         draftRuntimeRegistry.complete(attempt);
@@ -1597,22 +1666,12 @@ export function useLandingComposerActions(
       const { toolbar } = args;
       const { editor, runtime } = startable;
 
-      const submittedContent = sendableOrTold(
-        buildSubmittedChatJSONContent(resolvedContent, args.slashCatalog),
-        input.files,
-      );
-      if (submittedContent === null) {
+      const prepared = prepareLandingContent(input);
+      if (prepared === null) {
         draftRuntimeRegistry.complete(attempt);
         return;
       }
-      // The same document the host gets, but hash-only — for the handoff entry,
-      // which is persisted and roots those bytes against GC. Built through the
-      // SAME normalizer so the two can only differ in the image payload, never
-      // in the slash-command chip or any other structural rewrite.
-      const handoffContent = buildSubmittedChatJSONContent(
-        input.hashOnlyContent,
-        args.slashCatalog,
-      );
+      const { submittedContent, handoffContent, emptyCall } = prepared;
       const profile = useAuthStore.getState().profile;
 
       const { settings } = launch;
@@ -1620,8 +1679,6 @@ export function useLandingComposerActions(
         draftRuntimeRegistry.complete(attempt);
         return;
       }
-      // Global, single-selection billing context captured at create time; it
-      // rides as a sibling of the per-chat settings on the initial message.
       const { introAtSend } = args;
       const accountContext = runtime.pendingTask.billingFor(
         attempt,
@@ -1632,6 +1689,7 @@ export function useLandingComposerActions(
       // there is no "no active device" arm left here - a missing/unusable
       // placement was already refused inline before this ran.
       if (refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId)) {
+        args.said?.();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -1667,13 +1725,16 @@ export function useLandingComposerActions(
         const now = Date.now();
         const userId = profile?.userId ?? null;
         const sentTask = { epicId, chatId, hostId: activeHostId, userId };
-        const initialMessage =
-          userId !== null
+        const makeInitialMessage = (
+          user: string | null,
+          content: SendableMessage["content"] | null,
+        ) =>
+          user !== null && content !== null
             ? {
                 messageId,
                 clientActionId,
-                content: submittedContent,
-                sender: { type: "user" as const, userId },
+                content,
+                sender: { type: "user" as const, userId: user },
                 settings,
                 accountContext,
                 // The machine this composer runs on, NOT `activeHostId` (where
@@ -1694,6 +1755,7 @@ export function useLandingComposerActions(
         // The task and its first chat are stored untitled; the displayed
         // labels are derived at render via `epicDisplayTitle`, and the host
         // generates their titles.
+        const initialMessage = makeInitialMessage(userId, submittedContent);
         const epicTitle = "";
         const chatTitle = "";
         const confirmedAccountId = confirmedLandingSendAccount(
@@ -1809,12 +1871,24 @@ export function useLandingComposerActions(
         ): void => {
           // The placement takes the Start page away, with what was typed there.
           deliverStartPageOpening(attempt.draftId, sentTask);
+          // Only remember the person's pick when no replacement harness ran.
+          if (toolbar.historyOverride?.harnessId === undefined)
+            applyAccountWrite(workspaceContext.lifetime, () => {
+              recordAccountLastPick({
+                ...settings,
+                ...toolbar.historyOverride,
+              });
+            });
           // The task's surface has shown this tab's record since the press;
           // the placement opens that record rather than a new one.
           const landed = runtime.pendingTask.landed(attempt);
           const reservedTab =
             landed !== null && landed.ids.tabId === tabId ? landed.tab : null;
           try {
+            args.call?.opened({
+              target: { epicId, chatId, hostId: activeHostId },
+              emptySettings: emptyCall ? settings : null,
+            });
             placeAnsweredEpic(settlement, reservedTab);
           } finally {
             runtime.pendingTask.settleLanded();
@@ -1834,9 +1908,13 @@ export function useLandingComposerActions(
           // its text and its marker: one marked anew since is still a new
           // task, and stays a draft with its newer marker. A draft
           // that goes goes still marked, so it is never stored as a shared
-          // draft.
+          // draft. Text another browser tab added meanwhile was not sent.
+          const changedElsewhere = landingDraftChangedInOtherTab(
+            attempt.draftId,
+          );
           const asSent =
             settlement.kind === "current" &&
+            !changedElsewhere &&
             introDraftMarkedAs(attempt.draftId, introAtSend);
           if (
             (asSent || settlement.kind === "closed") &&
@@ -1860,6 +1938,8 @@ export function useLandingComposerActions(
             );
             return;
           }
+          const closedAsSent =
+            settlement.kind === "closed" && !changedElsewhere;
           const place = () => {
             args.onCreated?.(epicId);
             if (asSent) {
@@ -1874,16 +1954,14 @@ export function useLandingComposerActions(
               });
               return;
             }
-            // Content or marker changed after send: keep that later edit. A
-            // close during create used to be the same branch because close
-            // destroyed the row; now close retains, so `"closed"` must still
-            // delete, or the sent text stays as a draft alongside the new epic.
+            // Keep later edits, but delete a closed row so sent text does not
+            // remain as a draft alongside the new epic.
             placeCreatedEpicInBackground(epicId, epicTitle);
-            if (settlement.kind === "closed")
+            if (closedAsSent)
               useLandingDraftStore.getState().deleteDraft(attempt.draftId);
           };
-          if (asSent || settlement.kind === "closed")
-            placePhoneLandingSend(attempt.draftId, sentLanding, place);
+          if (asSent || closedAsSent)
+            placeSentLandingDraft(attempt.draftId, sentLanding, place);
           else place();
         };
 
@@ -1928,7 +2006,9 @@ export function useLandingComposerActions(
           );
         };
 
-        const ownsDeadline = landingSendHasDeadline(initialMessage !== null);
+        const ownsDeadline = landingSendHasDeadline(
+          emptyCall || initialMessage !== null,
+        );
         // The deadline starts once the create's content is final, after any
         // upload, and only for a desktop first message, as main stamps it.
         const deadline = ownsDeadline ? startLandingSendDeadline(now) : null;
@@ -2027,6 +2107,7 @@ export function useLandingComposerActions(
                     hostId: activeHostId,
                     userId,
                   });
+                args.said?.();
                 toast.error("Couldn't create task.");
               }
             } finally {
@@ -2105,8 +2186,10 @@ export function useLandingComposerActions(
           )
             return true;
           finish();
-          if (!writePressEnded(input.press) && stagedSubmissionCurrent(args))
+          if (!writePressEnded(input.press) && stagedSubmissionCurrent(args)) {
+            args.said?.();
             reportMessageNotSaved();
+          }
           draftRuntimeRegistry.complete(attempt);
           return false;
         };
@@ -2182,6 +2265,7 @@ export function useLandingComposerActions(
               );
             };
             const prepareHandoff = (): boolean => {
+              if (emptyCall) return true;
               if (!negotiatedOpening)
                 return savedInitialChatHandoff(taskEnvironment, undefined);
               if (intentOpening) {
@@ -2211,6 +2295,7 @@ export function useLandingComposerActions(
             // until this exact runtime's create reports success. Last-run memory is
             // keyed by the host the chat is created on (`activeHostId`, resolved
             // and null-guarded above).
+            recordModelStandIn(chatId, settings, toolbar.historyOverride);
             const lastRunSettings = { ...settings, ...toolbar.historyOverride };
             applyAccountWrite(workspaceContext.lifetime, () => {
               const preferences = useComposerRunSettingsStore.getState();
@@ -2227,8 +2312,6 @@ export function useLandingComposerActions(
               );
             });
             rememberLandingWorktreeIntent(workspaceContext, epicId, now);
-            // Spinner anchor is the pre-generation title (empty here); it clears once
-            // a non-empty title is projected or the backstop fires.
             if (initialMessage !== null) {
               // Anchor the chat-title spinner on the empty store (mirrors the epic
               // spinner above): an untitled chat's expected pre-generation value
@@ -2295,11 +2378,8 @@ export function useLandingComposerActions(
             // a cloud NOT_FOUND until the create host's background connect lands.
             markEpicCreatedThisSession(epicId, activeHostId);
 
-            // The opt-in, on the four facts this surface has in hand. It travels with
-            // the UI for the state it produces (the queued row, the setup card and
-            // its Retry), which all ship in the same change - so no client ever asks
-            // for a worktree created after the response without being able to show
-            // the user what is happening to it.
+            // The queued row, setup card and retry action let the user track
+            // and retry provisioning after the response.
             const deferWorktreeProvisioning = shouldDeferWorktreeProvisioning({
               hostId: activeHostId,
               method: "epic.create",
@@ -2600,8 +2680,10 @@ export function useLandingComposerActions(
                       ownsDeadline &&
                       createLeftNoAnswer(error) &&
                       currentStagedPresentation()
-                    )
+                    ) {
+                      args.said?.();
                       toastFromHostError(error, "Couldn't create task.");
+                    }
                   });
                   return;
                 }
@@ -2669,6 +2751,7 @@ export function useLandingComposerActions(
                         finish();
                         if (verdict === "absent")
                           runtime.pendingTask.madeNothing(attempt);
+                        args.said?.();
                         toastCreateOutcomeUnknown(error);
                         settleUnlandedLandingEpic(attempt, {
                           epicId,
@@ -2731,6 +2814,7 @@ export function useLandingComposerActions(
                     }
                     if (!leftToDeadline) {
                       finish();
+                      args.said?.();
                       toastCreateOutcomeUnknown(error);
                       settleUnlandedLandingEpic(attempt, {
                         epicId,
@@ -2824,8 +2908,10 @@ export function useLandingComposerActions(
           !attemptAborted(input.attempt) &&
           !writePressEnded(input.press) &&
           stagedSubmissionCurrent(input.args)
-        )
+        ) {
+          input.args.said?.();
           reportMessageNotSaved();
+        }
         draftRuntimeRegistry.complete(input.attempt);
       });
     },
@@ -2881,6 +2967,7 @@ export function useLandingComposerActions(
         draftRuntimeRegistry
           .getOrHydrate(attempt.draftId)
           ?.pendingTask.filesStopped(attempt, messageFilesRefusalText(outcome));
+        input.args.said?.();
         showMessageFilesRefusal(outcome, "message");
         draftRuntimeRegistry.complete(attempt);
       };
@@ -2895,6 +2982,7 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return;
           }
+          input.args.said?.();
           reportableErrorToast(
             "Could not load setup.",
             {},
@@ -3057,6 +3145,7 @@ export function useLandingComposerActions(
           );
           if (missing.length > 0) {
             pendingTask?.missingImages(attempt, missing);
+            input.args.said?.();
             reportableErrorToast(
               "Couldn't attach an image.",
               { description: "Re-add the image and try sending again." },
@@ -3100,6 +3189,7 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return;
           }
+          input.args.said?.();
           reportableErrorToast(
             "Couldn't attach an image.",
             { description: "Image storage is unavailable. Please try again." },
@@ -3145,7 +3235,8 @@ export function useLandingComposerActions(
       const hasAttachments =
         containsImageAtoms(editorContent) ||
         containsFileAttachments(editorContent);
-      if (text.trim().length === 0 && !hasAttachments) return false;
+      const empty = text.trim().length === 0 && !hasAttachments;
+      if (empty !== (args.call?.empty === true)) return false;
       const draftId = ensureSubmissionDraft(
         args.draftId,
         editorContent,
@@ -3175,6 +3266,7 @@ export function useLandingComposerActions(
         },
       );
       if (attempt === null) return false;
+      const call = observeLandingCallSubmission(runtime, args.call);
       releaseAttemptUpload = () => {
         if (submissionInFlightRef.current === attempt.id) {
           submissionInFlightRef.current = null;
@@ -3185,13 +3277,17 @@ export function useLandingComposerActions(
       runtime.pendingTask.attach(attempt, hostId);
       const exactArgs = {
         ...args,
+        call,
         draftId,
         originalEpoch,
         ...storage,
         // Neither a sync nor a subscription picker change while images upload
         // may redirect the first message.
         introAtSend: introDraftMarker(draftId),
-        accountContext: useAccountContextStore.getState().accountContext,
+        accountContext: readMessageAccount(
+          buildChatRunSettings(args.toolbar),
+          hostId,
+        ),
       };
 
       // The live editor content is hash-only (landing pastes hashes, never
@@ -3290,6 +3386,7 @@ export function useLandingComposerActions(
           const missing = hashes.filter((hash) => !bytesByHash.has(hash));
           if (missing.length > 0) {
             runtime.pendingTask.missingImages(attempt, missing);
+            exactArgs.said?.();
             reportableErrorToast(
               "Couldn't attach an image.",
               {
@@ -3326,6 +3423,7 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return;
           }
+          exactArgs.said?.();
           reportableErrorToast(
             "Couldn't attach an image.",
             {
@@ -3365,9 +3463,7 @@ export function useLandingComposerActions(
   // on a host the chip never showed" is unreachable rather than unlikely.
   // The second submit-time gate, on the host the first one named: a session
   // without a cloud verdict may only create on a host that serves creates
-  // locally, which `epic.create@1.1` now states directly (it used to be read
-  // off the `epic.listTasks` line, because `epic.create` had only `@1.0` and
-  // could not answer for itself). See `refuseCreateWithoutCloudVerdict`.
+  // locally. See `epic.create@1.1` and `refuseCreateWithoutCloudVerdict`.
   const resolveAdmittedPlacement = useCallback((): LandingPlacement => {
     const placement = resolveLandingPlacement(target);
     if (placement.kind === "refused") return placement;
@@ -3417,8 +3513,14 @@ export function useLandingComposerActions(
         queryClient,
         placement.hostId,
       );
-      if (
-        workspaceContext.worktreeIntentSuspended ||
+      if (workspaceContext.worktreeIntentSuspended) {
+        setWorktreeRefusal({
+          answered: args.worktreeWait?.(),
+          hostId: workspaceContext.hostId,
+          draftId: workspaceContext.draftId,
+        });
+        args.settled?.(false);
+      } else if (
         !dispatchSubmission(args, workspaceContext, placement.hostId)
       ) {
         args.settled?.(false);
@@ -3581,7 +3683,10 @@ export function useLandingComposerActions(
           }
         }
       };
-      if (!placeTask()) return null;
+      if (!placeTask()) {
+        dropSandboxCreateTiming(handed.sendId);
+        return null;
+      }
       showNewTaskOpening(handed.sendId, tabId);
       const sourceStillGone = (): boolean =>
         desktop !== undefined &&
@@ -3666,6 +3771,7 @@ export function useLandingComposerActions(
         }
       };
       const refused = (): void => {
+        dropSandboxCreateTiming(handed.sendId);
         if (!sameAccount()) return;
         forgetCreate();
         giveBack();
@@ -3712,6 +3818,7 @@ export function useLandingComposerActions(
       // A create the host never took or refused left no task to hold the
       // message: it goes back to the composer or Drafts.
       const returnUnissued = async (): Promise<void> => {
+        dropSandboxCreateTiming(handed.sendId);
         if (
           desktop === undefined ||
           args.stagedRecoveryCurrent?.() !== true ||
@@ -3806,6 +3913,7 @@ export function useLandingComposerActions(
             )
               return;
             step = "flush";
+            watchSandboxFlush(handed.sendId);
             await flushLandingDraftProjection();
             markSandboxCreate(handed.sendId, "draftFlushed");
             step = "remove-source";
@@ -3825,6 +3933,7 @@ export function useLandingComposerActions(
             // A missing receipt can follow a successful save. Leave the
             // pending operation and its tab in place for reconciliation.
             if (!ready) {
+              dropSandboxCreateTiming(handed.sendId);
               logLandingSendStop("launch-gate", launchChecks(step));
               reportHeld("launch-not-ready");
             }
@@ -4003,6 +4112,7 @@ export function useLandingComposerActions(
       const { runtime, hostId } = input;
       const openingRefusal = unresolvedOpeningRefusal(runtime.draftId);
       if (openingRefusal !== null) {
+        input.said?.();
         toast.error(openingRefusal.message);
         return false;
       }
@@ -4017,7 +4127,14 @@ export function useLandingComposerActions(
         queryClient,
         hostId,
       );
-      if (workspace.worktreeIntentSuspended) return false;
+      if (workspace.worktreeIntentSuspended) {
+        setWorktreeRefusal({
+          hostId,
+          draftId: runtime.draftId,
+          answered: input.worktreeWait?.(),
+        });
+        return false;
+      }
       const launch: NewChatLaunch = {
         target: NEW_TASK_PRESTART_TARGET,
         settings,
@@ -4026,7 +4143,7 @@ export function useLandingComposerActions(
         workspaceFolders: workspace.workspaceFolders,
       };
       const userId = useAuthStore.getState().profile?.userId ?? null;
-      const account = useAccountContextStore.getState().accountContext;
+      const account = readMessageAccount(settings, hostId);
       const handoffContent = buildSubmittedChatJSONContent(
         content,
         input.slashCatalog,
@@ -4038,6 +4155,7 @@ export function useLandingComposerActions(
       );
       const createdAt = Date.now();
       const begun = runtime.pendingTask.begin({
+        stopDeadline: input.stopDeadline ?? null,
         content,
         hostId,
         account,
@@ -4065,13 +4183,21 @@ export function useLandingComposerActions(
           }),
         stores: pendingTaskStores,
       });
-      if (!begun && runtime.pendingTask.view.getState()?.failed !== false)
+      if (!begun && runtime.pendingTask.view.getState()?.failed !== false) {
+        input.said?.();
         reportMessageNotSaved();
+      }
       return begun;
     },
     [queryClient],
   );
 
+  const awaitingOwner = useAwaitsPlacement(
+    localHostId === null ? undefined : localOwnerQuery(localHostId),
+  );
+  const ownerReadPending =
+    (awaitingOwner && !localOwnership.isError) ||
+    (localOwnership.fetchStatus === "fetching" && localOwnership.isPending);
   return useMemo(
     () => ({
       resolveOwnerForCreate,
@@ -4089,8 +4215,8 @@ export function useLandingComposerActions(
         preparing !== null ||
         supplyingAttemptId !== null,
       retryingActionId: preparing?.retryActionId ?? null,
-      ownerReadPending:
-        localOwnership.isPending && localOwnership.fetchStatus === "fetching",
+      ownerReadPending,
+      worktreeRefusal,
     }),
     [
       admitIntroDraft,
@@ -4099,8 +4225,8 @@ export function useLandingComposerActions(
       preparing,
       supplyingAttemptId,
       createEpic.isPending,
-      localOwnership.fetchStatus,
-      localOwnership.isPending,
+      ownerReadPending,
+      worktreeRefusal,
       resolveOwnerForCreate,
       placementAdmitsTask,
       startTaskOnStagedSandbox,
@@ -4177,7 +4303,7 @@ function placeStagedDesktopTask(input: {
   if (!current()) return null;
   const history = captureGuardedRecoveryDraftPrune(
     accountId,
-    landingImagePartition(),
+    tabRecoveryWindowId(),
     draftId,
   );
   if (history === null || !current()) return null;
@@ -4291,7 +4417,7 @@ function openEpicBeforeCreate(
     );
   };
   if (draft && lifetime.accountId && !desktopLandingSends())
-    placePhoneLandingSend(
+    placeSentLandingDraft(
       draft.id,
       captureSentLanding(draft, lifetime.accountId),
       place,
@@ -4405,10 +4531,7 @@ function markUntitledChatTitlePending(chatId: string, chatTitle: string): void {
 function placementOwnedFocusedRoute(
   placement: DraftSubmissionPlacement,
 ): boolean {
-  // `captureSubmissionPlacement` builds `refKey` as `draft:<draftId>`, so a
-  // placement already names its own draft. Taking a separate `draftId` here
-  // and re-checking the two agree expressed the invariant twice and only
-  // created a way for a caller to pass a mismatched pair.
+  // The placement's `refKey` already identifies the submitted draft.
   return (
     placement.activeItemId !== null &&
     placement.focusedRefKey === placement.refKey
@@ -4482,6 +4605,7 @@ function settleUnlandedLandingEpic(
 ): void {
   keepUnsentLandingContent(attempt);
   discardRetiredLandingEpic(input);
+  dropModelStandIn(input.chatId);
   useInitialChatHandoffStore
     .getState()
     .markFailed(
@@ -4601,14 +4725,9 @@ export async function resolveBase64ByHash(
   target: DraftImageByteTarget,
 ): Promise<Map<string, string>> {
   const base64ByHash = new Map<string, string>();
-  // Already off the synchronous fast path (see `sessionBase64ByHash`), so the
-  // encode goes to the browser's own encoder rather than costing the main
-  // thread ~70 ms per image - and at most a few at a time: each FileReader
-  // holds its multi-megabyte source and produces a larger string until it
-  // resolves, so a thirty-image fallback started on one tick would hold
-  // hundreds of megabytes live where the upload path holds three images'
-  // worth. The synchronous encode this replaced was serialized by the main
-  // thread itself; the bound keeps that property without the jank.
+  // Bound concurrent reads as on upload. Each FileReader holds its source
+  // and a larger encoded string, so starting thirty at once can keep hundreds
+  // of megabytes live.
   const encoded = await mapWithConcurrency(
     hashes,
     DRAFT_BLOB_UPLOAD_CONCURRENCY,
@@ -4697,23 +4816,9 @@ function continueWithOwner({
 }
 
 /**
- * Whether this attempt has been abandoned since it was last asked.
- *
- * A FUNCTION rather than a bare `attempt.abortController.signal.aborted` read,
- * and that is the entire point of it. TypeScript narrows a property access and
- * KEEPS that narrowing across an `await`, because nothing in the type system
- * models the abort controller flipping the flag from outside this function. So
- * the first guard in a callback narrows the property to `false`, and the second
- * one - on the far side of the suspension, which is the only place an abort can
- * have happened, and therefore the guard that actually matters - types as
- * always-falsy and lints as an unnecessary condition.
- *
- * Deleting that guard is what the lint literally suggests and it would be a
- * bug: a submit abandoned during the byte read would go on to finalize. A
- * call's result is a fresh `boolean` every time, so no narrowing carries and
- * each guard means what it says. Used at every abort check on this surface, not
- * just the one that happened to trip the rule, so inserting an `await` above
- * any of them cannot quietly re-create the situation.
+ * Use a function so TypeScript doesn't carry property narrowing across
+ * an await and flag a fresh check as redundant. An abort during the byte
+ * read must still prevent finalization.
  */
 function attemptAborted(attempt: DraftSubmissionAttempt): boolean {
   return attempt.abortController.signal.aborted;
@@ -4811,11 +4916,6 @@ function buildRepoIdentifiers(
   );
 }
 
-/**
- * The refusals of the computer a new task would be started on, before any
- * frame and with the draft left as it is: one that runs an older Traycer,
- * since nothing could be typed into its chat from here, then a team owner's.
- */
 /** The draft row's ownership epoch at the press; undefined when it has no row. */
 function draftOwnershipEpochAtPress(
   draftId: string,

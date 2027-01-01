@@ -75,18 +75,10 @@ function useCanReviewMessages(pick: EnvironmentPick): boolean {
     (row) =>
       row.environmentId === pick.environmentId &&
       row.ownerKind === "organization" &&
-      row.effectiveRole === "admin",
+      (row.effectiveRole === "admin" || row.effectiveRole === "editor"),
   );
 }
 
-/**
- * The sidebar carries the scope model.
- *
- * Getting started leads, followed by Application, Account and Environment.
- * Environment is headed by the Environment switcher, with Hosts (`Host` on a
- * Local computer) and the configuration's pages beneath it. See
- * `settings-sections.ts` for the grouping itself.
- */
 export function SettingsSidebar(props: SettingsSidebarProps) {
   const globalScope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const query = useSettingsSearchStore((state) => state.query);
@@ -113,6 +105,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
     >
       <SidebarArtwork />
       <SettingsSearch
+        environmentPick={environmentPick}
         connectorEntries={connectorEntries}
         canReviewMessages={canReviewMessages}
         query={query}

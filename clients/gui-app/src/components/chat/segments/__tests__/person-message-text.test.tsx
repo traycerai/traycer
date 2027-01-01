@@ -135,6 +135,8 @@ function render(ui: ReactNode) {
 function sendElement(options: SendOptions): ReactNode {
   const receiver = options.receiver ?? COURIER_PERSON_RECIPIENT;
   const expectReply = options.expectReply ?? false;
+  const error = options.error ?? null;
+  const settled = error === null ? "completed" : "errored";
   const input = {
     toAgentId: receiver,
     message: MESSAGE,
@@ -172,7 +174,8 @@ function sendElement(options: SendOptions): ReactNode {
           : undefined
       }
       imageResults={[]}
-      error={options.error ?? null}
+      status={options.isStreaming === true ? "streaming" : settled}
+      error={error}
       agentMessageSend={{
         receiverAgentId: receiver,
         message: options.image ? `![plot](${options.image})` : MESSAGE,
@@ -257,8 +260,6 @@ describe("a message to the person, in the card variant", () => {
       "I finished the change; see the diff.",
     ]);
     expect(screen.queryByText("Message to you")).toBeNull();
-    // The card's words for a screen reader stay, unseen (below); no button
-    // by that name, nor any button at all.
     expect(screen.queryByRole("button", { name: /Sent message/ })).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByRole("button", { name: "Copy message" })).toBeNull();

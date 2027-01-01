@@ -382,6 +382,40 @@ describe("Switching PagerDuty's webhook on", () => {
     },
   );
 
+  it("shows Disconnecting over a Switch on refusal and restores it on failure", async () => {
+    const { harness } = mountPagerDuty(
+      "editor",
+      connectedRow("webhook_deleted"),
+    );
+    harness.cloudResponses.set(SWITCH_ON_ROUTE, () =>
+      jsonAnswer(403, {
+        code: "connector_provider_refused",
+        reason: "webhook_limit",
+      }),
+    );
+    const route = disconnectRoute("pagerduty");
+    harness.cloudResponses.set(route, () =>
+      jsonAnswer(503, { code: "connector_unavailable" }),
+    );
+    const held = holdNext(harness, route);
+    renderPage(harness);
+    await pagerDutyRow(DELETED);
+    await press("PagerDuty", SWITCH_ON);
+    const line = "acme already has 10 webhooks, PagerDuty's limit";
+    await pagerDutyRow(line);
+    await settled(harness);
+    await press("PagerDuty", "Disconnect for Acme");
+    confirmDisconnect();
+    try {
+      await held.asked();
+      await pagerDutyRow("Disconnecting");
+    } finally {
+      held.release(null);
+    }
+    await screen.findByText("Couldn't disconnect. Try again.");
+    await pagerDutyRow(line);
+  });
+
   it.each([
     {
       reason: "webhook_limit",

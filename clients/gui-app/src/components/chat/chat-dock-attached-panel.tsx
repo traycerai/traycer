@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { Separator } from "radix-ui";
 import { AnimatePresence, useIsPresent, type Transition } from "motion/react";
 import * as m from "motion/react-m";
 import {
@@ -21,7 +22,7 @@ import {
   cancelActiveDockPanelResize,
   registerDockPanelResize,
 } from "@/components/chat/chat-dock-panel-resize";
-import { useEpicDndStore } from "@/components/epic-canvas/dnd/dnd-store";
+import { escapeCancelsDrag } from "@/components/chat/chat-dock-row-drag";
 import {
   CHAT_DOCK_SECTION_NAME,
   type ChatDockPanel,
@@ -134,11 +135,8 @@ export function ChatDockPillActions(props: {
 const KEYBOARD_STEP = 0.02;
 
 /**
- * Grow and collapse (L-152), on the app's own drawer curve
- * (`--ease-spring`, the Ionic `cubic-bezier(0.32, 0.72, 0, 1)` `index.css`
- * already names): fast out of the gate, long settle. Under the 250ms ceiling
- * the ruling sets, and the way out is a touch quicker than the way in - the
- * same asymmetry the pill strip beside it already keeps (140ms in, 110ms out).
+ * Match the drawer's --ease-spring curve. Keep both transitions below
+ * 250ms with a faster exit.
  */
 const PANEL_ENTER_TRANSITION = {
   duration: 0.22,
@@ -174,19 +172,13 @@ const PANEL_COLLAPSED = { height: 0, opacity: 0 } as const;
 const PANEL_SHOWN_UNMEASURED = { opacity: 1 } as const;
 
 /**
- * The swap between two pills (L-152): the old content out, the new one in,
- * over the same 150ms, with a 2px blur bridging them.
- *
- * The blur is the part that earns its place. Two panels crossfading at equal
- * opacity read as two legible lists stacked on each other for 75ms; blurred,
- * they read as one surface changing its mind. Kept at 2px - it is a bridge,
- * not an effect, and a heavy blur is expensive.
+ * A light blur keeps two lists from being readable at once during the
+ * 150ms crossfade. A heavier blur is expensive.
  */
 const PANEL_CONTENT_HIDDEN = { opacity: 0, filter: "blur(2px)" } as const;
 const PANEL_CONTENT_SHOWN = { opacity: 1, filter: "blur(0px)" } as const;
 const PANEL_CONTENT_TRANSITION = { duration: 0.15, ease: "easeOut" } as const;
 
-/** Collapsing on the way out. */
 const PANEL_EXIT = {
   ...PANEL_COLLAPSED,
   transition: PANEL_EXIT_TRANSITION,
@@ -325,11 +317,7 @@ interface PanelEaseState {
 /**
  * The attached panel's body: the scrolling box one open pill fills.
  *
- * It takes its height from its CONTENT and caps it (L-151). The stored share
- * is a `max-height`, so five todo rows draw five todo rows and a long file
- * list stops at the cap and scrolls - which is what the owner asked for after
- * the live pass, where "even though the actual content is less, the panel
- * opens quite big".
+ * The stored share caps content height. Short lists fit, long lists scroll.
  *
  * The cap itself is a share of the CHAT PANE rather than of the window
  * (L-145): on a canvas with several tiles a chat is a third of the window
@@ -349,11 +337,8 @@ export function ChatDockAttachedPanelBody(props: {
   readonly testId: string;
   readonly children: ReactNode;
 }): ReactNode {
-  // A crossfade puts two of these in the document for 150ms, so the copy on
-  // its way out answers to a different name. Both test ids are suffixed, not
-  // just the outer one: `getByTestId` throws on two matches, and the six
-  // older call sites that ask for a bare `accumulated-changes-list` have no
-  // reason to learn about ghosts.
+  // Both copies coexist during the 150ms crossfade. Suffix both outgoing
+  // test ids so getByTestId still finds a single match.
   const leaving = useContext(ChatDockPanelLeavingContext);
   const suffix = leaving ? "-leaving" : "";
   return (
@@ -483,14 +468,9 @@ function panelNaming(
  * THE slot the pills switch over: one box above the composer, with the resize
  * handle on its top edge and whichever pill is open inside it (L-142).
  *
- * One slot rather than one box per panel is what makes L-152 possible at all.
- * A switch keeps this element mounted and eases its height from the old
- * content's to the new one's while the two contents crossfade inside it; if
- * every panel brought its own animated box, a switch would collapse one to
- * nothing and grow the other from nothing, which is the jumpy swap the owner
- * reported. It also means one drag state, one `aria-controls` target and one
- * `role="region"` - rather than a second copy of each arriving mid-crossfade,
- * with the same `id` on both.
+ * Keep one slot mounted across switches so its height can ease between
+ * contents without collapsing. Both panels share one drag state and one
+ * aria-controls target during the crossfade.
  *
  * `height` is the one non-compositor property in the file and it is confined
  * to this container. There is no transform that does this job: the panel has
@@ -502,13 +482,9 @@ function panelNaming(
  * not move. One element's height, for 220ms, transient, is the trade the
  * accordion case has always made.
  *
- * ONLY those three ease (L-165). Every other cause of a height change - a row
- * arriving mid-turn, an Arrow keypress on the handle, the window or the tile
- * being resized - lands in the frame it is made. Easing them all was a
- * frequency defect rather than a taste one: a turn touching twelve files
- * would have restarted a 220ms tween twelve times and never let the frame
- * settle, which is the band L-148 and `motion-opportunities.md`
- * already ruled out by name.
+ * With motion enabled, ease switches and closes. Animate an attach only
+ * after hydration. Apply other height changes immediately so incoming
+ * rows don't restart a 220ms animation on every update.
  */
 export function ChatDockAttachedPanelSlot(props: {
   readonly section: ChatDockPanel;
@@ -703,7 +679,7 @@ export function ChatDockAttachedPanelSlot(props: {
         event.preventDefault();
         return;
       }
-      if (useEpicDndStore.getState().activeSource !== null) return;
+      if (escapeCancelsDrag()) return;
       event.preventDefault();
       onEscape();
     };
@@ -769,8 +745,8 @@ export function ChatDockAttachedPanelSlot(props: {
           )}
         >
           {resizable ? (
-            <div
-              role="separator"
+            <Separator.Root
+              decorative={false}
               tabIndex={0}
               aria-orientation="horizontal"
               aria-label={`Resize the ${sectionName} panel`}
@@ -808,7 +784,7 @@ export function ChatDockAttachedPanelSlot(props: {
                   "group-hover/dock-resize:bg-foreground/40 group-focus-visible/dock-resize:bg-foreground/40",
                 )}
               />
-            </div>
+            </Separator.Root>
           ) : null}
           {/* Empty, and no height, while the panel has no actions. */}
           <div
@@ -820,12 +796,8 @@ export function ChatDockAttachedPanelSlot(props: {
               the one that replaced it, and nothing else - its height is the
               INCOMING panel's, which is what the slot eases to.
 
-              `initial={false}` so the pill a chat remembers paints rather than
-              crossfades. No `layout` prop anywhere: this box is above the
-              composer, and a layout animation here would move the input. The
-              presence root is mounted whatever the motion gate says and only
-              its exit VALUE is switched, so a pane going invisible cannot
-              reconcile a different element here and destroy the open panel. */}
+              initial={false} skips the crossfade for the remembered pill.
+              Avoid layout animation here so the composer stays put. */}
           <div className="relative min-w-0">
             <AnimatePresence initial={false}>
               <ChatDockAttachedPanelContent

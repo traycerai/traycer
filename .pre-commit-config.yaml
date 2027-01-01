@@ -11,7 +11,7 @@ default_install_hook_types: [pre-commit, commit-msg]
 # non-executable launcher script body), and connector marks are each vendor's
 # published SVG as its NOTICE.md hashes record (several end without a
 # newline): no hook may rewrite or lint them.
-exclude: ^(clients/traycer-cli/src/service/platforms/__tests__/emitter-goldens/|clients/gui-app/src/assets/connector-marks/.*\.svg$)
+exclude: ^(clients/traycer-cli/src/service/platforms/__tests__/emitter-goldens/(?!README\.md$)|clients/gui-app/src/assets/connector-marks/.*\.svg$)
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
@@ -54,8 +54,7 @@ repos:
         language: script
         stages: [commit-msg]
 
-  # Project checks — lint / format / compile locally (nx affected for speed).
-  # CI skips this hook and runs each as its own job in pre-commit.yml.
+  # CI runs the local checks in their own jobs in pre-commit.yml.
   # Tests run in their own workflow (.github/workflows/test.yml).
   - repo: local
     hooks:
@@ -65,8 +64,16 @@ repos:
         language: system
         pass_filenames: false
         files: (\.[cm]?[jt]s|\.[jt]sx|^scripts/local-definition-ratchet\.json)$
+      # CI checks the whole tree. Let oxfmt decide which staged files it
+      # understands, even when the commit touches no workspace.
+      - id: format-staged
+        name: Format staged files
+        entry: scripts/pre_commit_workspace_checks.sh
+        args: [--format]
+        language: script
+        pass_filenames: false
       - id: workspace-checks
-        name: lint · format · compile (nx affected)
+        name: lint · compile (nx affected)
         entry: scripts/pre_commit_workspace_checks.sh
         language: script
         pass_filenames: false

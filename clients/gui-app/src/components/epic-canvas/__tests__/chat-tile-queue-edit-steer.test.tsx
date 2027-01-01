@@ -19,6 +19,8 @@ import type { ChatSubscribeClientFrame } from "@traycer/protocol/host/agent/gui/
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { pendingSend } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
+import { chatDraftKey } from "@/lib/drafts/chat-draft-address";
 import {
   submitCapture,
   createChatCapture,
@@ -50,6 +52,7 @@ import {
   projectTileChatAs,
 } from "./chat-tile-side-chat-support";
 import { NO_FILES } from "@/lib/composer/message-files";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 function unrelatedCreateChatError(): HostRpcError {
   return new HostRpcError({
@@ -60,6 +63,8 @@ function unrelatedCreateChatError(): HostRpcError {
     fatalDetails: null,
   });
 }
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();
@@ -79,6 +84,17 @@ afterEach(cleanUpQueueEditTileTest);
  */
 describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
   it("routes after_safe_point edit submit to queueEdit + queueSteerNow via real ChatTile submitMessage", async () => {
+    const address = { epicId: EPIC_ID, chatId: CHAT_ARTIFACT.id };
+    const earlierDraft = {
+      type: "doc" as const,
+      content: [
+        {
+          type: "paragraph",
+          content: [{ type: "text" as const, text: "draft before steer" }],
+        },
+      ],
+    };
+    useComposerDraftStore.getState().replaceDraft(address, earlierDraft, null);
     chatHarness.teardown();
     chatHarness.install("owner", [
       {
@@ -158,6 +174,9 @@ describe("chat-tile queue edit save-and-steer routing (decision 14)", () => {
       harnessId: "claude",
       model: "claude-sonnet",
     });
+    expect(
+      useComposerDraftStore.getState().drafts[chatDraftKey(address)]?.content,
+    ).toEqual(earlierDraft);
   });
 
   it("leaves a queue-edit steer unconfirmed when the composer did not ask, settings changed or not", async () => {
@@ -355,6 +374,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -409,6 +429,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -462,6 +483,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -522,6 +544,7 @@ describe("chat-tile queue-edit /btw side chat cancellation (decision 14 refineme
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
       // Accepted: a promise of the create, which the composer waits on.
       expect(accepted).not.toBe(false);
@@ -737,6 +760,7 @@ describe("chat-tile composer folders while a queued message is edited", () => {
         content: SIDE_CHAT_CONTENT,
         files: NO_FILES,
         settings: QUEUED_SETTINGS,
+        historyOverride: undefined,
       });
     });
 

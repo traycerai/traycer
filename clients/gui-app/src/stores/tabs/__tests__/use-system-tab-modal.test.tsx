@@ -1,3 +1,8 @@
+import {
+  openHostPage,
+  useHostsPageStore,
+} from "@/stores/settings/hosts-page-store";
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { Profiler, useEffect } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -65,7 +70,7 @@ function buildRouter(initialPath: string) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-route" />,
   });
   const settingsRoute = createRoute({
@@ -171,6 +176,45 @@ describe("settings section is store-backed, not URL-backed", () => {
     __resetTabNavigationControllerForTesting();
     useSettingsSectionStore.setState({ section: null });
     useHistorySearchStore.setState({ search: DEFAULT_HISTORY_SEARCH });
+  });
+
+  it("does not reopen Settings when a move finishes before the closed route publishes its controller", async () => {
+    const router = buildModalRouter();
+    render(<RouterProvider router={router} />);
+    await waitFor(() => expect(modalProbe.current).not.toBeNull());
+    act(() =>
+      modalProbe.current?.openSettings({
+        section: "host",
+        resetToGeneral: false,
+        tab: null,
+        draft: null,
+        hostId: null,
+      }),
+    );
+    await waitFor(() =>
+      expect(modalProbe.current?.active?.kind).toBe("settings"),
+    );
+    const controller = modalProbe.current;
+    if (!controller) throw new Error("Missing Settings controller");
+    setSystemTabModalApi(controller);
+    act(() => controller.close());
+    await waitFor(() => expect(modalProbe.current?.active).toBeNull());
+    const before = useHostsPageStore.getState();
+    const navigate = vi.spyOn(router, "navigate");
+    try {
+      act(() =>
+        openHostPage({
+          hostId: "atlas",
+          followInPlace: true,
+          tab: "overview",
+          returnTo: null,
+        }),
+      );
+      expect(navigate).not.toHaveBeenCalled();
+    } finally {
+      useHostsPageStore.setState(before);
+      navigate.mockRestore();
+    }
   });
 
   it("openSettings puts the section in the store + only the open flag in the URL; setSection never navigates", async () => {
@@ -314,11 +358,11 @@ describe("useSystemTabModalRefreshGuard", () => {
   });
 
   it("does not issue a second navigation when no system modal overlay is open", async () => {
-    const router = buildRouter("/epics/epic-1/tab-1");
+    const router = buildRouter("/task/epic-1/tab-1");
     const navigateSpy = vi.spyOn(router, "navigate");
     render(<RouterProvider router={router} />);
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     });
 
     await router.navigate({ to: "/settings/general" });
@@ -341,12 +385,12 @@ describe("useSystemTabModalRefreshGuard", () => {
         },
       },
     });
-    const router = buildRouter("/epics/epic-1/tab-1?settingsOverlay=true");
+    const router = buildRouter("/task/epic-1/tab-1?settingsOverlay=true");
     const navigateSpy = vi.spyOn(router, "navigate");
     render(<RouterProvider router={router} />);
 
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     });
     expect(router.state.location.search).toMatchObject({
       settingsOverlay: true,
@@ -363,7 +407,7 @@ describe("useSystemTabModalRefreshGuard", () => {
     const navigateSpy = vi.spyOn(router, "navigate");
 
     await router.navigate({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-1", tabId: "tab-1" },
       replace: true,
       search: {
@@ -378,7 +422,7 @@ describe("useSystemTabModalRefreshGuard", () => {
       },
     });
     await waitFor(() => {
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
     });
 
     expect(router.state.location.search).toMatchObject({
@@ -388,7 +432,7 @@ describe("useSystemTabModalRefreshGuard", () => {
   });
 
   it("still closes the Settings modal when the page changes under it", async () => {
-    const router = buildRouter("/epics/epic-1/tab-1?settingsOverlay=true");
+    const router = buildRouter("/task/epic-1/tab-1?settingsOverlay=true");
     render(<RouterProvider router={router} />);
     await waitFor(() => {
       expect(router.state.location.search).toMatchObject({
@@ -397,7 +441,7 @@ describe("useSystemTabModalRefreshGuard", () => {
     });
 
     await router.navigate({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-1", tabId: "tab-2" },
       search: {
         focusedAt: undefined,
@@ -416,7 +460,7 @@ describe("useSystemTabModalRefreshGuard", () => {
         "settingsOverlay",
       );
     });
-    expect(router.state.location.pathname).toBe("/epics/epic-1/tab-2");
+    expect(router.state.location.pathname).toBe("/task/epic-1/tab-2");
   });
 });
 
@@ -994,7 +1038,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
         navigateToSettingsSection("permissions");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.search).toMatchObject({
@@ -1014,7 +1058,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
         router.history.back();
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.pathname).toBe("/settings/permissions");
@@ -1037,7 +1081,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
       await act(async () => {
         navigateToSettingsSection("layout");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.pathname).toBe("/settings/appearance");
@@ -1050,7 +1094,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(router.state.location.pathname).toBe("/settings/appearance");
@@ -1068,7 +1112,7 @@ describe("openSettings carries tab and draft into the settings-open-intent store
 
       await act(async () => {
         navigateToLayoutRegion("contextUsage");
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
 
       expect(pendingPlace()).toEqual({
@@ -1166,7 +1210,7 @@ describe("the system modals open and close in place in the browser's history", (
     });
     const epicRoute = createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: () => <div data-testid="epic" />,
     });
     window.history.replaceState({}, "", "/start");
@@ -1204,7 +1248,7 @@ describe("the system modals open and close in place in the browser's history", (
       await waitFor(() => expect(modalProbe.current).not.toBeNull());
       await act(async () => {
         await router.navigate({
-          to: "/epics/$epicId/$tabId",
+          to: "/task/$epicId/$tabId",
           params: { epicId: "epic-1", tabId: "tab-1" },
           search: {
             focusedAt: undefined,
@@ -1245,7 +1289,7 @@ describe("the system modals open and close in place in the browser's history", (
       });
 
       expect(window.history.length).toBe(lengthBefore);
-      expect(router.state.location.pathname).toBe("/epics/epic-1/tab-1");
+      expect(router.state.location.pathname).toBe("/task/epic-1/tab-1");
       act(() => {
         router.history.back();
       });

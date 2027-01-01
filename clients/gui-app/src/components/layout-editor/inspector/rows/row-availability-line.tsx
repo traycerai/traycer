@@ -16,18 +16,10 @@ import { cn } from "@/lib/utils";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
 /**
- * What a row says about its own availability (P1): a disabled row's reason or
- * a live row's note, in the description slot - the same column and type size
- * as a description in that host - with the controller's link where it is out
- * of sight.
- *
- * The ONE place this is drawn, for every row kind in both hosts: a form row
- * (`LayoutFormRow`) draws it under its description and a list row
- * (`SortableRowLine`) under its name. Each points its control group's
- * `aria-describedby` at `id`, so the reason is heard on the control it
- * explains rather than found by reading around it.
- *
- * Nothing at all for a plain live row.
+ * Both hosts show a disabled reason or live note beneath the form row's
+ * description or the list row's name. Link to the controller when available.
+ * Point the control group's aria-describedby at this id so screen readers
+ * announce the explanation with the control.
  */
 export function RowAvailabilityLine(props: {
   readonly id: string;

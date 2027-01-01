@@ -29,7 +29,6 @@ import {
   type TableValue,
 } from "./table-values";
 
-/** "Filter": every column's values under its name, any of which can be ticked. */
 export function TableFilter(props: {
   readonly columns: readonly FilterColumn<string>[];
 }): ReactNode {
@@ -191,7 +190,6 @@ function openedBySearch(listed: readonly ListedValue[]): ReadonlySet<string> {
   );
 }
 
-/** A value the list shows, with the bots it would open to. */
 interface ListedValue {
   readonly value: TableValue;
   readonly bots: readonly TableValue[];
@@ -224,7 +222,6 @@ interface OptionProps {
   readonly onToggle: () => void;
 }
 
-/** A value, and the bots under it while it is open. */
 function ValueWithBots(props: {
   readonly entry: ListedValue;
   /** Another value opens to bots, so this one's box lines up with it. */

@@ -1,14 +1,8 @@
 /**
- * `JudgeTab` against the REAL `useAutoJudgeQuery` and `useAutoJudgeSetMutation`,
- * through a real `QueryClient` and a `HostClient` over a `MockHostMessenger`.
- *
- * `judge-tab.test.tsx` replaces both hooks wholesale and calls `onSuccess` /
- * `onError` by hand, so it cannot see what the real stack does around a write
- * (the mutation writes the cache BEFORE the per-call settle runs, and
- * TanStack fires per-call callbacks for the latest `mutate` only). Here
- * `autoJudge.set` is held per call, the REAL `HarnessModelPicker` makes the
- * picks, and a provider's model catalog starts pending and is answered by the
- * test.
+ * Use the real JudgeTab hooks and picker. A successful save for a known
+ * host updates the cache before the per-call callback. Only the latest
+ * mutate gets that callback while mounted. Hold each autoJudge.set
+ * independently and control when the model catalog answers.
  */
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import {
@@ -122,8 +116,6 @@ vi.mock("@/lib/host", async (importOriginal) => {
     },
   };
 });
-// The catalog, the providers list and the host plumbing the REAL
-// `HarnessModelPicker` reads, all answering from `judge-test-support`.
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", async () =>
   (await import("./judge-test-support")).guiHarnessCatalogModuleMock(),
 );
@@ -175,20 +167,17 @@ const CLAUDE_STORED: AutoJudgeSelection = {
   reasoningEffort: null,
 };
 
-/** What one `autoJudge.get` answers: the record and the host's verdict. */
 interface JudgeAnswer {
   readonly selection: AutoJudgeSelection | null;
   readonly effective: AutoJudgeEffective;
   readonly lastSelection?: AutoJudgeSelection | null;
 }
 
-/** One `autoJudge.get` the host has received and not yet answered. */
 interface HeldGet {
   readonly succeed: (answer: JudgeAnswer) => void;
   readonly fail: () => void;
 }
 
-/** One `autoJudge.set` the host has received and not yet answered. */
 interface HeldSet {
   readonly request: AutoJudgeSetRequest;
   readonly succeed: () => void;
@@ -198,16 +187,15 @@ interface HeldSet {
 interface JudgeFixture {
   readonly queryClient: QueryClient;
   readonly messenger: MockHostMessenger<HostRpcRegistry>;
-  /** Every `autoJudge.set` the host has received and not yet answered. */
+  /** All writes in arrival order, including those already answered. */
   readonly held: HeldSet[];
-  /** How many `autoJudge.get` requests have reached the host. */
   readonly getCalls: () => number;
   /** From now on, `autoJudge.get` requests wait until `releaseGets`. */
   readonly holdGets: () => void;
   readonly releaseGets: () => void;
   /** What the record stores, before the first read. */
   readonly setStored: (selection: AutoJudgeSelection | null) => void;
-  /** The `effective` every later `autoJudge.get` answers. */
+  /** Default for subsequent reads unless the test intercepts them. */
   readonly setEffective: (effective: AutoJudgeEffective) => void;
   /** The `blocked` every later, non-intercepted `autoJudge.get` answers. */
   readonly setBlocked: (blocked: AutoJudgeBlocked | null) => void;
@@ -218,12 +206,6 @@ interface JudgeFixture {
   readonly heldGets: HeldGet[];
 }
 
-/**
- * A fresh fixture per test: a real `QueryClient`, a real `HostClient`
- * requester and a `MockHostMessenger` whose `autoJudge.set` HOLDS each call
- * until the test answers it. `autoJudge.get` answers what the last successful
- * write stored, as the host does.
- */
 function createFixture(): JudgeFixture {
   const queryClient = createAppQueryClient();
   let requestSeq = 0;
@@ -342,7 +324,6 @@ function createFixture(): JudgeFixture {
   };
 }
 
-/** The `model` of an `autoJudge.set` request, or `null` for anything else. */
 function requestedModel(params: unknown): string | null {
   if (typeof params !== "object" || params === null) return null;
   if (!("selection" in params)) return null;
@@ -411,7 +392,6 @@ async function openPicker(user: UserEvent): Promise<void> {
   await screen.findByRole("dialog", { name: "Select model" });
 }
 
-/** Opens the picker and clicks a provider on its rail. */
 async function switchProvider(user: UserEvent, name: RegExp): Promise<void> {
   await openPicker(user);
   await user.click(await screen.findByRole("tab", { name }));
@@ -558,7 +538,6 @@ describe("JudgeTab against the real query stack", () => {
     });
     await flush();
 
-    // Snapped back to what the host holds, and said so.
     expect(faceText()).toContain("GPT Mini");
     expect(faceText()).not.toContain("GPT Big");
     expect(toastSpy).toHaveBeenCalledTimes(1);
@@ -612,8 +591,6 @@ describe("JudgeTab against the real query stack", () => {
     await flush();
     watch.stop();
 
-    // The host moved the pick into `lastSelection`; no frame on the way said
-    // "Choose a model".
     expect(faceText()).toContain("Claude Sonnet");
     expect(faceDimmed()).toBe(true);
     expect(
@@ -698,7 +675,6 @@ describe("JudgeTab against the real query stack", () => {
       expect(fixture.held).toHaveLength(0);
       expect(screen.getByTestId("auto-judge-pending-switch")).not.toBeNull();
 
-      // Close the picker: the switch survives, still waiting.
       await user.keyboard("{Escape}");
       await flush();
       expect(screen.getByTestId("auto-judge-pending-switch")).not.toBeNull();

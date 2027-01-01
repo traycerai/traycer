@@ -232,7 +232,6 @@ function ArtifactVersionChoices<
           />
         </DropdownMenuRadioItem>
       ) : null}
-      {/* The current version is the Latest row above, never a row of its own. */}
       {versions
         .filter((item) => item.versionNumber !== currentVersionNumber)
         .map((item) => (

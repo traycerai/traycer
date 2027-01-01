@@ -7,17 +7,9 @@ import {
   DROPPED_PATH_RECORD,
 } from "./dropped-path-test-support";
 
-/**
- * Regression tests for inline mark serialization at text-node boundaries.
- *
- * A continuous mark that contains a nested mark splits into several
- * ProseMirror text nodes (`**bold `code` bold**` is three nodes). The
- * serializer used to wrap each node independently, emitting
- * `**bold **` + `` **`code`** `` + `** bold**` - the doubled `****` runs
- * re-parse as literal asterisks and corrupt every artifact whose content
- * nests marks. Delimiters must open and close only where the mark set
- * actually changes.
- */
+// Nested marks split continuous formatting across ProseMirror text nodes.
+// Change delimiters only when marks change. Rewrapping each node can
+// produce adjacent asterisks that parse as literal text.
 
 function text(
   value: string,

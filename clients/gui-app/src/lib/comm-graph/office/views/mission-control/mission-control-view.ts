@@ -1,6 +1,3 @@
-/**
- * The Mission control view value. Registered in OFFICE_VIEWS after Floor.
- */
 import {
   measureMissionControl,
   missionControlOwesPlan,

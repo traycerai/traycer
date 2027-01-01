@@ -427,7 +427,7 @@ function queuedUserPromptItem(options: {
     settings: SETTINGS,
     accountContext: { type: "PERSONAL" },
     sentFromHostId: null,
-    delivery: "same_turn",
+    delivery: "next_turn",
     status: "pending",
     targetTurnId: null,
     steerRequest: null,
@@ -1216,7 +1216,7 @@ describe("withdrawn opening restore frame handoff", () => {
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
   });
 
-  it("(5) preserves custom sender label and transcript ordering between history and queued items across mid-restore removal", async () => {
+  it("(5) preserves custom sender label and transcript ordering, and leaves the queued item to the panel, across mid-restore removal", async () => {
     const customSender: UserMessageSender = {
       type: "user",
       userId: "collaborator-alice",
@@ -1263,7 +1263,6 @@ describe("withdrawn opening restore frame handoff", () => {
     expect(renderedIds(view.result.current)).toEqual([
       "history-1",
       "opening-2",
-      "queued-3",
     ]);
     expect(view.result.current[1]?.senderLabel).toBe("Alice");
 
@@ -1286,7 +1285,6 @@ describe("withdrawn opening restore frame handoff", () => {
     expect(renderedIds(view.result.current)).toEqual([
       "history-1",
       "opening-2",
-      "queued-3",
     ]);
     expect(view.result.current[1]?.senderLabel).toBe("Alice");
     expect(view.result.current[1]?.createdAt).toBe(2000);
@@ -1295,7 +1293,7 @@ describe("withdrawn opening restore frame handoff", () => {
 
     expect(restorePendingId(harness.handle)).toBeNull();
     expect(readComposerDraftSnapshot(ADDRESS).content).toEqual(RESTORED);
-    expect(renderedIds(view.result.current)).toEqual(["history-1", "queued-3"]);
+    expect(renderedIds(view.result.current)).toEqual(["history-1"]);
   });
 
   it("(6a) enforces stale-id guards on release, prevents settled replay rearming, and clears holds on supersession", async () => {

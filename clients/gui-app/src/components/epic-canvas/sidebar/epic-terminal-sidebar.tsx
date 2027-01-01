@@ -15,9 +15,6 @@ import { useSidebarCopyIdMenuEntry } from "@/components/epic-canvas/sidebar/use-
  * `useEpicTerminalRowActions`, which the phone switcher's Terminals category
  * mounts too; this file owns only the desktop chrome around them (drag to a
  * pane, hover "…", context menu, inline rename).
- *
- * Exports `TerminalsPanelBody` and `TerminalsPanelActions` consumed by
- * `epic-sidebar.tsx`'s `PANEL_COMPONENTS["terminals"]`.
  */
 import {
   useCallback,
@@ -102,13 +99,8 @@ import type {
 
 const TERMINALS_PANEL_SKELETON = <TerminalsPanelSkeleton />;
 
-/** Every test id this panel's shared states and rows are grabbed by. */
 const TERMINALS_TEST_ID_PREFIX = "epic-terminal-sidebar";
 
-/**
- * Body for the "terminals" left-panel rail entry. Lists raw host
- * terminals only.
- */
 export function TerminalsPanelBody(props: LeftPanelSlotProps) {
   // Live body is split out so `useTerminalList` (a host RPC) is only
   // mounted post-snapshot, not while the epic store is still hydrating.
@@ -298,6 +290,7 @@ function TerminalSidebarBody(props: TerminalSidebarBodyProps) {
   return (
     <ul
       ref={listRef}
+      inert={panel.moving}
       aria-label="Task terminals"
       className="space-y-0.5"
       data-testid="epic-terminal-sidebar-list"

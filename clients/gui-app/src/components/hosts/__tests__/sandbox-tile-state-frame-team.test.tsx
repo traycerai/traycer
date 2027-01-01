@@ -87,12 +87,6 @@ import { SANDBOX_OUT_OF_CREDITS } from "@traycer-clients/shared/host-client/sand
 import { SandboxTileStateFrame } from "@/components/hosts/sandbox-tile-state-frame";
 import { sandboxFrozenClock } from "@/lib/sandboxes/sandbox-row-lines";
 
-/**
- * The tile overlay's Resume or Start on a TEAM sandbox asks before it bills
- * the opener; a team pod and a personal sandbox do not ask. A frozen team
- * sandbox's overlay names the team's bundle when credits run out.
- */
-
 /** The registry row as the host list reports it, `owner` included. */
 function setEntry(input: {
   readonly state: HostSandboxState;
@@ -143,7 +137,7 @@ function renderFrame(beside: ReactNode): void {
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <SandboxTileStateFrame chat={null}>
+      <SandboxTileStateFrame staysOpen={false}>
         <textarea data-testid="tile-body" />
       </SandboxTileStateFrame>
       {beside}

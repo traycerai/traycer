@@ -29,7 +29,10 @@ import { PROVIDER_STATE_UNREADABLE_COPY } from "@/lib/providers/provider-setting
 import type { SignInRecordingEnd } from "@/hooks/providers/use-providers-await-login-mutation";
 import type { QueryAnswers } from "@/hooks/use-query-answers";
 import type { ProviderTargetLoginControls } from "@/components/settings/panels/add-provider-profile-dialog";
-import { DuplicateAccountNotice } from "@/components/settings/panels/add-provider-profile-dialog";
+import {
+  DuplicateAccountNotice,
+  OneRowFooter,
+} from "@/components/settings/panels/add-provider-profile-dialog";
 import {
   classifyProfileAwaitResult,
   type ProviderTargetLoginResult,
@@ -326,7 +329,12 @@ function TeamNamedLoginResult(props: {
     autoCommitted.current = true;
     void saveColor();
   });
-  if (target === null && !answered.failed) return <MutedAgentSpinner />;
+  if (target === null && !answered.failed)
+    return (
+      <OneRowFooter text="Finishing profile setup">
+        <MutedAgentSpinner />
+      </OneRowFooter>
+    );
   if (target?.kind === "removed")
     return (
       <ResultFooter
@@ -437,7 +445,9 @@ function TeamNamedSuccessFooter(props: {
   if (props.already && props.legacy)
     return (
       <>
-        <DuplicateAccountNotice profile={props.profile} />
+        <div className="px-5 pb-5">
+          <DuplicateAccountNotice profile={props.profile} />
+        </div>
         <ResultFooter
           message={null}
           onDone={props.onDone}
@@ -479,12 +489,9 @@ function TeamNamedSuccessFooter(props: {
       </DialogFooter>
     );
   return (
-    <DialogFooter>
-      <p role="status" className="text-ui-sm">
-        {signedInAsText(props.profile.label)}
-      </p>
+    <OneRowFooter text={signedInAsText(props.profile.label)}>
       {props.saving ? <MutedAgentSpinner /> : null}
-    </DialogFooter>
+    </OneRowFooter>
   );
 }
 

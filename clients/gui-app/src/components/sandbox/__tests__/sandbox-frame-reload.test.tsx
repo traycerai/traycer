@@ -1,4 +1,11 @@
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
+import { useLayoutEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   SandboxFrame,
@@ -219,6 +226,85 @@ async function mountServedBoards(titles: readonly string[]) {
     show: (revisions: readonly number[]): Promise<void> =>
       view.show(specs(revisions)),
   };
+}
+
+type OnCommit = (revision: number, ask: (next: number) => void) => void;
+
+interface PressedOwner {
+  readonly retain: Retain | undefined;
+  /** What it does in the commit of each revision. */
+  readonly onCommit: OnCommit;
+}
+const nothingMore: OnCommit = () => undefined;
+
+/** A board whose owner a press has load its next revision, as Retry does. */
+function PressedBoard({
+  owner,
+  retain,
+  onCommit,
+}: PressedOwner & { readonly owner: Caller }) {
+  const [revision, setRevision] = useState(1);
+  // The frame claims a reload in a layout effect, and its owner's run in the
+  // same commit.
+  useLayoutEffect(() => {
+    onCommit(revision, setRevision);
+  }, [onCommit, revision]);
+  return (
+    <div data-testid={TITLE}>
+      <button onClick={() => setRevision((current) => current + 1)}>
+        Next revision
+      </button>
+      <SandboxFrame
+        {...owner.props}
+        title={TITLE}
+        source={artifactSource(revision)}
+        retainWhileReloading={retain}
+      />
+    </div>
+  );
+}
+
+/**
+ * Serves a `PressedBoard`. Only a press shows what can hold a reload up: React
+ * draws it ahead of what the page's messages asked for, as it does not a
+ * `rerender`.
+ */
+async function mountPressedBoard(pressed: PressedOwner) {
+  const owner = caller();
+  render(
+    <RunnerHostContext.Provider value={runnerHost()}>
+      <PressedBoard owner={owner} {...pressed} />
+    </RunnerHostContext.Provider>,
+  );
+  await flush();
+  const first = pageIn(onScreen(TITLE));
+  await first.serve();
+  return {
+    owner,
+    first,
+    press: (): void => {
+      fireEvent.click(screen.getByRole("button", { name: "Next revision" }));
+    },
+  };
+}
+
+/** Serves the page that waits, and has it take the screen and paint. */
+async function takeOver(): Promise<void> {
+  const next = pageIn(waitingFrame(TITLE));
+  await next.serve();
+  next.painted();
+}
+
+/** The one page left, which is the one of this revision. */
+function expectOnlyPageOf(owner: Caller, revision: number): void {
+  expect(iframes(TITLE)).toEqual([onScreen(TITLE)]);
+  expect(
+    owner.log
+      .filter(
+        (entry) => typeof entry === "string" && entry.startsWith("source:"),
+      )
+      .at(-1),
+  ).toBe(`source:rev-${revision}`);
 }
 
 const CANVAS_ELEMENT = {
@@ -582,6 +668,28 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     for (const gone of [first.iframe, second.iframe, third])
       expect(gone.isConnected).toBe(false);
     expect(iframes(TITLE)).toEqual([onScreen(TITLE)]);
+  });
+
+  it("takes a page that is turned away as its replacement takes its place off the screen at once", async () => {
+    const accepted = Promise.withResolvers<boolean>();
+    const { owner, first, reload } = await mountBoard(() => accepted.promise);
+    await reload(2);
+    const next = pageIn(waitingFrame(TITLE));
+    await next.serve();
+    const before = owner.log.length;
+
+    await act(async () => {
+      accepted.resolve(true);
+      // The waiting frame hears first, so what follows joins the update that
+      // swaps the pages.
+      await accepted.promise;
+      expect(onScreen(TITLE)).toBe(first.iframe);
+      first.load();
+    });
+
+    // No time has passed, so the limit on a covering page has not run.
+    expect(owner.log.slice(before)).toContain("status:crashed");
+    expect(iframes(TITLE)).toEqual([next.iframe]);
   });
 
   it("lets nothing from the waiting page reach the caller", async () => {
@@ -1199,10 +1307,12 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
     },
   );
 
-  it("presents a replacement whose mount failed, and says it crashed", async () => {
+  it("reports a failed replacement registration as unreachable", async () => {
     const { host, owner, first, reload } = await mountBoard(primed);
     const bridge = host.sandboxArtifacts;
     if (bridge === null) throw new Error("the host serves no artifacts");
+    const onDocumentRead = vi.fn();
+    Object.assign(owner.props, { onDocumentRead });
     vi.spyOn(bridge, "register").mockRejectedValue(new Error("refused"));
     const before = owner.log.length;
 
@@ -1210,7 +1320,8 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
 
     expect(first.iframe.isConnected).toBe(false);
     expect(iframes(TITLE)).toEqual([]);
-    expect(owner.log.slice(before)).toContain("status:crashed");
+    expect(owner.log.slice(before)).not.toContain("status:crashed");
+    expect(onDocumentRead).toHaveBeenLastCalledWith("unreachable");
   });
 
   it("replaces the waiting page on a newer source, ignoring the earlier one's late answer", async () => {
@@ -1257,5 +1368,113 @@ describe("<SandboxFrame /> reload keeping the old page", () => {
       "ref",
       "bridge",
     ]);
+  });
+});
+
+// A paint and a crash each tell the frame that no page covers this one any more,
+// also when none did.
+describe("<SandboxFrame /> reload that a press asks for", () => {
+  it("replaces a page that has only painted while four others hold every overlap", async () => {
+    const titles = ["One", "Two", "Three", "Four"];
+    const others = await mountServedBoards(titles);
+    await others.show([2, 2, 2, 2]);
+    for (const title of titles) waitingFrame(title);
+    const { owner, first, press } = await mountPressedBoard({
+      retain: primed,
+      onCommit: nothingMore,
+    });
+    first.painted();
+
+    press();
+    await flush();
+
+    expect(first.iframe.isConnected).toBe(false);
+    expect(iframes(TITLE)).toEqual([onScreen(TITLE)]);
+    expect(owner.log).toContain("source:rev-2");
+  });
+
+  it.each(["painted", "crashed"] as const)(
+    "replaces a page that has %s, in place, when nothing asks to keep it",
+    async (report) => {
+      const { owner, first, press } = await mountPressedBoard({
+        retain: undefined,
+        onCommit: nothingMore,
+      });
+      if (report === "painted") first.painted();
+      // A load that the page was not asked for has it turned away.
+      else first.load();
+      expect(owner.log.includes("status:crashed")).toBe(report === "crashed");
+
+      press();
+      await flush();
+
+      expect(first.iframe.isConnected).toBe(false);
+      expect(iframes(TITLE)).toEqual([onScreen(TITLE)]);
+      expect(owner.log).toContain("source:rev-2");
+    },
+  );
+});
+
+describe("<SandboxFrame /> reload asked again before it is done", () => {
+  it("ends on the page asked for last by two presses at once", async () => {
+    const { owner, press } = await mountPressedBoard({
+      retain: primed,
+      onCommit: nothingMore,
+    });
+
+    press();
+    press();
+    await flush();
+    await takeOver();
+
+    expectOnlyPageOf(owner, 3);
+  });
+
+  it("ends on the page its owner asks for in the commit that claims the reload", async () => {
+    const { owner, press } = await mountPressedBoard({
+      retain: primed,
+      onCommit: (revision, ask) => {
+        if (revision === 2) ask(3);
+      },
+    });
+
+    press();
+    await flush();
+    await takeOver();
+
+    expectOnlyPageOf(owner, 3);
+  });
+
+  it("ends on the page a further press asks for while the replacement loads out of sight", async () => {
+    const { owner, press } = await mountPressedBoard({
+      retain: primed,
+      onCommit: nothingMore,
+    });
+    press();
+    await flush();
+    waitingFrame(TITLE);
+
+    press();
+    await flush();
+    await takeOver();
+
+    expectOnlyPageOf(owner, 3);
+  });
+
+  it("ends on the page asked for last by two presses at once, in place while every overlap is taken", async () => {
+    const titles = ["One", "Two", "Three", "Four"];
+    const others = await mountServedBoards(titles);
+    await others.show([2, 2, 2, 2]);
+    for (const title of titles) waitingFrame(title);
+    const { owner, press } = await mountPressedBoard({
+      retain: primed,
+      onCommit: nothingMore,
+    });
+
+    press();
+    press();
+    await flush();
+
+    expectOnlyPageOf(owner, 3);
   });
 });

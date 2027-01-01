@@ -221,8 +221,9 @@ function heightFor(element: HTMLElement): number {
       .querySelector<HTMLElement>("[data-message-id]")
       ?.getAttribute("data-message-id");
     const messageId = ownMessageId ?? nestedMessageId;
-    if (typeof messageId === "string") {
-      const override = messageRowHeightOverrides.get(messageId);
+    // One part of a long turn is named by its row key.
+    for (const id of [itemShell.getAttribute("data-row-key"), messageId]) {
+      const override = messageRowHeightOverrides.get(id ?? "");
       if (override !== undefined) return override;
     }
     return dayHeadingHeightPx > 0 &&
@@ -570,6 +571,7 @@ export function installLegendListTestClock(): void {
   vi.useFakeTimers({
     toFake: [
       "Date",
+      "performance",
       "setTimeout",
       "clearTimeout",
       "setInterval",

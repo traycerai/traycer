@@ -115,6 +115,20 @@ const TEXT_SEGMENT: MessageSegment = {
   isStreaming: false,
 };
 
+const CONNECTOR_WARNING: MessageSegment = {
+  kind: "provider_notice",
+  id: "missing",
+  noticeKind: "harness_message",
+  status: "completed",
+  title: "Connector unavailable",
+  message: null,
+  connectorMark: { name: "traycer_a2a", catalogueId: null },
+  tone: "info",
+  details: [],
+  receipt: null,
+  parentId: null,
+};
+
 const AUTONOMOUS_RESUME_SEGMENT: MessageSegment = {
   id: "seg-resume",
   kind: "autonomous_resume",
@@ -307,6 +321,37 @@ describe("AssistantMessageBody autonomous resume rendering", () => {
     expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
   });
 
+  it("keeps a lone connector warning without a reply footer", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [CONNECTOR_WARNING],
+          completedAt: 8_000,
+        })}
+      />,
+    );
+    expect(screen.getByText("Connector unavailable")).toBeTruthy();
+    expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
+  });
+
+  it("keeps the silent resume ending below a connector warning", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [CONNECTOR_WARNING, AUTONOMOUS_RESUME_SEGMENT],
+          elapsedStartedAt: 3_000,
+          turnHasOnlyAutonomousResumeSegments: true,
+          completedAt: 8_000,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("background-event-ending").textContent).toBe(
+      "No reply · 5s",
+    );
+  });
+
   it("does not infer a silent resume from one autonomous-resume-only slice", () => {
     render(
       <AssistantMessageBody
@@ -463,6 +508,54 @@ describe("AssistantMessageBody promoted subagent controls", () => {
       openedId: PROMOTED_SUBAGENT_SEGMENT.id,
       focusControl: button,
     });
+  });
+});
+
+describe("AssistantMessageBody of a chat that another computer takes over", () => {
+  /** Serves `cloud` first, and its parts as records of a computer on a press. */
+  function TakenOver(props: { readonly cloud: readonly MessageSegment[] }) {
+    const [segments, setSegments] = useState(props.cloud);
+    const takeOver = () =>
+      setSegments(
+        props.cloud.map((segment) => {
+          const own = { ...segment };
+          setSegmentSource(own, "record-1");
+          return own;
+        }),
+      );
+    return (
+      <>
+        <button type="button" onClick={takeOver}>
+          Take over
+        </button>
+        <AssistantMessageBody turnId={null} {...bodyProps({ segments })} />
+      </>
+    );
+  }
+
+  it("keeps each part of the turn mounted", () => {
+    render(
+      <OpenSubagentAsChatContext.Provider value={vi.fn()}>
+        <TakenOver
+          cloud={[TEXT_SEGMENT, PROMOTED_SUBAGENT_SEGMENT, ERROR_SEGMENT]}
+        />
+      </OpenSubagentAsChatContext.Provider>,
+    );
+    const drawn = () => [
+      screen.getByText("Here is the answer."),
+      screen.getByRole("button", { name: "Open as an agent" }),
+      screen.getByText("The provider stream ended unexpectedly."),
+    ];
+    const before = drawn();
+
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }));
+
+    const after = drawn();
+    expect(after.map((element, at) => element === before[at])).toEqual([
+      true,
+      true,
+      true,
+    ]);
   });
 });
 
@@ -805,6 +898,31 @@ describe("AssistantMessageBody stopped turn rendering", () => {
       expect(screen.getAllByText("Profile").length).toBeGreaterThan(0);
     });
     expect(screen.getAllByText("Work").length).toBeGreaterThan(0);
+  });
+
+  it("names the recorded Traycer payer and preserves the label on a legacy turn", async () => {
+    const user = userEvent.setup();
+    const body = (profileLabel: string) => (
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [TEXT_SEGMENT],
+          elapsedStartedAt: 0,
+          completedAt: 5000,
+          meta: { ...META, provider: "traycer", profileLabel },
+        })}
+      />
+    );
+    const view = render(body("Atlas"));
+    await user.tab();
+    expect(await screen.findAllByText("Paid by")).not.toHaveLength(0);
+    expect(screen.getAllByText("Atlas").length).toBeGreaterThan(0);
+    view.unmount();
+    render(body("Local sign-in"));
+    await user.tab();
+    expect((await screen.findAllByText("Profile")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("Local sign-in").length).toBeGreaterThan(0);
+    expect(screen.queryByText("Paid by")).toBeNull();
   });
 
   // Ground truth for "what actually ran this turn". The profile label alone
@@ -1433,6 +1551,50 @@ describe("AssistantMessageBody, a bot's message to the person in the Detailed vi
       parentId: null,
     };
   }
+
+  it("copies a finished reply consisting only of a message to the person", () => {
+    const clipboard = installClipboardMock();
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [personSend("answer", "The report is ready.", 1)],
+          completedAt: 5_000,
+        })}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("assistant-reply-copy"));
+    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+      "The report is ready.",
+    );
+  });
+
+  it("copies each visible occurrence in order, skipping failed and agent sends", () => {
+    const clipboard = installClipboardMock();
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [
+            TEXT_SEGMENT,
+            personSend("answer", "There are 247 rows.", 1),
+            sendTo("agent-receiver-1"),
+            { ...personSend("failed", "Draft.", 2), status: "errored" },
+            personSend("repeat", TEXT_SEGMENT.markdown, 3),
+            { ...TEXT_SEGMENT, id: "last", markdown: "Done." },
+          ],
+          completedAt: 5_000,
+        })}
+      />,
+    );
+
+    expect(screen.getAllByText(TEXT_SEGMENT.markdown)).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("assistant-reply-copy"));
+    expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(
+      "Here is the answer.\n\nThere are 247 rows.\n\nHere is the answer.\n\nDone.",
+    );
+  });
 
   it("shows the message inline as plain text, beside the turn's own text, with no card", () => {
     render(

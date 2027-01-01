@@ -8,7 +8,12 @@ import { readInstallToken } from "../../host-join-token";
 
 // Installed first, so the driver's signal cannot arrive before it is awaited.
 const released = new Promise<void>((resolve) => {
-  process.once("SIGUSR2", () => resolve());
+  // Neither a signal handler nor a pending promise keeps the process running.
+  const hold = setInterval(() => undefined, 1_000);
+  process.once("SIGUSR2", () => {
+    clearInterval(hold);
+    resolve();
+  });
 });
 
 async function run(): Promise<number> {

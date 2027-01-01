@@ -104,8 +104,7 @@ function legacyEntityMentionAttachment(path: string): MentionAttachment | null {
     };
   }
 
-  // `terminal:` names the shell itself, not an Agent - see `ContextType.Terminal`.
-  // The pattern is anchored, so `@terminal-agent:…` cannot satisfy it.
+  // The anchored terminal pattern matches shells and excludes terminal-agent.
   const terminalMatch = path.match(/^terminal:([^/\s]+)\/([^\s]+)$/u);
   if (terminalMatch !== null) {
     const epicId = terminalMatch[1];
@@ -159,13 +158,9 @@ function legacyEntityMentionAttachment(path: string): MentionAttachment | null {
     };
   }
 
-  // `@browser-tab:<title> [tabId=...]` (see `formatMentionForLLMQuery`'s
-  // `ContextType.BrowserTab` arm) - only the title survives into `path`
-  // (`MENTION_TOKEN_REGEX` stops at the first space, so a multi-word title
-  // loses its tail here same as it already does for `@agent:`/`@terminal:`).
-  // `tabId` is genuinely unrecoverable from text alone when the attachments
-  // array is missing, so this degrades to a reference-only chip that carries
-  // no live identity.
+  // MENTION_TOKEN_REGEX stops at the first space in @browser-tab:<title>
+  // [tabId=...]. Without attachments only the first title word survives, so the
+  // chip has no live tab identity.
   const browserTabMatch = path.match(/^browser-tab:([^/\s]+)$/u);
   if (browserTabMatch !== null) {
     const title = browserTabMatch[1];

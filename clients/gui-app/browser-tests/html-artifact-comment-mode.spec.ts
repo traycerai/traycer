@@ -27,6 +27,7 @@ const FRAME_TITLE = "Comment page";
 const ZOOM_TO_150_DELTA = -Math.round(Math.log(1.5) / 0.005);
 
 interface CommentModeProbe {
+  readonly brokenReads: () => number;
   readonly serve: (url: string) => Promise<{
     readonly status: number;
     readonly mediaType: string;
@@ -108,8 +109,12 @@ async function openFrom(
   page: Page,
   server: "computer" | "cloud",
 ): Promise<void> {
+  await openAt(page, `server=${server}`);
+}
+
+async function openAt(page: Page, query: string): Promise<void> {
   await serveArtifactFromPage(page);
-  await page.goto(`${fixture("html-artifact-comment-mode")}?server=${server}`);
+  await page.goto(`${fixture("html-artifact-comment-mode")}?${query}`);
   await expect(pageFrame(page).locator("#counter")).toHaveText("count 0");
   await expect(commentsButton(page)).toHaveAttribute("aria-pressed", "false");
   await expect(zoomReadout(page)).toHaveValue("100%");
@@ -984,37 +989,36 @@ test("a missing page stays on its stand-in when Comments turns on", async ({
   await expect(page.getByText(MISSING)).toHaveCount(0);
 });
 
-test("Retry stays available from the first failed read through an automatic retry", async ({
+async function openFailedLink(page: Page): Promise<void> {
+  await page.clock.install();
+  await open(page);
+  await clickInPage(page, "#broken");
+  await expect(page.getByText("Loading…", { exact: true })).toBeVisible();
+  await page.clock.fastForward(15_000);
+  await expect(page.getByText(UNREACHABLE)).toBeVisible();
+}
+
+test("Retry stays focused while automatic reads continue after the error", async ({
   page,
 }) => {
-  await open(page);
-  const held = Promise.withResolvers<void>();
-  let attempts = 0;
-  await page.route("**/broken.html", async (route) => {
-    attempts += 1;
-    if (attempts === 2) await held.promise;
-    await route.fallback();
-  });
-  await clickInPage(page, "#broken");
-  const notice = page.getByText(UNREACHABLE);
+  await openFailedLink(page);
+  const reads = () =>
+    page.evaluate(
+      () => (window as ProbeWindow).__commentModeProbe?.brokenReads() ?? 0,
+    );
   const retry = page.getByRole("button", { name: "Retry" });
-  try {
-    await expect(notice).toBeVisible();
-    await retry.focus();
-    await expect.poll(() => attempts).toBe(2);
-    await expect(notice).toBeVisible();
-    await expect(retry).toBeFocused();
-  } finally {
-    held.resolve();
-  }
+  await retry.focus();
+  const before = await reads();
+  await page.clock.fastForward(15_000);
+  await expect.poll(reads).toBeGreaterThan(before);
+  await expect(page.getByText(UNREACHABLE)).toBeVisible();
+  await expect(retry).toBeFocused();
 });
 
 test("an unreachable page stays on its stand-in when Comments turns on", async ({
   page,
 }) => {
-  await open(page);
-  await clickInPage(page, "#broken");
-  await expect(page.getByText(UNREACHABLE)).toBeVisible();
+  await openFailedLink(page);
 
   await setComments(page, true);
 
@@ -1203,3 +1207,25 @@ test("a very long new comment scrolls inside the editor and follows the caret", 
     )
     .toEqual({ overflows: true, atEnd: true });
 });
+
+for (const { unmarked, which } of [
+  { unmarked: "tree", which: "whose tree is too large to read" },
+  { unmarked: "markers", which: "too large to carry position markers" },
+] as const)
+  test(`says to comment on the whole page when a paragraph is picked on a page ${which}`, async ({
+    page,
+  }) => {
+    await openAt(page, `unmarked=${unmarked}`);
+    await setComments(page, true);
+
+    await clickInPage(page, "#pay");
+
+    await expect(
+      page.getByText(
+        "You can't comment on this part of the page. Comment on the whole page instead.",
+      ),
+    ).toBeVisible();
+    await expect(page.getByRole("dialog", { name: "New comment" })).toHaveCount(
+      0,
+    );
+  });

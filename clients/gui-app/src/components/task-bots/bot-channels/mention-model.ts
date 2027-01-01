@@ -30,7 +30,6 @@ export type MentionWorkspace = NonNullable<
 >[number] & {
   readonly id: string;
 };
-/** What one read of the bot's mentions answers. */
 export interface MentionListing {
   readonly mentions: readonly MentionChoice[];
   /** Discord and Teams. Null when the server cannot answer them. */

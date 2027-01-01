@@ -10,10 +10,8 @@
  * tests) talk to this file exclusively so the subscription surface stays
  * in one place.
  *
- * Canvas-to-strip drop previews and the strip insertion hit-test used to
- * live here as a geometry bridge between separate DnD provider islands;
- * the single root DndContext made header slots real droppables, so that
- * bridge is gone (see `components/layout/tabs/header-tab-dnd.ts`).
+ * The shared DndContext lets header slots serve directly as drop targets.
+ * See `components/layout/tabs/header-tab-dnd.ts`.
  */
 import {
   __resetTabsStoreReconciliationReadyForTesting,

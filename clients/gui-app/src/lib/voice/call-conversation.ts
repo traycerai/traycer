@@ -14,11 +14,17 @@ import type {
 import { decideSteerSettings } from "@/lib/chats/decide-steer-settings";
 import { resolveSubmitDeliveryPolicy } from "@/lib/chats/resolve-steer-submit";
 import { NO_FILES, sendableContent } from "@/lib/composer/message-files";
+import {
+  shownPayer,
+  type ShownPayer,
+} from "@/lib/traycer-accounts/shown-payer";
+import { PENDING_TRAYCER_ACCOUNTS } from "@/lib/traycer-accounts/traycer-accounts";
 import type {
   ChatSessionState,
   SendChatSessionMessageInput,
 } from "@/stores/chats/chat-session-store";
 import { isTailHydrated } from "@/stores/chats/transcript-window";
+import { readUnsentMessage } from "@/stores/chats/unsent-message-store";
 
 /** What a call hears of the chat it is in. */
 export interface CallConversationListener {
@@ -30,7 +36,9 @@ export interface CallConversationListener {
   readonly onWaiting: (waiting: boolean) => void;
   /** A turn failed or finished with no reply to something it took from the call. */
   readonly onTurnFailed: () => void;
-  /** Something said on the call did not go through, or the chat is gone for good. */
+  /** The host refused something said on the call and the chat kept the words. */
+  readonly onSendRefused: () => void;
+  /** The chat is gone for good or cannot account for what the call sent. */
   readonly onUnreachable: () => void;
 }
 
@@ -61,6 +69,8 @@ export interface CallSpeaker {
 export interface CallConversation {
   /** Reads and sends through `store` from now on, in place of any before it. */
   readonly attach: (store: ChatStore) => void;
+  /** Words go out on the account `payer` shows, and wait while it is not known. */
+  readonly followPayer: (payer: ShownPayer) => void;
   /** The chat's session has ended and nothing took its place. */
   readonly lose: () => void;
   /** The call is live: what the chat holds now is history. */
@@ -70,7 +80,11 @@ export interface CallConversation {
   /** Sends `said` into the chat; `false` when it could only be kept there. */
   readonly send: (said: string, speaker: CallSpeaker) => boolean;
   /** Leaves `said` in the chat as "Not sent", without sending it now. */
-  readonly keep: (said: string, speaker: CallSpeaker) => void;
+  readonly keep: (
+    said: string,
+    speaker: CallSpeaker,
+    retry: "resume" | "manual",
+  ) => void;
   /** The call is over: nothing more is heard, whatever the chat goes on to say. */
   readonly close: () => void;
 }
@@ -112,6 +126,7 @@ export function createCallConversation(
   /** Every message sent from the call. */
   const sent = new Set<string>();
   let unansweredSends: ReadonlyArray<WatchedSend> = [];
+  let lastSendRefused = false;
   /** Sent, and not in the conversation yet: on its way, or queued. */
   const waitingToStart = new Set<string>();
   /**
@@ -126,6 +141,7 @@ export function createCallConversation(
   /** The turn the bot is now waited on in. */
   let waitingIn: string | null = null;
   let ready = false;
+  let payer = shownPayer(PENDING_TRAYCER_ACCOUNTS);
   /** The chat's settings in the session before this one, until this one has them. */
   let lastSettings: ChatRunSettings | null = null;
 
@@ -210,22 +226,43 @@ export function createCallConversation(
    * One whose connection went is still the session's, which sends it again.
    * Another session has no record of it, and shows it or not once it loads.
    */
-  const settleSends = (from: ChatStore, state: ChatSessionState): boolean => {
+  const settleSends = (
+    from: ChatStore,
+    state: ChatSessionState,
+  ): { readonly refused: boolean; readonly lostSend: boolean } => {
     let refused = false;
+    let lostSend = false;
     unansweredSends = unansweredSends.filter((send) => {
       if (Object.hasOwn(state.acceptedActions, send.clientActionId)) {
+        lastSendRefused = false;
         return false;
       }
       if (Object.hasOwn(state.pendingActions, send.clientActionId)) return true;
       if (send.store !== from && !(showsNow(state) && holdsNewestRows(state))) {
         return true;
       }
-      if (holdsMessage(state, send.messageId)) return false;
+      if (holdsMessage(state, send.messageId)) {
+        lastSendRefused = false;
+        return false;
+      }
       waitingToStart.delete(send.messageId);
-      refused = true;
+      // The rejection path saves the reason before removing the pending
+      // action. A lost delivery can leave a copy too, without a refusal.
+      const kept = readUnsentMessage(send.messageId);
+      if (
+        state.requestsProtocolSupported &&
+        kept !== null &&
+        kept.reason !== null
+      ) {
+        if (lastSendRefused) lostSend = true;
+        else refused = true;
+        lastSendRefused = true;
+      } else {
+        lostSend = true;
+      }
       return false;
     });
-    return refused;
+    return { refused, lostSend };
   };
 
   /**
@@ -369,7 +406,7 @@ export function createCallConversation(
     if (from === null || phase !== "live") return;
     const state = from.getState();
     followRename(state);
-    const refused = settleSends(from, state);
+    const { refused, lostSend } = settleSends(from, state);
     const { replies, failed } = readChat(from, state);
     const wait = followWait(state, replies.length > 0);
     const wasReady = ready;
@@ -380,8 +417,10 @@ export function createCallConversation(
     for (const reply of replies) listener.onReply(reply);
     if (wait.began) listener.onWaiting(true);
     if (failed) listener.onTurnFailed();
-    if (refused || lost || state.connectionStatus === "closed") {
+    if (lostSend || lost || state.connectionStatus === "closed") {
       listener.onUnreachable();
+    } else if (refused) {
+      listener.onSendRefused();
     }
     // The chat sends again what its lost connection left unconfirmed once it
     // has shown the new one: what waited here goes after that.
@@ -393,7 +432,9 @@ export function createCallConversation(
       return false;
     }
     const state = store.getState();
-    return state.connectionStatus === "open" && showsNow(state);
+    if (state.connectionStatus !== "open" || !showsNow(state)) return false;
+    const settings = settingsIn(state);
+    return settings === null || payer.onShownAccount(settings) !== null;
   };
 
   const settingsIn = (state: ChatSessionState): ChatRunSettings | null =>
@@ -409,7 +450,7 @@ export function createCallConversation(
     const content = sendableContent(plainTextPromptContent(said), NO_FILES);
     if (chosen === null || content === null) return null;
     const settings = speaker.clampSettings(
-      chosen,
+      payer.onShownAccount(chosen) ?? chosen,
       state.autoPermissionModeProtocolSupported,
     );
     return {
@@ -438,6 +479,10 @@ export function createCallConversation(
       unsubscribe = next.subscribe(look);
       look();
     },
+    followPayer: (next) => {
+      payer = next;
+      look();
+    },
     lose: () => {
       lost = true;
       look();
@@ -459,9 +504,11 @@ export function createCallConversation(
       if (message === null) return false;
       // A chat that has not shown its new connection yet still has to send
       // again what the last one left unconfirmed: what is kept goes after it.
-      const action = showsNow(state) ? state.sendMessage(message) : null;
+      const goes =
+        showsNow(state) && payer.accountRefusal(message.settings) === null;
+      const action = goes ? state.sendMessage(message) : null;
       if (action === null) {
-        state.keepSpokenMessage(message);
+        state.keepSpokenMessage(message, "resume");
         return false;
       }
       sent.add(action.messageId);
@@ -471,11 +518,11 @@ export function createCallConversation(
       look();
       return true;
     },
-    keep: (said, speaker) => {
+    keep: (said, speaker, retry) => {
       const state = store?.getState();
       if (state === undefined) return;
       const message = messageOf(state, said, speaker);
-      if (message !== null) state.keepSpokenMessage(message);
+      if (message !== null) state.keepSpokenMessage(message, retry);
     },
     close: () => {
       phase = "over";

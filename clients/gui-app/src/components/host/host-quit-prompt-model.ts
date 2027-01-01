@@ -194,11 +194,6 @@ function describeTerminalsInUseRound(
   };
 }
 
-/**
- * A `busy` or `busy-retry` round: busy whatever the fresh list says, since the
- * host has just answered busy - by refusing an idle-only stop, or to the
- * quit's own probe (see `describeHostQuitPrompt`).
- */
 function describeBusyRound(input: {
   readonly retry: boolean;
   readonly verdict: HostQuitVerdict;

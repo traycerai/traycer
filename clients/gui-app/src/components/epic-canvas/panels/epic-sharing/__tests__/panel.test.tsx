@@ -141,7 +141,7 @@ const testState = vi.hoisted<TestState>(() => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: { error: vi.fn(), success: vi.fn() },
+  toast: { error: vi.fn(), success: vi.fn(), dismiss: vi.fn() },
 }));
 
 vi.mock("@/lib/epic-selectors", () => ({
@@ -163,10 +163,12 @@ vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
       readonly client: { getActiveHostId: () => string | null } | null;
     },
   ) => ({
-    ...(collaboratorsQueryClientIds.push(
-      options.client?.getActiveHostId() ?? null,
+    ...(
+      collaboratorsQueryClientIds.push(
+        options.client?.getActiveHostId() ?? null,
+      ),
+      {}
     ),
-    {}),
     data: testState.collaborators,
     error: null,
     isError: testState.collaboratorsQuery.isError,
@@ -426,12 +428,10 @@ function resetTestState(): void {
   testState.environmentMembersAsked = [];
 }
 
-function renderSharingPanel(): void {
-  render(
-    <TooltipProvider>
-      <SharingPanel epicId="epic-1" />
-    </TooltipProvider>,
-  );
+function renderSharingPanel() {
+  return render(<SharingPanel epicId="epic-1" sidebarTabId={null} />, {
+    wrapper: TooltipProvider,
+  });
 }
 
 describe("SharingPanel invite parsing", () => {
@@ -523,6 +523,8 @@ describe("<SharingPanel />", () => {
       succeededInviteKeys: new Set<string>(),
       succeededNewInvites: [],
       succeededReInvites: [],
+      missedInvites: [],
+      unlistedInvites: [],
       failedInvites: [],
     });
     renderSharingPanel();
@@ -567,13 +569,8 @@ describe("<SharingPanel />", () => {
   });
 
   it("reads the collaborator list on the EPIC SESSION's client, not the app-wide one", () => {
-    // The panel's grant/revoke/role mutations were moved
-    // onto the Epic session's client, and the list must agree with the host
-    // those writes land on. The controller's own comment recorded this as
-    // deferred ("would have to move the mutation hooks with it"); this pins
-    // that it is no longer deferred. Both client mocks are installed with
-    // distinct ids, so a controller reading the app-wide client fails here
-    // by name.
+    // The list must use the same host as grant, revoke and role writes.
+    // Distinct mock IDs expose an app-wide read.
     collaboratorsQueryClientIds.length = 0;
     renderSharingPanel();
     expect(collaboratorsQueryClientIds.length).toBeGreaterThan(0);
@@ -920,7 +917,7 @@ describe("<SharingPanel />", () => {
       teams: [],
       flatRows: [DIRECT_EDITOR],
     };
-    const panel = <SharingPanel epicId="epic-1" />;
+    const panel = <SharingPanel epicId="epic-1" sidebarTabId={null} />;
     const { rerender } = render(panel, { wrapper: TooltipProvider });
     expect(
       within(screen.getByTestId("epic-sharing-people-list")).getByText(
@@ -929,7 +926,7 @@ describe("<SharingPanel />", () => {
     ).not.toBeNull();
 
     testState.collaboratorsQuery.isError = true;
-    rerender(<SharingPanel epicId="epic-1" />);
+    rerender(<SharingPanel epicId="epic-1" sidebarTabId={null} />);
 
     expect(screen.getAllByTestId("epic-sharing-error")).toContainEqual(
       expect.objectContaining({ textContent: "Couldn't load collaborators." }),
@@ -1167,16 +1164,10 @@ describe("<SharingPanel />", () => {
     expect(screen.queryByTestId("collaborator-revoke-button")).toBeNull();
   });
 
-  // Delta item 4: with the collaborators query disabled under `unverified`,
-  // `directUsers.length === 0`, so before this the panel rendered "0 people
-  // have direct access." / "No direct collaborators yet." for an epic that
-  // may be shared with a dozen people - a false statement built from an
-  // absence of evidence. Asserting only the NEW copy would still pass if the
-  // old false claim rendered beside it, so both are checked.
+  // This fixture has no cached data. Check both directions because
+  // the unknown message could appear alongside a false zero count.
   it("says access can't be checked instead of claiming zero collaborators or no teams, when unverified", () => {
     useAuthStore.setState({ status: "unverified" });
-    // Empty by default (`resetTestState`), which is exactly the shape that
-    // produced the false "0" / "No ... yet" claims pre-fix.
     renderSharingPanel();
 
     expect(
@@ -1212,15 +1203,10 @@ describe("<SharingPanel />", () => {
 
     renderSharingPanel();
 
-    // The row's `aria-label` names the collaborator ("Remove Editor User"),
-    // so this reaches the editor row's own control directly instead of
-    // filtering every revoke button in the list for the one that is enabled.
     const editorRevokeButton = screen.getByRole("button", {
       name: "Remove Editor User",
     });
     fireEvent.click(editorRevokeButton);
-    // The confirm dialog is open, staged while the session was still
-    // `signed-in`.
     expect(screen.getByTestId("confirm-destructive-dialog")).toBeTruthy();
 
     useAuthStore.setState({ status: "unverified" });
@@ -1276,8 +1262,7 @@ describe("<SharingPanel /> My agents", () => {
 
   it("keeps the switch inert once the session is unverified, even with a retained successful list", () => {
     // The list's last success survives a demotion, but the master toggle is a
-    // cloud write sent through the session's local-host context. RED before
-    // the fix: `isSuccess` alone armed the switch.
+    // cloud write via the Epic session client and needs live authorization.
     testState.sharingDefaultSupported = true;
     testState.ownCloudChats = [
       { visibility: "private", isOwnedByViewer: true },
@@ -1574,6 +1559,42 @@ describe("<SharingPanel /> My agents", () => {
     });
   });
 
+  it("blocks an open Share confirmation on a failed refresh and updates the count on recovery", () => {
+    testState.sharingDefaultSupported = true;
+    const own = { visibility: "private", isOwnedByViewer: true } as const;
+    testState.ownCloudChats = [own];
+    const view = renderSharingPanel();
+    const share = () =>
+      screen.getByTestId("epic-sharing-my-agents-confirm-action");
+    const refresh = (success: boolean) => {
+      testState.cloudChatListSuccess = success;
+      testState.cloudChatListError = !success;
+      view.rerender(<SharingPanel epicId="epic-1" sidebarTabId={null} />);
+    };
+
+    fireEvent.click(screen.getByTestId("epic-sharing-my-agents-switch"));
+    expect(
+      screen.getByTestId("epic-sharing-my-agents-confirm").textContent,
+    ).toContain("1 of your agents");
+    refresh(false);
+    expect(share().hasAttribute("disabled")).toBe(true);
+    fireEvent.click(share());
+    expect(testState.setSharingDefault.mutate).not.toHaveBeenCalled();
+
+    testState.ownCloudChats = [own, own];
+    refresh(true);
+    expect(
+      screen.getByTestId("epic-sharing-my-agents-confirm").textContent,
+    ).toContain("2 of your agents");
+    expect(share().hasAttribute("disabled")).toBe(false);
+
+    refresh(false);
+    fireEvent.click(
+      screen.getByTestId("epic-sharing-my-agents-confirm-cancel"),
+    );
+    expect(screen.queryByTestId("epic-sharing-my-agents-confirm")).toBeNull();
+  });
+
   it("confirms the private direction without a count", () => {
     testState.sharingDefaultSupported = true;
     testState.ownCloudChats = [{ visibility: "task", isOwnedByViewer: true }];
@@ -1617,6 +1638,13 @@ describe("<SharingPanel /> task move entry points", () => {
     environmentId: "env-platform",
     name: "platform",
   };
+  const MOVABLE_SHARED_TEAM: EpicTeamCollaboratorView = {
+    ...SHARED_TEAM,
+    key: "team-team-2",
+    teamId: "team-2",
+    teamName: "platform",
+    members: [],
+  };
 
   function offerMoveToPlatform(): void {
     testState.collaborators = {
@@ -1645,13 +1673,71 @@ describe("<SharingPanel /> task move entry points", () => {
   it("offers Move here on an unshared team row to the owner when the server offers moves, and opens the overview for that team", () => {
     offerMoveToPlatform();
     renderSharingPanel();
-    fireEvent.click(screen.getByTestId("team-move-button"));
+    const row = screen.getByTestId("team-access-row");
+    const moveButton = within(row).getByRole("button", {
+      name: "Move here: platform",
+    });
+    expect(within(row).getByRole("button", { name: "Share" })).toBeTruthy();
+    fireEvent.click(moveButton);
     expect(useTaskMoveDialogStore.getState().target).toEqual({
       taskId: "epic-1",
       taskTitle: null,
       environmentId: "env-platform",
       teamName: "platform",
     });
+  });
+
+  it("offers Move here only on an eligible shared team row and opens that team's overview", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [MOVABLE_SHARED_TEAM, SHARED_TEAM],
+      flatRows: SHARED_TEAM.members,
+    };
+    using openOverview = vi.spyOn(
+      useTaskMoveDialogStore.getState(),
+      "openOverview",
+    );
+
+    renderSharingPanel();
+
+    const [eligibleRow, ineligibleRow] =
+      screen.getAllByTestId("team-access-row");
+    const moveButton = within(eligibleRow).getByRole("button", {
+      name: "Move here: platform",
+    });
+    expect(
+      within(ineligibleRow).queryByRole("button", { name: /^Move here/ }),
+    ).toBeNull();
+    fireEvent.click(moveButton);
+    expect(openOverview).toHaveBeenCalledExactlyOnceWith({
+      taskId: "epic-1",
+      taskTitle: null,
+      environmentId: "env-platform",
+      teamName: "platform",
+    });
+  });
+
+  it("disables Move here on an eligible shared team row while a sharing change is pending", () => {
+    offerMoveToPlatform();
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [MOVABLE_SHARED_TEAM],
+      flatRows: [],
+    };
+    testState.grantAccess.isPending = true;
+
+    renderSharingPanel();
+
+    const moveButton = within(screen.getByTestId("team-access-row")).getByRole(
+      "button",
+      { name: "Move here: platform" },
+    );
+    expect(moveButton.hasAttribute("disabled")).toBe(true);
+    fireEvent.click(moveButton);
+    expect(useTaskMoveDialogStore.getState().target).toBeNull();
   });
 
   it("offers Move here, and no Share, on another team's row for a task a team owns", () => {
@@ -1676,6 +1762,47 @@ describe("<SharingPanel /> task move entry points", () => {
     expect(useTaskMoveDialogStore.getState().target?.environmentId).toBe(
       "env-platform",
     );
+  });
+
+  function offerTeamsWithoutEnvironment(adminOf: ReadonlySet<string>): void {
+    testState.moveAvailable = true;
+    testState.collaborators = {
+      directUsers: [],
+      ownerTeam: null,
+      teams: [OWNER_TEAM, MOVABLE_SHARED_TEAM],
+      flatRows: OWNER_TEAM.members,
+    };
+    testState.moveTeams = {
+      targets: [
+        {
+          teamId: OWNER_TEAM.teamId,
+          environmentId: "env-owner",
+          name: "Acme Bots",
+        },
+        PLATFORM,
+      ],
+      adminOf,
+    };
+  }
+
+  it("excludes the owning team when its grant has no environment row", () => {
+    offerTeamsWithoutEnvironment(new Set([OWNER_TEAM.teamId]));
+    renderSharingPanel();
+
+    const [owningRow, otherRow] = screen.getAllByTestId("team-access-row");
+    expect(
+      within(owningRow).queryByRole("button", { name: /^Move here/ }),
+    ).toBeNull();
+    expect(
+      within(otherRow).getByRole("button", { name: "Move here: platform" }),
+    ).toBeTruthy();
+  });
+
+  it("offers no move to a non-admin of the owning team without an environment row", () => {
+    offerTeamsWithoutEnvironment(new Set([PLATFORM.teamId]));
+    renderSharingPanel();
+
+    expect(screen.queryByTestId("team-move-button")).toBeNull();
   });
 
   it("offers nothing to someone who does not own the task", () => {
@@ -1724,6 +1851,9 @@ describe("<SharingPanel /> task move entry points", () => {
     };
     testState.moveAvailable = true;
     renderSharingPanel();
+    const team = screen.getByTestId("epic-sharing-owner-team-row");
+    expect(within(team).getByText("2 active members")).toBeTruthy();
+    expect(team.textContent).not.toContain("Owner");
     expect(screen.getByTestId("epic-sharing-lent-line").textContent).toContain(
       "You still own this task.",
     );

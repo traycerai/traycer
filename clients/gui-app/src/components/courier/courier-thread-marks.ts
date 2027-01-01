@@ -164,15 +164,11 @@ export interface CourierMarksContext {
   /** When the greeting drawn above the first message was sent; `null` for none. */
   readonly greetedAt: number | null;
   /**
-   * Whether a team environment owns the chat. A personal fork keeps the
+   * Whether a team environment owns the chat, which any member can write in:
+   * it is a group chat whoever wrote so far. A personal fork keeps the
    * members' messages it copied, without showing them as a group.
    */
   readonly teamChat: boolean;
-  /**
-   * Whether this chat already showed another person's message, which may no
-   * longer be among the rows the list holds.
-   */
-  readonly group: boolean;
   /** The signed-in person, whose messages from Slack are their own. */
   readonly viewerUserId: string | null;
   /** Who owns the chat, which tells whose answer a request's settlement is. */
@@ -476,14 +472,13 @@ function rowSettlements(
 const activityWriters = new WeakMap<object, boolean>();
 
 /**
- * Whether a row the list holds is another person's message, or the divider of
- * a fold that holds one. A line saying what happened in a place outside is
- * nobody's.
+ * Whether a row the list holds is another person's message from a connected
+ * service, or the divider of a fold that holds one. A line saying what happened
+ * in a place outside is nobody's.
  */
-function holdsOtherPersonMessage(
+function holdsOutsideMessage(
   row: TranscriptListRow,
   authorship: Authorship,
-  teamChat: boolean,
 ): boolean {
   if (row.kind !== "hydrated") return false;
   if (row.activity?.content.kind === "head") {
@@ -500,12 +495,11 @@ function holdsOtherPersonMessage(
     return written;
   }
   if (row.model.role !== "user") return false;
-  // A fork can carry its source's members. A message from a connected service
-  // still has an outside author, even on a personal computer.
-  if (!teamChat && row.model.externalMessage === undefined) return false;
+  // A fork can carry its source's members, who make no group of it.
+  if (row.model.externalMessage === undefined) return false;
   return (
     !isExternalNoteLine(row.model) &&
-    row.model.externalMessage?.webhook === undefined &&
+    row.model.externalMessage.webhook === undefined &&
     personSide(row.model, authorship) !== "you"
   );
 }
@@ -630,8 +624,8 @@ function walkPersonRow(
 
 /**
  * Whether the rows are drawn as a group chat: a conversation between two
- * chats, or a team environment's chat with another person's message, here or
- * shown before.
+ * chats, a team environment's chat, or a personal one with a message from a
+ * connected service.
  */
 function isGroupChat(
   rows: ReadonlyArray<TranscriptListRow>,
@@ -640,10 +634,8 @@ function isGroupChat(
 ): boolean {
   return (
     context.authors !== null ||
-    (context.teamChat && context.group) ||
-    rows.some((row) =>
-      holdsOtherPersonMessage(row, authorship, context.teamChat),
-    )
+    context.teamChat ||
+    rows.some((row) => holdsOutsideMessage(row, authorship))
   );
 }
 
@@ -784,7 +776,7 @@ export function courierThreadMarks(
     runEnd: new Set(),
     cardRunTime: new Map(),
     group,
-    botFace: group && (context.authors !== null || context.teamChat),
+    botFace: context.authors !== null || context.teamChat,
     authorStart: new Set(),
     otherPersonRows: new Map(),
     unreadFrom: null,

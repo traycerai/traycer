@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import type { UseQueryResult } from "@tanstack/react-query";
+import type { WebhookRequestList } from "@/hooks/bot-connectors/use-bot-webhooks";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type {
   ConnectorWebhookRefusalReason,
@@ -25,7 +25,7 @@ export type WebhookLanding = NonNullable<ConnectorWebhookRequest["landed"]>;
 /** One webhook's recent requests, in the place of the list of triggers. */
 export function WebhookRecentRequests(props: {
   readonly name: string;
-  readonly requests: UseQueryResult<ReadonlyArray<ConnectorWebhookRequest>>;
+  readonly requests: WebhookRequestList;
   readonly onBack: () => void;
   readonly onOpenLanding: (landing: WebhookLanding) => void;
   readonly send: (requestId: string) => Promise<WebhookOutcome>;
@@ -64,11 +64,18 @@ export function WebhookRecentRequests(props: {
 }
 
 function RequestList(props: {
-  readonly requests: UseQueryResult<ReadonlyArray<ConnectorWebhookRequest>>;
+  readonly requests: WebhookRequestList;
   readonly onOpenLanding: (landing: WebhookLanding) => void;
   readonly send: (requestId: string) => Promise<WebhookOutcome>;
 }) {
-  const { requests } = props;
+  const {
+    query: requests,
+    rows,
+    unsettled,
+    showOlder,
+    loadingOlder,
+    olderFailed,
+  } = props.requests;
   const now = useSampledNow();
   const slot = useWriteSlot<string>();
   const [failed, setFailed] = useState<{
@@ -85,7 +92,7 @@ function RequestList(props: {
       />
     );
   }
-  if (requests.data === undefined) {
+  if (props.requests.denied || requests.data === undefined) {
     return (
       <div className="flex items-center gap-2">
         <span className="text-ui-xs text-destructive">
@@ -113,7 +120,7 @@ function RequestList(props: {
       </div>
     );
   }
-  if (requests.data.length === 0) {
+  if (rows.length === 0 && showOlder === null) {
     return <WebhookWords tone="quiet">No requests yet</WebhookWords>;
   }
   const send = (id: string): void => {
@@ -133,23 +140,66 @@ function RequestList(props: {
       .finally(release);
   };
   return (
-    <ul className="@container grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] divide-y divide-border/60 rounded-lg border border-border/60">
-      {requests.data.map((request) => (
-        <RequestRow
-          key={request.id}
-          request={request}
-          now={now}
-          failed={
-            // One that went after all, or can no longer go, tells so itself.
-            request.canSend && failed?.id === request.id ? failed.text : null
-          }
-          sending={slot.holder}
-          onSend={send}
-          onOpenLanding={props.onOpenLanding}
-        />
-      ))}
-    </ul>
+    <>
+      <ul className="@container grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] divide-y divide-border/60 rounded-lg border border-border/60">
+        {rows.map((request) => (
+          <RequestRow
+            key={request.id}
+            request={request}
+            now={now}
+            failed={requestFailure(request, unsettled, failed)}
+            sending={slot.holder}
+            onSend={send}
+            onOpenLanding={props.onOpenLanding}
+          />
+        ))}
+      </ul>
+      {showOlder === null ? null : (
+        <div className="text-center">
+          <Button
+            type="button"
+            variant="link"
+            size="default-touch"
+            className="w-full"
+            disabled={loadingOlder}
+            onClick={showOlder}
+          >
+            {loadingOlder ? (
+              <AgentSpinningDots
+                className={undefined}
+                testId={undefined}
+                variant={undefined}
+                tone="inherit"
+              />
+            ) : null}
+            Show older
+          </Button>
+          <div className="min-h-lh text-ui-xs text-destructive">
+            {olderFailed ? (
+              <span role="alert">
+                Couldn&apos;t load older requests. Try again.
+              </span>
+            ) : null}
+          </div>
+        </div>
+      )}
+    </>
   );
+}
+
+/**
+ * A Send that got no answer says so until a read tells what became of the
+ * request. One that went after all, or can no longer go, tells so itself.
+ */
+function requestFailure(
+  request: ConnectorWebhookRequest,
+  unsettled: ReadonlyArray<string>,
+  failed: { readonly id: string; readonly text: string } | null,
+): string | null {
+  if (unsettled.includes(request.id)) {
+    return webhookFailure("Couldn’t send", true);
+  }
+  return request.canSend && failed?.id === request.id ? failed.text : null;
 }
 
 const ROW =
@@ -159,7 +209,6 @@ function RequestRow(props: {
   readonly request: ConnectorWebhookRequest;
   readonly now: number;
   readonly failed: string | null;
-  /** The request being sent, or null. */
   readonly sending: string | null;
   readonly onSend: (requestId: string) => void;
   readonly onOpenLanding: (landing: WebhookLanding) => void;

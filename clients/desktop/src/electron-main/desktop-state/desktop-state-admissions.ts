@@ -181,7 +181,6 @@ export class DesktopStateAdmissions {
     );
   }
 
-  /** Whether a write `windowId` made under `admissionId` may change `accountId`'s records. */
   canWrite(windowId: string, accountId: string, admissionId: number): boolean {
     const binding = this.bindings.get(windowId);
     return (
@@ -215,7 +214,6 @@ export class DesktopStateAdmissions {
     this.bindings.delete(windowId);
   }
 
-  /** Hear every new admission; answers the unsubscribe. */
   onAdmission(
     listener: (admission: DesktopStateAdmission) => void,
   ): () => void {

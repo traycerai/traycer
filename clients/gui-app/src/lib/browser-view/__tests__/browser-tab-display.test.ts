@@ -120,6 +120,7 @@ describe("browser-tab-display", () => {
         status: "ready",
       }),
     );
+    expect(settledEmpty.url).toBe("https://thecapitalgrille.com/menu");
     expect(settledEmpty.title).toBe("The Capital Grille");
     expect(settledEmpty.hasDocumentTitle).toBe(true);
 
@@ -284,8 +285,7 @@ describe("browser address helpers", () => {
   });
 
   it("leaves an explicit scheme alone, local host names included (C7)", () => {
-    // The scheme test runs BEFORE the local-address heuristic; the other order
-    // prefixed a second scheme onto these.
+    // An explicit scheme takes precedence to avoid adding a second one.
     expect(
       normalizeBrowserAddressInput("https://app.localhost:3000", "google"),
     ).toBe("https://app.localhost:3000");

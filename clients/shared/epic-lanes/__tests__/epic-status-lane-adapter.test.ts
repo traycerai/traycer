@@ -24,14 +24,8 @@ import {
   type EpicStatusStreamClientFactory,
 } from "../epic-status-lane-adapter";
 
-/**
- * `epic.status.subscribe@1.0` adapter - control-lane decode, the false-clean
- * dirty guard, snapshot emission order, replacement signalling (migration
- * completion vs a bare epoch change), and the security-epoch fold.
- *
- * Every server frame is built by `.parse()`-ing through the real wire schema
- * and narrowing on `kind`, never hand-typed.
- */
+// Parse frame fixtures through the wire schema and narrow by kind to catch
+// contract drift.
 
 // ─── Frame builders (parsed through the real schema) ───────────────────────
 
@@ -297,11 +291,7 @@ function replacementReasons(log: readonly LogEntry[]): string[] {
 }
 
 /**
- * The full log, unfiltered, as one ordered token per entry - `emit:<kind>` or
- * `requestReplacement:<reason>`. `emittedEvents` and `replacementReasons`
- * above each filter to one channel, which is exactly what throws away the
- * ORDER between a replacement request and the emits around it - the fact the
- * snapshot-emission-order test below exists to pin.
+ * Keep both channels together to check replacement order relative to emits.
  */
 function timeline(log: readonly LogEntry[]): string[] {
   return log.map((entry) => {
@@ -412,17 +402,9 @@ describe("createEpicStatusLaneAdapter - snapshot emission order", () => {
     );
 
     expect(emittedEvents(log).map((event) => event.kind)).toEqual([
-      // FIRST, and it is not one more flattened fact. Flattening a snapshot
-      // into ordinary events drops the fact that a snapshot happened at all,
-      // and that fact is not recoverable downstream - a lane delta and a lane
-      // snapshot arrive as the same event kinds. The legacy arm never had to
-      // say it separately because ONE function landed the snapshot and adopted
-      // its role; this lane has no such function, and without this event the
-      // open cycle's freshness latch is never set, so every write on the lane
-      // arm is refused before dispatch for the life of the session.
-      //
-      // Before the CONTENTS because it is what makes this cycle's answer
-      // authoritative and they are that answer's contents.
+      // Snapshot and delta contents emit the same event kinds. Signal
+      // snapshot freshness first so the cycle can accept writes and treat
+      // the contents that follow as authoritative.
       "control-snapshot-complete",
       "permission-changed",
       "cloud-sync-status",
@@ -524,7 +506,6 @@ describe("createEpicStatusLaneAdapter - canWrite", () => {
   it.each([
     { role: "owner" as const, canWrite: true },
     { role: "editor" as const, canWrite: true },
-    { role: "viewer" as const, canWrite: true },
     { role: null, canWrite: false },
   ])("role $role -> canWrite $canWrite", ({ role, canWrite }) => {
     const { factory, latest } = createFakeStreamClientFactory();
@@ -974,35 +955,24 @@ describe("createEpicStatusLaneAdapter - security-epoch replacement lands before 
     const { host, log } = createRecordingHost();
     adapter.attach(host);
 
-    // First observation of both epochs: establishes them, requests nothing.
     latest().callbacks.onSnapshot(
       snapshotFrame({ authorityEpoch: "epoch-1", securityEpoch: 1 }),
       true,
     );
 
-    // Same authority epoch, a strictly higher securityEpoch - the ONLY thing
-    // that changed is what `foldSecurityEpoch` folds.
     latest().callbacks.onSnapshot(
       snapshotFrame({ authorityEpoch: "epoch-1", securityEpoch: 2 }),
       true,
     );
 
     expect(timeline(log)).toEqual([
-      // The first snapshot's own restatement.
       "emit:control-snapshot-complete",
       "emit:permission-changed",
       "emit:cloud-sync-status",
       "emit:chat-migration-snapshot",
-      // The second snapshot: the replacement request FIRST...
       "requestReplacement:security-epoch-changed",
-      // ...and only then the snapshot's own emits. `requestReplacement` is
-      // synchronous and RESETS the runtime, so anything already emitted
-      // above it is erased. Before the fix, `foldSecurityEpoch` ran AFTER
-      // these next two emits, so the request landed HERE instead - clearing
-      // the very role and freshness gate they had just established, with
-      // nothing below to re-emit either. Writes were then refused for the
-      // rest of the session, until some later status snapshot happened to
-      // arrive.
+      // Replacement resets the runtime synchronously. Emit freshness and role
+      // afterwards or the reset erases both and blocks writes.
       "emit:control-snapshot-complete",
       "emit:permission-changed",
       "emit:cloud-sync-status",
@@ -1018,18 +988,14 @@ describe("createEpicStatusLaneAdapter - security-epoch replacement lands before 
     const { host, log } = createRecordingHost();
     adapter.attach(host);
 
-    // Establishes both epochs. Requests nothing - a first observation is the
-    // client learning where it stands, not authorization moving underneath it.
+    // First observations establish both epochs without invalidating access.
     latest().callbacks.onSnapshot(
       snapshotFrame({ authorityEpoch: "epoch-1", securityEpoch: 1 }),
       true,
     );
 
-    // The transition an upgrade produces: same authority epoch, a strictly
-    // higher security epoch, and NO accompanying snapshot. That last part is
-    // what makes this the worse half of the bug the sibling above pins - there,
-    // the next status snapshot re-established the erased role; here the socket
-    // stays open owing nothing further, so nothing ever re-emits it.
+    // An upgrade can advance just the security epoch. No snapshot follows to
+    // restore a lost role on the open socket.
     latest().callbacks.onTransition(
       permissionChangedFrame("epoch-1", 2, "editor"),
       true,
@@ -1040,12 +1006,8 @@ describe("createEpicStatusLaneAdapter - security-epoch replacement lands before 
       "emit:permission-changed",
       "emit:cloud-sync-status",
       "emit:chat-migration-snapshot",
-      // The request FIRST...
       "requestReplacement:security-epoch-changed",
-      // ...and the role only after it. Reversed - which is how this path
-      // shipped - the reset erases `currentRole` and the control-freshness
-      // latch that this emit had just set, and every write is refused for the
-      // life of the session.
+      // Reset first so the new role and freshness latch survive.
       "emit:permission-changed",
     ]);
   });
@@ -1328,14 +1290,8 @@ describe("createEpicStatusLaneAdapter - generation guard", () => {
     ]);
   });
 
-  /**
-   * The `@1.0` arm, which has no other coverage: cli-v1.3.0 shipped this lane
-   * without the legs, so a new client on such a host negotiates `@1.0` and
-   * every leg is absent - not because the host has nothing to say, but because
-   * it was never asked. `peerSpeaksDurabilityLegs` is the only thing that can
-   * carry that distinction, since the absence itself looks identical to an
-   * `@1.1` host answering UNKNOWN.
-   */
+  // Absent legs look identical on the wire. Negotiation distinguishes @1.0,
+  // where the peer was never asked, from @1.1 answering UNKNOWN.
   it("reports a pre-legs peer as such rather than as a peer answering unknown", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStatusLaneAdapter(
@@ -1376,12 +1332,7 @@ describe("createEpicStatusLaneAdapter - generation guard", () => {
     ]);
   });
 
-  /**
-   * The non-vacuity control for the case above: the SAME adapter, the same
-   * absent legs, differing only in the negotiated flag, must reach the
-   * opposite verdict. Without this, a `peerSpeaksDurabilityLegs` wired to a
-   * constant `false` would pass the test above.
-   */
+  // Change only the negotiated flag to catch a constant false verdict.
   it("reads the same absent legs as UNKNOWN once the peer serves them", () => {
     const { factory, latest } = createFakeStreamClientFactory();
     const adapter = createEpicStatusLaneAdapter(

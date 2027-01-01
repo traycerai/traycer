@@ -15,24 +15,28 @@ To make ⌘Enter / Ctrl+Enter queue in Detailed view too, turn off **Steer with 
 
 ## In Focused view
 
-Your message appears in the conversation right away. If the bot can't take it yet, it shows **Waiting** and goes in when the turn ends. When you can click **Waiting**, it offers to send the message now, which may end the current turn.
+Your message steers the running turn and shows in the conversation right away. If it's queued for later or paused, you'll find it in the **Message queue** above the message box.
+
+The queue lists only messages from people that are queued or paused. Switch to Detailed view to see waiting messages from other agents.
 
 ## Manage queued messages
 
-In Detailed view, waiting messages are listed in **Message queue** above the message box. The next one is sent when the turn ends. Stopping the turn keeps them in the queue.
+Waiting messages are kept in the **Message queue** above the message box. Click its chip to open the list. The next message is sent when the turn ends. Stopping the turn keeps them in the queue.
 
 - **Reorder:** drag a row by its grip.
 - **Edit:** click the pencil. Press **Enter** to save the message back to its place, or **Cancel** to leave it unchanged. On a message marked **Steer**, the pencil takes it out of the queue and puts it in the message box.
 - **Delete:** click the trash icon.
 - **Send now:** click the steer button.
 
-Messages from other agents can appear here too. You can't edit or steer those.
+In Detailed view, messages from other agents can appear here too. You can't edit or steer those.
 
 | Label | Meaning |
 | --- | --- |
 | **Steer** | Goes into the running turn. **Cancel steer** returns it to the queue while it waits. |
 | **Queued** | Sent when the running turn ends. |
 | **Paused** | On hold. Sending a new message resumes a queue that stopped with the bot. Hover the label for the reason, when there is one. |
+
+To show the queue as a full row instead of a chip, pick **Full row** for it in [Layout settings](/settings/appearance#layout).
 
 If the last turn failed, waiting messages continue when the problem clears. See [When a turn fails](/agents-and-models/usage-limits-and-routing#when-a-turn-fails).
 

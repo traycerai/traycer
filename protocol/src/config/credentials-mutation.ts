@@ -1,3 +1,4 @@
+import { isDiskFullError } from "./disk-full";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, unlink } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
@@ -9,7 +10,6 @@ import {
 import {
   credentialsWrite,
   errorCode,
-  isDiskFullError,
   withCredentialsWrites,
   type CredentialsWriteContext,
   fileMtimeMsOrZero,
@@ -382,10 +382,8 @@ export class CredentialsStoreUnavailableError extends Error {
   }
 }
 
-// Process-local commit-failed continuation - the only in-memory persisted
-// authority, never written to disk (that on-disk overlay was the condemned
-// round-4 design). Set only by rotate (a spent base exists) and guardedSignIn
-// (migration first-write); interactive signIn/signOut surface the error instead.
+// Keep the commit-failed continuation process-local. Never persist it to disk.
+// Interactive signIn and signOut surface the error instead.
 type PendingContinuation =
   | {
       readonly kind: "pair";

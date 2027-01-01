@@ -9,12 +9,12 @@ import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe
 import {
   modelMatchIsCovered,
   modelsForHarness,
+  pickDefaultModel,
   resolveModelBySlug,
 } from "@traycer/protocol/host/agent/gui/model-slug-resolution";
 
 import { getNegotiatedHostMethodVersion } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
-  findDefaultModel,
   findSelectedModel,
   modelDisplayLabel,
   autoModeOfferableHere,
@@ -33,18 +33,16 @@ import {
 import { buildChatRunSettings } from "@/lib/composer/chat-run-settings";
 import type { AccountOnList } from "@/lib/composer/resolve-seeded-profile-id";
 import { sortGuiHarnessesByProviderOrder } from "@/lib/provider-ordering";
+import type { TraycerAccounts } from "@/lib/traycer-accounts/traycer-accounts";
 import { isHarnessRowSignedOut } from "@/lib/providers/provider-ambient-auth";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 
 /**
  * Per-composer toolbar state (model/permission/reasoning/tier).
  *
- * One store instance is created per composer surface (held in `useState`,
- * mirroring `createComposerPickerStore`), so toggling model / provider /
- * reasoning for one chat never leaks into another. Toolbar leaves subscribe
- * to the derived slices they render; submit paths read `store.getState()` -
- * the sanctioned escape hatch - so the host composer component does not
- * re-render on toolbar changes at all.
+ * Each composer holds its own store in `useState` to isolate choices.
+ * Toolbar controls subscribe to derived slices. Submit reads `getState()`
+ * so toolbar changes needn't rerender the composer.
  *
  * The store keeps two layers:
  *
@@ -56,11 +54,8 @@ import { Analytics, AnalyticsEvent } from "@/lib/analytics";
  *   `values` + `catalog`, with reference-preservation so unchanged slices
  *   don't wake subscribers.
  *
- * Catalog data (harness availability + the selected harness's models) is
- * TanStack Query state pushed in via `setCatalog` by
- * `useComposerToolbarStore`; this store never fetches.
- *
- * Every store is created for a `ComposerToolbarPurpose`, fixed for its life.
+ * `useComposerToolbarStore` supplies TanStack Query data via `setCatalog`.
+ * The store never fetches and its purpose is fixed for life.
  */
 export interface ComposerToolbarValues {
   readonly permission: PermissionMode;
@@ -133,6 +128,11 @@ export interface ComposerToolbarCatalog {
    */
   readonly keepsUnavailablePick: boolean;
   readonly defaultsSignedOutAccount?: boolean;
+  /**
+   * The accounts a Traycer turn can be paid from where the send runs. Absent on
+   * a surface that starts no chat.
+   */
+  readonly traycerAccounts?: TraycerAccounts;
 }
 
 interface ComposerToolbarDerived {
@@ -169,7 +169,7 @@ interface ComposerToolbarDerived {
   readonly selectionCatalogConfirmed: boolean;
   /**
    * The user's non-empty slug is absent from the loaded catalog, so `selection`
-   * presents the catalog's first row in its place. Display and launch only:
+   * presents the catalog's default model in its place. Display and launch only:
    * the raw sticky slug is never rewritten and no settings emit carries the
    * substitute, so the chat's persisted model survives a catalog that merely
    * failed to list it. A catalog is only as trustworthy as the probe behind it
@@ -190,6 +190,8 @@ export interface ComposerToolbarState extends ComposerToolbarDerived {
   readonly onExplicitPick?:
     | ((values: Partial<ChatRunSettings>) => void)
     | undefined;
+  /** The agent or model a person picked, once its model is known. */
+  readonly onModelPick?: ((settings: ChatRunSettings) => void) | undefined;
   readonly onUserSettingsChange?: (settings: ChatRunSettings) => void;
   readonly seedKey: string;
   /** Destination for the carried account validation and whether it awaits a list. */
@@ -338,7 +340,7 @@ const EMPTY_MODELS: ReadonlyArray<ModelOption> = [];
  *   fork dialogs, the add-node menu). The derived selection is clamped to
  *   what can run here - an unavailable provider is swapped for the first
  *   eligible one, and a slug the loaded catalog does not list is presented as its
- *   first row (`selectionHealedForDisplay`) - and a provider switch is a
+ *   default model (`selectionHealedForDisplay`) - and a provider switch is a
  *   composer `HarnessChanged`.
  * - `"setting"`: the store edits a stored value that is shown back exactly as
  *   stored, with any problem explained beside it rather than silently healed.
@@ -363,6 +365,8 @@ export interface CreateComposerToolbarStoreInput {
   /** Seeds `catalog.hostId`; kept in sync at runtime via `setCatalog`. */
   readonly hostId: string | null;
   readonly defaultsSignedOutAccount?: boolean;
+  /** Seeds `catalog.traycerAccounts`; kept in sync via `setCatalog`. */
+  readonly traycerAccounts?: TraycerAccounts;
   /**
    * What an effort the selected model does not advertise clamps to, for
    * display and emit alike (`normalizeReasoningForModel`). Composer surfaces
@@ -388,8 +392,7 @@ export function catalogSettledFor(
     catalog.harnesses !== undefined &&
     (catalog.harnesses.length === 0 ||
       (catalog.modelsLoaded &&
-        catalog.modelsHarnessId === state.selection.harnessId &&
-        catalog.modelsProfileId === state.selection.profileId))
+        catalogMatchesSelection(catalog, state.selection)))
   );
 }
 
@@ -402,17 +405,20 @@ export function createComposerToolbarStore(
     reasoningFallback: input.reasoningFallback,
     holdsModel: false,
     account: null,
+    accountChosen: false,
   };
   const policyFor = (state: ComposerToolbarState): ToolbarSurfacePolicy => ({
     ...policy,
     holdsModel: sandboxHoldsModel(state),
     account: presentedAccount(state),
+    accountChosen: state.accountChosen,
   });
   const initialCatalog: ComposerToolbarCatalog = {
     hostId: input.hostId,
     chatLineCarriesAutoMode: input.chatLineCarriesAutoMode,
     ultracodeCarried: input.ultracodeCarried,
     defaultsSignedOutAccount: input.defaultsSignedOutAccount,
+    traycerAccounts: input.traycerAccounts,
     harnesses: undefined,
     modelsHarnessId: input.values.selection.harnessId,
     modelsProfileId: input.values.selection.profileId,
@@ -508,19 +514,12 @@ export function createComposerToolbarStore(
       );
       const needsAccountCatalog =
         purpose === "run" || values.reasoning.length > 0;
-      // A run's account change, or a setting's retained effort, waits for that
-      // account's catalog. A setting's named-default provider switch carries no
-      // effort and commits at once. Other edits defer when the slug is still
-      // unresolved (catalog loading), the
-      // harness was surface-rerouted, or the slug is a display-only heal - the
-      // surface emit (live-settings/last-run) is NOT gated on catalog
-      // confirmation. Memory integrity is enforced at the write site (the
-      // recording wrapper reads `selectionCatalogConfirmed`), so the toolbar
-      // still propagates a held remembered slug immediately. A healed slug is
-      // held like a reroute: the substitute row is what a Send launches on
-      // (the submit path reads the derived state), but it is never written to
-      // the chat as its model - the user's next explicit model pick flushes
-      // the deferred edit together with the real choice.
+      // Runs need a matching account catalog. Settings need that match
+      // only with retained effort. A remembered slug may be emitted before
+      // models load. Catalog confirmation guards the separate memory write.
+      // Defer unresolved or rerouted selections and display substitutes
+      // so a model used for launch does not replace the user's choice in
+      // chat settings.
       if (
         state.catalog.waitingForPack ||
         settings.model.length === 0 ||
@@ -595,13 +594,9 @@ export function createComposerToolbarStore(
           ultracode: next.harnessId === "claude" && get().values.ultracode,
         });
       },
-      // The combined commit path used by every memory-aware entry point. A
-      // single `update()` with all three values patched emits at most once - a
-      // harness switch restores its remembered model/effort/tier (or the
-      // model's own defaults via the `""` no-carry lever) without the multiple
-      // emits that sequenced `setSelection`/`setReasoning`/`setServiceTier`
-      // calls would produce. Owns the `HarnessChanged` analytics for this path,
-      // which a `"setting"` store skips: its switches are not a composer's.
+      // Apply the model, effort and tier together to emit at most once.
+      // Empty strings avoid carrying previous choices. Only run stores
+      // track harness changes here.
       applyComposerSelection: ({ selection, reasoning, serviceTier }) => {
         const previous = get().values;
         if (
@@ -618,15 +613,10 @@ export function createComposerToolbarStore(
         // is not allowed to inherit: its catalog `hostId` is `null`, but the
         // memory store's pre-host `legacy` tier answers a `null` host too, so
         // an old composer effort for the same model would arrive here and
-        // move the setting on a click that changed nothing. What the commit
-        // means for the effort is decided by the (harness, model) pair alone:
-        // the same pair (a re-click of the checked row, a same-provider rail
-        // click that keeps the model, an account change) keeps the current
-        // effort, and a fresh pick starts from `""`, which the derive resolves
-        // through the surface's fallback - the new model's lowest for the
-        // judge. Effort ladders are not comparable across models, and a run
-        // store never carries one across models either (its memory is per
-        // pair).
+        // move the setting on a click that changed nothing. Preserve effort
+        // across account changes and re-clicks of the same harness/model pair.
+        // Effort scales differ by model, so a new pair uses the surface's
+        // fallback (the lowest effort for the judge).
         const samePair =
           previous.selection.harnessId === selection.harnessId &&
           previous.selection.modelSlug === selection.modelSlug;
@@ -761,16 +751,14 @@ export function createComposerToolbarStore(
           state,
           policyFor(state),
         );
-        // A stage can keep its shown pick.
         const kept = shownPickValues(state, catalog, keptDerived);
         const values = kept ?? state.values;
         const derived =
           kept === null
             ? keptDerived
             : deriveToolbarState(kept, catalog, state, policyFor(state));
-        // The emit decision lives in one named, testable place. A kept pick
-        // takes any deferred edit with it to the draft: its emit would carry
-        // the kept pick to the host's settings too.
+        // Keep deferred edits with a staged pick in the draft. Emitting
+        // would also write that pick to the host's settings.
         const emit =
           kept === null &&
           decideCatalogTransition(state, derived, catalog, purpose);
@@ -796,7 +784,6 @@ export function createComposerToolbarStore(
           values: releasedValues,
           modelHeld: holdsModel,
           ...releasedDerived,
-          // Only an emit clears the deferred flag; a silent push leaves it as-is.
           pendingSettingsEmit:
             emit || kept !== null ? false : state.pendingSettingsEmit,
           keptPickUnwritten: keptWrite.pending,
@@ -879,9 +866,20 @@ export function catalogMatchesSelection(
   catalog: ComposerToolbarCatalog,
   selection: HarnessModelSelection,
 ): boolean {
+  return sharesModelList(
+    {
+      harnessId: catalog.modelsHarnessId,
+      profileId: catalog.modelsProfileId,
+    },
+    selection,
+  );
+}
+
+/** Every Traycer account lists the same models. */
+function sharesModelList(a: SelectionAccount, b: SelectionAccount): boolean {
   return (
-    catalog.modelsHarnessId === selection.harnessId &&
-    catalog.modelsProfileId === selection.profileId
+    a.harnessId === b.harnessId &&
+    (a.harnessId === "traycer" || a.profileId === b.profileId)
   );
 }
 
@@ -947,6 +945,12 @@ function profileIdForRunHistory(
     "values" | "selection" | "defaultAccount" | "accountChosen" | "catalog"
   >,
 ): string | null | undefined {
+  const { selection } = state;
+  if (selection.harnessId === "traycer") {
+    const own = state.values.selection;
+    const profileId = own.harnessId === "traycer" ? own.profileId : null;
+    return profileId === selection.profileId ? undefined : profileId;
+  }
   const account = presentedAccount(state);
   if (
     account === null ||
@@ -976,6 +980,16 @@ export function showsAnotherPick(
     state.selection.harnessId !== state.values.selection.harnessId ||
     state.selectionHealedForDisplay
   );
+}
+
+/** The account shown to pay for a Traycer pick that names none, else `null`. */
+export function payerShownByDefault(
+  state: Pick<ComposerToolbarState, "values" | "selection">,
+): string | null {
+  return state.selection.harnessId === "traycer" &&
+    state.values.selection.profileId === null
+    ? state.selection.profileId
+    : null;
 }
 
 /**
@@ -1093,6 +1107,7 @@ interface ToolbarSurfacePolicy {
    */
   readonly holdsModel: boolean;
   readonly account: DefaultAccount | null;
+  readonly accountChosen: boolean;
 }
 
 function deriveToolbarState(
@@ -1106,6 +1121,7 @@ function deriveToolbarState(
     values.selection,
     catalog,
     policy,
+    previous,
   );
   // Resolve only against the presented harness and account's catalog.
   const catalogBelongsToSelection = catalogMatchesSelection(
@@ -1113,10 +1129,8 @@ function deriveToolbarState(
     availabilitySelection,
   );
   const models = catalogBelongsToSelection ? catalog.models : EMPTY_MODELS;
-  // Loaded ONLY when this harness's own models query has resolved - sourced from
-  // the explicit `modelsLoaded` status, never inferred from `models.length`, so
-  // a provider whose list loads empty (resolve a fallback / hold the emit) is
-  // distinguishable from one still loading (hold the slug for display).
+  // Use query status to distinguish an empty result from a pending query.
+  // Hold the slug while loading. An empty list has no default to emit.
   const catalogLoadedForSelection =
     catalogBelongsToSelection && catalog.modelsLoaded;
   const resolvedSlug = presentedModelSlug(
@@ -1157,12 +1171,8 @@ function deriveToolbarState(
   // `auto` survives the clamp on a machine whose `chat.subscribe` line cannot
   // carry the enum.
   //
-  // Read straight off the negotiated-manifest registry rather than through a
-  // hook, because this is a store: `getNegotiatedHostMethodVersion` is a plain
-  // module function and `stores/epics/open-epic/doc-record-arms.ts` reads it
-  // the same way. An unrecorded handshake answers `null`, which
-  // `catalogLineKnowsAutoMode` reads as "cannot spell it" - the safe direction,
-  // and the same hold every other gate on this line takes.
+  // The store reads the registry directly because it can't use hooks.
+  // For a scoped host, an unrecorded handshake cannot establish support.
   const hostKnowsAutoMode =
     catalog.hostId === null
       ? // No host in scope yet - not a host that cannot spell `auto`. The
@@ -1173,11 +1183,8 @@ function deriveToolbarState(
             catalog.hostId,
             "agent.gui.listHarnesses",
           ),
-          // The second proof, which the registry above cannot supply: that
-          // line says the host can OFFER `auto`, and a different method
-          // CARRIES it. This is the clamp, so it is what actually decides the
-          // value the composer SENDS - the picker's own gate only decides what
-          // it shows.
+          // Offering `auto` and carrying it use different methods.
+          // This clamp controls the sent value, beyond picker visibility.
           catalog.chatLineCarriesAutoMode,
         );
   const derived: ComposerToolbarDerived = {
@@ -1224,21 +1231,10 @@ function deriveToolbarState(
 }
 
 /**
- * How the derived slug relates to the user's raw one, once the catalog for the
- * harness has loaded.
- *
- * `selectionHealedForDisplay`: a non-empty raw slug the loaded catalog cannot
- * resolve is presented as the first row - for display and launch only. Never
- * written back, never emitted, never confirmed.
- *
- * `selectionCatalogConfirmed`: true ONLY when the loaded catalog covers the
- * USER'S slug - by exact slug or by alias. The surface emit is NOT gated on
- * this (live-settings propagate immediately); it is the signal the
- * `recordingOnSettingsChange` wrapper reads at write time so an unvalidated /
- * stale remembered slug is never written to memory before the catalog proves
- * it valid. The display-healed substitute is covered by the catalog but is not
- * the user's choice, so it is excluded: memory keeps the slug the user picked
- * until they pick another.
+ * A substitute for a missing nonempty slug is for display and launch.
+ * `recordingOnSettingsChange` requires catalog confirmation before writing
+ * memory so a stale slug or its substitute cannot overwrite a user's pick.
+ * Exact and alias matches count. Live settings can emit before confirmation.
  */
 function classifyResolvedSlug(
   rawSlug: string,
@@ -1326,7 +1322,8 @@ function presentedModel(
 ): ModelOption | null {
   const listed = findSelectedModel(models, selection);
   if (listed !== null || !holdsModel || previous === null) return listed;
-  return sameShownPick(previous.selection, selection)
+  return sharesModelList(previous.selection, selection) &&
+    previous.selection.modelSlug === selection.modelSlug
     ? previous.selectedModel
     : null;
 }
@@ -1347,16 +1344,9 @@ function sameShownPick(
  * the surface. Only a DEFERRED user edit ever emits from here: a catalog load
  * on its own never changes the chat's settings.
  *
- * In particular a catalog that does not list the user's slug does NOT emit the
- * first-row substitute, and the raw sticky slug is NOT rewritten to it. That
- * "self-heal" used to be the policy, and it turned a single bad catalog into a
- * permanent rewrite: a harness probe that timed out answered with a fabricated
- * one-row catalog, the store healed every chat on that harness onto the
- * fabricated id, persisted it, and every later turn failed to select a model
- * the CLI never knew - on every device sharing the chat, since each healed
- * toward the first row of whatever list IT had been handed. The substitute is
- * display/launch only (`selectionHealedForDisplay`); the persisted model only
- * changes when the user picks one.
+ * Do not emit a display substitute on catalog refresh. Saving a fabricated
+ * row from a timed-out probe could break future turns on every device
+ * sharing the chat.
  */
 function decideCatalogTransition(
   state: ComposerToolbarState,
@@ -1407,6 +1397,7 @@ function sameCatalog(
     a.modelsFailed === b.modelsFailed &&
     a.guestModelsAnswered === b.guestModelsAnswered &&
     a.defaultsSignedOutAccount === b.defaultsSignedOutAccount &&
+    a.traycerAccounts === b.traycerAccounts &&
     // A pick kept or swapped is a different presented selection: a stage
     // written, or a sandbox's row answering after its catalog, changes
     // nothing else.
@@ -1414,15 +1405,9 @@ function sameCatalog(
     a.waitingForPack === b.waitingForPack &&
     a.newBotRetry === b.newBotRetry &&
     a.keepsUnavailablePick === b.keepsUnavailablePick &&
-    // The third field to belong here for the same reason as the two above, and
-    // the costliest to omit: `deriveToolbarState` reads this one as the CLAMP
-    // that decides the permission mode the composer actually sends. Left out,
-    // a catalog whose only change is `true` -> `false` returned early, the
-    // toolbar kept `permission: "auto"`, and the ordinary composer's submit
-    // path copied it into `ChatRunSettings` with no further live-session
-    // clamp - so `projectChatClientFrameForVersion` refused the send outright.
-    // The tile-owned next-step, compact and inline-edit paths clamp
-    // separately and do not cover this one.
+    // Recompute permission when the chat line changes. Ordinary submit
+    // has no further clamp, so a stale `auto` can cause frame projection
+    // to refuse the send. Separate tile clamps don't cover this path.
     a.chatLineCarriesAutoMode === b.chatLineCarriesAutoMode
   );
 }
@@ -1442,33 +1427,12 @@ export function modelCoveredByCatalog(
   );
 }
 
-// Resolve the concrete model slug the selection presents from a remembered /
-// seeded slug that is NOT guaranteed to exist in the loaded catalog:
-// - present in the loaded catalog -> keep it (valid);
-// - still loading -> hold the slug verbatim ("" stays "", a non-empty remembered
-//   slug stays for display), so a valid selection is never reset mid-load;
-// - loaded but empty / absent -> first model (an empty slug resolves to the
-//   preferred model; a non-empty-but-absent slug was DELISTED).
-//
-// What it returns is the DERIVED slug only; the raw sticky
-// `values.selection.modelSlug` is never rewritten from it:
-//
-//   - Any alias match holds the slug verbatim. Rewriting it to the matched
-//     row's slug looks like a repair and is the opposite: rows are keyed by
-//     entitlement-decorated names that themselves float, so healing a pinned
-//     `claude-sonnet-5` onto the row `sonnet` trades a version pin for a
-//     pointer that follows the account to the next Sonnet. Ambiguity makes it
-//     worse (`default` and `opus[1m]` tie, so first-in-order picks by catalog
-//     accident) but is not what makes it wrong. Holding costs nothing: the
-//     read-only `findSelectedModel` resolves the same alias, so the row renders,
-//     answers capability questions, and runs - only the stored string is left
-//     alone. See the `alias` variant of `ModelMatch`.
-//   - `none` - loaded, and no row claims the slug by either pass - presents
-//     the preferred model in its place, for display and launch only
-//     (`selectionHealedForDisplay`).
-//
-// A `"setting"` store never takes that last branch: its non-empty slug is the
-// stored value and is held verbatim, listed or not (see `presentedModelSlug`).
+// Derive a display and launch slug without rewriting the raw choice.
+// Hold it while loading. Once loaded, use the default for empty or
+// unmatched slugs. Preserve aliases verbatim because a matching row
+// may float with entitlement or catalog order, losing a version pin
+// like `claude-sonnet-5`. `findSelectedModel` can read the alias for
+// display and capabilities without changing it.
 function resolveModelSlug(
   harnessId: ProviderId,
   modelSlug: string,
@@ -1477,7 +1441,7 @@ function resolveModelSlug(
 ): string {
   if (modelSlug.length === 0) {
     return catalogLoadedForSelection
-      ? (findDefaultModel(models)?.slug ?? "")
+      ? (pickDefaultModel(models)?.slug ?? "")
       : "";
   }
   const match = resolveModelBySlug(
@@ -1486,14 +1450,11 @@ function resolveModelSlug(
   );
   if (modelMatchIsCovered(match)) return modelSlug;
   if (!catalogLoadedForSelection) return modelSlug;
-  return findDefaultModel(models)?.slug ?? "";
+  return pickDefaultModel(models)?.slug ?? "";
 }
 
-// The model slug a store presents for its (already presented) selection. A
-// `"setting"` store holds a non-empty slug verbatim - a slug the loaded catalog
-// no longer lists is still what is stored, so it is shown as such rather than
-// healed onto the first row. Only an EMPTY slug resolves, to the catalog
-// default once it loads, exactly as a run store's does.
+// Settings and held models keep a nonempty slug even if delisted.
+// An empty slug can still resolve to the loaded default.
 function presentedModelSlug(
   selection: HarnessModelSelection,
   models: ReadonlyArray<ModelOption>,
@@ -1514,19 +1475,13 @@ function presentedModelSlug(
   );
 }
 
-// The selection a store presents before its model slug resolves.
-//
-// A `"run"` store is about to launch, so if the active provider is unavailable
-// (disabled in Settings, or its CLI can't launch) it presents the first
-// eligible one instead, so a hidden/disabled provider is never shown as
-// selected or sent.
-//
-// A `"setting"` store presents the stored provider as it is, runnable or not:
-// the surface explains what is wrong with it instead of swapping it out.
+// Runs can reroute away from unavailable providers. Settings show the
+// stored provider so the surface can explain why it cannot run.
 function presentedHarnessSelection(
   selection: HarnessModelSelection,
   catalog: ComposerToolbarCatalog,
-  { purpose, account }: ToolbarSurfacePolicy,
+  { purpose, account, accountChosen }: ToolbarSurfacePolicy,
+  previous: ComposerToolbarDerived | null,
 ): HarnessModelSelection {
   if (purpose === "setting") return selection;
   const available = effectiveSelectionFromHarnesses(
@@ -1534,6 +1489,19 @@ function presentedHarnessSelection(
     catalog.harnesses,
     catalog.keepsUnavailablePick,
   );
+  if (available.harnessId === "traycer") {
+    const profileId =
+      catalog.traycerAccounts?.sentPayer ??
+      presentedTraycerAccount(
+        available.profileId,
+        catalog,
+        accountChosen,
+        previous?.selection ?? null,
+      );
+    return profileId === available.profileId
+      ? available
+      : { ...available, profileId };
+  }
   return !catalog.newBotPack?.pending &&
     account !== null &&
     catalog.defaultsSignedOutAccount === true &&
@@ -1542,6 +1510,55 @@ function presentedHarnessSelection(
     available.profileId !== account.profileId
     ? { ...available, profileId: account.profileId }
     : available;
+}
+
+/**
+ * The account this composer's Traycer chat names of its own; `null` while it
+ * shows the one that pays by default.
+ */
+export function ownTraycerProfileId(
+  state: Pick<ComposerToolbarState, "values" | "selection">,
+): string | null {
+  const { selection } = state;
+  const own = state.values.selection;
+  return selection.harnessId === "traycer" &&
+    own.harnessId === "traycer" &&
+    own.profileId === selection.profileId
+    ? own.profileId
+    : null;
+}
+
+/**
+ * The account a Traycer turn is shown with and paid from. One the selection
+ * names stays, usable or not: only the person moves a chat to another. A new
+ * chat's account nobody picked gives way to the default once it cannot pay.
+ * While the accounts load, the one on screen stays there and Send waits.
+ */
+function presentedTraycerAccount(
+  profileId: string | null,
+  catalog: ComposerToolbarCatalog,
+  accountChosen: boolean,
+  shown: HarnessModelSelection | null,
+): string | null {
+  const accounts = catalog.traycerAccounts;
+  const replaceable =
+    catalog.defaultsSignedOutAccount === true && !accountChosen;
+  switch (accounts?.kind) {
+    case undefined:
+      return profileId;
+    case "pending":
+      return (
+        profileId ?? (shown?.harnessId === "traycer" ? shown.profileId : null)
+      );
+    case "older":
+      return replaceable ? null : profileId;
+    case "listed":
+      return profileId === null ||
+        (replaceable &&
+          !accounts.rows.some((row) => row.profileId === profileId))
+        ? accounts.defaultId
+        : profileId;
+  }
 }
 
 function hasReadyAuthStatus(harness: HarnessOption): boolean {
@@ -1598,8 +1615,7 @@ export function currentNewBotPack(
 ): NewBotPack | null {
   const { catalog, selection } = state;
   return catalog.hostId === hostId &&
-    catalog.modelsHarnessId === selection.harnessId &&
-    catalog.modelsProfileId === selection.profileId
+    catalogMatchesSelection(catalog, selection)
     ? (catalog.newBotPack ?? null)
     : null;
 }

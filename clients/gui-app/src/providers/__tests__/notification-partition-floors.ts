@@ -9,13 +9,8 @@ import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-trans
  * suite into local mode and the failure surfaces as unrelated cloud assertions
  * rather than as a version problem.
  *
- * Shared rather than copied because the list grows with the floor.
- * `clearAll@1.1` is the fourth and was added a release after the first three;
- * a new floor reads `null`, which fails closed, so the tell is a suite that
- * quietly stops testing mixed mode rather than one that reports a missing
- * minor. Two literals that agreed today would let the next floor land in one
- * and leave the other running local-mode cases under a mixed-mode name. Add
- * the entry HERE in the same change as the floor.
+ * Missing entries read as null and fail closed. Update this shared fixture
+ * in the same change as each new floor.
  */
 export function stageNotificationPartitionFloors(
   hostIds: ReadonlyArray<string>,

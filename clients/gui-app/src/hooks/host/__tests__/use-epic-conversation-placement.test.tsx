@@ -20,23 +20,14 @@ import {
 } from "@/stores/host/surface-host-selection-store";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
-/**
- * The placement of a task's New bot dialog:
- *
- *     override ?? the draft's own host ?? pin(task) ?? newBotHost(task)
- *
- * These pin the TIERS and the KEYS: which host answers in each state, that the
- * task pin is per task (two tasks, two memories; the landing composer's
- * untouched; the pin of an earlier version unread), and that only the serving
- * computer reports itself as following a derivation move.
- *
- * The pin store, the draft store and the authority store are real. The rule is
- * the real `newBotHost` over facts the case states; only the hook that gathers
- * them, the client resolver and the directory are stubbed at their seams.
- */
+// New bot placement follows override ?? draft host ?? task pin ?? newBotHost.
+// Task pins are independent of other tasks, landing and legacy pins. Only
+// the serving computer reports following a derivation move.
+// Use real stores and newBotHost with stubbed facts, client and directory.
 
 vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
+  generateBrowserTabId: () => "page-test",
   subscribeBrowserTabId: () => () => {},
 }));
 

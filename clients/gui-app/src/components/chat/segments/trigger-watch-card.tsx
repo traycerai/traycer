@@ -39,7 +39,6 @@ import {
 type Binding = BotBindingsList["bindings"][number];
 
 export interface WatchedRow {
-  /** The row in one line. */
   readonly text: string;
   readonly content: ReactNode;
 }
@@ -57,7 +56,6 @@ interface WatchProps {
   /** The trigger as the read that found it had it, until the bot's list does. */
   readonly found: Binding | null;
   readonly findUnitId: string;
-  /** The card around the row. */
   readonly draw: (row: WatchedRow) => ReactNode;
 }
 
@@ -257,7 +255,6 @@ function watchedServices(
     : `${places.length} PagerDuty services`;
 }
 
-/** Edit and Pause; for a paused trigger, Resume alone. */
 function WatchActions(props: {
   readonly bot: ConnectorBotKey;
   readonly binding: Binding;

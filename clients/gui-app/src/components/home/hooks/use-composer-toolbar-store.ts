@@ -1,3 +1,4 @@
+import { useMovingHost } from "@/stores/settings/move-activity";
 import type {
   ListGuiHarnessesResponse,
   GuiHarnessOption,
@@ -38,6 +39,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   createComposerToolbarStore,
+  ownTraycerProfileId,
   settingsFromDerived,
   pickMemoryHost,
   type ComposerToolbarStore,
@@ -45,6 +47,10 @@ import {
   type ComposerToolbarValues,
   type SelectionOnList,
 } from "@/stores/composer/composer-toolbar-store";
+import {
+  recordAccountLastPick,
+  type RunPick,
+} from "@/stores/composer/account-last-pick-store";
 import { commitSelection } from "@/stores/composer/commit-selection";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
@@ -56,6 +62,7 @@ import { useResolvedSeededProfileId } from "@/hooks/providers/use-resolved-seede
 import type { FocusedComposerKind } from "@/lib/commands/types";
 import type { ComposerSeedSource } from "@/lib/composer/composer-seed-source";
 import { accountOnList } from "@/lib/composer/resolve-seeded-profile-id";
+import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { providerCliIdForHarness } from "@/lib/provider-ordering";
 import { removedProfilesForProvider } from "@/components/providers/provider-profile-model";
 import {
@@ -65,6 +72,7 @@ import {
   providerPackPreparingByHarnessId,
 } from "@/components/providers/provider-pack-readiness";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
   toolbarSeedKey,
@@ -74,7 +82,10 @@ import {
   serviceTierFromChatRunSettings,
 } from "@/lib/composer/chat-run-settings";
 import { returnedSandboxRestoredOn } from "@/lib/sandboxes/returned-sandbox";
+import { useTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
+import { accountsOfSent } from "@/lib/traycer-accounts/traycer-accounts";
 import { useSandboxTraycerModels } from "@/hooks/sandboxes/use-sandbox-traycer-models-query";
+import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import type { ProvidersListResponse } from "@traycer/protocol/host/provider-schemas";
 import { useOtherComposerProfiles } from "@/hooks/providers/use-signed-out-terminal-default-account";
@@ -149,10 +160,21 @@ export interface ComposerToolbarCatalogScope {
    * own pick, as it does for a staged sandbox.
    */
   readonly sendsToRestingSandbox: boolean;
+  /** The configuration that sandbox runs in, whose owner says who can pay. */
+  readonly restingConfiguration?: StageConfiguration;
   /** A mounted landing toolbar must reseed when a different account takes it. */
   readonly seedAccountId?: string | null | undefined;
+  /**
+   * What this composer starts on while nobody has picked an agent
+   * (`useSandboxDefaultAgent`): `null` for the default one, `undefined` while
+   * it is being read, which keeps the agent shown. An empty model is the
+   * agent's default.
+   */
+  readonly startPick?: RunPick | null | undefined;
   /** This composer lets an unchosen account follow the new-agent default. */
   readonly defaultsSignedOutAccount?: boolean;
+  /** The Traycer account shown for a message that already went out on it. */
+  readonly sentPayer?: string | null;
 }
 
 /**
@@ -172,8 +194,7 @@ export interface ComposerToolbarCatalogScope {
  * palette's "Switch model" / "Switch provider" items dispatch against this
  * composer.
  *
- * `seedSource` (replaces the old positional `settingsSeed` +
- * `client` + `seedIsAuthoritative` trio) decides both WHAT seeds the store
+ * `seedSource` decides both WHAT seeds the store
  * and WHETHER a dead `profileId` may be silently corrected to ambient - the
  * load-bearing distinction that keeps this validation from fighting the
  * reauth gate's OWN missing-profile feature:
@@ -217,6 +238,7 @@ export function useComposerToolbarStore(
     sendsToRestingSandbox,
     seedAccountId,
     defaultsSignedOutAccount,
+    sentPayer,
   } = catalog;
   const activityEnabled = useSurfaceActivity();
   const lists = useListActivity(activityEnabled);
@@ -231,11 +253,23 @@ export function useComposerToolbarStore(
   const seedIsAuthoritative = seedSource.kind === "authoritative";
   const providers = useProvidersListForClient(hostClient, lists);
   const { data: list, dataUpdatedAt: providerUpdatedAt } = providers;
-  const staged = useStagedSandboxStore(
-    (s) =>
-      stagedSurfaceKey !== null && s.bySurface[stagedSurfaceKey] !== undefined,
+  const stagedConfiguration = useStagedSandboxStore((s) =>
+    stagedSurfaceKey === null
+      ? undefined
+      : s.bySurface[stagedSurfaceKey]?.target.configuration,
   );
+  const staged = stagedConfiguration !== undefined;
   const sandboxRunTarget = sandboxRunTargetOf(staged, sendsToRestingSandbox);
+  const payingAccounts = useTraycerAccounts({
+    hostId,
+    list,
+    staged: stagedConfiguration,
+    resting: catalog.restingConfiguration,
+  });
+  const traycerAccounts = useMemo(
+    () => accountsOfSent(payingAccounts, sentPayer ?? null),
+    [payingAccounts, sentPayer],
+  );
   // Every composer launches the saved choice. Only a staged or sleeping
   // sandbox has its own catalog, independent of this host's installation.
   const providerVersion = useHostMethodSchemaVersion(hostId, "providers.list");
@@ -257,17 +291,32 @@ export function useComposerToolbarStore(
   // `followSeedProfile`, never by replacing what the person picked since.
   const previewSettings = catalog.previewSettings === true;
   const settingsKey = toolbarSeedKey(settingsSeed, previewSettings);
-  const seedKey =
+  const settingsSeedKey =
     seedAccountId === undefined
       ? settingsKey
       : JSON.stringify([seedAccountId, settingsKey]);
+  // The pick a box starts on is part of the seed's identity: it can answer
+  // after the store was created, and must still land.
+  const [startPick, setStartPick] = useState<RunPick | null>(null);
+  const seedKey = seedKeyWithPick(settingsSeedKey, startPick);
   const seededValues = useMemo(
     () =>
       valuesFromSettingsSeed(resolvedSettingsSeed, {
         permission: defaultPermission,
-        selection: defaultSelection,
-        reasoning: defaultReasoning,
-        serviceTier: defaultServiceTier,
+        selection:
+          startPick === null
+            ? defaultSelection
+            : {
+                harnessId: startPick.harnessId,
+                modelSlug: startPick.model,
+                profileId: null,
+              },
+        ...(startPick === null || startPick.model.length === 0
+          ? { reasoning: defaultReasoning, serviceTier: defaultServiceTier }
+          : {
+              reasoning: startPick.reasoningEffort ?? "",
+              serviceTier: startPick.serviceTier ?? "",
+            }),
         ultracode: false,
       }),
     [
@@ -276,10 +325,11 @@ export function useComposerToolbarStore(
       defaultServiceTier,
       defaultSelection,
       resolvedSettingsSeed,
+      startPick,
     ],
   );
-  const [store] = useState(() =>
-    createComposerToolbarStore({
+  const [store] = useState(() => {
+    const created = createComposerToolbarStore({
       // Every surface this hook serves configures a turn about to launch, at
       // the model's own default effort when the sticky one does not apply.
       purpose: "run",
@@ -293,8 +343,18 @@ export function useComposerToolbarStore(
       chatLineCarriesAutoMode,
       ultracodeCarried,
       defaultsSignedOutAccount,
-    }),
-  );
+      traycerAccounts,
+    });
+    created.setState({ onModelPick: recordAccountLastPick });
+    return created;
+  });
+  const noteEdited = useStartPickAnswer({
+    store,
+    settingsSeedKey,
+    answer: catalog.startPick,
+    startPick,
+    setStartPick,
+  });
   // The store's `onSettingsChange` is ALWAYS this recording wrapper, even when
   // the surface passes `onSettingsChange: null` (fork dialogs / add-node), so
   // their edits still populate memory. It records ONLY when the resolved slug is
@@ -304,6 +364,7 @@ export function useComposerToolbarStore(
   // written. `record()` also self-guards an empty model.
   const recordingOnSettingsChange = useCallback(
     (settings: ChatRunSettings) => {
+      noteEdited();
       if (
         seedAccountId !== undefined &&
         (boundAccountPreferences()?.accountId ?? null) !== seedAccountId
@@ -333,7 +394,7 @@ export function useComposerToolbarStore(
           : settingsFromDerived(state),
       );
     },
-    [store, onSettingsChange, seedAccountId],
+    [store, onSettingsChange, seedAccountId, noteEdited],
   );
   useEffect(() => {
     store.getState().setOnSettingsChange(recordingOnSettingsChange);
@@ -398,9 +459,8 @@ export function useComposerToolbarStore(
   // Blanking the catalog on top of that is not a narrower subscription, it is
   // this composer throwing away its own resolved state: `selectedModel` goes
   // null, and with it the reasoning-effort and fast-mode chips (both derived
-  // from the model's advertised options) plus `supportedPermissionModes`. That
-  // was invisible while an inactive surface was also a hidden one, and became a
-  // visible defect with split panes, where the unfocused pane stays on screen.
+  // from the model's advertised options) plus `supportedPermissionModes`.
+  // An unfocused split pane can still be visible.
   const harnesses = harnessesQuery.data?.harnesses;
   const { models, modelsLoaded } = useShownToolbarModels({
     store,
@@ -445,7 +505,30 @@ export function useComposerToolbarStore(
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
   }, [paneVisible, pickDownloading, store, sandboxRunTarget, stagedSurfaceKey]);
+  // A sandbox started from here is paid by the chat's account. Only the
+  // composer on screen says which: retained drafts share the window's surface.
+  const ownTraycerAccount = useStore(store, ownTraycerProfileId);
+  useLayoutEffect(() => {
+    if (stagedSurfaceKey === null || !paneVisible) return;
+    useStagedSandboxStore
+      .getState()
+      .setChatAccount(
+        stagedSurfaceKey,
+        ownTraycerAccount === null
+          ? null
+          : accountForTraycerProfileId(ownTraycerAccount),
+      );
+  }, [ownTraycerAccount, paneVisible, stagedSurfaceKey]);
+  const moving = useMovingHost(hostId);
   useEffect(() => {
+    // A restart can empty both catalogs. Keep the same computer's shown
+    // model until its live catalog can take over again.
+    if (
+      registerAs === "landing" &&
+      moving &&
+      store.getState().catalog.hostId === hostId
+    )
+      return;
     store.getState().setCatalog({
       hostId,
       harnesses,
@@ -467,9 +550,11 @@ export function useComposerToolbarStore(
       ultracodeCarried,
       keepsUnavailablePick,
       defaultsSignedOutAccount,
+      traycerAccounts,
     });
   }, [
     store,
+    moving,
     hostId,
     harnesses,
     models,
@@ -488,6 +573,7 @@ export function useComposerToolbarStore(
     ultracodeCarried,
     keepsUnavailablePick,
     defaultsSignedOutAccount,
+    traycerAccounts,
     // The push re-derives a stage's model hold on its own when only this moved.
     sandboxRunTarget,
   ]);
@@ -543,6 +629,39 @@ export function useComposerToolbarStore(
   );
 
   return store;
+}
+
+function seedKeyWithPick(
+  settingsSeedKey: string,
+  startPick: RunPick | null,
+): string {
+  return startPick === null
+    ? settingsSeedKey
+    : JSON.stringify([settingsSeedKey, startPick]);
+}
+
+/**
+ * Keeps `startPick`, the pick in this box's seed, on the answer its surface
+ * read. A new seed key replaces the whole choice, so once the person has edited
+ * over this seed the pick no longer moves. Returns what notes that edit.
+ */
+function useStartPickAnswer(input: {
+  readonly store: ComposerToolbarStore;
+  readonly settingsSeedKey: string;
+  readonly answer: RunPick | null | undefined;
+  readonly startPick: RunPick | null;
+  readonly setStartPick: (pick: RunPick | null) => void;
+}): () => void {
+  const { store, settingsSeedKey, answer, startPick } = input;
+  const [editedSeedKey, setEditedSeedKey] = useState<string | null>(null);
+  const editPending = useStore(store, (s) => s.pendingSettingsEmit);
+  const edited = editPending || editedSeedKey === settingsSeedKey;
+  if (answer !== undefined && !edited && !jsonValuesEqual(answer, startPick))
+    input.setStartPick(answer);
+  return useCallback(
+    () => setEditedSeedKey(settingsSeedKey),
+    [settingsSeedKey],
+  );
 }
 
 function useNewConversationSeed(

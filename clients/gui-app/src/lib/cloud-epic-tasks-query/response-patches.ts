@@ -86,7 +86,7 @@ export function removeDeletedEpicsFromCloudTasksResponse(
   };
 }
 
-function isDeletedEpicTask(
+export function isDeletedEpicTask(
   task: ListTaskLight,
   deletedEpicIds: ReadonlySet<string>,
 ): boolean {

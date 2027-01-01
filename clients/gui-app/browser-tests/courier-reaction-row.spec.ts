@@ -1,21 +1,24 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { fixture } from "./support/fixtures.ts";
 import {
+  boxOf,
   capsuleOf,
   expectActionsShown,
   groupOf,
 } from "./support/courier-bubble-line.ts";
 
-function capsuleUrl(current: "thumbs-up" | "party"): string {
-  const currentParam = current === "party" ? "&current=party" : "";
-  return `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=1200${currentParam}`;
-}
-
 async function openCapsule(
   page: Page,
   current: "thumbs-up" | "party",
+  width: number,
+  position: "above" | "beside",
 ): Promise<void> {
-  await page.goto(capsuleUrl(current), { waitUntil: "commit" });
+  const currentParam = current === "party" ? "&current=party" : "";
+  const placement = position === "beside" ? "&messageButtons=beside" : "";
+  await page.goto(
+    `${fixture("courier-bubble-line-room")}?scene=capsule&react=1&width=${String(width)}${currentParam}${placement}`,
+    { waitUntil: "commit" },
+  );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
@@ -29,7 +32,7 @@ async function openReactRow(
     readonly current: "thumbs-up" | "party";
   },
 ): Promise<Locator> {
-  await openCapsule(page, options.current);
+  await openCapsule(page, options.current, 1200, "above");
   const react = page
     .getByRole("button", { name: "React", exact: true })
     .nth(options.index);
@@ -72,6 +75,7 @@ async function actionPillGeometry(pill: Locator) {
       top: line.top,
       right: line.right,
       bottom: line.bottom,
+      edgeOffset: line.bottom - message.top,
       gap: line.left - message.right,
       topOffset: line.top - message.top,
     };
@@ -87,116 +91,137 @@ test.describe("desktop reaction row", () => {
     deviceScaleFactor: 1,
   });
 
-  test("keeps the reaction row in the list at its top without moving messages, picks once, and returns focus", async ({
-    page,
-  }) => {
-    await openCapsule(page, "thumbs-up");
-    const react = page
-      .getByRole("button", { name: "React", exact: true })
-      .first();
-    await expect(react).toBeVisible();
-    await page
-      .getByText("I traced the missing rows to the nightly export.")
-      .hover();
-    const actionPill = capsuleOf(groupOf(page, "I traced the missing rows"));
-    await expectActionsShown(actionPill);
-    const before = await rowAndScrollGeometry(page);
-    const beforePill = await actionPillGeometry(actionPill);
-    expect(beforePill.gap).toBeCloseTo(6, 0);
-    expect(beforePill.topOffset).toBeCloseTo(7, 0);
-    const triggerBox = await react.boundingBox();
-    if (triggerBox === null) throw new Error("React has no box");
-    await page.mouse.click(
-      triggerBox.x + triggerBox.width / 2,
-      triggerBox.y + triggerBox.height / 2,
-    );
-    const row = page.getByTestId("courier-reaction-row");
-    await expect(row).toBeVisible();
-    await expectActionsShown(
-      capsuleOf(groupOf(page, "I traced the missing rows")),
-    );
-    await row.evaluate(async (element) => {
-      await Promise.all(
-        element.getAnimations().map((animation) => animation.finished),
+  for (const position of ["above", "beside"] as const) {
+    test(`buttons ${position}: the picker stays inside the list, picks once and returns focus without moving messages`, async ({
+      page,
+    }) => {
+      await openCapsule(
+        page,
+        "thumbs-up",
+        position === "above" ? 720 : 1200,
+        position,
       );
-      await new Promise<void>((resolve) =>
-        requestAnimationFrame(() => resolve()),
+      const react = page
+        .getByRole("button", { name: "React", exact: true })
+        .first();
+      await expect(react).toBeVisible();
+      await page
+        .getByText("I traced the missing rows to the nightly export.")
+        .hover();
+      const actionPill = capsuleOf(groupOf(page, "I traced the missing rows"));
+      await expectActionsShown(actionPill);
+      const before = await rowAndScrollGeometry(page);
+      const beforePill = await actionPillGeometry(actionPill);
+      if (position === "above") {
+        expect(Math.abs(beforePill.edgeOffset - 13)).toBeLessThanOrEqual(1);
+      } else {
+        expect(beforePill.gap).toBeCloseTo(6, 0);
+        expect(beforePill.topOffset).toBeCloseTo(7, 0);
+      }
+      const triggerBox = await react.boundingBox();
+      if (triggerBox === null) throw new Error("React has no box");
+      await page.mouse.click(
+        triggerBox.x + triggerBox.width / 2,
+        triggerBox.y + triggerBox.height / 2,
       );
+      const row = page.getByTestId("courier-reaction-row");
+      await expect(row).toBeVisible();
+      await expectActionsShown(
+        capsuleOf(groupOf(page, "I traced the missing rows")),
+      );
+      await row.evaluate(async (element) => {
+        await Promise.all(
+          element.getAnimations().map((animation) => animation.finished),
+        );
+        await new Promise<void>((resolve) =>
+          requestAnimationFrame(() => resolve()),
+        );
+      });
+      const geometry = await page.evaluate(() => {
+        const required = (selector: string): Element => {
+          const element = document.querySelector(selector);
+          if (element === null) throw new Error(`missing ${selector}`);
+          return element;
+        };
+        const picker = required(
+          '[data-testid="courier-reaction-row"]',
+        ).getBoundingClientRect();
+        const trigger = required(
+          "[data-courier-react-trigger]",
+        ).getBoundingClientRect();
+        const listRect = required(
+          '[data-testid="chat-messages-scroll"]',
+        ).getBoundingClientRect();
+        return {
+          picker: {
+            left: picker.left,
+            right: picker.right,
+            top: picker.top,
+            bottom: picker.bottom,
+          },
+          trigger: {
+            left: trigger.left,
+            right: trigger.right,
+            top: trigger.top,
+            bottom: trigger.bottom,
+          },
+          list: {
+            left: listRect.left,
+            right: listRect.right,
+            top: listRect.top,
+            bottom: listRect.bottom,
+          },
+        };
+      });
+      expect(
+        Math.abs(
+          (geometry.picker.left + geometry.picker.right) / 2 -
+            (geometry.trigger.left + geometry.trigger.right) / 2,
+        ),
+      ).toBeLessThanOrEqual(2);
+      if (position === "above") {
+        expect(
+          Math.abs(geometry.picker.top - geometry.trigger.bottom - 7),
+        ).toBeLessThanOrEqual(1);
+      } else {
+        expect(geometry.picker.bottom).toBeLessThanOrEqual(
+          geometry.trigger.top + 1,
+        );
+      }
+      expect(geometry.picker.top).toBeGreaterThanOrEqual(geometry.list.top);
+      expect(geometry.picker.left).toBeGreaterThanOrEqual(
+        geometry.list.left + 8,
+      );
+      expect(geometry.picker.right).toBeLessThanOrEqual(
+        geometry.list.right - 8,
+      );
+      const afterOpen = await rowAndScrollGeometry(page);
+      expect(afterOpen).toEqual(before);
+      expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
+      await page.keyboard.press("Escape");
+      await expect(row).toHaveCount(0);
+      await expect(react).toBeFocused();
+      expect(await rowAndScrollGeometry(page)).toEqual(before);
+      expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
+      await page.keyboard.press("Enter");
+      await expect(row).toBeVisible();
+      expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
+      await row.getByRole("button", { name: "Eyes" }).click();
+      await expect(row).toHaveCount(0);
+      await expect(react).toBeFocused();
+      await expect(page.getByRole("tooltip")).toHaveCount(0);
+      expect(
+        await page.evaluate(() =>
+          window.__courierBubbleLineRoom?.reactions().at(-1),
+        ),
+      ).toMatchObject({ emoji: "👀" });
     });
-    const geometry = await page.evaluate(() => {
-      const required = (selector: string): Element => {
-        const element = document.querySelector(selector);
-        if (element === null) throw new Error(`missing ${selector}`);
-        return element;
-      };
-      const picker = required(
-        '[data-testid="courier-reaction-row"]',
-      ).getBoundingClientRect();
-      const trigger = required(
-        "[data-courier-react-trigger]",
-      ).getBoundingClientRect();
-      const listRect = required(
-        '[data-testid="chat-messages-scroll"]',
-      ).getBoundingClientRect();
-      return {
-        picker: {
-          left: picker.left,
-          right: picker.right,
-          top: picker.top,
-          bottom: picker.bottom,
-        },
-        trigger: {
-          left: trigger.left,
-          right: trigger.right,
-          top: trigger.top,
-          bottom: trigger.bottom,
-        },
-        list: {
-          left: listRect.left,
-          right: listRect.right,
-          top: listRect.top,
-          bottom: listRect.bottom,
-        },
-      };
-    });
-    expect(
-      Math.abs(
-        (geometry.picker.left + geometry.picker.right) / 2 -
-          (geometry.trigger.left + geometry.trigger.right) / 2,
-      ),
-    ).toBeLessThanOrEqual(2);
-    expect(geometry.picker.bottom).toBeLessThanOrEqual(
-      geometry.trigger.top + 1,
-    );
-    expect(geometry.picker.top).toBeGreaterThanOrEqual(geometry.list.top);
-    expect(geometry.picker.left).toBeGreaterThanOrEqual(geometry.list.left + 8);
-    expect(geometry.picker.right).toBeLessThanOrEqual(geometry.list.right - 8);
-    const afterOpen = await rowAndScrollGeometry(page);
-    expect(afterOpen).toEqual(before);
-    expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
-    await page.keyboard.press("Escape");
-    await expect(row).toHaveCount(0);
-    await expect(react).toBeFocused();
-    expect(await rowAndScrollGeometry(page)).toEqual(before);
-    expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
-    await page.keyboard.press("Enter");
-    await expect(row).toBeVisible();
-    expect(await actionPillGeometry(actionPill)).toEqual(beforePill);
-    await row.getByRole("button", { name: "Eyes" }).click();
-    await expect(row).toHaveCount(0);
-    await expect(react).toBeFocused();
-    await expect(page.getByRole("tooltip")).toHaveCount(0);
-    expect(
-      await page.evaluate(() =>
-        window.__courierBubbleLineRoom?.reactions().at(-1),
-      ),
-    ).toMatchObject({ emoji: "👀" });
-  });
+  }
 
   test("the current reaction key removes it and Escape returns focus", async ({
     page,
   }) => {
-    await openCapsule(page, "thumbs-up");
+    await openCapsule(page, "thumbs-up", 1200, "above");
     const trigger = page
       .getByRole("button", { name: "React", exact: true })
       .nth(1);
@@ -247,7 +272,7 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("React opens the row on its current key and arrows, Home, and End move focus", async ({
     page,
   }) => {
-    await openCapsule(page, "party");
+    await openCapsule(page, "party", 1200, "above");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .nth(1);
@@ -313,7 +338,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
-    await openCapsule(page, "thumbs-up");
+    await openCapsule(page, "thumbs-up", 1200, "above");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -377,7 +402,7 @@ test.describe("reaction row keyboard and dismissal", () => {
   test("Tab and Shift+Tab leave the row in the React button's capsule order", async ({
     page,
   }) => {
-    await openCapsule(page, "thumbs-up");
+    await openCapsule(page, "thumbs-up", 1200, "above");
     const group = groupOf(page, "I traced the missing rows");
     const react = group.getByRole("button", { name: "React", exact: true });
     await group.getByText("I traced the missing rows").hover();
@@ -476,6 +501,90 @@ test.describe("reaction row keyboard and dismissal", () => {
     expect(hit).toBe("👀");
   });
 
+  for (const width of [239, 260, 340, 420]) {
+    test(`all six reaction keys fit and stay clickable in a ${String(width)}px pane`, async ({
+      page,
+    }) => {
+      const largeText = width <= 260;
+      if (largeText) {
+        await page.addInitScript(() => {
+          document.addEventListener(
+            "DOMContentLoaded",
+            () => {
+              document.documentElement.style.fontSize = "20px";
+            },
+            { once: true },
+          );
+        });
+      }
+      await openCapsule(page, "thumbs-up", width, "above");
+      if (largeText) {
+        await expect(page.locator("html")).toHaveCSS("font-size", "20px");
+      }
+      const list = page.getByTestId("chat-messages-scroll");
+      const text = largeText ? "All green." : "I traced the missing rows";
+      const group = groupOf(page, text);
+      await list.hover();
+      if (largeText) {
+        await page.mouse.wheel(0, -400);
+        await expect(group).toBeInViewport({ ratio: 1 });
+      } else {
+        await page.mouse.wheel(0, -2000);
+        await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBe(0);
+      }
+      const capsule = capsuleOf(group);
+      // The date and the actions can both reach a narrow paragraph.
+      await group
+        .locator("[data-courier-bubble]")
+        .hover({ position: { x: 8, y: largeText ? 54 : 24 } });
+      await expectActionsShown(capsule);
+      await capsule.getByRole("button", { name: "React", exact: true }).click();
+      const row = page.getByTestId("courier-reaction-row");
+      await expect(row).toBeVisible();
+      await expectActionsShown(capsule);
+      await row.evaluate(async (el) => {
+        await Promise.all(el.getAnimations().map((a) => a.finished));
+      });
+      const listBox = await boxOf(list);
+      const rowBox = await boxOf(row);
+      expect(rowBox.left).toBeGreaterThanOrEqual(listBox.left + 8);
+      expect(rowBox.right).toBeLessThanOrEqual(listBox.right - 8);
+      const keys = row.getByTestId("courier-reaction-choice");
+      await expect(keys).toHaveCount(6);
+      const boxes = await keys.evaluateAll((buttons) =>
+        buttons.map((button) => {
+          const { left, right, top, width, height } =
+            button.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            left + width / 2,
+            top + height / 2,
+          );
+          return {
+            left,
+            right,
+            width,
+            emoji: hit
+              ?.closest("[data-courier-reaction-choice]")
+              ?.getAttribute("data-courier-reaction-choice"),
+          };
+        }),
+      );
+      for (const box of boxes) {
+        expect(box.left).toBeGreaterThanOrEqual(listBox.left + 8);
+        expect(box.right).toBeLessThanOrEqual(listBox.right - 8);
+        expect(Math.abs(box.width - boxes[0].width)).toBeLessThanOrEqual(0.5);
+      }
+      expect(boxes.map((box) => box.emoji)).toEqual([
+        "👍",
+        "👀",
+        "✅",
+        "🎉",
+        "❤️",
+        "😄",
+      ]);
+    });
+  }
+
   test("the reaction row remains visible in light and dark themes", async ({
     page,
   }) => {
@@ -494,7 +603,7 @@ test.describe("reaction row keyboard and dismissal", () => {
   });
 
   test("a second activation on React closes the row", async ({ page }) => {
-    await openCapsule(page, "thumbs-up");
+    await openCapsule(page, "thumbs-up", 1200, "above");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -518,7 +627,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
-    await openCapsule(page, "thumbs-up");
+    await openCapsule(page, "thumbs-up", 1200, "above");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();
@@ -559,7 +668,7 @@ test.describe("reaction row keyboard and dismissal", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 380 });
-    await openCapsule(page, "thumbs-up");
+    await openCapsule(page, "thumbs-up", 1200, "above");
     const react = page
       .getByRole("button", { name: "React", exact: true })
       .first();

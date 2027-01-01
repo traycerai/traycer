@@ -65,6 +65,7 @@ import {
 } from "@/stores/epics/pr-presence-store";
 import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selection-store";
 import { SidebarProvider } from "@/components/ui/sidebar";
+import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
 import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useSidebarRailWidthStore } from "@/stores/epics/sidebar-rail-width-store";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -254,12 +255,8 @@ vi.mock("@/lib/epic-selectors", async (importOriginal) => ({
   useEpicShown: () => true,
 }));
 
-// The rail and panel hosts read PR presence under the CANVAS host - the Epic
-// session's - which is the key `pr-panel-body.tsx` records it under. This
-// suite used to seed the app-wide read instead; after the readers were
-// re-pointed that mock would have been stranded (installed, never read) and
-// the PR rail item would have silently vanished from every assertion below,
-// which is exactly the producer/consumer split the re-point fixed.
+// The rail and panel must use the canvas host key that pr-panel-body.tsx
+// uses to record PR presence.
 const canvasHostState = vi.hoisted(() => ({ id: "epic-sidebar-host" }));
 vi.mock("@/components/epic-canvas/hooks/use-canvas-host-id", () => ({
   useCanvasHostId: () => canvasHostState.id,
@@ -742,10 +739,7 @@ describe("<EpicLeftPanelRail />", () => {
   });
 
   it("collapses the column when only a member that is NOT displayed is collapsed", () => {
-    // Bots is displayed and open; Artifacts, collapsed, is a choice the
-    // column already shows. The click used to re-open Artifacts (and make it
-    // active) instead, one collapsed section per click, so the column
-    // collapsed only once none was left.
+    // Bots is displayed. Only the hidden Artifacts section is collapsed.
     useLeftPanelStore.getState().togglePanelSectionCollapsed("artifacts");
     render(
       <EpicLeftPanelRail
@@ -812,10 +806,8 @@ describe("<EpicLeftPanelRail />", () => {
   });
 
   it("collapses on a click of the LIT icon, even when the active panel is hidden (R5R-09)", () => {
-    // The rail lights whatever the body fell back to, so the click handler has
-    // to compare against THAT and not against `activePanelId`. It used to take
-    // the "switch panels" branch here, so the first click did nothing visible
-    // and only the second collapsed the column.
+    // Compare the lit icon against the displayed fallback when the stored
+    // active panel is hidden.
     useLeftPanelStore.getState().setActivePanelId(TAB_ID, "sharing");
     act(() => {
       setRailVisibilityOverride("sharing", false);
@@ -993,9 +985,7 @@ describe("<EpicLeftPanelRail />", () => {
   });
 
   it("suppresses every rail tooltip while any drag is in flight, not just the source's own", () => {
-    // Real timers: closing a HoverCard unmounts its content on a real
-    // `setTimeout` once its (possibly zero-length) exit transition ends, so
-    // the suppressed tooltip below needs one flushed to leave the DOM.
+    // Flush the HoverCard exit timer to unmount even a zero-duration tooltip.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       render(
@@ -1010,10 +1000,7 @@ describe("<EpicLeftPanelRail />", () => {
       fireEvent.focus(terminalsButton);
       expect(screen.getByRole("tooltip")).toBeTruthy();
 
-      // "sharing" is the drag source, not "terminals" - which stays focused
-      // throughout. The fix disables every rail tooltip for the duration of
-      // ANY drag, not only the source icon's, so this already-open tooltip
-      // is suppressed too.
+      // Drag Sharing while Terminals still has focus and an open tooltip.
       act(() => {
         useEpicDndStore.getState().canvasDragStarted(
           {
@@ -1394,12 +1381,16 @@ describe("<EpicLeftPanelRail />", () => {
     });
   });
 
-  describe("canvas-host Pull Requests availability", () => {
+  describe("live and loading panel availability", () => {
     function renderLiveHost(): void {
       render(
-        <SidebarProvider>
-          <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
-        </SidebarProvider>,
+        <SnapshotLoadingProvider
+          value={{ snapshotLoaded: true, snapshotFetchError: null }}
+        >
+          <SidebarProvider>
+            <EpicLeftPanelHost epicId={EPIC_ID} tabId={TAB_ID} />
+          </SidebarProvider>
+        </SnapshotLoadingProvider>,
       );
     }
 
@@ -1420,6 +1411,62 @@ describe("<EpicLeftPanelRail />", () => {
         />,
       );
     }
+
+    it.each([
+      { unserved: "no-access" as const, loading: false },
+      { unserved: "not-found" as const, loading: false },
+      { unserved: "looking" as const, loading: true },
+    ])(
+      "draws loading bars with no session for a $unserved task: $loading",
+      ({ unserved, loading }) => {
+        render(
+          <EpicSessionPresentationContext.Provider
+            value={{
+              kind: "failed",
+              targetHostId: null,
+              originalHostId: null,
+              unserved,
+              retry: () => undefined,
+              openOnOriginalHost: () => undefined,
+            }}
+          >
+            <SidebarProvider>
+              <EpicLeftPanelLoadingHost epicId={EPIC_ID} tabId={TAB_ID} />
+            </SidebarProvider>
+          </EpicSessionPresentationContext.Provider>,
+        );
+
+        expect(
+          screen.getByTestId("epic-sidebar").querySelector("[aria-busy]") !==
+            null,
+        ).toBe(loading);
+      },
+    );
+
+    it.each([
+      ["live", renderLiveHost],
+      ["loading", renderLoadingHost],
+    ] as const)(
+      "hides the empty %s assistant sidebar until a panel returns",
+      (_state, renderHost) => {
+        assistant.task = true;
+        for (const id of [
+          "artifacts",
+          "terminals",
+          "browsers",
+          "comments",
+        ] as const) {
+          setRailVisibilityOverride(id, false);
+        }
+        renderHost();
+        expect(screen.queryByTestId("epic-sidebar")).toBeNull();
+
+        act(() => setRailVisibilityOverride("artifacts", true));
+        expect(
+          screen.getByTestId("epic-sidebar").getAttribute("data-left-panel-id"),
+        ).toBe("artifacts");
+      },
+    );
 
     it("reads presence under the canvas host for live, loading and rail availability", () => {
       canvasHostState.id = OTHER_HOST_ID;
@@ -1973,7 +2020,6 @@ describe("a stacked pair vs a lone panel in the body", () => {
 
     expect(sectionIds()).toEqual(["terminals", "browsers"]);
     expect(screen.getByTestId("split-resize-handle")).not.toBeNull();
-    // Each section keeps its own fold control.
     expect(
       screen.getByRole("button", { name: "Collapse Terminals" }),
     ).not.toBeNull();
@@ -1982,7 +2028,6 @@ describe("a stacked pair vs a lone panel in the body", () => {
     ).not.toBeNull();
 
     cleanup();
-    // With the stack removed, the section still has its own fold control.
     act(() => {
       applyRail(
         unstackRail(
@@ -2054,7 +2099,6 @@ describe("a stacked pair vs a lone panel in the body", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Collapse Browsers" }));
 
-    // Both sections remain; the folded one draws only its header.
     expect(sectionIds()).toEqual(["terminals", "browsers"]);
     expect(
       screen.getByTestId("epic-left-panel-section-browsers").className,
@@ -2203,7 +2247,6 @@ describe("a stacked pair vs a lone panel in the body", () => {
       renderHost();
 
       expect(sectionIds()).toEqual(["terminals", "browsers"]);
-      // Both saved folds remain effective after the open member leaves.
       const flexNone = ["terminals", "browsers"].filter((panelId) =>
         screen
           .getByTestId(`epic-left-panel-section-${panelId}`)
@@ -2264,7 +2307,6 @@ describe("a stacked pair vs a lone panel in the body", () => {
       position: "combine",
     };
 
-    // A join joining the stack draws "join".
     act(() => {
       setRailDragState(dragSource, combineOnTop);
     });
@@ -2275,7 +2317,6 @@ describe("a stacked pair vs a lone panel in the body", () => {
         ?.getAttribute("data-body-drop-cue"),
     ).toBe("join");
 
-    // A preview aimed at some other panel draws nothing.
     act(() => {
       setRailDragState(dragSource, {
         kind: "left-panel-rail",

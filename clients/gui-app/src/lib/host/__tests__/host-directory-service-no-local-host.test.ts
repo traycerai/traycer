@@ -119,15 +119,6 @@ describe("HostDirectoryService with hasLocalHost: false and a persisted local ho
     expect(directory.getLocalHostId()).toBeNull();
   });
 
-  // No standalone "getLocalEntry() returns null" test: `makeHost(false,
-  // null)` never delivers a snapshot, and `localEntry` starts life `null` and
-  // is only ever assigned inside the snapshot handler
-  // (`host-directory-service.ts:424`), so that check would hold trivially
-  // even with every `hasLocalHost` gate reverted. The test below is the real
-  // proof — it pushes a snapshot that WOULD populate `localEntry` and asserts
-  // the gate still yields null; reverting `host-directory-service.ts:424` to
-  // an unconditional `toLocalEntry(snapshot)` turns it red.
-
   it("publishes the registry's twin of the persisted id under its REGISTRY (remote) kind, not rewritten into a booting-local placeholder", async () => {
     window.localStorage.setItem(
       LAST_LOCAL_HOST_ID_STORAGE_KEY,
@@ -161,6 +152,7 @@ describe("HostDirectoryService with hasLocalHost: false and a persisted local ho
     expect(published).toEqual(registryTwinOfPersistedId);
   });
 
+  // localEntry starts null. Use a snapshot that would populate it.
   it("a non-null onLocalHostChange snapshot creates no local entry and adopts nothing", async () => {
     window.localStorage.setItem(
       LAST_LOCAL_HOST_ID_STORAGE_KEY,
@@ -269,12 +261,8 @@ describe("HostDirectoryService - emit-count parity across hasLocalHost", () => {
   });
 });
 
-/**
- * The control arm: identical persisted-id setup, but `hasLocalHost: true` -
- * today's existing behavior must be unchanged. Paired with the suite above so
- * a regression in either direction (the `false` arm wrongly adopting, or this
- * `true` arm silently losing its seeding/adoption/migration) is caught.
- */
+// Repeat the persisted-id setup with a local host to catch lost seeding,
+// adoption or migration.
 describe("HostDirectoryService with hasLocalHost: true and a persisted local host id (control)", () => {
   it("calls the local-host id seeder", async () => {
     window.localStorage.setItem(

@@ -36,12 +36,9 @@ export {
   hasBorrowableRemoteSession,
   tryAcquireReadyRemoteSession,
   type BorrowedRemoteSession,
-  // Part of the public surface since the borrower hands it back on
-  // `BorrowedRemoteSession.identity` - a consumer that stamps an observation
-  // with which connection answered needs to be able to name the type.
+  // Expose the identity so borrowers can check which session they got.
   type RemoteSessionIdentity,
-  // `acquireRemoteSession` is exported above and requires a policy, so the
-  // policy type is part of the same public surface.
+  // Callers need the policy type for acquireRemoteSession.
   type RemoteSessionAcquirePolicy,
   remoteSessionCacheKey,
   retireAllRemoteSessions,

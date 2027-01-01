@@ -74,7 +74,6 @@ export function pendingRemovalSummary(
   return `${label} · waiting for ${host === undefined ? UNNAMED_HOST : nameOf(host)}`;
 }
 
-/** How far a removal has got, counted in hosts. */
 function hostsRemovedLine(removal: ListedSecretRemoval): string {
   const { removed } = removalHostCounts(removal);
   return removed === 1

@@ -19,10 +19,6 @@ import {
 
 /**
  * Every live registration of one region, in registration order.
- *
- * Read off the store's own map rather than through a helper exported only for
- * this: the map IS the public shape (`preferredRegionInstance` takes it), and
- * a second accessor with no production caller was dead weight.
  */
 function instancesOf(
   regionId: RegionInstance["regionId"],
@@ -433,9 +429,7 @@ describe("toggleRow also selects, for a region row's own disclosure (item toggle
 });
 
 describe("instances", () => {
-  // A live session has one visible scene, so the overlays follow the first
-  // registration and the map is the only thing that decides which that is
-  // (L-87 deleted the second tile the old pin existed to choose between).
+  // With no pointed or visible instance, use registration order.
   it("points the overlays at the first registration and drops with it", () => {
     session();
     const first = instance({ regionId: "minimap", instanceId: "tile-a" });
@@ -577,14 +571,7 @@ describe("session-scoped fields", () => {
   });
 });
 
-/**
- * `dirty` is the only thing Discard is gated on, and until this landed it had
- * no test anywhere - a boolean five call sites had to keep in step, whose
- * failure mode is a permanently disabled or permanently enabled button and
- * nothing red to say so. It is now derived by the session's one
- * layout-store watcher, so these five cases are five inputs to one mechanism
- * rather than five copies of it.
- */
+// The layout watcher derives dirty, the sole condition for enabling Discard.
 describe("whether there is anything to discard", () => {
   function hideTheMic(): void {
     editorState().recordGesture(() => {
@@ -622,10 +609,8 @@ describe("whether there is anything to discard", () => {
   });
 
   it("stays false when a write the editor did not make rebases the entry", () => {
-    // The path with no other observer: the rebase moves what Discard would
-    // restore TO, so another window's change is not something this session has
-    // to discard. A rebase that forgot to re-answer this left the button lit
-    // over a layout identical to the one it would restore.
+    // Rebasing changes what Discard restores. Another window's edit alone
+    // must leave Discard disabled.
     session();
 
     useLayoutStore

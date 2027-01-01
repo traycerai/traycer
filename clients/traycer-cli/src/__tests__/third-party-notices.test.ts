@@ -213,6 +213,55 @@ function cliCopy(): string {
 }
 
 describe.skipIf(process.platform === "win32")("the npm package", () => {
+  it("tags errors and transactions with the packaged version and ignores the shell release", () => {
+    const cwd = cliCopy();
+    const version = "1.2.3-rc.4";
+    execFileSync(process.execPath, ["scripts/build-cli-npm.cjs"], {
+      cwd,
+      stdio: "pipe",
+      env: {
+        ...process.env,
+        TRAYCER_CLI_VERSION: version,
+        TRAYCER_CLI_SENTRY_DSN: "http://public@127.0.0.1:1/1",
+      },
+    });
+
+    // Loading the built bin without a CLI argv starts its real client without
+    // parsing a command. Capture the final envelopes before any HTTP request.
+    const probe = `
+      require("./dist-npm/traycer");
+      const sdk = require("@sentry/node");
+      const client = sdk.getClient();
+      const reports = {};
+      client.getTransport().send = async ([, items]) => {
+        for (const [{ type }, payload] of items) {
+          if (type === "event" || type === "transaction") {
+            reports[type] = { version: payload.tags?.cli_version, release: payload.release };
+          }
+        }
+        return { statusCode: 200 };
+      };
+      sdk.captureException(new Error("test error"));
+      sdk.captureEvent({type: "transaction", transaction: "test", start_timestamp: 1, timestamp: 2, spans: []});
+      sdk.close(3000).then(() => console.log(JSON.stringify(reports)));
+    `;
+    const output = execFileSync(process.execPath, ["-e", probe], {
+      cwd,
+      encoding: "utf8",
+      stdio: "pipe",
+      env: {
+        ...process.env,
+        TRAYCER_SANDBOX: "0",
+        TRAYCER_CLI_VERSION: "9.9.9",
+        SENTRY_RELEASE: "ambient-release",
+      },
+    });
+    expect(JSON.parse(output)).toEqual({
+      event: { version },
+      transaction: { version },
+    });
+  }, 60000);
+
   it("publishes the bundle with the notices of the code it inlines", async () => {
     const worktreeDist = join(PROJECT_DIR, "dist-npm");
     const before = snapshot(worktreeDist);

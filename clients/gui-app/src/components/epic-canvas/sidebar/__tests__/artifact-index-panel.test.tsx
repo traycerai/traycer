@@ -1,3 +1,4 @@
+import { NO_INDEX_WRITES } from "@/stores/epics/artifact-index/index-write-overlay";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   act,
@@ -440,6 +441,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -460,8 +462,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
       });
@@ -546,6 +546,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -566,8 +567,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
         lane.upsert([entryOf("another", {})]);
@@ -651,6 +650,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -671,8 +671,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
         lane.upsert([entryOf("another", {})]);
@@ -761,11 +759,10 @@ describe("the lane-backed artifact panel", () => {
       fireEvent.click(screen.getByTestId("probe-enter"));
       fireEvent.click(screen.getByTestId("probe-root-only"));
 
-      // The move draws the row under the holder; then the root level's range
-      // goes stale, while the pin and the destination stay current.
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -786,8 +783,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
       });
@@ -888,6 +883,7 @@ describe("the lane-backed artifact panel", () => {
       act(() => {
         handle.store.setState({
           indexWrites: {
+            ...NO_INDEX_WRITES,
             overlay: new Map([
               [
                 "move-mover",
@@ -908,8 +904,6 @@ describe("the lane-backed artifact panel", () => {
               ],
             ]),
             pinnedRows: new Map([["mover", pin]]),
-            confirmed: new Map(),
-            childDeltas: new Map(),
           },
         });
       });
@@ -1189,8 +1183,9 @@ function PublishedSidebar(props: {
   readonly handle: OpenedStoreForTest;
   readonly session: ArtifactIndexSession;
 }): ReactNode {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <EpicSessionContext value={props.handle}>
         <ArtifactIndexSelectionProvider session={props.session} tabId={TAB}>
           <ArtifactIndexTreePanelBody epicId={EPIC} tabId={TAB} />

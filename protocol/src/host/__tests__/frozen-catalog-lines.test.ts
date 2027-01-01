@@ -103,36 +103,25 @@ const LIVE_FROZEN_EXPORTS = {
   "agent.gui.listHarnesses@4.0": listGuiHarnessesResponseSchemaV40,
   "agent.gui.listHarnesses@5.0": listGuiHarnessesResponseSchemaV50,
   "agent.gui.listHarnesses@6.0": listGuiHarnessesResponseSchemaV60,
-  // v7.0 froze when v7.1 opened for the auth-aware enablement row fields.
-  // Until then the 2.1-6.0 rows above pinned only the id over a LIVE body, so
-  // they were half-frozen; they now share the hand-frozen
-  // `guiHarnessOptionBaseShapeV70` and dump exactly as they did before.
+  // Versions 2.1–6.0 share the hand-frozen guiHarnessOptionBaseShapeV70.
+  // Pinning just the id would let the rest of the row grow.
   "agent.gui.listHarnesses@7.0": listGuiHarnessesResponseSchemaV70,
   // 7.1 froze when 8.0 opened for Reasonix - a released 7.0 forbids ANY minor
   // of major 7 from growing the id enum (`versioned-rpc.ts` refuses it), so
   // 7.1 could not absorb the id even though no tag has shipped 7.1 itself.
   "agent.gui.listHarnesses@7.1": listGuiHarnessesResponseSchemaV71,
-  // Two freezes, one line apart. 8.0 froze when 9.0 opened for Antigravity
-  // (`cli-v1.3.0` shipped 8.0 at the twenty-id row); 9.0 then froze when 9.1
-  // opened for the `auto` permission mode and the `nativeAutoJudge` row field.
-  // Both give the same response as when they were head - each names its frozen
-  // schema now and its dump is unchanged, so neither row was regenerated.
+  // cli-v1.3.0 shipped 8.0 with twenty ids.
   "agent.gui.listHarnesses@8.0": listGuiHarnessesResponseSchemaV80,
   "agent.gui.listHarnesses@9.0": listGuiHarnessesResponseSchemaV90,
-  // 9.1 froze at the pre-`judgeDefaultModel` row when 9.2 opened, exactly as
-  // 9.0 froze when 9.1 opened - its dump did not change from its freeze.
+  // 9.1 excludes judgeDefaultModel.
   "agent.gui.listHarnesses@9.1": listGuiHarnessesResponseSchemaV91,
-  // 9.2 froze when `commandcode` opened 10.0 (`1.5.0` shipped 9.2); its dump
-  // did not change by the freeze.
+  // 1.5.0 shipped 9.2.
   "agent.gui.listHarnesses@9.2": listGuiHarnessesResponseSchemaV92,
-  // 10.0 froze when the sandbox credential keys opened 10.1 (`host-v1.5.1`
-  // shipped 10.0); its dump did not change by the freeze.
+  // host-v1.5.1 shipped 10.0.
   "agent.gui.listHarnesses@10.0": listGuiHarnessesResponseSchemaV100,
-  // 10.1 froze when `canJudge` opened 10.2; its dump did not change by the
-  // freeze.
   "agent.gui.listHarnesses@10.1": listGuiHarnessesResponseSchemaV101,
-  // The head line: it names the LIVE schema, so the next attempt to grow the
-  // row fails here first.
+  // Keep live response aliases keyed to the version introducing that
+  // shape. providers.usePackVersion 1.2 shares the 1.1 response.
   "agent.gui.listHarnesses@10.2": listGuiHarnessesResponseSchema,
   "agent.list@1.0": listAgentsResponseSchemaV10,
   "agent.list@2.0": listAgentsResponseSchemaV20,
@@ -140,45 +129,25 @@ const LIVE_FROZEN_EXPORTS = {
   "agent.list@4.0": listAgentsResponseSchemaV40,
   "agent.list@5.0": listAgentsResponseSchemaV50,
   "agent.list@6.0": listAgentsResponseSchemaV60,
-  // v7.0 froze when the v1.2.0 tags shipped it. Until then it pointed at the
-  // live schema and `agent.list` had NO head-line row here at all, so nothing
-  // local could have caught the growth - only the tag-based gate.
+  // The v1.2.0 tags shipped 7.0.
   "agent.list@7.0": listAgentsResponseSchemaV70,
-  // This row was the head line, pinned so the next growth attempt fails here
-  // first - keyed at the head VERSION. It read `agent.list@8.0` while major 8
-  // was head and was not re-keyed when major 9 opened against live, so it
-  // pinned the MAJOR-9 head under a major-8 name until the row was re-keyed.
-  //
-  // `@9.0` is the shape this row held until the session facet landed. Major 9
-  // was UNRELEASED then (`host-v1.3.0` registers `agent.list` 1.0 through 8.0
-  // and no 9), so by the release-status rule spelled out on `providers.list@8.0`
-  // below, growing it regenerated rather than froze - and the pre-facet
-  // bytes are kept anyway, under the reserved `V90` name the head-contract
-  // rule forced out when `@9.1` took the canonical alias. Nothing leaves the
-  // fixture; the rows are simply named what they are.
+  // host-v1.3.0 registered only 1.0–8.0. Preserve the pre-session bytes
+  // under reserved V90 even though major 9 was unreleased when the session
+  // facet landed. The canonical alias belongs to the head.
   "agent.list@9.0": listAgentsResponseSchemaV90,
   // 9.1 froze when 9.2 opened to put `archived` on the row. It is RELEASED
   // (`host-v1.4.2` registers `agent.list@9.1`), so it names its own frozen
   // schema and must not regenerate.
   "agent.list@9.1": listAgentsResponseSchemaV91,
-  // 9.2 froze when `commandcode` opened 10.0 (`1.5.0` shipped 9.1); its dump
-  // did not change by the freeze.
+  // 1.5.0 shipped 9.1. Keep the 9.2 pre-commandcode shape.
   "agent.list@9.2": listAgentsResponseSchemaV92,
   // 10.0 froze when 10.1 opened to put the run tuple on the row. It is
   // RELEASED (`host-v1.5.1` registers `agent.list@10.0`), so it names its own
   // frozen schema and must not regenerate.
   "agent.list@10.0": listAgentsResponseSchemaV100,
-  // 10.1 froze when 10.2 opened to put `reach` and `hostConnectivity` on the
-  // row. Its dump did not change by the freeze.
   "agent.list@10.1": listAgentsResponseSchemaV101,
-  // 10.2 froze when 10.3 opened for serviceTier; its dump did not change by
-  // the freeze.
   "agent.list@10.2": listAgentsResponseSchemaV102,
-  // 10.3 froze when 10.4 opened for the `screened` reach; its dump did not
-  // change by the freeze.
   "agent.list@10.3": listAgentsResponseSchemaV103,
-  // The head line. It dumps LIVE, so the next attempt to grow the agent
-  // summary goes red on this line.
   "agent.list@10.4": listAgentsResponseSchema,
   "providers.list@1.0": providersListResponseSchemaV10,
   "providers.list@2.0": providersListResponseSchemaV20,
@@ -186,15 +155,8 @@ const LIVE_FROZEN_EXPORTS = {
   "providers.list@4.0": providersListResponseSchemaV40,
   "providers.list@5.0": providersListResponseSchemaV50,
   "providers.list@6.0": providersListResponseSchemaV60,
-  // v7.0 was pinned here while it was still the head line, so that growth of
-  // the live shape would fail on its FIRST attempt rather than on the release
-  // that shipped it. That is what happened: the auth-aware enablement fields
-  // turned this row red, v7.0 was hand-frozen under the reserved `V70` names,
-  // and a 7.1 opened against live. This row was NOT regenerated - it names the
-  // frozen schema now and its dump is unchanged. It stayed unchanged when
-  // those same two fields were later REMOVED and took 7.1 with them: a freeze
-  // records what a line served, so undoing the growth that triggered it does
-  // not un-freeze it.
+  // Keep V70 frozen even though the enablement fields that prompted the
+  // freeze were removed. The response must match what peers received.
   "providers.list@7.0": providersListResponseSchemaV70,
   // The current registry line has its own binding. Released rows below retain
   // their preimages independently of additions to that current line.
@@ -285,67 +247,37 @@ const LIVE_FROZEN_EXPORTS = {
   "providers.list@8.0": providersListResponseSchemaV80,
   "providers.list@9.0": providersListResponseSchemaV90,
   "providers.list@9.1": providersListResponseSchemaV91,
-  // 9.2 froze when `commandcode` opened 10.0 (`1.5.0` shipped 9.2); its dump
-  // did not change by the freeze.
+  // 1.5.0 shipped 9.2.
   "providers.list@9.2": providersListResponseSchemaV92,
   // A published line keeps its preimage even after a later line opens. Shared
   // nested leaves must be frozen before the current provider state grows.
-  // 10.0 froze when MCP remedies and notices opened 10.1: its MCP rows, notices
-  // and `applyRemedy` capability scopes are the pre-remedy shape, so a released
-  // 10.0 reader never sees a field it cannot spell. Its dump did not change by
-  // the freeze.
+  // 10.0 retains pre-remedy MCP rows, notices and applyRemedy scopes.
   "providers.list@10.0": providersListResponseSchemaV100Preimage,
-  // 10.1 froze when `macosRequirement` opened 10.2: its row is the pre-field
-  // shape, so a released 10.1 reader never sees a key it cannot spell. Its dump
-  // did not change by the freeze.
+  // 10.1 excludes macosRequirement.
   "providers.list@10.1": providersListResponseSchemaV101Preimage,
-  // 10.2 froze when MCP origin, coverage and decidedBy opened 10.3: its MCP rows
-  // are the pre-field shape. Its dump did not change by the freeze.
+  // 10.2 excludes MCP origin, coverage and decidedBy.
   "providers.list@10.2": providersListResponseSchemaV102Preimage,
   // Kilo's published 10.3 retains its MCP result and error values.
   "providers.list@10.3": providersListResponseSchemaV103Preimage,
-  // 10.4 froze when `credentialsManagedInAccount`, `scope` and `onHostOnly`
-  // opened 10.5: its envelope is the two-key shape. Its dump did not change by
-  // the freeze.
+  // 10.4 keeps the two-key envelope.
   "providers.list@10.4": providersListResponseSchemaV104Preimage,
-  // 10.5 froze when `managedLines` and the selection's `line` opened 10.6. Its
-  // dump did not change by the freeze.
   "providers.list@10.5": providersListResponseSchemaV105Preimage,
-  // 10.6 froze when `chatsFollow` opened 10.7. Its dump did not change by the
-  // freeze.
   "providers.list@10.6": providersListResponseSchemaV106Preimage,
-  // 10.7 froze when `nativeMemory` and `nativeMemorySupported` opened 10.8.
-  // Its dump did not change by the freeze.
   "providers.list@10.7": providersListResponseSchemaV107Preimage,
-  // 10.8 froze when credential projections opened 10.9; its released shape
-  // must stay byte-identical.
+  // Keep the released 10.8 shape byte-identical.
   "providers.list@10.8": providersListResponseSchemaV108Preimage,
-  // 10.9 froze when `hiddenModelProviders` opened 10.10. Its dump did not
-  // change by the freeze.
   "providers.list@10.9": providersListResponseSchemaV109Preimage,
-  // 10.10 froze when the profile-sync keys opened 10.11. Its dump did not
-  // change by the freeze.
   "providers.list@10.10": providersListResponseSchemaV1010Preimage,
-  // 10.11 froze when the sign-in offer flag opened 10.12. Its dump did not
-  // change by the freeze.
   "providers.list@10.11": providersListResponseSchemaV1011Preimage,
-  // 10.12 froze when the key-record environment fact opened 10.13.
   "providers.list@10.12": providersListResponseSchemaV1012Preimage,
-  // 10.13 froze when the list began carrying its mirror environment.
   "providers.list@10.13": providersListResponseSchemaV1013Preimage,
-  // 10.14 froze when the list began naming each act's environment item.
   "providers.list@10.14": providersListResponseSchemaV1014Preimage,
-  // 10.15 froze when account-scoped Antigravity tabs and read-only skills opened 10.16.
   "providers.list@10.15": providersListResponseSchemaV1015Preimage,
-  // 10.16 froze when the Antigravity row began stating whether it projects the CLI picker.
   "providers.list@10.16": providersListResponseSchemaV1016Preimage,
-  // 10.17 froze when the row began carrying the observed Antigravity CLI.
   "providers.list@10.17": providersListResponseSchemaV1017Preimage,
   "providers.list@10.18": providersListResponseSchemaV1018Preimage,
-  // 1.0 is hand-frozen at the three-code failure arm when `macos-ineligible`
-  // opened 1.1; its dump did not change by the freeze.
+  // 1.0 keeps three failure codes. macos-ineligible requires 1.1.
   "providers.usePackVersion@1.0": providersUsePackVersionResponseSchemaV10,
-  // The head line: it names the LIVE response, so the next arm fails here first.
   "providers.usePackVersion@1.1": providersUsePackVersionResponseSchema,
   // Persisted harness enum lines that start at epoch 5's single installed minor.
   "epic.getChatRunSettings@4.2": getChatRunSettingsResponseSchemaV42,

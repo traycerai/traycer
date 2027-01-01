@@ -13,17 +13,13 @@ const state = vi.hoisted(() => ({
       | {
           readonly beforeContent: string | null;
           readonly afterContent: string | null;
-          readonly reason: "snapshot";
+          readonly reason: "snapshot" | "blob_missing";
         }
       | undefined,
     isLoading: false,
   },
 }));
 
-// This suite's contract is only the seam the document gate crosses - which
-// query args the component issues, not the diff pipeline itself (patch
-// building, `@pierre/diffs` rendering). Mocking it out mirrors how
-// `snapshot-diff-tile-body.test.tsx` isolates the same hook.
 vi.mock("@/hooks/snapshots/use-snapshot-diff-query", () => ({
   useSnapshotDiffQuery: (args: unknown) => {
     state.query(args);
@@ -103,22 +99,29 @@ describe("<SnapshotHashInlineDiff />", () => {
     );
   });
 
-  it("keeps the query enabled for a non-document file path", () => {
+  it("reports a failed read separately from a missing snapshot for a non-document", () => {
     state.query.mockClear();
-    render(
-      <SnapshotHashInlineDiff
-        filePath="src/app.ts"
-        beforeHash="h0"
-        afterHash="h1"
-        cacheScope="scope-1"
-      />,
-    );
-
-    expect(screen.queryByText(documentFileDiffCopy("pdf"))).toBeNull();
-    expect(screen.queryByText(documentFileDiffCopy("docx"))).toBeNull();
+    const props = {
+      filePath: "board.md",
+      beforeHash: "h0",
+      afterHash: "h1",
+      cacheScope: "scope-1",
+    };
+    const view = render(<SnapshotHashInlineDiff {...props} />);
     expect(state.query).toHaveBeenCalledWith(
       expect.objectContaining({ enabled: true }),
     );
+    expect(screen.queryByText(documentFileDiffCopy("pdf"))).toBeNull();
+    expect(screen.queryByText(documentFileDiffCopy("docx"))).toBeNull();
+    expect(screen.getByText("Couldn’t load the diff.")).toBeTruthy();
+
+    state.queryResult.data = {
+      beforeContent: null,
+      afterContent: null,
+      reason: "blob_missing",
+    };
+    view.rerender(<SnapshotHashInlineDiff {...props} />);
+    expect(screen.getByText("Skipped - snapshot blob missing.")).toBeTruthy();
   });
 
   it("threads diff viewer preferences into the rendered diff, mode staying unified", () => {

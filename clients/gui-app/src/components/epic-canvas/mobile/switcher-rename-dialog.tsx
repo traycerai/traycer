@@ -104,8 +104,6 @@ function SwitcherRenameForm(props: {
           data-testid={`switcher-rename-input-${nodeId}`}
         />
       </div>
-      {/* `mx-0 mb-0`: the footer's own negative margins bleed it into a `p-4`
-          content, and this one is `p-0`. */}
       <DialogFooter>
         <Button
           type="submit"

@@ -24,10 +24,8 @@ const mocks = vi.hoisted(() => ({
     readonly versionRequest: string | null;
     readonly automatic: boolean;
   }>,
-  // `host update`'s own forwarding point since the executor cutover: the run
-  // no longer calls `downloadAndStageHost` at all, it resolves an ADVISORY
-  // plan first and only then transfers under a claim. The version request an
-  // argv rewrite produces is observable here, at the first thing the run does.
+  // Capture the rewritten version at the advisory plan, before `host update`
+  // claims the transfer.
   planCalls: [] as Array<{
     readonly environment: string;
     readonly versionRequest: string | null;
@@ -167,11 +165,7 @@ vi.mock("../../installer/download-stage", () => ({
       stagedVersion: null,
     };
   },
-  // `host update`'s entry into this module after the executor cutover. It
-  // records the same fact the `downloadAndStageHost` recorder above does - the
-  // version request that survived the argv rewrite - and answers `no-op`, so
-  // the run releases `nothing-to-do` without an actuator or a transfer. The
-  // suite's subject is the REGISTRATION, not the update.
+  // A no-op plan lets registration tests finish without a transfer or actuator.
   resolveUpdatePlan: async (opts: {
     readonly environment: string;
     readonly request: {
@@ -206,9 +200,9 @@ vi.mock("../../installer/download-stage", () => ({
 // while making its no-op backfill deterministic and side-effect free.
 //
 // Spread the real module rather than replacing it: a bare factory drops every
-// OTHER export, and `writeHostInstallRecordAt`, `writeHostInstallRecord` and
-// `deleteHostInstallRecord` are imported by command paths this suite also
-// registers. Those would resolve to `undefined` and fail as "not a function",
+// OTHER export, and `writeHostInstallRecordAt` and `writeHostInstallRecord`
+// are imported by command paths this suite also registers. Those would resolve
+// to `undefined` and fail as "not a function",
 // which reads as a broken command rather than a truncated mock.
 vi.mock("../../manifest/host-install", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../manifest/host-install")>()),
@@ -279,12 +273,7 @@ vi.mock("../../installer/apply", () => ({
 // Both factories SPREAD the real module rather than hand-list every export:
 // a hand-listed factory silently omits whatever the module adds later, and
 // vitest throws only on ACCESS of a missing mocked export - so the gap stays
-// invisible until some other registered module imports the omission
-// (CodeRabbit r3944370766 caught `isValidLocalHostWebsocketUrl` and
-// `removeHostPidMetadata` missing here) or a new export like
-// `updateProgressRecordHasLiveWriter` lands. Overriding on top of the spread
-// keeps every export this suite does not care about wired to the real
-// implementation instead of silently `undefined`.
+// invisible until some other registered module imports the omission.
 vi.mock("../../host/pid-metadata", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../host/pid-metadata")>()),
   readHostPidMetadata: vi.fn(async () => null),
@@ -413,18 +402,6 @@ vi.mock("../../runner/runner", async (importOriginal) => {
 import { buildProgram } from "../../index";
 import { CLI_ERROR_CODES } from "../../runner/errors";
 
-// Native-packaging follow-up bug: previously `traycer-cli/src/index.ts`
-// only wired up `login`, `logout`, `whoami`, `host start`,
-// `host status`, and the `config` tree - every other command module
-// that Desktop's host-management IPC bridge spawns
-// (`host doctor`, `host restart`, `host install`,
-// `host update`, `host uninstall`, `host available`,
-// `host logs`, `host free-port-and-restart`,
-// `host service install`, `host service uninstall`, `cli upgrade`) was
-// implemented but never registered, so `traycer host doctor --json`
-// hit "unknown command" and Desktop's pending-CLI-upgrade flow had
-// nothing to call.
-//
 // This file is a structural smoke test - it walks the commander tree
 // `buildProgram()` produces and asserts every command the Desktop
 // bridge depends on is reachable and accepts the shared runner flags
@@ -547,12 +524,7 @@ describe("traycer CLI entrypoint registration", () => {
       ["cli", "upgrade"],
       ["cli", "mark-source"],
       ["cli", "re-anchor"],
-      // Migrated legacy-JSON commands (Native Packaging follow-up):
-      // whoami + config read/list now route through the shared runner
-      // and inherit `--json` / `--environment` / `--no-progress` via
-      // `withRunner`. Adding them here guards against a future
-      // refactor that silently re-introduces a `.action(...)` shim
-      // and drops the runner flags.
+      // A direct `.action()` can bypass the flags added by `withRunner`.
       ["login"],
       ["whoami"],
       ["logout"],
@@ -581,8 +553,6 @@ describe("traycer CLI entrypoint registration", () => {
   it("login's --token is hidden from --help: reachable, but no longer advertised as a public flag", () => {
     const program = buildProgram();
     const cmd = expectCommand(program, ["login"]);
-    // `expectCommand`/the flags check above already prove it is still wired;
-    // `.hideHelp()` only changes what `--help` prints.
     expect(cmd.helpInformation()).not.toContain("--token");
   });
 
@@ -594,9 +564,6 @@ describe("traycer CLI entrypoint registration", () => {
   });
 
   it("whoami's --help discloses that the default validates and may refresh the stored credentials", () => {
-    // `addHelpText` content is invisible to `helpInformation()` (see the
-    // "host update --help" test above for why) - assert on what `--help`
-    // actually prints via `outputHelp()`.
     const write = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true);
@@ -609,9 +576,7 @@ describe("traycer CLI entrypoint registration", () => {
         .join("");
       expect(printedHelp).toContain("SPENDING");
       expect(printedHelp).toContain("credentialUpdate");
-      // Describes the pair of "-unconfirmed" values rather than enumerating a
-      // stale one; regression guard below pins that the old, since-corrected
-      // 'token-rotation-unsaved' spelling is gone.
+      // Both uncertain credential updates share the same suffix.
       expect(printedHelp).toContain("-unconfirmed");
       expect(printedHelp).not.toContain("token-rotation-unsaved");
     } finally {
@@ -620,11 +585,7 @@ describe("traycer CLI entrypoint registration", () => {
   });
 
   it("whoami's --help states exit-code meaning per mode, not a single flat claim that 0 means signed in", () => {
-    // Regression guard for the "flat exit-codes line contradicts the --local
-    // paragraph above it" fix: exit 0 means something weaker under --local
-    // (a credential is merely stored, not validated) than under the default
-    // mode, and the help text has to say so rather than claim one meaning
-    // for both.
+    // Exit 0 confirms validation by default. With --local it confirms storage.
     const write = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true);
@@ -660,13 +621,8 @@ describe("traycer CLI entrypoint registration", () => {
   });
 
   it("logout's --help discloses both exit-1 outcomes separately, including the still-signed-in one a script must not confuse with a completed sign-out", () => {
-    // Regression guard for two things: (1) the old exit-code flip ("Partial
-    // cleanup is still a successful sign-out ... exits 0" must not still be
-    // claimed), and (2) the follow-up correction - exit 1 does NOT always
-    // mean "signed out, cache failed"; a `signOut` outcome other than
-    // `deleted` throws before the cache is even touched, and the user is
-    // still signed in. A script branching on exit code alone needs the help
-    // to say both cases exist.
+    // Exit 1 can mean sign-out was unconfirmed before cache cleanup,
+    // or the cache could not be cleared after sign-out.
     const write = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true);
@@ -697,7 +653,6 @@ describe("traycer CLI entrypoint registration", () => {
     expect(flags).toContain("--release");
     expect(flags).toContain("--from");
     expect(flags).toContain("--allow-self-invocation");
-    // commander stores --no-linger as the `--no-linger` long form.
     expect(flags).toContain("--no-linger");
     // Mirrors `host ensure`'s flag (Host Update Layer Redesign Tech
     // Plan) - the packaged-macOS pin path, where Desktop owns
@@ -710,9 +665,7 @@ describe("traycer CLI entrypoint registration", () => {
     const cmd = expectCommand(program, ["host", "install"]);
     const flags = cmd.options.map((o) => o.long);
     expect(flags).toContain("--if-idle");
-    // `--if-idle` is the CLI-owned pin gate, not a user-facing switch -
-    // hidden from help via `.hideHelp()`, but still reachable
-    // (expectCommand above already proves it).
+    // The CLI uses `--if-idle` internally to gate pinning.
     expect(cmd.helpInformation()).not.toContain("--if-idle");
   });
 
@@ -764,14 +717,8 @@ describe("traycer CLI entrypoint registration", () => {
     const flags = cmd.options.map((o) => o.long);
     expect(flags).toContain("--automatic");
     const help = cmd.helpInformation();
-    // `--automatic` is the controller's internal contract (desktop
-    // main's `stageLatest`), not a user-facing switch - hidden from
-    // help via `.hideHelp()`, but still a real, reachable option (not a
-    // hidden COMMAND, which `expectCommand` above already proves is
-    // reachable regardless of help visibility).
+    // Desktop’s `stageLatest` uses `--automatic` internally.
     expect(help).not.toContain("--automatic");
-    // The `[version]` positional stays visible - this is a user-facing
-    // command with one internal-only flag, not a hidden command.
     expect(help).toContain("[version]");
     expectRunnerFlags(cmd, "host download");
   });
@@ -842,12 +789,8 @@ describe("traycer CLI entrypoint registration", () => {
   });
 
   it("rewrites host update --version under a Node-style argv, not just a user-style one", async () => {
-    // The offset used to be guessed by comparing argv[0]/argv[1] against
-    // process.argv. Any caller supplying its OWN node-style prefix therefore
-    // computed offset 0, the command path read as [exec, script, "host", ...],
-    // the host-update check failed, and --version fell through to root - which
-    // prints the CLI version instead of selecting a host version. The offset
-    // now comes from Commander's `from` contract.
+    // Commander’s `from` determines the offset. Comparing a custom Node
+    // prefix to process.argv could send --version to the root command.
     mocks.planCalls.length = 0;
 
     const nodeStyle = buildProgram();
@@ -864,8 +807,7 @@ describe("traycer CLI entrypoint registration", () => {
       { from: "node" },
     );
 
-    // Default options are node-style too, so an omitted `from` must behave the
-    // same way rather than falling back to the old comparison.
+    // Omitting `from` also selects Node-style argv.
     const defaultStyle = buildProgram();
     defaultStyle.exitOverride();
     await defaultStyle.parseAsync([
@@ -891,9 +833,7 @@ describe("traycer CLI entrypoint registration", () => {
     ]);
   });
 
-  // Split one contract per `it`, deliberately. As a single case these eight
-  // shared a `try`/`finally` and a stdout spy, so the first failure hid the
-  // rest and the title named a count that had already drifted from the body.
+  // Separate cases keep one failure from hiding the other results.
   it("root --version prints the program version and exits zero", async () => {
     const write = vi
       .spyOn(process.stdout, "write")
@@ -1011,8 +951,7 @@ describe("traycer CLI entrypoint registration", () => {
   // An EXPLICIT empty target is a mistake, not a request for latest.
   // `--version=`, `--release=` and an unset shell variable
   // (`--release "$PIN"`) all arrive as "", and silently resolving that to
-  // latest would update a machine the caller meant to pin. The pre-`--release`
-  // code passed "" through to SemVer validation, which rejected it.
+  // latest would update a machine the caller meant to pin.
   it.each([
     ["--version=", ["host", "update", "--version="]],
     ["--release=", ["host", "update", "--release="]],
@@ -1029,15 +968,11 @@ describe("traycer CLI entrypoint registration", () => {
       ).rejects.toMatchObject({
         code: CLI_ERROR_CODES.INVALID_ARGUMENT,
       });
-      // Crucially: it must not have fallen through to a latest-version update.
       expect(mocks.planCalls).toEqual([]);
     },
   );
 
   it("host update --version with no value errors against the real option name", async () => {
-    // The whole reason the target became a registered option: a missing value
-    // used to produce "option '--host-update-version <version>' argument
-    // missing", naming a spelling that appears nowhere in the CLI.
     const program = buildProgram();
     program.exitOverride();
     await expect(
@@ -1089,12 +1024,8 @@ describe("traycer CLI entrypoint registration", () => {
   });
 
   it("host update registers --release as a real option", () => {
-    // The version target is a REGISTERED option, not free-form help text over
-    // a hidden parse flag. That is what makes it visible to schema
-    // introspection and what makes its errors name a spelling the user can
-    // actually type - both were the defect (`--host-update-version` leaked
-    // into a missing-argument message and appeared nowhere in the command
-    // tree).
+    // Registration exposes --release to schema introspection and lets
+    // Commander name the public option in errors.
     const program = buildProgram();
     const updateCommand = expectCommand(program, ["host", "update"]);
     expect(updateCommand.options.map((o) => o.long)).toContain("--release");
@@ -1113,11 +1044,6 @@ describe("traycer CLI entrypoint registration", () => {
     // discoverable. It cannot be a registered option (root `--version` owns
     // that token - that collision is why the rewrite exists), so help TEXT
     // carries it and points at `--release`.
-    //
-    // Asserted against what `--help` actually prints, not `helpInformation()`:
-    // the latter renders only the built-in sections, so `addHelpText` content
-    // is invisible to it and this pin would pass while the user still saw
-    // nothing.
     const write = vi
       .spyOn(process.stdout, "write")
       .mockImplementation(() => true);
@@ -1142,10 +1068,7 @@ describe("traycer CLI entrypoint registration", () => {
     expect(flags).toContain("--force");
     expect(flags).toContain("--no-service");
     const help = cmd.helpInformation();
-    // `--no-service` is the desktop-owned packaged-macOS contract, not a
-    // user-facing switch - hidden from help via `.hideHelp()`, but still a
-    // real, reachable option (expectCommand above already proves the
-    // command itself is reachable regardless of help visibility).
+    // Desktop owns service registration on packaged macOS builds.
     expect(help).not.toContain("--no-service");
     expectRunnerFlags(cmd, "host apply");
   });
@@ -1188,9 +1111,6 @@ describe("traycer CLI entrypoint registration", () => {
     expect(flags).toContain("--observed-pid");
     expect(flags).toContain("--observed-started-at");
     expect(flags).toContain("--observed-runtime-version");
-    // Hidden from `host --help`'s command list entirely (not just a
-    // hidden option on a visible command, per `.command(name, {hidden:
-    // true})`) - `expectCommand` above already proves it's reachable.
     expect(host.helpInformation()).not.toContain("stamp-runtime");
   });
 
@@ -1255,10 +1175,7 @@ describe("traycer CLI entrypoint registration", () => {
     expect(mocks.stampRuntimeCalls).toHaveLength(0);
   });
 
-  // Finding 9 (ticket-2 review round 1): `Number.parseInt` tolerates a
-  // leading-digit prefix and silently truncates/accepts values a real pid
-  // never is - each of these previously passed `Number.isFinite` and
-  // would have been forwarded as a plausible-looking pid.
+  // A finite parseInt result can hide a truncated PID.
   it.each([
     ["42junk", "a trailing non-digit suffix parseInt silently truncates"],
     ["42.9", "a decimal parseInt silently truncates to 42"],
@@ -1320,10 +1237,7 @@ describe("traycer CLI entrypoint registration", () => {
     const cmd = expectCommand(program, ["host", "restart"]);
     const flags = cmd.options.map((o) => o.long);
     expect(flags).toContain("--if-idle");
-    // `--if-idle` is the CLI-owned activation mode (desktop controller's
-    // idle-gated restart cycle), not a user-facing switch - hidden from
-    // help via `.hideHelp()`, but still reachable (expectCommand above
-    // already proves it).
+    // Desktop uses the CLI’s internal `--if-idle` gate for restarts.
     expect(cmd.helpInformation()).not.toContain("--if-idle");
     expectRunnerFlags(cmd, "host restart");
   });
@@ -1375,14 +1289,9 @@ describe("traycer CLI entrypoint registration", () => {
       /tracked binary recorded in the cli install manifest/i,
     );
 
-    // Package-manager installs are REFUSED and routed to the package
-    // manager's own upgrade command - not silently no-op'd, and not
-    // merely mentioned in passing.
     expect(help).toMatch(/refused with their manager's upgrade command/i);
     expect(help).toMatch(/homebrew/i);
 
-    // Re-anchor is the prerequisite specifically for a MISSING recorded
-    // install, not a generic pointer to the command.
     expect(help).toMatch(
       /requires a recorded install[\s\S]*if none exists[\s\S]*cli re-anchor/i,
     );
@@ -1394,8 +1303,7 @@ describe("traycer CLI entrypoint registration", () => {
     expect(help).toMatch(/retries the swap rather than guaranteeing it/i);
     expect(help).not.toMatch(/completed by the next/i);
 
-    // `--dry-run` must not claim nothing is fetched - the release feed
-    // itself is still fetched to resolve the target version.
+    // Even a dry run fetches the feed to resolve the target version.
     const dryRunOption = cmd.options.find((o) => o.long === "--dry-run");
     expect(dryRunOption).toBeDefined();
     expect(dryRunOption?.description).toMatch(
@@ -1465,9 +1373,6 @@ describe("traycer CLI entrypoint registration", () => {
     const flags = cmd.options.map((o) => o.long);
     expect(flags).toContain("--pid");
     expect(flags).toContain("--port");
-    // Hidden from `host --help`'s command list entirely (not just a
-    // hidden option on a visible command, per `.command(name, {hidden:
-    // true})`) - `expectCommand` above already proves it's reachable.
     expect(host.helpInformation()).not.toContain("free-port ");
   });
 
@@ -1522,9 +1427,6 @@ describe("traycer CLI entrypoint registration", () => {
     expect(thrown).not.toBeNull();
   });
 
-  // Same defect class as F9 (`host stamp-runtime --observed-pid`, above):
-  // `Number.parseInt` tolerates a leading-digit prefix and silently
-  // truncates/accepts values a real pid never is.
   it.each([
     ["42junk", "a trailing non-digit suffix parseInt silently truncates"],
     ["42.9", "a decimal parseInt silently truncates to 42"],
@@ -1610,14 +1512,9 @@ describe("traycer CLI entrypoint registration", () => {
     expect(thrown).toMatchObject({ code: "E_INVALID_ARGUMENT" });
   });
 
-  // `host free-port-and-restart` went public because `host doctor` prints
-  // this exact command line as the fix for a port conflict - a half-typed
-  // `--port` alone used to skip the kill entirely, restart the host, and
-  // still exit 0 as if the conflict had been resolved. These four route
-  // through the REAL registered command (`program.parseAsync`, not the
-  // handler in isolation) so the guard added in `index.ts` is genuinely
-  // exercised - `host-free-port-and-restart.test.ts` covers the deeper
-  // lock/kill/restart wiring once the guards clear.
+  // `host doctor` recommends this command for port conflicts. Exercise the
+  // registered parser so a partial PID/port pair cannot skip the kill and
+  // report a successful restart. The command tests cover locking and restart.
   it("host free-port-and-restart rejects --port without --pid, naming --pid in the message", async () => {
     const program = buildProgram();
     program.exitOverride();
@@ -1719,19 +1616,13 @@ describe("traycer CLI entrypoint registration", () => {
     expect(cli.helpInformation()).not.toContain("finalize-upgrade");
   });
 
-  // Service manifests render argv as `traycer host start` - the slot is
-  // `config.environment` (baked per build), so there is no --environment. These
-  // tests pin that `host start` declares only --cwd and rejects the retired
-  // dev-override flags.
+  // Service manifests run `traycer host start`. The build fixes the host
+  // slot via `config.environment`, so runtime dev/prod overrides stay out.
   it("host start declares --cwd; --environment / --bundle / --node-bin are intentionally absent", () => {
     const program = buildProgram();
     const cmd = expectCommand(program, ["host", "start"]);
     const flags = cmd.options.map((o) => o.long);
     expect(flags).toContain("--cwd");
-    // No --environment: the host slot is config.environment, baked per build.
-    // The dev-compat overrides (--bundle/--node-bin) were also retired; pin
-    // their absence so a regression doesn't reintroduce a runtime dev/prod
-    // branch.
     expect(flags).not.toContain("--environment");
     expect(flags).not.toContain("--bundle");
     expect(flags).not.toContain("--node-bin");
@@ -1838,7 +1729,6 @@ describe("traycer CLI entrypoint registration", () => {
     const program = buildProgram();
     const apply = expectCommand(program, ["host", "apply"]);
     const applyHelp = renderedHelp(apply);
-    // apply: bytes committed, may not be running.
     expect(applyHelp).toMatch(/committed/i);
     expect(applyHelp).toMatch(/does NOT mean the host is\s+running/i);
 

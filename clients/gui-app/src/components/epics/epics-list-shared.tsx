@@ -1,16 +1,6 @@
 /**
- * The chrome the desktop task list and the phone task list both render: the
- * non-row states (loading / error / empty), the row's status glyph, and the
- * "Show more" pager.
- *
- * They live outside both list bodies because the two bodies differ only in how
- * a ROW looks and what a touch on it means. Everything around the rows is the
- * same surface, and a second copy of it would be a second place for the empty
- * copy, the retry affordance and the pager to drift.
- *
- * Shared row decisions live here too. The responsive bodies have distinct row
- * layouts, but account-level truth (such as whether a cloud mutation can
- * target a row) must not drift between them.
+ * Shared desktop and mobile task-list states (loading / error / empty), row
+ * status glyphs, and the "Show more" pager.
  */
 import { use, useState, type ReactNode } from "react";
 import { Layers } from "lucide-react";
@@ -50,11 +40,8 @@ import { redialHostForRetry } from "@/lib/host/session-connectivity";
 /**
  * A task row's status: the epic's notification indicator when it has one, its
  * running state when an agent is working, its provenance when that has a
- * consequence, and `defaultIcon` otherwise. Every surface that lists tasks
- * reads the same sources through this one component, so a task that is
- * running, wants attention, was deleted with edits kept, or is not synced yet
- * looks the same in the desktop list, the phone's history and the phone's nav
- * drawer. Phases have no live agent activity and are never looked up for it.
+ * consequence, and `defaultIcon` otherwise. Phases have no live agent
+ * activity and are never looked up for it.
  *
  * Provenance takes the `defaultIcon` slot, below every notification tone and
  * the running state, on purpose: those are things happening NOW that the
@@ -187,7 +174,6 @@ function HistoryRowProvenanceGlyph(props: {
   );
 }
 
-/** What kind of task a row is: the layers icon, or a factory's coloured badge. */
 export function HistoryRowKindIcon(props: {
   readonly item: HistoryItem;
 }): ReactNode {

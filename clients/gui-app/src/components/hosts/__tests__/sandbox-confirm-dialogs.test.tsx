@@ -30,9 +30,15 @@ import {
   WAKE_STRING_DISK,
   WAKE_STRING_MEMORY,
 } from "@/lib/sandboxes/sandbox-strings";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { SandboxChangePayerDialog } from "@/components/hosts/sandbox-change-payer-dialog";
 import { useAuthStore } from "@/stores/auth/auth-store";
 
 const mocks = vi.hoisted(() => ({
+  programMaximum: undefined as number | undefined,
   report: { kind: "unknown" } as SandboxSessionReport,
   configuration: { kind: "personal" } as SandboxPageConfiguration | null,
   runningTasks: [] as ReadonlyArray<RunningTask>,
@@ -81,6 +87,11 @@ vi.mock("@/hooks/sandboxes/use-sandbox-verb-mutation", () => ({
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-keep-mutation", () => ({
   useSandboxKeep: () => ({ isPending: false, mutate: vi.fn() }),
+}));
+vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
+  useSandboxCatalogue: () => ({
+    data: { keepProgramsMaxMinutes: mocks.programMaximum },
+  }),
 }));
 vi.mock("@/hooks/sandboxes/use-sandbox-patch-mutation", () => ({
   useSandboxPatch: () => ({ isPending: false, mutate: mocks.patchMutate }),
@@ -166,6 +177,7 @@ describe("sandbox confirm dialogs", () => {
     mocks.openTile.mockReset();
     mocks.routeNotification.mockReset();
     mocks.destroyMutate.mockReset();
+    mocks.programMaximum = undefined;
     mocks.patchMutate.mockReset();
   });
   afterEach(() => {
@@ -1003,14 +1015,85 @@ describe("sandbox confirm dialogs", () => {
     );
   });
 
-  it("keeps Personal's payer sentence when its environment is known", () => {
-    mocks.configuration = { kind: "personal" };
+  it.each([
+    ["team-a", "Paid by Acme, for running time and storage."],
+    ["gone", "Team account unavailable."],
+  ])("keeps the private sandbox's listed payer %s", (payerTeamId, sentence) => {
+    mocks.configuration = {
+      kind: "team",
+      teamId: "team-a",
+      teamName: "Acme",
+      environmentId: TEAM_ENVIRONMENT_ID,
+    };
+    render(
+      <SandboxKeepDialog
+        sandbox={{ ...SANDBOX, payerTeamId }}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("sandbox-confirm-keep").textContent).toContain(
+      sentence,
+    );
+  });
+
+  it("keeps Personal's payer sentence even with Acme selected", () => {
+    chooseAcme();
     render(<SandboxKeepDialog sandbox={SANDBOX} open onOpenChange={vi.fn()} />);
 
     expect(screen.getByTestId("sandbox-confirm-keep").textContent).toContain(
       "Paid by you while awake.",
     );
   });
+
+  it.each([
+    {
+      payerTeamId: null,
+      choice: "Acme",
+      account: ACME_ACCOUNT,
+      from: "your own account",
+      to: "Acme",
+    },
+    {
+      payerTeamId: ACME_ACCOUNT.teamId,
+      choice: "Your own account",
+      account: { type: "PERSONAL" },
+      from: "Acme",
+      to: "your own account",
+    },
+  ])(
+    "saves only the changed payer from $from to $to",
+    ({ payerTeamId, choice, account, from, to }) => {
+      chooseAcme();
+      render(
+        <SandboxChangePayerDialog
+          sandbox={{ ...SANDBOX, state: "stopped", payerTeamId }}
+          open
+          onOpenChange={vi.fn()}
+        />,
+      );
+      const save = screen.getByRole("button", { name: "Save" });
+      expect(save).toHaveProperty("disabled", true);
+      fireEvent.click(screen.getByRole("radio", { name: choice }));
+      expect(
+        screen.getByText(
+          `From now on ${to} pays for running time and storage. What was used so far stays on ${from}.`,
+        ),
+      ).toBeTruthy();
+      expect(save).toHaveProperty("disabled", false);
+      fireEvent.click(save);
+      expect(
+        mocks.patchMutate.mock.calls.map(([request]) => request),
+      ).toStrictEqual([
+        {
+          accountContext: account,
+          displayName: null,
+          idleMinutes: null,
+          destroyAfterRestingMinutes: null,
+        },
+      ]);
+    },
+  );
 
   describe("dates, counted from a pinned now", () => {
     beforeEach(() => {
@@ -1191,6 +1274,130 @@ describe("sandbox confirm dialogs", () => {
       expect(text).not.toContain("idle days");
       expect(text).not.toContain("Destroyed after");
     });
+  });
+
+  it("keeps the custom editor open while changing 120 hours through 12 to 121", () => {
+    mocks.programMaximum = 10080;
+    render(
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          keepProgramsMinutes: 7200,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const input = screen.getByLabelText("Custom duration");
+    fireEvent.change(input, { target: { value: "12" } });
+    expect(screen.getByLabelText("Custom duration")).toBe(input);
+    fireEvent.change(input, { target: { value: "121" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(mocks.patchMutate.mock.calls[0][0]).toMatchObject({
+      keepProgramsMinutes: 7260,
+    });
+  });
+
+  it("changes the program deadline without resetting idle or deletion", () => {
+    mocks.programMaximum = 10080;
+    render(
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          idleMinutes: null,
+          keepProgramsMinutes: 1440,
+          destroyAfterRestingMinutes: 10080,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    const picker = screen.getByTestId("sandbox-idle-settings-programs-value");
+    expect(picker.textContent).toContain("24 hours");
+    fireEvent.click(picker);
+    fireEvent.click(screen.getByRole("option", { name: "72 hours" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(mocks.patchMutate.mock.calls[0][0]).toEqual({
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+      keepProgramsMinutes: 4320,
+    });
+  });
+
+  it("preserves refreshed idle and deletion periods while editing only programs", () => {
+    mocks.programMaximum = 10080;
+    const dialog = (
+      idleMinutes: number,
+      destroyAfterRestingMinutes: number,
+    ) => (
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          idleMinutes,
+          keepProgramsMinutes: 720,
+          destroyAfterRestingMinutes,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />
+    );
+    const view = render(dialog(30, 720));
+    fireEvent.click(screen.getByTestId("sandbox-idle-settings-programs-value"));
+    fireEvent.click(screen.getByRole("option", { name: "72 hours" }));
+    view.rerender(dialog(45, 10080));
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(mocks.patchMutate.mock.calls[0][0]).toEqual({
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+      keepProgramsMinutes: 4320,
+    });
+  });
+
+  it("preserves a refreshed program period while editing only idle time", () => {
+    mocks.programMaximum = 10080;
+    const dialog = (minutes: number) => (
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          idleMinutes: 30,
+          keepProgramsMinutes: minutes,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />
+    );
+    const view = render(dialog(720));
+    fireEvent.change(screen.getByTestId("sandbox-idle-settings-idle-value"), {
+      target: { value: "45" },
+    });
+    view.rerender(dialog(1440));
+    expect(
+      screen.getByTestId("sandbox-idle-settings-programs-value").textContent,
+    ).toContain("24 hours");
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(mocks.patchMutate.mock.calls[0][0]).toEqual({
+      displayName: null,
+      idleMinutes: 45,
+      destroyAfterRestingMinutes: null,
+    });
+  });
+
+  it("hides the control if a server no longer advertises the setting", () => {
+    render(
+      <SandboxIdleSettingsDialog
+        sandbox={sandboxSummaryFixture({
+          displayName: NAME,
+          keepProgramsMinutes: 1440,
+        })}
+        open
+        onOpenChange={vi.fn()}
+      />,
+    );
+    expect(
+      screen.queryByTestId("sandbox-idle-settings-programs-value"),
+    ).toBeNull();
   });
 
   it("previews an idle period of Never as three whole sentences and saves it as 0", () => {

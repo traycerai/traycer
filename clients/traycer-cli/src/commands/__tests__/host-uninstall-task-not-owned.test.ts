@@ -47,6 +47,7 @@ afterAll(async () => {
 
 const mocks = vi.hoisted(() => ({
   removeHostPidMetadata: vi.fn(),
+  runCommand: vi.fn<ProcessRunner>(),
 }));
 vi.mock("../../host/pid-metadata", () => ({
   readHostPidMetadata: async () => null,
@@ -63,7 +64,8 @@ vi.mock("../../service/process-runner", async (importOriginal) => {
     await importOriginal<typeof import("../../service/process-runner")>();
   return {
     ...actual,
-    runCommand: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+    runCommand: (...args: Parameters<typeof actual.runCommand>) =>
+      mocks.runCommand(...args),
   };
 });
 
@@ -121,33 +123,34 @@ let registered: ScheduledTaskXmlQuery = { kind: "absent" };
 
 function slotRunner(): { runner: ProcessRunner; calls: RecordedCall[] } {
   const calls: RecordedCall[] = [];
-  let live = [401];
   const runner: ProcessRunner = async (command, args) => {
     calls.push({ command, args: [...args] });
-    const script = args.find((arg) => arg.includes("GetProcessById")) ?? "";
     if (
       command === "powershell.exe" &&
       args.some((arg) => arg.includes("Get-CimInstance Win32_Process"))
     ) {
       return {
-        stdout: JSON.stringify(
-          live.map((pid) => ({
-            ProcessId: pid,
-            ParentProcessId: 1,
-            ClaimedParentProcessId: 1,
-            Created: 0,
-            Slot: true,
-          })),
-        ),
+        stdout: JSON.stringify({
+          ProcessId: process.pid,
+          ParentProcessId: 1,
+          ClaimedParentProcessId: 1,
+          Created: 0,
+          Slot: false,
+        }),
         stderr: "",
         exitCode: 0,
       };
     }
-    if (command === "powershell.exe" && script.includes("$process.Kill()")) {
-      const killed = new Set(
-        [...script.matchAll(/ProcessId = (\d+);/g)].map((m) => Number(m[1])),
-      );
-      live = live.filter((pid) => !killed.has(pid));
+    if (
+      command
+        .toLowerCase()
+        .endsWith("\\windowspowershell\\v1.0\\powershell.exe") &&
+      args[0] === "-NoProfile" &&
+      args[1] === "-NonInteractive" &&
+      args[2] === "-Command" &&
+      (args[3] ?? "").includes("[Console]::Out.Write([int]$task.State)")
+    ) {
+      return { stdout: "3", stderr: "", exitCode: 0 };
     }
     return { stdout: "", stderr: "", exitCode: 0 };
   };
@@ -168,6 +171,7 @@ async function exists(path: string): Promise<boolean> {
 }
 
 function depsWith(runner: ProcessRunner): RunHostUninstallDeps {
+  mocks.runCommand.mockImplementation(runner);
   return {
     readPublishedHost: async () => null,
     probeProcessExited: async () => "dead",
@@ -184,7 +188,6 @@ function depsWith(runner: ProcessRunner): RunHostUninstallDeps {
 
 const actuators: HostUninstallActuators = {
   uninstall: (controller, options) => controller.uninstall(options),
-  stop: (controller, stopLabel, options) => controller.stop(stopLabel, options),
   verifyMutationCapability: async (): Promise<void> => undefined,
   discardAttemptRecord: null,
 };
@@ -214,6 +217,8 @@ beforeEach(async () => {
   logged.lines.length = 0;
   mocks.removeHostPidMetadata.mockReset();
   mocks.removeHostPidMetadata.mockResolvedValue(undefined);
+  mocks.runCommand.mockReset();
+  mocks.runCommand.mockResolvedValue({ stdout: "", stderr: "", exitCode: 0 });
   Object.defineProperty(process, "platform", { value: "win32" });
   setWindowsTaskUserSidReaderForTests(() => CALLER_SID);
   setWindowsAccountSidResolverForTests(async () => null);
@@ -244,7 +249,7 @@ afterEach(() => {
 });
 
 describe("host uninstall --all over a Scheduled Task another Windows user owns", () => {
-  it("finishes this account's teardown and leaves the task: 0 /End, 0 /Delete, 0 folder delete; the sweep ran, the launcher and pid.json are gone; exit 0 with the warning", async () => {
+  it("removes local files and leaves the other user's task untouched with a warning", async () => {
     registered = { kind: "xml", xml: taskXml(OTHER_SID) };
     const { runner, calls } = slotRunner();
 
@@ -258,9 +263,9 @@ describe("host uninstall --all over a Scheduled Task another Windows user owns",
     expect(result.exitCode).toBe(0);
     expect(mutatingVerbs(calls)).toEqual([]);
     expect(folderDeletes(calls)).toHaveLength(0);
-    expect(kills(calls).length).toBeGreaterThanOrEqual(1);
+    expect(kills(calls)).toEqual([]);
     expect(await exists(launcherPath())).toBe(false);
-    expect(mocks.removeHostPidMetadata).toHaveBeenCalled();
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
     expect(result.data).toMatchObject({
       serviceWarning: {
         code: "E_SERVICE_TASK_NOT_OWNED",
@@ -271,7 +276,11 @@ describe("host uninstall --all over a Scheduled Task another Windows user owns",
     expect(result.human ?? "").toContain(SERVICE_TASK_LEFT_IN_PLACE_MESSAGE);
     // The observed registration is another user's, so this account
     // deregistered nothing and says so.
-    expect(result.human ?? "").not.toMatch(/deregistered OS service/i);
+    expect(result.data).toMatchObject({
+      serviceManagerClear: false,
+      serviceRegistrationRetained: null,
+    });
+    expect(result.human ?? "").not.toContain("removed the OS service");
   });
 
   it("the result and the human line name no account", async () => {
@@ -289,31 +298,25 @@ describe("host uninstall --all over a Scheduled Task another Windows user owns",
     expect(everything).not.toMatch(/S-1-\d/);
   });
 
-  it("an unconfirmed task is left in place too", async () => {
+  it("an access-denied owner check refuses task changes without disclosing an owner", async () => {
     registered = { kind: "failed", reason: "access denied" };
     const { runner, calls } = slotRunner();
-    const result = await runHostUninstall(
-      { all: true, force: false },
-      context,
-      depsWith(runner),
-      actuators,
-    );
-    expect(result.exitCode).toBe(0);
+    await expect(
+      runHostUninstall(
+        { all: true, force: false },
+        context,
+        depsWith(runner),
+        actuators,
+      ),
+    ).rejects.toMatchObject({ code: "E_HOST_UNINSTALL_HOST_RUNNING" });
     expect(mutatingVerbs(calls)).toEqual([]);
-    // T08 ruling 13: left in place as before, but not reported as another
-    // user's - nothing confirmed whose it is.
-    expect(result.data).toMatchObject({
-      serviceWarning: {
-        code: "E_SERVICE_TASK_NOT_OWNED",
-        message:
-          "Traycer couldn't confirm that the Traycer Host task on this PC belongs to your Windows account, so it left the task in place; everything of yours was removed.",
-        details: { reason: "unconfirmed" },
-      },
-    });
-    expect(result.human ?? "").not.toContain("another Windows user");
+    expect(folderDeletes(calls)).toHaveLength(0);
+    expect(kills(calls)).toEqual([]);
+    expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
+    expect(await exists(launcherPath())).toBe(true);
   });
 
-  it("control: the caller's own task is ended, deleted and its folder swept, and there is no warning", async () => {
+  it("control: the caller's ready task is deleted and its folder swept without /End", async () => {
     registered = { kind: "xml", xml: taskXml(CALLER_SID) };
     const { runner, calls } = slotRunner();
     const result = await runHostUninstall(
@@ -322,9 +325,7 @@ describe("host uninstall --all over a Scheduled Task another Windows user owns",
       depsWith(runner),
       actuators,
     );
-    expect(mutatingVerbs(calls)).toEqual(
-      expect.arrayContaining(["/End", "/Delete"]),
-    );
+    expect(mutatingVerbs(calls)).toEqual(["/Delete"]);
     expect(folderDeletes(calls)).toHaveLength(1);
     expect(result.data).toMatchObject({ serviceWarning: null });
     expect(result.human ?? "").not.toContain(

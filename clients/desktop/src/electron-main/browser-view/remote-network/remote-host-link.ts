@@ -15,9 +15,8 @@ import {
 } from "@traycer/protocol/host-transport/remote/tunnel-client";
 
 /**
- * A page's connect timeout while the session to its computer is redialling:
- * the window a session resumes within (`rt-p6`, A4). It decides nothing about
- * the session and ends nothing but the one held connection.
+ * Allow the session resume window for a page connection during redial. Expiry
+ * ends only that held connection and leaves the session alone.
  */
 export const REMOTE_CONNECT_TIMEOUT_MS = 30_000;
 
@@ -36,7 +35,6 @@ export type RemoteTunnelTarget =
   | ({ readonly kind: "loopback" } & LoopbackTarget)
   | ({ readonly kind: "egress" } & EgressTarget);
 
-/** Which of the two streams a computer's session carries. */
 export interface RemoteStreamSupport {
   readonly loopback: boolean;
   readonly egress: boolean;

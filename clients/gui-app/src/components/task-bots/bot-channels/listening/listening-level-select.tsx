@@ -33,7 +33,6 @@ function failureText(error: Error): string {
     : "Couldn’t save. Try again.";
 }
 
-/** One place's level, saved when picked, and what went wrong under its row. */
 export function ListeningLevelSelect(props: {
   readonly bot: ConnectorBotKey;
   readonly provider: PlacesProvider;
@@ -52,7 +51,6 @@ export function ListeningLevelSelect(props: {
     props.installKey,
     row,
   );
-  // Holds the level being saved, which is drawn until its save has settled.
   const slot = useWriteSlot<PlaceLevel>();
   const [open, setOpen] = useState(false);
   const saving = slot.holder !== null;

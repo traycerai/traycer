@@ -1,12 +1,7 @@
 /**
- * Integrated regression for the side strip's sheet join and the header-only
- * drag overlay portal, driven against the real `SideStripRowList`/
- * `SideTabItem` chain under a real `RootDndProvider` gesture (cloned harness
- * from `side-strip-row-list-dnd.test.tsx`, plus a `ColumnEdgeContext` and the
- * `[data-strip-drag-overlay-host]` marker that file doesn't need). Proves the
- * dragged active row's join moves onto its overlay while its hidden strip
- * source relinquishes it, and that only a header-tab drag portals into the
- * strip's own host div.
+ * Drive `SideStripRowList` and `SideTabItem` under `RootDndProvider`. The
+ * active row must transfer its sheet join to the overlay during drag. Only
+ * header-tab drags portal into the strip's overlay host.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -269,7 +264,7 @@ async function mountSideStrip(
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => null,
   });
   const router = createRouter({
@@ -301,6 +296,7 @@ function pressAndActivate(source: HTMLElement, pointerId: number): Drag {
   });
   act(() => {
     fireEvent.pointerMove(source, {
+      isPrimary: true,
       pointerId,
       clientX: 0,
       clientY: 16 + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
@@ -312,6 +308,7 @@ function pressAndActivate(source: HTMLElement, pointerId: number): Drag {
 function releaseAt(drag: Drag, y: number): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: 0,
       clientY: y,
@@ -364,8 +361,6 @@ describe("side strip: sheet join and the header-overlay portal under a real drag
     // The source row itself is still in the DOM (opacity-0), and it is the
     // one actually being dragged - it relinquishes the join.
     expect(alpha.hasAttribute("data-sheet-joined")).toBe(false);
-    // Once the source has un-joined and the overlay joined, the bridge is
-    // active and carries the overlay's pane.
     expect(joinBridge().hasAttribute("data-join-active")).toBe(true);
     expect(joinBridge().getAttribute("data-join-pane")).toBe(
       overlayRow?.getAttribute("data-join-pane"),
@@ -409,8 +404,6 @@ describe("side strip: sheet join and the header-overlay portal under a real drag
     expect(joinedElements()).toEqual([overlayRow]);
     expect(beta.hasAttribute("data-sheet-joined")).toBe(false);
     expect(alpha.hasAttribute("data-sheet-joined")).toBe(false);
-    // After ALPHA, BETA's source and BETA's overlay have settled, the bridge
-    // is active for the overlay's join.
     expect(joinBridge().hasAttribute("data-join-active")).toBe(true);
 
     releaseAt(drag, 16 + EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1);
@@ -482,6 +475,7 @@ describe("side strip: sheet join and the header-overlay portal under a real drag
     });
     act(() => {
       fireEvent.pointerMove(canvasSource, {
+        isPrimary: true,
         pointerId: 4,
         clientX: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
         clientY: 0,
@@ -497,6 +491,7 @@ describe("side strip: sheet join and the header-overlay portal under a real drag
 
     act(() => {
       fireEvent.pointerUp(canvasSource, {
+        isPrimary: true,
         pointerId: 4,
         clientX: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
         clientY: 0,

@@ -24,10 +24,7 @@ import {
 const LEDGER_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 describe("messageTemplate", () => {
-  // Real per-machine failure messages the runner has actually reported, each
-  // with a variant that differs only in its per-event values (a uuid, exit
-  // codes, a uid/username/codes). The two variants of a kind must fold to the
-  // SAME template - that is what makes the kind repeat-detectable at all.
+  // Real runner failures must share a template when only event values vary.
   const profileRemoved = (uuid: string): string =>
     `Profile "${uuid}" for provider "claude-code" was removed and can no longer be used.`;
 
@@ -42,10 +39,8 @@ describe("messageTemplate", () => {
   ): string =>
     `launchctl bootstrap failed for ai.traycer.host: launchctl bootstrap gui/${uid} /Users/${username}/Library/LaunchAgents/ai.traycer.host.plist exited with code ${bootstrapCode}: Bootstrap failed: ${innerCode}: Input/output error`;
 
-  // The message `service install.ts` in `src/service/platforms/macos.ts`
-  // (~line 1128) actually produces, when Desktop's SMAppService agent owns
-  // host registration on this machine. Interpolates the agent label, the
-  // path launchd loaded it from, and the raw CLI label.
+  // Model the macOS service message when Desktop owns registration through
+  // SMAppService.
   const desktopOwnsRegistration = (
     agentLabelId: string,
     loadedPath: string,
@@ -132,7 +127,6 @@ describe("messageTemplate", () => {
   it("caps the output length at 240", () => {
     const long = "x".repeat(300);
 
-    expect(messageTemplate(long)).toHaveLength(240);
     expect(messageTemplate(long)).toBe("x".repeat(240));
   });
 
@@ -140,15 +134,8 @@ describe("messageTemplate", () => {
   // non-word character, so an apostrophe inside a word ("host's",
   // "Desktop's") is left as plain text rather than swallowed as `'<q>'`.
   it("leaves apostrophes inside words as text, while still folding a genuinely quoted value", () => {
-    // The varying cause sits BETWEEN the two apostrophes - "host's" ...
-    // "Desktop's" - which is exactly where the round-1 regex
-    // (`/'[^']*'/g`, with no non-word-character anchor) collapsed it: it
-    // opened a quoted span at the FIRST apostrophe and closed it at the
-    // SECOND, swallowing everything between as `'<q>'` regardless of what
-    // varied there. A variant that only changed text AFTER the second
-    // apostrophe would still differ under that old regex too, so it would
-    // not have caught the bug - this pair only differs in the part the old
-    // regex ate.
+    // Vary the cause between the two apostrophes. A parser treating them as
+    // quotes would swallow the difference and still preserve any later text.
     const econnrefused =
       "the running host's RPC endpoint is unreachable (ECONNREFUSED); Desktop's agent will restart it";
     const pidFileStale =
@@ -229,11 +216,7 @@ describe("stackSite", () => {
     expect(stackSite(error)).toBe("-");
   });
 
-  // Whether Node's own event-loop frame (`processTicksAndRejections`) or the
-  // module-entry frame shows up in a captured stack depends on timing and the
-  // Node version, not on where the CLI's own code threw - so both must be
-  // skipped, and skipping them must not change the site two otherwise-
-  // identical CLI frame lists produce.
+  // Node frames vary with timing and version. They must not change the site.
   it("skips Node's own frames: a stack with them inserted gives the SAME site as one without, and neither position leaks through", () => {
     const withNodeFrames = new Error("boom");
     withNodeFrames.stack = [
@@ -345,10 +328,8 @@ describe("cliSentryRepeatKey", () => {
     );
   });
 
-  // The fix this module exists for: two distinct throw sites whose messages
-  // fold to the SAME template (e.g. two different
-  // `Cannot read properties of undefined (reading '<q>')` failures) must
-  // still produce different keys, or one looping failure hides the other.
+  // Include the throw site so one looping failure cannot hide another with
+  // the same template.
   it("gives different keys for two different throw sites sharing the same code and message template", () => {
     const fromA = throwFromSiteA();
     const fromB = throwFromSiteB();
@@ -628,12 +609,8 @@ describe("recordCliFailureForSentry", () => {
     expect(decision).toEqual({ kind: "report", repeatsSinceLastReport: 0 });
   });
 
-  // A suppress decision cannot be remembered if the write that would have
-  // recorded it fails - the next run would read the SAME on-disk window and
-  // suppress again, silently, forever. So a write failure downgrades a
-  // suppress to a fresh report instead of returning it unchanged; a report
-  // decision (the case above) has nothing to lose from the same failure and
-  // is returned as-is.
+  // Report if the suppressed count cannot be saved or the next run in
+  // this window could silently lose it. Keep an existing report unchanged.
   it("downgrades a suppress decision to a fresh report when the write fails", async () => {
     const nowMs = 1_000_000;
     const openWindowLedger = JSON.stringify({

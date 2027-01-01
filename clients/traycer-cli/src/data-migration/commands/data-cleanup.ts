@@ -128,16 +128,16 @@ export async function dataCleanup(
         `Cleanup of ${plan.path} stopped. What it already deleted is recorded; \`traycer data cleanup ${id}\` continues from there once the problem below is resolved.`,
       ]);
     }
-    // Only files left in place (not a refusal such as the folder being in
+    // Only entries left in place (not a refusal such as the folder being in
     // use again) make the folder safe to finish by hand.
-    const onlyKeptFiles = result.blockers.every(
+    const onlyKeptEntries = result.blockers.every(
       (blocker) =>
         blocker.code.startsWith("discard-") &&
         !DISCARD_REFUSALS.has(blocker.code),
     );
     return stoppedCleanupOutcome(result, [
-      onlyKeptFiles
-        ? `Cleanup of ${plan.path} deleted what it could prove is the move's own copy and kept the files below. Traycer does not use ${plan.path}; once you have checked them, you can delete that folder yourself.`
+      onlyKeptEntries
+        ? `Cleanup of ${plan.path} deleted what it could prove is the move's own copy and kept the items below. Traycer does not use ${plan.path}; once you have checked them, you can delete that folder yourself.`
         : `Cleanup of ${plan.path} stopped.`,
     ]);
   }

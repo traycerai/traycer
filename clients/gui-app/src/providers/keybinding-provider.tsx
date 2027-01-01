@@ -8,6 +8,7 @@ import {
   dispatchAction,
   findActionMatchForChord,
   type DigitActionMatch,
+  hasDynamicActionHandler,
   isExternallyHandled,
   isRepeatSensitiveAction,
   matchDigitAction,
@@ -20,6 +21,7 @@ import type { ActionId } from "@/lib/keybindings/actions";
 import type { ChordString } from "@/lib/keybindings/chord";
 import { ACTION_META, type TerminalPolicy } from "@/lib/keybindings/actions";
 import { isMac } from "@/lib/keybindings/platform";
+import { isWebApp } from "@/lib/mobile-app";
 import { installDeleteToLineEnd } from "@/lib/keybindings/delete-to-line-end";
 import {
   routerAdapterFor,
@@ -83,15 +85,9 @@ interface RefBox<T> {
 }
 
 /**
- * Tracks clean leader-hold sessions and publishes leader owners relative to the
- * modifier combo actually held (`mod`, `alt`, or `modShift`). Holding either
- * ordinary leader reveals that modifier's owner and the other ordinary
- * modifier's owner when a DIFFERENT scope owns it - so two sibling app scopes
- * (canvas tabs own `mod`, header tabs own `alt`) still show `⌘` and `⌥` badges
- * together. The shifted leader is an exact-owner-only tier: an unowned Cmd+Shift
- * hold must never fall through to the ordinary leaders. The dispatcher's chord
- * matching still owns route-aware action selection and fires digit shortcuts
- * from the actual key event immediately.
+ * Leader hints follow the held modifier. The route-aware dispatcher matches
+ * digits on keydown independently of the hint delay. Ambiguous sequences can
+ * wait for more digits or the commit timer.
  */
 export function KeybindingProvider(props: KeybindingProviderProps) {
   const { router, children } = props;
@@ -106,22 +102,13 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     const adapter = routerAdapterFor(router);
 
     /**
-     * The chords a focused browser tile hands BACK to the app, as tokens.
+     * Share the streamed browser policy with native delivery. Forward only
+     * app chords with no command. Native-only Find stays page-owned, and
+     * the tile handles mod+t/w/l/r, including address focus before the gate.
      *
-     * The shared policy's streamed rows (`streamedBrowserChordsFor`), filtered
-     * to app-forwarded rows whose `command` is null. Native-only Find actions
-     * remain page-owned. Browser-scoped rows are deliberately
-     * absent: `mod+t` / `mod+w` / `mod+l` / `mod+r` belong to the tile, and
-     * the tile claims them (address focus is routed to its chrome before the
-     * armed gate below). Both delivery paths derive their shared actions from
-     * the same declarations.
-     *
-     * Read at event time rather than subscribed to, and memoised on the two
-     * inputs' identities. A subscription would either re-register the window
-     * listeners on every rebind or rebuild this on every tabs-store write;
-     * this rebuilds only when the bindings object or the surface flag
-     * actually changes, and costs two `getState()` calls otherwise. It is
-     * consulted only while a tile is armed.
+     * Read bindings and landing state at event time while armed. Cache by
+     * both inputs to avoid reinstalling listeners or rebuilding the set on
+     * unrelated tab writes.
      */
     let forwardedChords: {
       readonly bindings: Readonly<Record<ActionId, ChordString | null>>;
@@ -172,14 +159,9 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       setLeaderState(next);
     };
 
-    // Publish the held ordinary modifier's owner and the OTHER ordinary
-    // modifier's owner only when a DIFFERENT scope owns it. Two sibling app
-    // scopes (canvas tabs own `mod`, header tabs own `alt`) still light both
-    // badge sets on a single hold - the #3966 "show both task tabs" behavior.
-    // The shifted leader is exact-owner-only: Cmd+Shift must not light ordinary
-    // Cmd/Option badges when no scope owns the `modShift` mask. A lone overlay
-    // scope binding all three dimensions (the model picker: ⌘ rail, ⌥
-    // reasoning, ⌘⇧ profile) therefore lights only the matching tier.
+    // Show the other ordinary modifier only for a distinct sibling owner.
+    // A scope owning several tiers shows just the matching one. Shifted
+    // holds require their exact owner and never fall back to ordinary hints.
     const resolveVisibleLeaderState = (
       heldModifier: LeaderModifier,
     ): LeaderState => {
@@ -220,9 +202,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       if (modifier === "modShift") {
         return resolveLeaderOwner("modShift") !== null;
       }
-      // Ordinary Cmd/Option sessions intentionally retain the sibling-owner
-      // behavior: holding one ordinary modifier can still reveal the other
-      // ordinary scope when only that scope is active.
+      // An ordinary hold can reveal the sibling even with no owner of its own.
       return (
         resolveLeaderOwner("mod") !== null || resolveLeaderOwner("alt") !== null
       );
@@ -270,15 +250,9 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       showLeaderHints(modifier);
     };
 
-    // Moves the hint session onto `modifier` - called both when a fresh bare
-    // modifier keydown starts a hold, AND when the physically-held combo
-    // changes while a leader is CONTINUOUSLY held (e.g. releasing Shift while
-    // Cmd stays down: modShift -> mod, or the reverse, pressing Shift while
-    // Cmd is already down). A VISIBLE session swaps to the new modifier
-    // instantly - the hold delay was already cleared once for this
-    // continuous hold, so re-imposing it on every combo change would make
-    // hints flicker off and back on for no reason. A PENDING (or idle/spent)
-    // session (re)starts the delay for the new modifier, same as a fresh hold.
+    // During a continuous hold, switch visible hints instantly to avoid
+    // flicker. Restart a pending delay only when the combination changes.
+    // A spent session ignores transitions until reset.
     const transitionLeaderSession = (modifier: LeaderModifier) => {
       const session = hintSessionRef.current;
       if (session.status === "spent") return;
@@ -303,6 +277,7 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
     const cleanLeaderModifierFromEvent = (
       event: KeyboardEvent,
     ): LeaderModifier | null => {
+      if (isMac() && event.ctrlKey) return null;
       const modKeyHeld = hasPlatformModKey(event);
       const cleanMod = modKeyHeld && !event.altKey && !event.shiftKey;
       const cleanAlt = event.altKey && !modKeyHeld && !event.shiftKey;
@@ -358,24 +333,13 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       }
       const armedOwner = armedScreencastInputOwner(event.target);
       if (armedOwner === null) return false;
-      // The one exemption, and it is the streamed half of the reserved-chord
-      // policy rather than a new rule: a native tile's app-forwarded chords
-      // reach these handlers because main replays them into this renderer,
-      // and a STREAMED tile has no main process in its input path at all - so
-      // without this the same chords are simply lost while a tile is armed.
+      // Native tiles get app chords replayed by main. Streamed tiles need
+      // this exemption because main is outside their input path. Check the
+      // actual winner before releasing held page keys. Moving focus from
+      // the tile's IME input can otherwise lose their keyup events.
       //
-      // Release held page keys before an app action takes focus away from the
-      // tile's IME input, where the matching keyup would otherwise never arrive.
-      // Check the actual chord winner before granting that exemption.
-      //
-      // A LEADER's digit tokens (⌘1-⌘9, expanded in
-      // `streamedBrowserChordsFor`) reach `matchDigitAction` below instead,
-      // which needs an ACTIVE leader scope on top of the mask - so for those
-      // the guarantee is narrower: dispatch, or the digit is spent on nothing.
-      // It holds where it has to. The only leader rows here are the landing
-      // ones, gated on the Start Page surface, and their scope is active
-      // whenever the panel is open with a tab - which a focused panel browser
-      // guest, the state this exemption exists for, IS.
+      // Forwarded landing digits need an active leader scope. On the active
+      // Start Page the panel must be open with a tab and no system tab overlay.
       const chord = resolveMatchingChord(event);
       if (
         !isTextHistoryShortcut(event, isMac()) &&
@@ -433,11 +397,8 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       if (isDiffsEditorOwnedKey(event, hasLeaderModifier(event))) return;
       if (isArtifactEditorLinkShortcut(event)) return;
 
-      // Digit actions (e.g. ⌘1 or header tab sequences like ⌥1,0) must match
-      // before full chords -
-      // otherwise a rebinding like `mod+1 → something` would shadow the
-      // digit-by-number flow. `matchDigitAction` only succeeds when a digit
-      // is the primary key + at least one modifier is held.
+      // Match modified digits first so a full chord rebound to mod+1 cannot
+      // shadow selection by number or a sequence like alt+1,0.
       const digitMatch = matchDigitAction(event);
       if (
         handleDigitKeyDown(
@@ -477,14 +438,10 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
       dispatchAction(actionId.actionId, adapter);
     };
 
-    // Mouse back/forward (buttons 3/4). Desktop-only, on the shared chrome
-    // predicate rather than the controller brand alone: the mobile app carries
-    // the brand too, and these buttons are chrome for a device that has them.
-    // `preventDefault()` runs only when handled, so the shell's native
-    // back/forward stays intact everywhere else.
-    // NOTE: Windows may instead surface these as a main-process `app-command`
-    // (`browser-backward`/`browser-forward`); that path is a verify-and-extend
-    // follow-up.
+    // Gate mouse back/forward on desktop navigation chrome because mobile
+    // shares the controller brand. Prevent native navigation only for
+    // handled buttons. Windows may deliver a main-process `app-command`
+    // instead (`browser-backward` or `browser-forward`).
     const handleMouseNav = (event: MouseEvent) => {
       if (!historyNavChromeAvailable(router.history)) return;
       if (event.button === 3) {
@@ -507,12 +464,8 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
         if (hasLeaderModifier(event)) spendHintSession();
         return;
       }
-      // A modifier was released (e.g. Shift, while Cmd/Ctrl stays down) but
-      // what remains held is STILL a clean, tracked combo - just a different
-      // one (modShift -> mod). Without this, an active pending/visible
-      // session would keep pointing at the released combo: visible hints for
-      // the wrong tier stay lit, and a pending session's timer can reveal the
-      // wrong tier's hints after the user already let go of it.
+      // Releasing Shift can leave an ordinary leader held. Retarget pending
+      // and visible hints so the released tier cannot appear or stay lit.
       const session = hintSessionRef.current;
       if (
         (session.status === "pending" || session.status === "visible") &&
@@ -575,6 +528,12 @@ export function KeybindingProvider(props: KeybindingProviderProps) {
   );
 }
 
+const ZOOM_ACTIONS: ReadonlySet<ActionId> = new Set([
+  "app.zoom.in",
+  "app.zoom.out",
+  "app.zoom.reset",
+]);
+
 /**
  * Resolve the chord to an action the provider should RESERVE (preventDefault +
  * dispatch). Uses `resolveMatchingChord` for the Control-specific precedence
@@ -606,6 +565,14 @@ function resolveReservedAction(event: KeyboardEvent): ReservedAction | null {
     return null;
   }
   if (isExternallyHandled(match.actionId)) return null;
+  // Only a desktop bridge zooms the app. In a tab the browser zooms the page.
+  if (
+    isWebApp() &&
+    ZOOM_ACTIONS.has(match.actionId) &&
+    !hasDynamicActionHandler(match.actionId)
+  ) {
+    return null;
+  }
   return match;
 }
 

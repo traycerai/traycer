@@ -325,8 +325,10 @@ function createBaseRunnerHost(): IRunnerHost {
     environmentTransport: fetchEnvironmentTransport,
     relayBaseUrl: "wss://relay.example.invalid/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>
@@ -376,6 +378,7 @@ function createBaseRunnerHost(): IRunnerHost {
       Promise.resolve({ kind: "unauthorized" as const }),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
+    a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () => Promise.resolve({ kind: "unauthorized" as const }),
@@ -420,6 +423,7 @@ function createBaseRunnerHost(): IRunnerHost {
     },
     notifications: {
       systemSettings: null,
+      browserPermission: null,
       show: () => Promise.resolve("presented" as const),
       onForegroundDisplay: () => ({ dispose: () => undefined }),
       onClick: () => ({ dispose: () => undefined }),
@@ -562,6 +566,8 @@ function createDirtyEpicHandle(
   const chatRecordListAnswerSequence = createStore<number>(() => 0);
   const store = create<OpenEpicState>()((set, get) => ({
     ...idleWriteAdmission,
+    artifactDeleteView: null,
+    noteArtifactWriteReceipt: () => undefined,
     displayedWriterByArtifactId: {},
     heldForRecordsByArtifactId: {},
     epicId,
@@ -708,7 +714,7 @@ function createDirtyEpicHandle(
     applyChatRecordTouches: () => undefined,
     applyChatRecordEvictions: () => undefined,
     applyChatRecordRefs: () => undefined,
-    applyChatRecordSnapshot: () => undefined,
+    applyChatRecordSnapshot: () => true,
     peekChatIngestSeq: () => 0,
     markChatRecordListAuthoritative: () => undefined,
     noteChatRecordListCycle: () => undefined,
@@ -854,7 +860,7 @@ function buildRouter(runnerHost: IRunnerHost, initialPath: string) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -1353,7 +1359,7 @@ describe("<DesktopDialogHost />", () => {
 
     const router = renderDesktopDialogHost(
       createRunnerHost([], [], []),
-      `/epics/e-a/${tabId}`,
+      `/task/e-a/${tabId}`,
     );
     fireEvent.click(
       await screen.findByTestId(`open-epic-new-window-row-${EPIC_A.id}`),

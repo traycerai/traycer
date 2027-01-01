@@ -1,3 +1,5 @@
+import { artifactCopyPublication } from "@/stores/epics/artifact-index/artifact-page-cache";
+import { publishedChildDelta } from "@/stores/epics/artifact-index/index-write-overlay";
 import { DocumentSignInRequired } from "@/components/host/host-sign-in-again";
 import { useHostNeedsSignIn } from "@/hooks/host/use-host-credential-status";
 import { observeMountedEditorView } from "@/editor-core/observe-mounted-editor-view";
@@ -329,39 +331,14 @@ export function CollabTileBody(props: CollabTileBodyProps) {
   );
 
   /**
-   * Latched, because the question this tile has is "has this body EVER been
-   * answered", and the map underneath can go back to empty:
-   * `dropAllOnViewerDowngrade` clears every entry at once. That is a DROP, and
-   * a drop is something the reader should be told about - without the latch it
-   * would read as "not asked yet" and hold the placeholder for the full 15 s
-   * tile budget.
+   * Remember an answer until remount. A viewer downgrade can empty the map,
+   * and a dropped body should not wait out another 15 s as if never asked.
+   * Seed from the current answer and update during render so a refusal is
+   * visible immediately, without a placeholder frame.
    *
-   * Both arms clear the map on a downgrade, by different routes, and the
-   * routes differ in what happens NEXT - which is what this latch is really
-   * reading. `@1` runs `rooms.dropAllOnViewerDowngrade()` from
-   * `applyRootSnapshot` and then stays down, keeping no body state at all; the
-   * lane arm runs `applyPermissionChanged` -> `requestFreshSnapshot()` ->
-   * `rooms.reset(...)`, which clears the same map and then RE-SUBSCRIBES as a
-   * viewer. So on `@1` the latch reports a durable drop, and on lanes it
-   * reports a window that is about to be answered again.
-   *
-   * The derived-state idiom (`use-load-deadline.ts` uses the same shape for
-   * the same reason): seeded from the CURRENT answer, so a tile that mounts
-   * onto an already-refused body states it on its first frame instead of
-   * flashing a placeholder, and advanced by a guarded render-phase set rather
-   * than an effect, so there is no commit in which the latch disagrees with
-   * what is on screen. A remount resets it, which is correct - a fresh tile
-   * genuinely has no answer of its own yet.
-   *
-   * Do not remove the latch on the grounds that it over-reports. It does: the
-   * downgrade is not the only path that empties the map - `resetInternal`
-   * (replace-replica, resume-too-old, reseed, teardown) does too, and through
-   * that window the latch keeps saying the host refused this document while a
-   * legitimate re-subscribe is in flight. That window reads exactly the same
-   * on HEAD, so the latch RETAINS a wrong state rather than introducing one,
-   * and dropping it would trade the drop case for the reseed case rather than
-   * fix anything. Telling the two apart needs a signal the body plane does not
-   * currently send.
+   * A reset for reseeding or a fresh viewer subscription can also empty the
+   * map. The body plane cannot distinguish that gap from a lasting drop, so
+   * the tile can briefly report refusal while a new answer is in flight.
    */
   const [bodyAnsweredOnce, setBodyAnsweredOnce] = useState(
     bodySubscribeAnswered,
@@ -377,22 +354,10 @@ export function CollabTileBody(props: CollabTileBodyProps) {
     artifactRoomAwareness === null;
 
   /**
-   * Whether this tile has held THIS artifact's body BOUND - the host served
-   * it and its fragment and awareness were resident here - latched with the
-   * same derived-state idiom as `bodyAnsweredOnce` above.
-   *
-   * When the replica is absent, this distinguishes a reconnect from a first
-   * open. A retained replica shows its reconnect status beside the editor.
-   *
-   * Deliberately the binding and not the editor's first paint. Tiptap builds
-   * its editor in an effect (`immediatelyRender: false`), so there is a commit
-   * with a bound body and no editor yet; a room that leaves `ready` inside that
-   * window has still been served and lost, which is what "Reconnecting" says.
-   * The sentence is a claim about the connection, not about the pixels.
-   *
-   * Keyed by artifact id rather than a boolean, so a tile that is handed a
-   * different artifact does not carry the previous one's history into the new
-   * document's first open.
+   * Remember binding per artifact to distinguish reconnects from first opens.
+   * A retained replica shows status beside the editor. Count a binding even
+   * before first paint because Tiptap creates the editor in an effect and
+   * the room can disconnect in between.
    */
   const [bodyBoundForId, setBodyBoundForId] = useState<string | null>(
     bodyPending ? null : props.node.id,
@@ -435,28 +400,11 @@ export function CollabTileBody(props: CollabTileBodyProps) {
 }
 
 /**
- * The pre-editor states, which used to be ONE.
- *
- * `unavailable` and `loading` rendered byte-identical markup - the same three
- * pulsing bars - distinguished only by a `data-testid` suffix no reader can
- * see. So a document whose room the host had refused looked exactly like a
- * document that was about to appear, and the only way to tell them apart was
- * to keep waiting: indefinitely, since neither state ended.
- *
- * Now a refusal says so, a lost connection says so, and the wait has a
- * deadline (invariant 6). The pulsing bars are kept for the genuinely-loading
- * window - they are a good placeholder for content that is coming - and that
- * window includes a FIRST open reported `retrying`, which on the wire is an
- * open attempt in flight and not a lost connection. `collabTileNotice` holds
- * the copy and the reasoning.
- *
- * "The answer", precisely: `subscribeAnswered` is false until the body plane
- * has stated something about this artifact, and an UNANSWERED tile is a
- * loading one however `bodyAvailability` reads. `bodyBoundOnce` is what
- * separates a reconnect from a first open. All three are separate props
- * rather than one pre-collapsed value so the DOM carries each - a tile that
- * looks stuck can be told apart from one that was refused, or one that lost
- * its connection, without re-running the app.
+ * An unanswered subscription can look unavailable. Wait for an answer
+ * before reporting refusal, and bound the placeholder by the load deadline.
+ * Retrying a first open is still loading. Only a previously bound body
+ * can be reconnecting. Keep these signals separate in the DOM so a stuck
+ * load can be diagnosed without reproducing it.
  */
 function CollabTileSkeleton(props: {
   readonly testId: string;
@@ -696,8 +644,20 @@ function useArtifactHasChildren(artifactId: string): boolean {
     }
     const answer = view.state === "pending" ? view.previous : view;
     if (answer?.state !== "live") return false;
-    const movedIn = state.indexWrites.childDeltas.get(artifactId) ?? 0;
-    return answer.row.childCount > 0 || movedIn > 0;
+    const { artifact, childCount } = answer.row;
+    const { indexWrites } = state;
+    const movedIn = Math.max(0, indexWrites.childDeltas.get(artifactId) ?? 0);
+    return (
+      childCount +
+        movedIn +
+        publishedChildDelta(
+          artifactId,
+          artifactCopyPublication(artifact),
+          indexWrites,
+          false,
+        ) >
+      0
+    );
   });
 }
 
@@ -964,15 +924,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     [profile],
   );
 
-  // Local artifact rooms carry a durable, disconnected comment-thread provider
-  // beside their body Y.Doc. The reserved-but-pre-cutover `promoting` window
-  // has neither that provider nor its cloud replacement, so it remains gated.
-  //
-  // The STICKY hook rather than the bare predicate: a stream reconnect clears
-  // the store's durability slots, and for the few frames before the
-  // replacement arrives the raw answer flips to "comments are fine" on an epic
-  // whose replacement is not ready - long enough to start a draft the restored
-  // gate wipes.
+  // Local rooms have a durable comment provider. Promotion can leave neither
+  // provider ready. Keep comments gated across reconnects so clearing the
+  // durability state cannot briefly offer a draft that would then be lost.
   const commentsUnavailable = useEpicCommentsHaveNoUsableRoom();
   const commentsSupported =
     commentArtifactKind !== null && !commentsUnavailable;
@@ -1028,12 +982,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
   const hoverThreadId = useHoverThreadId(epicId);
   const flashThread = useFlashThread(epicId);
   const tabHostClient = useTabHostClient();
-  // The byte scope for images inside THIS artifact's body. On the lane arm the
-  // root doc is never seeded, so its `attachments` map cannot answer and the
-  // node view asks the host instead; the id pair is the authorization subject
-  // that read is checked against. Resolved once per tile for the same reason
-  // the chat tile resolves its own: a body can hold many images, and resolving
-  // per image would put a directory query observer behind every one.
+  // The lane root lacks attachment bytes, so host reads need the epic and
+  // artifact IDs for authorization. Resolve the scope once per tile to avoid
+  // a directory observer per image.
   const artifactAttachmentScope = useArtifactAttachmentScopeValue(
     epicId,
     node.id,
@@ -1086,14 +1037,9 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
       ),
     [shownThreads],
   );
-  // `null` until SOME source resolves the thread list so we don't transiently
-  // treat every anchor as orphan during initial load - and a lane that has said
-  // nothing about this artifact is not such a source, nor is a pending comment,
-  // which is why this reads the resolved value rather than the lane slice or
-  // the shown list alone. Once loaded, anchors whose `threadId` is missing from
-  // this set get filtered out of the decoration layer - a defense against
-  // historical orphan marks left in production docs before the host-side strip
-  // shipped.
+  // Keep null until a source resolves the list. A silent lane or pending
+  // comment alone cannot establish that an anchor is orphaned. Once loaded,
+  // filter decorations for missing threads to handle old orphan marks.
   const liveThreadIds = useMemo<ReadonlySet<string> | null>(
     () =>
       commentThreads.threads === null || shownThreads === null
@@ -1238,17 +1184,10 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
     subscribeReadiness,
   });
 
-  // One-shot handoff from the create flows: when this tile exists because the
-  // user just hand-created an empty spec/ticket/story/review, seed the
-  // Notion-style title line (an empty `# ` heading + body paragraph) and drop
-  // the caret into the title so the user types a title first - which the tab
-  // then follows via `useArtifactDocTitleFollow`. Gated on `isActive` so a
-  // user who tabbed away mid-create doesn't get focus yanked. Emptiness is
-  // checked BEFORE consuming the token: content can land in the Y.Doc ahead
-  // of this effect, and a doc that already has content must not silently burn
-  // the request (nor get a stray heading prepended). The token is set only by
-  // the manual "+" create flow on the creating client, so no collaborator
-  // races in a second heading.
+  // Only the creating client requests a title, so collaborators cannot seed
+  // it twice. Wait for an active tile to avoid stealing focus. Check emptiness
+  // before consuming the request because content can arrive first. Preserve
+  // both that content and the token. Focus the heading for title follow.
   useEffect(() => {
     if (editor === null) return;
     if (!isActive || !editable) return;
@@ -1583,30 +1522,13 @@ function CollabTileBodyEditor(props: CollabTileBodyEditorProps) {
 }
 
 /**
- * "Syncing…" over a LIVE editor: the host is serving this body from its local
- * copy while it reconciles that copy with the cloud.
+ * Keep the editor live during sync or reconnect while a replica is held.
+ * Subscribe in the overlay and let pointer events pass through.
  *
- * NON-BLOCKING by construction, and that is the contract it exists under. It
- * is a sibling overlay that takes no pointer events and owns its own store
- * subscription, so a sync-state change re-renders this strip and nothing else:
- * the editor is never hidden, unmounted or re-keyed by it. The pre-editor
- * states stay `collabTileNotice`'s - a body that is syncing is not a body that
- * is missing, and saying "Reconnecting to this document…" over one the host
- * already holds is the state this strip replaced.
- *
- * The same sweep as every other surface that says it is syncing, escalated the
- * same way: after `LINK_DOWN_ESCALATION_MS` the bar stops moving. A sync that
- * is paused (a credential the host is waiting to see rotated) would otherwise
- * animate for as long as the tile is open.
- *
- * For a sync the bar is the whole visible signal; the words are for assistive
- * tech only. A visible caption had nowhere to go: the tile's top-right corner
- * belongs to the version-history button, which covered it on every artifact
- * kind, and a moving bar at the tile edge already says what the word said.
- *
- * Words typed during a long drop are different: the bar does not say that they
- * aren't saved. One line does, for everyone to read, under the bar and in line
- * with the text. It stands in place of the sync's words, never beside them.
+ * Stop the sweep after LINK_DOWN_ESCALATION_MS so a paused sync cannot
+ * animate indefinitely. Keep sync text screen-reader-only because the
+ * history button occupies the corner. For unsaved edits, replace it with
+ * a visible warning below the bar because motion alone cannot convey risk.
  */
 function CollabTileBodySyncStrip(props: {
   readonly artifactId: string;
@@ -1703,16 +1625,9 @@ function useUnsavedSinceDrop(
 }
 
 /**
- * Gate for the heading rail, kept out of `CollabTileBodyEditor` so its two
- * conditions do not count against that component's complexity ceiling. Only
- * artifact kinds get an outline - a workspace file tile shares this body but
- * is not a document with a heading skeleton.
- *
- * A hidden minimap unmounts on a desktop viewport, exactly as before the phone
- * tile bar existed - the rail is the only consumer there. On a phone viewport
- * it stays mounted and suppresses only its own rail, because the tile bar's
- * button reads the outline it registers and ignores the region's `shown`
- * value.
+ * Keep outline eligibility separate to limit editor complexity. Only
+ * markdown artifacts get outlines. Desktop can unmount a hidden rail, but
+ * the mobile tile bar needs its outline registration even when hidden.
  */
 function ArtifactHeadingMinimapMount(props: {
   readonly editor: Editor | null;
@@ -1742,12 +1657,9 @@ function ArtifactHeadingMinimapMount(props: {
 }
 
 /**
- * Whether a surface other than the bubble bar owns the current selection: the
- * comment draft or the link popover. The bar hides for it and the scroll
- * handler stops repositioning it, which is what keeps the interaction
- * single-modal. One predicate, so the next such surface is added in one place
- * - and, like the gates below, so its conditions do not count against
- * `CollabTileBodyEditor`'s complexity ceiling.
+ * Comment drafts and the link popover take over the selection. Hide the
+ * bubble bar and stop repositioning it together. Sharing the predicate
+ * also keeps the editor within its complexity limit.
  */
 function isSelectionSurfaceOpen(input: {
   readonly ownedDraftRange: {

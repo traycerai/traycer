@@ -251,7 +251,7 @@ export const CONNECTOR_CATALOGUE: readonly ConnectorCatalogueEntry[] = [
     id: "dropbox",
     name: "Dropbox",
     url: "https://mcp.dropbox.com/mcp",
-    signIn: "browser",
+    signIn: "browser_fixed_client",
     category: "Productivity",
   },
   {
@@ -368,11 +368,9 @@ const SERVICE_ONLY_PLACES = {
  * PagerDuty's app for Traycer isn't open to other accounts yet.
  */
 const CLOSED_TO_TRAYCER: ReadonlySet<string> = new Set([
-  "vercel",
   "figma",
   "intercom",
   "circleci",
-  "dropbox",
   "pagerduty",
 ]);
 

@@ -84,8 +84,10 @@ export interface LowerSurfaceFrameInput {
   readonly activeAgentsHasContent: boolean;
   readonly backgroundHasContent: boolean;
   readonly sandboxesHasContent: boolean;
-  /** Everything queued, user-typed sends and received A2A responses alike. */
+  /** Everything the queue lists. */
   readonly queueItemCount: number;
+  /** Whether the Message queue stands as a chip rather than as a full row. */
+  readonly queueFolded: boolean;
 }
 
 export interface LowerSurfaceFrame {
@@ -134,10 +136,9 @@ export function lowerSurfaceFrame(
   // Goal joins that unit: its row sits beside Todo's.
   const pinnedStackVisible =
     dockTodoVisible || dockGoalVisible || dockFilesChangedVisible;
-  // Show the queue surface whenever it holds anything - user-typed sends and
-  // received A2A responses alike (the latter render read-only). It is never a
-  // pill, in any mode (G1-G2, staging round 4).
-  const queueVisible = input.queueItemCount > 0;
+  const queueVisible =
+    input.openSection === "queue" ||
+    (input.queueItemCount > 0 && !input.queueFolded);
   const dockAgentsVisible = drawsInDock(
     "activeAgents",
     input.activeAgentsHasContent,

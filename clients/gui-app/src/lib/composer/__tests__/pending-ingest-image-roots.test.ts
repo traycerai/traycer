@@ -29,10 +29,7 @@ describe("pending-ingest-image-roots", () => {
   });
 
   it("holds each hash under a holder independently - an early finisher stays rooted while a slower sibling under the SAME holder is still pending", () => {
-    // This is F1's shape: `holdPendingIngestImageHash` is called per hash as
-    // each completes, not once for the whole batch - so the fast file's hash
-    // must be rooted the instant it exists, before the slow sibling's call
-    // arrives at all.
+    // Root the fast file immediately, before its sibling lands.
     holdPendingIngestImageHash("batch-1", HASH_A);
     expect(landingLiveImageRootHashes().has(HASH_A)).toBe(true);
 

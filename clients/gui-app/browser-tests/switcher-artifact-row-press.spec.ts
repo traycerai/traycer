@@ -5,7 +5,13 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import { fixture, nextFrames, type Point } from "./support/fixtures.ts";
+import {
+  boxOf,
+  fixture,
+  nextFrames,
+  settledLayer,
+  type Point,
+} from "./support/fixtures.ts";
 
 interface ArtifactRowsWindow extends Window {
   __artifactRowsProbe?: {
@@ -37,7 +43,7 @@ async function openFixture(page: Page, app: boolean): Promise<void> {
     () => (window as ArtifactRowsWindow).__artifactRowsProbe !== undefined,
   );
   await expect(row(page, "note-1")).toBeVisible();
-  await nextFrames(page, 4);
+  await settledLayer(page, page.getByTestId("mobile-tab-switcher-sheet"));
 }
 
 async function pointOf(target: Locator): Promise<Point> {
@@ -247,18 +253,12 @@ test.describe("touch artifact row menus", () => {
   }) => {
     await openFixture(page, true);
     const sheet = page.getByTestId("mobile-tab-switcher-sheet");
-    // Whole pixels: the same edge can be read a rounding step apart.
-    const place = async () => {
-      const box = await sheet.boundingBox();
-      if (box === null) throw new Error("the panel has no bounds");
-      return [box.x, box.y, box.width, box.height].map(Math.round);
-    };
-    const atRest = await place();
+    const atRest = await boxOf(sheet);
     const start = await pointOf(row(page, "note-1"));
     const cdp = await holdRow(page, "note-1");
     await moveTouch(cdp, start, { x: 12, y: 0 });
     await nextFrames(page, 4);
-    expect(await place()).toEqual(atRest);
+    expect(await boxOf(sheet)).toEqual(atRest);
     await touchEnd(cdp);
     await expect(menu(page)).toBeVisible();
   });

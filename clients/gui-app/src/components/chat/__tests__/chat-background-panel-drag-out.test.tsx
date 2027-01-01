@@ -195,7 +195,7 @@ async function renderHarness(paneId: string): Promise<void> {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -207,7 +207,7 @@ async function renderHarness(paneId: string): Promise<void> {
   const router = createRouter({
     routeTree: rootRoute.addChildren([epicTabRoute]),
     history: createMemoryHistory({
-      initialEntries: [`/epics/${EPIC_ID}/${TAB_ID}`],
+      initialEntries: [`/task/${EPIC_ID}/${TAB_ID}`],
     }),
   });
   render(<RouterProvider router={router} />);
@@ -231,7 +231,12 @@ function startRowDrag(row: HTMLElement): void {
     });
   });
   act(() => {
-    fireEvent.pointerMove(row, { pointerId: 1, clientX: 40, clientY: 10 });
+    fireEvent.pointerMove(row, {
+      isPrimary: true,
+      pointerId: 1,
+      clientX: 40,
+      clientY: 10,
+    });
   });
 }
 
@@ -242,6 +247,7 @@ function startRowDrag(row: HTMLElement): void {
 function moveIntoPane(): void {
   act(() => {
     fireEvent.pointerMove(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 400,
       clientY: 200,
@@ -249,6 +255,7 @@ function moveIntoPane(): void {
   });
   act(() => {
     fireEvent.pointerMove(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 401,
       clientY: 201,
@@ -259,6 +266,7 @@ function moveIntoPane(): void {
 function dropOnPane(): void {
   act(() => {
     fireEvent.pointerUp(document, {
+      isPrimary: true,
       pointerId: 1,
       clientX: 401,
       clientY: 201,

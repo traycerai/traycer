@@ -22,15 +22,7 @@ import type {
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 
-/**
- * `useChatDockChrome` (`chat-tile-lower-surfaces.tsx`) is the piece deciding
- * which dock rows fold into a compact chip, what those chips print, and how a
- * click gets a row back - and it carries the most logic in the file, with no
- * suite that actually renders it. `chat-lower-background-spacing.test.tsx`
- * mounts the same surface but stubs `ChatComposer` in a way that drops
- * `workspaceControls` entirely, so the strip the chips live in never renders
- * there. This suite renders it for real.
- */
+// Exercise compact chips through the real ChatLowerDock above the composer.
 
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
@@ -187,9 +179,7 @@ vi.mock("@dnd-kit/sortable", () => ({
 }));
 
 // Renders `workspaceControls` rather than discarding it, so the row's own
-// contents stay observable. The compact chips are NOT in it any more (A12,
-// L-97) - `ChatLowerDock` draws the strip above the composer, which is outside
-// this stub and is what the chip assertions below reach.
+// contents stay observable.
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: (props: {
     readonly workspaceControls: ReactNode;
@@ -619,10 +609,6 @@ function surfacesProps(patch: {
       onSubmitMessage: () => false,
       onSideChat: () => false,
       onSettingsChange: null,
-      // The one required departure from the background-spacing harness: this
-      // must actually contain the strip, not `null`.
-      // The chips are no longer in the workspace row (A12, L-97):
-      // `ChatLowerDock` renders the strip itself, above the composer.
       workspaceControls: <div data-testid="workspace-controls-stub" />,
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
@@ -657,6 +643,10 @@ function tile(props: ChatLowerInteractionSurfacesProps): ReactElement {
 
 function renderSurfaces(props: ChatLowerInteractionSurfacesProps) {
   return render(tile(props), { wrapper: WithTestQueryClient });
+}
+
+function openQueue(): void {
+  fireEvent.click(screen.getByTestId("chat-dock-chip-queue"));
 }
 
 /** The chip's printed short form - which is the whole of what it prints. */
@@ -859,9 +849,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-filesChanged");
-    // The file count leads, the panel header's own totals follow. `chipText`
-    // now reads the WHOLE chip, so the next line is the same assertion with
-    // the deltas included rather than a second, narrower one.
+    // The file count leads, followed by the panel header's totals.
     expect(chip.textContent).toBe(`2+5${MINUS}3`);
     expect(chip.getAttribute("aria-label")).toBe(
       "Files changed. 2 files, 5 lines added, 3 removed.",
@@ -1172,13 +1160,8 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     },
   );
 
-  // The report that started this: a Traycer shell following a PR drew `⏸ 1` -
-  // a pause glyph over a live process. The count was right all along (the host
-  // reports a monitoring shell as `running` like any other), so the glyph was
-  // the whole of the lie, and one blink was too quiet to contradict it.
-  //
-  // `monitoring: true` is the case that was reported, and it must be
-  // indistinguishable from any other live shell here.
+  // The host reports monitoring shells as running. Their glyph must
+  // match other live shells even when the count alone looks correct.
   it("draws a running monitor shell as the lit section mark that says it is running", () => {
     useLayoutStore.getState().setRegionValues("background", { size: "chip" });
 
@@ -1358,15 +1341,9 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
   });
 
   // The most important case now: no self agent, no descendants, but the
-  // queue holds prompts *received* from other agents. Before this fix,
-  // `receivedAgentCount > 0` kept `agentsChip` alive on its own and
-  // `foldedQueue` hid these two rows behind it until the chip was clicked
-  // open. The queue is never a pill now (G1-G2, staging round 4): a received
-  // row buys the chip nothing, and every row in the queue renders
-  // unconditionally. Reintroduce the old `receivedAgentCount > 0` clause on
-  // `agentsChip` and the first assertion below fails (a chip with no agent
-  // behind it); reintroduce `foldedQueue` and the two received rows vanish
-  // from the second.
+  // queue holds prompts *received* from other agents. A received row belongs
+  // to the queue alone: it buys the agents chip nothing, and the queue's own
+  // chip counts it and lists it.
   it("keeps agent-sent queued rows out of the agents chip when nothing is running", () => {
     useLayoutStore
       .getState()
@@ -1386,9 +1363,8 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
 
     expect(screen.queryByTestId("chat-dock-chip-activeAgents")).toBeNull();
 
-    // All three rows render plainly - no click needed to reveal the two the
-    // chip used to fold away.
-    const queueRows = screen.getByTestId("queued-message-rows");
+    openQueue();
+    const queueRows = screen.getByTestId("queued-message-list");
     expect(within(queueRows).getAllByTestId("queued-message-row")).toHaveLength(
       3,
     );
@@ -1432,7 +1408,8 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
       },
     });
 
-    const queueRows = screen.getByTestId("queued-message-rows");
+    openQueue();
+    const queueRows = screen.getByTestId("queued-message-list");
     expect(
       within(queueRows)
         .getAllByTestId("queued-message-content-preview")
@@ -1552,58 +1529,98 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     expect(screen.queryByTestId("chat-dock-attached-panel")).toBeNull();
   });
 
-  // G1-G2: the Compact preset folds every dock region into a chip - but the
-  // Message queue is not a dock region at all, so it never gets a chip and
-  // never folds. With every real region compacted, the queue still draws its
-  // full collapsible panel, and a real member's pill (Todo) still stands in
-  // the strip beside it: the queue being fixed does not take the strip off
-  // screen or absorb its neighbours.
-  it("keeps the queue drawn as its full panel in the Compact preset, never a chip", () => {
-    useLayoutStore.getState().setRegionValues("changedFiles", { size: "chip" });
-    useLayoutStore
-      .getState()
-      .setRegionValues("runningAgents", { size: "chip" });
-    useLayoutStore.getState().setRegionValues("background", { size: "chip" });
-    useLayoutStore.getState().setRegionValues("todo", { size: "chip" });
-
+  function queueTile(
+    items: ReadonlyArray<ChatQueuedItem>,
+    status: "idle" | "paused",
+  ): ChatLowerInteractionSurfacesProps {
     const props = surfacesProps({
-      restoreContext: EMPTY_RESTORE,
-      queueItems: [queuedItem("queued-1", "Do the thing")],
+      restoreContext: {
+        ...EMPTY_RESTORE,
+        accumulatedFileChanges: [fileChangeRow("/repo/src/a.ts", 5, 0)],
+      },
+      queueItems: items,
       backgroundItems: [],
     });
-    renderSurfaces({
+    return {
       ...props,
-      todo: {
-        id: "todo-1",
-        items: [
-          {
-            id: "t1",
-            status: "pending",
-            text: "One",
-            priority: null,
-            activeForm: null,
-          },
-        ],
-      },
-    });
+      queue: { ...props.queue, value: { ...props.queue.value, status } },
+    };
+  }
+
+  it("folds the queue to the first chip, and opens and closes its list from there", () => {
+    renderSurfaces(queueTile([queuedItem("queued-1", "Do the thing")], "idle"));
+
+    expect(
+      [
+        ...document.querySelectorAll(
+          "[data-testid='chat-dock-compact-strip'] [data-testid^='chat-dock-chip-']",
+        ),
+      ].map((chip) => chip.getAttribute("data-testid")),
+    ).toEqual(["chat-dock-chip-queue", "chat-dock-chip-filesChanged"]);
+    const chip = screen.getByTestId("chat-dock-chip-queue");
+    expect(chipText("queue")).toBe("1");
+    expect(chip.getAttribute("aria-label")).toBe("Message queue. 1 message.");
+    expect(screen.queryByTestId("queued-message-row")).toBeNull();
+
+    fireEvent.click(chip);
+    expect(
+      screen
+        .getByTestId("chat-dock-attached-panel")
+        .getAttribute("data-dock-section"),
+    ).toBe("queue");
+    expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+    // The panel is its content: the chip already says the name and the count.
+    expect(screen.queryByTestId("queued-message-header")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("chat-dock-chip-filesChanged"));
+    expect(screen.queryByTestId("queued-message-row")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("chat-dock-chip-queue"));
+    fireEvent.click(screen.getByTestId("chat-dock-chip-queue"));
+    expect(screen.queryByTestId("chat-dock-attached-panel")).toBeNull();
+  });
+
+  it("says on the closed chip that the queue is paused", () => {
+    renderSurfaces(
+      queueTile(
+        [{ ...queuedItem("queued-1", "Do the thing"), status: "paused" }],
+        "paused",
+      ),
+    );
+
+    expect(
+      screen.getByTestId("chat-dock-chip-queue").getAttribute("aria-label"),
+    ).toBe("Message queue. 1 message, paused.");
+  });
+
+  it("rests closed again after the open queue drains", () => {
+    const { rerender } = renderSurfaces(
+      queueTile([queuedItem("queued-1", "First")], "idle"),
+    );
+    openQueue();
+
+    rerender(tile(queueTile([], "idle")));
+    expect(screen.queryByTestId("chat-dock-chip-queue")).toBeNull();
+    expect(screen.queryByTestId("chat-dock-attached-panel")).toBeNull();
+
+    rerender(tile(queueTile([queuedItem("queued-2", "Second")], "idle")));
+    expect(screen.getByTestId("chat-dock-chip-queue")).not.toBeNull();
+    expect(screen.queryByTestId("queued-message-row")).toBeNull();
+  });
+
+  it("draws the queue as its row, with no chip, once its size is Full row", () => {
+    useLayoutStore.getState().setRegionValues("messageQueue", { size: "full" });
+    renderSurfaces(queueTile([queuedItem("queued-1", "Do the thing")], "idle"));
 
     expect(screen.queryByTestId("chat-dock-chip-queue")).toBeNull();
-
-    const queueRows = screen.getByTestId("queued-message-rows");
-    expect(within(queueRows).getAllByTestId("queued-message-row")).toHaveLength(
-      1,
-    );
-    expect(within(queueRows).queryByTestId("pause-queue-button")).toBeNull();
-
-    // A real dock member's pill still renders in the strip beside the queue.
-    expect(screen.getByTestId("chat-dock-chip-todo")).not.toBeNull();
+    expect(screen.getByTestId("queued-message-header")).not.toBeNull();
+    expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+    expect(screen.getByTestId("chat-dock-chip-filesChanged")).not.toBeNull();
   });
 
   // The Detailed preset draws every dock member as a full row rather than a
   // chip. The queue
-  // still draws below every one of them, exactly as it does when members are
-  // chips (G1-G2): its fixed position does not depend on how the rows above
-  // it are sized.
+  // is a full row there too, and draws below every one of them.
   it("draws the queue below the other rows in the Detailed preset", () => {
     useLayoutStore.getState().applyPreset("detailed");
     const props = surfacesProps({
@@ -1712,7 +1729,9 @@ describe("each pill's tooltip", () => {
 
     // The pill's own two measurements, with the pill's own signs - not the
     // screen reader's "47 lines added, 9 removed", which stays on the button.
-    // The queue is not a pill (G1-G2), so it carries no tooltip here.
+    expect((await tooltipFor("queue")).textContent).toBe(
+      "Message queue1 messageClick to open",
+    );
     expect((await tooltipFor("filesChanged")).textContent).toBe(
       `Files changed3 files, +48 ${MINUS}9Click to open`,
     );
@@ -1726,9 +1745,8 @@ describe("each pill's tooltip", () => {
     );
   });
 
-  // Its own render: the agents pill needs a genuinely running agent now that
-  // a received A2A row alone no longer creates it (staging round 4) - that
-  // case is covered on its own above.
+  // Render a running agent separately. A received prompt belongs in the
+  // queue and cannot create the agents pill on its own.
   it("counts the agents rather than listing them, with the agent-sent row still in the queue", async () => {
     allPills();
     setAgentStopControls({
@@ -1760,7 +1778,8 @@ describe("each pill's tooltip", () => {
     ).toBe("Workers. 1 working. Child one in background.");
 
     // The received row still sits in the queue, with no click needed.
-    const queueRows = screen.getByTestId("queued-message-rows");
+    openQueue();
+    const queueRows = screen.getByTestId("queued-message-list");
     expect(within(queueRows).getAllByTestId("queued-message-row")).toHaveLength(
       1,
     );

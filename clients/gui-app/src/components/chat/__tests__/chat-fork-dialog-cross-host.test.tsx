@@ -46,11 +46,6 @@ import { emptyLandingDraftWorkspaceSnapshot } from "@/stores/home/landing-draft-
 import type { WorktreeStagingKey } from "@/stores/worktree/worktree-intent-staging-store";
 import type { SideConversation } from "@/lib/bots-in-tasks/start-thread";
 
-/**
- * Cross-host fork dialog: the reported bug was that picking a host called
- * `directory.selectById` (app-wide rebind) while submit hardcoded `tabHostId`.
- */
-
 const TAB_HOST_ID = "tab-host-id";
 const OTHER_HOST_ID = "other-host-id";
 const UNKNOWN_HOST_ID = "unknown-host-id";
@@ -191,7 +186,6 @@ const dialogMocks = vi.hoisted(() => ({
   directoryHosts: [] as HostDirectoryEntry[],
   lastWorkspace: null as CapturedWorkspaceProps | null,
   cloneOwnerCalls: [] as readonly unknown[],
-  /** What `useCloneSourceOwnerUserId` resolves to for this render. */
   cloneOwnerReturn: null as string | null,
   /** Where a fork of the source goes, as `sideConversationOf` answers it. */
   sideConversation:
@@ -274,7 +268,6 @@ function getPublicationVersion(): number {
   return dialogMocks.publicationQueryVersion;
 }
 
-/** Changes the mocked query's result and re-renders its subscribers. */
 function changePublicationQuery(update: () => void): void {
   act(() => {
     update();
@@ -347,8 +340,6 @@ vi.mock("@/hooks/host/use-host-query", () => ({
     useSyncExternalStore(subscribePublicationQuery, getPublicationVersion);
     if (args.method === "host.status") {
       const enabled = args.options?.enabled ?? false;
-      // Reverse the client back to its host so the set says WHICH rows are
-      // being re-asked about, not merely that something is.
       for (const [hostId, client] of dialogMocks.clientsByHostId) {
         if (client !== args.client) continue;
         if (enabled) dialogMocks.capabilityProbeHostIds.add(hostId);
@@ -594,6 +585,7 @@ import {
   useSurfaceHostSelectionStore,
 } from "@/stores/host/surface-host-selection-store";
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
   const entry = directoryEntry(hostId, hostId);
@@ -607,7 +599,6 @@ function buildHostClient(hostId: string): HostClient<HostRpcRegistry> {
     }),
     findHostById: (id) => (id === hostId ? entry : null),
   });
-  // `bind()` died with the active slot (D17): address via a requester.
   return spine.createRequester(entry);
 }
 
@@ -1403,6 +1394,18 @@ describe("ChatForkDialog cross-host routing", () => {
     const input = await submitFork();
     expect(input.hostId).toBe(OTHER_HOST_ID);
     expect(input.settings.model).toBe("claude-sonnet-5");
+
+    act(() => {
+      dialogMocks.createMutate.mock.calls[0][1].onSuccess({
+        chatId: "forked-on-stand-in",
+      });
+    });
+    expect(
+      useModelStandInStore.getState().byChatId["forked-on-stand-in"],
+    ).toMatchObject({
+      chosenModel: SETTINGS_SEED.model,
+      usedModel: "claude-sonnet-5",
+    });
   });
 
   it.each([true, false])(
@@ -1449,10 +1452,7 @@ describe("ChatForkDialog cross-host routing", () => {
     // become `selectedHostId` - a probe gated on the selected host's refusal
     // could only ever re-ask about the source host, and the target wearing the
     // "needs update" word would keep it forever, because the reads that would
-    // re-handshake are the ones its own refusal turned off. The previous
-    // spelling of this test had to reach past the UI and call `onSelect`
-    // directly to see the probe at all, which was the defect stated as a
-    // workaround.
+    // re-handshake are the ones its own refusal turned off.
     expect(dialogMocks.capabilityProbeHostIds.has(OLD_HOST_ID)).toBe(true);
     // The 1.1 host is not re-asked about - only the ones with something to
     // learn - so this is a bounded refresh rather than a read per row.
@@ -1951,6 +1951,18 @@ describe("ChatForkDialog cross-host routing", () => {
     expect(request.title).toBe("");
   });
 
+  it("waits for a separate Enter after confirming a title character", () => {
+    renderDialog(forkTarget({ sourceChatTitle: "" }), ignoreOpenChange);
+    const input = screen.getByRole("textbox", { name: "Fork agent title" });
+    fireEvent.change(input, { target: { value: "下" } });
+    expect(forkButton().disabled).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(dialogMocks.createMutate).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: "下書き" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(dialogMocks.createMutate.mock.calls[0][0].title).toBe("下書き");
+  });
+
   it("untitled source with a user-typed title still sends the typed title", async () => {
     renderDialog(forkTarget({ sourceChatTitle: "" }), ignoreOpenChange);
 
@@ -2135,9 +2147,8 @@ describe("ChatForkDialog cross-host routing", () => {
     };
     renderDialog(forkTarget({ assistantMessageId: null }), ignoreOpenChange);
 
-    // Enabled from open (a remote host exists), and asked with NO boundary -
-    // the coarser "is this chat backed up at all" question, not a specific
-    // message id resolved from a null target.
+    // A remote option enables the check on open, before selection.
+    // A null boundary asks whether the chat has any backup.
     expect(dialogMocks.publicationQueryEnabled).toBe(true);
     expect(dialogMocks.publicationQueryLastBoundaryMessageId).toBeNull();
     expect(screen.queryByTestId("chat-fork-publication-notice")).toBeNull();

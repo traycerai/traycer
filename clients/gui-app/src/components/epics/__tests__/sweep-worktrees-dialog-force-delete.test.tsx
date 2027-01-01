@@ -77,8 +77,6 @@ const testState = vi.hoisted(() => {
       worktrees: [] as SweepKickoff["worktrees"],
     },
     removed: [] as string[],
-    // Structured since the cleanup runner started keeping the host's reason for
-    // the toast. The dialog's own row state is still per-path.
     failed: [] as Array<{ worktreePath: string; reason: string }>,
     uncertain: [] as string[],
     rows: [] as TestRow[],
@@ -93,9 +91,12 @@ const testState = vi.hoisted(() => {
 });
 
 vi.mock("@/hooks/epic/use-epic-sweep-worktree-candidates-query", () => ({
-  useEpicSweepWorktreeCandidatesForClient: () => ({
+  useEpicSweepWorktreeCandidatesForClient: (
+    _client: unknown,
+    epicIds: readonly string[] | null,
+  ) => ({
     hostId: testState.hostId,
-    rows: testState.rows,
+    rows: epicIds === null ? [] : testState.rows,
     isPending: false,
     isError: false,
     checkedAt: Date.now(),
@@ -226,6 +227,51 @@ describe("SweepWorktreesDialog ergonomics", () => {
       expect(testState.mutate).toHaveBeenCalledTimes(1);
     });
     expect(testState.lastVariables.worktrees[0]?.stopOwners).toBe(false);
+  });
+
+  it("keeps an unchecked idle worktree unchecked across a closed interval", () => {
+    testState.rows = [
+      {
+        entry: worktreeEntry({
+          worktreePath: "/wt/idle",
+          branch: "feat-idle",
+          inUse: false,
+        }),
+        tier: "merged",
+        defaultChecked: true,
+        disabled: false,
+        note: null,
+        holders: [],
+        holdersStatus: "none",
+      },
+    ];
+    const onOpenChange = vi.fn();
+    const renderFor = (epicIds: string[] | null) => (
+      <SweepWorktreesDialog
+        epicIds={epicIds}
+        hostClient={null}
+        hostChoice={null}
+        fleetPending={false}
+        taskTitle="Task"
+        onOpenChange={onOpenChange}
+      />
+    );
+    const view = render(renderFor(["epic-1"]));
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Sweep worktree feat-idle",
+    });
+    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(checkbox);
+    expect(checkbox.getAttribute("aria-checked")).toBe("false");
+
+    view.rerender(renderFor(null));
+    view.rerender(renderFor(["epic-1"]));
+
+    expect(
+      screen
+        .getByRole("checkbox", { name: "Sweep worktree feat-idle" })
+        .getAttribute("aria-checked"),
+    ).toBe("false");
   });
 
   it("closes at kickoff so a safe sweep runs in the background", async () => {

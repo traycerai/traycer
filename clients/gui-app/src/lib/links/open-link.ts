@@ -2,7 +2,7 @@ import { useCallback } from "react";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
 import { isConfigurableLinkKind, type LinkKind } from "@/lib/links/link-kind";
 import { useLinkTarget } from "@/lib/links/link-target-context";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import {
   useIsRemoteLoopbackUrl,
   useOpenBrowserUrl,
@@ -30,19 +30,20 @@ export type OpenLink = (
 ) => Promise<void>;
 
 /**
- * The one way a URL leaves the app (A6). Order (A1-A5):
+ * Resolve a link click in this order.
  *
  * 1. a non-http(s) scheme or a hard-external kind goes to the OS browser -
  *    there is nothing a browser tile could do with `mailto:` or an OAuth
  *    device grant;
- * 2. a loopback page on another computer opens in the app on that computer
- *    whatever was asked, modifiers and setting included: this machine's
- *    browser, or the phone's, would load its own port instead;
+ * 2. with a canvas target, a remote loopback page opens in the app on the
+ *    other computer regardless of modifiers or settings. This machine's
+ *    browser or the phone's would load its own port instead.
  * 3. `ctrl`/`meta` forces external, `alt` inverts the configured mode;
  * 4. otherwise the per-kind setting decides, and an in-app open goes through
- *    {@link useOpenBrowserUrl} - except in the installed mobile app, where
- *    every other web link lands in the phone's own browser (see
- *    `useLinkOpeners`).
+ *    {@link useOpenBrowserUrl} - except on the website, whose configured mode
+ *    is always external because the person's own browser holds their sign-ins,
+ *    and in the installed mobile app, where every other web link lands in the
+ *    phone's own browser (see `useLinkOpeners`).
  *
  * Terminal links additionally record their dev-server origin, which is what
  * populates the detected-origins list in settings.
@@ -51,7 +52,7 @@ export type OpenLink = (
  * for the one caller that needs to know (the report-issue publish flow keeps
  * its preview screen on a failed open, L1). The in-app path resolves
  * immediately - it has already handed off to `openBrowserUrl`, which owns its
- * own failure toast (A5). Nothing needs to await it: the bridge promise
+ * own failure toast. Callers can ignore the result because the promise
  * carries its own rejection handler (see {@link useOpenLinkWithPending}), so a
  * plain `void openLink(...)` is safe.
  */
@@ -98,10 +99,9 @@ export function useOpenLinkWithPending(): OpenLinkWithPending {
       if (event?.ctrlKey === true || event?.metaKey === true) {
         return openWebUrlIn(parsed.href, "external", modifiersOf(event));
       }
-      const mode = linkOpenModeForKind(
-        useSettingsStore.getState().linkOpen,
-        kind,
-      );
+      const mode = isWebApp()
+        ? "external"
+        : linkOpenModeForKind(useSettingsStore.getState().linkOpen, kind);
       // `alt` is consumed here and does NOT also invert tile placement (A3).
       const inApp =
         event?.altKey === true ? mode === "external" : mode === "in-app";
@@ -168,7 +168,7 @@ const NO_MODIFIERS: TileOpenModifiers = {
 };
 
 interface LinkOpeners {
-  /** Hands `href` to the OS browser; rejects when the handoff fails (L1). */
+  /** Hands `href` to the OS browser; rejects when the handoff fails. */
   readonly openInOsBrowser: (href: string) => Promise<void>;
   /** Opens an already-parsed http(s) URL at a decided destination. */
   readonly openWebUrlIn: (
@@ -208,7 +208,7 @@ function useLinkOpeners(): LinkOpeners {
   // NORMAL case. The handler is attached to THIS promise rather than a
   // derived copy, so a caller that awaits still sees the failure - which is
   // what keeps the report-issue publish flow on its preview screen instead of
-  // advancing to the confirmation (L1).
+  // advancing to the confirmation.
   const openInOsBrowser = useCallback(
     (href: string): Promise<void> => {
       const done = mutateAsync(href);
@@ -265,7 +265,7 @@ function useLinkOpeners(): LinkOpeners {
 function modifiersOf(event: LinkClickEvent | null): TileOpenModifiers {
   return {
     shift: event?.shiftKey === true,
-    // `alt` was already consumed above to invert in-app/external (A3), so it
+    // `alt` was already consumed above to invert in-app/external, so it
     // must NOT reach the tile intent and invert tab<->split as well.
     alt: false,
     middle: event?.button === 1,

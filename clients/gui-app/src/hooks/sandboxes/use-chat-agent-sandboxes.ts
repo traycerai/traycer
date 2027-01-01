@@ -46,14 +46,18 @@ export function useChatAgentSandboxes(
           mutation,
         ),
     }) > 0;
-  const { data } = useSandboxListSelection(select, (query) => {
-    if (!visible || !windowVisible) return false;
-    const rows = select(query.state.data ?? null);
-    const shouldPoll =
-      rows.length > 0 &&
-      (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
-    return shouldPoll ? 5_000 : false;
-  });
+  const { data } = useSandboxListSelection(
+    select,
+    (query) => {
+      if (!visible || !windowVisible) return false;
+      const rows = select(query.state.data ?? null);
+      const shouldPoll =
+        rows.length > 0 &&
+        (isTurnRunning || chatAgentSandboxCounts(rows).moving > 0 || pending);
+      return shouldPoll ? 5_000 : false;
+    },
+    "chat-dock:timer",
+  );
   return data ?? chatAgentSandboxes(undefined, epicId, chatId);
 }
 

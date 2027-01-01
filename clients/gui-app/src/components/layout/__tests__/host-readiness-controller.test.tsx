@@ -112,6 +112,7 @@ const DEFAULT_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -438,14 +439,8 @@ describe("local-plane admission for the removal-sentinel read", () => {
       writable: true,
       value: (input: unknown): Promise<Response> => {
         const url = typeof input === "string" ? input : String(input);
-        // "Unreachable" is a property of AUTHN, not of one endpoint. Answering
-        // only `/api/v3/user` with a 5xx sends the validation into the locked
-        // rotate, whose refresh then hits the unmocked fallback below and
-        // fails terminally - clearing the session to `signed-out`, i.e. the
-        // opposite of the cohort under test. Every authn call has to be down
-        // together for the session to hold as `unverified`; a settled 5xx is
-        // what `AuthService` classifies as `network-error`, never a thrown
-        // fetch.
+        // Reject both validation and refresh to keep the session unverified.
+        // A terminal refresh failure would sign the user out.
         if (userOutcome === "unreachable") {
           return Promise.reject(new Error("authn unreachable"));
         }
@@ -1487,17 +1482,14 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
   });
 
   it("Timing B (pool before removalChecked): arms startPageAwaitingHost on the first pool-served frame before removalChecked settles, stays armed on removal=false, then clears on local serve and never re-arms", async () => {
-    const commits: Array<{
-      readonly awaitingHost: boolean;
-      readonly hasBeenReady: boolean;
-    }> = [];
+    const commits: Array<boolean> = [];
     const scenario = await mountPoolScenario({
       initialStartPageShown: true,
       deferRemoval: true,
       withLandingComposer: false,
       onCommit: (awaitingHost, hasBeenReady) => {
         if (hasBeenReady) {
-          commits.push({ awaitingHost, hasBeenReady });
+          commits.push(awaitingHost);
         }
       },
     });
@@ -1517,7 +1509,7 @@ describe("HostReadinessControllerProvider - server-pool race and Start page sett
     // Every pool-served commit before removalChecked settles must already have
     // startPageAwaitingHost === true.
     expect(commits.length).toBeGreaterThan(0);
-    expect(commits.every((entry) => entry.awaitingHost)).toBe(true);
+    expect(commits.every((awaitingHost) => awaitingHost)).toBe(true);
     expect(scenario.probe().getAttribute("data-awaiting-host")).toBe("true");
 
     act(() => {

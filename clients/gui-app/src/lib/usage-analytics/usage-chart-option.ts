@@ -52,9 +52,7 @@ export function buildUsageChartOption(input: {
     grid: { left: 4, right: 12, top: 12, bottom: 4, containLabel: true },
     xAxis: {
       type: "category",
-      // The area should span the full plot, not start half a slot in - and
-      // labels are thinned by ECharts (`hideOverlap`), never truncated,
-      // which is the fix for the "Jul …" feedback.
+      // Fill the plot edge to edge. Hide overlapping labels without truncation.
       boundaryGap: false,
       data: columns.map((column) => formatDayLabel(column.day)),
       axisLabel: {
@@ -103,12 +101,8 @@ export function buildUsageChartOption(input: {
     },
     series: scale.order.map((seriesKey) => {
       const colorVar = scale.colorVar(seriesKey);
-      // Draw nothing for a series that contributes nothing - whether the
-      // LEGEND hid it or its data is genuinely all zero (an
-      // unpriced grok turn contributed $0, yet its stacked boundary line
-      // traced the TOP of claude's mass in grok's color, so a $0 harness
-      // read as owning the whole total). The series stays in the option
-      // (slot order, color, legend chip, tooltip filtering all unchanged).
+      // A zero series can paint another series’ boundary in its own color.
+      // Outside gap mode, hide its strokes and fill but keep its slot.
       const hidden =
         hiddenSeries.has(seriesKey) ||
         (input.missingAsGap !== true &&
@@ -121,8 +115,7 @@ export function buildUsageChartOption(input: {
       return {
         name: scale.labelFor(seriesKey),
         type: "line" as const,
-        // One shared stack id turns adjacent lines into a stacked area - the
-        // same accumulate-by-slot semantics the bars had.
+        // A shared stack ID accumulates each series into the same area.
         stack: "usage",
         smooth: true,
         showSymbol: showSymbol && !hidden,

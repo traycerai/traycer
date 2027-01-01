@@ -4,40 +4,20 @@
  *
  * ## CHARACTERIZATION, not the regression test
  *
- * This suite is green with and without the finding-11 fix, and it is kept for
- * what it states rather than what it catches: that a remount holds its lane,
- * and that the lane still closes when every holder lets go - the two halves of
- * the refcount stated end to end, through the real store, host and core. The
- * defect itself needs delivery at FRAME granularity, which no full-stack
- * harness here can express (see below), so the regression test is
- * `runtime/worker/__tests__/artifact-body-lease-concurrent-acquire.test.ts`,
- * which drives the bridge whose ledger is wrong directly. Ablate the fix there,
- * not here.
+ * The store must share a lane until the last holder releases. For frame
+ * interleaving beyond this harness, see
+ * `runtime/worker/__tests__/artifact-body-lease-concurrent-acquire.test.ts`.
  *
  * ## The defect this describes
  *
- * Measured in the running app: a tile mounts,
- * `acquireArtifactBodyLease` runs, `ensureAttached` opens a lane, the
- * `artifact.subscribe` open crosses the worker bridge and main wires a real
- * session - and then the body demand falls to zero and `closeLane` tears the
- * session down ~2 ms later, BEFORE it ever dialled. Nothing goes on the wire,
- * so no room event is ever recorded, so the tile reads the absent-key default
- * `"unavailable"` forever. A later lease that is HELD heals it instantly.
+ * If demand drops to zero before the lane can dial, no room event arrives
+ * and the mounted tile can stay unavailable indefinitely.
  *
  * ## Why the existing suites miss it
  *
- * `lane-body-awaiting-seed.test.ts` is the closest neighbour and stays green:
- * it takes ONE lease and never lets go, which is the idealised mount. The field
- * path is not that. A tile takes TWO leases (`useEpicArtifactFragment` and
- * `useEpicArtifactBodyAwareness` each call `useEpicArtifactBodyLease`), and the
- * canvas remounts `CollabTileBody` during boot, so the real sequence is
- * acquire/acquire, release/release, acquire/acquire. That is the sequence
- * nothing covers, and it is the one that collapses the count.
- *
- * So both cases below drive the REFCOUNT, not just the happy single lease -
- * and neither pre-seeds the room, because a fixture that hands over bytes at
- * acquire time never exercises the window where the lane has to stay open on
- * its own.
+ * Model a mount that takes two leases for the fragment and awareness.
+ * Overlap mounts and leave the room unseeded to exercise the interval
+ * before bytes arrive.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
@@ -159,10 +139,6 @@ function createMountRig(): MountRig {
     },
     async mountTile(): Promise<TileLeases> {
       const state = handle.store.getState();
-      // TWO, not one - the fragment hook and the awareness hook. A single
-      // lease would settle the refcount at 1 no matter how the release
-      // interleaves, which is exactly the shape that keeps the neighbouring
-      // suite green over this defect.
       const releaseFragment = state.acquireArtifactBodyLease(ARTIFACT);
       const releaseAwareness = state.acquireArtifactBodyLease(ARTIFACT);
       await handle.flush();
@@ -218,27 +194,15 @@ describe("a body lease taken by a mounting tile", () => {
     const rig = rigUnderTest();
     rig.announceEpoch();
 
-    // THE OBSERVED INTERLEAVE. The releases cross an async bridge hop, so the
-    // previous mount's decrements arrive AFTER the next mount's increments -
-    // measured in the running app as the last `willClose:true` landing 60 ms
-    // after the final acquire. So the two mounts OVERLAP; the second is live
-    // and on screen when the first one's releases come home.
-    //
-    // Releasing everything and only then remounting is a different sequence,
-    // and one where closing the lane is CORRECT. Asserting against that would
-    // pin a behaviour the code should keep.
+    // Bridge delays can deliver releases after the next mount acquires.
+    // Releasing before remount would legitimately close the lane.
     const firstMount = await rig.mountTile();
     const secondMount = await rig.mountTile();
 
     firstMount.release();
     await rig.handle.flush();
 
-    // The tile that is still mounted holds two leases, so the body it is
-    // showing must still be subscribed. Before the fix the second mount's
-    // acquires were coalesced away without being counted, so these releases
-    // decremented the only count there was and tore the lane down underneath
-    // it - with no dial, no room event, and a tile left on the absent-key
-    // default forever.
+    // Coalescing the subscription must still count both surviving leases.
     expect(rig.subscriptionIsOpen()).toBe(true);
     expect(rig.subscribeCount()).toBe(1);
 
@@ -256,10 +220,7 @@ describe("a body lease taken by a mounting tile", () => {
   });
 
   it("still closes the lane once EVERY holder has released", async () => {
-    // The other side of the ledger, and the reason the fix is a counting
-    // change rather than a "never close" change: coalescing to one
-    // subscription is correct and is kept. A fix that simply stopped
-    // decrementing would leak a subscription per artifact ever opened.
+    // Skipping decrements would leak a subscription per artifact.
     const rig = rigUnderTest();
     rig.announceEpoch();
 

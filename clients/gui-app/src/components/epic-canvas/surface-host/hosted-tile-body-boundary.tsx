@@ -36,9 +36,7 @@ const CLEARED: HostedTileBodyBoundaryState = { error: null, capture: null };
  * The error boundary at the hosted-tile body seam (`StableTileSurfaceHost`
  * record → `renderBody`). Every retained chat tile renders under this plane,
  * and without a boundary here the nearest one above is the ROOT boundary: a
- * single icon or composer throwing took the whole window to "Something went
- * wrong" (observed 2026-08-30, `useOpenEpicHandle must be called inside
- * <EpicSessionProvider>` thrown from a leaf under one tile). The record's DOM
+ * throw from one tile could replace the whole window. The record's DOM
  * container, its geometry, and every other tile stay up; only this body is
  * replaced by a recoverable panel.
  *

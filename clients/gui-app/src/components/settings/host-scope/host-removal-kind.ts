@@ -2,14 +2,9 @@ import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
 
 /**
- * Whichever removal verb a computer actually has.
- *
- * They are not two versions of one action. `uninstall` removes components from
- * THIS computer over the CLI bridge; `remove` ends a host's membership of the
- * account and changes nothing on its machine. A computer is offered one, so
- * two destructive verbs never stand side by side with a difference that only
- * shows afterwards. Each uses its own authority, even while the host is
- * offline. A sandbox is destroyed by its own menu item, not removed.
+ * Offer at most one action even offline. Uninstall removes local components
+ * via the CLI bridge. Remove ends account membership without changing the
+ * machine. Sandboxes have their own destroy action.
  */
 export type HostRemovalKind = "uninstall" | "remove";
 

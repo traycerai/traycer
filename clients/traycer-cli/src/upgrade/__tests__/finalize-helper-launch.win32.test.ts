@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -27,10 +28,8 @@ import type {
 // is NOT simply "the first line ran": the guard only writes `.armed` once it
 // has confirmed the process is no longer a job member, and writes
 // `.not-armed` (with a fixed reason: "in-job" or "job-check-failed")
-// otherwise. That distinction, and the job-object behaviour the module doc
-// comment leans on (CREATE_BREAKAWAY_FROM_JOB, double-checked via
-// IsProcessInJob rather than trusted on its own - the freeze-9 fix), can
-// only be shown by a real Windows process tree.
+// otherwise. A real Windows process tree verifies that the guard checks
+// IsProcessInJob even when CREATE_BREAKAWAY_FROM_JOB succeeds.
 //
 // Because arming now depends on whether THIS runner's own process tree lets
 // breakaway succeed, several tests here branch on the actual observed
@@ -55,10 +54,7 @@ import type {
 // the whole production script, against a `.cmd` stub instead of the staged
 // binary.
 //
-// `store/paths` binds its home root from `os.homedir()` at module load, and
-// scheduling creates the CLI home dir,
-// so every test redirects the home first and imports the modules after it
-// (dynamically, behind `vi.resetModules()`). Nothing here touches a real home.
+// Redirect the home before scheduling creates the CLI directory.
 //
 // This file only runs on Windows (`describe.skipIf` below) and is wired into
 // the `test-windows-cli-exit` job in `.github/workflows/test.yml`.
@@ -87,8 +83,7 @@ const SURVIVED_POLL_MS = 20_000;
 
 const ORIGINAL_TEMP = process.env.TEMP;
 const ORIGINAL_TMP = process.env.TMP;
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workRoot: string;
 let workHome: string;
@@ -99,10 +94,7 @@ async function loadHelper() {
 
 const helperPids: number[] = [];
 
-function restoreEnv(
-  name: "TEMP" | "TMP" | "HOME" | "USERPROFILE",
-  original: string | undefined,
-): void {
+function restoreEnv(name: "TEMP" | "TMP", original: string | undefined): void {
   if (original === undefined) {
     delete process.env[name];
   } else {
@@ -121,8 +113,7 @@ beforeEach(() => {
   workHome = join(workRoot, "home");
   mkdirSync(workHome, { recursive: true });
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
@@ -136,8 +127,7 @@ afterEach(() => {
   }
   restoreEnv("TEMP", ORIGINAL_TEMP);
   restoreEnv("TMP", ORIGINAL_TMP);
-  restoreEnv("HOME", ORIGINAL_HOME);
-  restoreEnv("USERPROFILE", ORIGINAL_USERPROFILE);
+  restoreHome?.();
   osHome.current = "";
   rmSync(workRoot, {
     recursive: true,
@@ -156,13 +146,8 @@ async function waitForFile(path: string, timeoutMs: number): Promise<boolean> {
   return existsSync(path);
 }
 
-// The production script's arm guard - everything through the sentinel line
-// gated on IsProcessInJob (see `# END ARM GUARD`, the stable anchor the
-// generated script leaves for tests) - up front, then a tail that only
-// leaves a marker three seconds later. Extracting the WHOLE guard, not just
-// a first line, matters now: arming is conditional on the job check, so a
-// test tail spliced in after only the unconditional first line would run
-// even when the production script itself would have refused to arm.
+// Extract through # END ARM GUARD so the delayed marker runs only after
+// the production job check allows arming.
 function extractArmGuard(productionBody: string): string {
   const anchor = "# END ARM GUARD";
   const idx = productionBody.indexOf(anchor);
@@ -268,19 +253,9 @@ const WINDOWS_TEST_NATIVE_EMIT_LINES: readonly string[] = [
   "  $methodFlags = [System.Reflection.MethodAttributes]::Public -bor",
   "    [System.Reflection.MethodAttributes]::Static -bor",
   "    [System.Reflection.MethodAttributes]::PinvokeImpl",
-  // W-H5 (conclusive): `TypeBuilder.DefinePInvokeMethod` and a
-  // hand-attached `DllImportAttribute` on the SAME method are two
-  // independent, overlapping descriptions of the same P/Invoke -
-  // `DefinePInvokeMethod` already implies its own interop metadata from the
-  // arguments it's given, and layering a second, manually built
-  // `DllImportAttribute` on top is undefined/fragile - W-H5 measured the old
-  // (A) binding misclassifying a denied breakaway as Win32 error 203, where
-  // the corrected (B) binding here measures the real 5 (ACCESS_DENIED).
-  // Every native method here is instead a plain `DefineMethod` (flagged
-  // `PinvokeImpl`, no IL body) carrying exactly ONE complete, manually
-  // constructed `DllImportAttribute` naming every field that matters:
-  // `EntryPoint`, `CharSet`, `CallingConvention`, `ExactSpelling`,
-  // `SetLastError` and `PreserveSig`.
+  // DefinePInvokeMethod already supplies interop metadata. Adding another
+  // DllImportAttribute can misreport ACCESS_DENIED (5) as error 203.
+  // Use DefineMethod with PinvokeImpl and one complete DllImportAttribute.
   "  $importCtor = [System.Runtime.InteropServices.DllImportAttribute].GetConstructor([type[]]@([string]))",
   "  $importFields = [System.Reflection.FieldInfo[]]@(",
   "    [System.Runtime.InteropServices.DllImportAttribute].GetField('EntryPoint'),",
@@ -434,24 +409,9 @@ function assertArmedOrRefused(result: ArmResultLike): void {
   expect(existsSync(result.armedPath ?? "")).toBe(false);
 }
 
-// A STRICTER variant of `assertArmedOrRefused`, for a CJK TEMP path
-// specifically: the only refusals this accepts are the two FIXED JOB-POLICY
-// ones - `create-denied` (CreateProcessW's own breakaway request was denied
-// outright by an outer job policy) and `in-job` (breakaway succeeded, but
-// the helper is still confined by some further-out job policy the guard
-// then caught) - both runner-state facts that have nothing to do with the
-// path's characters (W-FIX-SMOKE S3b: a legitimate nested no-breakaway
-// runner can genuinely produce `in-job` here). Any OTHER outcome
-// (`create-failed`, `job-check-failed`, `launcher-failed`, or no
-// `.not-armed` file at all) is treated as a failure here, because that is
-// exactly the silent, undiagnosable shape a CJK-TEMP-triggered
-// native-binding failure would take: the whole point of building bindings
-// via Reflection.Emit instead of Add-Type/csc is that a CJK TEMP path must
-// no longer be able to produce that failure mode. Using the loose
-// `assertArmedOrRefused` here would let such a regression hide behind
-// "refused is always an acceptable branch." VM C1 must always ARM; only a
-// CI runner sitting inside a restrictive/nested job may legitimately take
-// the job-policy-refusal branch instead.
+// Require arming when the CJK TEMP probe is job-free. Otherwise accept
+// only create-denied or in-job as refusals. Other failures or missing
+// markers could conceal a native binding error.
 function assertArmsUnlessJobPolicyRefused(result: ArmResultLike): void {
   const notArmedPath = (result.armedPath ?? "").replace(
     /\.armed$/,
@@ -588,14 +548,8 @@ function runCommandUnderNoBreakawayJob(
     `  Write-Output "${HARNESS_ERROR_PREFIX}$step (Win32 error $code)"`,
     "  exit 1",
     "}",
-    // `lpName` = PowerShell `$null` bound to an EMPTY STRING, not a true
-    // NULL pointer, for both `New-Object` and `::new` string-typed
-    // constructor forms (W-H123's A/B/C/D result on a Windows VM) -
-    // CreateProcessW's own `lpApplicationName`/`lpCurrentDirectory` hit the
-    // identical trap and failed with Win32 error 123 until moved to
-    // `[IntPtr]::Zero`, a genuine null pointer. `CreateJobObject`'s `lpName`
-    // takes the same all-IntPtr binding production itself uses for this
-    // class of parameter.
+    // PowerShell can bind $null to an empty string for string parameters
+    // (CreateProcessW error 123). Use IntPtr.Zero for a true null lpName.
     "$job = $native.GetMethod('CreateJobObject').Invoke($null, [object[]]@([IntPtr]::Zero, [IntPtr]::Zero))",
     'if ($job -eq [IntPtr]::Zero) { Fail("CreateJobObject") }',
     // JOBOBJECT_BASIC_LIMIT_INFORMATION is 64 bytes on x64 (two 8-byte
@@ -618,20 +572,10 @@ function runCommandUnderNoBreakawayJob(
     // padding, and BasicLimitInformation is the extended struct's own first
     // field.
     "$limitFlagsOffset = 16",
-    // Reproduce the ACTUAL PowerShell nested-value-type-copy bug against a
-    // real emitted struct pair, rather than merely skipping a raw-buffer
-    // write: a tiny in-memory Inner/Outer value-type pair, built the same
-    // Reflection.Emit way as the P/Invoke types above (no Add-Type, no
-    // struct-marshaling P/Invoke involved - this is plain managed-code value
-    // semantics). The BROKEN path assigns straight into
-    // `$nestedOuter.Inner.LimitFlags`, which PowerShell resolves by reading
-    // `.Inner` (a COPY, since Inner is a value type), mutating that copy,
-    // and discarding it - `$nestedOuter` itself is never touched, so
-    // `$nestedOuter.Inner.LimitFlags` reads back 0 afterward. The CORRECT
-    // path round-trips through a local variable instead. Whichever value
-    // comes back is what actually gets written into the real job-info
-    // buffer below, so the read-back gate is exercised against a genuinely
-    // reproduced defect, not a stand-in.
+    // PowerShell reads the nested value type as a copy. Directly assigning
+    // Inner.LimitFlags discards the change, so the working path writes the
+    // local copy back. Use the actual result in the job buffer to test
+    // read-back against the real nested assignment failure.
     "$nestedAssemblyName = [System.Reflection.AssemblyName]::new('TraycerNestedLimitCheck')",
     "$nestedAssembly = [AppDomain]::CurrentDomain.DefineDynamicAssembly(",
     "  $nestedAssemblyName, [System.Reflection.Emit.AssemblyBuilderAccess]::Run)",
@@ -1356,27 +1300,11 @@ describe.skipIf(process.platform !== "win32")(
     it(
       "arms through the real launcher under a purely CJK TEMP path - a job-check failure here would be the exact silent Add-Type/csc-under-CJK-TEMP failure this fix eliminates",
       async () => {
-        // A dedicated, CJK-only TEMP directory (no apostrophe, no Latin
-        // diacritic - isolated from the other odd-path test above) so a
-        // failure here can only be attributed to the CJK characters
-        // themselves. Historically `Add-Type` shells out to csc.exe, which
-        // writes compiler temp files under this exact path and throws a
-        // Win32Exception before the launcher/helper's own logic ever runs -
-        // that would surface here as a `job-check-failed`/`launcher-failed`
-        // (or no marker at all) refusal.
-        //
-        // Before touching the real launcher at all, `probeBreakawayCapability`
-        // INDEPENDENTLY MEASURES whether a breakaway child of this exact
-        // process tree can actually escape its job right now, under this same
-        // CJK TEMP path - rather than trusting the real call's own
-        // self-reported refusal reason. When that measurement proves the
-        // runner's job chain is job-free, a refusal from the real call could
-        // only be the CJK-triggered native-binding failure this fix
-        // eliminates, so `armed` is REQUIRED, full stop - `.not-armed` for
-        // ANY reason is a hard failure in that branch, not merely an
-        // unaccepted one. Only when the measurement itself proves the runner
-        // cannot break away, or lands job-confined, is a fixed job-policy
-        // refusal from the real call acceptable.
+        // Isolate CJK TEMP from other path variations. Add-Type can fail
+        // while compiling there, before launcher logic runs. Probe this
+        // process tree independently under the same TEMP before launch.
+        // Require arming if it can escape. Otherwise accept only a fixed
+        // job-policy refusal or successful arming.
         const cjkDir = join(workRoot, "日本語のテンプディレクトリ");
         mkdirSync(cjkDir, { recursive: true });
         pointTempAt(cjkDir);
@@ -1617,16 +1545,9 @@ describe.skipIf(process.platform !== "win32")(
       TEST_TIMEOUT_MS,
     );
 
-    // Negative control for the read-back gate itself: this harness measured
-    // that the broken nested-value-type assignment (reproduced for real
-    // against a small Reflection.Emit value-type pair - see
-    // `runCommandUnderNoBreakawayJob`'s doc comment) reads back LimitFlags=0,
-    // not 0x2000 - the job it creates isn't actually KILL_ON_JOB_CLOSE at
-    // all, which would make the "never arms" control above pass for the
-    // wrong reason (or not at all) without anyone noticing. Deliberately
-    // reproducing that bug here and asserting the read-back gate catches it
-    // BEFORE any child is ever launched is the red-first evidence that the
-    // gate does its job.
+    // A discarded nested assignment leaves LimitFlags at 0 instead of
+    // 0x2000 (KILL_ON_JOB_CLOSE), invalidating the refusal test above.
+    // The read-back gate must catch it before any child launches.
     it(
       "rejects a broken nested-value-type job-flags assignment via the read-back gate, before launching any child",
       async () => {
@@ -1793,12 +1714,8 @@ describe.skipIf(process.platform !== "win32")(
           writeFileSync(armedPath, "");
         }
         const markerPath = result.markerPath;
-        // Launched through the same CREATE_BREAKAWAY_FROM_JOB escape the
-        // production launcher uses - a plain spawnSync here would make this
-        // a direct, non-broken-away child of the test process, which the
-        // new arm guard would always (correctly) refuse to arm, for
-        // reasons that have nothing to do with what THIS test - the
-        // abandoned-marker check that runs AFTER arming - is exercising.
+        // Request breakaway as production does. A plain child could inherit
+        // the test job and exit before checking the abandoned marker.
         const run = runScriptWithBreakaway(scriptPath);
         expect(markerPath.startsWith(workHome)).toBe(true);
         const notArmedPath = armedPath.replace(/\.armed$/, ".not-armed");
@@ -1821,25 +1738,10 @@ describe.skipIf(process.platform !== "win32")(
         };
       }
 
-      // `isBreakawayAccessDenied` is now a module-level helper (moved next
-      // to `runScriptWithBreakaway`, which it exists to interpret) since
-      // `probeBreakawayCapability` needs it too. That is the same safe
-      // outcome the production guard exists to guarantee - nothing armed,
-      // nothing finalized - so it is accepted here too, logged rather than
-      // skipped, in place of the abandoned-vs-finalize assertions this
-      // describe block otherwise exists to check (which need a helper that
-      // actually got to run at all).
-
-      // A SECOND, distinct safe outcome: CreateProcessW's own breakaway
-      // request can succeed (escaping the job the throwaway launcher above
-      // is in) while the resulting process is still confined by some
-      // further-OUT job on this runner that the immediate breakaway request
-      // never reached (freeze-9's actual failure mode - the CLI's own
-      // process tree can be nested more than one job deep). The helper's
-      // own IsProcessInJob guard catches that after the fact and writes
-      // `.not-armed:in-job` instead of `.armed`, exiting 0 without touching
-      // the staged binary or the marker - the same "refuse rather than
-      // silently misbehave" contract, reached a different way.
+      // A denied breakaway creates no process. Even successful creation
+      // can leave the helper in an outer job. The guard then refuses to
+      // arm, as it does if the job check fails. Neither refusal may
+      // finalize, and only an armed helper can test abandonment.
       const FIXED_NOT_ARMED_REASONS = ["in-job", "job-check-failed"];
 
       // The create-denied branch: CreateProcessW itself never produced a

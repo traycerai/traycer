@@ -205,6 +205,18 @@ describe("saving an edit from the Focused view", () => {
 });
 
 describe("Save pressed while Detailed's rows are on their way", () => {
+  it("drops the pending save when a turn starts and finishes before the rows arrive", () => {
+    const edit = focusedEdit(NO_FILES);
+
+    edit.save();
+    edit.tileSays(TURN_RUNS);
+    edit.tileSays(SENDS);
+    edit.load();
+
+    expect(edit.editUserMessage).not.toHaveBeenCalled();
+    expect(edit.editing()).not.toBeNull();
+  });
+
   it("sends and asks nothing, then asks with the count once they are in", () => {
     const edit = focusedEdit(FILES_CHANGED);
 

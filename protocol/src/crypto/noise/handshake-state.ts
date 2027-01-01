@@ -89,7 +89,6 @@ export type NoiseDh = (
   publicKey: Uint8Array,
 ) => Uint8Array;
 
-/** The initiator's hybrid inputs. */
 export interface NoiseHybridInitiatorConfig {
   readonly role: "initiator";
   /** The responder's X-Wing public key `K` (1,216 bytes), from the registry. */
@@ -106,7 +105,6 @@ export interface NoiseHybridInitiatorConfig {
   ) => Uint8Array;
 }
 
-/** The responder's hybrid inputs. */
 export interface NoiseHybridResponderConfig {
   readonly role: "responder";
   /** This responder's own X-Wing public key `K`. */

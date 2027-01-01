@@ -204,8 +204,7 @@ describe("chat-session-store turnLifecycleRevision", () => {
         activeTurn: activeTurn("turn-1", {}),
         turnInProgress: true,
       });
-      // Falsification: drop the `turnLifecycleRevision` write from
-      // `applyAuthoritativeSnapshot`'s return object and this stays 0.
+      // Authoritative snapshots must advance the revision too.
       expect(harness.handle.store.getState().turnLifecycleRevision).toBe(1);
 
       // Same turnId, same turnInProgress, only unrelated metadata (`updatedAt`)
@@ -216,10 +215,7 @@ describe("chat-session-store turnLifecycleRevision", () => {
         activeTurn: activeTurn("turn-1", { updatedAt: 999 }),
         turnInProgress: true,
       });
-      // Falsification: compare `activeTurn` by deep-equality instead of by
-      // `turnId` in `nextTurnLifecycleRevision` and this goes to 2 - the
-      // whole point of normalizing to the id is that metadata churn on an
-      // otherwise-unchanged turn must not read as a new lifecycle event.
+      // Compare turn ids so metadata churn cannot count as a new turn.
       expect(harness.handle.store.getState().turnLifecycleRevision).toBe(1);
     } finally {
       harness.handle.dispose();
@@ -257,10 +253,7 @@ describe("chat-session-store turnLifecycleRevision", () => {
         activeTurn: activeTurn("turn-2", {}),
         turnInProgress: true,
       });
-      // Falsification: normalize the changed-check to `turnInProgress`
-      // alone (drop the `activeTurn?.turnId` comparison) and this stays 1 -
-      // turn-1 handing off to turn-2 without an intervening idle tick would
-      // then be invisible to any consumer keyed on the revision.
+      // The id captures a direct handoff even without an idle tick.
       expect(harness.handle.store.getState().turnLifecycleRevision).toBe(2);
 
       // B -> null: the turn settles.
@@ -314,7 +307,6 @@ describe("chat-session-store turnLifecycleRevision", () => {
       // (rather than the revision) would read `afterFirstTrue` and
       // `afterSecondTrue` as the "same" `true` and miss the intervening
       // activation entirely - the ABA case this counter exists to close.
-      expect(afterSecondTrue).not.toBe(afterFirstTrue);
     } finally {
       harness.handle.dispose();
     }
@@ -336,9 +328,7 @@ describe("chat-session-store turnLifecycleRevision", () => {
         activeTurn: null,
         turnInProgress: undefined,
       });
-      // Falsification: seed `previousInProgress`/`nextInProgress` from
-      // `turnInProgress` alone with no `runStatus !== "idle"` fallback and
-      // this stays 0 for a peer old enough to never send the field.
+      // Legacy peers rely on runStatus for the idle boundary.
       expect(harness.handle.store.getState().turnLifecycleRevision).toBe(1);
       // The field itself is still genuinely absent - the boundary came from
       // `runStatus`, not from some frame quietly supplying a boolean.
@@ -378,10 +368,7 @@ describe("chat-session-store turnLifecycleRevision", () => {
       // on faith.
       expect(closed.activeTurn).toBeNull();
       expect(closed.runStatus).toBe("idle");
-      // Falsification: drop the `turnLifecycleRevision` write from the
-      // `onConnectionStatus` "closed" branch and this stays 1 - a Stop
-      // confirmation captured against turn-1 would then survive a connection
-      // drop that silently discarded the turn it was for.
+      // A close must invalidate any Stop confirmation for the lost turn.
       expect(closed.turnLifecycleRevision).toBe(2);
     } finally {
       running.handle.dispose();

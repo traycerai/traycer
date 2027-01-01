@@ -61,10 +61,6 @@ export function useOwnerListPrReferences(
   };
 }
 
-/**
- * The epic's PR list stream, pinned to the owner's host rather than the
- * app-wide effective host.
- */
 function useOwnerHostPrList(args: OwnerPrListArgs): {
   readonly subscription: PrListSubscriptionResult;
   readonly methodSupport: StreamMethodSupport | null;

@@ -127,11 +127,6 @@ function PrefixTaskReferenceChip(props: {
   );
 }
 
-/**
- * The one task the window holds whose id `prefix` begins: a mounted task, a
- * row of the cached task lists, or a task a cached title lookup found. `null`
- * when it begins none of them, or more than one.
- */
 function useHeldTaskIdForPrefix(prefix: string): string | null {
   const queryClient = useQueryClient();
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);

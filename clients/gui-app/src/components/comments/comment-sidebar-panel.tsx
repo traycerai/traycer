@@ -49,12 +49,7 @@ export function CommentSidebarPanel(props: CommentSidebarPanelProps) {
   // `<TabHostProvider>`, so its host is the Epic SESSION's - not the app-wide
   // one, which re-points under it while this Epic keeps rendering (D15).
   const hostClient = useEpicSessionHostClient();
-  // The state lane's comment records, resolved here for the same reason the
-  // host client is: `CommentSidebar` reads no ambient context of its own.
   const laneThreads = useEpicLaneCommentThreads(activeArtifactId);
-  // Resolved beside the rows, not inside `CommentSidebar`: the ambient reads
-  // belong to this wiring layer, which is what keeps the panel mountable on
-  // the mobile switcher, outside any epic session.
   const laneDroppedAt = useEpicLaneCommentThreadsDroppedAt();
   // The sticky gate: it holds an unavailable answer across a stream
   // reconnect, which clears the store's durability slots and would otherwise

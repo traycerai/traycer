@@ -15,12 +15,14 @@ import {
   type ChatDraftAddress,
 } from "@/lib/drafts/chat-draft-address";
 import {
+  discardAppMessageDraft,
   insertAppMessageDraft,
   useAppMessageDraftName,
 } from "../app-message-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   applyComposerHostDocument,
+  readComposerDraftSnapshot,
   useComposerDraftStore,
 } from "../composer-draft-store";
 import {
@@ -145,6 +147,26 @@ describe.each([
       renderHook(() => useAppMessageDraftName(address)).result.current,
     ).toBeNull();
   });
+});
+
+it("retires an app message when a new owner types at the same address and revision", async () => {
+  const address = { epicId: "task-1", chatId: "chat-1" };
+  insertAppMessageDraft(address, "Calendar", "meeting");
+  const revision = readComposerDraftSnapshot(address).revision;
+  await locks.idle();
+
+  useAuthStore.setState({
+    contextMetadata: { userId: "other", username: "other" },
+  });
+  await useComposerDraftStore.persist.rehydrate();
+  useComposerDraftStore.getState().setSnapshot(address, TEXT, null);
+  expect(readComposerDraftSnapshot(address).revision).toBe(revision);
+  const chip = renderHook(() => useAppMessageDraftName(address));
+  expect.soft(chip.result.current).toBeNull();
+  chip.unmount();
+  discardAppMessageDraft(address);
+  expect(readComposerDraftSnapshot(address).content).toEqual(TEXT);
+  await locks.idle();
 });
 
 const HOST_DOCUMENT_BASE = {

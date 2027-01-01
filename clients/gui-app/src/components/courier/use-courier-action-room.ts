@@ -1,4 +1,7 @@
-import { createContext, use } from "react";
+import type { CourierActionSize } from "@/components/courier/use-courier-touch-line";
+import type { MessageButtonsPosition } from "@/lib/layout/layout-values";
+import { SHIPPED_DEFAULT_VALUES } from "@/lib/layout/layout-presets";
+import { createContext, use, useCallback, useState } from "react";
 import {
   CHAT_TURN_MINIMAP_EDGE_INSET_REM,
   CHAT_TURN_MINIMAP_HIT_STRIP_MAX_WIDTH,
@@ -7,7 +10,7 @@ import {
 /**
  * The widths a message's actions take at its right, in the app's rem: the gap
  * to the message (`ml-1.5`), and the capsule's 0.25rem shell around 1.5rem
- * keys 0.125rem apart (`courier-bubble-actions.tsx`): five keys at most, or
+ * keys 0.125rem apart (`courier-capsule.tsx`): five keys at most, or
  * the three dots alone.
  */
 const GAP_REM = 0.375;
@@ -51,15 +54,34 @@ export function courierActionRoom(input: {
   };
 }
 
-/**
- * Whether the conversation has room for the buttons at the right of its
- * messages (`CourierActionRoom`), one answer for all of them; without it each
- * message has the three dots there.
- */
-export const CourierButtonsFitContext = createContext(true);
+/** One answer per conversation, including a side capsule that only fits the dots. */
+type ActionPlacement = MessageButtonsPosition | "dots";
+export const CourierActionPlacementContext = createContext<ActionPlacement>(
+  SHIPPED_DEFAULT_VALUES.messageButtons.position,
+);
 
-export function useCourierButtonsFit(): boolean {
-  return use(CourierButtonsFitContext);
+export function useCourierActionPlacement(): ActionPlacement {
+  return use(CourierActionPlacementContext);
+}
+
+/** A popup belongs to the placement that opened it. Keep its trigger mounted
+ * when the buttons move so a focused key keeps its focus. */
+export function useCourierActionPopup(
+  size: CourierActionSize,
+): readonly [boolean, (next: boolean) => void] {
+  const position = useCourierActionPlacement();
+  const placement = size === "icon-sm-touch" ? "touch" : position;
+  const [openedAt, setOpenedAt] = useState<ActionPlacement | "touch" | null>(
+    null,
+  );
+  if (openedAt !== null && openedAt !== placement) setOpenedAt(null);
+  const setOpen = useCallback(
+    (next: boolean) => {
+      setOpenedAt(next ? placement : null);
+    },
+    [placement],
+  );
+  return [openedAt === placement, setOpen];
 }
 
 /**

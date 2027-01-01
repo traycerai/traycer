@@ -215,9 +215,6 @@ function BundleFileSectionBody(props: BundleFileSectionBodyProps): ReactNode {
   }
   if (routeToDocumentBlock) {
     const sides = gitImageDiffSides(props.file);
-    // Same compact block as the single-file tile - the bundle row composes
-    // the rich per-type views (the image branch above is the precedent), it
-    // does not fall back to a poorer rendering.
     return (
       <DocumentDiffView
         hostId={props.node.hostId}

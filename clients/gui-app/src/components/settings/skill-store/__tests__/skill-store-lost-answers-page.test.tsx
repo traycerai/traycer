@@ -208,7 +208,9 @@ async function turnOff(
 async function saysOfSeveral(detail: string): Promise<void> {
   const notice = await findNotice(NO_REACH);
   expect(within(notice).getByText(detail)).toBeTruthy();
-  expect(document.body.textContent).not.toContain("Only an admin can do this.");
+  expect(document.body.textContent).not.toContain(
+    "Only an admin or editor can do this.",
+  );
   expect(document.body.textContent).not.toMatch(/Couldn't (turn|approve)/);
 }
 
@@ -362,7 +364,7 @@ describe("several deletions from the bar, where an answer is lost", () => {
       lost: ["beta"],
       confirm: "Ask to delete",
       notice:
-        "Asked an admin to delete 1 skill. The other request may have been sent.",
+        "Asked an admin or editor to delete 1 skill. The other request may have been sent.",
     },
     {
       whose: "a member's three that an admin is asked for, two of them lost",
@@ -371,7 +373,7 @@ describe("several deletions from the bar, where an answer is lost", () => {
       lost: ["beta", "gamma"],
       confirm: "Ask to delete",
       notice:
-        "Asked an admin to delete 1 skill. The other 2 requests may have been sent.",
+        "Asked an admin or editor to delete 1 skill. The other 2 requests may have been sent.",
     },
     {
       whose: "a member's one that goes at once and one that is asked for",

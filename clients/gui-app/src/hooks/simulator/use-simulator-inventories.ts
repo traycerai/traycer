@@ -164,32 +164,14 @@ function simulatorInventoryQuery(args: {
 }
 
 /**
- * The read that CONTACTS a machine, for the hosts whose simulator minor is not
- * known yet.
+ * Contact hosts whose simulator.open version is unknown. The inventory
+ * waits for negotiation to decide whether to fetch simulator.instances
+ * alongside simulator.list. Observing the registry cannot start a dial.
  *
- * The inventory read above waits for that minor, because the minor decides
- * which shape its answer has - and before this, nothing else was asking.
- * `useHostNegotiatedMethodVersions` only OBSERVES the registry, and the
- * requester is resolved inside the inventory's own fetcher, which the same
- * unanswered question had disabled. So a machine the task catalog names but
- * this client has never dialled stayed unnegotiated until some unrelated
- * surface happened to touch it, and the palette omitted it or sat on
- * "Loading simulators…". The + picker had the same defect and the same fix.
- *
- * `simulator.list` is the read a host-parametric surface reaches a machine
- * with, so DISPATCHING it is the handshake; `useSimulatorListQuery` carries
- * that contract for the picker. Withheld only from a host whose manifest
- * PROVES the method absent - merely unknown is the state this read resolves,
- * and reading it as absence is how the deadlock is spelled. Keyed exactly as
- * `useHostQuery` keys that method, through the same error boundary and method
- * stamp, so the answer is the entry every other simulator surface reads
- * rather than a private copy.
- *
- * Returns the hosts whose contact attempt FAILED while their minor is still
- * unknown: a machine that cannot be reached reports `error` instead of a
- * palette that spins on it for ever. Only while unknown, because once the
- * minor lands the inventory read's own state is the honest one and this
- * query's last error is frozen in a disabled observer.
+ * Send simulator.list unless the host is known to lack it. Share the
+ * usual query key and error handling with other simulator surfaces.
+ * Report contact failures only while the version remains unknown.
+ * Once it is known, the inventory query reports its own errors.
  */
 function useSimulatorHostContact(args: {
   readonly resolveClient: ResolveClient;

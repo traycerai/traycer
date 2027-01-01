@@ -17,7 +17,6 @@ import {
 
 const MB_PER_GIB = 1024;
 
-/** The built-in default shape: 2 vCPU, 4 GB. */
 const DEFAULT_SHAPE = {
   cpus: 2,
   memoryMb: 4 * MB_PER_GIB,
@@ -36,6 +35,7 @@ export interface StageShape {
   readonly diskMb: number | null;
   readonly region: string;
   readonly idleMinutes: number;
+  readonly keepProgramsMinutes?: number;
   /** `null` keeps it until it is destroyed. */
   readonly destroyAfterRestingMinutes: number | null;
 }
@@ -61,7 +61,6 @@ export function stageProviderFor(
 /** Linux first; Windows when no provider can create Linux. */
 const STAGE_OS_PREFERENCE: readonly SandboxOs[] = ["linux", "windows"];
 
-/** What a stage is priced and matched by: its OS, region and size. */
 export type StageSize = Pick<
   StageShape,
   "os" | "region" | "cpus" | "memoryMb" | "diskMb"
@@ -225,7 +224,6 @@ export function stageGrowth(
     : (stageQuotedSize(provider, shape)?.grows ?? null);
 }
 
-/** The listed shape a provider defaults to, or `null` when it lists none. */
 export function defaultShapeRung(
   provider: SandboxCatalogueProvider,
 ): SandboxShapeRung | null {
@@ -262,9 +260,9 @@ export function defaultStageShape(
 }
 
 /**
- * A provider's default size: its default listed shape; of one that lists
- * none, 2 vCPU / 4 GB rounded into its bounds, or its smallest shape when
- * that one is outside them, on the provider's default disk.
+ * Prefer the listed default, then the smallest listed shape. Without a list,
+ * try the rounded default within bounds, then the smallest valid size, both
+ * with the provider's default disk.
  */
 function providerDefaultSize(
   provider: SandboxCatalogueProvider,

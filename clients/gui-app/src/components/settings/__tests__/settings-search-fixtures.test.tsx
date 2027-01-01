@@ -18,6 +18,7 @@ import { AppearanceSettingsPanel } from "@/components/settings/panels/appearance
 import { BrowserSettingsPanel } from "@/components/settings/panels/browser-settings-panel";
 import { GeneralSettingsPanel } from "@/components/settings/panels/general-settings-panel";
 import { GettingStartedSettingsPanel } from "@/components/settings/panels/getting-started-settings-panel";
+import { MembersSettingsPanel } from "@/components/settings/environment/members-settings-panel";
 import { HostsPage } from "@/components/settings/hosts/hosts-page";
 import { LAYOUT_REGION_ENTRIES } from "@/components/layout-editor/layout-search.definitions";
 import { LAYOUT_REGION_LIST } from "@/components/layout-editor/regions/region-facts";
@@ -27,7 +28,7 @@ import { SandboxesSettingsPanel } from "@/components/settings/environment/sandbo
 import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-availability-context";
 import type { RecordingSaveChannel } from "@/lib/soundtrack/recording";
 import { sourceBridge } from "@/lib/soundtrack/__tests__/source-bridge";
-import { setMobileApp, setPhoneLayoutOnly } from "@/lib/mobile-app";
+import { setMobileApp, setPhoneLayoutOnly, setWebApp } from "@/lib/mobile-app";
 import type { SettingsAvailabilityContext } from "@/lib/settings/settings-availability";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -38,6 +39,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { useAppearancePageStore } from "@/stores/settings/appearance-page-store";
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
+import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 
 // Layout's provider list is read through the WATCHED host's scope. It carries
@@ -61,6 +63,7 @@ vi.mock("@/hooks/auth/use-auth-user-query", async (importOriginal) => ({
     typeof import("@/hooks/auth/use-auth-user-query")
   >()),
   useAuthUser: () => ({ data: null }),
+  useAuthUserWhen: () => ({ data: null }),
 }));
 
 vi.mock("@/lib/sandboxes/staged-sandbox-in-window", async (importOriginal) => {
@@ -75,8 +78,7 @@ vi.mock("@/lib/sandboxes/staged-sandbox-in-window", async (importOriginal) => {
 });
 
 // This computer and where its settings stand: the move card's own boundary.
-// This anchor-only suite mounts no host runtime, so the window has no computer
-// of its own and the move card has nothing to report.
+// Give the move card no computer to report on.
 vi.mock("@/components/settings/move/this-computer", () => ({
   useThisComputer: () => ({
     hostId: null,
@@ -92,11 +94,8 @@ vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => () => Promise.resolve(),
 }));
 
-// The host Overview re-provides a scoped STREAM binding for its import and
-// migration rows, and the real hook reads the auth service of a host runtime
-// this executor does not stand up. Under a connecting scope there is nothing
-// to bind anyway - `null` is what the real hook answers there too - and the
-// rows that ride the stream are withheld until the host is usable.
+// Permissions, Members and Sandboxes mount a host runtime. The connecting
+// Overview has no stream binding and withholds import and migration rows.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
@@ -132,8 +131,7 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
     waitingPersonalHost: false,
     accountListsAnswered: true,
   });
-  // Every panel mounts here without a host runtime. Check the entire mock
-  // when a new scope is added, before a panel tries to call it.
+  // Keep the full mock checked as new scopes are added.
   return {
     WINDOW_HOST_SELECTION: {
       scopedHostId: null,
@@ -150,11 +148,8 @@ vi.mock("@/components/settings/host-scope/use-host-scope", async () => {
   } satisfies typeof import("@/components/settings/host-scope/use-host-scope");
 });
 
-// The Layout panel wraps itself directly in the shared watched-usage read
-// (`LayoutUsageProvider`), which resolves a host scope through a real
-// `HostRuntimeProvider` this suite never mounts. A pass-through here, mocked
-// at the same boundary `layout-settings-panel.test.tsx` uses, keeps the anchor
-// rows drawing for real without standing up that scope.
+// Appearance has no host runtime. Bypass the watched usage read so the
+// real layout anchors can render without resolving a host scope.
 vi.mock(
   "@/components/layout-editor/inspector/provider-limit-windows",
   async (importOriginal) => ({
@@ -194,6 +189,7 @@ const MOUNTS: {
   readonly [Section in SettingsSearchFixtureSection]: ReactNode;
 } = {
   "getting-started": <GettingStartedSettingsPanel />,
+  members: <MembersSettingsPanel />,
   general: <GeneralSettingsPanel />,
   appearance: <AppearanceSettingsPanel />,
   "opening-behavior": <OpeningBehaviorPanel />,
@@ -211,7 +207,9 @@ const executed = new Set<string>();
 afterEach(() => {
   cleanup();
   hostScopeState.current = null;
+  useSettingsEnvironmentPickStore.getState().setPick(null);
   setMobileApp(false);
+  setWebApp(false);
   setPhoneLayoutOnly(false);
   (globalThis as { runnerHost?: unknown }).runnerHost = undefined;
   vi.unstubAllEnvs();
@@ -230,6 +228,12 @@ describe("settings search fixtures", () => {
     for (const shell of fixture.shells) {
       it(`${fixture.section} lands every result with ${shell.name}`, () => {
         hostScopeState.current = fixture.hostScope;
+        if (fixture.section === "members") {
+          useSettingsEnvironmentPickStore.getState().setPick({
+            kind: "team",
+            environmentId: "env-team",
+          });
+        }
         let mounted: SettingsAvailabilityContext | null = null;
         const container = mountInShell(
           shell.context,
@@ -237,16 +241,16 @@ describe("settings search fixtures", () => {
           (context) => {
             mounted = context;
           },
-          fixture.section === "permissions" || fixture.section === "sandboxes",
+          fixture.section === "permissions" ||
+            fixture.section === "sandboxes" ||
+            fixture.section === "members",
         );
 
         // The context the contract is judged by must be the shell the panel
         // actually resolved, or the zero-target half proves nothing.
         expect(mounted).toEqual(shell.context);
-        // Layout and Appearance show only one tab's rows at a time, so their
-        // anchors cannot all be judged visible from this one static mount -
-        // each is checked after navigating to it, the way a real search
-        // result would.
+        // Appearance shows one tab at a time. Navigate to each result before
+        // checking its anchor.
         const assert =
           fixture.section === "appearance"
             ? assertSettingsSearchTargetsByNavigation
@@ -313,6 +317,7 @@ function mountInShell(
   needsHostRuntime: boolean,
 ): HTMLElement {
   setMobileApp(context.mobileApp);
+  setWebApp(context.webApp);
   setPhoneLayoutOnly(context.phoneLayout);
   setWindowBridges(context);
   useSettingsStore.setState({

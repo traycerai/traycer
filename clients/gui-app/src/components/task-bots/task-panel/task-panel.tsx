@@ -1,6 +1,5 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
-import { CommGraphOpenAction } from "@/components/epic-canvas/comm-graph/comm-graph-open-button";
-import { BotsDepthOpenAction } from "@/components/task-bots/bots-depth/bots-depth-open-action";
+import { CopyTaskLinkMenuItem } from "@/components/epics/copy-task-link-menu-item";
 import { TaskChatsMenuItem } from "@/components/chat-role-change/task-chats-window";
 import {
   createContext,
@@ -254,12 +253,6 @@ function TaskPanelPanelContent(props: {
   );
 }
 
-/**
- * One rail panel's body: the bots-era list for Bots, the
- * desktop column's tree for Artifacts, the phone's own lists for
- * Browsers and Comments, and every other panel's desktop body under its
- * header.
- */
 function TaskPanelPanelBody(props: {
   readonly epicId: string;
   readonly tabId: string;
@@ -349,7 +342,6 @@ function TaskPanelFrame(props: {
   readonly epicId: string;
   readonly tabId: string;
   readonly sessionReady: boolean;
-  /** The header's More menu; null while the task is still opening. */
   readonly menu: ReactNode;
   readonly children: ReactNode;
 }): ReactNode {
@@ -556,7 +548,7 @@ function TaskPanelDialogs(props: {
  * menu board's order: how its changes are syncing, first and read rather than
  * pressed, with outstanding changes and the paused export under it while
  * either applies; then, in the phone's drawer, the Detailed view of the chat
- * behind it; then Dashboard, or Usage on a computer without one, the office,
+ * behind it; then Dashboard, or Usage on a computer without one,
  * the window of the task's chats and worktree cleanup; then the music. A status
  * that wants a person to look marks the button ({@link useMenuMark}).
  *
@@ -625,10 +617,6 @@ function PinnableTaskAction(props: {
           }}
         />
       );
-    case "workerOffice":
-      return <CommGraphOpenAction surface={surface} epicId={epicId} />;
-    case "botsDepth":
-      return <BotsDepthOpenAction surface={surface} epicId={epicId} />;
     case "cleanUpWorktrees":
       return (
         <EpicSweepAction
@@ -805,6 +793,7 @@ function TaskPanelMoreMenuBody(props: {
           {shown ? (
             <>
               <DropdownMenuSeparator />
+              <CopyTaskLinkMenuItem epicId={epicId} menu="dropdown" />
               <NotificationWatch
                 surface="dropdown"
                 epicId={epicId}
@@ -817,8 +806,6 @@ function TaskPanelMoreMenuBody(props: {
                   chosenDialog.current = "usage";
                 }}
               />
-              {pinnableRow("botsDepth")}
-              {pinnableRow("workerOffice")}
               <TaskChatsMenuItem
                 epicId={epicId}
                 onSelect={() => {

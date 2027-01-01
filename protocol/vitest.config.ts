@@ -79,6 +79,7 @@ if (freshIsolateFiles.length !== 21 || lockClockFiles.length !== 3) {
 const projectExclude = [...configDefaults.exclude];
 
 export default defineConfig({
+  root: import.meta.dirname,
   plugins: [vitestRunTemp()],
   resolve: {
     alias: [
@@ -109,6 +110,10 @@ export default defineConfig({
         import.meta.dirname,
         "../scripts/test-poll-lasts-its-test.ts",
       ),
+      path.resolve(
+        __dirname,
+        "./src/config/__tests__/skip-disk-flush.setup.ts",
+      ),
     ],
     // Vitest 5 flipped clearMocks to true; keep the v4 behavior (mock call history persists across tests).
     clearMocks: false,
@@ -119,10 +124,8 @@ export default defineConfig({
     server: { deps: { inline: [/[\\/]node_modules[\\/]zod[\\/]/] } },
     globals: false,
     maxWorkers: MAX_TEST_WORKERS,
-    // What the host suite gives its tests. The 5 s default failed
-    // auto-mode-contracts.test.ts on a loaded 2 vCPU runner on 2 Nov 2026 (the
-    // internal merge run's pre-commit check, run 41490217671), over a synchronous
-    // walk that takes about a second alone.
+    // On a loaded 2 vCPU runner the synchronous walk in auto-mode-contracts
+    // can exceed the 5 s default even though it takes about 1 s alone.
     testTimeout: 20_000,
     projects: [
       // Measure the six store sequences once the other projects have finished.

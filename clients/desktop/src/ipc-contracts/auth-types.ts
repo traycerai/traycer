@@ -13,9 +13,6 @@ export type { ConnectorLink } from "@traycer-clients/shared/platform/connector-l
 export type { ConnectorAppLink } from "@traycer/protocol/environment/connector-app-links";
 export type { AuthTokenRefreshResult } from "@traycer-clients/shared/platform/runner-host";
 
-// Credentials-file token-store payloads (tech plan §3) crossing the preload
-// boundary. Canonical definitions live in the shared runner-host contract; the
-// preload bridge imports them from here per the ipc-contracts boundary rule.
 export type {
   AccountCredentialDeletion,
   SignInSaveResult,
@@ -27,10 +24,11 @@ export type {
   TokenStoreChange,
 } from "@traycer-clients/shared/platform/runner-host";
 
-// Skills screen payloads crossing the preload boundary. Canonical definitions
-// live in the shared skills request; the preload bridge imports them from
-// here, the same way the other auth results above stay out of shared.
 export type {
   SkillsRequestResult,
   SkillsRoute,
 } from "@traycer-clients/shared/host-client/skills-request";
+export type {
+  A2aReviewRequestResult,
+  A2aReviewRoute,
+} from "@traycer-clients/shared/host-client/a2a-review-request";

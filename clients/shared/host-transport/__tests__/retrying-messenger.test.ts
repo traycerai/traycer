@@ -945,7 +945,6 @@ describe("createRetryingMessenger", () => {
         (cause: unknown) => cause,
       );
 
-    // The third attempt of the budget is never made.
     expect(calls()).toBe(2);
     expect(failure).toBeInstanceOf(RetryableTransportError);
     expect((failure as RetryableTransportError).replaySafetyFromKey).toBe(true);
@@ -1058,7 +1057,7 @@ describe("createRetryingMessenger", () => {
     ).toBe(true);
   });
 
-  // traycerai/traycer thread TEUc: a later refusal speaks for the later
+  // A later refusal speaks for the later
   // attempt only. A reconnect to a host below the call's method floor is
   // refused before dispatch, after the earlier keyed send may have committed.
   it("a refusal of a later attempt, after a sent-and-dropped one, keeps the outcome unknown", async () => {
@@ -1099,7 +1098,7 @@ describe("createRetryingMessenger", () => {
     expect(failure.finalRefusal).toBe(floorRefusal);
   });
 
-  // traycerai/traycer thread taE6-: a replay refused UNAUTHORIZED whose
+  // A replay refused with UNAUTHORIZED whose
   // session is replaced during auth recovery ends in the auth layer's
   // superseded error, which is no `HostRpcError`. After a sent-and-dropped
   // attempt it must still read as an unknown outcome, or the create flow

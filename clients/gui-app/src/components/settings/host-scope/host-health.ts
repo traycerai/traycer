@@ -15,23 +15,9 @@ export const HOST_UPDATE_REQUIRED_DETAIL =
 /**
  * ONE health vocabulary for every host, everywhere.
  *
- * Before this, a host could be described by two disjoint vocabularies that
- * never met: the registry-backed presence words ("Online", "Status unknown",
- * "Offline") and the local service words ("Running", "Stopped", "Not
- * installed"). The SAME machine — your own — was rendered with both, in two
- * different cards, and a reader had no way to know they described one thing.
- * That is the defect this type closed.
- *
- * It closed it one layer short, though, and this pass is the rest. The words
- * were unified while their EVIDENCE was not: everything below the local
- * service read came from the cloud DTO, so the app carried a status vocabulary
- * that no amount of firsthand knowledge could correct. Meanwhile the selection
- * authority — which aggregates every window's actual transport outcomes into
- * one verdict per host — was published, consumed by tiles, and invisible here.
- * `hooks/host/use-host-lease.ts` has stated the rule: *all status UI
- * derives from the lease vocabulary; no surface reads sockets, probe caches, or
- * the cloud DTO directly.* This file is what makes that sentence true rather
- * than aspirational.
+ * Use the selection authority's lease to share transport evidence across
+ * windows. Status UI should consume derived health instead of consulting
+ * sockets, probe caches or cloud data independently.
  *
  * The split is by MEANING rather than by data source:
  *
@@ -106,19 +92,13 @@ export interface DeriveHostHealthOptions {
    * "not installed" — a distinction every other layer erases into a single
    * `offline`, and the one that decides whether we can offer Start or must
    * offer Install.
-   *
-   * This is step 1 of the derivation precedence; `deriveHostHealth`'s own
-   * doc-comment carries the rest.
    */
   readonly service: ServiceStatusSnapshot | undefined;
   /**
    * The selection authority's verdict for this host, or `null` when it has
    * published none.
    *
-   * `null` is NOT death, and neither is `connecting` — see
-   * {@link leaseHealth}. Both mean "no verdict yet", which is a different
-   * fact from "the verdict is bad" and must fall through to the weaker
-   * evidence below rather than terminate the derivation.
+   * A missing or connecting lease has no verdict. Fall back to weaker evidence.
    */
   readonly lease: HostLeaseSnapshot | null;
   /**
@@ -273,11 +253,7 @@ interface DeadHealthContext {
 }
 
 /**
- * Keyed on the CONTRACT's own `reason` union, not on a hand-written copy of
- * it — the same construction as `tile-host-load-copy.ts`'s `DEAD_MESSAGE`, and
- * for the same reason. A new dead reason added to `HostLeaseDeadState` fails
- * to compile HERE, naming its missing key, rather than arriving at runtime and
- * routing silently to whichever arm a `default` happened to point at.
+ * Key by the contract so a new dead reason requires an explicit mapping.
  */
 const DEAD_HEALTH: Record<
   HostLeaseDeadState["reason"],

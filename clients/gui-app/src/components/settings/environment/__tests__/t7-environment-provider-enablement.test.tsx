@@ -510,7 +510,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
     expect(codex.getAttribute("data-settings-provider-enabled")).toBe("false");
     expect(railPieces("Codex").subtitle).toBe("off");
 
-    // The provider settings stay inert and the scope picker is disabled.
     await userEvent.click(codex);
     await userEvent.click(screen.getByRole("tab", { name: "CLI & Args" }));
     const inertBody = document.querySelector("[data-host-override-inert-body]");
@@ -538,7 +537,6 @@ describe("EnvironmentProviderSource T7 invariants, PROVIDER_PACK_ID, 6 provider_
       );
     });
 
-    // When only one provider stays enabled (Claude Code), last-enabled guard disables the toggle.
     cleanup();
     resetTeamPageHarness();
     const onlyClaude = [

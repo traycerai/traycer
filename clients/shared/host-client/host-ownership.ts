@@ -1,3 +1,5 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import { LIST_READ_HEADER } from "@traycer/protocol/common/list-read";
 import { z } from "zod";
 import {
   hostOwnerPrincipalSchema,
@@ -84,16 +86,20 @@ async function readOwnership(
   if (forClaim) url.searchParams.set("claimHostId", hostId);
   const abort = composeRequestAbort(null, timeoutMs);
   try {
-    const response = await untilAborted(
-      fetch(url.toString(), {
-        headers: {
-          Authorization: `Bearer ${bearer}`,
-          Accept: "application/json",
-        },
-        redirect: "manual",
-        signal: abort.signal,
-      }),
-      abort.signal,
+    const header = listVolume.header("host-ownership:user-action", true);
+    const response = await listVolume.dispatch(header, () =>
+      untilAborted(
+        fetch(url.toString(), {
+          headers: {
+            [LIST_READ_HEADER]: header,
+            Authorization: `Bearer ${bearer}`,
+            Accept: "application/json",
+          },
+          redirect: "manual",
+          signal: abort.signal,
+        }),
+        abort.signal,
+      ),
     );
     if (response.status === 401 || response.status === 403)
       return { kind: "unauthorized" };
@@ -103,6 +109,7 @@ async function readOwnership(
     );
     const parsed = ownershipListSchema.safeParse(raw);
     if (!parsed.success) return { kind: "network-error" };
+    listVolume.note("hosts", "accepted");
     const host = parsed.data.hosts.find((row) => row.hostId === hostId);
     return host === undefined ? { kind: "not-found" } : { kind: "ok", host };
   } catch {

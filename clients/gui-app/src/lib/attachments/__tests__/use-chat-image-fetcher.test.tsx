@@ -190,7 +190,6 @@ function fetchOnce(
   return result.current.fetch(HASH, new AbortController().signal);
 }
 
-/** The bytes alone, for the many assertions that do not care about the type. */
 async function bytesOnce(
   scope: ChatAttachmentScopeValue | null,
 ): Promise<Uint8Array> {
@@ -236,7 +235,6 @@ describe("useChatImageFetcher", () => {
       { epicId: "epic-1", chatId: CHAT_ID, hash: HASH },
       expect.any(AbortSignal),
     );
-    // The image store is not consulted at all on a chat-plane hit.
     expect(landingMocks.getImageBytes).not.toHaveBeenCalled();
   });
 
@@ -490,12 +488,7 @@ describe("useChatImageFetcher", () => {
   });
 
   it("does not let one build's unsupported verdict suppress a different build", async () => {
-    // The verdict key was `${hostId}\n${hostVersion}`, with a comment
-    // asserting a host id "never contains" a newline - an assumption about a
-    // value that crosses the wire as an unconstrained string, and silent about
-    // `hostVersion` entirely. These two pairs joined to the same key, so the
-    // first host's permanent negative suppressed the second's RPC leg for the
-    // rest of the renderer session.
+    // Both pairs contain a newline and collide under newline joining.
     request.mockRejectedValue(rpcError("E_HOST_UNSUPPORTED"));
     landingMocks.getImageBytes.mockResolvedValue(LOCAL_BYTES);
 
@@ -824,16 +817,24 @@ describe("a sent picture published after its message", () => {
     vi.useRealTimers();
   });
 
-  it("recovers on its own after the first four reads miss", async () => {
+  it("stays loading while the picture is on its way, then shows it", async () => {
     const thumb = mount("late");
     await advance(1800);
     expect(request).toHaveBeenCalledTimes(4);
-    expect(thumb.result.current.status).toBe("unavailable");
+    expect(thumb.result.current.status).toBe("loading");
     publish();
     await advance(2000);
     expect(thumb.result.current.status).toBe("ready");
     await advance(60_000);
     expect(request).toHaveBeenCalledTimes(5);
+  });
+
+  it("says a picture is unavailable once it is missing for 16 seconds", async () => {
+    const thumb = mount("gone");
+    await advance(15_000);
+    expect(thumb.result.current.status).toBe("loading");
+    await advance(1_000);
+    expect(thumb.result.current.status).toBe("unavailable");
   });
 
   it("stops the timer and releases the listener when the thumbnail leaves", async () => {
@@ -877,7 +878,7 @@ describe("a sent picture published after its message", () => {
     publish();
     await advance(60_000);
     expect(request).toHaveBeenCalledTimes(4);
-    expect(thumb.result.current.status).toBe("unavailable");
+    expect(thumb.result.current.status).not.toBe("ready");
   });
 
   it("stops asking for a gone image, but wakes when the viewer finds it in the same chat", async () => {

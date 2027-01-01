@@ -38,7 +38,9 @@ export async function releaseTeamComputerViaHttp(
   authnBaseUrl: string,
   bearer: string,
   hostId: string,
-  environmentId: string,
+  target:
+    | string
+    | { readonly environmentId: string; readonly personalAt: number },
 ): Promise<TeamComputerReleaseResult> {
   const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
   const url = new URL(
@@ -55,7 +57,9 @@ export async function releaseTeamComputerViaHttp(
           Accept: "application/json",
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ environmentId }),
+        body: JSON.stringify(
+          typeof target === "string" ? { environmentId: target } : target,
+        ),
         redirect: "manual",
         signal: abort.signal,
       }),

@@ -325,7 +325,7 @@ export function ThemeEditorPanel({ draft }: { draft: ThemeDefinition }) {
       ? { ...opposite, name: draft.name, collection }
       : {
           ...current,
-          id: `${current.id}-${appearance}`,
+          id: crypto.randomUUID(),
           appearance,
           collection,
           colors: deriveThemeColors(

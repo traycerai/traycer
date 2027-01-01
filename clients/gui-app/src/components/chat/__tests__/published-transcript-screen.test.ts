@@ -46,7 +46,15 @@ import {
 } from "./legend-list-test-environment";
 
 import type { ChatMessage } from "@/stores/composer/chat-store";
-import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
+import {
+  beforeEach,
+  afterEach,
+  describe,
+  it,
+  expect,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   applyIndexChange,
   applySkeletonChunk,
@@ -117,16 +125,6 @@ vi.mock("@/lib/registries/chat-session-registry", async (original) => ({
   >()),
   useExistingChatSessionHandle: () => requests?.handle ?? null,
 }));
-const copyMessage = vi.hoisted(() => vi.fn());
-vi.mock("@/hooks/ui/use-clipboard-copy", async (original) => ({
-  ...(await original<typeof import("@/hooks/ui/use-clipboard-copy")>()),
-  useClipboardCopy: () => ({
-    copied: false,
-    copy: copyMessage,
-    copyWith: copyMessage,
-  }),
-}));
-
 const identity = { epicId: "e", chatId: "c", tileInstanceId: "manifest-tile" };
 function group(id: string, rows: [string, number][]): TurnSelection {
   const entry = {
@@ -1332,10 +1330,30 @@ describe("mounted manifest timeline", () => {
     if (!trigger) throw new Error("missing copy menu");
     fireEvent.pointerDown(trigger, { button: 0 });
     await settle();
-    copyMessage.mockClear();
+    let copiedText: string | null = null;
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    onTestFinished(() => {
+      if (originalClipboard === undefined) {
+        Reflect.deleteProperty(navigator, "clipboard");
+      } else {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      }
+    });
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        writeText: (text: string) => {
+          copiedText = text;
+          return Promise.resolve();
+        },
+      },
+    });
     fireEvent.click(screen.getByRole("menuitem", { name: "Copy" }));
     await settle();
-    expect(copyMessage).toHaveBeenCalledOnce();
+    expect(copiedText).toBe(message.content);
   });
 
   it.each([true, false])(

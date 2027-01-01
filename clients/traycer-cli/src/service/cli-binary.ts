@@ -236,12 +236,9 @@ async function resolveInvocation(
   // the interpreter walk below would emit `<execPath> traycer host start`
   // and every launch would die on `error: unknown command 'traycer'`.
   //
-  // This runs BEFORE the existing-slot check on purpose: preferring a slot
-  // that is already populated would pin the service to whatever binary last
-  // staged it, and channels without a post-install hook (winget) replace the
-  // real executable without ever re-staging. Restaging from the live binary
-  // is a no-op (`already-well-known`) when this process IS the slot, which
-  // is the Desktop and host-daemon case.
+  // Prefer the packaged executable before checking the slot. An upgrade
+  // without a post-install hook can leave an older binary there. Running
+  // from the slot skips the copy after any entry image checks.
   if (packaged) {
     const entryImage = windowsCliEntryImage();
     if (process.platform === "win32" && entryImage?.sha256 == null) {
@@ -352,17 +349,8 @@ async function stagedSlotInvocation(
   const fromEntryImage = isWindowsCliEntryPath(binaryPath);
   const staged = await stageWellKnownCliBinary({ environment, binaryPath });
   if (staged.staged !== "failed") {
-    // A copy that landed is not the same as a binary that runs, and the gap
-    // between those two has a real population: a hardened Linux install with
-    // `/home` mounted `noexec`. The copy succeeds, the chmod succeeds,
-    // staging reports success - and the resulting unit dies at `ExecStart`
-    // with an execution error even though the package manager's own binary in
-    // `/usr/bin` was perfectly runnable. Registering the slot there converts a
-    // working install into a service that can never start, on a path nothing
-    // rewrites afterwards.
-    //
-    // Affordable exactly here and nowhere else: this is service REGISTRATION,
-    // once per install, not the per-command refresh path.
+    // Probe a staged copy at registration because chmod can succeed on a noexec
+    // mount. Probing on every command would make refresh too expensive.
     //
     // `already-well-known` means the source names the slot or the gate
     // proved those bytes are already there. Either way there is no distinct
@@ -450,9 +438,7 @@ async function stagedSlotInvocation(
 //      shebang would select for this user, and an absolute path is exactly
 //      what the service manager cannot work out for itself.
 //
-// Null only when neither is available, which the caller turns into a refusal
-// rather than a direct-script registration - there is no third option that
-// launches. Superseded once npm ships per-platform SEA binaries.
+// Without an interpreter, POSIX falls back to the script and Windows refuses.
 async function npmInterpreterInvocation(manifest: {
   readonly binaryPath: string;
   readonly source: string;

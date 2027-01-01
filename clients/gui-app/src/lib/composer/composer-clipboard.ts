@@ -53,22 +53,33 @@ interface ComposerClipboardPayload {
 /** The label each image chip shows, by image id. */
 type ImageAttachmentLabels = ReadonlyMap<string, ImageAttachmentDisplayLabel>;
 
+/**
+ * Puts the structured content on the clipboard beside its plain text, or
+ * rejects and leaves the clipboard as it was. For a write that must not trade
+ * what is already there for plain text alone.
+ */
+export async function writeComposerContentToClipboard(
+  args: ComposerClipboardCopyArgs,
+): Promise<void> {
+  const html = buildComposerClipboardHtml(args.content, args.plainText);
+  await navigator.clipboard.write([
+    new ClipboardItem({
+      "text/html": new Blob([html], { type: "text/html" }),
+      "text/plain": new Blob([args.plainText], { type: "text/plain" }),
+    }),
+  ]);
+}
+
 export async function copyComposerContentToClipboard(
   args: ComposerClipboardCopyArgs,
 ): Promise<ComposerClipboardCopyResult> {
-  const html = buildComposerClipboardHtml(args.content, args.plainText);
   const clipboard = navigator.clipboard;
   if (
     typeof ClipboardItem !== "undefined" &&
     typeof clipboard.write === "function"
   ) {
     try {
-      await clipboard.write([
-        new ClipboardItem({
-          "text/html": new Blob([html], { type: "text/html" }),
-          "text/plain": new Blob([args.plainText], { type: "text/plain" }),
-        }),
-      ]);
+      await writeComposerContentToClipboard(args);
       return { richContentWritten: true };
     } catch (error) {
       appLogger.warn("[composer-clipboard] rich clipboard write failed", {

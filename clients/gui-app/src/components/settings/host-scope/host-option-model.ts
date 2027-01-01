@@ -15,7 +15,10 @@ import {
   type HostScopeOption,
   type HostScopeSandbox,
 } from "@/components/settings/host-scope/host-scope-model";
-import { formatSandboxTime } from "@/lib/sandboxes/sandbox-row-lines";
+import {
+  formatSandboxTime,
+  sandboxFrozenWord,
+} from "@/lib/sandboxes/sandbox-row-lines";
 import {
   COMPUTER_ACTIVE,
   WAITING_FOR_CAPACITY,
@@ -64,12 +67,8 @@ export const NO_HOST_OPTION_REFUSALS: ReadonlyMap<string, string> = new Map();
 /**
  * What a surface is saying about one row, as ONE value.
  *
- * A union rather than two independent fields because the combination
- * "unreachable because of the surface" AND "here is what is wrong with this
- * host" is not a state that should be expressible. It rendered as a globally
- * inert row still carrying "needs update", which invites a retry on another
- * machine that cannot possibly help — the per-host word contradicting the
- * class-level reason sitting next to it.
+ * The union prevents a surface restriction and a conflicting per-host
+ * diagnosis from appearing together.
  *
  * Inert LEADS: when the surface has put every row but one out of reach, the
  * surface owns the explanation and the rows stay silent.
@@ -96,20 +95,12 @@ export const AVAILABLE_HOST_ROW_SURFACE_STATE: HostRowSurfaceState = {
   kind: "available",
 };
 
-/**
- * Whether choosing this row is a legal answer for that intent.
- *
- * Every container asks THIS, rather than re-deriving "can I click it" from
- * `connectable` beside its own copy of the reason word. A second gate written
- * as a hand-rolled subset of this one is how a row ends up inert with no
- * explanation, or explained but still clickable — which is exactly why the
- * surface state is an argument here and not a second `&&` at each container.
- */
 /** A host that is gone: removed from the registry or answered `destroyed`. */
 function isHostEnded(host: HostScopeOption): boolean {
   return host.health.state === "removed" || host.sandbox?.state === "destroyed";
 }
 
+/** Keep the click gate and the row's explanation consistent across pickers. */
 export function isHostOptionSelectable(
   host: HostScopeOption,
   intent: HostPickIntent,
@@ -119,6 +110,13 @@ export function isHostOptionSelectable(
   if (intent === "view") return true;
   if (host.sandbox !== null && host.sandbox.frozen) return false;
   return host.connectable || isSleepingSandboxPick(host);
+}
+
+/** Why a frozen sandbox cannot run, beside its state; `null` for any other host. */
+export function hostFrozenWord(host: HostScopeOption): string | null {
+  return host.sandbox === null
+    ? null
+    : sandboxFrozenWord(host.sandbox, host.sandbox.payerLost === true);
 }
 
 /**
@@ -144,30 +142,10 @@ export function isSleepingSandboxPick(host: HostScopeOption): boolean {
  * The row's status word — the SAME vocabulary the Overview card speaks, in the
  * terse form a single-line row can carry.
  *
- * It used to answer a ROUTE question in STATUS words:
- *
- *     if (host.connectable) return null;
- *     return "unreachable";
- *
- * which made this the app's THIRD independent status vocabulary — after the
- * Settings health line and the tile banners — and the one that contradicted its
- * own row. A registry-only host whose health line read "Reported reachable"
- * carried the word "unreachable" beside it, in the same row, because the two
- * were answering different questions in the same voice.
- *
- * Those questions are now cleanly split. **Route decides interactivity**
- * (`isHostOptionSelectable` below, which the containers use to render a row
- * inert); **status decides words**, and status means the lease-derived
- * `health.state`. A row that cannot be dialled is therefore silent about it
- * here and inert to the touch, with the full reason spoken by the scope gate
- * when a `view` pick lands on it — rather than a fourth surface inventing its
- * own word for a fact three others already describe.
- *
- * `host.settingUp` outranks the table, and that ordering is the M5 requirement:
- * a machine whose host is being installed right now is not "offline" in any
- * sense a user can act on — it is mid-setup, and it will be dialable shortly.
- * It is also a mutation-lane fact rather than a status one, which is why it
- * sits outside the table instead of inside it.
+ * Use host health for status and isHostOptionSelectable for
+ * interactivity. A missing route does not make a reported host offline.
+ * Setup takes precedence over the table because installation is a local
+ * mutation that an offline label would hide.
  *
  * Order of precedence, most-owning first: an INERT row says nothing at all
  * (the surface owns the explanation); `settingUp` and the lease-derived
@@ -186,9 +164,8 @@ const STATUS_WORD: Record<HostHealthState, string | null> = {
   "reported-reachable": null,
   // A blind cloud read is not something a person acts on from a picker.
   unknown: null,
-  // A WINDOW-scope fact: when the client is offline every row is in this
-  // state, so the global narrator owns it (`windowNarratorOwns`) and repeating
-  // it down a list of eight is the layered-narration class this epic deletes.
+  // Client connectivity affects the whole window. Avoid repeating the
+  // same warning on every host.
   "viewer-offline": null,
   restarting: "restarting",
   offline: "offline",
@@ -202,12 +179,8 @@ export function hostOptionStatusWord(
   host: HostScopeOption,
   surfaceState: HostRowSurfaceState,
 ): string | null {
-  // The SURFACE state is consulted FIRST, not after status. When the surface
-  // has put the row out of reach it owns the whole explanation, and a status
-  // word alongside it contradicts that reason - "offline" on a row the
-  // class already ruled out reads as a problem with
-  // THAT machine, and invites trying another one when no other one can help.
   if (surfaceState.kind === "inert") return null;
+  if (host.movingFrom !== undefined) return "Moving…";
   if (host.settingUp) return "setting up";
   // A sandbox speaks its lifecycle instead of connectivity: "suspended" is
   // why it is not answering, which "offline" would hide. Except "awake",
@@ -304,19 +277,8 @@ export function sandboxWordYieldsToHealth(host: HostScopeOption): boolean {
 }
 
 /**
- * The row's UPDATE badge — deliberately a second, separate word from
- * {@link hostOptionStatusWord}, and this file is the wrong place to merge them.
- *
- * The status word above answers **health and route**: can this machine be
- * reached, is it mid-setup, is it removed. This answers **what its update is
- * doing**. The rule is stated directly — "connectivity and
- * update state remain separate facts" — and the long note on `STATUS_WORD`
- * records what happened the last time one vocabulary tried to answer two
- * questions: a row contradicted its own health line, in the same row.
- *
- * So a host can legitimately carry both ("offline" · "update failed"), and it
- * can carry the update badge with no status word at all, which is the common
- * case: a perfectly healthy host that happens to be downloading.
+ * Update progress is independent of connectivity. A row can show both
+ * "offline" and "update failed", or show an update on a healthy host.
  *
  * SILENT during restart/reconnect on purpose. Those are the one genuine overlap
  * — the health state already has its own `restarting` word, and the doc's
@@ -324,12 +286,8 @@ export function sandboxWordYieldsToHealth(host: HostScopeOption): boolean {
  * both ways: connectivity owns that moment, and a second word beside it would
  * be the duplication this split exists to prevent.
  *
- * IT TAKES THE PROJECTED VIEW, never a raw `host.status` response, and that is
- * what keeps it from becoming a fourth vocabulary. `describeUpdateOperation`
- * (sentences, for the banner and the Overview) and this (one or two words, for
- * a single-line row) are two renderings of the SAME `FleetUpdateView.kind`, so
- * they can differ in length but cannot disagree about what the host is doing.
- * A badge derived from the wire directly could, and would.
+ * Use the same projected FleetUpdateView as describeUpdateOperation so
+ * badges and full descriptions agree.
  *
  * Silent for `idle` and `complete` because a row is for exceptions: an
  * up-to-date host and a host that just finished both have nothing a person
@@ -370,13 +328,8 @@ export function hostOptionUpdateBadge(view: FleetUpdateView): string | null {
 }
 
 /**
- * The badge a LIVE view earns, as a table rather than a switch.
- *
- * `Record<FleetUpdateViewKind, …>` keeps the exhaustiveness a switch gave —
- * a new kind is a missing key and a type error — while costing no cyclomatic
- * budget, which a 16-arm switch no longer had (oxlint caps a function at 16 and
- * a switch spends one per arm). Same construct as {@link STATUS_WORD} above,
- * for the same reason.
+ * An exhaustive table catches new kinds without exceeding the lint limit
+ * of 16 for cyclomatic complexity.
  */
 const LIVE_BADGE_WORD: Record<FleetUpdateViewKind, string | null> = {
   updating: "updating",
@@ -459,14 +412,7 @@ function retainedBadgeWord(kind: FleetUpdateViewKind): string | null {
 }
 
 /**
- * What KIND of host this is, in words.
- *
- * The row draws this as a glyph, which is `aria-hidden` — so when the Select
- * host dialog moved onto the shared row it silently dropped the `Local` /
- * `Remote` badge that had been the only kind information a screen reader ever
- * got there. The glyph stays the visual carrier; this is its text twin,
- * rendered `sr-only` beside it, so nobody has to infer a machine's kind from an
- * icon they cannot see.
+ * Name the host kind in the identity card's visible tag.
  */
 export function hostOptionKindLabel(host: HostScopeOption): string {
   return host.kind === null ? "Host" : HOST_KIND_WORDS[host.kind];

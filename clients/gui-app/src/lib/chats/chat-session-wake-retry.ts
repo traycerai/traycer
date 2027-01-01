@@ -14,22 +14,9 @@ import {
 import { appLogger, describeLogError } from "@/lib/logger";
 import { remoteCodeForLog } from "@traycer/protocol/framework/remote-code-for-log";
 
-/**
- * THE wake-episode window now lives in the reconnect engine
- * (redesign P4.1), alongside R9's rebuild pacing and
- * R10's reopen backoff, so all three retry policies are declared in one place
- * instead of one per owner. Re-exported here because this module's own
- * consumers and tests already name it.
- *
- * RULING D1, worth stating plainly at the code: R9 and R10 fold into the
- * PER-LEASE engine because their subject is a host. This one does not - a
- * `ChatSessionStoreHandle` carries no `hostId`, and the wake subscriber walks
- * the module-global chat-session registry deduping per HANDLE, process-wide.
- * Scoping the episode per host would change which retries coalesce on a wake,
- * which the acceptance forbids. So the MECHANISM folds and the instance is
- * process-scoped: "collapsed into the per-lease reconnect engine" is true of
- * R9 and R10, and deliberately not of this limb.
- */
+// Keep the engine's window available to existing callers. Wake retries
+// coalesce process-wide by handle. A handle's `servingHostId` is optional,
+// and grouping by lease would change which attempts share an episode.
 export { WAKE_RETRY_EPISODE_MS };
 
 /**
@@ -117,12 +104,8 @@ export function subscribeChatSessionWakeRetry(
   runnerHost: IRunnerHost | null,
 ): () => void {
   const registry = getChatSessionRegistry();
-  // The attempt dedupe is the ENGINE's episode primitive, not a private map
-  // (D1): one window, one claim/query API, declared once. The `wakeEpisodes`
-  // map below stays local because it carries a wake REASON alongside its
-  // timestamp - state about THIS subject that the engine has no business
-  // modelling - and folding it would have meant widening a shared primitive
-  // to carry a caller's private vocabulary.
+  // The engine deduplicates attempts. Keep the reason with the timestamp
+  // locally so the shared engine needn't know about wake reasons.
   const reconnect = processReconnectEngine();
   const wakeEpisodes = new Map<
     ChatSessionStoreHandle,

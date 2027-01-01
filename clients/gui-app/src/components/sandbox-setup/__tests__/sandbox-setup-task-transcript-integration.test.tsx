@@ -65,8 +65,10 @@ import {
 } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-setup";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type {
+  SandboxSetupFailedRepository,
   SandboxSetupSubscribeServerFrame,
   SandboxSetupSubscribeServerFrameV10,
+  SandboxSetupSubscribeServerFrameV11,
 } from "@traycer/protocol/host/sandbox-setup";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type {
@@ -116,18 +118,18 @@ import type {
   SandboxSetupSettings,
 } from "../sandbox-setup-account";
 
+/** A frame as any released host sends it. */
+type HostSetupFrame =
+  | SandboxSetupSubscribeServerFrame
+  | SandboxSetupSubscribeServerFrameV11
+  | SandboxSetupSubscribeServerFrameV10;
+
 type FakeSessionContract = IStreamSession & {
-  emit(
-    frame:
-      | SandboxSetupSubscribeServerFrame
-      | SandboxSetupSubscribeServerFrameV10,
-  ): void;
+  emit(frame: HostSetupFrame): void;
   closed: boolean;
 };
 
-type FakeStreamClient = IHostStreamClient<HostStreamRpcRegistry> & {
-  readonly sessions: FakeSessionContract[];
-};
+type FakeStreamClient = IHostStreamClient<HostStreamRpcRegistry>;
 
 const state = vi.hoisted(() => ({
   streamClient: null as FakeStreamClient | null,
@@ -157,7 +159,6 @@ const state = vi.hoisted(() => ({
     string,
     { readonly epic: { readonly light: { readonly title: string } } }
   >(),
-  recordMutations: [] as unknown[],
   viewerId: "viewer-creator",
   streamSupport: "supported" as StreamMethodSupport,
   chatTarget: { environmentId: "environment-1", os: "linux" as const } as {
@@ -231,11 +232,7 @@ class FakeSetupSession implements FakeSessionContract {
     this.closed = true;
   }
 
-  emit(
-    frame:
-      | SandboxSetupSubscribeServerFrame
-      | SandboxSetupSubscribeServerFrameV10,
-  ): void {
+  emit(frame: HostSetupFrame): void {
     const envelope: StreamFrameEnvelope = { ...frame };
     this.frameHandler(envelope, null);
   }
@@ -243,7 +240,6 @@ class FakeSetupSession implements FakeSessionContract {
 
 class FakeSetupStreamClient implements FakeStreamClient {
   readonly instanceId = "setup-task-transcript-test";
-  readonly sessions: FakeSessionContract[] = [];
 
   subscribe<Method extends keyof HostStreamRpcRegistry & string>(
     method: Method,
@@ -253,7 +249,6 @@ class FakeSetupStreamClient implements FakeStreamClient {
       throw new Error(`unexpected stream method ${method}`);
     state.openRequests.push({ method, params });
     const session = new FakeSetupSession();
-    this.sessions.push(session);
     state.sessions.push(session);
     state.sessionWaiters.shift()?.(session);
     return session;
@@ -348,8 +343,7 @@ vi.mock("@/providers/use-open-epic-handle", () => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-chat-sandbox-state", () => ({
-  useChatSandboxState: () =>
-    state.sandboxState === "released" ? { kind: "released" } : { kind: "none" },
+  useChatSandboxState: () => ({ kind: state.sandboxState }),
 }));
 
 vi.mock(
@@ -467,7 +461,7 @@ vi.mock("@/lib/host/runtime", () => ({
 vi.mock("@/hooks/host/use-host-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/host/use-host-query")>()),
   useHostMutation: () => ({
-    mutate: (variables: unknown) => state.recordMutations.push(variables),
+    mutate: () => undefined,
   }),
 }));
 
@@ -760,7 +754,6 @@ beforeEach(() => {
       epic: { light: { title: `Setup task ${index + 1}` } },
     });
   }
-  state.recordMutations.length = 0;
   state.listedSandboxes = null;
   state.visible = true;
   state.offerRenders = 0;
@@ -1411,12 +1404,8 @@ describe("sandbox setup task transcript projection", () => {
     );
     const sameViewerSession = await sameViewerSessionReady;
     act(() => sameViewerSession.emit(sandboxSetupTaskFrames.linkedOffer));
-    expect(
-      await screen.findByText("Setting up traycerai/traycer"),
-    ).toBeTruthy();
-    expect(
-      await screen.findByRole("button", { name: "Open task" }),
-    ).toBeTruthy();
+    await screen.findByText("Setting up traycerai/traycer");
+    await screen.findByRole("button", { name: "Open task" });
     sameViewerView.unmount();
 
     setViewer("viewer-second");
@@ -1429,12 +1418,8 @@ describe("sandbox setup task transcript projection", () => {
     const secondSession = await secondSessionReady;
     act(() => secondSession.emit(sandboxSetupTaskFrames.linkedOffer));
 
-    expect(
-      await screen.findByText("Setting up traycerai/traycer"),
-    ).toBeTruthy();
-    expect(
-      await screen.findByRole("button", { name: "Open task" }),
-    ).toBeTruthy();
+    await screen.findByText("Setting up traycerai/traycer");
+    await screen.findByRole("button", { name: "Open task" });
     expect(screen.queryByRole("button", { name: "Set up" })).toBeNull();
     expect(state.openRequests).toHaveLength(4);
     secondView.unmount();
@@ -1824,6 +1809,7 @@ describe("sandbox setup task transcript projection", () => {
         ],
       },
     };
+    const toastsBefore = toast.getToasts().length;
     const sessionReady = nextSession();
     const client = makeQueryClient();
     render(
@@ -1853,6 +1839,7 @@ describe("sandbox setup task transcript projection", () => {
     expect(await screen.findByRole("button", { name: "Set up" })).toBeTruthy();
     await settleLegendList();
     expect(screen.queryByText("Tools updated")).toBeNull();
+    expect(toast.getToasts().slice(toastsBefore)).toEqual([]);
     client.clear();
   });
 
@@ -1974,7 +1961,6 @@ describe("a saved setup's line in the chat", () => {
   ): void {
     const { versionId, repositories } = sandboxSetupProposalStamp;
     const read = outOfDateProposalRead();
-    if (!("content" in read.version)) throw new Error("Expected content");
     const { content } = read.version;
     state.versionRead = {
       ...read,
@@ -2153,7 +2139,7 @@ describe("a saved setup's line in the chat", () => {
   function reports(
     versionId: string,
     changes: typeof CHANGES,
-  ): SandboxSetupSubscribeServerFrame {
+  ): SandboxSetupSubscribeServerFrameV11 {
     return {
       kind: "task",
       hasBinaryPayload: false,
@@ -2166,9 +2152,7 @@ describe("a saved setup's line in the chat", () => {
 
   it.each<{
     when: string;
-    frame:
-      | SandboxSetupSubscribeServerFrame
-      | SandboxSetupSubscribeServerFrameV10;
+    frame: HostSetupFrame;
     saved: string | null;
     status: string;
     says: string | null;
@@ -2710,7 +2694,6 @@ describe("a saved setup's line in the chat", () => {
         save(editor, [failed, { ...previous, imageReusable: reusable }]);
         state.running = running(inUse);
         const { version } = outOfDateProposalRead();
-        if (!("content" in version)) throw new Error("Expected content");
         state.versionReads.set(otherVersionId, {
           setup: { enabled: true, turnOnCount: 4 },
           version: {
@@ -3105,7 +3088,7 @@ async function refetchAndRender(
   });
 }
 
-function outOfDateProposalRead(): SandboxSetupProposalRead {
+function outOfDateProposalRead() {
   const repositories = sandboxSetupProposalStamp.repositories;
   return {
     setup: { enabled: true, turnOnCount: 4 },
@@ -3138,7 +3121,7 @@ function outOfDateProposalRead(): SandboxSetupProposalRead {
         },
       },
     },
-  };
+  } satisfies SandboxSetupProposalRead;
 }
 
 describe("proposals of one chat, one replacing another", () => {
@@ -3441,4 +3424,187 @@ describe("proposals of one chat, one replacing another", () => {
       );
     },
   );
+});
+
+describe("a repository the sandbox could not download", () => {
+  /** One new failure, as the host reports it. */
+  function failed(
+    repo: string,
+    reason: SandboxSetupFailedRepository["reason"],
+  ): SandboxSetupFailedRepository {
+    return {
+      failureId: crypto.randomUUID(),
+      repository: { owner: "traycerai", repo },
+      reason,
+    };
+  }
+
+  function listing(
+    ...failedRepositories: SandboxSetupFailedRepository[]
+  ): SandboxSetupSubscribeServerFrame {
+    return {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: { cards: [], selected: null, failedRepositories },
+    };
+  }
+
+  /** The toasts raised from here on that are still open. */
+  function toastsFromNow() {
+    const before = new Set(toast.getToasts().map(({ id }) => id));
+    return () => toast.getToasts().filter(({ id }) => !before.has(id));
+  }
+
+  /** A chat of the task, which shows its own id once it is up. */
+  function chat(chatId: string, client: QueryClient) {
+    return transcriptTreeOf(true, chatId, client, <p>{chatId}</p>);
+  }
+
+  async function openChat() {
+    const client = makeQueryClient();
+    onTestFinished(() => client.clear());
+    const sessionReady = nextSession();
+    const view = render(chat("creator-chat", client));
+    return { client, view, session: await sessionReady };
+  }
+
+  it.each([
+    [
+      "reconnect-needed",
+      "Couldn't download traycer-internal. Reconnect GitHub in Settings.",
+    ],
+    [
+      "access-needed",
+      "Couldn't download traycer-internal. Traycer doesn't have access to it on GitHub.",
+    ],
+    [
+      "conflict",
+      "Couldn't download traycer-internal. A different folder is already in its place.",
+    ],
+    ["interrupted", "Couldn't download traycer-internal from GitHub."],
+  ] as const)("says what went wrong: %s", async (reason, text) => {
+    const raised = toastsFromNow();
+    const { session } = await openChat();
+
+    act(() => session.emit(listing(failed("traycer-internal", reason))));
+
+    // Several can come at once, so each stays until it is closed.
+    expect(raised()).toEqual([
+      expect.objectContaining({
+        type: "error",
+        title: text,
+        duration: Infinity,
+      }),
+    ]);
+  });
+
+  it("does not bring back a closed toast for another chat, a reconnect or a reopened chat, but tells the next failure", async () => {
+    const raised = toastsFromNow();
+    const failure = failed("traycer-internal", "interrupted");
+    const first = await openChat();
+    act(() => first.session.emit(listing(failure)));
+    expect(raised()).toHaveLength(1);
+    act(() => {
+      toast.dismiss(failure.failureId);
+    });
+
+    const second = render(chat("another-chat", first.client));
+    await screen.findByText("another-chat");
+    // A reconnected stream sends the same failure again.
+    act(() => first.session.emit(listing(failure)));
+    first.view.unmount();
+    second.unmount();
+    expect(first.session.closed).toBe(true);
+    const reopened = await openChat();
+    act(() => reopened.session.emit(listing(failure)));
+    expect(raised()).toEqual([]);
+
+    // A later start that fails again is a new failure.
+    const next = failed("traycer-internal", "interrupted");
+    act(() => reopened.session.emit(listing(next)));
+    expect(raised()).toEqual([expect.objectContaining({ id: next.failureId })]);
+  });
+
+  it("closes a failure's toast once a frame no longer lists it, and no other", async () => {
+    const raised = toastsFromNow();
+    const openIds = () => raised().map(({ id }) => id);
+    const mended = failed("traycer-internal", "reconnect-needed");
+    const stillFailing = failed("traycer", "access-needed");
+    const { session } = await openChat();
+
+    act(() => session.emit(listing(mended, stillFailing)));
+    act(() => session.emit(listing(mended, stillFailing)));
+    expect(openIds()).toEqual([mended.failureId, stillFailing.failureId]);
+
+    act(() => session.emit(listing(stillFailing)));
+    expect(openIds()).toEqual([stillFailing.failureId]);
+    act(() => session.emit(listing()));
+    expect(openIds()).toEqual([]);
+  });
+
+  it("leaves an open toast on a null frame, and closes it once a frame lists other failures", async () => {
+    const raised = toastsFromNow();
+    const openIds = () => raised().map(({ id }) => id);
+    const first = failed("traycer-internal", "conflict");
+    const other = failed("traycer", "access-needed");
+    const { session } = await openChat();
+    act(() => session.emit(listing(first)));
+
+    // A null frame can also mean that only this task is out of reach.
+    act(() => session.emit(sandboxSetupTaskFrames.unavailable));
+    expect(openIds()).toEqual([first.failureId]);
+
+    act(() => session.emit(listing(other)));
+    expect(openIds()).toEqual([other.failureId]);
+  });
+
+  it("shows no toast for a failure that is gone before its turn to be told", async () => {
+    const waiting: Array<() => void> = [];
+    Object.defineProperty(navigator, "locks", {
+      configurable: true,
+      value: {
+        request: (_name: string, run: () => void) => {
+          waiting.push(run);
+          return Promise.resolve();
+        },
+      },
+    });
+    onTestFinished(() => {
+      Reflect.deleteProperty(navigator, "locks");
+    });
+    const raised = toastsFromNow();
+    const { session } = await openChat();
+    act(() => session.emit(listing(failed("traycer-internal", "interrupted"))));
+    act(() => session.emit(listing()));
+
+    expect(waiting).toHaveLength(1);
+    act(() => waiting[0]?.());
+    expect(raised()).toEqual([]);
+  });
+
+  it("leaves the toast open while its chat is hidden or closed, until a reopened chat no longer lists it", async () => {
+    // The listed sandbox is what a hidden chat stops reading.
+    state.listedSandboxes = [
+      sandboxSummaryFixture({
+        hostId: "task-host",
+        environmentId: sandboxSetupEnvironmentId,
+        os: "linux",
+      }),
+    ];
+    const raised = toastsFromNow();
+    const { client, view, session } = await openChat();
+    act(() => session.emit(listing(failed("traycer-internal", "conflict"))));
+    expect(raised()).toHaveLength(1);
+
+    state.visible = false;
+    view.rerender(chat("creator-chat", client));
+    expect(session.closed).toBe(true);
+    view.unmount();
+    expect(raised()).toHaveLength(1);
+
+    state.visible = true;
+    const reopened = await openChat();
+    act(() => reopened.session.emit(listing()));
+    expect(raised()).toEqual([]);
+  });
 });

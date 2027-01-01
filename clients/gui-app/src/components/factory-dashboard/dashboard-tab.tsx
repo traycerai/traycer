@@ -44,7 +44,6 @@ export function DashboardTab(props: {
   readonly onLabelFilterClose: () => void;
   readonly openerFor: (tabId: FactoryBuiltInTabId) => (() => void) | null;
   readonly workList: DashboardWorkList;
-  /** What scrolls the tab. */
   readonly scroller: RefObject<HTMLDivElement | null>;
   readonly onLeave: (() => void) | null;
   /** Asks an agent for charts; `null` for a viewer who may not. */

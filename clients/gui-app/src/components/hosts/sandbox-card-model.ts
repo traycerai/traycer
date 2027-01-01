@@ -47,6 +47,7 @@ import {
   SETUP_BUILD_REMOVAL_LINE,
   sandboxStoppedUnexpectedly,
   teamPossessive,
+  teamPaysForIt,
 } from "@/lib/sandboxes/sandbox-strings";
 
 /**
@@ -136,7 +137,6 @@ export function sandboxHeaderPrimaryAction(
   );
 }
 
-/** The label each action's button carries. */
 export const SANDBOX_CARD_ACTION_LABEL: Record<SandboxCardAction, string> = {
   suspend: "Suspend",
   resume: "Resume",
@@ -193,8 +193,6 @@ export function sandboxWithdrawalLine(
   destroyAt: number | null,
 ): string | null {
   if (endsAt === null) return null;
-  // The half the person acts on, the same either way: whether the announced
-  // day is named is the only difference between the two sentences.
   const rebuilt =
     "is rebuilt from your environment. Files outside the repository are lost.";
   return destroyAt === null
@@ -698,8 +696,9 @@ export function sandboxHeaderFailureLine(sandbox: {
       summary.failureCode,
       summary.operation?.filesStillSaving === true,
     );
-  // A rolled-back resume lands back at suspended; show only the new N7 lines so
-  // a server without them keeps the suspended card's existing behaviour.
+  // A rolled-back resume returns to suspended. Show only files still saving or
+  // an unanswered wake so older servers without those reasons keep the usual
+  // suspended card.
   if (
     sandbox.state === "suspended" &&
     summary !== null &&
@@ -742,8 +741,9 @@ export function unnamedTeamCreditsRanOut(
 export type SandboxHeaderOwnership = "team" | "personal" | "unknown";
 
 /**
- * The host page offers only Destroy when credits run out, so names no wake
- * remedy. `null` while ownership, or a team's name, is unknown.
+ * The host page offers only Destroy when credits run out, so omit wake advice.
+ * `null` while ownership, or a team's name, is unknown. A person's own sandbox
+ * that a team pays for says only that, and names the team if it can.
  */
 export function sandboxHeaderCreditsLine(
   summary: SandboxSummary | null,
@@ -751,9 +751,15 @@ export function sandboxHeaderCreditsLine(
   teamName: string | null,
   teamsAnswered: boolean,
 ): string | null {
-  if (ownership === "unknown") return null;
+  const teamPays = Boolean(summary?.payerTeamId);
+  if (ownership === "unknown" && !teamPays) return null;
   let credits: string | null = "Your credits ran out";
-  if (ownership === "team") {
+  if (teamPays) {
+    credits =
+      teamName === null
+        ? HOST_FROZEN_WORD
+        : `${HOST_FROZEN_WORD} · ${teamPaysForIt(teamName)}`;
+  } else if (ownership === "team") {
     credits =
       teamName === null
         ? unnamedTeamCreditsRanOut(teamsAnswered)

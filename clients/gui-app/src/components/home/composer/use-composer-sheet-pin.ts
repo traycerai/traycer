@@ -8,8 +8,8 @@ import {
 } from "react";
 
 /**
- * Lays the open sheet over its slot, an empty `fixed` box that CSS sizes
- * against the surface. The sheet cannot be `fixed` itself: iOS WebKit draws
+ * The slot is absolutely positioned inside the fixed backdrop. Lay the
+ * sheet over it without fixing the sheet itself. iOS WebKit draws
  * no caret for an editor inside a fixed box that resolves against a canvas
  * tile. The slot is watched because the surface resizes under it when the
  * keyboard comes and goes; the sheet's ancestors are watched because a

@@ -37,7 +37,6 @@ describe("agent.gui.listHarnesses@10.1 registry binding", () => {
       minor: 1,
     });
     const head = hostRpcRegistry["agent.gui.listHarnesses"][10];
-    expect(head.versions[1].contract).toBe(agentGuiListHarnessesV101);
     expect(head.versions[0].contract).toBe(agentGuiListHarnessesV100);
   });
 });

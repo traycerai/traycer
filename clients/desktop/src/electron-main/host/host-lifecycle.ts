@@ -132,19 +132,9 @@ export interface HostLifecycleEvents {
  * Discriminated failure codes surfaced from the host lifecycle. Keeping a
  * `code` on the error lets the renderer show a targeted message.
  *
- * Native-packaging cutover: Desktop no longer installs/upgrades the host
- * itself - CLI is the lifecycle authority (Tech Plan Decision 1). The
- * legacy `BUNDLED_HOST_MISSING` and `SERVICE_INSTALL_FAILED` codes are
- * retained in the discriminant for backwards-compat with renderer error
- * rendering, but are no longer raised by the steady-state boot path -
- * a missing/unreachable host now surfaces as `HOST_NOT_READY` and
- * the renderer routes into the Doctor/CLI recovery card.
- *
- * Host Update Layer Redesign Tech Plan (Desktop main: HostController):
- * `SERVICE_RESTART_FAILED` joins that same retained-but-unraised set -
- * `respawn()` (the CLI-subprocess restart it used to come from) moved to
- * `HostController`, which reports restart failures through its own
- * `MutationOutcome`, not this discriminant.
+ * Keep BUNDLED_HOST_MISSING, SERVICE_INSTALL_FAILED and SERVICE_RESTART_FAILED
+ * for renderer compatibility. A readiness timeout yields HOST_NOT_READY for
+ * Doctor recovery. HostController reports restart failures via MutationOutcome.
  */
 export type HostStartupErrorCode =
   | "BUNDLED_HOST_MISSING"
@@ -208,22 +198,8 @@ export interface HostLifecycleOptions {
 /**
  * Owns the local host on behalf of the Electron shell.
  *
- * Native-Packaging cutover (Tech Plan Decision 1, Ticket 7c890b39):
- *   - Steady-state boot is **metadata-first**. The lifecycle reads the
- *     environment-scoped `pid.json`, validates the websocket URL shape and
- *     reachability, and emits a `LocalHostSnapshot` when the host is
- *     reachable. The Desktop service controller (SMAppService /
- *     launchctl / systemctl / schtasks) is NOT consulted - host install
- *     state is owned by the CLI's LaunchAgent/unit/task registration and
- *     SMAppService state would falsely report `not-installed` against it.
- *   - If no reachable host metadata appears within `readyTimeoutMs`,
- *     the lifecycle surfaces a `HOST_NOT_READY` startup error so the
- *     renderer can route the user into the Doctor recovery card
- *     (`traycer host doctor`) - Desktop does not infer install state
- *     from the legacy service-manager dispatch any more.
- *   - User-invoked start / stop / restart actions delegate through CLI
- *     subprocess (`traycer host restart` / `traycer host stop`)
- *     instead of the platform service-manager APIs.
+ * The CLI manages host installation and upgrades. Check metadata directly
+ * because SMAppService can report a CLI-owned LaunchAgent as uninstalled.
  *
  * Responsibilities:
  *   - Read the published PID metadata file from the active environment's
@@ -233,9 +209,6 @@ export interface HostLifecycleOptions {
  *     values as they change so the renderer bridge can push them through
  *     `onLocalHostChange`.
  *   - Surface startup diagnostics by tailing the matching `host.log`.
- *   - Expose `respawn()` so the renderer can request a fresh host process
- *     via IPC when the current one is unhealthy - implemented as a CLI
- *     `traycer host restart` subprocess.
  *
  * The class stays transport-agnostic - it never opens the host's
  * WebSocket endpoint. That is the renderer/`WsRpcClient`'s job per the
@@ -344,7 +317,7 @@ export class HostLifecycle extends EventEmitter {
   /**
    * Entry point: discover the CLI-owned host via PID metadata.
    *
-   * Metadata-first boot (Ticket 7c890b39):
+   * Metadata-first boot:
    *   - read the environment-scoped pid metadata file
    *   - if it's well-formed and the websocket URL is reachable, emit a
    *     `LocalHostSnapshot`
@@ -458,11 +431,6 @@ export class HostLifecycle extends EventEmitter {
    * Out-of-band evidence that the published endpoint just answered someone
    * ELSE - the health monitor's own probe, or a controller status read.
    *
-   * The 2026-08-11 incident had successful probes running against this very
-   * endpoint every few seconds for two hours while the renderer was still
-   * being told the host was gone: nothing carried that success back to the one
-   * component that owns the renderer-facing verdict. This is that edge.
-   *
    * It re-reads rather than trusting the caller's boolean, so a verdict can
    * only ever be repaired by THIS class's own probe + liveness pair - the
    * caller's success is a reason to look again, not a substitute for looking.
@@ -549,9 +517,6 @@ export class HostLifecycle extends EventEmitter {
    * Idempotent (re-)install of the pid-metadata watcher. Safe to call
    * after the watcher has been silently torn down (eg. an FSEvents
    * stream reset that the error handler logged but couldn't recover).
-   * The internal `installWatcher` short-circuits if it still believes a
-   * watcher is alive; force-resetting here lets the caller recover from
-   * the rare wedged-watcher state.
    */
   ensureWatcherInstalled(): void {
     if (this.disposed) return;
@@ -863,13 +828,8 @@ export class HostLifecycle extends EventEmitter {
    * `fs.watch` needs the directory to already exist, and on a machine where
    * no host has ever been provisioned the CLI has not created the host root
    * yet - so `installWatcher` fails ENOENT and this lifecycle is left with NO
-   * watcher for the rest of the session. Every fresh-install field report
-   * carries that line (traycer#961, #996, #1001).
-   *
-   * It used to be partly self-correcting by accident: the readiness wait gave
-   * a provisioning install time to create the root before the watcher was
-   * installed at the end of it. Skipping that wait for a never-installed host
-   * removes the accident, so the directory is created explicitly instead.
+   * watcher. Create the directory before watching, even when skipping
+   * the readiness wait.
    * `HostController.publishReachableHostSnapshot` only re-arms the watcher on
    * converge paths that reach a live host - a converge that fails after
    * creating the root, or a host installed outside this controller, leaves
@@ -982,11 +942,8 @@ export function canReachHostWebsocketUrl(url: string): Promise<boolean> {
 /**
  * The outcome of reading pid.json, kept DISTINCT so the reachability ladder can
  * tell "the host deliberately stopped" (file gone) from "I couldn't read it
- * yet" (a partial write, or a transient EACCES/EIO). Collapsing both to `null`
- * made a coalesced watcher edge that landed mid-write CLEAR the retry ladder,
- * so the original session-long wedge could persist (review finding 4). The host
- * writer documents partial reads as expected-and-retryable, so this is a real
- * interleaving, not a theoretical one.
+ * yet" (a partial write or transient EACCES/EIO). Partial writes are expected.
+ * Clearing retries mid-write can miss the final update if events coalesce.
  */
 type PidMetadataRead =
   | {

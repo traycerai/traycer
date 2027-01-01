@@ -38,7 +38,6 @@ export function isPlainRecord(
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** The slice of an exception entry whose stack frames carry paths. */
 export interface SentryStacktraceHolder {
   stacktrace?:
     | {
@@ -69,7 +68,6 @@ export interface SentryDebugMeta {
     | undefined;
 }
 
-/** The slice of an event whose stack-derived fields carry paths. */
 export interface SentryStackPaths {
   exception?: { values?: SentryStacktraceHolder[] | undefined } | undefined;
   debug_meta?: SentryDebugMeta | undefined;

@@ -258,11 +258,9 @@ function managed(
 
 interface Mounted {
   readonly queryClient: QueryClient;
-  /** Draws the page again, for a scope that changed under it. */
   readonly rerender: () => void;
 }
 
-/** Mounts the page against whatever `scopeOverrides` / `hostBindingMock` say. */
 function mount(management: IHostManagement | null): Mounted {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
@@ -376,10 +374,7 @@ function fixtureFor(
   });
 }
 
-/**
- * A clipboard whose writes the test can read. jsdom has none, and the copy
- * buttons write through `navigator.clipboard.writeText`.
- */
+/** jsdom lacks the clipboard used by the copy buttons. */
 function stubClipboard(): ClipboardWriteMock {
   const writeText = vi.fn((_value: string) => Promise.resolve());
   Object.defineProperty(navigator, "clipboard", {
@@ -715,8 +710,6 @@ describe("Overview of a host the list shows offline", () => {
       readonly item: HostListItem;
       readonly sandboxes: readonly SandboxSummary[];
     };
-    /** Asked by Settings while offline, not by this page. */
-    readonly askedAnyway: readonly string[];
     readonly asked: readonly string[];
   }
 
@@ -812,7 +805,6 @@ describe("Overview of a host the list shows offline", () => {
           sandboxes: [sandboxSummaryFixture({ hostId: HOST_ID, state })],
         };
       },
-      askedAnyway: [],
       asked: ASKED_ONLINE,
     },
     {
@@ -821,13 +813,11 @@ describe("Overview of a host the list shows offline", () => {
         item: listed(registryItem({}), up),
         sandboxes: [],
       }),
-      // Every Settings page asks each computer which environment it is in.
-      askedAnyway: ["environment.status"],
       asked: ASKED_ONLINE,
     },
   ])(
     "asks a $kind only once it is online, with the page still open",
-    async ({ scopeOf, askedAnyway, asked }) => {
+    async ({ scopeOf, asked }) => {
       const fixture = offlineFixture();
       scopeListed({
         ...scopeOf(false),
@@ -837,19 +827,8 @@ describe("Overview of a host the list shows offline", () => {
       });
       const { rerender, queryClient } = mount(null);
       await selectHostOverviewTab("overview");
-      // The page waits only for its reads, so a late request has gone out too
-      // once the one Settings makes has answered and none is in flight.
-      await waitFor(() => {
-        expect(fixture.requestedMethods()).toEqual(
-          expect.arrayContaining([...askedAnyway]),
-        );
-        expect(queryClient.isFetching()).toBe(0);
-      });
-      expect(
-        fixture
-          .requestedMethods()
-          .filter((method) => !askedAnyway.includes(method)),
-      ).toEqual([]);
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(fixture.requestedMethods()).toEqual([]);
 
       scopeListed({
         ...scopeOf(true),
@@ -1108,7 +1087,6 @@ describe("Overview ▸ Host details — the background service", () => {
     expect(
       within(service).getByTestId("host-overview-service-deregister"),
     ).not.toBeNull();
-    // A registered service is not something to attend to.
     expect(screen.queryByTestId("host-overview-attention")).toBeNull();
   });
 
@@ -1337,7 +1315,6 @@ describe("Overview ▸ Host details — the background service", () => {
     expect(attention.textContent).toContain(
       `Traycer won't start when you sign in to ${HOST_NAME}`,
     );
-    // It leads the page.
     expect(
       attention.compareDocumentPosition(
         screen.getByTestId("host-overview-core-card"),
@@ -1507,7 +1484,6 @@ describe("Updates — the command-line tools dot follows the CLI manifest query"
     );
 
     const select = await screen.findByRole("combobox", { name: "Section" });
-    // Selected: the value shown in the trigger carries the dot.
     expect(
       await within(select).findByTestId("host-overview-installation-dot"),
     ).not.toBeNull();
@@ -1517,7 +1493,6 @@ describe("Updates — the command-line tools dot follows the CLI manifest query"
     expect(
       within(option).getByTestId("host-overview-installation-dot"),
     ).not.toBeNull();
-    // Only the Updates option carries it.
     const others = screen
       .getAllByRole("option")
       .filter((candidate) => candidate !== option);

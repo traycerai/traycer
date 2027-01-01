@@ -394,7 +394,6 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         proactiveWakeEligible: true,
         evidence: NO_TRANSPORT_EVIDENCE,
       });
-      expect(built).not.toBeNull();
       if (built === null) {
         throw new Error("expected a built transport");
       }
@@ -419,11 +418,9 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         }, WAIT);
         expect(warnMessages[0]).toContain("no user bearer available");
 
-        // NOT terminal: the session stays alive rather than closing.
         expect(session.isClosed()).toBe(false);
         expect(session.terminalFatal()).toBeNull();
         expect(closedFired).toBe(false);
-        // The mint never succeeded, so the relay was never even dialed.
         expect(createCalls).toEqual([]);
 
         // A retry IS scheduled on its own: the gate re-probes without any
@@ -512,13 +509,9 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         proactiveWakeEligible: true,
         evidence: NO_TRANSPORT_EVIDENCE,
       });
-      expect(built).not.toBeNull();
       if (built === null) {
         throw new Error("expected a built transport");
       }
-      // The ONE session/transport this test ever builds - nothing below
-      // rebuilds it; `authorized` toggles the same closure the session already
-      // holds a reference to.
       const session = built.session;
 
       try {
@@ -533,13 +526,9 @@ describe("createRemoteHostTransport cloudAuthorized gate (Option D — mint-only
         expect(fetchMock).not.toHaveBeenCalled();
         expect(createCalls).toEqual([]);
 
-        // Flip the SAME closure's read.
         authorized = true;
 
-        // The next retry (already scheduled by the first failure) now mints
-        // successfully and the session proceeds to dial the relay - reaching
-        // the socket factory is only possible once the grant resolves
-        // `kind: "ok"`, which only a successful mint produces.
+        // The scheduled retry can reach the socket factory only after minting.
         await vi.waitFor(() => {
           expect(createCalls.length).toBeGreaterThan(0);
         }, WAIT);
@@ -636,14 +625,9 @@ describe("remoteOpenAuthFor", () => {
 // and the factory is the one place that knows the host it was built for. The
 // app learns of the removal through `reportTeamMemberRemovedClose(hostId)`.
 //
-// DRIVEN FOR REAL, not by poking the session: no part of `RemoteSession` is
-// mocked. `E17RemovalRelayHost` below is the minimum of the wire the session's
-// own connect path needs - a relay `attach_ack`, a real responder-side Noise
-// handshake (the host key in the options is its real public key) and one
-// session-level FATAL sent in-channel in answer to the session's `OPEN`, the
-// same frame a team host sends. `remote-session.test.ts` carries the full
-// `FakeRelayHost` this is cut down from; it is not exported from that suite
-// (importing a test file would re-register its describes here).
+// Exercise the real RemoteSession connect path. E17RemovalRelayHost sends
+// attach_ack, completes the Noise handshake with the configured host key,
+// then answers OPEN with an in-channel session FATAL.
 
 const E17_EMPTY_AD = new Uint8Array(0);
 
@@ -1118,7 +1102,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       now: () => Date.now(),
     });
     const preflightStarted = deferred<void>();
-    const preflightSettled = deferred<void>();
     const built = createRemoteHostTransport<
       VersionedRpcRegistry,
       VersionedStreamRpcRegistry
@@ -1139,11 +1122,7 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       hostTokens: tokens,
       beforeGrant: async (stillAsked) => {
         preflightStarted.resolve();
-        try {
-          return await beforeGrant(stillAsked);
-        } finally {
-          preflightSettled.resolve();
-        }
+        return await beforeGrant(stillAsked);
       },
       door: null,
       showsNobodySignedIn: false,
@@ -1166,7 +1145,6 @@ describe("createRemoteHostTransport grant mint across a user-era change", () => 
       userId,
       fetchMock,
       preflightStarted: preflightStarted.promise,
-      preflightSettled: preflightSettled.promise,
       requests,
       answerAt: (index: number, response: Response): void => {
         const answer = responses[index];

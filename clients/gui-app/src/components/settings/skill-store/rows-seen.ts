@@ -1,4 +1,3 @@
-/** What is known of a list's rows, by their keys. */
 export interface Seen {
   /** The list's width the heights were measured at. */
   readonly width: number;
@@ -20,7 +19,6 @@ export const NOTHING_SEEN: Seen = {
   drawn: null,
 };
 
-/** The list on the page at one moment. */
 export interface Layout {
   readonly width: number;
   /** From the top of the pane that scrolls. */

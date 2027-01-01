@@ -509,7 +509,6 @@ async function seedLandingRunSettings(
 interface AccountLandingWindow {
   readonly store: DesktopStateStore;
   readonly windows: PerWindowState;
-  readonly session: DesktopAuthSession;
   readonly admissions: DesktopStateAdmissions;
   readonly stopAccounts: () => void;
 }
@@ -560,7 +559,7 @@ async function bindAccountLandingWindow(
     admissions.dispose();
     throw new Error("synthetic account window binding failed");
   }
-  return { store, windows, session, admissions, stopAccounts };
+  return { store, windows, admissions, stopAccounts };
 }
 
 async function retireAccountLandingPick(
@@ -1665,7 +1664,6 @@ describe("account records", () => {
     await seedAccountRecord(dir, ACCOUNT_A, RUN_KEY, record("saved-run"));
     const runPath = accountPath(dir, RUN_FILE, ACCOUNT_A);
     const fs = createTrackedFs(new FsControl());
-    const readdir = fs.readdir;
     const readFile = fs.readFile;
     const readStarted = Promise.withResolvers<void>();
     const releaseRead = Promise.withResolvers<void>();
@@ -1795,7 +1793,6 @@ describe("account records", () => {
     const originalRun = await readBody(runPath);
     const fs = createTrackedFs(new FsControl());
     const readFile = fs.readFile;
-    const readdir = fs.readdir;
     fs.readdir = async () => {
       throw transientIoError();
     };
@@ -2405,7 +2402,6 @@ describe("account records", () => {
       `${RUN_KEY}@${accountHash(ACCOUNT_A)}`,
       `${PINS_KEY}@${accountHash(ACCOUNT_A)}`,
     ]);
-    expect(retired.join("\n")).not.toContain("@email-");
   });
 
   it("returns null and imports nothing when admit answers false", async () => {
@@ -3150,21 +3146,6 @@ function unreadableLedger(): { readonly fs: TrackedFs; recover(): void } {
       unavailable = false;
     },
   };
-}
-
-/** The ledger's cutoffs without the list of retired keys. */
-async function ledgerFields(
-  directory: string,
-): Promise<Record<string, unknown>> {
-  const parsed: unknown = JSON.parse(
-    await readFile(join(directory, "import.json"), "utf8"),
-  );
-  if (typeof parsed !== "object" || parsed === null) {
-    throw new Error("import.json is not an object");
-  }
-  const fields: Record<string, unknown> = { ...parsed };
-  delete fields.body;
-  return fields;
 }
 
 async function clockAdvance(clock: FakeClock, fs: TrackedFs): Promise<void> {

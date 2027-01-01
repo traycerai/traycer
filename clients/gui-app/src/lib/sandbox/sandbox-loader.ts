@@ -9,6 +9,11 @@
 // into one inline classic script. There are no runtime imports: a module
 // script would need CORS from an opaque origin, and WebKit blocks a script
 // file under iOS's `capacitor:` scheme. The protocol is in `bridge-host.ts`.
+//
+// On the website this file has one fixed address, because the page's safety
+// headers name it. A tab that was open during a release gets the new loader
+// with the old app, so a change here must still understand the messages of the
+// release before.
 
 import {
   buildDocument,
@@ -92,10 +97,9 @@ function runLoader(): void {
         root.style.background = resource.theme.background;
       }
     }
-    // `document.write` is deprecated for a parser that is still running; here
-    // it is the in-place rewrite of a finished document, which keeps the
-    // frame, its window and its policy container (probe W0-2). Reached by
-    // name because the DOM lib marks the member itself deprecated.
+    // Rewriting a finished document keeps the frame, window and policy
+    // container. Look up `write` by name because the DOM library marks it
+    // deprecated.
     const write: unknown = Reflect.get(document, "write");
     if (typeof write !== "function") return;
     document.open();

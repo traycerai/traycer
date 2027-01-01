@@ -6,7 +6,7 @@ import type {
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV17,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV116,
+  HostNotificationsCloudFeedRowV117,
   HostNotificationsIndicatorState,
   HostNotificationsIndicatorStateResponse,
 } from "@traycer/protocol/host/notifications/contracts";
@@ -394,7 +394,7 @@ describe("cloud notification indicator derivation", () => {
   ])(
     "lights pendingApproval ($approval) and unreadFailure ($failure) for $state bot.service row",
     ({ cause, resolvedAt, approval, failure }) => {
-      const row: HostNotificationsCloudFeedRowV116 = {
+      const row: HostNotificationsCloudFeedRowV117 = {
         entryId: "bot-service-1",
         originHostId: "host-b",
         coalesceKey: "bot.service:chat-1",
@@ -528,7 +528,7 @@ describe("cloud notification indicator derivation", () => {
   });
 
   it("keeps an unread waiting review count out of task and chat indicators", () => {
-    const pending: HostNotificationsCloudFeedRowV116 = {
+    const pending: HostNotificationsCloudFeedRowV117 = {
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1008,6 +1008,57 @@ describe("cloud notification indicator derivation", () => {
       epics: { "epic-1": counted(1) },
       chats: { "chat-1": counted(1) },
     });
+  });
+
+  it("never revives a previous Done when the later failure recovers, in any feed order", () => {
+    const done = stoppedAt({
+      entryId: "done",
+      severity: "done",
+      readAt: null,
+      updatedAt: 1,
+      chatId: "chat-1",
+    });
+    const failure = stoppedAt({
+      entryId: "failure",
+      severity: "failure",
+      readAt: null,
+      updatedAt: 2,
+      chatId: "chat-1",
+    });
+    const recovered = stoppedAt({
+      entryId: "recovered",
+      severity: "done",
+      readAt: 3,
+      updatedAt: 3,
+      chatId: "chat-1",
+    });
+    const recovery = {
+      ...recovered,
+      entry: {
+        ...recovered.entry,
+        payload: { outcome: "completed", automaticRecovery: true } as const,
+      },
+    };
+    const expected = {
+      epics: { "epic-1": counted(2) },
+      chats: { "chat-1": counted(2) },
+    };
+    for (const rows of [
+      [done, failure, recovery],
+      [done, recovery, failure],
+      [failure, done, recovery],
+      [failure, recovery, done],
+      [recovery, done, failure],
+      [recovery, failure, done],
+    ]) {
+      const projection = selectCloudNotificationIndicatorProjection(
+        rowsById(rows),
+        ["epic-1"],
+        ["chat-1"],
+      );
+      expect(projection.aggregate).toEqual(expected);
+      expect(projection.byOriginHostId[done.originHostId]).toEqual(expected);
+    }
   });
 
   it("does not let automatic recovery erase an unread Done", () => {

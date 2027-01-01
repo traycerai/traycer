@@ -1,6 +1,4 @@
 /**
- * The worker-scope guard, both directions.
- *
  * The guard's promise is that importing the runtime worker entry on the main
  * thread fails loudly. It did not hold: the check was the message-target shape
  * alone, and every `Window` satisfies that, so the accident it exists to catch
@@ -21,15 +19,12 @@
  * TEST scopes - and it is 1 on both REAL scopes. A guard built on it passes
  * under jsdom and is inert in a browser.
  *
- * The window direction is pinned again in gui-app against a REAL jsdom window
- * and the real entry module; this file pins the function, that one pins the
- * promise.
+ * The GUI suite checks the real entry against a jsdom window.
  */
 import { describe, expect, it, vi } from "vitest";
 
 import { resolveWorkerScopeTransport } from "../bridge-transports";
 
-/** Every member the guard reads, present exactly as a worker scope has them. */
 function createWorkerScopeDouble(): object {
   return {
     postMessage: vi.fn(),
@@ -63,8 +58,7 @@ describe("resolveWorkerScopeTransport", () => {
 
     const transport = resolveWorkerScopeTransport(scope);
 
-    // Resolving is not enough on its own - a transport that never reaches the
-    // scope would satisfy a truthiness check.
+    // A truthy transport could still fail to reach its scope.
     transport.post("frame", []);
     expect(scope).toHaveProperty("postMessage");
     const posted = Reflect.get(scope, "postMessage");
@@ -72,19 +66,8 @@ describe("resolveWorkerScopeTransport", () => {
   });
 
   it("throws on a window, naming the module and the thread", () => {
-    expect(() => resolveWorkerScopeTransport(createWindowDouble())).toThrow(
-      /epic-runtime-worker-entry/,
-    );
-    expect(() => resolveWorkerScopeTransport(createWindowDouble())).toThrow(
-      /main thread/,
-    );
-  });
-
-  it("throws on a window even though it satisfies the message-target shape", () => {
     const windowDouble = createWindowDouble();
 
-    // The exact statement of the defect: this object answers yes to every
-    // question the old guard asked, and it is not a worker scope.
     expect(typeof Reflect.get(windowDouble, "postMessage")).toBe("function");
     expect(typeof Reflect.get(windowDouble, "addEventListener")).toBe(
       "function",
@@ -92,7 +75,12 @@ describe("resolveWorkerScopeTransport", () => {
     expect(typeof Reflect.get(windowDouble, "removeEventListener")).toBe(
       "function",
     );
-    expect(() => resolveWorkerScopeTransport(windowDouble)).toThrow();
+    expect(() => resolveWorkerScopeTransport(windowDouble)).toThrow(
+      /epic-runtime-worker-entry/,
+    );
+    expect(() => resolveWorkerScopeTransport(createWindowDouble())).toThrow(
+      /main thread/,
+    );
   });
 
   it("throws on a scope that cannot exchange messages at all", () => {

@@ -268,17 +268,17 @@ function connectComputer(initial: Partial<Failures>): Computer {
 }
 
 function Screen(props: { readonly children: ReactNode }): ReactNode {
+  const [queryClient] = useState(
+    () =>
+      new QueryClient({
+        defaultOptions: {
+          queries: { retry: false, gcTime: 0 },
+          mutations: { retry: false },
+        },
+      }),
+  );
   return (
-    <QueryClientProvider
-      client={
-        new QueryClient({
-          defaultOptions: {
-            queries: { retry: false, gcTime: 0 },
-            mutations: { retry: false },
-          },
-        })
-      }
-    >
+    <QueryClientProvider client={queryClient}>
       <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
         {props.children}
         <Toaster />

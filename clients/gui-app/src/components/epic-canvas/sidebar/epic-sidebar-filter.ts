@@ -45,20 +45,13 @@ export function filterPanelChildIds(
   // `childIds` arrive in projector (default) order; re-sort only when the
   // panel has a non-default mode (`comparator !== null`) or the clock
   // corrects one of these siblings' stamps.
-  //
-  // A recency comparator reads `updatedAt`, so under one a stamp CAN
-  // legitimately reorder siblings and the rows that moved do re-render.
-  // That is the sort doing its job, not churn, and it is why the pin for
-  // this asserts under the default order.
+  // Recency sorts can legitimately move siblings when `updatedAt` changes.
   return sortNodeIdsWithClock(filtered, nodeById, comparator, clock);
 }
 
 /**
- * A bare printable character with no modifier - the type-to-filter trigger
- * shared by the artifact and chat panels.
- *
- * Excludes space so it can keep its tree-row activation meaning, and anything
- * carrying a modifier so shortcuts still reach their handlers.
+ * Allow single-character keys, including shifted ones. Reserve space for
+ * row activation and Ctrl, Meta and Alt combinations for shortcuts.
  */
 export function isTypeToFilterKey(event: globalThis.KeyboardEvent): boolean {
   if (event.ctrlKey || event.metaKey || event.altKey) return false;

@@ -5,7 +5,7 @@ import {
   addBreadcrumb,
   addEventProcessor,
   addIntegration,
-  breadcrumbsIntegration,
+  consoleIntegration,
   captureEvent,
   captureException,
   captureFeedback,
@@ -18,6 +18,7 @@ import {
   httpContextIntegration,
   init,
   linkedErrorsIntegration,
+  logger,
   setContext,
   setExtra,
   setTag,
@@ -38,12 +39,12 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { hostRpcRegistry } from "@traycer/protocol/host/index";
 import { dispatchEpicLaneUnary } from "@/stores/epics/open-epic/runtime/epic-lane-unary-dispatch";
 import { reportRuntimeWorkerFatal } from "@/stores/epics/open-epic/runtime/worker/worker-error-reports";
-import { maskReportText } from "../src/report-text-mask";
+import { maskReportText } from "@traycer-clients/shared/crash-reports/report-text-mask";
 import {
   approveVisibleScreen,
-  sentryInitOptions,
   type SentryBakedConfig,
-} from "../src/sentry";
+} from "@traycer-clients/shared/crash-reports/page-crash-reports";
+import { sentryInitOptions } from "../src/sentry";
 import {
   arrayOf,
   capturedEvent,
@@ -174,7 +175,20 @@ describe("sentryInitOptions", () => {
       dsn: config.sentryDsn,
       environment: config.environment,
       attachStacktrace: true,
-      sendDefaultPii: false,
+      traceLifecycle: "static",
+      dataCollection: {
+        userInfo: false,
+        cookies: false,
+        httpHeaders: false,
+        httpBodies: [],
+        urlQueryParams: false,
+        graphQL: { document: false, variables: false },
+        genAI: { inputs: false, outputs: false },
+        mcp: { inputs: false, outputs: false },
+        queues: false,
+        databaseQueryData: false,
+        stackFrameVariables: false,
+      },
     });
   });
 
@@ -1464,7 +1478,7 @@ describe("what leaves the phone", () => {
     expect(fieldOf(event, "fingerprint")).toBeUndefined();
   });
 
-  it("redacts a bearer token on the SDK's own internal error", async () => {
+  it("sends only a drop count when a processor throws a bearer token", async () => {
     const sent = startClient("production");
     let armed = true;
     addEventProcessor((event) => {
@@ -1476,11 +1490,10 @@ describe("what leaves the phone", () => {
     await flushed();
 
     const wire = sent.map((envelope) => wireOf(envelope)).join("\n");
-    expect(wire).toContain("Bearer <redacted>");
     expect(wire).not.toContain(BEARER);
     expect(wire).not.toContain("the original");
-    const internal = eventsFrom(sent)[0];
-    expect(fieldOf(internal, "sdk")).toEqual(phoneSdk());
+    expect(eventsFrom(sent)).toEqual([]);
+    expect(wire).toContain('"reason":"callback_error"');
     expect(fieldOf(headerOf(wire), "sdk")).toEqual({
       name: "sentry.javascript.browser",
       version: SDK_VERSION,
@@ -1509,6 +1522,35 @@ describe("what leaves the phone", () => {
     expect(wire).not.toContain("notes.txt");
     expect(wire).not.toContain('"type":"attachment"');
     expect(wire).not.toContain('"type":"feedback"');
+  });
+
+  it("keeps an unhandled browser session update without the user id", async () => {
+    const sent = startReleasedClient("production", "traycer-mobile@test");
+    setUser({ id: "user-42" });
+    startSession();
+    captureEvent({
+      exception: {
+        values: [
+          {
+            value: "rejection",
+            mechanism: { type: PAGE_REJECTION, handled: false },
+          },
+        ],
+      },
+    });
+    await flushed();
+    const session = sessionOf(sent);
+    expect(fieldOf(session, "status")).toBe("unhandled");
+    expect(fieldOf(session, "did")).toBeUndefined();
+  });
+
+  it("does not forward structured logs that bypass event scrubbing", async () => {
+    const sent = startClient("production");
+    logger.info(BEARER);
+    await flushed();
+    const wire = sent.map((envelope) => wireOf(envelope)).join("\n");
+    expect(wire).not.toContain(BEARER);
+    expect(wire).not.toContain('"type":"log"');
   });
 
   it("keeps a session's counts and drops its device id", async () => {
@@ -1893,16 +1935,7 @@ describe("what leaves the phone", () => {
   });
 
   it("keeps a gui-app log record's labels and an ordinary console line", async () => {
-    const sent = startClientWith([
-      breadcrumbsIntegration({
-        console: true,
-        dom: false,
-        fetch: false,
-        history: false,
-        sentry: false,
-        xhr: false,
-      }),
-    ]);
+    const sent = startClientWith([consoleIntegration()]);
     const labels =
       '[traycer-gui] {"source":"gui-app","level":"error","message":"sync failed","fields":{"error":{"name":"TypeError","message":"boom happened"}}}';
     appLogger.error(
@@ -1942,16 +1975,7 @@ describe("what leaves the phone", () => {
   });
 
   it("keeps a computer's error text off the wire and its labels on", async () => {
-    const sent = startClientWith([
-      breadcrumbsIntegration({
-        console: true,
-        dom: false,
-        fetch: false,
-        history: false,
-        sentry: false,
-        xhr: false,
-      }),
-    ]);
+    const sent = startClientWith([consoleIntegration()]);
     const failure = new HostRpcError({
       code: "RPC_ERROR",
       message: "could not open the secret plan for the launch",
@@ -2000,16 +2024,7 @@ describe("what leaves the phone", () => {
   });
 
   it("keeps a computer's text out of what the worker makes of a failed call", async () => {
-    const sent = startClientWith([
-      breadcrumbsIntegration({
-        console: true,
-        dom: false,
-        fetch: false,
-        history: false,
-        sentry: false,
-        xhr: false,
-      }),
-    ]);
+    const sent = startClientWith([consoleIntegration()]);
     const requester = new HostClient<typeof hostRpcRegistry>({
       registry: hostRpcRegistry,
       invalidator: { invalidateHostScope: () => undefined },

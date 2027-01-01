@@ -232,11 +232,10 @@ function createFlowInstanceStub(
     isNodeIntersecting: vi.fn(() => false),
     updateNode: noop,
     updateNodeData: noop,
+    changeParent: noop,
     updateEdge: noop,
     updateEdgeData: noop,
     getNodesBounds: vi.fn(() => ({ x: 0, y: 0, width: 0, height: 0 })),
-    // oxlint-disable-next-line typescript/no-deprecated -- ReactFlowInstance still requires this legacy member in @xyflow/react 12.
-    getHandleConnections: vi.fn(() => []),
     getNodeConnections: vi.fn(() => []),
     fitView: vi.fn(() => Promise.resolve(false)),
     zoomIn: vi.fn(() => Promise.resolve(true)),
@@ -345,7 +344,7 @@ describe("CommGraphCanvas viewport", () => {
     await waitFor(() => {
       expect(fitView).toHaveBeenCalledWith({
         nodes: [match],
-        padding: 0.35,
+        padding: "12.96%",
         duration: 200,
         minZoom: 0.1,
         maxZoom: 0.6,

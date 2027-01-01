@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { log } from "../app/logger";
 import {
   pendingLandingConfirmExistingSchema,
   pendingLandingReturnPrepareSchema,
@@ -193,13 +195,28 @@ export function registerPendingLandingReturnIpc(
             windowId,
             request.data,
           );
-        case "record-driver-receipt":
-          return returns.recordDriverReceipt(
+        case "record-driver-receipt": {
+          const startedAt = performance.now();
+          const recorded = returns.recordDriverReceipt(
             event.sender,
             frame,
             windowId,
             request.data,
           );
+          // Main's side of the renderer's blocking call. Logged after the
+          // reply: the log's file write is synchronous.
+          const receiptWriteMs = Math.round(performance.now() - startedAt);
+          const { pendingId } = request.data;
+          setImmediate(() => {
+            log.info("[sandbox-delivery] receipt write", {
+              // The IPC contract also accepts arbitrary legacy strings.
+              ...(z.uuidv4().safeParse(pendingId).success ? { pendingId } : {}),
+              receiptWriteMs,
+              recorded,
+            });
+          });
+          return recorded;
+        }
         case "observe-driver":
           return returns.observeDriver(
             event.sender,

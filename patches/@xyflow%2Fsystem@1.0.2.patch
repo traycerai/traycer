@@ -1,0 +1,64 @@
+diff --git a/dist/index.js b/dist/index.js
+index 0dfe7ac96704a08c125640e95199476e0ff0cfde..e344c86ecf4deae3ea887843b789d5cb71640adb 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -3042,6 +3042,17 @@ function createPanZoomStartHandler({ zoomPanValues, paneDragThreshold, onDraggin
+ 		onPanZoomStart?.(sourceEvent, viewport);
+ 	};
+ }
++// A controlled viewport can arrive after the gesture has already moved on.
++// Remember only objects we emitted, so an explicit move to the same coordinates still works.
++function reportViewport(zoomPanValues, event) {
++	const viewport = transformToViewport(event.transform);
++	if (!event.sourceEvent?.sync) {
++		const { reported } = zoomPanValues;
++		reported.push(viewport);
++		if (reported.length > 256) reported.shift();
++	}
++	return viewport;
++}
+ function createPanZoomHandler({ zoomPanValues, d3Selection, paneDragThreshold, onDraggingChange, onTransformChange, onPanZoomStart, onPanZoom }) {
+ 	return (event) => {
+ 		const sourceEvent = event.sourceEvent;
+@@ -3075,7 +3086,7 @@ function createPanZoomHandler({ zoomPanValues, d3Selection, paneDragThreshold, o
+ 			event.transform.y,
+ 			event.transform.k
+ 		]);
+-		if (onPanZoom && !sourceEvent?.internal && (!pointerDrag || pointerDrag.moveStarted)) onPanZoom?.(event.sourceEvent, transformToViewport(event.transform));
++		if (onPanZoom && !sourceEvent?.internal && (!pointerDrag || pointerDrag.moveStarted)) onPanZoom?.(event.sourceEvent, reportViewport(zoomPanValues, event));
+ 	};
+ }
+ function createPanZoomEndHandler({ zoomPanValues, panOnDrag, panOnScroll, onDraggingChange, onPanZoomEnd, onPaneContextMenu }) {
+@@ -3088,7 +3099,7 @@ function createPanZoomEndHandler({ zoomPanValues, panOnDrag, panOnScroll, onDrag
+ 		if (pointerDrag && !pointerDrag.moveStarted) return;
+ 		onDraggingChange(false);
+ 		if (onPanZoomEnd) {
+-			const viewport = transformToViewport(event.transform);
++			const viewport = reportViewport(zoomPanValues, event);
+ 			zoomPanValues.prevViewport = viewport;
+ 			clearTimeout(zoomPanValues.timerId);
+ 			zoomPanValues.timerId = setTimeout(() => {
+@@ -3137,6 +3148,7 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+ 		timerId: void 0,
+ 		panScrollTimeout: void 0,
+ 		isPanScrolling: false,
++		reported: [],
+ 		pointerDrag: null
+ 	};
+ 	const bbox = domNode.getBoundingClientRect();
+@@ -3246,7 +3258,14 @@ function XYPanZoom({ domNode, minZoom, maxZoom, translateExtent, viewport, onPan
+ 		if (d3Selection) {
+ 			const nextTransform = viewportToTransform(viewport);
+ 			const currentTransform = d3Selection.property("__zoom");
+-			if (currentTransform.k !== viewport.zoom || currentTransform.x !== viewport.x || currentTransform.y !== viewport.y) d3ZoomInstance?.transform(d3Selection, nextTransform, null, { sync: true });
++			const { reported } = zoomPanValues;
++			if (currentTransform.k === viewport.zoom && currentTransform.x === viewport.x && currentTransform.y === viewport.y) {
++				reported.length = 0;
++				return;
++			}
++			const echo = reported.indexOf(viewport);
++			reported.splice(0, echo === -1 ? reported.length : echo + 1);
++			if (reported.length === 0) d3ZoomInstance?.transform(d3Selection, nextTransform, null, { sync: true });
+ 		}
+ 	}
+ 	function getViewport() {

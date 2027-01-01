@@ -761,7 +761,6 @@ describe("body overflow inside a frame", () => {
     expect(frame.scrolls).toEqual(revealedBy(html));
   });
 
-  // `focus` reveals through the same walk, so the rule holds for it too.
   it("skips the reveal of an unrevealable target through focus", () => {
     const frame = startFrame(false);
     const { target } = pageDeclaring(frame, { ...REVEALS, visible: false });
@@ -789,8 +788,6 @@ describe("body overflow inside a frame", () => {
     expect(frame.scrolls).toEqual(revealedBy(html));
   });
 
-  // An engine with no `checkVisibility` is left alone: the reveal behaves as
-  // it did before the rule rather than skipping every page.
   it("reveals as before on an engine without checkVisibility", () => {
     const frame = startFrame(false);
     const { html, target } = pageDeclaring(frame, {
@@ -1019,8 +1016,6 @@ describe("content slotted into a shadow root", () => {
     ]);
   });
 
-  // Whatever the page has done to the globals the capture reads, its own
-  // `attachShadow` still returns the root the engine made it.
   it("hands back the root even where the capture cannot run", () => {
     const frame = startFrame(false);
     const host = frame.window.document.createElement("div");
@@ -1127,9 +1122,7 @@ describe("content slotted into a shadow root", () => {
 });
 
 describe("the replaced functions", () => {
-  // Indistinguishable from the function it replaced but for the value:
-  // same name and length, and the property left exactly as declared, which
-  // for an interface operation is enumerable.
+  // Interface operations are enumerable.
   it("look native: same name and length, same descriptor", () => {
     const frame = startFrame(false);
     const proto = frame.window.Element.prototype;

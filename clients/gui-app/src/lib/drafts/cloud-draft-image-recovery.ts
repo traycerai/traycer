@@ -327,10 +327,8 @@ export function recordCloudDraftImageSources(
     client: input.client,
   };
   for (const hash of input.hashes) {
-    // Newest FIRST, older addresses kept behind it. Re-recording still moves
-    // the hash to the back of the eviction order (delete-then-set on the outer
-    // map), which is the freshness signal the doc above describes; what it no
-    // longer does is discard the address a previous draft published under.
+    // Prefer the newest address but retain older candidates up to the cap.
+    // Delete then set to move the hash to the back of the eviction order.
     const existing = sourcesByHash.get(hash) ?? [];
     // The record OBJECT is the attempt identity in `readAndStoreFromAnyCloudSource`,
     // so minting a fresh one for an UNCHANGED address makes an in-flight walk
@@ -598,12 +596,8 @@ async function readLocalImageBytes(hash: string): Promise<ImageBytes | null> {
  *
  * ## Why this is separate from a caller's wait
  *
- * An RPC cannot be cancelled, so a deadline that ends the FLIGHT does not end
- * the transfer - it only forgets it. Bounding the flight meant the bytes were
- * still coming, nobody was listening, the next ask started a second transfer of
- * the same blob, and a background worker took another slot while the first was
- * still on the wire. On a slow connection an eight-image draft ran every read
- * at once and stored none of them.
+ * A timeout cannot cancel the RPC. Forgetting the transfer would allow a
+ * duplicate request and free a worker slot while bytes are still in flight.
  *
  * So the flight lives until the work settles. A caller that has waited long
  * enough stops waiting ({@link awaitTransferBounded}); the transfer carries on
@@ -714,8 +708,7 @@ function transferFor(
  * and leaves the transfer running, so the bytes may well be local by the time
  * anything asks again. This is what a held-open submit waits on, which is why
  * the bound covers the WHOLE operation: the digest check and the IndexedDB
- * write-back are inside it, not after it. Bounding only the request left a
- * successful reply followed by a stalled write holding a send open forever.
+ * write-back must be inside it so a stalled write cannot hang a send.
  */
 async function awaitTransferBounded(
   hash: string,
@@ -749,9 +742,8 @@ async function awaitTransferBounded(
  * The registry is re-read on every pass, not walked once. A transfer is
  * single-flight per hash, so a LATER draft that records a usable address while
  * a slow request to an earlier one is in flight does not get its own transfer -
- * it joins this one. Iterating a snapshot meant the joiner inherited a `null`
- * for an address that was never tried, and a mounted image whose bounded retry
- * ladder expired against that same flight stayed unavailable until a remount.
+ * it joins this one. A snapshot would skip the new address and could leave
+ * a mounted image unavailable after its retry window closes.
  *
  * Bounded by `tried` plus a hard attempt cap: the per-hash list is capped, so
  * the only way to keep this going is a producer recording new addresses faster
@@ -824,14 +816,9 @@ async function readAndStoreFromAnyCloudSource(
   walkOwner: string | null,
   isServing: () => boolean,
 ): Promise<ImageBytes | null> {
-  // Tried by OBJECT identity, not by address. `recordCloudDraftImageSources`
-  // mints a fresh record every time and `sameCloudDraftImageSource` - which
-  // deliberately ignores `client` - has the new one REPLACE the old for the
-  // same draft. So a re-ingest that installs a fresh requester for an address
-  // already tried produces a different object, and this loop dispatches it; an
-  // address key would have skipped it as "already tried" while the requester
-  // that failed was the only one ever asked. The replacement is usually the
-  // point: the old requester's host connection is what went away.
+  // Track records by identity. Reusing an address with the same client
+  // reuses its record, but replacing a disconnected client creates a new
+  // candidate even at a tried address.
   // Every candidate shares the flight's account fence and the walk's clear
   // lifetime, including addresses registered while the walk is in progress.
   const restore = startImageRestore();

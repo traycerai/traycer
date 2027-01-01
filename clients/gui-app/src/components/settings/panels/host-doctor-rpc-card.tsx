@@ -65,9 +65,7 @@ const DOCTOR_LOG_TAIL_LINES = 200;
  *     relay the set is empty — the relay proves the relay, not the daemon's
  *     loopback listener — so the same code stays a real issue for a remote host.
  *  2. **Structured failure arms.** `cli-unavailable` / `cli-failed` /
- *     `invalid-output` are ANSWERS, not errors. The host reached us fine; it is
- *     reporting what happened when it tried to shell its CLI. Only a transport
- *     failure is an error, so only that gets error treatment.
+ *     `invalid-output` are host answers, not transport errors.
  */
 export function HostDoctorRpcCard(props: {
   readonly client: HostClient<HostRpcRegistry> | null;
@@ -77,18 +75,9 @@ export function HostDoctorRpcCard(props: {
   readonly hasLocalBridge: boolean;
   /** `host.doctor` capability; `null` (no handshake yet) is NOT a degrade. */
   readonly degrade: OverviewDegradeReason | null;
-  /**
-   * Whether `host.restart` can actually be served for this host — the
-   * capability alone. `false` for ANY host whose handshake refused it,
-   * remote ones included; see `doctorFixRoute`.
-   */
+  /** Handshake `host.restart` capability alone; see `doctorFixRoute`. */
   readonly rpcRestartSupported: boolean;
-  /**
-   * Whether a refused `host.restart` has the page's bridge respawn to stand
-   * in. Threaded from the page (the same fact its restart confirm's dispatch
-   * leg branches on) rather than re-derived here from
-   * `isLocalMachine && hasLocalBridge` — the readings could tear.
-   */
+  /** Page-owned bridge respawn fallback, threaded so readings cannot tear. */
   readonly bridgeRestartRoute: boolean;
   /**
    * Opens the page's restart confirm for a restart fix that routed to the
@@ -105,12 +94,8 @@ export function HostDoctorRpcCard(props: {
    */
   readonly rpcLogsSupported: boolean;
   /**
-   * Runs the local-only repair actions on this computer. `onApplied` is
-   * called once, and only when the repair was applied - never for one that
-   * was declined or failed. The card passes its own `run`, so the report is
-   * re-read rather than left showing an issue the fix just changed, beside a
-   * fix button that is still live. That is the bridge card's contract
-   * (`host-doctor-card.tsx` invalidates its report on "Fix applied").
+   * Runs local-only repairs; `onApplied` fires once and only when applied
+   * (never when declined or failed) so the card re-reads the report.
    */
   readonly onLocalFix: (issue: HostDoctorIssue, onApplied: () => void) => void;
   readonly localFixPendingCode: string | null;
@@ -129,10 +114,7 @@ export function HostDoctorRpcCard(props: {
   // transport threw after the host may already have granted the claim. Retained
   // so the retry can adopt that claim, cleared on every definitive answer.
   const armedFixRestartIdRef = useRef<string | null>(null);
-  // The one local fix that ENDS things — it kills the process holding the port
-  // and restarts the host. The bridge Doctor has always confirmed it, and
-  // routing it through this card must not quietly drop that: the RPC route
-  // changed which report we are reading, not how destructive the repair is.
+  // Kills the port holder and restarts the host, so confirm before running.
   const [freePortIssue, setFreePortIssue] = useState<HostDoctorIssue | null>(
     null,
   );
@@ -293,8 +275,7 @@ export function HostDoctorRpcCard(props: {
             // transport failure. The host adopts a claim it already granted
             // only when the id matches, so a fresh id per attempt turns the
             // idempotent retry this contract exists for into a busy refusal
-            // against a claim the host is still holding. Mirrors the Overview
-            // panel's confirm path; see `newTransitionId`.
+            // against a claim the host is still holding.
             const transitionId =
               armedFixRestartIdRef.current ?? newTransitionId();
             armedFixRestartIdRef.current = transitionId;
@@ -335,13 +316,9 @@ export function HostDoctorRpcCard(props: {
               setFreePortIssue(issue);
               return;
             }
-            // A restart routed here (rather than to the RPC) is the fallback
-            // lane's, and it must dispatch through the page's own restart
-            // write — NOT the generic local-fix mutation, whose key is
-            // `hostRunDoctor` and which therefore sits outside the lifecycle
-            // gate every other restart on this page answers to. Without this
-            // the button stays live beside an active lifecycle intent, and
-            // `restartHost` queues behind it rather than being refused.
+            // Route fallback restarts through the page's restart mutation so
+            // they share its lifecycle gate rather than queueing under
+            // `hostRunDoctor`.
             if (
               issue.fixAction === "host-restart" ||
               issue.fixAction === "host-start"
@@ -621,14 +598,9 @@ function DoctorFixControl(props: {
   // this action — the bridge would read a different machine's log — so the
   // button is withheld rather than wired to something that answers wrongly.
   if (isLogs && !props.logsServable) return null;
-  // EVERY bridge-routed repair is a controller LIFECYCLE write, not just the
-  // restart pair: `host-install-latest` converges to this build's pinned host
-  // (the version-seeking `converge-latest` repair, so it can replace a host
-  // too old for this client) and `service-install` adds a service cycle. None
-  // of them belongs to a mutation
-  // any lifecycle gate reads — the local-fix key is `hostRunDoctor` — so
-  // without this they render live while the page is armed and their click is
-  // then refused, which is a worse answer than a disabled control.
+  // Disable every bridge repair while the lifecycle gate is armed. Fallback
+  // restarts share the page mutation, but the generic local repair key
+  // `hostRunDoctor` sits outside that gate.
   const action = resolveDoctorFixAction({
     isLogs,
     route,

@@ -15,18 +15,8 @@ import {
   pendingFallback,
 } from "@/components/chat/fallback/__tests__/fallback-fixtures";
 
-// `chat-session-store.ts`'s own `ChatOwnerActionFrame` is a PRIVATE alias, and
-// the protocol has never exported that name, so importing it could never have
-// worked. Derived here from the SEAM this test actually drives - the
-// `sendAction` it hands the store - rather than re-stating the store's
-// `Exclude<ChatSubscribeClientFrame, { kind: "ping" }>`.
-//
-// Restating it was the first attempt and it failed to compile: the store's
-// alias narrows what the store CONSTRUCTS, while `sendAction` accepts the
-// wider `ChatStreamClient` union, so a `sent: ChatOwnerActionFrame[]` could
-// not take the callback's argument. Two types that look identical in source
-// answer different questions. Deriving from the seam cannot drift from it, and
-// it mirrors the store's own `ChatActionAckFrame` on the callback side.
+// Derive the frame from sendAction. It accepts a wider union than the
+// store's private type for the frames it constructs.
 type ChatOwnerActionFrame = Parameters<ChatStreamClientHandle["sendAction"]>[0];
 
 const EPIC_ID = "epic-choice-lease";
@@ -54,23 +44,14 @@ function fallbackDto(input: {
   });
 }
 
-// The DTO the host reports while the countdown is running and no menu has
-// asked for a hold yet.
+// The countdown is running and no menu has requested a hold.
 const HOLD = fallbackDto({ state: "hold", revision: 4 });
-// The DTO the host reports once a `fallback.holdForChoice` has been accepted
-// and the freeze is in effect - the state `fallbackHoldForChoice` must also
-// admit on reopen (see case 4).
+// Reopening during the freeze must accept choosing.
 const CHOOSING = fallbackDto({ state: "choosing", revision: 5 });
-// A traversal that has moved on to resuming the fallback tuple - neither
-// `hold` nor `choosing`, so a lease naming it is dead.
+// Switching ends the lease.
 const SWITCHING = fallbackDto({ state: "switching", revision: 6 });
 
-/**
- * Every frame the store handed to the transport, in send order. The whole
- * point of this suite is asserting which frames were sent and with which
- * token, so (unlike the sibling `chat-session-store-pending-fallback.test.ts`
- * harness, whose `sendAction` is a no-op) this one records every frame.
- */
+/** Capture transport frames in send order to check token ownership. */
 interface LeaseHarness {
   readonly handle: ChatSessionStoreHandle;
   readonly sent: ChatOwnerActionFrame[];
@@ -213,19 +194,8 @@ function releaseFrames(sent: ChatOwnerActionFrame[]): ChatOwnerActionFrame[] {
   return sent.filter((frame) => frame.kind === "fallback.releaseChoice");
 }
 
-/*
- * Callers of the two helpers above narrow by `kind` before reading a
- * frame-specific field, because `Array.prototype.filter` with a plain
- * predicate does NOT narrow the element type - the returned array is still
- * the whole `ChatOwnerActionFrame` union.
- *
- * They do NOT also test the element for `undefined`. Indexing is not checked
- * in this project's config, so `frames[0]` is typed as the element rather
- * than `element | undefined`, and `=== undefined` is a comparison between
- * types with no overlap - `no-unnecessary-condition` rejects it. The
- * `expect(...).toHaveLength(1)` that precedes every one of these is what
- * establishes the element exists; the type system is already assuming it.
- */
+// Check length before indexing because missing elements are unchecked.
+// Narrow the returned union by kind before reading a frame-specific field.
 
 describe("chat-session-store fallbackChoiceLease", () => {
   it("releases the eventual token when the menu closes before the hold ack", () => {
@@ -241,11 +211,7 @@ describe("chat-session-store fallbackChoiceLease", () => {
       if (clientActionId === null) throw new Error("unreachable");
 
       harness.handle.store.getState().fallbackReleaseChoice();
-      // Negative half: closing while the ack is still outstanding must not
-      // itself send a release - there is no token yet to hand back.
-      // Falsification: revert `fallbackReleaseChoice`'s `pending` branch to
-      // the old unconditional `set(() => ({ fallbackChoiceLease: null }))`
-      // and this assertion goes red (a release frame appears here).
+      // Keep the lease until the ack supplies the token to release.
       expect(releaseFrames(harness.sent)).toHaveLength(0);
       expect(
         harness.handle.store.getState().fallbackChoiceLease,
@@ -257,9 +223,6 @@ describe("chat-session-store fallbackChoiceLease", () => {
         token: "tok-1",
       });
 
-      // Falsification: same revert as above - the ack now finds no lease to
-      // mint into (the slot was cleared on close), so no release frame is
-      // ever sent and this goes red.
       expect(releaseFrames(harness.sent)).toHaveLength(1);
       const release = releaseFrames(harness.sent)[0];
       if (release.kind !== "fallback.releaseChoice") {
@@ -284,13 +247,8 @@ describe("chat-session-store fallbackChoiceLease", () => {
         .fallbackHoldForChoice(TRAVERSAL_ID);
       if (clientActionId === null) throw new Error("expected a clientActionId");
 
-      // A resnapshot on the SAME connection, naming the SAME traversal in
-      // `choosing` - the host answering a resnapshot request, not a detach.
+      // On the same connection and traversal, choosing preserves the lease.
       emitSnapshot(callbacks, CHOOSING);
-      // Falsification: drop `reconcileFallbackChoiceLeaseWithFrame` from the
-      // snapshot write and restore the old unconditional
-      // `fallbackChoiceLease: null` - this must go red (lease wiped by the
-      // snapshot, before the close even happens).
       expect(
         harness.handle.store.getState().fallbackChoiceLease,
       ).not.toBeNull();
@@ -336,9 +294,6 @@ describe("chat-session-store fallbackChoiceLease", () => {
       );
 
       emitSnapshot(callbacks, CHOOSING);
-      // Falsification: revert the snapshot write to the unconditional
-      // `fallbackChoiceLease: null` - the `held` lease (and its token) is
-      // wiped here and the assertion below fails to find it.
       expect(harness.handle.store.getState().fallbackChoiceLease?.token).toBe(
         "tok-3",
       );
@@ -383,17 +338,9 @@ describe("chat-session-store fallbackChoiceLease", () => {
         .getState()
         .fallbackHoldForChoice(TRAVERSAL_ID);
 
-      // MF01: reopening must reuse the in-flight request, not stall on
-      // "Pausing the countdown..." forever because `pending.state !== "hold"`
-      // refused it (the DTO is `choosing` now) or because a second frame
-      // orphaned the first token.
-      // Falsification: revert the `pending.state !== "hold" &&
-      // pending.state !== "choosing"` guard in `fallbackHoldForChoice` to the
-      // old `pending.state !== "hold"` and this assertion goes red (`null`
-      // returned instead of the in-flight id).
+      // Rejecting a reopen in choosing stalls the menu. Reuse the in-flight
+      // request so a second hold cannot orphan the first token.
       expect(reopenClientActionId).toBe(firstClientActionId);
-      // Exactly one hold frame was ever sent - the reopen must not mint a
-      // second lease.
       expect(holdFrames(harness.sent)).toHaveLength(1);
       expect(
         harness.handle.store.getState().fallbackChoiceLease?.releaseRequested,
@@ -439,18 +386,10 @@ describe("chat-session-store fallbackChoiceLease", () => {
         "held",
       );
 
-      // A REAL detach: the connection drops.
       callbacks.onConnectionStatus("reconnecting", null, null, null);
       emitSnapshot(callbacks, CHOOSING);
 
-      // Positive control: this is the one authoritative-frame case that MUST
-      // clear the lease, so a reconciler that always returns `lease` (never
-      // actually checking the epoch) cannot pass every case in this file
-      // vacuously.
-      // Falsification: drop the `lease.connectionEpoch !== connectionEpoch`
-      // check from `reconcileFallbackChoiceLeaseWithFrame` (always fall
-      // through to the traversal/state checks) - the lease survives here and
-      // this goes red.
+      // A new connection invalidates the lease even on the same traversal.
       expect(harness.handle.store.getState().fallbackChoiceLease).toBeNull();
 
       harness.handle.store.getState().fallbackReleaseChoice();
@@ -478,10 +417,6 @@ describe("chat-session-store fallbackChoiceLease", () => {
 
       emitTurnState(callbacks, undefined);
 
-      // Falsification: revert the `onTurnStateChanged` write to skip
-      // `reconcileFallbackChoiceLeaseWithFrame` (the pre-fix handler did not
-      // touch the slot at all here) and this assertion goes red - the dead
-      // lease keeps standing.
       expect(harness.handle.store.getState().fallbackChoiceLease).toBeNull();
     } finally {
       harness.handle.dispose();
@@ -506,10 +441,6 @@ describe("chat-session-store fallbackChoiceLease", () => {
 
       emitTurnState(callbacks, SWITCHING);
 
-      // Falsification: same as above, and also covers dropping the
-      // `pendingFallback.state !== "hold" && ... !== "choosing"` arm of
-      // `reconcileFallbackChoiceLeaseWithFrame` - `switching` is neither, so
-      // this must clear.
       expect(harness.handle.store.getState().fallbackChoiceLease).toBeNull();
     } finally {
       harness.handle.dispose();
@@ -538,10 +469,7 @@ describe("chat-session-store fallbackChoiceLease", () => {
 
       harness.handle.store.getState().fallbackReleaseChoice();
 
-      // Falsification: change `fallbackReleaseChoice`'s `refused` branch to
-      // call `sendFallbackChoiceRelease` unconditionally (drop the
-      // `lease.status !== "held" || lease.token === null` guard) and a
-      // release frame with a `null`-turned token appears here.
+      // A refused lease has no token to send.
       expect(releaseFrames(harness.sent)).toHaveLength(0);
       expect(harness.handle.store.getState().fallbackChoiceLease).toBeNull();
     } finally {
@@ -571,11 +499,7 @@ describe("chat-session-store fallbackChoiceLease", () => {
         token: null,
       });
 
-      // Falsification: in `reconcileFallbackChoiceAck`, change the
-      // `lease.releaseRequested ? null : { ...lease, ... "refused" }` branch
-      // to always return the `refused` lease (ignore `releaseRequested`) -
-      // the slot survives here instead of clearing, and this assertion goes
-      // red.
+      // Refusal after close clears the slot without sending a release.
       expect(harness.handle.store.getState().fallbackChoiceLease).toBeNull();
       expect(releaseFrames(harness.sent)).toHaveLength(0);
     } finally {

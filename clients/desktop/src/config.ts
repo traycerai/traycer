@@ -66,6 +66,9 @@ const bakedConfig = {
   // value from the client target stamp's `cloud.iapAudience`.
   iapAudience: "",
   cloudUiBaseUrl: "https://traycer.ai",
+  // The origin of copied task links. Empty in dev. Release builds stamp
+  // the target's `cloud.webAppBaseUrl`.
+  webAppBaseUrl: "",
   // Remote Host Support (ticket T14): the relay worker's WebSocket attach
   // endpoint (`workers/relay-do`, ticket T10) — mirrors the host build's own
   // `relayAttachUrl` (`traycer-host/src/config.ts`). The OSS source holds the
@@ -139,12 +142,6 @@ export const config = {
   ),
 };
 
-// Single derived discriminator for "development build vs shipped build",
-// constructed from `environment` (the same pattern as the CLI's derived
-// `hostRegistryUrl`). Every dev-vs-shipped decision reads this: the dev
-// slot loads the Vite dev server, resolves assets/CLI from the workspace,
-// isolates userData, and skips the auto-updater/login-item; staging/production
-// are the shipped behaviours.
 export const isDevBuild = config.environment === "dev";
 
 // DevTools are available in dev + staging and disabled only for production.
@@ -155,7 +152,6 @@ export function soundtrackAllowed(environment: Environment): boolean {
   return environment === "staging";
 }
 
-// The sign-in flow opens the Cloud UI's sign-in route.
 export const DESKTOP_SIGN_IN_BASE_URL = config.cloudUiBaseUrl;
 
 // Custom URL scheme for the OAuth deep-link callback. Each build registers its

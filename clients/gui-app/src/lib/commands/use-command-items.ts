@@ -6,9 +6,8 @@
  * rules of hooks are obvious to both React and eslint.
  *
  * Adding a React source:
- *   1. Append it to `REACT_SOURCES` in `./registry.ts`;
- *   2. Add a `const xItems = xSource.useItems(ctx)` line here;
- *   3. Include `xItems` in the merge memo.
+ *   1. Call `xSource.useItems(ctx)` unconditionally here.
+ *   2. Include the result in the merge memo and its dependencies.
  */
 import { useMemo } from "react";
 import { getAllItems } from "@/lib/commands/registry";

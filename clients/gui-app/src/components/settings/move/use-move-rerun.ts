@@ -49,14 +49,10 @@ export interface MoveRerun {
   readonly planReadable: boolean;
   /** A Retry's re-run went on with the accepted move instead of asking again. */
   readonly resumed: boolean;
-  /** A Retry's re-run stopped before it asked again. */
   readonly stoppedAgain: boolean;
   /** The move, or a Retry's re-run of it, stopped: it refuses every plan until it runs again. */
   readonly stopped: boolean;
-  /**
-   * The stopped move in the app's own words, once this opening's status says
-   * it stopped (on a computer with or without `environment.setup.retry`).
-   */
+  // Show a stop seen on this opening even if Retry is unsupported.
   readonly stoppedLine: string | null;
   readonly pending: boolean;
   readonly rerun: (started: () => void) => void;
@@ -67,17 +63,12 @@ interface Rerun {
   readonly answeredAt: number;
 }
 
-/** What the move did after a Retry, by the first status reads that can say. */
 type RerunReading = "waiting" | "asks" | "resumed" | "stopped_again";
 
-/**
- * Only a read answered after the Retry's answer is the re-run's: the retry's
- * own invalidation drops a poll still out, and a read in hand before is the
- * stopped move's. The re-run starts from registering, which says nothing yet.
- * A recorded consent resumes under the stopped attempt's outcome (`retry`,
- * `running`); a move that will ask again has ended it first, so a consent wait
- * that still carries it is the resume passing through and asks nothing.
- */
+// Retry invalidates outstanding polls. Only answers after its reply count.
+// Registration is inconclusive. A consent wait with a retry or running outcome
+// is transient while recorded consent resumes. A fresh prompt first clears
+// that outcome.
 function rerunReading(
   rerun: Rerun | null,
   status: EnvironmentStatusResponseV13 | null,
@@ -94,11 +85,6 @@ function rerunReading(
   return moveWentOn(status) ? "resumed" : "waiting";
 }
 
-/**
- * The move is under way past the person's word, or has finished: it moves
- * settings or applies them, or its setup is done. A move waiting for its
- * word, or stopped, is neither.
- */
 function moveWentOn(status: EnvironmentStatusResponseV13): boolean {
   const setup = status.setup;
   if (setup === null) return false;
@@ -109,7 +95,6 @@ function moveWentOn(status: EnvironmentStatusResponseV13): boolean {
   );
 }
 
-/** `Moving stopped: it timed out. 3 items left.`, as the Overview and the move's progress say it. */
 function stoppedMoveLine(
   status: EnvironmentStatusResponseV13 | null,
 ): string | null {
@@ -120,11 +105,7 @@ function stoppedMoveLine(
   return moveStoppedText(reason, total - applied);
 }
 
-/**
- * A stopped move's Retry for the move sheet. The plan it asks afterwards is a
- * new read, made only once the move waits for the person again, so nothing
- * read before the Retry is asked.
- */
+// Read a fresh plan only when Retry asks again. Never reuse a pre-retry plan.
 export function useMoveRerun(
   client: HostClient<HostRpcRegistry> | null,
   hostId: string,

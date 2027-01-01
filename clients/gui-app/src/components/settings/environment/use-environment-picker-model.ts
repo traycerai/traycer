@@ -1,3 +1,5 @@
+import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { useEffect, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type {
@@ -92,7 +94,13 @@ function useHoldLocalPick(
     if (confirmed?.hostId === hostId && pick?.kind === "local" && status)
       reconcileHostPlacement(confirmed, pick, status, undefined);
   }, [confirmed, hostId, pick, status]);
+  const covered = useOnePlanMoveStore(
+    (state) => state.coveredBy?.hostId === hostId,
+  );
+  const moving = useMovingHost(hostId);
   return (
+    covered ||
+    moving !== null ||
     confirmed?.hostId === hostId ||
     pending ||
     status === null ||

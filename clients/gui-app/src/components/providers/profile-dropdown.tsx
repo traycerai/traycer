@@ -21,6 +21,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { AccentDot } from "@/components/providers/accent-dot";
 import {
   eligibleProfilesForShortcut,
+  isTraycerAccountRow,
   PROFILE_DISABLED_HINT,
   profileCommitId,
   profileDisplayLabel,
@@ -45,6 +46,7 @@ import {
 } from "@/components/providers/profile-dropdown-usage";
 import { ProfileUsageSidecar } from "@/components/providers/profile-usage-sidecar";
 import { isProfileUsageSidecarTarget } from "@/components/providers/profile-usage-sidecar-target";
+import { SHOW_CREDIT_FOR } from "@/lib/traycer-accounts/traycer-account-hint";
 import { ProfileUsageCompactMeter } from "@/components/providers/profile-usage-compact-meter";
 import { cn } from "@/lib/utils";
 import type { ProviderProfile } from "@traycer/protocol/host/provider-schemas";
@@ -74,12 +76,14 @@ function resolveShortcutProfiles(
   profiles: readonly ProviderProfile[],
   profileEnablementPending: ProfileDropdownProps["profileEnablementPending"],
   eligibilityControls: ProfileDropdownEligibilityControls | null,
+  admissionByProfileId: ProfileDropdownProps["admissionByProfileId"],
 ): ProviderProfile[] {
   return eligibleProfilesForShortcut(
     profiles,
     profileEnablementPending ??
       eligibilityControls?.pending ??
       NO_PROFILE_ENABLEMENT_PENDING,
+    admissionByProfileId,
   );
 }
 
@@ -212,6 +216,7 @@ function ProfileDropdownView({
     offersSignIns,
     accountDetails,
   } = props;
+  const listsPayers = profiles.some(isTraycerAccountRow);
   const rowIdPrefix = useId();
   const triggerId = `${rowIdPrefix}-trigger`;
   // A non-row pin never checks a row; Settings may still display its fallback.
@@ -245,6 +250,7 @@ function ProfileDropdownView({
     profiles,
     profileEnablementPending,
     eligibilityControls,
+    admissionByProfileId,
   );
 
   const rowContext: ProfileDropdownRowContext = {
@@ -320,7 +326,11 @@ function ProfileDropdownView({
             id={triggerId}
             type="button"
             aria-label={profileTriggerAccessibleLabel(
-              providerLabel,
+              profileTriggerSubject(
+                providerLabel,
+                listsPayers,
+                picker !== null,
+              ),
               triggerIdentity,
               triggerProfile?.enabled ?? true,
             )}
@@ -405,6 +415,7 @@ function ProfileDropdownView({
         ) : (
           <ProfilePickerList
             profiles={profiles}
+            listsPayers={listsPayers}
             selected={checkedProfile}
             renderRow={renderRow}
             addProfile={addProfile}
@@ -449,12 +460,21 @@ function ProfilePreview(props: {
   );
 }
 
-function profileTriggerAccessibleLabel(
+function profileTriggerSubject(
   providerLabel: string,
+  listsPayers: boolean,
+  picksPayer: boolean,
+): string {
+  if (!listsPayers) return `${providerLabel} profile`;
+  return picksPayer ? "Paid by" : SHOW_CREDIT_FOR;
+}
+
+function profileTriggerAccessibleLabel(
+  subject: string,
   identity: ProfileDropdownIdentity,
   enabled: boolean,
 ): string {
-  return `${providerLabel} profile: ${accessibleProfileIdentity(identity)}${enabled ? "" : ", Disabled"}`;
+  return `${subject}: ${accessibleProfileIdentity(identity)}${enabled ? "" : ", Disabled"}`;
 }
 
 function ProfileTriggerContents(props: {
@@ -977,8 +997,6 @@ function focusSiblingProfileSwitch(event: ReactKeyboardEvent<HTMLElement>) {
   profileSwitch.focus();
 }
 
-/** Every per-row derived value the `.map()` callback needs, computed in one
- *  place - split out purely to keep that callback's branch count down. */
 function computeProfileRowState(input: {
   readonly profile: ProviderProfile;
   readonly index: number | undefined;

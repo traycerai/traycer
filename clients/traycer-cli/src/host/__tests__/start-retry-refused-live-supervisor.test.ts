@@ -24,30 +24,14 @@ import type { SupervisorRecord } from "@traycer/protocol/config/supervisor-recor
 // decisions follow the supervisor's admission. The Windows composition rows
 // use the real adapter and adoption lease with a recording scheduler.
 //
-// TODAY, `afterUnacknowledgedStart` finds a live service supervisor and
-// unconditionally returns `supervisor-relaunching`, trusting that supervisor
-// to bring the host back. But that supervisor re-admits each relaunch under
-// `supervisor-relaunch-maintenance`, which REFUSES a standing attempt record
-// that is not parked for work (or a matching, in-place activation/interrupted
-// restart) - e.g. `downloading` or `preparing`. Trusting it there is trusting
-// a relaunch that will itself refuse to spawn.
+// Report `supervisor-relaunching` only if the standing attempt admits a
+// relaunch. For a refusal (e.g. downloading), wait for the supervisor to
+// leave. An answering host wins. Retry once with fresh proof only after the
+// supervisor leaves and the host is provably gone. If the supervisor stays
+// through both waits, surface the original acknowledgement timeout.
 //
-// The rule these rows pin:
-//   - a standing record the supervisor's own relaunch WOULD ADMIT (no record,
-//     a terminal record, `waiting-for-work`, ...) -> `supervisor-relaunching`,
-//     exactly as today (e3, e4 - guards, already green);
-//   - otherwise WAIT for that supervisor to leave (`waitForSupervisorRelaunch`,
-//     `defaultSupervisorRelaunchWaitDeps`), at most `MAX_SUPERVISOR_RELAUNCH
-//     _WAITS` (2) waits;
-//   - a host answering meanwhile -> `started`, no second start (e6);
-//   - the supervisor gone AND the host's pid record absent/provably gone ->
-//     start ONCE more with a fresh proof (e1, e2);
-//   - still there after the cap -> throw the ORIGINAL ack-timeout error (e5).
-//
-// HOME is redirected to a private temp dir before anything reads it - the
-// real `consumeHostStartAdoption`/`readHostStartAdoptionNonce`, the real
-// outer update-attempt lock, and the real attempt-record reader all resolve
-// paths off `os.homedir()` at module load. Same pattern as the sibling file.
+// Redirect homedir before imports. The adoption helpers, attempt lock and
+// record reader resolve their paths at module load.
 const osHome = vi.hoisted(() => ({ current: "" }));
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
@@ -67,14 +51,8 @@ vi.mock("node:os", async (importOriginal) => {
 // Keep lock and supervisor setup on real timers. The Windows composition rows
 // switch to a fake clock only after the adoption lease begins waiting, then
 // advance its unchanged acknowledgement budget or poll explicitly.
-// Targets the shared leaf directly, not this project's own
-// `../../service/spawn-edge-bounds` (a thin `export *` wrapper post-#2267
-// extraction): `publishHostStartAdoption`'s `waitForSpawn` reads
-// `HOST_START_ADOPTION_ACK_WAIT_MS` from
-// `@traycer-clients/shared/host-start-adoption/index.ts`'s own `"./spawn-
-// edge-bounds"` import - the SHARED file, a different module specifier than
-// the CLI wrapper - so mocking the wrapper alone would never shrink the
-// budget this test actually waits on.
+// Mock the shared bounds directly. The adoption lease reads its budget
+// there, so mocking the CLI re-export would leave the real timeout in use.
 const ACK_WAIT_MS_FOR_TEST = vi.hoisted(() => 300);
 vi.mock(
   "@traycer-clients/shared/host-start-adoption/spawn-edge-bounds",
@@ -87,8 +65,6 @@ vi.mock(
   },
 );
 
-// Switchable, exactly as `commands/__tests__/service-start.test.ts` and the
-// sibling file do, rather than standing up a real reachable endpoint.
 const incumbent = vi.hoisted(() => ({ hostServing: false }));
 vi.mock("../incumbent-check", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../incumbent-check")>()),
@@ -102,11 +78,8 @@ vi.mock("../incumbent-check", async (importOriginal) => ({
       : null,
 }));
 
-// The bounded wait seam: only `defaultSupervisorRelaunchWaitDeps` is
-// overridden, to a much smaller budget so this file's cap-exhaustion
-// row (e5) does not cost the real ~2.5-minute `SUPERVISOR_RELAUNCH_WAIT_MS`.
-// `findLiveServiceSupervisor` and `waitForSupervisorRelaunch` themselves stay
-// REAL - nothing here mocks their behavior.
+// Keep supervisor discovery and waiting real. Shorten the budget so the
+// cap test avoids waiting 90 seconds per attempt.
 const WAIT_DEPS_FOR_TEST = vi.hoisted(() => ({
   waitMs: 400,
   pollIntervalMs: 20,
@@ -258,9 +231,7 @@ function linkedPolicy(): LifecycleRecordRead<HostLifecyclePolicy> {
   };
 }
 
-/** Same shared gate deps as the sibling file's `fakeManagedController`'s
- * "launch" branch: what a fresh supervisor instance consuming THIS call's
- * own just-published proof runs against. */
+/** A fresh supervisor consumes the proof published by this call. */
 function gateDeps(): SupervisorLifecycleGateDeps {
   return {
     readPolicy: async () => linkedPolicy(),
@@ -276,12 +247,8 @@ function gateDeps(): SupervisorLifecycleGateDeps {
   };
 }
 
-// The relaunch leg of a `host restart` - a whole-product admission that
-// always runs regardless of any standing attempt record (`dispositionFor`'s
-// `recovery-maintenance` arm is unconditional `allow`), which is exactly why
-// this file can drive both facades over a `downloading`/`preparing` record
-// still standing: neither the start-facade calls below nor the relaunch
-// ones would even be ADMITTED under an admission a standing record refuses.
+// Recovery maintenance admits both facades even during downloading or
+// preparing, so they can reach the supervisor's stricter relaunch check.
 const CONTENDER_OPTIONS = {
   environment: ENVIRONMENT,
   reason: "start-retry-refused-live-supervisor-test",
@@ -366,13 +333,11 @@ interface FakeControllerHandle {
   readonly noOpDecided: Promise<void>;
 }
 
-/** Copied from `start-retry-after-parked-exit.test.ts`'s `fakeManagedController`
- * (this directory, read-only reference): the OS service manager's-eye view.
- * `start` publishes the real proof at the real spawn edge, then behaves
- * exactly as a manager would - service already ACTIVE: no-op (nothing
- * consumes the proof, so its ack wait times out); service STOPPED:
- * "launches" a fake new supervisor that consumes and acknowledges THIS
- * call's own just-published proof. */
+/**
+ * Publish the real proof at the spawn edge. An active service ignores the
+ * start, leaving the proof to time out. A stopped one launches a supervisor
+ * that consumes and acknowledges this call's proof.
+ */
 function fakeManagedController(): FakeControllerHandle {
   const calls = { start: 0, status: 0 };
   const service = { active: true };
@@ -445,8 +410,6 @@ interface FakeRelauncherHandle {
   readonly noOpDecided: Promise<void>;
 }
 
-/** Copied from the sibling file's `fakeManagedRelauncher` - the relaunch
- * leg's OS-manager-eye view, same shape as `fakeManagedController`. */
 function fakeManagedRelauncher(): FakeRelauncherHandle {
   const calls = { relaunch: 0, status: 0 };
   const service = { active: true };
@@ -529,11 +492,7 @@ function sampleRunState(
   };
 }
 
-/** Stands up a genuinely LIVE service supervisor record for THIS process -
- * what `findLiveServiceSupervisor` looks for - copied from the sibling
- * file's `writeLiveServiceSupervisorRecord`. Models a DIFFERENT supervisor
- * relaunch beating this retry to it - never this file's own fake launch
- * branch. */
+/** Use this process's identity to model a competing live supervisor. */
 async function writeLiveServiceSupervisorRecord(): Promise<void> {
   const identity = readProcessStartIdentity(process.pid);
   await writeSupervisorRecords(ENVIRONMENT, {
@@ -560,9 +519,6 @@ function scheduleSupervisorRecordRemoval(
   pendingTimers.push(timer);
 }
 
-/** A real attempt record on disk, built and written the same way
- * `cli-finalize-upgrade-over-update-attempt.test.ts` (read-only reference)
- * does - through the real decoder's own shape, never a hand-faked one. */
 function attemptRecord(
   overrides: Partial<HostUpdateAttemptRecord>,
 ): HostUpdateAttemptRecord {
@@ -705,13 +661,7 @@ const ACK_TIMEOUT_MESSAGE =
   "host-start supervisor did not acknowledge its spawn";
 
 describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would admit the standing attempt, not trust it unconditionally", () => {
-  // (e1) downloading: a live supervisor is present through the ack timeout,
-  // then leaves shortly into the bounded wait - well before its cap.
-  // `downloading` is refused by `supervisor-relaunch-maintenance`
-  // (`supervisorRelaunchDisposition` falls through to
-  // `supervisorRelaunchOverActive`, which does not admit it - see
-  // `cli-finalize-upgrade-over-update-attempt.test.ts`'s "(s1) downloading"
-  // row. The caller waits for this supervisor to leave before retrying.
+  // Downloading blocks supervisor relaunch, so retry must wait for departure.
   it("(e1-start) downloading: a live supervisor that leaves before the wait cap is followed by one more start", async () => {
     await writeAttemptRecord({});
     const { controller, calls, service, grants, noOpDecided } =
@@ -722,11 +672,8 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     await noOpDecided;
     service.active = false;
     await writeLiveServiceSupervisorRecord();
-    // Removed ~150ms into the wait window that opens once the ack timeout
-    // itself fires (ACK_WAIT_MS_FOR_TEST), comfortably inside the wait
-    // cap (WAIT_DEPS_FOR_TEST.waitMs) - never before the timeout, or a
-    // retry that already exists today (supervisor gone -> "stopped") would
-    // fire for an unrelated reason.
+    // Remove after the ack timeout but before the wait cap. Earlier removal
+    // would exercise the ordinary stopped-service retry instead.
     scheduleSupervisorRecordRemoval(ACK_WAIT_MS_FOR_TEST + 150, undefined);
 
     await expect(outcome).resolves.toEqual({ kind: "started" });
@@ -751,9 +698,6 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(grants.count).toBe(1);
   });
 
-  // (e2) preparing, continuation null: the same refusal as (s2) in
-  // `cli-finalize-upgrade-over-update-attempt.test.ts` - relaunch facade
-  // only, per the assignment.
   it("(e2) preparing (continuation null): a live supervisor that leaves before the wait cap is followed by one more relaunch", async () => {
     await writeAttemptRecord({
       phase: "preparing",
@@ -775,10 +719,8 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(grants.count).toBe(1);
   });
 
-  // (e3) guard: `waiting-for-work` is admitted by `supervisor-relaunch
-  // -maintenance` unconditionally (`supervisorRelaunchDisposition`'s first
-  // line). The new rule must not touch this case at all - GREEN today AND
-  // green under the eventual fix.
+  // The relaunch disposition accepts a valid `waiting-for-work` record
+  // without checking the installed version.
   it("(e3 guard) waiting-for-work with a live supervisor resolves immediately - no wait", async () => {
     await writeAttemptRecord({
       phase: "waiting-for-work",
@@ -803,9 +745,7 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(waitCalls.count).toBe(0);
   });
 
-  // (e4) guard: no attempt record at all - the disposition check is never
-  // even reached (there is no `activeAttempt`), so this is unconditionally
-  // admitted. Already green today, and must stay so.
+  // With no attempt, there is no disposition to check.
   it("(e4 guard) no attempt record at all, with a live supervisor, resolves immediately - no wait", async () => {
     waitCalls.count = 0;
     const { controller, calls, service, noOpDecided } = fakeManagedController();
@@ -1081,11 +1021,6 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     }
   });
 
-  // (e5) cap: downloading, and the live supervisor NEVER leaves. The wait
-  // must give up after `MAX_SUPERVISOR_RELAUNCH_WAITS` (2) waits and
-  // surface the ORIGINAL ack-timeout - never invent a new error, and never
-  // report `supervisor-relaunching` for a relaunch that would refuse to
-  // spawn.
   it("(e5 cap) downloading: a live supervisor that never leaves exhausts the wait cap and the original ack-timeout stands", async () => {
     await writeAttemptRecord({});
     const { controller, calls, service, noOpDecided } = fakeManagedRelauncher();
@@ -1095,8 +1030,6 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     await noOpDecided;
     service.active = false;
     await writeLiveServiceSupervisorRecord();
-    // Never removed - models a supervisor that keeps refusing its own
-    // relaunches for the life of this test.
 
     await expect(outcome).rejects.toMatchObject({
       message: expect.stringContaining(ACK_TIMEOUT_MESSAGE),
@@ -1104,13 +1037,8 @@ describe("afterUnacknowledgedStart must ask whether supervisor-relaunch would ad
     expect(calls.relaunch).toBe(1);
   });
 
-  // (e6) downloading: the supervisor leaves AND a host answers concurrently.
-  // The host-answering race must win: `waitForSupervisorRelaunch` checks
-  // `findLiveIncumbentHost` before `findLiveServiceSupervisor`, so a host
-  // that answers as the supervisor's record disappears resolves
-  // `host-ready`, not `supervisor-gone` -> no second start at all. Both
-  // changes land strictly AFTER the ack timeout itself fires, so the
-  // post-timeout wait must observe the answering host before retrying.
+  // Schedule both changes after the ack timeout. The wait checks the host
+  // before the supervisor so an answer wins over simultaneous departure.
   it("(e6) downloading: the host answers as the supervisor leaves - no second start", async () => {
     await writeAttemptRecord({});
     const { controller, calls, service, noOpDecided } = fakeManagedController();

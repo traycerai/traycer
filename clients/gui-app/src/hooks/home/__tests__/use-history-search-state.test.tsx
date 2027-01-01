@@ -1,3 +1,4 @@
+import { waitForRouterIdle } from "@/__tests__/wait-for-router-idle";
 import {
   Outlet,
   RouterProvider,
@@ -46,8 +47,8 @@ import {
   setWindowWidth,
 } from "@/__tests__/window-width";
 
-const PRIOR_ROUTE = "/epics/prior-epic/tab-1";
-const TARGET_ROUTE = "/epics/target-epic/tab-2";
+const PRIOR_ROUTE = "/task/prior-epic/tab-1";
+const TARGET_ROUTE = "/task/target-epic/tab-2";
 
 let windowCounter = 0;
 
@@ -110,7 +111,7 @@ async function mountRouteSearch() {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => null,
   });
   const router = createRouter({
@@ -135,11 +136,9 @@ async function mountRouteSearch() {
       latest().update({ query });
     });
   };
-  // Lets a navigation the hook already started settle through the router's
-  // own load promise.
   const settle = async (): Promise<void> => {
     await act(async () => {
-      await router.latestLoadPromise;
+      await waitForRouterIdle(router);
     });
   };
   const commit = async (patch: HistorySearchPatch): Promise<void> => {
@@ -151,7 +150,7 @@ async function mountRouteSearch() {
   const advance = async (ms: number): Promise<void> => {
     await act(async () => {
       vi.advanceTimersByTime(ms);
-      await router.latestLoadPromise;
+      await waitForRouterIdle(router);
     });
   };
   const holdNextLoader = (): {
@@ -282,14 +281,14 @@ describe("history search state hooks", () => {
       });
       await act(async () => {
         router.history.back();
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       expect(router.state.location.pathname).toBe("/epics");
       expect(committedQuery(router.state.location.search)).toBe("contribution");
 
       await act(async () => {
         router.history.back();
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
     });
@@ -345,7 +344,7 @@ describe("history search state hooks", () => {
       act(() => latest().update({ ownershipScopes: ["shared"] }));
       await act(async () => {
         held.release();
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       await settle();
 
@@ -414,7 +413,7 @@ describe("history search state hooks", () => {
 
         await act(async () => {
           router.history.back();
-          await router.latestLoadPromise;
+          await waitForRouterIdle(router);
         });
         expect(router.state.location.pathname).toBe(PRIOR_ROUTE);
       });
@@ -548,7 +547,7 @@ describe("history search state hooks", () => {
       await act(async () => {
         router.history.go(-2);
         held.release();
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       expect(latest().search.query).toBe("ab");
 
@@ -572,7 +571,7 @@ describe("history search state hooks", () => {
 
       await act(async () => {
         held.release();
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       expect(committedQuery(router.state.location.search)).toBe("ab");
       expect(latest().search.query).toBe("abc");
@@ -706,7 +705,7 @@ describe("history search state hooks", () => {
 
       await act(async () => {
         applyDesktopClear(await requestDesktopClear());
-        await router.latestLoadPromise;
+        await waitForRouterIdle(router);
       });
       expect(parseHistorySearch(router.state.location.search)).toEqual(
         DEFAULT_HISTORY_SEARCH,

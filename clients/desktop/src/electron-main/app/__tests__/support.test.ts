@@ -33,8 +33,7 @@ vi.mock("@sentry/electron/main", () => ({
   isInitialized: vi.fn((): boolean => false),
   captureFeedback: vi.fn((): string => "sentry-event-id"),
   flush: vi.fn(async (): Promise<boolean> => true),
-  // No client exercised in this file - `submitReport` falls back to
-  // `flush`'s own boolean, exactly as before the afterSendEvent mechanism.
+  // Without a client, even a successful flush leaves delivery unconfirmed.
   getClient: vi.fn(() => undefined),
 }));
 
@@ -212,11 +211,8 @@ describe("DesktopSupportService.submitReport layer0 routing", () => {
         expect(Sentry.captureFeedback).toHaveBeenCalledTimes(1);
         const [feedback, hint] = vi.mocked(Sentry.captureFeedback).mock
           .calls[0];
-        // The deep scrubber (ticket 09) runs on `contexts` right before this
-        // call: the absolute path in `evidence` is pseudonymized (host.log
-        // and stack-carried paths are the dominant leak vector this scrubber
-        // exists for), while the rest of the record - status/attemptId/cause,
-        // none of them path-shaped - survives untouched.
+        // Scrub host.log and stack paths in evidence before capture while
+        // preserving status, attemptId and cause.
         expect(hint?.captureContext).toMatchObject({
           tags: expect.objectContaining({ layer0Status: "degraded" }),
           contexts: {
@@ -397,10 +393,8 @@ describe("DesktopSupportService.submitReport layer0 routing", () => {
 });
 
 /**
- * Ticket 03 / plan D3: the seek-based jsonl tail window, exercised through
- * the service's public surface (`freezeEvidence` + `readFrozenLogTail`)
- * rather than the private reader functions - what matters is what a
- * consent-panel "view" click or a submitted attachment actually contains.
+ * Exercise the seek-based JSONL tail through freezeEvidence and
+ * readFrozenLogTail to check what users preview or attach.
  */
 describe("DesktopSupportService browser diagnostics jsonl tail window (ticket 03)", () => {
   it("resolves an empty, non-truncated tail when neither browser file exists", async () => {
@@ -582,7 +576,7 @@ describe("DesktopSupportService browser diagnostics jsonl tail window (ticket 03
 });
 
 /**
- * Ticket 03 / plan D3: absence of `browser-trace.jsonl` is the normal
+ * Absence of `browser-trace.jsonl` is the normal
  * production state, so the manifest must filter on existence (unlike
  * `desktop`/`host`, always listed) and neither `revealLog` nor `tailLog` may
  * ever fabricate a browser file the host did not write.

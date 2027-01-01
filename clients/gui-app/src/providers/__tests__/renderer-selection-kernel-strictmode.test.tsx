@@ -24,20 +24,9 @@ import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 
 /**
- * The window's kernel must survive a StrictMode remount (redesign P1.3,
- * F2 - the fourth test class: cross-owner composition).
- *
- * Neither half of this is visible to a test of either piece alone. The kernel
- * is correct; `HostRuntimeProvider`'s effect is correct; the client's
- * attach-once rule is correct. They only conflict when React runs the effect
- * setup -> cleanup -> setup against a client whose lifetime is the RENDERER
- * LOAD - which is every dev launch, because `clients/desktop`'s renderer entry
- * wraps the app in `<StrictMode>`.
- *
- * Driven through real StrictMode rather than a simulated double-mount: the
- * defect is about which of the two setups is holding the live kernel when the
- * dust settles, and a hand-rolled "mount, unmount, mount" cannot be trusted to
- * reproduce React's own ordering.
+ * Desktop StrictMode replays setup, cleanup and setup on one renderer-lifetime
+ * client that permits one kernel attachment. Use React’s actual ordering to see
+ * which kernel survives.
  */
 
 const LOCAL_HOST_ID = "L";
@@ -118,6 +107,7 @@ function KernelHost(props: {
     const bridge = mountSelectionAuthorityBridge({
       client,
       kernel,
+      hostVersionOf: () => null,
     });
     return () => {
       bridge.dispose();
@@ -172,10 +162,8 @@ describe("renderer-scoped selection kernel under StrictMode", () => {
     const kernel = kernels[0];
     for (const seen of kernels) expect(seen).toBe(kernel);
 
-    // ATTACHED, which is the whole failure mode: the old ownership left the
-    // surviving setup holding a kernel whose attach came back `superseded`,
-    // so the window ran on the detached snapshot - no leases, no effective
-    // host - for the rest of its life.
+    // A superseded attachment leaves the surviving window without leases or an
+    // effective host.
     const snapshot = kernel.snapshot();
     expect(snapshot.attached).toBe(true);
     expect(snapshot.effectiveHostId).toBe(LOCAL_HOST_ID);
@@ -206,10 +194,8 @@ describe("renderer-scoped selection kernel under StrictMode", () => {
   it("CONTROL: constructing the kernel inside the effect - the shape this replaced - leaves the surviving setup detached", async () => {
     const authority = buildAuthority();
     const kernels: SelectionEvidenceKernel[] = [];
-    // The pre-F2 ownership, verbatim: a kernel per effect, released by the
-    // effect's own cleanup. Kept as a control arm because the assertions above
-    // would pass just as happily against a client that had never enforced
-    // attach-once - this is what proves they are measuring the fix.
+    // Per-effect ownership must fail on replay to prove the client enforces
+    // attach-once.
     const perEffectAcquire = (
       client: SelectionAuthorityClient,
     ): SelectionEvidenceKernel => {

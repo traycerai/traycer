@@ -32,6 +32,8 @@ import {
   providersListResponseSchemaV1021Preimage,
   providersListResponseSchemaV1022Preimage,
   providersListResponseSchemaV1023Preimage,
+  providersListResponseSchemaV1024Preimage,
+  providersListResponseSchemaV1025Preimage,
   providersUsePackVersionResponseSchema,
 } from "@traycer/protocol/host/provider-schemas";
 
@@ -81,9 +83,9 @@ const MACOS_INELIGIBLE = {
 } as const;
 
 describe("providers.list@10.2 carries macosRequirement", () => {
-  it("keeps list@10.2 registered below the 10.24 head", () => {
+  it("keeps list@10.2 registered below the 10.26 head", () => {
     const entry = hostRpcRegistry["providers.list"][10];
-    expect(entry.latestMinor).toBe(24);
+    expect(entry.latestMinor).toBe(26);
     expect(entry.versions[2].contract.schemaVersion).toEqual({
       major: 10,
       minor: 2,
@@ -168,7 +170,40 @@ describe("providers.list@10.2 carries macosRequirement", () => {
     expect(echo).not.toHaveProperty("macosRequirement");
   });
 
-  it("binds 10.1 through 10.23 to their own preimages and 10.24 to the live response", () => {
+  it("10.25 first carries an optional discovery ID on MCP responses", () => {
+    const { versions } = hostRpcRegistry["providers.list"][10];
+    const server = {
+      name: "docs",
+      enabled: true,
+      transport: { type: "stdio", command: "docs", env: null },
+      status: "config_only",
+      statusSource: "probe",
+      statusDetail: null,
+      tools: [],
+      discoveryPending: false,
+      instructions: null,
+      configOnly: true,
+      stdioDegraded: false,
+    };
+    for (const discoveryId of ["opaque", null]) {
+      const row = { ...server, discoveryId };
+      for (const native of [
+        { kind: "mcp", ok: true, servers: [row] },
+        { kind: "mcpDiscover", ok: true, server: row },
+      ]) {
+        const wire = { providers: [], native };
+        const current = versions[25].contract.responseSchema;
+        expect(current.parse(wire)).toMatchObject(wire);
+        const old = versions[24].contract.responseSchema.parse(wire);
+        expect(JSON.stringify(old)).not.toContain("discoveryId");
+        const upgraded =
+          versions[25].upgradeFromPreviousVersion.upgradeResponse(old);
+        expect(current.parse(upgraded)).toEqual(old);
+      }
+    }
+  });
+
+  it("binds 10.1 through 10.25 to their own preimages and 10.26 to the live response", () => {
     const line = hostRpcRegistry["providers.list"][10];
     const frozen = [
       [1, providersListResponseSchemaV101Preimage],
@@ -194,16 +229,15 @@ describe("providers.list@10.2 carries macosRequirement", () => {
       [21, providersListResponseSchemaV1021Preimage],
       [22, providersListResponseSchemaV1022Preimage],
       [23, providersListResponseSchemaV1023Preimage],
+      [24, providersListResponseSchemaV1024Preimage],
+      [25, providersListResponseSchemaV1025Preimage],
     ] as const;
     for (const [minor, schema] of frozen) {
       expect(line.versions[minor].contract.responseSchema, `10.${minor}`).toBe(
         schema,
       );
     }
-    expect(line.versions[23].contract.responseSchema).toBe(
-      providersListResponseSchemaV1023Preimage,
-    );
-    expect(line.versions[24].contract.responseSchema).toBe(
+    expect(line.versions[26].contract.responseSchema).toBe(
       providersListResponseSchema,
     );
   });
@@ -279,7 +313,6 @@ describe("providers.usePackVersion@1.1 carries the macos-ineligible arm", () => 
       hostRpcRegistry["providers.usePackVersion"][1].versions[0].contract
         .responseSchema;
     expect(v10.safeParse({ result: MACOS_INELIGIBLE }).success).toBe(false);
-    // The three released codes are untouched.
     expect(
       v10.safeParse({
         result: { ok: false, code: "host-ineligible", detail: null },

@@ -263,7 +263,7 @@ describe("revealing activity inside the chat", () => {
     expect(rowOf("message-0")).not.toBeNull();
   });
 
-  it("lists what people wrote, not events, and reveals a folded message", async () => {
+  it("lists what the viewer typed, and nothing from a service", async () => {
     mount(
       scene(null, [
         arrivals[0],
@@ -273,12 +273,7 @@ describe("revealing activity inside the chat", () => {
       ]),
     );
     await settle();
-    expect(railEntries()).toEqual(["Incident 1", "My question"]);
-    const rail = within(screen.getByTestId("chat-turn-minimap-card"));
-    fireEvent.click(rail.getByText("Incident 1"));
-    await settle();
-    expect(rowOf("message-1")).not.toBeNull();
-    expect(rowOf("message-0")).toBeNull();
+    expect(railEntries()).toEqual(["My question"]);
   });
 
   it.each(["bot", "agent"])(
@@ -325,7 +320,7 @@ describe("revealing activity inside the chat", () => {
     },
   );
 
-  it.each(["minimap", "link", "old-history link"])(
+  it.each(["link", "old-history link"])(
     "holds a cold %s target until its own row mounts, then releases it",
     async (source) => {
       const tail = userRow(6, "My question", CUT_AT);
@@ -362,23 +357,14 @@ describe("revealing activity inside the chat", () => {
       await settle();
       if (source === "old-history link")
         expect(screen.getByTestId("old-history-fold")).toBeTruthy();
-      if (source !== "minimap") {
-        view.update({
-          scrollRequest: {
-            kind: "message",
-            messageId: "message-0",
-            blockId: null,
-            requestId: 5,
-          },
-        });
-      } else {
-        expect(railEntries()).toContain("Incident 0");
-        fireEvent.click(
-          within(screen.getByTestId("chat-turn-minimap-card")).getByText(
-            "Incident 0",
-          ),
-        );
-      }
+      view.update({
+        scrollRequest: {
+          kind: "message",
+          messageId: "message-0",
+          blockId: null,
+          requestId: 5,
+        },
+      });
       await settle();
       expect(hold).toHaveBeenCalledWith(0);
       expect(release).not.toHaveBeenCalled();

@@ -170,11 +170,7 @@ export function SwitcherCategoryTabs(props: {
         // they carry ZERO specificity while the `data-[…]` form carries a real
         // attribute. A bare-variant override is therefore safe only while it is
         // the sole rule for that property, and loses outright the moment the
-        // primitive states the same property with real specificity. Matching the
-        // spelling is what keeps the base out of the class list entirely, which
-        // is the only version of this that does not depend on winning a fight.
-        // `switcher-category-tabs.test.tsx` derives that coupling from the
-        // primitive rather than restating it.
+        // primitive states the same property with real specificity.
         className={cn(
           "no-scrollbar min-w-0 flex-1 justify-start gap-1 overflow-x-auto px-2 group-data-[orientation=horizontal]/tabs:h-auto",
           fadeClassForEdges(edges),
@@ -237,11 +233,9 @@ export function SwitcherCategoryTabs(props: {
 }
 
 /**
- * The trailing "More" entry: the panels turned off in Settings' Layout tab, which
- * stay reachable here because the phone has no other route to their contents.
- * Picking one selects it exactly as its chip would. The button and its items
- * are the 44px touch targets the bar's chips are; `min-h-[44px]` and not
- * `min-h-11`, as the chips explain.
+ * More is the phone's only route to panels hidden in Layout settings.
+ * Use 44px touch heights here too. At this root font size min-h-11
+ * would fall short, as on the category chips.
  */
 function SwitcherMoreMenu(props: {
   readonly panels: SwitcherCategories<RailPanelId>["more"];

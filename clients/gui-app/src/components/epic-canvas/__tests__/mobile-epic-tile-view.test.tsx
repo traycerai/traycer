@@ -17,6 +17,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import {
@@ -34,6 +35,10 @@ import {
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
+import {
+  clearCommentEditorRegistryForTests,
+  startAttachedCommentLookUp,
+} from "@/lib/comments/comment-editor-registry";
 import { MobileEpicTileView } from "@/components/epic-canvas/mobile/mobile-epic-tile-view";
 import {
   SURFACE_SYNC_RANK,
@@ -264,9 +269,7 @@ vi.mock(
 // reads reachability, the canvas host, the host client, cloud chats, and the
 // chat session registry through these hook seams, unconditionally on every
 // render regardless of tab type - stubbed the same way `tab-group-view.test`
-// stubs them so this provider-less suite never reaches `useQueryClient`. None
-// of this file's fixtures are chat tabs, so every seam here answers the
-// "nothing special" default.
+// stubs them so this provider-less suite never reaches `useQueryClient`.
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({ status: "reachable", hostLabel: "host-A" }),
   resolvedHostLabel: (r: { status: string; hostLabel: string | null }) =>
@@ -301,7 +304,7 @@ vi.mock("@/lib/host", () => ({
 }));
 
 // The banner's host name reads the account's environment lists, a query this
-// provider-less suite has no client for; no fixture here is a chat tab.
+// provider-less suite has no client for.
 vi.mock("@/components/epic-canvas/renderers/use-chat-tile-host-label", () => ({
   useChatTileHostLabel: () => null,
 }));
@@ -351,8 +354,8 @@ vi.mock("@/components/epic-canvas/renderers/tile-render", async () => {
 
 // A bound Epic session, so the published wake has something real to reach.
 const epicHandleMock = vi.hoisted(() => {
-  // An empty task store: a tab's name and a chat's sentences read the chat's
-  // kind from it, and this suite holds no chat there.
+  // Tab names and chat sentences read the chat kind from this initially
+  // empty store.
   const state: {
     chats: {
       allIds: ReadonlyArray<string>;
@@ -675,8 +678,7 @@ describe("<MobileEpicTileView />", () => {
       });
       renderView();
       expect(screen.queryByTestId("pane-opener")).not.toBeNull();
-      // Deliberate change from when the bar lived inside this view. The report
-      // is about the EPIC's stream - the tab list and the switcher's contents -
+      // The report is about the Epic stream (tab list and switcher),
       // not about whichever tile happens to be open, and an empty pane is a
       // surface the user is about to open a tab from. `snapshotLoaded` is the
       // Epic's own, so it is still true here.
@@ -1277,6 +1279,27 @@ describe("<MobileEpicTileView />", () => {
       expect(screen.queryByTestId("mobile-tile-chooser")).toBeNull();
     });
 
+    it("ends a comment's press that still waits when the Split's pane is closed", () => {
+      onTestFinished(clearCommentEditorRegistryForTests);
+      seed(twoPaneCanvas("pane-A"));
+      renderView();
+      fireEvent.click(screen.getByTestId("mobile-tile-split"));
+      const { signal } = startAttachedCommentLookUp(
+        {
+          epicId: "epic-1",
+          viewTabId: VIEW_TAB_ID,
+          artifactId: "artifact-looked-up",
+          annotationId: "comment-1",
+        },
+        [],
+      );
+      expect(signal.aborted).toBe(false);
+
+      fireEvent.click(screen.getByTestId("mobile-tile-chooser-close"));
+
+      expect(signal.aborted).toBe(true);
+    });
+
     it("offers no Split upright, and keeps one asked for on the side across the turn", () => {
       seed(twoPaneCanvas("pane-A"));
       renderView();
@@ -1325,6 +1348,45 @@ describe("<MobileEpicTileView />", () => {
       pendingOpen.value = { intent: null };
       setPhoneLayoutOnly(false);
     });
+
+    it.each([
+      { web: false, lift: "300px" },
+      { web: true, lift: "" },
+    ])(
+      "pads a terminal above a browser keyboard unless the shell already does (website: $web)",
+      ({ web, lift }) => {
+        Object.defineProperty(document.documentElement, "clientHeight", {
+          value: 800,
+          configurable: true,
+        });
+        Object.defineProperty(window, "visualViewport", {
+          value: Object.assign(new EventTarget(), {
+            height: 500,
+            offsetTop: 0,
+            scale: 1,
+          }),
+          configurable: true,
+        });
+        setWebApp(web);
+        try {
+          seed({
+            root: makePane("pane-A", [terminal(1)], "terminal-inst-1"),
+            activePaneId: "pane-A",
+            tilesByInstanceId: { "terminal-inst-1": terminal(1) },
+            sizesByGroupId: {},
+          });
+          renderView();
+
+          expect(
+            screen.getByTestId("mobile-epic-tile-view").style.paddingBottom,
+          ).toBe(lift);
+        } finally {
+          setWebApp(false);
+          Reflect.deleteProperty(document.documentElement, "clientHeight");
+          Reflect.deleteProperty(window, "visualViewport");
+        }
+      },
+    );
 
     it("draws one tile for a filled slot, and an open replaces it", () => {
       seed(twoPaneCanvas("pane-A"));

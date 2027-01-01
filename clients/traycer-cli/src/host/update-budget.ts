@@ -1,4 +1,4 @@
-/**
+/*
  * How long one update segment may take, in the two places that have to agree
  * about it.
  *
@@ -9,19 +9,15 @@
  * supervisor. A shared constant with no other imports is what lets both hold
  * the same number without either depending on the other.
  *
- * They cannot be allowed to drift, because the failure is silent in one
- * direction: a supervisor whose wait is shorter than the segment it is waiting
- * for gives up on a perfectly healthy update, exits non-zero, and is restarted
- * to wait again - turning one start into a stream of them, which is exactly
- * the retry storm the wait exists to remove.
+ * A shorter supervisor wait can expire during a healthy update, triggering
+ * repeated restarts.
  */
 
 /**
  * The verify leg's budget: how long `host update` waits for the host to come
  * back up and report healthy before it calls the attempt failed.
  *
- * The longest single leg of a segment, and the one the supervisor's wait is
- * sized against.
+ * The supervisor's wait adds a margin to this budget for the other legs.
  */
 export const VERIFY_BUDGET_MS = 45_000;
 
@@ -60,16 +56,7 @@ const SUPERVISOR_ADMISSION_WAIT_MARGIN_MS = 15_000;
  * the loop and removing the loop were the same decision, and removing it is
  * the one that leaves a limit available for real refusals.
  *
- * So: one start, one wait, one admission. On the happy path the segment
- * finishes inside this window and the supervisor is admitted - or finds the
- * host already up and declines to the incumbent - without the manager ever
- * being asked again.
- *
  * ## Why it is safe to wait this long
- *
- * No service manager we register with imposes a start timeout this could
- * cross - and each for a different reason, which matters because it decides
- * what to watch.
  *
  * systemd: the unit is `Type=simple`, which systemd considers started as soon
  * as it forks. There is no start-up completion to report, so no deadline
@@ -84,9 +71,7 @@ const SUPERVISOR_ADMISSION_WAIT_MARGIN_MS = 15_000;
  *
  * Windows: the Scheduled Task emits `<ExecutionTimeLimit>PT0S`, and PT0S means
  * NO limit in Task Scheduler rather than a zero-length one - the task may run
- * indefinitely. (This paragraph previously said the limit was "measured in
- * days", which is Task Scheduler's default of P3D for a task that HAS a limit;
- * ours deliberately does not.)
+ * indefinitely.
  *
  * All three are pinned rather than asserted - see the unit-text pins beside
  * each emitter - because each is one line of an emitted file, and the change

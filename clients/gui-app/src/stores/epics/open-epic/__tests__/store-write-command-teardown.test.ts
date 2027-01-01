@@ -1,18 +1,8 @@
 /**
- * `waitForWriteCommand` is a bare `new Promise((resolve) => …)` with no
- * reject, no timeout, no signal (`store.ts:1524-1543`). On a cross-host
- * re-point the registry disposes the outgoing handle, the worker's command
- * queue splices its records, and the waiter hangs forever - so
- * `enqueueAndWait` (`use-epic-node-mutations.ts`) never returns and the
- * sidebar's bulk delete leaves `deletePending` stuck true for the life of the
- * tab.
- *
- * Post-fix, `store.ts` exports `EpicSessionEndedError`, and
- * `waitForWriteCommand` rejects with it when the store disposes or detaches
- * its transport - and rejects immediately if called after either.
- *
- * The red case compares the public error name so the baseline remains
- * executable and fails at the assertion rather than during module import.
+ * On disposal or transport detachment, reject current command waiters
+ * with EpicSessionEndedError and reject later waits immediately. Losing a
+ * waiter on a host change would leave bulk delete pending. Check the public
+ * error name so the test can run without the export.
  */
 import { describe, expect, it, onTestFinished } from "vitest";
 import {
@@ -34,10 +24,8 @@ import { writeFieldKey } from "@/stores/epics/open-epic/write-field-key";
 const EPIC_ID = "epic-write-command-teardown";
 
 /**
- * Opens a store with the write gate already passed (a served task) and one
- * spec row on the records lane, and a `writeCommand` that NEVER settles - so
- * an enqueued command stays genuinely in flight, the exact window
- * `waitForWriteCommand` hangs in today.
+ * Serve the task and spec row to open the write gate. By default writes
+ * never settle, keeping a command in flight through teardown.
  */
 async function openRigWithNeverSettlingWrite(
   queued: boolean,
@@ -117,7 +105,6 @@ interface BufferedProjection {
 function holdProjectionDelivery(handle: OpenedStoreForTest): {
   readonly buffered: BufferedProjection[];
   readonly deliverAll: () => void;
-  readonly deliverLatestForCommand: (commandId: string) => void;
 } {
   const buffered: BufferedProjection[] = [];
   const apply = handle.projection.apply.bind(handle.projection);
@@ -130,18 +117,6 @@ function holdProjectionDelivery(handle: OpenedStoreForTest): {
       for (const entry of buffered.splice(0)) {
         apply(entry.patch, entry.revision);
       }
-    },
-    deliverLatestForCommand: (commandId) => {
-      const latest = buffered.findLast((entry) =>
-        entry.patch.writeCommands?.some(
-          (command) => command.commandId === commandId,
-        ),
-      );
-      if (latest === undefined) {
-        throw new Error("the queued bridge did not project the command");
-      }
-      buffered.length = 0;
-      apply(latest.patch, latest.revision);
     },
   };
 }
@@ -256,8 +231,6 @@ describe("waitForWriteCommand settles when the session ends", () => {
     handle.dispose();
 
     const outcome = await raceAgainstHang(waiter);
-    // Red today as `expected 'not-an-error:hung' to be 'EpicSessionEndedError'`
-    // - the waiter genuinely hangs, so this races out at "hung".
     expect(errorName(outcome)).toBe("EpicSessionEndedError");
   });
 

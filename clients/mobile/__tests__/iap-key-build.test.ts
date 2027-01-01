@@ -67,7 +67,12 @@ async function buildFixture(
     logLevel: "silent",
     define: {
       __TRAYCER_MOBILE_CONFIG__: JSON.stringify(
-        shippedConfig(environment, CRASH_OFF, iap.audience),
+        shippedConfig(
+          environment,
+          CRASH_OFF,
+          iap.audience,
+          env.TRAYCER_MOBILE_WEB_APP_BASE_URL,
+        ),
       ),
     },
     plugins: iap.key === null ? [] : [iapKeyAsset(iap.key)],
@@ -122,7 +127,9 @@ describe("a shipped build's IAP key", () => {
     for (const file of files.filter((name) => /\.m?js$/.test(name))) {
       const text = await readFile(path.join(outDir, file), "utf8");
       expect(text).not.toContain(AUDIENCE);
-      expect(text).toMatch(/iapAudience:\s*""/);
+      // The bundler may keep the config object or inline its value into the
+      // probe's own "audience" field; either way the value is empty.
+      expect(text).toMatch(/audience:\s*""/i);
     }
   });
 });

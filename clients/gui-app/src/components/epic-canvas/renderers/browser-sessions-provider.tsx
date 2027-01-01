@@ -138,12 +138,8 @@ export function BrowserSessionsHostProvider(props: {
  * the tree even when it shares the canvas host: changing the parent shape
  * during a repoint would remount the surface and discard editor focus.
  *
- * The rule lives here rather than at each call site because three of them had
- * spelled it out separately, and the odd one out resolved its client from a
- * different hook. `useHostClientForHostId` is the one resolution for "which
- * client addresses this host id" - inside a tile it is exactly what
- * `useTabHostClient()` returns, since a tile's `TabHostProvider` is bound to
- * that same ref host.
+ * Resolve the client through `useHostClientForHostId`. Inside a tile,
+ * `useTabHostClient()` uses the same host via `TabHostProvider`.
  *
  * Providers with the same key share a coordinator and its stream.
  */

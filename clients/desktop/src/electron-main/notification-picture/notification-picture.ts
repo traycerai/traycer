@@ -45,8 +45,7 @@ function cornerBadge(): RgbaRaster | null {
 
 /**
  * The picture a system notification about a chat with `mark` shows, or
- * `null` when it cannot be drawn: the notification then shows none, as it
- * did before pictures.
+ * `null` when it cannot be drawn.
  */
 export function notificationPicture(
   mark: NotificationSenderMark,

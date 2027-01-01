@@ -186,15 +186,12 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
         entry({ worktreePath: "/wt/foreign", owners: [owner("epic-2")] }),
       ],
       [
-        // Proven landed via validated PR -> merged tier, default-checked.
         entry({
           worktreePath: "/wt/landed",
           prState: "merged",
           mergedHeadShaMatches: true,
         }),
-        // Never advanced from its birth commit -> at-base-commit, checked.
         entry({ worktreePath: "/wt/base", atBaseCommit: true }),
-        // Unproven -> review tier: LISTED, unchecked, checkable.
         entry({ worktreePath: "/wt/review" }),
       ],
     );
@@ -581,7 +578,6 @@ describe("useEpicSweepWorktreeCandidatesForClient", () => {
       expect(result.current.isPending).toBe(false);
     });
     expect(result.current.rows).toEqual([]);
-    // Only the base walk ran - no forced probe for an empty path set.
     expect(messenger.calls).toHaveLength(1);
     expect(requestParams(0)).toEqual(BASE_WALK_PARAMS);
   });

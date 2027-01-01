@@ -115,6 +115,8 @@ export const CONNECTOR_LIST_COPY = {
     withPlace(`${name} ended the access`, place),
   opening: (name: string) => `Opening ${name}`,
   waiting: (name: string) => `Waiting for ${name}`,
+  typeReturnCode: (name: string) =>
+    `Sign in at ${name} in the new tab, then type the code it shows here`,
   checking: (name: string) => `Checking ${name}`,
   connecting: (name: string) => `Connecting ${name}`,
   oneMoreApproval: (place: string | null) =>
@@ -235,7 +237,6 @@ export function disconnectedFrom(
     : entry;
 }
 
-/** A connector's bot with the computer it answers from, where that is known. */
 interface BotOnComputer {
   readonly botChatId: string;
   readonly computer?: {
@@ -505,7 +506,6 @@ function connectorPlaceNoun(catalogueId: string | null): string {
   }
 }
 
-/** The accounts a refusal is about, by name. */
 export interface ConnectorRefusedAccounts {
   readonly signedIn: string;
   /** The one the bots use, when it is another one. */
@@ -649,7 +649,6 @@ function pagerDutyFailureLine(
   }
 }
 
-/** A failed connection's line in the list, and what its row offers. */
 export function connectorFailureLine(
   failure: ConnectorFailure,
   connector: ConnectorEnvironment & {
@@ -822,7 +821,6 @@ export function sentryAdminMessage(
   return url === null ? request : `${request}\n${url}`;
 }
 
-/** What a person sends to the owner a GitHub request waits for. */
 export function githubOwnerMessage(login: string | null): string {
   return login === null
     ? "Can you approve Traycer on GitHub?"

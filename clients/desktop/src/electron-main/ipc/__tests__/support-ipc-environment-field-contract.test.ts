@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { parseSupportSubmitReportRequest } from "../support-ipc";
 
-// The environment section's closed contract, field by field.
-// `support-ipc.test.ts` pins the key sets, the 15 refused names, the bounds of
-// nine fields and the shapes of the whole; this file pins what a mutation of
-// each remaining field's parser survived: the bound of every other code field,
-// a wrong TYPE where a number or a list belongs, and a principal that is not
-// one of the two categories. One valid section is built here, then ONE field at
-// a time is made wrong.
+// Change one field of a valid section per case to isolate each rejection.
 
 const CAUSE = {
   type: "RangeError",
@@ -199,9 +193,6 @@ function producer(section: Section, index: number): Record<string, unknown> {
   return (firstRotation(section).producers as Record<string, unknown>[])[index];
 }
 
-// Every field the 64-character code bound governs that `support-ipc.test.ts`'s
-// table does not reach (it has the reachability, an item's stage, an evidence
-// kind and the three ids).
 const CODE_SPOTS: readonly Spot[] = [
   { name: "an item's kind", put: (s, v) => (firstItem(s).kind = v) },
   { name: "an item's os", put: (s, v) => (firstItem(s).os = v) },

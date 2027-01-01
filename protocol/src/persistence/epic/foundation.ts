@@ -475,18 +475,6 @@ export type ChatRunSettingsPreReasonix = z.infer<
   typeof chatRunSettingsSchemaPreReasonix
 >;
 
-// The wire-strict variant of `chatRunSettingsSchema`: identical output type,
-// but every field is REQUIRED - no `.default(...)` backstops. The defaults
-// above exist for PERSISTED records written before a field was introduced;
-// on a write path they are a misuse foothold: a caller sending a partial
-// tuple would have the omitted fields silently defaulted, turning a
-// subset-field "patch" into a null-clobber of settings it never looked at.
-// A settings write is a whole-tuple WYSIWYG replace - the caller must state
-// every field of the tuple it resolved, so a partial object is a validation
-// error instead. Field-level updates get their own narrow methods (e.g.
-// `epic.updateChatProfile`); there is deliberately no narrow model/harness
-// update - changing the model invalidates the reasoning/thinking/tier
-// selection, so it is only expressible as a full tuple.
 /**
  * Wire-freeze copy of the LIVE settings tuple with `permissionMode` pinned
  * pre-`auto`, and ONLY `permissionMode`.
@@ -610,6 +598,10 @@ export type ChatRunSettingsStrictPreUltracode = z.infer<
   typeof chatRunSettingsStrictSchemaPreUltracode
 >;
 
+// In chatRunSettingsStrictSchema, only profileBinding may be absent.
+// Whole-tuple writes reject partial settings so persistence defaults cannot
+// silently clear them. A model or harness change requires resolving reasoning
+// effort and service tier together. Profiles have `epic.updateChatProfile`.
 export const chatRunSettingsStrictSchema = lazySchema(() =>
   z.object({
     harnessId: guiHarnessIdSchema,

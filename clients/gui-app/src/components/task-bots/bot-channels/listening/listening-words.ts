@@ -3,20 +3,15 @@ import { connectorProviderLabel } from "@traycer/protocol/environment/connector-
 
 type LevelNames = Readonly<Record<Exclude<PlaceLevel, "off">, string>>;
 
-/** How the app speaks of one chat service: its places, and what a bot hears there. */
 export interface ListeningWords {
-  /** Heads the panel of the places. */
   readonly title: string;
-  /** A place's levels. */
   readonly levels: LevelNames;
   readonly threadLevels: LevelNames;
   /** What the bot hears where nobody set a level. */
   readonly unset: string;
   readonly places: string;
   readonly search: { readonly placeholder: string; readonly label: string };
-  /** A conversation with one person. */
   readonly direct: string;
-  /** One message of it. */
   readonly directMessage: string;
   /** Between a place and the chat it was given to. */
   readonly givenTo: string;
@@ -27,7 +22,6 @@ export interface ListeningWords {
   readonly threadOf: string | null;
   /** A thread's title is its first message, so it is quoted. */
   readonly quotesThreads: boolean;
-  /** A thread the service gave no title. */
   readonly unnamedThread: string;
   /** The thread of the bot's that gets what a thread there brings. */
   readonly receiverThread: string;
@@ -79,8 +73,8 @@ const TELEGRAM: ListeningWords = {
   levels: TELEGRAM_LEVELS,
   threadLevels: TELEGRAM_LEVELS,
   unset: "Mentions, direct messages, replies",
-  places: "Groups",
-  search: { placeholder: "Search groups", label: "Search groups" },
+  places: "Chats",
+  search: { placeholder: "Search chats", label: "Search chats" },
   direct: "private chat",
   directMessage: "a message in a private chat",
   givenTo: "›",
@@ -94,12 +88,12 @@ const LINEAR: ListeningWords = {
   title: "Linear",
   levels: {
     everything: "All comments",
-    replies: "Every reply",
+    replies: "People’s replies",
     mentions: "Mentions and replies",
   },
   threadLevels: {
     everything: "All comments",
-    replies: "Every reply",
+    replies: "People’s replies",
     mentions: "Mentions only",
   },
   unset: "Mentions and replies",
@@ -111,7 +105,6 @@ const LINEAR: ListeningWords = {
   countsAll: false,
 };
 
-/** Jira's boards title the panel by the service. */
 const JIRA: ListeningWords = {
   ...COMMON,
   title: "Jira",
@@ -135,7 +128,6 @@ export function listeningWords(provider: string): ListeningWords {
   }
 }
 
-/** A place's or a thread's level, as its service says it. */
 export function levelLabel(
   provider: string,
   at: { readonly thread: string | null },

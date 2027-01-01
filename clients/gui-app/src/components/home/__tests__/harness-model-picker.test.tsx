@@ -341,22 +341,12 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
       isFetching: false,
     };
   },
-  // Backs the create-profile gate's host-scoped read. `client` is whatever
-  // the mocked `useHostClientForHostId` below returned - a sentinel string,
-  // not a real `HostClient` - so this just looks it up in
-  // `providerStatesByClient`, falling back to the same `providerStates` list
-  // `useProvidersList` serves when a test hasn't set up a per-host override.
+  // For a resolved client, use its override or the default providerStates.
   useProvidersListForClient: (
     client: MockHostClient | null,
     activity: QueryActivity,
   ) => {
-    // The picker now issues TWO `useProvidersListForClient` calls (the rail,
-    // and the create-profile capability gate) where it used to issue ONE
-    // `useProvidersList` call for the rail - recording both here keeps
-    // `calls.providers` a faithful "every providers-list observer this
-    // render created" log. Both calls share the same `activityEnabled` in
-    // every fixture in this file, so existing `.at(-1)` assertions on
-    // enabled/subscribed are unaffected by which call lands last.
+    // Record each observer. The rail and create-profile gate both call here.
     queryMock.calls.providers.push({
       enabled: activity.enabled,
       subscribed: activity.subscribed,
@@ -3517,14 +3507,8 @@ describe("<HarnessModelPicker />", () => {
     expect(useProviderProfileAddFlowStore.getState().hostId).toBe("tab-host-1");
   });
 
-  // Before the rail was host-scoped this asserted `profiles: []`: the rail's
-  // visible rows came from the default host ("Work") while the dropdown's
-  // comparison query read the tab host ("Remote Work"), and
-  // `resolveHostConsistentUsageProfiles` collapsed the disagreement to
-  // identity-only. Both now read `tab-host-1`, so the default host's
-  // divergent snapshot is simply never consulted - and with the identities
-  // still unresolved (`identity: null`, the fixture default) the join no
-  // longer demands a resolved account to recognize the same host's rows.
+  // Both rail and usage comparison read `tab-host-1`, ignoring the default
+  // host's snapshot even when identities are unresolved (`identity: null`).
   it("feeds usage comparison the run target's own unresolved-identity rows and ignores a divergent default-host snapshot", async () => {
     const defaultHostProfiles = claudeProfilesForDropdown();
     const targetProfiles = defaultHostProfiles.map((profile) =>
@@ -3562,22 +3546,8 @@ describe("<HarnessModelPicker />", () => {
     expect(comparisonCall?.profiles).not.toEqual(defaultHostProfiles);
   });
 
-  // Historically this modeled "same label, different underlying account":
-  // the rail's OWN visible profiles came from the app-wide DEFAULT host
-  // while `PickerProfileDropdown`'s usage-comparison query already scoped to
-  // an explicit `runTargetHostId`, so the two could genuinely disagree and
-  // `resolveHostConsistentUsageProfiles` existed to collapse that to
-  // identity-only. This migration makes the rail ALSO resolve through
-  // `runTargetHostId` (`useProvidersListForClient(runTargetClient, …)`
-  // replacing the old unscoped `useProvidersList()`), and every current
-  // caller passes the identical id for `createProfileHostId` /
-  // `runTargetHostId` - so the rail and the dropdown's own comparison query
-  // now always read the SAME host-scoped `providers.list` response. The
-  // divergence this test modeled is therefore no longer reachable through
-  // this component; rewritten to guard the new invariant it implies instead
-  // - a DIFFERENT default-host snapshot must never leak into the comparison
-  // once a run target is set, and the dropdown must resolve real usage data
-  // (not identity-only) once the two consistently-scoped reads agree.
+  // Both rail and dropdown read `runTargetHostId`'s `providers.list`, so a
+  // divergent default-host snapshot never leaks into usage comparison.
   it("shows real usage data, not identity-only, once the rail and the profile dropdown both resolve through the same run-target host", async () => {
     const targetProfiles = claudeProfilesForDropdown().map((profile) => ({
       ...profile,
@@ -3623,11 +3593,8 @@ describe("<HarnessModelPicker />", () => {
     expect(comparisonCall?.profiles).toEqual(targetProfiles);
   });
 
-  // The second arm of the retired resolved-identity requirement: a RESOLVED
-  // identity object that carries no account key (`accountUuid` and `email`
-  // both null) used to be "unproven" on an explicit run target and emptied
-  // the whole dropdown to identity-only. Same host on both sides now, so the
-  // structural compare accepts it and the target's summaries flow through.
+  // Same-host structural comparison accepts a resolved identity with null
+  // `accountUuid` and `email`.
   it("feeds usage comparison the run target's summaries for profiles whose resolved identity carries no account key", async () => {
     const targetProfiles = claudeProfilesForDropdown().map((profile) => ({
       ...profile,
@@ -3965,10 +3932,6 @@ describe("<HarnessModelPicker />", () => {
     expect(row.disabled).toBe(true);
   });
 
-  // Both profiles below are on the DEFAULT host's provider state so the
-  // dropdown always renders (`profilesByHarnessId`, which the strip's profile
-  // list draws from, deliberately stays default-host-scoped) - only the
-  // capability data feeding the create-profile gate differs per host.
   it("enables the create-new-profile row from the target host's capability even when the default host lacks it (S8)", async () => {
     // Default host: no OAuth login capability - if the gate read this (the
     // pre-fix bug) the row would be wrongly disabled.
@@ -3979,12 +3942,8 @@ describe("<HarnessModelPicker />", () => {
         profiles: claudeProfilesForDropdown(),
       }),
     ];
-    // Target host: DOES advertise OAuth login capability. The rail's own
-    // visible profiles now ALSO resolve through `runTargetHostId` (this
-    // migration; it used to read the app-wide default's `providers.list`
-    // unconditionally). Claude can have profiles, so the account dropdown
-    // and its "Add a profile" row render from one row; this fixture keeps
-    // two profiles, the shape the clicks below are written against.
+    // Both hosts supply the same two Claude profiles. Only the target host
+    // advertises OAuth login, so the enabled row identifies the lookup host.
     queryMock.providerStatesByClient.set("tab-host-1", [
       providerCliStateWithProfiles({
         providerId: "claude-code",
@@ -5269,9 +5228,8 @@ describe("<HarnessModelPicker />", () => {
   });
 
   it("sets the thinking level on the now-committed model after a rail switch", async () => {
-    // The old "browse a different provider without committing" premise is gone -
-    // a rail switch now COMMITS. Once the new harness's catalog loads, the footer
-    // reflects the committed model and ⌥-digit sets ITS effort.
+    // Switching to this available, healthy provider commits immediately.
+    // Once its catalog loads, ⌥-digit sets effort on the committed model.
     const { store, reasoningChanges } = renderPicker({
       storeModels: [
         model({

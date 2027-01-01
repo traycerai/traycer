@@ -273,6 +273,7 @@ describe("armEpicCreateSeedHoldTimer", () => {
     clearEpicCreateSeedPending(EPIC, LANDING_CHAT);
     vi.advanceTimersByTime(EPIC_CREATE_SEED_HOLD_TIMEOUT_MS);
     expect(released).toEqual([]);
+    expect(readEpicCreateSeed(EPIC, LANDING_CHAT)).toBeNull();
 
     markEpicCreateSeedPending(
       EPIC,
@@ -309,26 +310,6 @@ describe("armEpicCreateSeedHoldTimer", () => {
     expect(readEpicCreateSeed(EPIC, LANDING_CHAT)).not.toBeNull();
     vi.advanceTimersByTime(EPIC_CREATE_SEED_HOLD_TIMEOUT_MS);
     expect(released).toEqual(["landing"]);
-  });
-
-  it("a timer firing for a pair already gone is a silent no-op", () => {
-    vi.useFakeTimers();
-    const released: string[] = [];
-    markEpicCreateSeedPending(
-      EPIC,
-      LANDING_CHAT,
-      entry({
-        heldForDeferredCreate: true,
-        release: () => {
-          released.push("landing");
-        },
-      }),
-    );
-    armEpicCreateSeedHoldTimer(EPIC, LANDING_CHAT);
-    clearEpicCreateSeedPending(EPIC, LANDING_CHAT);
-    vi.advanceTimersByTime(EPIC_CREATE_SEED_HOLD_TIMEOUT_MS);
-    expect(released).toEqual([]);
-    expect(readEpicCreateSeed(EPIC, LANDING_CHAT)).toBeNull();
   });
 });
 

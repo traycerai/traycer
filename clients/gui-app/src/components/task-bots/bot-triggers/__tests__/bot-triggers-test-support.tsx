@@ -79,7 +79,6 @@ export const BOT_B: ConnectorBotKey = {
   botOwnerKey: "owner-1",
   botChatId: "chat-b",
 };
-/** The bot's computer. */
 export const BOT_HOST = "host-bot";
 export const STAMP = "2026-12-12T08:30:00.000Z";
 export const LATER = "2026-12-12T10:00:00.000Z";
@@ -338,7 +337,6 @@ export interface ServerState extends PlacesState {
   listAnswerHold: Promise<void> | null;
   /** Holds later options pages, one promise each, in the order they are asked. */
   optionsHolds: Array<Promise<void>>;
-  /** The bot's webhooks, and how their calls are answered. */
   webhooks: WebhookServer;
   /** A suite's own answer to a request; null leaves it to this server. */
   intercept:
@@ -1011,7 +1009,6 @@ export async function cancelForm(user: UserEvent): Promise<void> {
   await user.click(screen.getByRole("button", { name: "Cancel" }));
 }
 
-/** The open form's place control. */
 export function placeControl(provider: string): HTMLElement {
   return screen.getByTestId(`bot-trigger-scope-${provider}`);
 }
@@ -1035,7 +1032,6 @@ export async function choosePlace(
   await user.click(await screen.findByRole("option", { name: label }));
 }
 
-/** Resolves when `resolve` is called, so a test can hold one answer back. */
 export function deferred(): {
   readonly promise: Promise<void>;
   resolve: () => void;

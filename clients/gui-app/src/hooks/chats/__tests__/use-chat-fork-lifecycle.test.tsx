@@ -118,10 +118,7 @@ interface Harness {
   readonly forkEvent: { value: ChatForkEvent | null };
   readonly calls: Array<string>;
   readonly targetRequests: Array<readonly string[]>;
-  readonly targetFailure: { value: "unsupported" | "rpc-error" | null };
-  readonly targetRedirects: {
-    value: Array<{ chatId: string; publicationChatId: string }> | null;
-  };
+  readonly targetFailure: { value: "unsupported" | null };
   readonly targetGate: {
     promise: Promise<void> | null;
     release: (() => void) | null;
@@ -603,9 +600,8 @@ function createHarness(initialEvent: ChatForkEvent | null): Harness {
   const calls: string[] = [];
   const targetRequests: Array<readonly string[]> = [];
   const targetFailure = {
-    value: null as "unsupported" | "rpc-error" | null,
+    value: null as "unsupported" | null,
   };
-  const targetRedirects: Harness["targetRedirects"] = { value: null };
   const targetGate: Harness["targetGate"] = { promise: null, release: null };
   const targetGateIndex = { value: 1 };
   let requestId = 0;
@@ -657,21 +653,11 @@ function createHarness(initialEvent: ChatForkEvent | null): Harness {
               },
             });
           }
-          if (targetFailure.value === "rpc-error") {
-            throw new HostRpcError({
-              code: "RPC_ERROR",
-              message: "Temporary publication-target failure.",
-              requestId: `request-${String(requestId)}`,
-              method: "epic.listChatPublicationTargets",
-              fatalDetails: null,
-            });
-          }
           return {
             redirected:
-              targetRedirects.value ??
-              (forkEvent.value === null
+              forkEvent.value === null
                 ? []
-                : [{ chatId: CHAT_ID, publicationChatId: "chat-1-forked" }]),
+                : [{ chatId: CHAT_ID, publicationChatId: "chat-1-forked" }],
           };
         },
       },
@@ -694,7 +680,6 @@ function createHarness(initialEvent: ChatForkEvent | null): Harness {
     calls,
     targetRequests,
     targetFailure,
-    targetRedirects,
     targetGate,
     targetGateIndex,
   };

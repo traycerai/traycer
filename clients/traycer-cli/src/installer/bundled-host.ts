@@ -27,12 +27,6 @@ export async function resolveBundledInstallSource(
 // `traycer host ensure` with no archive path and the CLI finds its own
 // bundled host.
 //
-// Returns null when no packaged archive is present: Homebrew / winget /
-// apt installs that ship only the CLI, or the dev `bun src/index.ts`
-// wrapper where `process.execPath` is the bun runtime rather than a
-// staged CLI binary. In those cases callers fall back to the registry
-// (or an explicit `--from`).
-//
 // Candidate host-runtime archive filenames for a platform/arch, most-preferred
 // first. The filenames mirror host release packaging: every platform now ships
 // a `.tar.gz` (the SEA toolchain emits one via bundled tar.exe on Windows too),

@@ -854,6 +854,32 @@ describe("GitHub mention attachment path rebuild delegates to the shared token b
   });
 });
 
+it("keeps distinct computers with the same label and deduplicates repeats", () => {
+  const content: JsonContent = {
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: ["host-a", "host-b", "host-a"].map((hostId) => ({
+          type: "mention",
+          attrs: {
+            contextType: "host",
+            id: hostId,
+            hostId,
+            path: "Desk",
+            label: "Desk",
+          },
+        })),
+      },
+    ],
+  };
+
+  expect(buildAttachmentsFromJSONContent(content)).toMatchObject([
+    { contextType: "host", hostId: "host-a" },
+    { contextType: "host", hostId: "host-b" },
+  ]);
+});
+
 describe("browser-tab mention attrs round-trip", () => {
   function browserTabAttachment(): BrowserTabMentionAttachment {
     return {

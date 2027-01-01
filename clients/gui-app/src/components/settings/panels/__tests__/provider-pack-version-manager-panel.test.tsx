@@ -1,12 +1,28 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { ReactElement } from "react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import {
+  QueryClient,
+  QueryClientProvider,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   ProviderManagedVersions,
+  ProviderMacosRequirement,
   ProviderPackVersion,
   ProvidersRefreshPackDiscoveryRequest,
   ProvidersRefreshPackDiscoveryResult,
+  ProvidersRemovePackVersionResponse,
 } from "@traycer/protocol/host/provider-schemas";
 import {
   buildOverviewHostFixture,
@@ -14,6 +30,7 @@ import {
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { ProviderPackVersionManagerPanel } from "@/components/settings/panels/provider-pack-version-manager-panel";
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
+import { providersListQueryKey } from "@/lib/query-keys";
 import { PROVIDER_PACK_VERSION_MANAGER_CAPABILITY_METHODS } from "@/components/settings/panels/provider-pack-version-manager-capability";
 import { tooltipTextNear } from "@/components/ui/__tests__/tooltip-probe";
 
@@ -181,6 +198,33 @@ const mocks = vi.hoisted(() => {
           options: RemoveMutateOptions,
         ) => void
       >(),
+    removeMutateAsync: vi.fn<
+      (
+        variables: RemovePackVersionVariables & {
+          readonly dispatchSignal: AbortSignal;
+        },
+      ) => Promise<ProvidersRemovePackVersionResponse>
+    >(),
+    readiness: {
+      hostId: "host-1",
+      requestContextUserId: "test",
+      canExecute: true,
+      isReady: true,
+      hasRpcEndpoint: true,
+    },
+    listRefetch: vi.fn<
+      () => Promise<{
+        readonly data: {
+          readonly providers: readonly {
+            readonly packId: string;
+            readonly managedVersions: ProviderManagedVersions;
+          }[];
+        };
+        readonly isSuccess?: boolean;
+        readonly fetchStatus?: string;
+      }>
+    >(),
+    targetPlatform: "darwin",
     useMutate:
       vi.fn<
         (variables: UsePackVersionVariables, options: UseMutateOptions) => void
@@ -310,6 +354,7 @@ vi.mock("@/hooks/providers/use-providers-install-pack-version-mutation", () => {
 vi.mock("@/hooks/providers/use-providers-remove-pack-version-mutation", () => {
   const useHook = () => ({
     mutate: mocks.removeMutate,
+    mutateAsync: mocks.removeMutateAsync,
     isPending: mocks.removeIsPending,
   });
   return {
@@ -358,6 +403,40 @@ vi.mock(
     },
   }),
 );
+
+vi.mock("@/hooks/host/use-reactive-host-readiness", () => ({
+  useReactiveHostReadiness: () => mocks.readiness,
+  readHostReadiness: () => mocks.readiness,
+}));
+
+vi.mock("@/hooks/host/use-host-lease", () => ({
+  useHostLease: () => null,
+}));
+
+vi.mock("@/components/settings/host-scope/use-host-options", () => ({
+  useHostOptions: () => ({
+    hosts: [{ hostId: "host-1", platform: mocks.targetPlatform }],
+  }),
+}));
+
+vi.mock("@/hooks/providers/use-providers-list-query", () => ({
+  useProvidersListForClient: () => {
+    const queryClient = useQueryClient();
+    const queryKey = providersListQueryKey("host-1");
+    const query = useQuery(
+      queryOptions({
+        queryKey,
+        queryFn: async () => (await mocks.listRefetch()).data,
+        enabled: false,
+        subscribed: false,
+      }),
+    );
+    return {
+      refetch: query.refetch,
+      entryHash: queryClient.defaultQueryOptions({ queryKey }).queryHash,
+    };
+  },
+}));
 
 function version(
   partial: Partial<ProviderPackVersion> & Pick<ProviderPackVersion, "version">,
@@ -579,7 +658,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     });
     expect(downloadingButton.hasAttribute("disabled")).toBe(true);
     // Row meta should describe progress, not a permanent/destructive failure.
-    // textContent is typed non-null on HTMLElement; assert the real string.
     const row = screen.getByTestId("provider-pack-version-row-1.4.0");
     expect(row.textContent).not.toMatch(
       /failed permanently|Install failed permanently/i,
@@ -590,10 +668,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
   });
 
   it("hides Retry/Download for a condemned install and states the reason inline", () => {
-    // The row used to carry a `condemned-no-retry` sentence that repeated the
-    // meta line directly above it, then later a hover-card detail. Both are
-    // gone; the reason is now the row's own trouble line, and "no retry" is
-    // still carried by the ABSENCE of the button.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -618,10 +692,7 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
   });
 
   it("wears ONE chip — Current outranks Recommended rather than stacking", () => {
-    // Both flags are set. The row used to render both badges plus a meta line
-    // that said "pairs with this Traycer release" a third time; both the
-    // second badge and the meta line are gone now, with no replacement
-    // surface — a current row simply does not say "recommended" anywhere.
+    // When both flags are set, the entire row must omit Recommended.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -738,7 +809,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     await user.click(clear);
 
     expect(mocks.useMutate).toHaveBeenCalledTimes(1);
-    // Typed mock: first arg is UsePackVersionVariables (not any).
     expect(mocks.useMutate.mock.calls[0]?.[0]).toEqual({
       packId: "opencode",
       version: null,
@@ -802,12 +872,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
     expect(screen.getByTestId("provider-pack-use-latest")).toBeTruthy();
   });
 
-  // The regression this exists for: a clear-pin refusal used to be reported
-  // through a notice keyed by the PINNED VERSION and rendered inside
-  // `VersionRow`, so it vanished whenever that version had no row - and then
-  // through the update banner, which only mounts when an update is pending.
-  // Both dropped the message in the case that matters most, and the user saw a
-  // click that did nothing. `updateAvailable` is deliberately null here.
+  // Neither the pinned version's row nor the update banner can show the
+  // refusal when both are absent. Keep `updateAvailable` null here.
   it("shows a clear-pin refusal even with no update pending and no row for the pinned version", async () => {
     const user = userEvent.setup();
     mocks.useMutate.mockImplementation((_variables, options) => {
@@ -947,10 +1013,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
   });
 
   it("offers Use on an installed non-current version even offline with no recommended row (D1 as revised 2026-08-12)", () => {
-    // Formerly this failed closed on the missing baseline. The client no
-    // longer does baseline math: the host refuses the signed ineligibilities
-    // server-side, and those arrive as row certification - absent here, so
-    // the installed retained version is honestly selectable.
+    // The host reports signed eligibility refusals via row certification.
+    // With no refusal, a missing baseline alone must not prevent Use.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -1691,7 +1755,6 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 
       await user.click(screen.getByRole("button", { name: CHECK_BUTTON_NAME }));
 
-      // What the panel actually sent, not just what happens after.
       expect(mocks.checkMutate.mock.calls[0]?.[0]).toEqual({
         packId: "opencode",
       });
@@ -1797,11 +1860,8 @@ describe("<ProviderPackVersionManagerPanel /> install-state surfaces", () => {
 });
 
 /**
- * The list is a list. Everything a version says about itself beyond "here I
- * am, here is my one state, here is the button" lives in its hover card.
- *
- * Reported from the running app: the dropdown carried version + three badges +
- * a meta line repeating two of them + a Delete, per row.
+ * Keep the version row compact. Show at most one status chip alongside
+ * any selection indicator. Progress and notices appear below the actions.
  */
 describe("ProviderPackVersionManagerPanel: row density", () => {
   // This file's other `afterEach(cleanup)` is scoped INSIDE its describe, so a
@@ -1857,10 +1917,8 @@ describe("ProviderPackVersionManagerPanel: row density", () => {
   });
 
   it("gives a non-current uncertified version its Unpublished chip, outranking Recommended", () => {
-    // `uncertified` used to earn no chip at all (informational, stays
-    // installed and usable). It earns one now: it is the one state that
-    // decides whether a delete can be undone, which outranks a mere
-    // suggestion.
+    // An uncertified copy may still work. Unpublished warns that deletion
+    // cannot be undone, which takes priority over a recommendation.
     renderPanel({
       hostId: "host-1",
       available: [
@@ -1881,7 +1939,7 @@ describe("ProviderPackVersionManagerPanel: row density", () => {
   });
 
   it("suppresses the Unpublished chip on the current row (states Current instead)", () => {
-    // THE REPORTED ROW. On a current row the reversibility question the
+    // On a current row the reversibility question the
     // Unpublished chip exists to flag does not apply — delete is already
     // disabled for the current version — so the chip goes unsaid.
     renderPanel({
@@ -2097,7 +2155,6 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
     ).textContent;
     expect(rowText).toContain("Needs macOS 15.0");
     expect(rowText).not.toContain("14.0");
-    // The first-refusal string was not rewritten by the new state.
     expect(screen.getByTestId("version-row-notice").textContent).toBe(
       NOTICE_13_6,
     );
@@ -2529,5 +2586,795 @@ describe("<ProviderPackVersionManagerPanel /> macOS-ineligible versions", () => 
         expect(onSelectVersion).not.toHaveBeenCalled();
       },
     );
+  });
+});
+
+describe("bulk provider version deletion", () => {
+  const noMacosRefusals: ProviderMacosRequirement["refusedVersions"] = [];
+
+  afterEach(() => {
+    cleanup();
+    mocks.removeMutateAsync.mockReset();
+    mocks.listRefetch.mockReset();
+    mocks.targetPlatform = "darwin";
+    mocks.readiness = {
+      hostId: "host-1",
+      requestContextUserId: "test",
+      canExecute: true,
+      isReady: true,
+      hasRpcEndpoint: true,
+    };
+  });
+
+  type BulkOptions = {
+    readonly packId: string;
+    readonly available: readonly ProviderPackVersion[];
+    readonly platform: string;
+    readonly macos: ProviderMacosRequirement["refusedVersions"];
+    readonly pinnedVersion: string | null;
+  };
+  const emptyBulkOptions: Pick<BulkOptions, "macos" | "pinnedVersion"> = {
+    macos: noMacosRefusals,
+    pinnedVersion: null,
+  };
+
+  function renderBulk(options: BulkOptions) {
+    const { packId, available, platform, macos, pinnedVersion } = options;
+    mocks.targetPlatform = platform;
+    mocks.removeMutateAsync.mockResolvedValue({ result: { ok: true } });
+    const current = managed(available, { pinnedVersion });
+    mocks.listRefetch.mockResolvedValue({
+      isSuccess: true,
+      fetchStatus: "idle",
+      data: { providers: [{ packId, managedVersions: current }] },
+    });
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const rendered = render(
+      <QueryClientProvider client={queryClient}>
+        <ProviderPackVersionManagerPanel
+          hostId="host-1"
+          client={null}
+          packId={packId}
+          packDisplayName={packId}
+          managedVersions={current}
+          refusedVersions={macos}
+          runningMacos={null}
+          environmentPin={null}
+        />
+      </QueryClientProvider>,
+    );
+    return { ...rendered, queryClient };
+  }
+
+  const twoOldAndCurrent = [
+    version({ version: "1.0.0" }),
+    version({ version: "2.0.0" }),
+    version({ version: "3.0.0", current: true }),
+  ];
+  const threeOldAndCurrent = [
+    version({ version: "1.0.0" }),
+    version({ version: "1.5.0" }),
+    version({ version: "2.0.0" }),
+    version({ version: "3.0.0", current: true }),
+  ];
+
+  async function chooseTwo(user: UserEvent): Promise<void> {
+    await user.click(screen.getByRole("button", { name: "Select versions" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select 1.0.0" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select 2.0.0" }));
+  }
+
+  it("starts unchecked, requires two ticks, and offers Claude and Codex selection", async () => {
+    const user = userEvent.setup();
+    for (const packId of ["claude", "codex"]) {
+      renderBulk({
+        packId,
+        available: threeOldAndCurrent,
+        platform: "darwin",
+        ...emptyBulkOptions,
+      });
+      await user.click(screen.getByRole("button", { name: "Select versions" }));
+      expect(
+        screen
+          .getAllByRole("checkbox")
+          .map((box) => box.getAttribute("aria-label")),
+      ).toEqual(["Select 2.0.0", "Select 1.5.0", "Select 1.0.0"]);
+      expect(
+        screen.queryByRole("button", { name: /Delete .* versions\?/ }),
+      ).toBeNull();
+      await user.click(screen.getByRole("checkbox", { name: "Select 1.0.0" }));
+      expect(
+        screen.queryByRole("button", { name: /Delete .* versions\?/ }),
+      ).toBeNull();
+      await user.click(screen.getByRole("checkbox", { name: "Select 2.0.0" }));
+      expect(
+        screen.getByRole("button", { name: /Delete .* versions\?/ }),
+      ).toBeTruthy();
+      await user.click(screen.getByRole("checkbox", { name: "Select 1.5.0" }));
+      expect(
+        screen.getByRole("button", { name: "Delete 3 versions?" }),
+      ).toBeTruthy();
+      await user.click(screen.getByRole("checkbox", { name: "Select 1.5.0" }));
+      expect(
+        screen.getByRole("button", { name: "Delete 2 versions?" }),
+      ).toBeTruthy();
+      await user.click(screen.getByRole("checkbox", { name: "Select 2.0.0" }));
+      expect(
+        screen.queryByRole("button", { name: /Delete \d+ versions?\?/ }),
+      ).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Select versions" }));
+      expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "Select versions" }));
+      expect(
+        screen
+          .getAllByRole("checkbox")
+          .every((box) => box.getAttribute("aria-checked") === "false"),
+      ).toBe(true);
+      cleanup();
+    }
+  });
+
+  it("requires two eligible old versions and excludes selected, current, uncertified, refused, condemned and quarantined copies", async () => {
+    const user = userEvent.setup();
+    renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent.slice(1),
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Select versions" }),
+    ).toBeNull();
+    cleanup();
+    renderBulk({
+      packId: "claude",
+      platform: "darwin",
+      available: [
+        version({ version: "1.0.0" }),
+        version({ version: "1.1.0", certification: "uncertified" }),
+        version({ version: "1.2.0", current: true }),
+        version({
+          version: "1.3.0",
+          installState: { status: "unusable", reason: "condemned" },
+        }),
+        version({
+          version: "1.4.0",
+          installState: { status: "unusable", reason: "quarantined" },
+        }),
+        version({ version: "1.5.0" }),
+        version({ version: "1.6.0", certification: "yanked" }),
+        version({ version: "1.7.0" }),
+        version({ version: "1.8.0" }),
+      ],
+      macos: [{ version: "1.5.0", requiredMacos: "15.0" }],
+      pinnedVersion: "1.8.0",
+    });
+    await user.click(screen.getByRole("button", { name: "Select versions" }));
+    expect(
+      screen
+        .getAllByRole("checkbox")
+        .map((box) => box.getAttribute("aria-label")),
+    ).toEqual(["Select 1.7.0", "Select 1.0.0"]);
+    expect(
+      screen.getByRole("button", { name: rowActionName("Delete", "1.1.0") }),
+    ).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: rowActionName("Delete", "1.5.0") }),
+    ).toBeTruthy();
+  });
+
+  it("offers Qwen only for a Windows target and no bulk control for other packs", () => {
+    renderBulk({
+      packId: "qwen",
+      available: twoOldAndCurrent,
+      platform: "win32",
+      ...emptyBulkOptions,
+    });
+    expect(
+      screen.getByRole("button", { name: "Select versions" }),
+    ).toBeTruthy();
+    cleanup();
+    renderBulk({
+      packId: "qwen",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Select versions" }),
+    ).toBeNull();
+    cleanup();
+    renderBulk({
+      packId: "opencode",
+      available: twoOldAndCurrent,
+      platform: "win32",
+      ...emptyBulkOptions,
+    });
+    expect(
+      screen.queryByRole("button", { name: "Select versions" }),
+    ).toBeNull();
+  });
+
+  it("removes bulk selection when the same panel switches to an environment pin", () => {
+    const onSelectVersion = vi.fn();
+    const current = managed(twoOldAndCurrent, null);
+    const view = render(
+      <ProviderPackVersionManagerPanel
+        hostId="host-1"
+        client={null}
+        packId="claude"
+        packDisplayName="claude"
+        managedVersions={current}
+        refusedVersions={[]}
+        runningMacos={null}
+        environmentPin={null}
+      />,
+    );
+    expect(
+      screen.getByRole("button", { name: "Select versions" }),
+    ).toBeTruthy();
+    view.rerender(
+      <ProviderPackVersionManagerPanel
+        hostId="host-1"
+        client={null}
+        packId="claude"
+        packDisplayName="claude"
+        managedVersions={current}
+        refusedVersions={[]}
+        runningMacos={null}
+        environmentPin={{ pinnedVersion: null, pending: null, onSelectVersion }}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Select versions" }),
+    ).toBeNull();
+  });
+
+  it("continues from a middle refusal to the final selected version", async () => {
+    const user = userEvent.setup();
+    renderBulk({
+      packId: "claude",
+      available: threeOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await user.click(screen.getByRole("button", { name: "Select versions" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select 1.0.0" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select 1.5.0" }));
+    await user.click(screen.getByRole("checkbox", { name: "Select 2.0.0" }));
+    const order: string[] = [];
+    mocks.listRefetch.mockImplementation(() => {
+      order.push("list");
+      return Promise.resolve({
+        data: {
+          providers: [
+            {
+              packId: "claude",
+              managedVersions: managed(threeOldAndCurrent, null),
+            },
+          ],
+        },
+      });
+    });
+    mocks.removeMutateAsync.mockImplementation((request) => {
+      order.push(request.version);
+      if (request.version === "1.0.0") {
+        return Promise.resolve<ProvidersRemovePackVersionResponse>({
+          result: { ok: false, code: "deferred-locked", detail: null },
+        });
+      }
+      if (request.version === "1.5.0") {
+        return Promise.resolve<ProvidersRemovePackVersionResponse>({
+          result: { ok: false, code: "holder-reserved", detail: null },
+        });
+      }
+      return Promise.resolve<ProvidersRemovePackVersionResponse>({
+        result: { ok: true },
+      });
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Delete 3 versions?" }),
+    );
+    await within(
+      screen.getByTestId("provider-pack-version-row-1.0.0"),
+    ).findByText("Removes when no longer in use");
+    expect(
+      within(screen.getByTestId("provider-pack-version-row-1.5.0")).getByText(
+        "In use by a running session — it will be free when that session ends",
+      ),
+    ).toBeTruthy();
+    expect(order).toEqual(["list", "1.0.0", "list", "1.5.0", "list", "2.0.0"]);
+    expect(
+      mocks.removeMutateAsync.mock.calls.map(([request]) => [
+        request.packId,
+        request.version,
+      ]),
+    ).toEqual([
+      ["claude", "1.0.0"],
+      ["claude", "1.5.0"],
+      ["claude", "2.0.0"],
+    ]);
+  });
+
+  it("drops an observably changed selection and does not send it", async () => {
+    const user = userEvent.setup();
+    renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await chooseTwo(user);
+    mocks.listRefetch.mockResolvedValue({
+      isSuccess: true,
+      fetchStatus: "idle",
+      data: {
+        providers: [
+          {
+            packId: "claude",
+            managedVersions: managed(
+              [
+                version({ version: "1.0.0", sizeBytes: 41_000_000 }),
+                ...twoOldAndCurrent.slice(1),
+              ],
+              null,
+            ),
+          },
+        ],
+      },
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    expect(mocks.removeMutateAsync.mock.calls.map(([r]) => r.version)).toEqual([
+      "2.0.0",
+    ]);
+  });
+
+  it("stops after a lost reply and starts empty after closing and reopening", async () => {
+    const user = userEvent.setup();
+    renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await chooseTwo(user);
+    mocks.removeMutateAsync.mockRejectedValueOnce(new Error("lost reply"));
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    expect(mocks.removeMutateAsync).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Select versions" }));
+    expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+    cleanup();
+    renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await user.click(screen.getByRole("button", { name: "Select versions" }));
+    expect(screen.queryByRole("checkbox", { checked: true })).toBeNull();
+  });
+
+  it("serializes a double press while replies are held", async () => {
+    const user = userEvent.setup();
+    renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await chooseTwo(user);
+    const first = Promise.withResolvers<ProvidersRemovePackVersionResponse>();
+    mocks.removeMutateAsync.mockReturnValueOnce(first.promise);
+    const confirm = screen.getByRole("button", { name: "Delete 2 versions?" });
+    act(() => {
+      confirm.click();
+      confirm.click();
+    });
+    await waitFor(() =>
+      expect(mocks.removeMutateAsync).toHaveBeenCalledTimes(1),
+    );
+    await act(async () => {
+      first.resolve({ result: { ok: true } });
+      await first.promise;
+    });
+    expect(mocks.removeMutateAsync).toHaveBeenCalledTimes(2);
+    expect(
+      mocks.removeMutateAsync.mock.calls.map(([request]) => request.version),
+    ).toEqual(["1.0.0", "2.0.0"]);
+  });
+
+  it("stops after the panel starts closing during an in-flight removal", async () => {
+    const user = userEvent.setup();
+    const view = renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await chooseTwo(user);
+    const first = Promise.withResolvers<ProvidersRemovePackVersionResponse>();
+    mocks.removeMutateAsync.mockReturnValueOnce(first.promise);
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    expect(mocks.removeMutateAsync).toHaveBeenCalledTimes(1);
+    view.rerender(
+      <QueryClientProvider client={view.queryClient}>
+        <ProviderPackVersionManagerPanel
+          closing
+          hostId="host-1"
+          client={null}
+          packId="claude"
+          packDisplayName="claude"
+          managedVersions={managed(twoOldAndCurrent, null)}
+          refusedVersions={[]}
+          runningMacos={null}
+          environmentPin={null}
+        />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      first.resolve({ result: { ok: true } });
+      await first.promise;
+    });
+    expect(mocks.removeMutateAsync).toHaveBeenCalledTimes(1);
+  });
+
+  it("retires selected work when write access is lost and restored during the list read", async () => {
+    const user = userEvent.setup();
+    const firstList = Promise.withResolvers<{
+      readonly isSuccess: boolean;
+      readonly fetchStatus: "idle";
+      readonly data: {
+        readonly providers: readonly {
+          readonly packId: string;
+          readonly managedVersions: ProviderManagedVersions;
+        }[];
+      };
+    }>();
+    const current = managed(twoOldAndCurrent, null);
+    const roleQueryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    let role: "editor" | "viewer" = "editor";
+    const page = (closing: boolean) => (
+      <QueryClientProvider client={roleQueryClient}>
+        <ConfigurationSourceContext.Provider
+          value={{
+            kind: "pool",
+            configuration: "team",
+            environmentId: "env-team",
+            roomId: "room-team",
+            providerHandle: null,
+            effectiveRole: role,
+          }}
+        >
+          <ProviderPackVersionManagerPanel
+            closing={closing}
+            hostId="host-1"
+            client={null}
+            packId="claude"
+            packDisplayName="claude"
+            managedVersions={current}
+            refusedVersions={[]}
+            runningMacos={null}
+            environmentPin={null}
+          />
+        </ConfigurationSourceContext.Provider>
+      </QueryClientProvider>
+    );
+    const view = render(page(false));
+    await chooseTwo(user);
+    mocks.listRefetch.mockReturnValueOnce(firstList.promise);
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    role = "viewer";
+    view.rerender(page(false));
+    role = "editor";
+    view.rerender(page(false));
+    await act(async () => {
+      firstList.resolve({
+        isSuccess: true,
+        fetchStatus: "idle",
+        data: { providers: [{ packId: "claude", managedVersions: current }] },
+      });
+      await firstList.promise;
+    });
+    expect(mocks.removeMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("does not delete from reverted cached data when the fresh list read is cancelled", async () => {
+    const user = userEvent.setup();
+    const view = renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    const key = providersListQueryKey("host-1");
+    const cached = {
+      providers: [
+        { packId: "claude", managedVersions: managed(twoOldAndCurrent, null) },
+      ],
+    };
+    view.queryClient.setQueryData(key, cached);
+    await chooseTwo(user);
+    const held = Promise.withResolvers<typeof cached>();
+    mocks.listRefetch.mockReturnValueOnce(
+      held.promise.then((data) => ({
+        isSuccess: true,
+        fetchStatus: "idle" as const,
+        data,
+      })),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    await waitFor(() =>
+      expect(view.queryClient.getQueryState(key)?.fetchStatus).toBe("fetching"),
+    );
+    await act(async () => {
+      await view.queryClient.cancelQueries({ queryKey: key });
+      held.resolve(cached);
+      await held.promise;
+    });
+    expect(mocks.removeMutateAsync).not.toHaveBeenCalled();
+    await screen.findByText("Couldn't delete this version.");
+    expect(view.queryClient.getQueryState(key)?.status).toBe("success");
+    expect(view.queryClient.getQueryState(key)?.fetchStatus).toBe("idle");
+    expect(view.queryClient.getQueryData(key)).toEqual(cached);
+  });
+
+  it.each([
+    { failure: "before the first write", failBeforeSecondRead: false },
+    { failure: "between writes", failBeforeSecondRead: true },
+  ])(
+    "shows a row error and stops the tail when a list read fails $failure",
+    async ({ failBeforeSecondRead }) => {
+      const user = userEvent.setup();
+      renderBulk({
+        packId: "claude",
+        available: twoOldAndCurrent,
+        platform: "darwin",
+        ...emptyBulkOptions,
+      });
+      await chooseTwo(user);
+      let read = 0;
+      mocks.listRefetch.mockImplementation(() => {
+        read += 1;
+        if (!failBeforeSecondRead || read === 2)
+          return Promise.reject(new Error("list unavailable"));
+        return Promise.resolve({
+          data: {
+            providers: [
+              {
+                packId: "claude",
+                managedVersions: managed(twoOldAndCurrent, null),
+              },
+            ],
+          },
+        });
+      });
+      if (failBeforeSecondRead) {
+        mocks.removeMutateAsync.mockResolvedValueOnce({
+          result: { ok: false, code: "deferred-locked", detail: null },
+        });
+      }
+      await user.click(
+        screen.getByRole("button", { name: "Delete 2 versions?" }),
+      );
+      const failedRow = failBeforeSecondRead ? "2.0.0" : "1.0.0";
+      await within(
+        screen.getByTestId(`provider-pack-version-row-${failedRow}`),
+      ).findByText("Couldn't delete this version.");
+      expect(mocks.removeMutateAsync).toHaveBeenCalledTimes(
+        failBeforeSecondRead ? 1 : 0,
+      );
+      if (failBeforeSecondRead) {
+        expect(
+          within(
+            screen.getByTestId("provider-pack-version-row-1.0.0"),
+          ).getByText("Removes when no longer in use"),
+        ).toBeTruthy();
+      }
+    },
+  );
+
+  it.each([
+    {
+      change: "pinning",
+      refresh: managed(twoOldAndCurrent, { pinnedVersion: "1.0.0" }),
+    },
+    {
+      change: "removing",
+      refresh: managed(
+        twoOldAndCurrent.filter((row) => row.version !== "1.0.0"),
+        null,
+      ),
+    },
+    {
+      change: "replacing",
+      refresh: managed(
+        [
+          version({ version: "1.0.0", sizeBytes: 41_000_000 }),
+          ...twoOldAndCurrent.slice(1),
+        ],
+        null,
+      ),
+    },
+  ])(
+    "retires stale queued notice after refreshed list $change without losing the other row notice",
+    async ({ change, refresh }) => {
+      const user = userEvent.setup();
+      const view = renderBulk({
+        packId: "claude",
+        available: twoOldAndCurrent,
+        platform: "darwin",
+        ...emptyBulkOptions,
+      });
+      await chooseTwo(user);
+      mocks.removeMutateAsync
+        .mockResolvedValueOnce({
+          result: { ok: false, code: "deferred-locked", detail: null },
+        })
+        .mockResolvedValueOnce({
+          result: { ok: false, code: "deferred-locked", detail: null },
+        });
+      await user.click(
+        screen.getByRole("button", { name: "Delete 2 versions?" }),
+      );
+      await within(
+        screen.getByTestId("provider-pack-version-row-1.0.0"),
+      ).findByText("Removes when no longer in use");
+      await within(
+        screen.getByTestId("provider-pack-version-row-2.0.0"),
+      ).findByText("Removes when no longer in use");
+      const renderVersions = (available: ProviderManagedVersions) => (
+        <QueryClientProvider client={view.queryClient}>
+          <ProviderPackVersionManagerPanel
+            hostId="host-1"
+            client={null}
+            packId="claude"
+            packDisplayName="claude"
+            managedVersions={available}
+            refusedVersions={[]}
+            runningMacos={null}
+            environmentPin={null}
+          />
+        </QueryClientProvider>
+      );
+      view.rerender(renderVersions(refresh));
+      if (change !== "removing") {
+        await waitFor(() =>
+          expect(
+            within(
+              screen.getByTestId("provider-pack-version-row-1.0.0"),
+            ).queryByText("Removes when no longer in use"),
+          ).toBeNull(),
+        );
+      }
+      expect(
+        within(screen.getByTestId("provider-pack-version-row-2.0.0")).getByText(
+          "Removes when no longer in use",
+        ),
+      ).toBeTruthy();
+      view.rerender(renderVersions(managed(twoOldAndCurrent, null)));
+      await waitFor(() =>
+        expect(
+          within(
+            screen.getByTestId("provider-pack-version-row-1.0.0"),
+          ).queryByText("Removes when no longer in use"),
+        ).toBeNull(),
+      );
+      expect(
+        within(screen.getByTestId("provider-pack-version-row-2.0.0")).getByText(
+          "Removes when no longer in use",
+        ),
+      ).toBeTruthy();
+    },
+  );
+
+  it("skips a version pinned in the second fresh list", async () => {
+    const user = userEvent.setup();
+    renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await chooseTwo(user);
+    let read = 0;
+    mocks.listRefetch.mockImplementation(() => {
+      read += 1;
+      const available = managed(
+        twoOldAndCurrent,
+        read === 2 ? { pinnedVersion: "2.0.0" } : null,
+      );
+      return Promise.resolve({
+        data: { providers: [{ packId: "claude", managedVersions: available }] },
+      });
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    expect(
+      mocks.removeMutateAsync.mock.calls.map(([request]) => request.version),
+    ).toEqual(["1.0.0"]);
+  });
+
+  it("does not dispatch after the host changes during the first list read", async () => {
+    const user = userEvent.setup();
+    const view = renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await chooseTwo(user);
+    const held = Promise.withResolvers<{
+      readonly providers: readonly {
+        readonly packId: string;
+        readonly managedVersions: ProviderManagedVersions;
+      }[];
+    }>();
+    mocks.listRefetch.mockReturnValueOnce(
+      held.promise.then((data) => ({ data })),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    await waitFor(() =>
+      expect(
+        view.queryClient.getQueryState(providersListQueryKey("host-1"))
+          ?.fetchStatus,
+      ).toBe("fetching"),
+    );
+    mocks.readiness = { ...mocks.readiness, hostId: "host-2" };
+    await act(async () => {
+      held.resolve({
+        providers: [
+          {
+            packId: "claude",
+            managedVersions: managed(twoOldAndCurrent, null),
+          },
+        ],
+      });
+      await held.promise;
+    });
+    expect(mocks.removeMutateAsync).not.toHaveBeenCalled();
+  });
+
+  it("does not issue the next request after connection loss", async () => {
+    const user = userEvent.setup();
+    renderBulk({
+      packId: "claude",
+      available: twoOldAndCurrent,
+      platform: "darwin",
+      ...emptyBulkOptions,
+    });
+    await chooseTwo(user);
+    mocks.removeMutateAsync.mockImplementation(() => {
+      mocks.readiness = {
+        hostId: "host-1",
+        requestContextUserId: "test",
+        canExecute: false,
+        isReady: false,
+        hasRpcEndpoint: false,
+      };
+      return Promise.resolve<ProvidersRemovePackVersionResponse>({
+        result: { ok: true },
+      });
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Delete 2 versions?" }),
+    );
+    expect(mocks.removeMutateAsync).toHaveBeenCalledTimes(1);
   });
 });

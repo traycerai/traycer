@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { settle } from "./support/chat-scroll-oracle";
+import { settle, transcriptMounted } from "./support/chat-scroll-oracle";
 import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures";
 
 /**
@@ -45,7 +45,6 @@ interface ScrollWrite {
 }
 
 interface Saved {
-  readonly mode: string;
   readonly anchorMessageId: string | null;
   readonly offset: number;
 }
@@ -69,7 +68,8 @@ interface HideShowReadings {
 
 async function open(page: Page): Promise<void> {
   await page.goto(fixture("chat-scroll-model"));
-  await nextFrames(page, 30);
+  await transcriptMounted(page);
+  await settle(page, 12);
   const box = await page
     .locator('[data-testid="chat-messages-scroll"]')
     .boundingBox();
@@ -83,7 +83,6 @@ const savedOf = (page: Page): Promise<Saved | null> =>
     return saved === null
       ? null
       : {
-          mode: saved.mode,
           anchorMessageId: saved.anchorMessageId,
           offset: saved.offset,
         };

@@ -9,6 +9,9 @@
     "default": ["{projectRoot}/**/*"]
   },
   "targets": {
+    "test": {
+      "cache": false
+    },
     "compile": {
       "inputs": ["{projectRoot}/**/*", "^production", "sharedGlobals"]
     },

@@ -71,9 +71,7 @@ const BLOCKER = "blocker";
 const SECOND_BLOCKER = "second-blocker";
 const REFUSED_TOAST = "Couldn't create artifact.";
 
-interface Created {
-  readonly artifactId: string;
-}
+type Created = ResponseOfMethod<HostRpcRegistry, "epic.createArtifact">;
 
 type Outcome =
   | { readonly status: "created"; readonly response: Created }
@@ -236,7 +234,10 @@ function openHost(script: HostScript): LocalHost {
         const first = key === null ? undefined : answers.get(key);
         if (first !== undefined) return first;
         applied += 1;
-        const created = { artifactId: `artifact-${String(applied)}` };
+        const created = {
+          artifactId: `artifact-${String(applied)}`,
+          committedSeq: null,
+        };
         const held = applied === 1 ? script.firstAnswer : script.laterAnswers;
         const answer = held === null ? created : held.then(() => created);
         if (key !== null) answers.set(key, answer);
@@ -446,7 +447,7 @@ function pinQueued(lane: FakeEpicIndexLane): boolean {
 function expectSentOnce(rig: Rig, outcome: Outcome): void {
   expect(outcome).toEqual({
     status: "created",
-    response: { artifactId: "artifact-1" },
+    response: { artifactId: "artifact-1", committedSeq: null },
   });
   expect(rig.host.arrivals.map((arrival) => arrival.method)).toEqual([
     "epic.createArtifact",
@@ -470,7 +471,7 @@ function expectRefused(outcome: Outcome): void {
 function expectSentAfterBlocker(rig: Rig, outcome: Outcome): void {
   expect(outcome).toEqual({
     status: "created",
-    response: { artifactId: "artifact-2" },
+    response: { artifactId: "artifact-2", committedSeq: null },
   });
   expect(rig.host.arrivals).toHaveLength(2);
   expect(keysOf(rig)[1]).not.toBeNull();
@@ -877,7 +878,7 @@ describe("a create on a paged task whose first answer is lost", () => {
 
     expect(outcome).toEqual({
       status: "created",
-      response: { artifactId: "artifact-1" },
+      response: { artifactId: "artifact-1", committedSeq: null },
     });
     expect(rig.host.arrivals).toHaveLength(2);
     const [first, second] = keysOf(rig);
@@ -949,7 +950,7 @@ function openPoolWire(
     socket.sendResponse(streamId, {
       requestId: json.requestId,
       method: json.method,
-      result: { artifactId: "artifact-1" },
+      result: { artifactId: "artifact-1", committedSeq: null },
       error: null,
     });
   };
@@ -1016,7 +1017,7 @@ describe("a create on a real pool session", () => {
 
     expect(await settled(outcome)).toEqual({
       status: "created",
-      response: { artifactId: "artifact-1" },
+      response: { artifactId: "artifact-1", committedSeq: null },
     });
     expect(wire.received).toHaveLength(1);
     expect(toastMocks.error).not.toHaveBeenCalled();
@@ -1079,7 +1080,7 @@ describe("two presses with the same variables object", () => {
       expectRefused(firstOutcome);
       expect(secondOutcome).toEqual({
         status: "created",
-        response: { artifactId: "artifact-2" },
+        response: { artifactId: "artifact-2", committedSeq: null },
       });
       // The blocker, then the second press alone.
       expect(rig.host.arrivals).toHaveLength(2);
@@ -1112,7 +1113,7 @@ describe("two presses with the same variables object", () => {
       expectRefused(firstOutcome);
       expect(secondOutcome).toEqual({
         status: "created",
-        response: { artifactId: "artifact-1" },
+        response: { artifactId: "artifact-1", committedSeq: null },
       });
     },
   );

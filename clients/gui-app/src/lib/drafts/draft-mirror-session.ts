@@ -36,6 +36,7 @@ import {
   currentDraftOwner,
   subscribeDraftOwnerLifetime,
 } from "@/lib/persist/draft-owner";
+import { storageIsFull } from "@/lib/persist/setting-storage";
 import {
   afterPhoneDraftSave,
   observePhoneDraftCommits,
@@ -46,13 +47,21 @@ import {
   writePressEnded,
   type WritePress,
 } from "@/hooks/use-write-press";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  hostDispatchIsCurrent,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import {
   draftMirrorWriteIsCurrent,
   draftMirrorWriteIsOpen,
   draftMirrorWriteSignal,
 } from "./draft-mirror-write-lifetime";
+import {
+  HostRequestAbortedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
+import { wasRequestNotSent } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import type { IStreamSession } from "@traycer-clients/shared/host-transport/i-stream-session";
 import type { TimerHandle } from "@traycer-clients/shared/host-transport/timer-handle";
@@ -70,6 +79,7 @@ import {
   type DraftsUpsertResponse,
 } from "@traycer/protocol/host";
 import { appLogger, describeLogError } from "@/lib/logger";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   isDraftDeleteAbsent,
   isDraftsCapabilityMissing,
@@ -95,8 +105,52 @@ import {
 } from "./draft-place";
 import {
   DEFAULT_DRAFT_MIRROR_TIMING,
+  GONE_AUTHOR_WAIT_MS,
   type DraftMirrorTiming,
 } from "./draft-mirror-timing";
+import {
+  authorIsGone,
+  inSendTurn,
+  seenAsAuthor,
+  stillSeenAsAuthor,
+} from "@/lib/persist/draft-author";
+import { joinedDraftTexts } from "./joined-draft-texts";
+import { blobHashesFromContent } from "./draft-write-codec";
+
+/** A write as it is about to be sent. */
+interface OutgoingDraft {
+  readonly prepared: DraftWrite;
+  /** What a gone page's text became beside the computer's newer one. */
+  readonly joined: { held: DraftDocument; content: JsonContent } | null;
+  /** The version a gone page's text goes on top of: sent only while newest. */
+  readonly onTopOf: number | null;
+  readonly checkedStoreId: string | null;
+}
+
+type ComposerWrite = Extract<DraftWrite, { kind: "chat-composer" }>;
+
+/** `prepared` as it is sent: with the computer's text, on the computer's version. */
+function joinedWrite(
+  prepared: ComposerWrite,
+  { held, content }: NonNullable<OutgoingDraft["joined"]>,
+): ComposerWrite {
+  return {
+    ...prepared,
+    revision: held.revision,
+    portable: {
+      ...prepared.portable,
+      content,
+      selection: null,
+      blobHashes: [...blobHashesFromContent(content)],
+    },
+  };
+}
+
+/** The transport says that the request which ended in `error` did not leave. */
+function wasNeverSent(error: unknown): boolean {
+  if (error instanceof HostRequestAbortedError) return !error.mayHaveDispatched;
+  return error instanceof HostRpcError && wasRequestNotSent(error);
+}
 
 export interface DraftDirtyWrite {
   readonly write: DraftWrite;
@@ -210,6 +264,10 @@ interface ListingGuards {
 
 export interface DraftMirrorSink {
   rememberOwnComposer?(sync: DraftSync): void;
+  /** The unsaved edit of `draftId` was made on `content`. */
+  composerEditGoesOnFrom?(draftId: string, content: JsonContent): void;
+  /** `ownerHostId` took a save of this start-page draft and answered as its owner. */
+  rememberOwnLanding?(draftId: string, ownerHostId: string): void;
   reconcileComposer?(
     draftId: string,
     document: DraftDocument | null,
@@ -221,7 +279,6 @@ export interface DraftMirrorSink {
     },
   ): Promise<void | "rejected">;
   heldDraftIds(): ReadonlySet<string>;
-  /** The drafts held for `hostId`. */
   heldDraftsForHost(hostId: string): readonly HeldMirroredDraft[];
   /** Counts a held draft from the revision of another place. */
   renumber(draftId: string, renumbering: DraftRenumbering): void;
@@ -231,6 +288,12 @@ export interface DraftMirrorSink {
    */
   copySpentDraft(draftId: string): string | null;
   isDirty(draftId: string): boolean;
+  /** Reads a saved row that has newer text than this window, and says so. */
+  catchUpWithStored?(draftId: string): boolean;
+  /** The other page that typed the draft's text, `null` when none did. */
+  authorElsewhere?(
+    draftId: string,
+  ): { readonly author: string | undefined } | null;
   shareComposerEdits?(draftId: string): boolean;
   isDeletePending(draftId: string): boolean;
   pendingDeletesForHost(hostId: string): readonly PendingHostDelete[];
@@ -351,6 +414,9 @@ export interface DraftsStreamSubscribe {
   ): IStreamSession;
 }
 
+/** One failed save can be a passing fault, and is tried again a second later. */
+const FAILING_AFTER_SAVES = 2;
+
 /** `numberedBy` names the cloud when the drafts for `hostId` are kept there. */
 export interface DraftMirrorSessionOptions extends DraftNumbering {
   readonly hostId: string;
@@ -361,6 +427,8 @@ export interface DraftMirrorSessionOptions extends DraftNumbering {
   readonly now: (() => number) | undefined;
   readonly onListed?: () => void;
   readonly onStopped?: () => void;
+  /** {@link DraftMirrorSession.failsToSave} is true of another draft. */
+  readonly onSaveFailing?: () => void;
   /** The authenticated account this session was opened for, when known. */
   readonly sessionOwner?: string | null;
 }
@@ -552,6 +620,11 @@ export class DraftMirrorSession {
   private readonly savedHere = new Map<string, number>();
   /** The revision the stream last named for a draft while it had unsaved edits. */
   private readonly seenWhileUnsaved = new Map<string, number>();
+  /** Since when a gone page's text has been the same here. */
+  private readonly standsStill = new Map<
+    string,
+    { readonly generation: number; readonly since: number }
+  >();
   // A revision alone never authorizes writing over a document we haven't shown.
   private readonly waitingComposers = new Map<
     string,
@@ -565,7 +638,10 @@ export class DraftMirrorSession {
     string,
     {
       readonly generation: number;
-      readonly write: Extract<DraftWrite, { kind: "chat-composer" }>;
+      /** As it was sent: a join has the computer's text in it. */
+      readonly write: ComposerWrite;
+      /** The box's own text in that join. */
+      readonly joinedFrom: JsonContent | null;
     }
   >();
 
@@ -611,6 +687,9 @@ export class DraftMirrorSession {
   private stopped = false;
   private readonly onListed: (() => void) | undefined;
   private readonly onStopped: (() => void) | undefined;
+  private readonly onSaveFailing: (() => void) | undefined;
+  /** By draft, its saves that failed since the last one that did not. */
+  private readonly failedSaves = new Map<string, number>();
   /** Ids saved or deleted since the running cloud listing began. */
   private touchedSinceListing: Set<string> | null = null;
   /** Targets reported gone since the running cloud listing began. */
@@ -657,6 +736,7 @@ export class DraftMirrorSession {
     this.now = options.now ?? Date.now;
     this.onListed = options.onListed;
     this.onStopped = options.onStopped;
+    this.onSaveFailing = options.onSaveFailing;
     this.explicitSessionOwner = options.sessionOwner;
     this.sessionOwner =
       this.explicitSessionOwner !== undefined
@@ -734,6 +814,20 @@ export class DraftMirrorSession {
     return this.stopped;
   }
 
+  /** The host is reached, and still does not take what is typed in `draftId`. */
+  failsToSave(draftId: string): boolean {
+    return (
+      this.stopped ||
+      (this.failedSaves.get(draftId) ?? 0) >= FAILING_AFTER_SAVES
+    );
+  }
+
+  private noteFailedSave(draftId: string): void {
+    const failures = (this.failedSaves.get(draftId) ?? 0) + 1;
+    this.failedSaves.set(draftId, failures);
+    if (failures === FAILING_AFTER_SAVES) this.onSaveFailing?.();
+  }
+
   private markStopped(): void {
     if (this.stopped) return;
     this.stopped = true;
@@ -804,9 +898,8 @@ export class DraftMirrorSession {
       this.clearTimer(draftId);
     }
     await this.upsertDirty(ids, signal);
-    // Host treats `draftIds: []` as "publish every dirty draft". Never send
-    // that sentinel from a client with nothing pending (the host half is being
-    // made a no-op too; both sides stay defensive).
+    // Never send an empty list. Older hosts may interpret it as a request
+    // to publish every dirty draft. The current host ignores it.
     if (!draftMirrorWriteIsCurrent(signal) || ids.length === 0) return;
     // Asked after the save: a draft can be sent while its images upload.
     const saved = ids.filter(
@@ -1290,14 +1383,10 @@ export class DraftMirrorSession {
     // `forgetBlobUnsupportedHost` is the whole blob-side reset (confirmations,
     // the withholds-the-methods flag, and the per-hash unbridgeable formats),
     // and the cloud-payload memo is its sibling for the read this host pipes.
-    // Acquisition already calls both on exactly this reasoning - "a new session
-    // is a new host connection, and a host that upgraded mid-lifetime must not
-    // stay short-circuited" - and this is the path acquisition does not cover:
-    // the reconnect handler re-lists without re-acquiring, which is both when a
-    // restarted host has silently LOST its blob store and when it has come back
-    // on a build that GAINED the methods. Being wrong here costs one refused
-    // RPC per reconnect; not clearing costs a draft whose images can never be
-    // fetched until the tile hierarchy unmounts.
+    // Reconnect re-lists without re-acquiring. A restarted host can lose its
+    // blob store or gain methods after an upgrade. Recheck host-backed
+    // drafts even if another RPC may be refused, or image reads can stay
+    // blocked until unmount.
     if (!this.keptInCloud()) {
       forgetBlobUnsupportedHost(this.hostId);
       forgetCloudDraftPayloadUnsupportedHost(this.hostId);
@@ -1376,6 +1465,7 @@ export class DraftMirrorSession {
     this.unavailableComposers.clear();
     this.held.clear();
     this.savedHere.clear();
+    this.standsStill.clear();
     this.savesDuringComputerList?.clear();
     this.seenWhileUnsaved.clear();
     this.waitingComposers.clear();
@@ -1442,14 +1532,8 @@ export class DraftMirrorSession {
     signal: AbortSignal,
   ): Promise<void> {
     // The ACCOUNT this bootstrap belongs to, captured before the first await.
-    //
-    // Closing is how a sign-out or a user switch is SUPPOSED to reach this
-    // session, and it does - eventually. The teardown is asynchronous, so
-    // between the switch and the close this session is still open, still on its
-    // original generation, and still applying rows: account A's drafts land in
-    // account B's window with every existing guard answering "yes, carry on".
-    // Neither `closed` nor the generation can see that, because the thing that
-    // moved is neither.
+    // Sign-out teardown is asynchronous. Check the owner to keep drafts out
+    // of another account’s window before `closed` or the generation changes.
     const bootOwner = this.sessionOwner;
     // A sibling can Clear without changing the signed-in account. Keep the
     // original grant through list, blob reads, installation and acknowledgement.
@@ -1504,12 +1588,9 @@ export class DraftMirrorSession {
     ) {
       return;
     }
-    // AWAITING the loop is itself a suspension point, whatever the loop did.
-    // Its own guard fires after each row's apply, so it cannot answer for the
-    // hop this `await` opens on the way out - and that hop is the whole story
-    // when the loop had nothing to await: an empty listing, or one whose rows
-    // are all dirty, still yields here, and a close landing in that window
-    // reached the tombstones and the absence sweep below.
+    // Awaiting the loop yields even for empty or all-dirty listings. Check
+    // again before tombstones and the absence sweep in case the session closed
+    // after the last row guard.
     if (!stillCurrent()) return;
     const holding = this.sink.heldDraftIds();
     this.applyListedTombstones(
@@ -2298,6 +2379,95 @@ export class DraftMirrorSession {
     return pending.promise;
   }
 
+  /** What another browser tab's sending or typing means for this send. */
+  private async overtakenByAnotherTab(
+    entry: CollectedWrite,
+  ): Promise<"send" | "refresh" | null> {
+    const { draftId, kind } = entry.write;
+    if (this.anotherTabMovedOn(draftId)) return null;
+    // Or it heard of it meanwhile, which saves nothing here.
+    if (!isWebApp() || kind !== "chat-composer") return "send";
+    const now = await this.collectedNow(draftId);
+    if (now?.generation === entry.generation) return "send";
+    entry.changed.add(draftId);
+    return "refresh";
+  }
+
+  /** True when this send is not this browser tab's to make now. */
+  private anotherTabMovedOn(draftId: string): boolean {
+    // Another browser tab can have sent a newer version while this one waited.
+    if (isWebApp() && !this.sink.isDirty(draftId)) return true;
+    // Or this one has not heard of it yet. Nobody else may be left to send it.
+    if (this.sink.catchUpWithStored?.(draftId) !== true) return false;
+    this.noteDirty(draftId);
+    return true;
+  }
+
+  /**
+   * Whether `entry` stays here for now, because another page typed it. While
+   * that page is there it sends its text itself: this tab can hold an old copy
+   * of it, and a computer keeps the last save it gets.
+   */
+  private async leftToItsAuthor({
+    write,
+    generation,
+  }: CollectedWrite): Promise<boolean> {
+    if (!isWebApp() || write.kind !== "chat-composer") return false;
+    const { draftId } = write;
+    const elsewhere = this.sink.authorElsewhere?.(draftId) ?? null;
+    const noteDirty = (): void => {
+      this.noteDirty(draftId);
+    };
+    if (elsewhere === null) {
+      if (await seenAsAuthor()) return false;
+      noteDirty();
+      return true;
+    }
+    if (!(await authorIsGone(elsewhere.author, draftId, noteDirty)))
+      return true;
+    const seen = this.standsStill.get(draftId);
+    const now = this.now();
+    const since = seen?.generation === generation ? seen.since : now;
+    this.standsStill.set(draftId, { generation, since });
+    const wait = since + GONE_AUTHOR_WAIT_MS - now;
+    if (wait <= 0) return false;
+    this.sendAfter(draftId, Math.min(wait, GONE_AUTHOR_WAIT_MS));
+    return true;
+  }
+
+  /**
+   * What the computer holds, and the text it is to have, when a gone page typed
+   * `write`. No join when it still has what that was typed on top of, or nothing:
+   * the text can go as it is. Asked in this tab's turn to send, and by revision
+   * alone, as two devices do not share a clock.
+   */
+  private async joinedWithComputers(
+    write: DraftWrite,
+  ): Promise<Pick<OutgoingDraft, "joined" | "onTopOf">> {
+    const { draftId } = write;
+    const asItIs = { joined: null, onTopOf: null };
+    if (
+      !isWebApp() ||
+      write.kind !== "chat-composer" ||
+      (this.sink.authorElsewhere?.(draftId) ?? null) === null
+    )
+      return asItIs;
+    const { drafts } = await this.rpc.list(new Set([draftId]));
+    const held = drafts.find((draft) => draft.draftId === draftId);
+    if (held?.kind !== "chat-composer") return asItIs;
+    const theirs = held.portable.content;
+    const mine = write.portable.content;
+    if (sameDraftHostContent(theirs, mine))
+      return { joined: { held, content: theirs }, onTopOf: null };
+    if (held.revision === write.revision)
+      return { joined: null, onTopOf: held.revision };
+    this.seenWhileUnsaved.set(draftId, held.revision);
+    return {
+      joined: { held, content: joinedDraftTexts(theirs, mine) },
+      onTopOf: null,
+    };
+  }
+
   /** The first edit of an open chat may predate the stream catching up. */
   private async checkComposer(
     draftId: string,
@@ -2354,6 +2524,11 @@ export class DraftMirrorSession {
         this.sink.rememberOwnComposer &&
         current()
       ) {
+        if (attempt.joinedFrom !== null) {
+          // What was typed since goes on from the box's part of the join.
+          this.sink.composerEditGoesOnFrom?.(draftId, attempt.joinedFrom);
+          return false;
+        }
         this.sink.rememberOwnComposer({
           draftId,
           savedContent: waiting.portable.content,
@@ -2758,19 +2933,66 @@ export class DraftMirrorSession {
       entry.write,
       signal,
     );
+    const send = () =>
+      this.dispatchUpsert(entry, prepared, signal, checkedStoreId);
+    if (!isWebApp() || entry.write.kind !== "chat-composer") return send();
+    const sent = await inSendTurn(draftId, send);
+    if (sent !== "no turn") return sent;
+    if (this.typedHere(entry.write)) return send();
+    this.scheduleRetry(draftId);
+    return null;
+  }
+
+  /** Whether this page typed the text of a chat's box. */
+  private typedHere({ draftId, kind }: DraftWrite): boolean {
+    return (
+      isWebApp() &&
+      kind === "chat-composer" &&
+      (this.sink.authorElsewhere?.(draftId) ?? null) === null
+    );
+  }
+
+  private canDispatchUpsert(
+    entry: CollectedWrite,
+    signal: AbortSignal,
+  ): boolean {
+    const { draftId } = entry.write;
     // Blob preparation is asynchronous. Submission can fence the row while
     // this write is waiting there, so gate again at actual RPC dispatch.
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
-      return null;
+      return false;
     if (
       entry.landingSubmitting?.() ||
       pendingPhoneDraftWrite(draftId) !== null
     ) {
       this.scheduleRetry(draftId);
-      return null;
+      return false;
     }
 
+    return true;
+  }
+
+  /** A tab that waited for its turn sends the text it has by then. */
+  private async dispatchUpsert(
+    entry: CollectedWrite,
+    prepared: DraftWrite,
+    signal: AbortSignal,
+    checkedStoreId: string | null,
+  ) {
+    const draftId = entry.write.draftId;
+    if (!this.isCurrentWrite(signal)) return null;
+    // The browser can have put this page to sleep since it was collected. By
+    // now another page may have sent this text, and gone on from it.
+    if (this.typedHere(entry.write) && !(await stillSeenAsAuthor())) {
+      this.noteDirty(draftId);
+      return null;
+    }
+    const asked = await this.joinedWithComputers(entry.write);
+    const { joined } = asked;
+    if (!this.canDispatchUpsert(entry, signal)) return null;
     if (entry.changed.has(draftId)) return "refresh";
+    const overtaken = await this.overtakenByAnotherTab(entry);
+    if (overtaken !== "send") return overtaken;
     // A computer keeps the last save it gets, and another device may have saved
     // since this one was collected. The chat may also have opened since, so the
     // draft is collected again.
@@ -2783,28 +3005,27 @@ export class DraftMirrorSession {
         entry.changed.add(draftId);
         return "refresh";
       }
-      const waiting = this.composerSaveBlocked(entry, signal);
-      if (waiting) {
-        await waiting;
-        return null;
-      }
+      const waiting =
+        joined === null
+          ? this.composerSaveBlocked(entry, signal)
+          : this.joinIsBehind(joined.held);
+      if (waiting) return waiting.then(() => null);
     }
     if (checkedStoreId && checkedStoreId !== this.listedStoreId) {
       this.noteDirty(draftId);
       return null;
     }
-    return this.saveOnce(entry, prepared, signal, checkedStoreId);
+    return this.saveOnce(entry, { prepared, ...asked, checkedStoreId }, signal);
   }
 
   private async saveOnce(
     entry: CollectedWrite,
-    prepared: DraftWrite,
+    outgoing: OutgoingDraft,
     signal: AbortSignal,
-    checkedStoreId: string | null,
   ) {
-    const { draftId } = prepared;
+    const { draftId } = outgoing.prepared;
     const claim = entry.claimComposerSave?.(
-      prepared.revision,
+      outgoing.prepared.revision,
       this.keptInCloud(),
     );
     if (claim === "stale") return null;
@@ -2816,12 +3037,7 @@ export class DraftMirrorSession {
     const store = this.listedStoreId;
     let accepted: number | null = null;
     try {
-      const response = await this.savePrepared(
-        entry,
-        prepared,
-        signal,
-        checkedStoreId,
-      );
+      const response = await this.savePrepared(entry, outgoing, signal);
       const saved = response.draft;
       if (
         claim &&
@@ -2844,10 +3060,10 @@ export class DraftMirrorSession {
 
   private async savePrepared(
     entry: CollectedWrite,
-    prepared: DraftWrite,
+    outgoing: OutgoingDraft,
     signal: AbortSignal,
-    checkedStoreId: string | null,
-  ): Promise<DraftsUpsertResponse> {
+  ): Promise<DraftsUpsertResponse & { readonly joined: boolean }> {
+    const { prepared } = outgoing;
     const { draftId } = prepared;
     const storeId = this.listedStoreId;
     const attempt =
@@ -2861,11 +3077,10 @@ export class DraftMirrorSession {
           })
         : undefined;
     try {
-      const response = await this.rpc.upsert(
-        prepared,
+      const response = await this.sendJoined(
+        outgoing,
         signal,
         entry.supersedesRevision ?? null,
-        checkedStoreId,
       );
       if (storeId === this.listedStoreId)
         this.unansweredComposers.delete(draftId);
@@ -2874,20 +3089,36 @@ export class DraftMirrorSession {
       const refusal = draftSaveRefusal(error, this.keptInCloud());
       if (attempt && refusal && refusal.kind !== "unavailable")
         rejectLandingSave(draftId, this.hostId, attempt);
-      if (
-        prepared.kind === "chat-composer" &&
-        (checkedStoreId !== null || this.keptInCloud()) &&
-        storeId === this.listedStoreId &&
-        this.isCurrentWrite(signal) &&
-        !this.writeIsRetired(draftId) &&
-        refusal === null
-      ) {
-        this.unansweredComposers.set(draftId, {
-          write: prepared,
-          generation: entry.generation,
-        });
-      }
+      if (refusal === null && !wasNeverSent(error))
+        this.rememberUnansweredComposer(
+          outgoing,
+          storeId,
+          signal,
+          entry.generation,
+        );
       throw error;
+    }
+  }
+
+  private rememberUnansweredComposer(
+    { prepared, checkedStoreId, joined }: OutgoingDraft,
+    storeId: string | null,
+    signal: AbortSignal,
+    generation: number,
+  ): void {
+    const { draftId } = prepared;
+    if (
+      prepared.kind === "chat-composer" &&
+      (joined !== null || checkedStoreId !== null || this.keptInCloud()) &&
+      storeId === this.listedStoreId &&
+      this.isCurrentWrite(signal) &&
+      !this.writeIsRetired(draftId)
+    ) {
+      this.unansweredComposers.set(draftId, {
+        write: joined === null ? prepared : joinedWrite(prepared, joined),
+        joinedFrom: joined === null ? null : prepared.portable.content,
+        generation,
+      });
     }
   }
 
@@ -2910,11 +3141,89 @@ export class DraftMirrorSession {
         this.revisionOfHeld(draftId) > basedOn) ||
       (this.seenWhileUnsaved.get(draftId) ?? 0) > basedOn
     ) {
-      this.checkedComposers.delete(draftId);
-      this.scheduleRetry(draftId);
+      // Asks the computer for that version: its news may never come.
+      this.retryComposerRead(draftId);
       return Promise.resolve();
     }
     return null;
+  }
+
+  /**
+   * Another device saved after the computer was asked what to join with. The
+   * next try asks again: it waits longer each time, and goes through as soon as
+   * nobody saves during the one question.
+   */
+  private joinIsBehind({
+    draftId,
+    revision,
+  }: DraftDocument): Promise<void> | null {
+    if (this.newestHeard(draftId) <= revision) return null;
+    this.scheduleRetry(draftId);
+    return Promise.resolve();
+  }
+
+  private newestHeard(draftId: string): number {
+    return Math.max(
+      this.revisionOfHeld(draftId),
+      this.waitingComposers.get(draftId)?.revision ?? 0,
+      this.seenWhileUnsaved.get(draftId) ?? 0,
+    );
+  }
+
+  /**
+   * `signal`, for a save made on `revision`. It can wait behind others on the
+   * connection, so it is asked again as it leaves; one that is refused was not
+   * sent, and is tried again.
+   */
+  private whileNewest(
+    draftId: string,
+    revision: number,
+    signal: AbortSignal,
+  ): AbortSignal {
+    return guardHostDispatch(
+      AbortSignal.any([signal]),
+      () =>
+        hostDispatchIsCurrent(signal) && this.newestHeard(draftId) <= revision,
+    );
+  }
+
+  private async sendJoined(
+    { prepared, joined, onTopOf, checkedStoreId }: OutgoingDraft,
+    signal: AbortSignal,
+    supersedes: number | null,
+  ) {
+    if (joined === null || prepared.kind !== "chat-composer") {
+      const saved = await this.rpc.upsert(
+        prepared,
+        onTopOf === null
+          ? signal
+          : this.whileNewest(prepared.draftId, onTopOf, signal),
+        supersedes,
+        checkedStoreId,
+      );
+      return { ...saved, joined: false };
+    }
+    const { held, content } = joined;
+    if (
+      held.kind === "chat-composer" &&
+      sameDraftHostContent(held.portable.content, content)
+    )
+      return { draft: held, joined: true };
+    const write = joinedWrite(prepared, joined);
+    const saved = await this.rpc.upsert(
+      write,
+      this.whileNewest(write.draftId, held.revision, signal),
+      supersedes,
+      checkedStoreId,
+    );
+    return { ...saved, joined: true };
+  }
+
+  private async collectedNow(
+    draftId: string,
+  ): Promise<DraftDirtyWrite | undefined> {
+    const writes = await this.sink.collectDirtyWrites(this.hostId);
+    return writes.find(({ write }) => write.draftId === draftId);
   }
 
   private async latestWrite(
@@ -2934,8 +3243,7 @@ export class DraftMirrorSession {
     if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId))
       return null;
     changed.delete(draftId);
-    const writes = await this.sink.collectDirtyWrites(this.hostId);
-    const latest = writes.find((item) => item.write.draftId === draftId);
+    const latest = await this.collectedNow(draftId);
     return latest === undefined ? null : { ...latest, changed };
   }
 
@@ -2947,7 +3255,7 @@ export class DraftMirrorSession {
     // Bound immediate recollection. Continued typing uses the normal debounce.
     for (let attempt = 0; attempt < 2; attempt++) {
       const ready = await this.latestWrite(entry, signal);
-      if (ready === null) return null;
+      if (ready === null || (await this.leftToItsAuthor(ready))) return null;
       sending(ready);
       const response = await this.prepareAndSend(ready, signal);
       if (response === "refresh") continue;
@@ -2960,8 +3268,7 @@ export class DraftMirrorSession {
   private async sameCommittedEdit(ready: CollectedWrite): Promise<boolean> {
     const { draftId } = ready.write;
     ready.changed.delete(draftId);
-    const writes = await this.sink.collectDirtyWrites(this.hostId);
-    const live = writes.find((entry) => entry.write.draftId === draftId);
+    const live = await this.collectedNow(draftId);
     if (
       !live ||
       ready.changed.has(draftId) ||
@@ -2995,13 +3302,17 @@ export class DraftMirrorSession {
         latest = ready;
       });
       if (sent === null || !this.isCurrentWrite(signal)) return;
-      await this.acceptUpsert(sent.ready, sent.response, signal, storeId);
+      this.failedSaves.delete(draftId);
+      if (sent.response.joined)
+        await this.takeJoined(sent.ready, sent.response.draft, signal, storeId);
+      else await this.acceptUpsert(sent.ready, sent.response, signal, storeId);
     } catch (error: unknown) {
       if (!draftMirrorWriteIsCurrent(signal)) return;
       if (isDraftsCapabilityMissing(error)) {
         this.markUnsupported();
         return;
       }
+      this.noteFailedSave(draftId);
       const refusal = draftSaveRefusal(error, this.keptInCloud());
       if (refusal !== null) {
         if (storeId !== this.listedStoreId) {
@@ -3055,6 +3366,12 @@ export class DraftMirrorSession {
     if (live.composerGeneration) this.keepComposer(stored);
     if (this.waitsForOpening(live, stored.revision)) {
       this.clearTimer(draftId);
+      return;
+    }
+    // A gone page's text is put beside the newer one, not on top of it, so
+    // what it was typed on stays as it is.
+    if ((this.sink.authorElsewhere?.(draftId) ?? null) !== null) {
+      this.scheduleRetry(draftId);
       return;
     }
     if (
@@ -3241,6 +3558,37 @@ export class DraftMirrorSession {
     this.scheduleRetry(draftId);
   }
 
+  /**
+   * The computer has all of what a gone page typed, in `document`. The box owes
+   * nothing any more, and takes that text as it takes any later one.
+   */
+  private async takeJoined(
+    ready: CollectedWrite,
+    document: DraftDocument,
+    signal: AbortSignal,
+    storeId: string | null,
+  ): Promise<void> {
+    const { draftId, revision } = ready.write;
+    if (
+      storeId !== this.listedStoreId ||
+      (ready.changed.has(draftId) && !(await this.sameCommittedEdit(ready)))
+    ) {
+      this.noteDirty(draftId);
+      return;
+    }
+    if (!this.isCurrentWrite(signal) || this.writeIsRetired(draftId)) return;
+    this.rememberAcceptedSave(document);
+    this.sink.rememberSynced(
+      draftId,
+      revision,
+      ready.generation,
+      document.ownerHostId,
+    );
+    this.clearTimer(draftId);
+    if (this.sink.isDirty(draftId)) this.schedule(draftId);
+    else await this.applyStreamUpsert(document, this.snapshotSeq, signal);
+  }
+
   private rememberAcceptedSave(document: DraftDocument): void {
     this.rememberLanding(document);
     this.savedHere.set(document.draftId, document.revision);
@@ -3312,6 +3660,7 @@ export class DraftMirrorSession {
           (ready.composerGeneration?.() ?? 0) > ready.generation)
       )
         this.rememberUpsert(ready, response.draft, storeId);
+      this.countOwnTextFrom(ready.write, response.draft);
       this.noteDirty(draftId);
       return;
     }
@@ -3344,6 +3693,20 @@ export class DraftMirrorSession {
     }
   }
 
+  /**
+   * The person typed on during the save. What they have now is on top of the
+   * revision that save got, and says so if this page ends before the next one.
+   */
+  private countOwnTextFrom(write: DraftWrite, saved: DraftDocument): void {
+    if (this.typedHere(write))
+      this.sink.rememberSynced(
+        write.draftId,
+        saved.revision,
+        -1,
+        saved.ownerHostId,
+      );
+  }
+
   /** The save that waited was collected before `revision` was acknowledged. */
   private countWaitingSaveFrom(draftId: string, revision: number): void {
     const pending = this.sendChain.get(draftId);
@@ -3355,6 +3718,14 @@ export class DraftMirrorSession {
     };
   }
 
+  private answersAsOwner(document: DraftDocument, draftId: string): boolean {
+    return (
+      document.origin === "own" &&
+      document.ownerHostId === this.hostId &&
+      document.draftId === draftId
+    );
+  }
+
   private rememberUpsert(
     ready: CollectedWrite,
     document: DraftDocument,
@@ -3362,12 +3733,11 @@ export class DraftMirrorSession {
   ): void {
     const draftId = ready.write.draftId;
     const held = this.held.get(draftId);
+    const savedAsOwn = this.answersAsOwner(document, draftId);
 
     if (
       document.kind === "chat-composer" &&
-      document.origin === "own" &&
-      document.ownerHostId === this.hostId &&
-      document.draftId === draftId &&
+      savedAsOwn &&
       document.revision > 0 &&
       this.sink.rememberOwnComposer
     ) {
@@ -3384,13 +3754,16 @@ export class DraftMirrorSession {
         collectedGeneration: ready.generation,
       });
       if (matches && held.unlistedStoreId) this.onListed?.();
-    } else
+    } else {
       this.sink.rememberSynced(
         document.draftId,
         document.revision,
         ready.generation,
         document.ownerHostId,
       );
+      if (document.kind === "landing" && savedAsOwn)
+        this.sink.rememberOwnLanding?.(draftId, this.hostId);
+    }
   }
   private isCurrentWrite(signal: AbortSignal): boolean {
     return this.isOpenWrite(signal) && draftMirrorWriteIsCurrent(signal);
@@ -3457,7 +3830,13 @@ export class DraftMirrorSession {
   }
 
   private scheduleRetry(draftId: string): void {
-    if (this.closed || this.capabilityMissing) return;
+    const retries = this.pending.get(draftId)?.retryCount ?? 0;
+    const entry = this.sendAfter(draftId, this.retryWait(retries));
+    if (entry !== null) entry.retryCount += 1;
+  }
+
+  private sendAfter(draftId: string, wait: number): PendingFlush | null {
+    if (this.closed || this.capabilityMissing) return null;
     const now = this.now();
     const existing = this.pending.get(draftId);
     const entry: PendingFlush = existing ?? {
@@ -3467,14 +3846,13 @@ export class DraftMirrorSession {
       retryCount: 0,
     };
     if (existing === undefined) this.pending.set(draftId, entry);
-    entry.retryCount += 1;
     if (entry.timer !== null) clearTimeout(entry.timer);
-    const wait = this.retryWait(entry.retryCount - 1);
     const signal = draftMirrorWriteSignal();
     entry.timer = setTimeout(() => {
       entry.timer = null;
       void this.upsertDirty([draftId], signal);
     }, wait);
+    return entry;
   }
 
   private retryWait(earlierRetries: number): number {
@@ -3519,22 +3897,11 @@ export class DraftMirrorSession {
    *
    * Each apply awaits its own blob read, and this session can be closed - by a
    * sign-out, a user switch, or an ordinary release - inside any one of them.
-   * The loop used to simply carry on: the interrupted row was dropped by the
-   * apply's own guard and the NEXT row then captured whatever identity now held
-   * the window, installing one account's private draft under another. A guard
-   * inside the apply cannot see that, because by then it is a fresh call with a
-   * fresh capture.
-   *
-   * ONE check, immediately after the await, covers both halves - and it is
-   * placed there rather than at the top of the iteration on purpose. That
-   * await is the only one in this loop that resumes (a recorded failure only
-   * stops it), so between the end of one iteration and
-   * the start of the next nothing else can run; a check at the top of the body
-   * could never observe anything this one had not already observed, which makes
-   * it an inert guard that reads as load-bearing. Stopping here also stops the
-   * caller, which is the half that was missing: closing during the LAST row
-   * reached `rememberIncomingSynced`, the tombstones and the absence sweep,
-   * with the apply itself correctly abandoned.
+   * Check after each awaited `queueUpsert` so a closed session cannot apply
+   * private drafts to another account. Nothing yields between rows. A check
+   * only at the start of each row would miss closure during the last read.
+   * Stop the loop and its caller here. Both acknowledgements and the caller's
+   * tombstone and absence sweeps also check that the session is current.
    *
    * The loop waits for each row's reads, not its install, so the rows land
    * together rather than one install after another: the listing installs the
@@ -3605,9 +3972,11 @@ export class DraftMirrorSession {
               if (taken === false) row.uninstalled = "refused";
               return taken !== false;
             },
-            () => {
+            (error: unknown) => {
               row.uninstalled = "refused";
-              failure.first ??= installed;
+              // This browser has no room to keep the draft. The computer has
+              // it, and listing it again would find no more room.
+              if (!storageIsFull(error)) failure.first ??= installed;
               return false;
             },
           ),

@@ -124,12 +124,7 @@ describe("useRunnerReinstallTraycer", () => {
   it("refreshes install state after a converge that FAILED with the bytes already committed", async () => {
     // `installed-not-converged` says in as many words that the install
     // committed and only the post-commit service invariant failed. The
-    // mutation still rejects, so while these invalidations lived in
-    // `onSuccess` they never ran for it, and Settings went on reporting "Not
-    // installed" for a machine whose bytes had landed.
-    //
-    // Without the move to `onSettled`, the two assertions after the removal
-    // one below fail: the sentinel key would be the ONLY entry dropped.
+    // mutation still rejects, so refresh install state on settlement.
     const management = createManagement({
       kind: "installed-not-converged",
       message: "the service did not come up after the swap",
@@ -147,10 +142,7 @@ describe("useRunnerReinstallTraycer", () => {
       "the service did not come up after the swap",
     );
 
-    // The sentinel read: already `onSettled` before this change, asserted
-    // here as the POSITIVE CONTROL. If the mutation had not run its settle
-    // handler at all, this would fail too - which is what separates "the fix
-    // works" from "nothing invalidated anything".
+    // The removal-state invalidation proves the settle handler ran.
     await waitFor(() => {
       expect(invalidate).toHaveBeenCalledWith({
         queryKey: runnerQueryKeys.hostRemovalState(management),

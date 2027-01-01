@@ -46,10 +46,8 @@ import {
 /**
  * Reads the chat's open requests, its children's permissions included, where
  * they can be answered, and hands the dock's line their segment and the list
- * it opens (`OpenRequestsShownContext`). Mounted where the old bar was (the
- * composer's place) and in the question cards that stand there. It holds the
- * child sessions, tells a screen reader the count and closes an emptied list.
- * It draws nothing else itself.
+ * it opens (`OpenRequestsShownContext`). It holds child sessions, announces
+ * the count to screen readers and closes an emptied list.
  */
 export function OpenRequestsReader(): ReactNode {
   const slot = useContext(OpenRequestsShownContext);

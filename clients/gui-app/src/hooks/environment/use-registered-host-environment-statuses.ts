@@ -134,7 +134,7 @@ function useStatusQueryInputs(hosts: ReadonlyArray<StatusHost>) {
 }
 
 /**
- * Each host's status, and which hosts could not be read. Map entries are
+ * Each host's status, and which hosts' last read failed. Map entries are
  * `null` until a host answers, and for a host that cannot (`connectable`
  * false is never dialled).
  */
@@ -161,7 +161,14 @@ export function useRegisteredHostEnvironmentStatuses(
       hosts.forEach(({ hostId }, index) => {
         const result = results[index];
         statuses.set(hostId, result.data ?? null);
-        if (result.isLoadingError) failedHostIds.add(hostId);
+        // Asking again puts a read with no answer back to "pending". The host
+        // stays failed until it answers, so its row and the pick on it hold.
+        if (
+          result.isLoadingError ||
+          (result.isPending && result.errorUpdateCount > 0)
+        ) {
+          failedHostIds.add(hostId);
+        }
       });
       return { statuses, failedHostIds };
     },

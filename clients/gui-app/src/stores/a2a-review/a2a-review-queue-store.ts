@@ -148,10 +148,6 @@ export function assertA2aReviewOpeningCurrent(signal: AbortSignal): void {
   }
 }
 
-/**
- * Latches a refusal for the opening `signal` belongs to
- * (`A2aReviewQueueState.refuse`).
- */
 export function refuseA2aReviewOpening(
   signal: AbortSignal,
   reason: A2aReviewRefusal["reason"],

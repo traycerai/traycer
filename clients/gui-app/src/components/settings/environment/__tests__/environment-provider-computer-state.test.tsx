@@ -700,7 +700,6 @@ describe("a local sign-in on an environment's Providers page", () => {
     await screen.findByText("not signed in");
     requestLocalSignIn();
 
-    // The request is consumed, and opens nothing.
     await waitFor(() => {
       expect(useSettingsHostScopeStore.getState().providerRequest).toBeNull();
     });

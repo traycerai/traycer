@@ -1,14 +1,26 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  isHitAtCentre,
+  nextFrames,
+} from "./support/fixtures.ts";
 import { boxOf, groupOf } from "./support/courier-bubble-line.ts";
 
+async function openBeside(page: Page, url: string): Promise<void> {
+  await page.goto(`${url}&messageButtons=beside`);
+  await expectFixtureMessageButtonsPosition(page, "beside");
+}
+
 async function open(page: Page, width: number): Promise<void> {
-  await page.goto(
+  await openBeside(
+    page,
     `${fixture("courier-bubble-line-room")}?scene=widths&width=${String(width)}`,
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+
   await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
 }
 
@@ -66,6 +78,7 @@ test.describe("message actions at the right", () => {
           inset,
         };
       });
+      if (width < 1200) expect(gaps.inset).toBeGreaterThan(0);
       expect(
         Math.abs(gaps.bot - 48),
         `at ${String(width)}px, bot far-side gap`,
@@ -80,7 +93,8 @@ test.describe("message actions at the right", () => {
   test("the 390px group column keeps its 48px gap around a reply with next steps", async ({
     page,
   }) => {
-    await page.goto(
+    await openBeside(
+      page,
       `${fixture("courier-bubble-line-room")}?scene=widths&group=1&width=390`,
     );
     await page.waitForFunction(
@@ -88,6 +102,9 @@ test.describe("message actions at the right", () => {
     );
     const group = message(page, "Reply to teammate:");
     await expect(group.getByText("Review the changelog")).toBeVisible();
+    await expect(
+      group.getByRole("button", { name: "Message actions" }),
+    ).toBeAttached();
     const gap = await group.evaluate((element) => {
       const bubble = element.querySelector(
         "[data-courier-bubble], [data-courier-bubble-box]",
@@ -110,7 +127,8 @@ test.describe("message actions at the right", () => {
   test("a reply below an exchange line shows its actions by pointer", async ({
     page,
   }) => {
-    await page.goto(
+    await openBeside(
+      page,
       `${fixture("courier-bubble-line-room")}?scene=reply&width=390`,
     );
     await page.waitForFunction(
@@ -369,7 +387,8 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 820, height: 800 });
-    await page.goto(
+    await openBeside(
+      page,
       `${fixture("courier-old-chat-eye")}?history=new&long=1&w=760`,
     );
     await expect(page.getByTestId("chat-tile")).toBeVisible();
@@ -404,7 +423,8 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 820, height: 800 });
-    await page.goto(
+    await openBeside(
+      page,
       `${fixture("courier-old-chat-eye")}?history=new&long=1&w=760`,
     );
     await expect(page.getByTestId("chat-tile")).toBeVisible();
@@ -432,7 +452,8 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 820, height: 800 });
-    await page.goto(
+    await openBeside(
+      page,
       `${fixture("courier-old-chat-eye")}?history=new&long=1&thread=1&start=person&w=760`,
     );
     await expect(page.getByTestId("chat-tile")).toBeVisible();
@@ -671,7 +692,8 @@ test.describe("message actions at the right", () => {
       page,
     }) => {
       await page.setViewportSize({ width: Math.max(width, 820), height: 300 });
-      await page.goto(
+      await openBeside(
+        page,
         `${fixture("courier-old-chat-eye")}?history=new&uneven=120&w=${String(width)}`,
       );
       await expect(page.getByTestId("chat-tile")).toBeVisible();
@@ -680,55 +702,31 @@ test.describe("message actions at the right", () => {
       await scroller.evaluate((element) => {
         element.scrollTop = 0;
       });
+      // Held by its row's id: half a second after a scroll, the list puts the
+      // drawn rows in another order.
+      const group = message(
+        page,
+        "row:assistant:message-uneven-assistant-0-turn",
+      );
+      const bubble = group.locator("[data-courier-bubble-box]");
+      const line = group.getByTestId("courier-bubble-line");
       await expect
         .poll(() =>
-          page
-            .locator("[data-courier-bubble-box]")
-            .evaluateAll((bubbles) =>
-              Math.max(
-                ...bubbles.map(
-                  (bubble) => bubble.getBoundingClientRect().height,
-                ),
-              ),
-            ),
+          bubble.evaluate((element) => element.getBoundingClientRect().height),
         )
         .toBeGreaterThan(300);
-      const tall = page
-        .locator("[data-courier-bubble-box]")
-        .evaluateAll((bubbles) => {
-          if (bubbles.length === 0)
-            throw new Error("the fixture has no messages");
-          const candidate = bubbles
-            .map((bubble, index) => ({
-              index,
-              height: bubble.getBoundingClientRect().height,
-            }))
-            .sort((left, right) => right.height - left.height)[0];
-          if (candidate.height <= window.innerHeight) {
-            throw new Error("the fixture has no message taller than the view");
-          }
-          return candidate.index;
-        });
-      const bubble = page.locator("[data-courier-bubble-box]").nth(await tall);
-      const group = bubble.locator(
-        "xpath=ancestor::*[contains(@class, 'group/courier-bubble')][1]",
-      );
-      const line = group.getByTestId("courier-bubble-line");
       await bubble.scrollIntoViewIfNeeded();
       await bubble.hover();
-      await scroller.evaluate(
-        (scroll, bubbleIndex) => {
-          const message = document.querySelectorAll<HTMLElement>(
-            "[data-courier-bubble-box]",
-          )[bubbleIndex];
-
-          const frame = scroll.getBoundingClientRect();
-          const box = message.getBoundingClientRect();
-          scroll.scrollTop +=
-            box.top - frame.top + (box.height - scroll.clientHeight) / 2;
-        },
-        await tall,
-      );
+      await bubble.evaluate((element) => {
+        const scroll = element.closest<HTMLElement>(
+          "[data-testid='chat-messages-scroll']",
+        );
+        if (scroll === null) throw new Error("message list is missing");
+        const frame = scroll.getBoundingClientRect();
+        const box = element.getBoundingClientRect();
+        scroll.scrollTop +=
+          box.top - frame.top + (box.height - scroll.clientHeight) / 2;
+      });
       await expect(line).toBeVisible();
       const eye = page.getByRole("button", { name: "Detailed view" });
       const arrow = page.locator("[data-chat-scroll-pill]");
@@ -770,6 +768,7 @@ test.describe("message actions at the right", () => {
           tall: box(tall),
         };
       });
+      expect(geometry.line.left).toBeGreaterThanOrEqual(geometry.tall.right);
       expect(geometry.tall.top).toBeLessThan(geometry.frame.top);
       expect(geometry.tall.bottom).toBeGreaterThan(geometry.frame.bottom);
       expect(geometry.line.top).toBeGreaterThanOrEqual(geometry.frame.top);
@@ -803,7 +802,8 @@ test.describe("message actions at the right", () => {
   }) => {
     for (const width of [1200, 800]) {
       await page.setViewportSize({ width, height: 900 });
-      await page.goto(
+      await openBeside(
+        page,
         `${fixture("courier-old-chat-eye")}?history=new&long=1&ahead=20&activity=restored&distance=40&w=${String(width)}`,
       );
       await page.waitForFunction(() => window.__eyeProbe?.ready === true);
@@ -933,7 +933,8 @@ test.describe("message actions at the right", () => {
       page,
     }) => {
       await page.setViewportSize({ width: 1440, height: 900 });
-      await page.goto(
+      await openBeside(
+        page,
         `${fixture("courier-bubble-line-room")}?scene=widths&width=1400&font=16`,
       );
       await page.waitForFunction(
@@ -1173,7 +1174,10 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1000, height: 800 });
-    await page.goto(`${fixture("courier-turn-minimap")}?long=1&side=left`);
+    await openBeside(
+      page,
+      `${fixture("courier-turn-minimap")}?long=1&side=left`,
+    );
     await expect(page.getByTestId("chat-turn-minimap")).toBeVisible();
     const bubble = page.locator("[data-courier-bubble-box]").last();
     await bubble.hover();
@@ -1204,7 +1208,8 @@ test.describe("message actions at the right", () => {
     page,
   }) => {
     await page.setViewportSize({ width: 1280, height: 220 });
-    await page.goto(
+    await openBeside(
+      page,
       `${fixture("courier-bubble-line-room")}?scene=side&group=1&width=239&react=1`,
     );
     await page.waitForFunction(
@@ -1215,7 +1220,34 @@ test.describe("message actions at the right", () => {
     const hitStrip = page.getByTestId("chat-turn-minimap-hit-strip");
     await expect(minimap).toBeVisible();
     await expect(hitStrip).toBeVisible();
+    const group = message(page, "Cap own");
+    const bubble = group.locator("[data-courier-bubble-box]");
+    const dots = group.getByRole("button", { name: "Message actions" });
     const box = await boxOf(hitStrip);
+    const y = (box.top + box.bottom) / 2;
+    const list = page.getByTestId("chat-messages-scroll");
+    // The dots stop just inside the foot of this tall message. Bring the
+    // foot into the strip so the two controls compete at the same height.
+    const bottom = box.bottom + 8;
+    await list.evaluate(
+      (el, delta) => el.scrollBy(0, delta),
+      (await boxOf(bubble)).bottom - bottom,
+    );
+    await expect
+      .poll(async () => Math.abs((await boxOf(bubble)).bottom - bottom))
+      .toBeLessThanOrEqual(1);
+    const own = await boxOf(bubble);
+    await page.mouse.move(own.left + 12, y);
+    await expect(group.getByTestId("courier-bubble-line")).toHaveCSS(
+      "opacity",
+      "1",
+    );
+    await expect(dots).toBeVisible();
+    const button = await boxOf(dots);
+    expect(await isHitAtCentre(dots)).toBe(true);
+    expect(button.top).toBeLessThan(y);
+    expect(button.bottom).toBeGreaterThan(y);
+    expect(button.right).toBeLessThanOrEqual(box.left);
     const target = await page.evaluate(
       ({ x, y }) => {
         const hit = document.elementFromPoint(x, y);
@@ -1226,7 +1258,7 @@ test.describe("message actions at the right", () => {
           dots: hit.closest("[data-courier-action-dots]") !== null,
         };
       },
-      { x: (box.left + box.right) / 2, y: (box.top + box.bottom) / 2 },
+      { x: (box.left + box.right) / 2, y },
     );
     expect(target.minimap).toBe(true);
     expect(target.dots).toBe(false);
@@ -1237,9 +1269,11 @@ test.describe("message actions at the right", () => {
       page,
     }) => {
       await page.setViewportSize({ width: 1000, height: 768 });
-      await page.goto(
+      await openBeside(
+        page,
         `${fixture("chat-scroll-model")}?line=windowed&view=bots&question=${question}`,
       );
+
       await expect(page.getByTestId("chat-messages-scroll")).toBeVisible();
       await page.evaluate(() => window.__chatScrollProbe.askQuestion("q1"));
       const card = page.locator("[data-request-card]");
@@ -1354,7 +1388,8 @@ test.describe("message actions at the right", () => {
   test("Show more and Show less stay clickable beside an expanded own message", async ({
     page,
   }) => {
-    await page.goto(
+    await openBeside(
+      page,
       `${fixture("courier-bubble-line-room")}?scene=widths&group=1&width=390`,
     );
     await page.waitForFunction(

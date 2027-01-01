@@ -72,15 +72,11 @@ describe("epic left panel registry", () => {
       "sharing",
       "comments",
     ]);
-    expect(LEFT_PANEL_DEFINITIONS[0]?.id).toBe(DEFAULT_LEFT_PANEL_ID);
     expect(DEFAULT_LEFT_PANEL_ID).toBe("bots");
   });
 
   it("always exposes non-contextual panels", () => {
-    // `git-diff` and `file-tree` stay in the registry so persisted
-    // layouts keep resolving to a valid definition, but they are gated
-    // until a real backend RPC lands. They are intentionally excluded
-    // from the always-visible set.
+    // Keep git-diff and file-tree registered so saved layouts still resolve.
     const alwaysVisiblePanelIds: ReadonlyArray<RailPanelId> = [
       "bots",
       "terminals",

@@ -18,8 +18,7 @@ import { registryFetch } from "./staging-release-auth";
 //
 // Failures (network, non-2xx, missing file) surface as
 // REGISTRY_UNAVAILABLE so the caller can decide whether to escalate
-// (explicit CLI command) or swallow (background launch-time check -
-// landed in NP-5/NP-6, contract reserved here).
+// (explicit command) or ignore the failure (background launch check).
 //
 // `fetchText` is used for `versions.json` and `.minisig` files (both
 // small). `downloadToFile` streams arbitrarily-large archives to disk
@@ -102,14 +101,9 @@ export interface FetchOptions {
 export interface NetworkHeartbeat {
   readonly phase: "attempt" | "watchdog" | "backoff";
   readonly attempt: number;
-  // The ceiling this attempt counter is actually judged against, or `null`
-  // when the counter has no meaningful ceiling to show. `fetchText` reports
-  // a per-document attempt budget. An archive
-  // download does not: what terminates it is the consecutive-stall count,
-  // while `MAX_DOWNLOAD_ATTEMPTS` is only a runaway guard set far above any
-  // real transfer. Rendering "attempt 41/200" there describes a countdown
-  // that does not exist - the download would survive 200 more resets as
-  // long as each one moved bytes.
+  // Show the document attempt budget. Archives report null because consecutive
+  // stalls and restarts have separate limits, and MAX_DOWNLOAD_ATTEMPTS is a
+  // runaway guard.
   readonly maxAttempts: number | null;
 }
 
@@ -236,7 +230,7 @@ export async function fetchBytesFromOrigins<T>(
     for (let cycle = 0; cycle < 2; cycle += 1) {
       if (cycle > 0 && retryable.size > 0) {
         emitHeartbeat(opts.onHeartbeat, "backoff", attempt, urls.length * 4);
-        await waitForRetry(NETWORK_RETRY_BACKOFF_MS);
+        await waitForRetry(NETWORK_RETRY_BACKOFF_MS, signal);
       }
       for (const url of urls) {
         if (cycle > 0 && !retryable.has(url)) continue;
@@ -249,7 +243,7 @@ export async function fetchBytesFromOrigins<T>(
               attempt,
               urls.length * 4,
             );
-            await waitForRetry(NETWORK_RETRY_BACKOFF_MS);
+            await waitForRetry(NETWORK_RETRY_BACKOFF_MS, signal);
           }
           attempt += 1;
           emitHeartbeat(opts.onHeartbeat, "attempt", attempt, urls.length * 4);
@@ -428,21 +422,9 @@ async function downloadWithRetries(
   let originStalls = 0;
   let retriedIntegrity = false;
   const hardFailed = new Set<number>();
-  // The most bytes on disk since the last restart. Progress is judged
-  // against this high-water mark rather than against the attempt's own
-  // starting offset, so re-reading ground the download has already covered
-  // is correctly not progress: without that, an origin whose entity is
-  // shorter than the manifest declares oscillates forever - transfer the
-  // short body (looks like progress), Range past the end, 416, restart,
-  // transfer it again - resetting the stall counter every other attempt and
-  // running the full runaway guard on ~100 complete re-transfers.
-  //
-  // It is reset by a restart, and must be: a restart deletes the partial, so
-  // the mark would otherwise describe bytes that no longer exist and every
-  // subsequent attempt would be measured against a total it cannot reach.
-  // A 700MB resume that meets one Range-ignoring proxy would then give up
-  // inside six attempts while genuinely transferring on every one of them.
-  // `MAX_DOWNLOAD_RESTARTS` is what bounds the oscillation instead.
+  // Only bytes beyond the high-water mark count as progress. A restart
+  // deletes the partial, so reset the mark to count new bytes below the
+  // old peak. MAX_DOWNLOAD_RESTARTS bounds repeated restarts separately.
   let bytesHighWaterMark = await partialSize(opts.destPath);
   let restarts = 0;
   for (; attempt <= MAX_DOWNLOAD_ATTEMPTS; attempt += 1) {
@@ -453,16 +435,9 @@ async function downloadWithRetries(
     // complete, 200 range-ignored -> restart), which is what makes the
     // validator-less resume safe.
     const offset = await partialSize(opts.destPath);
+    opts.signal?.throwIfAborted();
     emitHeartbeat(opts.onHeartbeat, "attempt", attempt, null);
-    // Publish the starting point BEFORE the request goes out. A resumed
-    // process otherwise reports nothing until the first byte of the new
-    // attempt lands, so Desktop - whose carry-forward has no prior value in
-    // a fresh process - renders no progress bar at all while a 400MB partial
-    // sits on disk. On a stalling link that silence lasts a watchdog period
-    // per attempt, which is exactly the "it starts over every time" the
-    // resume work is meant to disprove. Emitted on every attempt, not just
-    // resumes, so a `restartFromZero` reports its rewind immediately instead
-    // of holding a stale percentage until the next chunk arrives.
+    // Show resumes and rewinds before a stalled fetch can delay the UI.
     opts.onProgress({
       downloadedBytes: offset,
       totalBytes: opts.expectedSizeBytes,
@@ -521,11 +496,8 @@ async function downloadWithRetries(
     if (restarted) {
       restarts += 1;
       if (restarts > MAX_DOWNLOAD_RESTARTS) break;
-      // The partial is gone, so the mark it described is meaningless now.
       bytesHighWaterMark = 0;
     }
-    // Forward progress buys another round: only an attempt that pushed the
-    // partial file past its high-water mark counts as progress.
     const landedBytes = await partialSize(opts.destPath);
     if (landedBytes > bytesHighWaterMark) {
       bytesHighWaterMark = landedBytes;
@@ -550,7 +522,7 @@ async function downloadWithRetries(
     }
     if (stalledAttempts >= MAX_DOWNLOAD_STALL_ATTEMPTS) break;
     emitHeartbeat(opts.onHeartbeat, "backoff", attempt, null);
-    await waitForRetry(downloadRetryBackoffMs(stalledAttempts));
+    await waitForRetry(downloadRetryBackoffMs(stalledAttempts), opts.signal);
   }
   // The partial file deliberately SURVIVES an exhausted budget: the next
   // invocation resumes it from `destPath` (registry/download-cache.ts keeps
@@ -664,6 +636,7 @@ async function downloadAttempt(
     }
     const writer = createWriteStream(opts.destPath, {
       flags: offset > 0 ? "a" : "w",
+      signal: opts.signal ?? undefined,
     });
     // A write can fail while the next chunk is awaited, with nobody else
     // listening: unheard, it would end the process.
@@ -713,19 +686,9 @@ async function downloadAttempt(
       throwWriteFailure();
       await finishWriter(writer);
       if (downloadedBytes < opts.expectedSizeBytes) {
-        // The body ended early. Most runtimes raise a stream error for a
-        // truncated response, but not all of them do for every truncation
-        // shape - bun's fetch reports some mid-body connection drops as a
-        // clean end-of-stream, and a response without a usable length can
-        // end short on any runtime. Treating "the reader said done" as
-        // proof of a finished transfer is what turned a resumable network
-        // failure into a terminal `HOST_VERIFY_FAILED` on the size check,
-        // burning the partial with it (traycer#585's "downloaded 231 MB of
-        // 721 MB before failure").
-        //
-        // Failing here instead keeps this a plain transfer error: the bytes
-        // that did land stay on disk and the next attempt resumes from
-        // them.
+        // Bun can report a dropped connection as clean EOF. A lengthless
+        // body can end short on any runtime. Raise a transfer error here
+        // so the next attempt resumes the partial instead of discarding it.
         throw new Error(
           `host registry: ${opts.url} ended after ${downloadedBytes} of ${opts.expectedSizeBytes} bytes`,
         );
@@ -743,15 +706,8 @@ async function downloadAttempt(
         // treats Windows file locking as a real condition: an antivirus
         // scanner or indexer can hold the just-closed file.
         //
-        // A rejection escaping here would replace the size-cap CliError, with
-        // two consequences. The caller loses the diagnosis and sees a
-        // filesystem error instead; and `isCliError(err)` becomes false, so
-        // `downloadWithRetries` reclassifies a PERMANENT refusal as transient
-        // and re-downloads an origin that streams past its declared size until
-        // the stall budget is exhausted.
-        //
-        // Leaving a partial file behind is strictly the better failure: the
-        // next attempt truncates it.
+        // A cleanup error would mask the size refusal and make this
+        // origin look retryable.
         try {
           await discardPartial(opts.destPath);
         } catch {
@@ -841,23 +797,27 @@ function createWatchdog(opts: {
   };
 }
 
-async function waitForRetry(delayMs: number): Promise<void> {
-  await new Promise<void>((resolve) => {
-    setTimeout(resolve, delayMs);
+async function waitForRetry(
+  delayMs: number,
+  signal: AbortSignal | null,
+): Promise<void> {
+  signal?.throwIfAborted();
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, delayMs);
+    function abort(): void {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    }
+    signal?.addEventListener("abort", abort, { once: true });
   });
 }
 
 /**
- * Build the error for a non-2xx registry response, releasing its body first.
- *
- * The cancel is not tidiness. An un-consumed, un-cancelled body leaves the
- * undici request RUNNING, and the CLI's exit path calls `Agent.close()`, which
- * waits for running requests and has no timeout of its own. A CDN that answers
- * `503` with a partial body and then goes quiet would therefore park the whole
- * process in teardown - the command has already produced its terminal error
- * envelope, so it would look like a hang after a completed run (int#4840).
- *
- * Async for that reason alone; call it as `throw await httpStatusFailure(...)`.
+ * Await cancellation before throwing. An unread body keeps the undici
+ * request running and can block Agent.close() indefinitely on exit.
  */
 async function httpStatusFailure(
   url: string,
@@ -899,21 +859,9 @@ function isCliError(err: unknown): err is Error {
   return err instanceof Error && err.name === "CliError";
 }
 
-// undici retires a dispatcher by making it REFUSE work, not by making it
-// disappear: once `Agent.close()` or `.destroy()` has been called, every
-// subsequent dispatch rejects with `ClientClosedError` / `ClientDestroyedError`
-// for the life of the process. The CLI has exactly one global dispatcher, and
-// its normal exit path closes it. The process-fatal path no longer does (it
-// leaves the interrupted command alive by design and the dispatcher open for
-// it; see runner/exit.ts), so a request meets these only when some other exit
-// closed the client first - the non-runner paths, or a fatal that fired after
-// the command settled - and the classification stays for exactly those.
-//
-// `fetch` does not surface them directly. It reports its own opaque
-// `TypeError: fetch failed` and hangs the real error off `cause`, so the code
-// is the only reliable identifier and it lives one level down. Walked, rather
-// than read at a fixed depth, because a proxying dispatcher can add a link -
-// and bounded, because nothing stops a `cause` chain from being cyclic.
+// A closed or destroyed undici dispatcher permanently refuses new work.
+// Fetch wraps its code in a cause, and a proxy may add another layer.
+// Bound the walk because a cause chain can cycle.
 const HTTP_CLIENT_SHUTDOWN_CODES: ReadonlySet<string> = new Set([
   "UND_ERR_CLOSED",
   "UND_ERR_DESTROYED",
@@ -938,19 +886,9 @@ function httpClientShutdownCode(err: unknown): string | null {
 }
 
 /**
- * Fail a registry request that the CLI's own HTTP client refused to carry.
- *
- * Deliberately NOT `REGISTRY_UNAVAILABLE`, and deliberately not retried. The
- * retry budget exists for a peer that might answer differently in 750ms; a
- * closed dispatcher will not, ever, so retrying only spends four attempts to
- * arrive at a verdict about a registry that was never asked. That verdict was
- * the visible failure: a Mac install died of an unrelated uncaught exception,
- * the exit path closed the dispatcher out from under the download that was
- * still running, and what the user was told - what the support report led with
- * - was that the release registry was unreachable. It was not.
- *
- * The message is fixed text plus the URL and the closed-set undici code, so
- * nothing an origin controls reaches the terminal through it.
+ * Local shutdown cannot be fixed by retrying or blamed on the registry.
+ * Report only the URL and a recognized shutdown code alongside fixed text
+ * to keep arbitrary error details out of the terminal.
  */
 function httpClientShutdownError(url: string, shutdownCode: string): Error {
   return cliError({
@@ -1014,18 +952,8 @@ function parseContentRange(
 }
 
 /**
- * The CLI's own copy of the shared helper of the same name, and it has to keep
- * that helper's non-throwing contract or the name lies.
- *
- * Every caller here is already carrying a verdict: `httpStatusFailure` cancels
- * BEFORE constructing the error it returns, so a rejecting cancel meant
- * `throw await httpStatusFailure(...)` threw a stream error and the
- * "GET <url> returned 404 Not Found" diagnosis was never built; the three
- * resume-path callers would have lost their `{ kind: "restart" }` the same way,
- * turning a recoverable resume into a hard failure. `cancel()` rejects when the
- * connection has already errored - exactly when these paths run - so the leak
- * this prevents is bounded either way: a body that cannot be cancelled belongs
- * to a connection that is already gone.
+ * Cancellation can reject on a broken connection. Never let it replace
+ * the HTTP status error or a decision to restart a resume.
  */
 async function cancelResponseBody(response: Response): Promise<void> {
   if (response.body === null) return;
@@ -1099,7 +1027,9 @@ async function downloadFileScheme(
   }
   let downloadedBytes = 0;
   await new Promise<void>((resolve, reject) => {
-    const reader = createReadStream(sourcePath);
+    const reader = createReadStream(sourcePath, {
+      signal: opts.signal ?? undefined,
+    });
     const writer = createWriteStream(opts.destPath);
     reader.on("data", (chunk) => {
       downloadedBytes += chunk.length;
@@ -1121,6 +1051,7 @@ async function downloadFileScheme(
   });
   const sha256 = await hashFileSha256(opts.destPath, null);
   if (sha256 !== opts.expectedSha256) {
+    await discardPartial(opts.destPath);
     throw cliError({
       code: CLI_ERROR_CODES.HOST_VERIFY_FAILED,
       message: `host registry: ${opts.url} sha256=${sha256} but manifest declared ${opts.expectedSha256}`,
@@ -1216,9 +1147,7 @@ function oversizeError(url: string, received: number, cap: number): Error {
   return error;
 }
 
-// Wire a caller-provided AbortSignal so triggering it also aborts the
-// internal controller (which is what cancels in-flight reads). Returns
-// the controller's own signal - that's what we pass into `fetch`.
+// With an external signal, either source can abort the fetch.
 function linkAbortSignals(
   internal: AbortController,
   external: AbortSignal | null,

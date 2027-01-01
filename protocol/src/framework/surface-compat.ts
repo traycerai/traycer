@@ -47,10 +47,8 @@ import {
  *   the schema-level parse succeed; it says nothing about whether the
  *   released peer's wire payload ever carries the key, and nothing about
  *   whether every consumer actually runs that parse before touching the
- *   field (the providers.list #258 incident: `profiles: z.array(...).catch([])`
- *   landed on the live 3.0 line, the gate credited the tolerance, and the
- *   untouched-by-parse transport delivered `undefined` to code typed as if
- *   the field were always populated). Mirrored on **client→host** slots as
+ *   field. A consumer that skips parsing can see `undefined` despite a
+ *   default. Mirrored on **client→host** slots as
  *   **advisory**: a released host simply ignores the unrecognized key.
  *
  * Paths that are deliberately catalog-gated (additive ids safe only because a
@@ -278,8 +276,6 @@ function highestInstalledMinor(minors: readonly number[]): number | null {
  * Each side selects its OWN newest installed minor on the shared line (see
  * `capability-manifest.selectConnectionManifestForPeer`), so the older of the
  * two is what gets spoken, and the newer side has to still install it.
- * Identical in substance to the same-major branch below - deliberately, since
- * that is the check the cross-major path was missing.
  */
 function surfaceLinesBridgeOnMajor(
   mine: SurfaceMethod,
@@ -303,12 +299,8 @@ function surfaceLinesBridgeOnMajor(
  *
  * A canonical-major skew bridges when both surfaces retain a shared major AND
  * that shared LINE can still carry the minor the older side will speak.
- * Retaining a major says nothing about which of its minors survive: keeping
- * the `v1` line while deleting released `v1.0` used to pass here, and at
- * runtime the released peer was then rejected at subscribe time. Unlike the
- * live handshake - where a peer's minor on a non-canonical major is simply
- * not in the manifest - both surfaces are dumped here, so this side CAN check
- * it, and does.
+ * Keeping a major while dropping a released minor can break subscription.
+ * Unlike a live manifest, both dumps expose noncanonical minors to check.
  */
 function canBridgeStreamFromSurface(
   mine: SurfaceMethod,
@@ -390,14 +382,6 @@ function asAnyOfVariants(value: unknown): readonly unknown[] | null {
   return Array.isArray(variants) ? variants : null;
 }
 
-/**
- * Stable identity for a union variant so the two sides' variants can be
- * paired for recursive diffing. Discriminated-union variants are identified
- * by their const-valued properties (e.g. `kind: "user_message"`); other
- * variants (nullable arms, primitive unions) fall back to their JSON-Schema
- * `type`. Returns null when signatures do not uniquely identify variants on
- * either side - the caller then falls back to whole-value comparison.
- */
 /** Browser-safe FNV-1a hash for capping unwieldy variant signatures. */
 function shortHash(value: string): string {
   let hash = 0x811c9dc5;
@@ -738,18 +722,12 @@ function joinPath(parent: string, segment: string): string {
 }
 
 /**
- * Directional-safety diff between the released schema (`theirs`) and the
- * working tree's schema (`mine`) for the SAME negotiated version. Because a
- * registry ships on both ends, every reported divergence is one that breaks
- * at least one deployment direction:
- *
- * - required-set changes break the side that omits the newly-required (or
- *   still-requires the now-optional-and-omitted) property;
- * - a property added as REQUIRED breaks released senders that don't produce it;
- * - removing a property the released side requires breaks released receivers;
- * - enum value-set changes break whichever released side parses the value
- *   the other side no longer/newly produces;
- * - any other structural change (type, items, variants) must be deep-equal.
+ * Check both directions at the negotiated version. Required keys must be
+ * present for either receiver. Removed enum values break compatibility.
+ * New values break host-to-client slots and are advisory in the other
+ * direction, where senders need a feature gate.
+ * Compare nested structure recursively, pairing variants by signature
+ * where possible. Ambiguous signatures require whole-value comparison.
  */
 function diffSchemasAtSameVersion(
   theirs: unknown,
@@ -829,15 +807,8 @@ function diffSchemasAtSameVersion(
       // A tolerated addition (optional, or backed by .catch()/default) is
       // schema-parse-safe but is still a same-version wire-shape change on an
       // already-released line: the key genuinely does not exist on the
-      // released peer's wire. This is the exact shape of the providers.list
-      // incident - `profiles: z.array(...).catch([])` landed on the live 3.0
-      // line without a version bump, the gate credited the tolerance and
-      // passed, and the client transport (which did not parse responses at
-      // the time) never ran the catch default, so code typed as if the field
-      // is always populated read `undefined` at runtime against released
-      // 1.1.5/1.1.6 hosts. `.catch()`/optional tolerance is parse-time
-      // hardening only, not a versioning mechanism - see the "Conventions
-      // going forward" note in the fix's decision log.
+      // released peer's wire. A consumer can bypass parsing, so a default
+      // cannot substitute for versioning.
       if (hostToClient) {
         divergences.push({
           path: propertyPath,
@@ -996,13 +967,9 @@ function checkFamily(
     findings.push({ ...finding, excepted: isExcepted(finding) });
   };
 
-  // The unary `/rpc` open-frame check is fail-closed for the whole
-  // connection, so unary handshake mismatches are fatal. Streams check
-  // per-method at subscribe time and degrade (`onMethodSupport`), so a
-  // stream mismatch is a per-feature outage: a method the released peer
-  // never had is advisory (it degrades there by design - the
-  // `resources.subscribe` precedent), while removing or un-bridging a
-  // method the released peer shipped with is breaking.
+  // This check treats unary handshake mismatches as fatal. Stream support
+  // degrades per method. Adding a stream method is advisory. Losing a
+  // released stream method or bridge breaks that feature.
   const handshakeSeverity: CompatSeverity =
     family === "unary" ? "fatal" : "breaking";
 

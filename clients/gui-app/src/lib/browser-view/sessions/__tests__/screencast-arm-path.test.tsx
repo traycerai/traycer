@@ -86,8 +86,7 @@ describe("screencast arm path", () => {
 
     expect(armFrames(sent)).toEqual([{ kind: "preArm", armEpoch: 1 }]);
 
-    // A click is a deliberate claim and still steals, exactly as before
-    // pre-arm existed.
+    // A deliberate click can still take control.
     press(overlay);
 
     expect(armFrames(sent)).toEqual([

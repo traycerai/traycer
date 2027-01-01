@@ -1,9 +1,11 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId } from "react";
 import type { UseMutationResult } from "@tanstack/react-query";
 import type {
   TraycerRemoved,
   TraycerUninstallResult,
 } from "@traycer-clients/shared/platform/runner-host";
+import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
+import { useRunnerTraycerRemoved } from "@/hooks/runner/use-runner-traycer-removed";
 import { useLiveFlag } from "@/components/settings/environment/configuration-source";
 import { useLocalHostForegroundRun } from "@/hooks/host/use-local-host-foreground-run";
 import { useRunnerUninstallTraycer } from "@/hooks/runner/use-runner-uninstall-traycer-mutation";
@@ -28,25 +30,30 @@ export interface TraycerRemoval {
   readonly canEditNow: () => boolean;
 }
 
+// Reopening after a crash carries no proof of which steps finished.
+const interruptedRemoval: TraycerRemoved = {
+  kind: "incomplete",
+  removedHost: false,
+  deregisteredService: false,
+  removedLoginItem: false,
+  serviceRegistrationRetained: null,
+  serviceWarning: null,
+};
+
 /** Uninstalling Traycer from this computer, over the local CLI bridge. */
 export function useTraycerRemoval(canEdit: boolean): TraycerRemoval {
   const canEditNow = useLiveFlag(canEdit);
   const uninstall = useRunnerUninstallTraycer();
+  const persisted = useRunnerHostRemovalStateQuery({ enabled: canEdit });
   const blockedReason = useLocalHostForegroundRun()
     ? HOST_FOREGROUND_REMOVE_TRAYCER_REASON
     : null;
-  const [removed, setRemoved] = useState<TraycerRemoved | null>(null);
-  // Adjusted during render: the mutation forgets its answer when a retry starts.
-  if (
-    uninstall.isSuccess &&
-    uninstall.data.kind === "removed" &&
-    uninstall.data !== removed
-  ) {
-    setRemoved(uninstall.data);
-  }
+  const removed = useRunnerTraycerRemoved();
   return {
     uninstall,
-    removed,
+    removed:
+      removed ??
+      (persisted.data?.removalIncomplete ? interruptedRemoval : null),
     blockedReason,
     reasonId: useId(),
     canEdit,

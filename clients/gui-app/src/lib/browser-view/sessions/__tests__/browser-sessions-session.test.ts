@@ -286,7 +286,6 @@ function fakeHostStreamClient(): {
     reason: StreamCloseReason | null,
     continuity: StreamContinuity,
   ) => void;
-  closed: boolean;
 } {
   let onServerFrame:
     | ((
@@ -295,7 +294,6 @@ function fakeHostStreamClient(): {
       ) => void)
     | null = null;
   let onStatusChange: StatusChangeHandler | null = null;
-  const state = { closed: false };
   const session: IStreamSession = {
     sendClientFrame: () => undefined,
     onServerFrame: (handler) => {
@@ -307,9 +305,7 @@ function fakeHostStreamClient(): {
     getNegotiatedSchemaVersion: () => null,
     hasSentOpenRequest: () => false,
     requestReconnect: () => undefined,
-    close: () => {
-      state.closed = true;
-    },
+    close: () => undefined,
   };
   const client: IHostStreamClient<HostStreamRpcRegistry> = {
     subscribe: () => session,
@@ -335,12 +331,6 @@ function fakeHostStreamClient(): {
     },
     emitStatus: (status, reason, continuity) => {
       onStatusChange?.(status, reason, null, continuity);
-    },
-    get closed() {
-      return state.closed;
-    },
-    set closed(value: boolean) {
-      state.closed = value;
     },
   };
 }
@@ -497,7 +487,6 @@ describe("openBrowserSessionsSession for another machine main turns away", () =>
     // The refusal is main's own business: the tile does not hear it.
     expect(statuses).toEqual([]);
     expect(bridge.closeSessionsStreamCalls).toEqual([KEY]);
-    // But the place it gave back is told.
     expect(placesFreed.count).toBe(1);
 
     fake.emitStatus("open", null, null);

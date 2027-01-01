@@ -1,0 +1,122 @@
+diff --git a/dist/index.js b/dist/index.js
+index 2b9b90f..7d8b80c 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -83,7 +83,11 @@ function trackInteractions(ownerDocument) {
+       isPointer: false,
+       users: 0,
+       handlePointerDown: /* @__PURE__ */ __name(() => newTracker.isPointer = true, "handlePointerDown"),
+-      handleKeyDown: /* @__PURE__ */ __name(() => newTracker.isPointer = false, "handleKeyDown")
++      handleKeyDown: /* @__PURE__ */ __name((event) => {
++        // The phone's Back action sends a scripted Escape. Keep touch focus from opening a label.
++        if (event.key === "Escape" && !event.isTrusted) return;
++        newTracker.isPointer = false;
++      }, "handleKeyDown")
+     };
+     ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
+     ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
+@@ -231,10 +235,18 @@ var Tooltip = /* @__PURE__ */ __name((props) => {
+       }, 0);
+     }
+   }, []);
++  const onOpenChangeRef = React.useRef(onOpenChange);
++  (0, import_react_use_layout_effect.useLayoutEffect)(() => {
++    onOpenChangeRef.current = onOpenChange;
++  }, [onOpenChange]);
+   const handleClose = React.useCallback(() => {
++    const isOpenRequested = isOpenRequestedRef.current;
+     cancelOpen();
++    // Patched: an owner that was just asked to open the label has not rendered
++    // it yet, and setOpen compares with that old value and would say nothing.
++    if (isOpenRequested && openProp === false) onOpenChangeRef.current?.(false);
+     setOpen(false);
+-  }, [cancelOpen, setOpen]);
++  }, [cancelOpen, openProp, setOpen]);
+   const handleDelayedOpen = React.useCallback(() => {
+     window.clearTimeout(openTimerRef.current);
+     openTimerRef.current = window.setTimeout(() => {
+@@ -379,9 +391,9 @@ var TooltipTrigger = /* @__PURE__ */ React.forwardRef(
+           }
+         }),
+         onPointerDown: (0, import_dom.composeEventHandlers)(props.onPointerDown, () => {
+-          if (context.open) {
+-            context.onClose();
+-          }
++          // Patched: unconditional. A press right after the pointer arrives comes
++          // before the render that says the label is open, or during its delay.
++          context.onClose();
+           isPointerDownRef.current = true;
+           (0, import_dom.getOwnerDocument)(triggerElementRef.current).addEventListener(
+             "pointerup",
+@@ -606,7 +618,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+         onEscapeKeyDown,
+         onPointerDownOutside,
+         onFocusOutside: (event) => event.preventDefault(),
+-        onDismiss: onClose,
++        // Patched: a tooltip that has closed is only fading out and has nothing
++        // left to dismiss, so it takes no Escape from the control in use.
++        onDismiss: context.open ? onClose : void 0,
+         children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(
+           PopperPrimitive.Content,
+           {
+diff --git a/dist/index.mjs b/dist/index.mjs
+index 45c500d..06e2764 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -43,7 +43,11 @@ function trackInteractions(ownerDocument) {
+       isPointer: false,
+       users: 0,
+       handlePointerDown: /* @__PURE__ */ __name(() => newTracker.isPointer = true, "handlePointerDown"),
+-      handleKeyDown: /* @__PURE__ */ __name(() => newTracker.isPointer = false, "handleKeyDown")
++      handleKeyDown: /* @__PURE__ */ __name((event) => {
++        // The phone's Back action sends a scripted Escape. Keep touch focus from opening a label.
++        if (event.key === "Escape" && !event.isTrusted) return;
++        newTracker.isPointer = false;
++      }, "handleKeyDown")
+     };
+     ownerDocument.addEventListener("pointerdown", newTracker.handlePointerDown, true);
+     ownerDocument.addEventListener("keydown", newTracker.handleKeyDown, true);
+@@ -191,10 +195,18 @@ var Tooltip = /* @__PURE__ */ __name((props) => {
+       }, 0);
+     }
+   }, []);
++  const onOpenChangeRef = React.useRef(onOpenChange);
++  useLayoutEffect(() => {
++    onOpenChangeRef.current = onOpenChange;
++  }, [onOpenChange]);
+   const handleClose = React.useCallback(() => {
++    const isOpenRequested = isOpenRequestedRef.current;
+     cancelOpen();
++    // Patched: an owner that was just asked to open the label has not rendered
++    // it yet, and setOpen compares with that old value and would say nothing.
++    if (isOpenRequested && openProp === false) onOpenChangeRef.current?.(false);
+     setOpen(false);
+-  }, [cancelOpen, setOpen]);
++  }, [cancelOpen, openProp, setOpen]);
+   const handleDelayedOpen = React.useCallback(() => {
+     window.clearTimeout(openTimerRef.current);
+     openTimerRef.current = window.setTimeout(() => {
+@@ -339,9 +351,9 @@ var TooltipTrigger = /* @__PURE__ */ React.forwardRef(
+           }
+         }),
+         onPointerDown: composeEventHandlers(props.onPointerDown, () => {
+-          if (context.open) {
+-            context.onClose();
+-          }
++          // Patched: unconditional. A press right after the pointer arrives comes
++          // before the render that says the label is open, or during its delay.
++          context.onClose();
+           isPointerDownRef.current = true;
+           getOwnerDocument(triggerElementRef.current).addEventListener(
+             "pointerup",
+@@ -566,7 +578,9 @@ var TooltipContentImpl = /* @__PURE__ */ React.forwardRef(
+         onEscapeKeyDown,
+         onPointerDownOutside,
+         onFocusOutside: (event) => event.preventDefault(),
+-        onDismiss: onClose,
++        // Patched: a tooltip that has closed is only fading out and has nothing
++        // left to dismiss, so it takes no Escape from the control in use.
++        onDismiss: context.open ? onClose : void 0,
+         children: /* @__PURE__ */ jsxs(
+           PopperPrimitive.Content,
+           {

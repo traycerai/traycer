@@ -11,10 +11,7 @@ import { cn } from "@/lib/utils";
  * `aria-pressed` is a toggle button, `aria-expanded` a disclosure,
  * `aria-checked` a `role="checkbox"` button, `aria-selected` a
  * `role="option"` row. They are one state to the person looking at the
- * screen, so they are one fill here. Only the first two were listed, which is
- * why a checkbox-role toggle and a picker row each painted
- * `bg-foreground/8` by hand instead - the list being short was the whole
- * reason.
+ * screen, so they share one fill.
  *
  * `aria-[checked=mixed]` is spelled out because Tailwind's `aria-checked:`
  * matches `"true"` only, and a partially-selected toggle is on.
@@ -26,10 +23,8 @@ import { cn } from "@/lib/utils";
  *
  * Dark mode has its own, stronger fill: the bordered variants paint
  * `dark:bg-input/30` (white at about 4.5%), which outranks a plain
- * `aria-pressed:` utility, so an ON outline button in dark looked exactly
- * like its OFF siblings (the personal bot's question card, T121), and even
- * applied, 8% over 4.5% is no state. The `dark:aria-*:` compounds win the
- * cascade and paint a fill a person can see.
+ * `aria-pressed:` utility. An 8% fill also contrasts too little with 4.5%.
+ * The `dark:aria-*:` selectors win the cascade and raise the fill to 15%.
  */
 const ON_STATE =
   "aria-expanded:bg-foreground/8 aria-expanded:text-foreground aria-pressed:bg-foreground/8 aria-pressed:text-foreground aria-checked:bg-foreground/8 aria-checked:text-foreground aria-[checked=mixed]:bg-foreground/8 aria-[checked=mixed]:text-foreground aria-selected:bg-foreground/8 aria-selected:text-foreground dark:aria-expanded:bg-foreground/15 dark:aria-pressed:bg-foreground/15 dark:aria-checked:bg-foreground/15 dark:aria-[checked=mixed]:bg-foreground/15 dark:aria-selected:bg-foreground/15";
@@ -57,6 +52,11 @@ const ON_STATE =
  */
 const DEFAULT_BUTTON_SIZE =
   "h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2";
+
+const INPUT_GROUP_BUTTON_SIZE = cn(
+  DEFAULT_BUTTON_SIZE,
+  "flex items-center gap-2 text-ui-sm shadow-none",
+);
 
 const buttonVariants = cva(
   `group/button inline-flex shrink-0 items-center justify-center rounded-md border border-transparent bg-clip-padding text-ui-sm font-medium whitespace-nowrap ${CONTROL_TRANSITION} outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-disabled:active:bg-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4`,
@@ -98,25 +98,16 @@ const buttonVariants = cva(
           "hover:bg-foreground/5 hover:text-foreground active:press-scrim @2xl:aria-[current=true]:bg-foreground/8 @2xl:aria-[current=true]:text-foreground dark:@2xl:aria-[current=true]:bg-foreground/15",
         secondary:
           "bg-secondary text-secondary-foreground hover:bg-secondary/80 active:press-scrim aria-expanded:bg-secondary aria-expanded:text-secondary-foreground",
-        // Same two weights as `outline` above, and for the same reason: the
-        // `dark:hover:bg-muted/50` this carried existed because `--muted`
-        // lands differently per mode, which a foreground alpha is symmetric
-        // across - so the weight moves into the base `hover:` rather than
-        // needing a `dark:` twin, and hover stays quieter than the pressed
-        // and expanded states exactly as it was.
+        // Foreground alpha keeps the hover quieter than pressed and
+        // expanded states across themes without a separate dark hover.
         ghost: `hover:bg-foreground/5 hover:text-foreground active:press-scrim ${ON_STATE}`,
         // `ghost` for a menu row that opens a place: the row of the place the
         // person is in (`aria-current="page"`) takes the on state.
         "nav-row": `hover:bg-foreground/5 hover:text-foreground active:press-scrim aria-[current=page]:bg-foreground/8 aria-[current=page]:text-foreground dark:aria-[current=page]:bg-foreground/15`,
         // `ghost` with a quiet label: the toolbar / row-action button that
-        // recedes until you point at it. This was written out at ~150 call
-        // sites as `variant="ghost" className="text-muted-foreground
-        // hover:text-foreground"`, which is why it is a variant now.
+        // recedes until you point at it.
         muted: `text-muted-foreground hover:bg-foreground/5 hover:text-foreground active:press-scrim ${ON_STATE}`,
-        // `outline`'s box with `muted`'s label. The two axes are independent -
-        // a border is not a text colour - so a bordered toolbar button with a
-        // quiet label had no way to say itself, and five call sites wrote
-        // `variant="outline" className="text-muted-foreground"` instead.
+        // Pair the `outline` border with a quiet `muted` label.
         "muted-outline": `border-border bg-background text-muted-foreground hover:bg-foreground/5 hover:text-foreground active:press-scrim dark:border-input dark:bg-input/30 dark:hover:bg-input/50 ${ON_STATE}`,
         // One of a row of look-alike choices (the mascot colours): `outline`
         // whose pressed one also draws its border in the accent, because the
@@ -247,6 +238,25 @@ const buttonVariants = cva(
           "h-auto min-w-0 max-w-full shrink gap-1 p-0 text-left text-ui-xs font-normal whitespace-normal [&_svg:not([class*='size-'])]:size-3",
         // `inline` for a card's headline number, which opens what it counts.
         "inline-figure": "h-auto p-0 text-title-lg font-semibold tabular-nums",
+        "input-xs": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "h-6 gap-1 rounded-xs px-1.5 [&>svg:not([class*='size-'])]:size-3.5",
+        ),
+        "input-sm": INPUT_GROUP_BUTTON_SIZE,
+        "input-icon-xs": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "size-6 rounded-xs p-0 has-[>svg]:p-0",
+        ),
+        // `input-icon-xs` with a finger's 44px target; the transparent border
+        // keeps its face inside the field.
+        "input-icon-xs-touch": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "size-6 rounded-xs p-0 has-[>svg]:p-0 pointer-coarse:min-h-[44px] pointer-coarse:min-w-[44px] pointer-coarse:rounded-lg pointer-coarse:border-6",
+        ),
+        "input-icon-sm": cn(
+          INPUT_GROUP_BUTTON_SIZE,
+          "size-8 p-0 has-[>svg]:p-0",
+        ),
         icon: "size-8",
         "icon-xs":
           "size-6 rounded-sm in-data-[slot=button-group]:rounded-md [&_svg:not([class*='size-'])]:size-3",

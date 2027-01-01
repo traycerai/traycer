@@ -52,7 +52,7 @@ function isWorkerSort(value: string): value is WorkerSort {
 }
 
 /**
- * The workers of the selected row and the rows under it, beside the drawing or the tree
+ * The workers of the selected row and the rows under it, beside the drawing
  * until the person folds the list away,
  * cut by a filter and a search of their names, in the order the person picks:
  * live ones then archived ones until they pick another.

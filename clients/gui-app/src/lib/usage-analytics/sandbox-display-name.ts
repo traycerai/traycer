@@ -4,12 +4,13 @@
  */
 export function resolveSandboxUsageName(
   liveDisplayName: string | undefined,
-  reportLabel: string | null,
+  // Earlier @2 peers omit the label instead of sending null.
+  reportLabel: string | null | undefined,
 ): string | undefined {
   if (liveDisplayName !== undefined && liveDisplayName.trim() !== "") {
     return liveDisplayName;
   }
-  if (reportLabel !== null && reportLabel.trim() !== "") {
+  if (typeof reportLabel === "string" && reportLabel.trim() !== "") {
     return reportLabel;
   }
   return undefined;

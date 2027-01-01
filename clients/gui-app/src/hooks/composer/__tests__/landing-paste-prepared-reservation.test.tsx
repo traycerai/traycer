@@ -87,9 +87,6 @@ vi.mock("sonner", () => ({
 const originalCreateImageBitmap = globalThis.createImageBitmap;
 
 let urlCounter = 0;
-// One preparation session per test (queue-serialization fix), created fresh
-// in `beforeEach` and shared across every `useLandingComposerPaste` call in
-// a given test - never a fresh one inside a `renderHook` callback.
 
 beforeEach(async () => {
   URL.createObjectURL = vi.fn(() => `blob:mock/${++urlCounter}`);
@@ -257,14 +254,7 @@ describe("useLandingComposerPaste - reservation charges the PREPARED byte length
 
     // The mocked encode always answers a 96-byte WebP blob.
     expect(calls[0]).toEqual([{ hash: null, bytes: 96 }]);
-    expect(calls[0]?.[0]?.bytes).not.toBe(file.size);
 
-    // Indexed directly, and the `expect(image).toBeDefined()` that used to sit
-    // here is gone with the optional chains: `inserted` is
-    // `ImageAttachmentAttrs[][]`, so the element type is non-nullable and that
-    // assertion could never fail. The `waitFor` above is what establishes the
-    // insertion actually happened; if it somehow had not, reading `.size` off
-    // nothing fails this line by name, which is the clearer failure anyway.
     const image = inserted[0][0];
     expect(image.size).toBe(96);
     expect(image.mimeType).toBe("image/webp");

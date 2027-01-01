@@ -5,7 +5,6 @@ import { seededOpenerPaneId } from "@/stores/epics/canvas/tile-tree";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 
-/** How long an action waits for its task to open before it is dropped. */
 const READY_DEADLINE_MS = 30_000;
 
 /** The wait still pending for each task, by its cancel. */
@@ -51,7 +50,6 @@ export function whenTaskChatReady(
     unwatchCanvas?.();
     if (pendingByTask.get(taskId) === stop) pendingByTask.delete(taskId);
   };
-  /** False once the activation this wait belongs to is gone. */
   const stillBound = (): boolean => {
     const canvas = useEpicCanvasStore.getState();
     if (boundTabId === null) {

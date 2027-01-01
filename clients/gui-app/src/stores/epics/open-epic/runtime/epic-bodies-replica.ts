@@ -122,11 +122,8 @@ export interface EpicBodiesReplica extends Replica<
   /**
    * Re-derive and publish the artifact-keyed slice without any room frame.
    *
-   * The other half of "a retained room frame appears the moment the mapping
-   * exists": the records plane calls this when the artifacts slice moves - the
-   * snapshot that first states `artifactRoomId`, or a later upsert naming an
-   * already-`ready` room - because a room-keyed value that was correct all
-   * along only becomes VISIBLE when its artifacts do.
+   * A room can be ready before the records plane supplies its artifact
+   * mapping. Republish when the mapping arrives or changes.
    */
   republishAvailability(): void;
   /** Whether this session has seen the room's body on the revision chain. */
@@ -395,12 +392,8 @@ export function createEpicBodiesReplica(
 
   function publishAvailability(): void {
     const artifactRooms = deriveArtifactRooms();
-    // GATED, unlike the room-keyed publish it replaces, and it has to be: the
-    // records plane calls `republishAvailability` whenever its artifacts slice
-    // may have moved, which is every root frame. Publishing an identical map
-    // there would wake every subscriber in the epic on every update. The
-    // room-keyed version could not have this gate - it published a value it had
-    // just changed by construction.
+    // Skip unchanged room projections so repeated availability checks do not
+    // wake subscribers unnecessarily.
     if (artifactRoomsUnchanged(artifactRooms)) return;
     sink.publish({
       artifactRooms,
@@ -573,7 +566,6 @@ export function createEpicBodiesReplica(
     } else {
       readOnlyByRoom.delete(event.artifactRoomId);
     }
-    // Forwarded directly from the body lane event to the tier.
     if (event.docGuid !== null) {
       // Even a same-GUID seed ends the old generation's coverage reads.
       // Its offered bytes stay in the tier for reconciliation.
@@ -686,10 +678,8 @@ export function createEpicBodiesReplica(
       authorityProofByRoom.delete(artifactRoomId);
       invalidateTakeoverSeed(artifactRoomId, availability === "unavailable");
     }
-    // No publish at all when nothing moved. The closure returned the previous
-    // state object from its updater here, which zustand reads as "no change"
-    // and skips the notification round entirely - not merely a render the
-    // selectors would have skipped.
+    // Clearing sync state can change the projection even when availability
+    // stays the same.
     if (current === availability) {
       if (clearedSync) publishAvailability();
       return;
@@ -843,10 +833,9 @@ export function createEpicBodiesReplica(
     },
 
     /**
-     * The ONE reset entry point, for both an authority-driven replacement and a
-     * locally requested reseed. They behave identically here - every live doc is
-     * torn down and availability empties either way - and differ only in what
-     * may be claimed about why, which is what the cause's `origin` carries.
+     * Both replacement and reseed clear availability and invalidate bindings.
+     * Drop local cuts when a host, security epoch or manifest change ends the
+     * write binding. Other resets retain them.
      */
     reset(cause: ReplicaResetCause): void {
       const endsWriteBinding =

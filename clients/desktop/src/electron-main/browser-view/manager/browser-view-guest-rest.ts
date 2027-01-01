@@ -30,18 +30,14 @@ export function pickGuestReset(
   return "rehide";
 }
 
-/** How long a reset copy may stay pending before it is helped. */
 export const GUEST_RESET_COPY_GRACE_MS = 500;
 
 /**
- * How long the window is held drawing for a reset copy that is pending. A
- * hand-back's reset takes at most one such hold, whatever its copies, retries
- * and re-asks: after a command's own 15 s, the window draws for at most this
- * much more, and only while a copy is stuck in a window that wants a copy.
+ * After a command's 15 s budget, a stuck reset copy can hold the window
+ * drawing once per hand-back across all retries, only if a copy is needed.
  */
 export const GUEST_RESET_WINDOW_HOLD_MS = 2_000;
 
-/** A reset copy that failed is tried again after this. */
 export const GUEST_RESET_RETRY_MS = 1_000;
 
 /**
@@ -66,13 +62,9 @@ export interface BrowserViewGuestRestOptions {
 type CopyOutcome = "copied" | "failed";
 
 /**
- * A reset copy Electron has not settled yet. It stays counted on the guest
- * until it does, however long that takes, so it is tracked until then; the
- * window hold that helps it along is bounded on its own.
- *
- * It belongs to the newest hand-back that wanted a copy: one that finds it
- * pending adopts it, with that hand-back's own step and rescue budget, rather
- * than starting a second.
+ * Track a pending copy until settlement even if its window hold expires.
+ * A later hand-back needing a copy adopts it with its own step and rescue
+ * budget to avoid starting a second copy.
  */
 interface PendingCopy {
   handBack: number;
@@ -84,16 +76,10 @@ interface PendingCopy {
 }
 
 /**
- * Puts a guest back to sleep once the last reader of it handed its throttling
- * back, whichever reader that was (an agent's command, a remote device's
- * capture or PiP). The reader calls {@link afterHandBack} once it has released
- * its other holds.
- *
- * Everything a reset does after its first step belongs to the hand-back that
- * started it: once a reader takes the guest again, nothing more runs for it,
- * and that reader's own hand-back resets the guest when it ends. The reset is
- * picked again at each step, since the window can be shown, hidden or covered
- * while it runs.
+ * Call {@link afterHandBack} after releasing throttling and the other holds,
+ * whether for a command, remote capture or PiP. A new reader invalidates
+ * further reset steps until its own hand-back. Recheck visibility each step
+ * because the window may be shown, hidden or covered.
  */
 export class BrowserViewGuestRest {
   /** A guest's pending reset copy: never more than one native copy each. */

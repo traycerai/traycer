@@ -1,3 +1,5 @@
+import { useEpicDraftGuard } from "@/lib/epics/use-epic-draft-guard";
+import { useHeldEpicSurface } from "@/stores/tabs/held-top-level-surfaces";
 import { LocalBotServices } from "./local-bot-services";
 import { invalidateBotConnectorSettings } from "@/hooks/environment/use-direct-connector-action";
 import {
@@ -125,6 +127,7 @@ import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { BotSkillsField } from "@/components/task-bots/bot-skills-field";
 import { DeleteBotDialog } from "@/components/task-bots/delete-bot-dialog";
 import { chatRow } from "@/components/task-bots/chat-rows";
+import { BotAvatarSheetPicker } from "./bot-avatar-sheet-picker";
 import { MascotEditor } from "@/components/task-bots/mascot-editor";
 import {
   type BotWebhookOpening,
@@ -347,8 +350,9 @@ function BotSettingsDialog(props: {
   );
   const unavailable = useEpicStore(chatRecordsKnown);
   const unavailableBot =
-    props.botOwnerKey !== undefined &&
-    (chat === null ? unavailable : props.botOwnerKey !== chat.userId);
+    chat === null
+      ? unavailable
+      : props.botOwnerKey !== undefined && props.botOwnerKey !== chat.userId;
   const { epicId, botChatId, opening } = props;
   useEffect(() => {
     if (unavailableBot) closeSettingsOf(epicId, botChatId, opening);
@@ -1677,7 +1681,6 @@ function useWindowClosing(input: {
   };
 }
 
-/** The window's tab. */
 function useWindowTab(
   initialTab: string | null,
   opening: () => "profile" | "channels" | null,
@@ -1788,26 +1791,30 @@ function useProfileSave(input: {
       });
     }
     const target = { epicId, chatId: chat.id, hostId };
-    if (writesLook) {
+    if (writesLook || changed.mascot) {
       writes.push({
         field: MASCOT_FIELD,
-        write: () =>
-          setAppearance
+        write: () => {
+          if (!writesLook) return Promise.resolve(false);
+          return setAppearance
             .mutateAsync({ ...target, appearance: sent.mascot })
-            .then((answer) => answer.updated),
+            .then((answer) => answer.updated);
+        },
       });
     }
-    if (canWriteOwn && describes && changed.description) {
+    if (changed.description) {
       const { description } = sent;
       writes.push({
         field: DESCRIPTION_FIELD,
-        write: () =>
-          setDescription
+        write: () => {
+          if (!canWriteOwn || !describes) return Promise.resolve(false);
+          return setDescription
             .mutateAsync({
               ...target,
               description: description.length === 0 ? null : description,
             })
-            .then((answer) => answer.updated),
+            .then((answer) => answer.updated);
+        },
       });
     }
     const { isPrivate } = sent;
@@ -1951,6 +1958,17 @@ function WindowTabs(props: {
       <TabsTrigger value="triggers">Triggers</TabsTrigger>
     </TabsList>
   );
+}
+
+// Creating a sheet opens another task. Keep the editor outside the portal
+// alive even if the original tab falls out of the recent tabs while away.
+function HoldProfileDraft(props: {
+  readonly epicId: string;
+  readonly viewTabId: string;
+}): null {
+  useHeldEpicSurface(props.viewTabId);
+  useEpicDraftGuard(props.epicId, true);
+  return null;
 }
 
 function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
@@ -2190,6 +2208,9 @@ function BotSettingsForm(props: BotSettingsFormProps): ReactNode {
   );
   return (
     <>
+      {dirty ? (
+        <HoldProfileDraft epicId={epicId} viewTabId={props.viewTabId} />
+      ) : null}
       <PortalConcealmentProvider value={concealed || trip.aside}>
         {connectors === null ? (
           surface(null)
@@ -2459,7 +2480,6 @@ function DescriptionField(props: {
   );
 }
 
-/** The length from which the description field shows its count. */
 const DESCRIPTION_COUNT_FROM = 400;
 
 /** What the last write did not land, on the tab it was made on. */
@@ -2527,7 +2547,6 @@ function closeSettingsOf(
   if (settingsOpen(taskId, botChatId, opening)) closeBotSettings();
 }
 
-/** The rename's entry among a Save's fields. */
 const NAME_FIELD = "Name";
 const MASCOT_FIELD = "Mascot";
 const DESCRIPTION_FIELD = "Description";
@@ -2633,6 +2652,12 @@ function MascotField(props: {
             </Button>
           ))}
         </div>
+        <BotAvatarSheetPicker
+          taskId={props.taskId}
+          mascot={props.mascot}
+          disabled={props.disabled}
+          onChange={props.onChange}
+        />
         <MascotEditor
           taskId={props.taskId}
           chatId={props.chatId}

@@ -1,3 +1,5 @@
+import { isGithubConnector } from "@/components/settings/move/connector-labels";
+import { usePersonalMoveGithubLogins } from "@/components/settings/move/use-move-github-logins";
 import { useState, type ReactNode } from "react";
 import { onSettingsDate } from "@/lib/settings/settings-date";
 import type { OverviewCardLineProps } from "@/components/settings/environment/overview-card-line-props";
@@ -47,6 +49,10 @@ export function OverviewCardDatedLines(
   const openRetrospective = useRetrospectiveSheetStore(
     (state) => state.openSheet,
   );
+  const logins = usePersonalMoveGithubLogins(
+    stoppedSharingAt(props.status) !== null &&
+      props.status.items.some(isGithubConnector),
+  );
   if (!statusPlanesSupported(version)) return null;
   const planes = planesFromStatus(props.status);
   const sharedUnrecorded =
@@ -56,7 +62,7 @@ export function OverviewCardDatedLines(
     sharedUnrecorded,
     stoppedAt: stoppedSharingAt(props.status),
   });
-  const cleanup = stopCleanup(props.status);
+  const cleanup = stopCleanup(props.status, logins);
   const offerStop = planes !== null && planesOfferStopSharing(planes);
   const acceptedAt = props.status.consent?.acceptedAt ?? null;
   if (acceptedAt === null && lines.length === 0 && !offerStop) return null;

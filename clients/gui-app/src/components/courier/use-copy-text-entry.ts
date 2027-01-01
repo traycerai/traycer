@@ -1,5 +1,5 @@
 import type { CourierBubbleMoreEntry } from "@/components/courier/courier-bubble-actions";
-import { useCourierButtonsFit } from "@/components/courier/use-courier-action-room";
+import { useCourierActionPlacement } from "@/components/courier/use-courier-action-room";
 import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
 import { toast } from "sonner";
@@ -7,7 +7,7 @@ import { reportableErrorToast } from "@/lib/reportable-error-toast";
 
 const COPIED_RESET_MS = 1600;
 
-function reportCopyError(): void {
+export function reportCopyError(): void {
   reportableErrorToast("Couldn't copy to clipboard.", undefined, {
     title: "Could not copy to clipboard",
     message: null,
@@ -27,8 +27,8 @@ function toastCopied(): void {
  */
 export function useCourierCopiedToast(): (() => void) | null {
   const touch = useCourierTouchLine();
-  const buttonsFit = useCourierButtonsFit();
-  return touch || !buttonsFit ? toastCopied : null;
+  const placement = useCourierActionPlacement();
+  return touch || placement === "dots" ? toastCopied : null;
 }
 
 /** The More entry that copies `text` as plain text. */
@@ -40,6 +40,8 @@ export function useCopyTextEntry(text: string): CourierBubbleMoreEntry {
   });
   return {
     kind: "copy-text",
+    // Plain text is on the clipboard at the press.
+    copying: false,
     copied,
     onCopy: () => {
       copy(text);

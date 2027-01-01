@@ -247,7 +247,6 @@ function PickerMenu({ bots, onPick, onNewBot }: PickProps): ReactNode {
   );
 }
 
-/** What stands where there is no bot to show. */
 function noneText(
   bots: PickableBots,
   search: string,
@@ -259,7 +258,6 @@ function noneText(
   return canMakeOne ? null : "No bots you can edit.";
 }
 
-/** The bots whose name or task has what was typed. */
 function matching(bots: PickableBots, search: string): PickableBots {
   const typed = search.trim().toLowerCase();
   if (bots.kind !== "ready" || typed === "") return bots;
@@ -540,7 +538,6 @@ export function NewBotLine(): ReactNode {
   );
 }
 
-/** What stands where the bots would, until they are read. */
 function BotsNotRead(props: {
   readonly bots: Exclude<PickableBots, { readonly kind: "ready" }>;
 }): ReactNode {

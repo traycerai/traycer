@@ -226,7 +226,7 @@ predicates; it never imports the assembled index or the search consumer.
 - `search` is exactly one of `{ anchor: string | null }` — its own entry;
   `null` is a bespoke region with nothing stable to point at (Providers' seven
   concept groups), landing at the top of the page — or `{ contributesTo: key |
-"page" }` — no entry; its label and keywords fold into the target's keywords
+  "page" }` — no entry; its label and keywords fold into the target's keywords
   (case-insensitive duplicates dropped, own keywords first, then contributors
   in input order). A target is an entry-owning member of the same collection
   or the page: `contributesTo` is typed to exactly those keys, so a dangling
@@ -279,10 +279,10 @@ predicates; it never imports the assembled index or the search consumer.
   folded into the page on host Diagnostics), each `LogLevelControl` carries
   its `row`, and the Alerts kind rows and the link-kind rows are keyed
   members of their owning collection.
-- `MOD_ENTER_LABEL` lives in `general-settings.definitions.ts`: the steering
-  row's label and description are built from it there, and the panel imports
-  it for the switch's accessible name, so the result and the row print the
-  same chord.
+- The steering row's label and description are getters in
+  `general-settings.definitions.ts` that name the platform's chord, and the
+  panel takes the switch's accessible name from that label, so the result and
+  the row print the same chord.
 
 **Connector results.** While the rail has a query, it reads the picked
 environment's connector listings with the page's viewer and membership checks.
@@ -410,8 +410,9 @@ different answers:
   promise the row, so no shell offers it. "Detected dev origins" shipped as a
   result that navigated to General and lit nothing.
 - **Gated on the SHELL** (Zoom, Agent feedback and OS notifications need a
-  desktop bridge; Push notifications needs `pushPermission`; Voice input, Prevent
-  sleep and Opening behavior's Links group hide in the mobile app, and Layout's
+  desktop bridge, and so does Prevent sleep; Push notifications needs
+  `pushPermission`; Voice input hides in the mobile app, Opening behavior's Links
+  group in the mobile app and on the website, and Layout's
   "Show the status bar on small screens" row exists only there) - indexed, with
   the definition's
   `availableWhen` set to the gate's **named predicate** in
@@ -422,8 +423,8 @@ different answers:
   phone and System check it in an outer component and mount their hooks only
   once it passes. Both reach the context through
   `useSettingsAvailabilityContext()` (`hooks/settings/`), which reads the
-  runner host, the desktop feature-settings bridge and `isMobileApp()` at
-  render time — never a module constant, so a module evaluated before the
+  runner host, the desktop feature-settings bridge, `isMobileApp()` and
+  `isWebApp()` at render time — never a module constant, so a module evaluated before the
   Capacitor entry runs cannot freeze the wrong answer. The context is the
   whole truth: a predicate reads only its argument, never a global, so the
   predicates module has no React in it and tests call it with a literal
@@ -580,25 +581,31 @@ to join.
 
 - **Voice input** (`voice-settings-section.tsx`) - hidden only where the app
   has no recognizer of its own (`IRunnerHost.deviceDictation`), where the
-  build refuses dictation. **Voice for calls** beside it does not follow it: a
-  phone that cannot dictate still takes calls.
+  build refuses dictation. The website keeps the row and says where the sound
+  goes: "Audio is sent to your computer to be written down." The definition's
+  description is a getter, so the row and search print the same sentence.
+  **Voice for calls** beside it does not follow it: a phone that cannot dictate
+  still takes calls.
 - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`) - the
   setting's only consumer, `PreventSleepController`, holds an OS power-save
-  blocker through the desktop power bridge, and `resolveDesktopPowerBridge`
-  returns null there. Extracted from `general-settings-panel.tsx` for exactly
+  blocker through the desktop power bridge, so the row shows only where
+  `resolveDesktopPowerBridge` finds one: on desktop, not on the phone or the
+  website. Extracted from `general-settings-panel.tsx` for exactly
   this reason. It is one row of General ▸ **Agents**: the component returns
   the row alone and gates it, and the panel draws the group. The panel gates
   nothing; the group holds the branch prefix in every shell, so it is never a
   heading over an empty card.
 - **Opening behavior ▸ Links** (`opening-behavior-panel.tsx`,
-  `isLinkOpenRowAvailable = !mobileApp`) - the build sends every web link to
-  the phone's own browser (`useLinkOpeners` in `lib/links/open-link.ts`): its
+  `isLinkOpenRowAvailable = !mobileApp && !webApp`) - the phone sends every web
+  link to its own browser and the website sends a plain click to a new browser
+  tab (`lib/links/open-link.ts`; Alt-click there still opens in the app). The
   browser tile only views a host's browser and carries none of the user's
   sign-ins, so "In Traycer" vs "In default browser" would decide nothing. The
   modifier legend under the page goes with it. Tile placement stays.
-- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks, Buttons by the task title and Readings on agent rows, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
+- **Layout rows the desktop layout alone draws** - the Tabs card's Placement and Tab overflow, the Sidebar's Side, Collapsed in new tasks and Buttons by the task title, Conversation's Reading width and Wide column width, a reading's Location, Model's Style and the Minimap (`isDesktopLayoutRowAvailable = !mobileApp`).
   The installed mobile app is the phone layout at every width, so nothing can make them apply there.
   A narrow BROWSER tab keeps them, live, with the note "Applies on wider windows." (the Minimap's: "Shows on wider windows with a mouse."), because widening the window is the way back - the layout form's shell rule (Appearance, below).
+- The installed mobile app also hides **Readings on agent rows**. A narrow browser can use it for the terminal switcher.
 - **The exception: Layout's "Status bar on small screens" ROW is keyed on the phone LAYOUT, not the build** (`isMobileFooterRowAvailable = phoneLayout`, L-51, U1).
   It is the switch the phone layout's footer mounts from (`useStatusBarVisible`), so it exists wherever that layout is drawn - the installed app, and a browser tab below 768px - and the desktop app (window floor 960px) never shows it.
   `SettingsAvailabilityContext.phoneLayout` is `useIsMobileViewport()`, so the row, its search entry and the footer read one predicate.
@@ -641,7 +648,7 @@ and the palette. Keybindings, Link mobile app and Delete account each redirect
 in `beforeLoad` to `/settings/general` with `replace`
 (`settings.keybindings.tsx`, `settings.link-phone.tsx`,
 `settings.delete-account.tsx`). Application Diagnostics does not. The phone's
-offered list drops it, and `/settings/app-diagnostics` still renders the panel:
+and the website's offered lists drop it (`WEB_SECTIONS`), and `/settings/app-diagnostics` still renders the panel:
 one sentence when this shell has none of the desktop bridges, and only the
 groups whose bridges exist when one does. The modal falls back to General for
 any section the build does not offer, since its section is persisted across
@@ -835,12 +842,27 @@ name, endpoint route and active byte counters inline with wrapping rows.
 
 ## Team configuration sources
 
-The Environment default stays unresolved until the window's own computer is
-listed and its status has answered. The picker shows a spinner, and every
-Environment page waits without mounting its editors. Failed host lists reuse
-`HostScopeGate`; failed status reads show the existing settings read error and
-Retry. An answered host keeps its Local or Personal default. A window with no
-host (Traycer cloud serves, or the desktop's own computer is off) waits until
+With nothing picked, the Environment default waits for the window's own
+computer to be listed and answer its status read. The picker spins and no
+Environment page mounts its editors. The Hosts update notice takes precedence,
+then a failed status read shows the usual error and Retry.
+
+While that computer's host is unavailable, every waiting Environment page on
+desktop offers **Start Traycer** once the startup wait expires. A recorded
+removal offers **Reinstall Traycer** under “You removed Traycer from this
+computer” or, for an unfinished removal, “Removing Traycer from this computer
+didn't finish”. If clearing the removal fails, the app shows a toast and
+offers Reinstall again. When the host lists fail and there is no host row,
+the list notice and its retry stay above the card.
+
+The pressed button keeps its name and shows a spinner until the attempt ends. A
+failed start shows the reason and **Try again**. Both outlast leaving and
+reopening Settings. A settled error in this window clears once the host
+answers, or when it stops again. A host that is back but busy keeps it. An
+attempt still in progress can report a failure after that. Once the host
+runs, the page waits for its status to determine the Local or Personal default.
+
+A window with no target or serving computer waits until
 Personal's host list has answered, so it never opens on Personal and then
 moves. Any host on Personal, computer or sandbox, keeps Personal. When none
 is, the account's computers still run their own settings, so it opens on the
@@ -1021,8 +1043,16 @@ an offline computer has no account row or signed-out verdict.
 name, color, the agents switch, **Open from terminal** and **Switch account**.
 **Sign in again** opens the same form, held, titled **Sign in to <profile>**,
 with the sign-in running inside it; it has no X and cannot be dismissed until
-the sign-in settles. **Switch account** closes the dialog and opens **Add a
-profile**: another account is another profile, never a rebind of this one.
+the sign-in settles. On a team, both that dialog and **Add a profile** show
+their form at once and hold the sign-in until the team's list has been read
+again; the same dialog then stays open through the sign-in and its result.
+**Add a profile** keeps one size from the form to the signed-in account: its
+steps share one grid cell with the room the fullest step needs
+(`waiting-step-room.tsx`), a notice about a pasted code takes the place of a
+line already there, and its footer never leaves
+(`browser-tests/add-profile-dialog.spec.ts`). **Switch account** closes the
+dialog and opens **Add a profile**: another account is another profile, never a
+rebind of this one.
 **Open from terminal** names a directory on one computer, so its host picker
 changes only which computer's command shows. It starts on this computer, or on
 another connected one when this profile is not here. Computers Traycer is not
@@ -1042,10 +1072,9 @@ Account; the rest is the app itself.
   Diagnostics.
 - **Account** - Sessions, Link mobile app, Usage, Credits, and Delete
   account on mobile. Read through the window's own host, never
-  through the picker. The list is headed **Signed-in sessions**, with "Browser,
-  desktop, CLI, extension, host, and sandbox access for this account." A row's
+  through the picker. The list is headed **Signed-in sessions**. A row's
   heading is **This session** or **Session**. The client kind is an outline
-  badge (**Web**, **Desktop**, **CLI**, **Extension**, **Mobile app**,
+  badge (**Web**, **Desktop**, **CLI**, **Retired IDE extension**, **Mobile app**,
   **Host**, **Sandbox**, or **Unknown client**), and a revoked row adds
   **Signed out**. The next line
   joins the display label, platform, **App** version and location with slashes,
@@ -1177,7 +1206,8 @@ is not usual: **Adding**, **Removing**, **Waiting** or **Build failed**.
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
 awake rows' price ranges added up, over **{cost} today** and, on a team, **Team
-usage and credits**; and **Awake with nothing running**, whose **Review**
+usage and credits** (neither figure on Personal counts a sandbox a team pays
+for); and **Awake with nothing running**, whose **Review**
 filters the list to those rows. **Costing** reads **from {sum}** when an awake
 row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
@@ -1279,10 +1309,13 @@ not fold out.
 
 A row's actions are in the **⋯** menu (`panels/sandbox-row-menu.tsx`), the
 state's main one first and **Destroy** last. **Give it another {period}** leads
-on a resting row inside its warning lead, **Retry applying** (or **Repair
-setup** on an older host) after a failed setup, with **Choose another host**
-after **Stop**, and **Add credits** on a frozen row for whoever can add them,
-**Resume** for everyone else. A row waiting for a machine offers only
+on a resting row inside its warning lead. After a failed setup, **Retry
+applying** (or **Repair setup** on an older host) leads. Where available,
+**Suspend** comes just before **Stop**, followed by **Choose another host**.
+A frozen row leads with **Add credits** for whoever can add them and
+**Resume** for everyone else. A resting sandbox whose team no longer pays, since
+the person left it, says so and leads with **Change who pays…** in place of
+what would start it. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
 the menu, while the sandbox rests in the state it was pressed from, or was
@@ -1298,7 +1331,8 @@ from a row's menu returns focus to that row's **⋯** when it closes without the
 row leaving, one opened by the fix in its fold-out returns it to the row, and
 the one from **More in Hosts** returns it to that link. A state with nothing to
 offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
-once.
+once, and for a sandbox of the person's own that a team pays for, the team and
+that it pays for running time and storage.
 
 A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
 list; when that label is another row's too, or the pod list does not name the
@@ -1379,7 +1413,17 @@ running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
 The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
 list in two parts (`environment-connector-list.tsx`), with search and **Add
-custom** beside its title. **Your connectors** holds a row for everything
+custom** beside its title. **More** at the right opens **Funny messages
+when a bot can’t answer**. The switch applies to every bot in the selected
+Personal or team environment. It defaults to on and saves immediately to the
+`bot_messages` item with key `messages`. **More** appears after the first
+successful read and stays hidden on Local and on services without this kind.
+People with read-only access can inspect the setting and its example. Hover
+over, focus or tap the information mark to read the example. Escape closes
+the example first, then the menu. Settings search finds Connectors for
+“funny”, “jokes” and “bot messages”.
+
+**Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
 for every other service, filtered by category. A switch that stays in sight
 shows one part at a time, with each part's whole count. Where only one part
@@ -1410,7 +1454,10 @@ A row being connected (`connector-attempt.tsx`) says so under the name, beside
 **Open the page again**, **Having trouble?** (Copy link, Enter return code, and Copy request where available) and Cancel. Open
 again and Copy link give a new link for the same attempt. The row follows the
 browser by itself when the app gets the focus. A cancel that didn't go through
-says so and can only be cancelled again.
+says so and can only be cancelled again. On the website (`isWebApp()`) no
+return reaches the tab, so a waiting row, and the connector dialog, say to sign
+in in the new tab and show the code box at once, without its menu item or Back
+(`use-code-entry.ts`).
 **Tools** opens the switches in the row (`connector-tools-panel.tsx`). Tool
 switches, **Enable all** and **Disable all** save at once. Presses during a save
 go together on the revision it returns, even after Settings closes. Once a bulk
@@ -1590,13 +1637,9 @@ off, the mode, who gets it, a deleted skill's restore and the settings. All othe
 writes are always the second: what the list shows of them can be somebody else's
 doing at the same time.
 
-Each provider keeps its MCP tab. On Personal or a team it switches the
-configuration's servers for that provider (an MCP server's `offFor`) and lists,
-under "On <host> only · not shared", what the provider holds on the viewing
-host by itself, at global scope and in each project and worktree this client
-opened there (`on-host-only-entries.tsx`), each with where it lives and "Add to
-<name>". A refused Add shows the host's own words beside the button, here and
-on a Local row; only a failed send toasts. A provider has no Skills tab, though
+The Connectors page lists the environment's servers. A computer's Connectors
+tab lists those servers and the computer's overrides. Neither lists servers
+held only in a provider's own settings. A provider has no Skills tab, though
 a computer advertises one for released apps: the environment's skills and those
 in a computer's folders are on the Skills page. The page's words live in
 `mcp-skills-copy.ts`.
@@ -1634,14 +1677,12 @@ Verify and versions. The leak-response order is open there, beside the versions:
 "If this secret leaked", the four steps, and the offline fallback. There is no
 "Secret leaked?" disclosure. Their actions are unchanged.
 
-**Personal ▸ Empty states and words.** Each page opens empty to what it
-holds and one action: Variables and shells "Variables are plain values every
-computer and sandbox running Personal gets."; MCP servers "MCP servers give agents tools." with
-Add a server, and under it, while a provider holds servers on this computer
-that Personal does not, "1 server on this computer only, not in Personal ·
-See it on <Provider> ▸ MCP" (`OnHostOnlyServersLine`) (Secrets: see Personal ▸
-Secrets below). A desktop server added here stays on this host until Add to
-Personal, so its empty state does not claim "on every host". Four words carry these pages: Personal, secret,
+**Personal ▸ Empty states and words.** An empty Variables and shells page
+reads "Variables are plain values every computer and sandbox running Personal
+gets." An empty Connectors page shows the catalogue and Add custom. See
+Personal ▸ Secrets below for the Secrets page. A desktop server added here
+stays on this host until Add to Personal, so its empty state does not claim
+"on every host". Four words carry these pages: Personal, secret,
 variable and host. "Environment", "binding" and "placeholder" appear in no
 desktop string a person reads; a value a shell provides is a "shell
 variable". The one exception is the auto-mode policy file's own
@@ -1838,6 +1879,14 @@ Only a row the list drew can be selected, so a key is never taken for removed by
 a list that never named it. Focus goes from the bar to the header's Select or
 Select all, else to the first row left.
 
+**Environment ▸ Moving a computer.** The review names GitHub connections
+using the account shown on Connectors, for example `GitHub (orbit-user)`.
+It shows `GitHub` while the account name is unavailable. Each provider's
+account list takes one line and counts repeated names, as in
+`Accounts: Acorn (5), Birch`. The sign-in rows under **Accounts that stay on
+this computer** follow the same provider order, then account name. Each
+folder still has its own actions.
+
 **Environment ▸ Retrospective sheet and Stop using Personal.** On a 1.1
 host, Overview shows `Shared by an earlier version` / `This computer stopped
 using Personal on …` / `This computer went back to your own settings.`
@@ -1927,8 +1976,9 @@ team sizes and the viewer’s roles in one request. A team’s hosts load when
 selected, previewed or searched. Hosts requests summaries without
 per-item reports or setup attempts. The move retrospective reads full reports
 separately to identify computers that applied configuration. Search
-hosts is shown only when the list has more than eight rows
-(`SEARCH_FIELD_VISIBLE_ROW_THRESHOLD`). Beside search, **All hosts** and
+hosts is always above the list, so a row that comes or goes never moves the
+rows by adding or removing it. A computer whose status read failed keeps its
+"Can't reach" row, and the pick on it, while it is asked again. Beside search, **All hosts** and
 **With own settings** filter the list. **Own settings** marks the matching rows.
 **Update N hosts** writes through `useHostPolicyWriteRoute`
 (`hosts-batch-update.ts`): a `denied` route is left out, the target is
@@ -2066,7 +2116,7 @@ name so failover leaves the order unchanged.
 Settings keeps one host view selection per environment pick, in the window's
 non-persisted `settings-host-scope-store`. `useHostScope()` filters the global
 host options through `useHostsRunningConfiguration` membership (or the one
-Local host), defaulting to the first member only when no selection exists.
+Local host), defaulting to the first member when no selection applies.
 Personal counts this computer once its own status has answered. With no
 route to its host there is nothing to ask, so Personal's host list decides,
 as it does for every other computer that is away. A status read that failed
@@ -2076,9 +2126,13 @@ its sidebar count, the Environments page), marked "Can't reach", and has no
 Local row in the Environment dropdown. The row stays through a Try again
 (`statusReadStandsFailed`). Choosing it shows its account row with Try
 again; a pending entry's request is never displaced by that choice.
-An explicit selection that leaves membership stays vanished, with its picked
-name and a Forget control; loading or failed membership selects nothing. On a
-team it is never vanished and never replaced by another member while
+When Personal no longer lists the saved computer and its status places it
+under Still local or on a team, Settings shows the first Personal member,
+if any. The saved choice applies again when the computer returns.
+A named editor or a confirmed move into Personal stays on its computer.
+An unexplained absence keeps the saved name and Forget control.
+Loading or failed membership selects nothing.
+On a team the selection stays in place without a vanished notice while
 unconfirmed: the page holds ("connecting", or the lists-failed notice with
 Retry when the team's list cannot be read) until the team's list, asked again,
 answers. Only the content of a successful answer given after the page asked
@@ -2330,15 +2384,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent feedback, Ask before archiving a bot and Ask before deleting a bot. The
-    first four were four groups of one setting each (Running
+    Agent feedback, Ask before archiving a bot, Ask before deleting a bot and Ask
+    before deleting a worktree inside another one. The first four were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
     itself, and the branch prefix is drawn in every shell, so the card is never
     empty.
     - **Prevent sleep while running** (`prevent-sleep-settings-section.tsx`,
-      hidden in the mobile app - see "Two different mobile questions"). The
+      desktop only - see "Two different mobile questions"). The
       two resource-visibility toggles that used to sit beside it are gone. Both
       answers now come from ONE switch, Appearance ▸ Layout ▸ Usage and resources ▸ Resource monitor
       ▸ Shown (L-48, L-60): off means no status-bar segment, no header button,
@@ -2389,9 +2443,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       Worktrees heading; with the heading gone the label names worktrees
       itself.
     - **Ask before archiving a bot** and **Ask before deleting a bot**
-      (`ask-before-bot-leaves-row.tsx`, store `bot-rules-list-store.ts`): the
+      (`ask-before-row.tsx`, store `bot-rules-list-store.ts`): the
       way back from "Don't ask again" in those two windows. On by default, and
       kept for each person on this device.
+    - **Ask before deleting a worktree inside another one** (the same row and
+      store): the way back from "always allow" in the window of
+      `worktree-inside-delete-dialog.tsx`. Off, the Worktrees page deletes the
+      inner ones with the outer one without asking, even when work in them
+      would be lost. Sweep, deleting a Task and automatic cleanup never read it
+      and leave such a worktree in place.
   - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
     `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
     default). Off, her row is drawn only while a tab of hers is open
@@ -2400,7 +2460,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     choice made for it. Turning it off closes her open tab in every window
     (`TracyTabCloser`).
   - **Danger Zone** (`DangerZoneSection`, `SettingsGroup` with `tone:
-"danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
+    "danger"`, `data-testid="settings-danger-zone"`, kept last): **Local app state
     only** (reset tabs/layout/drafts/settings/view prefs + reload) - the one
     destructive action here that is genuinely about this APP rather than about
     a host. File Edit Snapshots and Remove Traycer both moved to the scoped
@@ -2594,7 +2654,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   **Show in folder**. The id still says notifications: the chimes, and the OS
   and push rows before them, moved to Alerts, and ids do not change.
 - `Alerts` (`panels/alerts-settings-panel.tsx`, `/settings/alerts`): what
-  interrupts the person on THIS device. One table
+  interrupts the person on THIS device (the website says "in this browser"). One table
   (`alerts-notification-kinds-section.tsx`, anchor `alerts-notifications`),
   a row per kind - Needs action, Failure, Done, Info, each with its own
   anchor - and columns Kind / Notify / Chime. **Notify** is
@@ -2624,7 +2684,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   app is in front, except while push is not on or the set has not loaded, when
   every kind shows. Then **System** (`alerts-system`), drawn only where it has
   a row: **OS notifications** on a desktop with the system-settings bridge
-  (`system-notification-settings-section.tsx`), **Push notifications** in the
+  (`system-notification-settings-section.tsx`), **Browser alerts** on the
+  website (`browser-alerts-section.tsx`: the browser's permission for this
+  site, with **Turn on** while it has not been asked), **Push notifications** in the
   phone app (`push-permission-section.tsx`; no "on this device" qualifier,
   since "device" is the UI word for a host). On the phone System comes first,
   because its row says whether the Push switches can move.
@@ -2806,7 +2868,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     so the two rows stay aligned.
   - **Terminal size input (`controls/nullable-font-size-input.tsx`).**
     `SettingsNumberInput`-alike but nullable: displays `terminalFontSize ??
-codeFontSize` in muted styling while `null`; any tick/type pins an
+    codeFontSize` in muted styling while `null`; any tick/type pins an
     explicit value starting from what was displayed; a ghost reset button
     clears back to `null`. Kept as a separate component because its reset target
     is `null` (follow code) rather than a fixed default.
@@ -2981,7 +3043,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The phone sidebar's sort menu writes the same field with a **Show bots and threads** tick under its sorts.
     Tabs, bots and threads lists a task's live bots and threads under its row wherever a list has room: the desktop's expanded task list (every open task) and its split pairs, and the phone layout's task history (the task on screen lists them all, another open task those waiting on the person). A worker is never listed, its bot or thread shows its state.
     The collapsed rail groups its tiles in sections and nests nothing.
-    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), and ends with **`Readings on agent rows`**.
+    The Sidebar card opens with **`Side`** (`arrangement.sidebarSide`: Left or Right, Right on a new install), then **`Collapsed in new tasks`** (`arrangement.sidebarStartCollapsed`, off by default: what a task tab with no collapse record of its own opens with; a tab the user has collapsed or expanded keeps its own `mainCollapsedByTabId` entry, so the switch never moves a tab already arranged), then **`Buttons by the task title`** (`arrangement.taskTitleActions`, none by default: which of the task menu's Dashboard, Office and Clean up worktrees also stand as buttons beside the "…", which the pins in that menu set too), followed by **`Show workers in Bots`**, **`Bots ordering`** and **`Readings on agent rows`**.
+    **`Show workers in Bots`** lists workers under the bot or thread that started them. It starts off. The device remembers the default across restarts. **Show workers** in a task's Bots menu overrides it for that tab until restart.
+    **`Bots ordering`** sets the default order of bots, threads and workers. It starts at Custom. A task keeps its own ordering when you pick one in the Bots menu or drag a bot into place.
     Chat opens with **`Reading width`** and, under it, **`Wide column width`**, which stays in place while Comfortable, disabled with "Set Reading width to Wide to use this." (C5); the column is never wider than the pane it is in.
     Agent holds **`Highlight unread messages`** (`arrangement.highlightUnread`: All updates or Important only, All updates by default), offered on every layout: which unread messages make a task, a bot and the bot's open tab bold and put a task in To review.
     Important only leaves out a message its bot marked skippable; a message whose computer cannot say counts as important. `notificationIndicatorStateOf` alone applies it, so a reader takes `unreadDone` as it is. Questions, approvals, failures, the bell, popups and sounds are the same in both.
@@ -3091,7 +3155,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     (`aria-pressed`), and the strip draws **one segment per checked account**
     for the host it is watching, with its own limits, mini bars and countdowns.
     Store: `arrangement.shownProfiles[hostId][providerId] = [profileId | null,
-…]` (`null` is the ambient login), keyed by host because a profile id names a
+    …]` (`null` is the ambient login), keyed by host because a profile id names a
     credential on ONE machine. The background poll refreshes every eligible
     account regardless of this selection. A checked id whose profile has since gone is
     skipped at read time, never pruned. It lives in the arrangement but is not
@@ -3158,7 +3222,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     `text`. A Chip style a person picked is kept whatever Default draws: the
     delta is what they picked, not what differs (L-133).
   - **Two option sets, and they are not interchangeable.** `Row / Chip` for
-    anything that carries a verb with no other home - the four dock rows own
+    anything that carries a verb with no other home - the dock rows own
     Stop all / Review all / Undo all, and the Access pill reports the
     permission the next send runs under. `Chip` is their floor: a row folds to
     a pill in the row that sits above the composer, on its LEFT edge, as the
@@ -3207,22 +3271,26 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     The pill stays on screen while its panel is showing (`aria-pressed`)
     because it is the only way back, and a pill rings once when the thing it
     stands for arrives, never when it drains (L-150(6)).
-  - **The Message queue is never a pill, and is not a region** (G1-G2).
-    Queued messages are the user's own pending sends, so hiding them behind a
-    pill hides a primary action. While the queue holds anything it is the
-    joined frame's last member, directly on the composer, with its rows, their
-    actions and Pause, under the pill row and every other row. It has no
-    Size, no Shown and no dock position; stale stored values for it are
-    dropped on rehydrate. It empties to nothing, leaving no gap.
-    Its fold is remembered per host and chat in `chat-dock-open-store.ts`
+  - **The Message queue is a region with a size and nothing else**
+    (`messageQueue`: `Full row / Chip`, no Hidden, no dock position). Default
+    and Compact draw the chip, Detailed the full row. The chip is always the
+    first one: the queue's icon and how many messages wait. Queued messages
+    are the user's own pending sends, so a closed list still says what the
+    person must act on: the count takes the attention tone while the queue is
+    paused or a send could not be confirmed, and the chip rings for each
+    message a person queues. Its open panel is the list, with Resume in the
+    chip row. The full row is the joined frame's last member, directly on the
+    composer, under the pill row and every other row. Either way it empties to
+    nothing, leaving no gap.
+    The full row's fold is remembered per host and chat in `chat-dock-open-store.ts`
     (#2441), because the panel unmounts whenever the queue drains and a fold
     kept in the panel came back open with the next queued message; chat ids
     are host-minted, so the host is part of the key. A received agent row is
     one line (its sender chip and the message as plain text, ellipsized; a
     held reason waits for the unfold) until its text is clicked, and the
     header splits the count: `2 messages · 12 from agents`.
-  - **Received A2A queue rows stay in the message queue**, which is never a
-    chip: the Workers chip counts workers only.
+  - **Received A2A queue rows stay in the message queue**: the Workers chip
+    counts workers only.
   - **`model.style`** (`text` / `bars` / `bars-text`) shows the thinking effort
     as its name, as a signal-bars glyph (`pickers/reasoning-bars-glyph.tsx`),
     or both. The picker derives the position (`reasoningStep` in
@@ -3844,17 +3912,33 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
   - **Traycer subscription + credits.** The Traycer provider detail leads with a
     `TraycerSubscriptionSection` card (always visible, not gated by the
     enable/disable toggle since it is account- not binary-level) showing the
-    signed-in user's **Credit breakdown**: a consumed/total bar per bucket -
-    **Plan**, **Bonus**, **Bundle** - matching the VS Code
-    extension's wording (`getCreditBreakdown`; "Bundle" is what older copy called
-    pay-as-you-go). There is no tier badge and no Trial badge (feedback: "badge
-    is not needed, just show plan, bonus and credits"); the tier chip lives on
-    the header popover's account cards instead. Each bar is shown only when that
-    bucket's total > 0; amounts
+    signed-in user's **credit left** (`CreditLeftView`, also on Account ▸
+    Credits): one total and up to three lines that add up to it - **Only for
+    model use**, **Only for sandboxes**, **For anything** - each with what it is
+    made of and when that ends or starts again. A line with nothing left is not
+    shown. On a team account it is the reader's own share, **With your seat**
+    and **Your budget**, over the same lines for **The team's shared credit**,
+    which every member sees. authn computes the amounts (`creditLeft` and
+    `teamCreditLeft` on the user record) and
+    `@traycer/protocol/auth/credit-left` holds the words, shared with the web
+    dashboard. The header popover's account cards show the small version
+    (`CreditLeftSummary`): one number, highlighted when it runs low as a whole,
+    and a line under it only when one kind of use is low or trial credit is
+    about to end. While one of these is on screen the record is read again just
+    after a part of it ends or starts again (`useRefreshCreditsAtChange`).
+    Account ▸ Credits also reads it again with the offers, and shows
+    "Updating…" for the total until a claimed offer is counted in it, about 10
+    seconds at most (`useCreditsWithOffers`). When the record carries neither
+    field, the two cards show a consumed/total bar per bucket instead -
+    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
+    and Account ▸ Credits shows the same bars for a team, and for the personal
+    account what is left outside offers. There is no
+    tier badge and no Trial badge (feedback: "badge is not needed"); the tier
+    chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by
     `usesCreditView`: a credit-based status (`isCreditBasedPricing` - FREE and
     the V3 plans), or any plan whose
-    server payload carries `totalPlanCredits > 0`, shows the credit breakdown. No
+    server payload carries `totalPlanCredits > 0`, shows the credit left. No
     client clock is involved, so legacy plans switch when the server grants them
     plan credits. **Legacy / v2 (usage-limit) plans without plan credits** instead render a **Usage limit** section with the
     recharge rate ("New artifact every N minutes", from `rechargeRateSeconds`)
@@ -3863,7 +3947,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     gRPC, which the gui-app/daemon stack doesn't expose. Also a "Manage
     subscription" link (opens the Billing page of the selected account via
     `resolvePlatformBillingUrl` - `/team/<slug>/billing` for a team,
-    `/billing` otherwise - the same page `user-menu.tsx` opens), and a
+    `/billing` otherwise, with `/dashboard` on the hosted website, the same
+    page `user-menu.tsx` opens), and a
     refresh icon. A global account-context selector
     (Personal / each Team, shown only when the user has `teamSubscriptions`)
     chooses which subscription is displayed - the selection persists in the
@@ -3879,15 +3964,17 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       nothing to buy. The heading is **Usage**, the "Manage subscription" link
       is gone (Refresh stays, labelled "Refresh usage"), and the card's own
       state lines say "usage" rather than "subscription". The account picker,
-      the Plan/Bonus/Bundle bars and the legacy rate-limit view are all
-      unchanged except for denomination: `creditMeterDetail`
-      (`traycer-subscription-views.tsx`) drops the `$` there and states the
-      same reading as `C / T credits` (no spelled-out percent - the bar
+      the credit left, the Plan/Bonus/Bundle bars and the legacy rate-limit
+      view are all unchanged except for denomination: `formatCreditAmount`
+      names the unit there instead of the `$`, an offer whose name or
+      description names a price goes without it (`offerWords`), and
+      `creditMeterDetail`
+      (`traycer-subscription-views.tsx`) states a bar's reading as
+      `C / T credits` (no spelled-out percent - the bar
       directly below is already the ratio). Artifact rows are untouched -
       they were never money. The branch is the BUILD flag, never the viewport
       hook: a narrow desktop window is still a desktop and keeps its billing.
-      The shared body is what the header popover's Traycer tab renders too, so
-      the phone's popover gets the currency-free amounts for free; that
+      The header popover's Traycer tab follows the same rule; that
       popover's own plan-tier chip is hidden on the same flag
       (`rate-limit-popover.tsx`).
   - **Traycer OpenCode binary selection.** Traycer's built-in harness runs
@@ -4075,6 +4162,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     NOT be matched by name alone: `github@openai-curated` is a catalog entry
     whose `enabled` says nothing about the installed copy.
 
+  - The MCP server and custom model provider dialogs ask before discarding
+    changed text. The question never includes field values.
   - **Model Providers is the visual layer of `opencode auth login`**
     (`provider-model-providers-tab.tsx` +
     `provider-model-provider-connect-dialog.tsx`): the UPSTREAM LLM credentials
@@ -4578,8 +4667,8 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       harness is the fan-out `useRefreshHarnessCatalog` keeps behind an explicit
       user action.
 - `Message review` (section id `message-review`, route
-  `/settings/message-review`) appears in the sidebar only for admins of
-  the selected team. Verified team admins can review messages inline, edit **Judge instructions** and choose
+  `/settings/message-review`) appears in the sidebar only for admins and editors of
+  the selected team. Verified team admins and editors can review messages inline, edit **Judge instructions** and choose
   the review mode in all builds. Turning on Auto requires a positive
   availability check. Notifications can still open the queue in a dialog.
 - `Permissions` (section id `permissions`, route `/settings/permissions`,
@@ -4845,7 +4934,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
         the face, so the picker draws no chip and no tooltip. A provider
         switch (rail click, ⌘-digit, an account on another provider) commits
         `judgeSwitchModel`: the row's `judgeDefaultModel` (only Claude Code
-        names one), else `""`, meaning that provider's first catalog model
+        names one), else `""`, meaning that provider's default model
         once it loads, as in the composer. A click on the provider already
         selected is not a switch: it keeps the model on show, as the
         composer's same click restores that provider's remembered model, so
@@ -5303,7 +5392,7 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
     situation the constants describe has its own sentence, because one sentence
     is false for most of them:
     - **did not run** (`auto: no judge configured`, `auto: judge unavailable
-(…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
+      (…)`, `auto: judge failed`): `judgeCouldNotRunSentence` says "The judge
       couldn't run." or, when the machine string carries a cause in its
       parentheses, "The judge couldn't run: {cause}.", followed by the "Fix in
       Permissions ▸ Judge" link.
@@ -5311,9 +5400,9 @@ codeFontSize` in muted styling while `null`; any tick/type pins an
       `auto: unparseable verdict`): "The judge reviewed this but didn't reach a
       verdict, so it's asking you instead."
     - **ran out of time** (`auto: judge timed out`, `auto: judge exceeded <n>
-min`): "The judge didn't finish in time, so it's asking you instead."
+      min`): "The judge didn't finish in time, so it's asking you instead."
     - **blocked under a team's policy** (`auto: blocked under the team's
-policy`, on a team's computer): "Blocked under the team's policy, so it's
+      policy`, on a team's computer): "Blocked under the team's policy, so it's
       asking you instead."
 
     The second family is the one a single sentence got wrong: the judge's own
@@ -5374,11 +5463,17 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
   the environment's sheets by name with its first icons, and **Remove** for a
   person who may change the environment, behind a confirmation ("Bots using
   this sheet go back to the default icon, and it stops being the sheet for new
-  bots where it was chosen."). An empty list reads "Sheets appear here once you
-  add one from a task."; a sheet is added from a task, never here. The section
-  reads through the page's computer (`environment.configuration.spriteSheets.list`
-  and `.remove`, optional methods) and is absent while that computer does not
-  list the environment's sheets, and on a Local pick.
+  bots where it was chosen.").
+  **Create avatar sheet** opens a fresh folderless task draft on the computer
+  listing the sheets. The prompt is editable and unsent. The user adds the
+  result from its preview. **Edit bot → Choose from avatar sheet** selects
+  an individual icon for the bot's draft appearance. Its **Create avatar sheet**
+  button opens the same editable prompt on the task's computer. The picker
+  closes on success. The original tab keeps the bot's unsaved Profile edits.
+  The autosaving Personal guide uses the Personal host and the user's
+  environment id. The cloud guide uses the selected configuration. Both
+  require a list from the serving computer. If Personal discovery fails or
+  the sheet list fails to load, the section offers **Retry**. Local has no sheets.
 - `Model routing` (section id `fallback`, route `/settings/fallback`,
   `panels/fallback-settings-panel.tsx` plus `model-routing/`) The whole
   configuration surface for **automatic provider fallback**. There is no
@@ -5416,8 +5511,18 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
     wait steps here, from the answering computer's `providers.list`; the tier
     step is that computer's walk, with full access.
   - **Read-only:** a team Viewer, and a team-owned computer
-    (`source === "team"`). An unreadable saved policy
-    (`storedPolicyUnreadable`) keeps its repair notice.
+    (`source === "team"`). A team computer keeps its unreadable-policy notice.
+  - **Unreadable own policy** (`storedPolicyUnreadable`): show "Couldn't read
+    these settings." and Retry in place of the editor. Defaults for running
+    chats cannot start a draft or confirm a save. Retry reads this computer
+    again. A read during a save supplies the tiers to restore on refusal.
+    A confirmed save supersedes that read. When the service accepts an edit,
+    keep the sent draft until the computer confirms it. A different answer
+    may still be behind. If a later edit is refused, restore the accepted
+    draft and keep the refusal visible even when the computer confirms the
+    earlier edit. Only a lost reply without a known acceptance can
+    be disproved by a different policy. Unfinished tiers stay local.
+    There is no reset here while reads fail.
 - `Storage` (Environment, section id `storage`, route `/settings/storage`,
   `environment/storage-settings-panel.tsx`): what the picked configuration's
   hosts keep on disk. Its policy is offered for Personal and teams. On a
@@ -5582,7 +5687,7 @@ policy`, on a team's computer): "Blocked under the team's policy, so it's
     Windows environment are expected behavior, so those selections (and all
     non-Windows hosts) render nothing, and the picker row top-aligns only
     while the caption is shown. There is also a **`"Host environment ·
-After restart"`** card with the shared inline `EnvOverrideEditor`
+    After restart"`** card with the shared inline `EnvOverrideEditor`
     (host-process scope only - set/unset mode, value edit, key rename, and
     staged add/remove; per-harness env lives in Settings → Providers). Existing
     env rows **auto-save on commit** (env blur/Enter); new env rows apply only
@@ -5592,7 +5697,7 @@ After restart"`** card with the shared inline `EnvOverrideEditor`
     replaced by the same transient icon-only spinner/flash-check pattern as
     Worktrees' branch-prefix strip (`TransientSaveLiveStatus` /
     `TransientSaveIndicator`, ~1.6s flash, `sr-only role="status"
-aria-live="polite"` carrying the equivalent text for
+    aria-live="polite"` carrying the equivalent text for
     assistive tech) - three independent instances (shell program, flags, env),
     each sitting inline in its own row/block rather than one shared card
     footer, since the old single shared footer is gone along with the in-card
@@ -5878,7 +5983,7 @@ aria-live="polite"` carrying the equivalent text for
       its popover (Radix's mount autofocus then puts the caret on the switch,
       the first tabbable inside), and clears it immediately after. The open is
       applied during RENDER rather than in an effect — `react-hooks/
-set-state-in-effect` forbids the effect form, and an effect would also
+      set-state-in-effect` forbids the effect form, and an effect would also
       arrive a commit too late for the mount autofocus — while the store clear
       stays in an effect, where an external write belongs. `openHistory` drops
       the request because a chip-focus request is stale the moment the panel
@@ -6022,12 +6127,12 @@ set-state-in-effect` forbids the effect form, and an effect would also
     rather than a hover-only icon, so a resting row never shows a destructive
     affordance. Confirmation copy escalates with what the row actually risks -
     discard-N-uncommitted-changes, unpushed/local-only commits, the
-    unknown-risk copy above, forced cleanup for orphaned rows, or a plain
-    confirmation for a proven-green row (`deleteDialogCopy` /
-    `singleWorktreeDeleteDialogCopy`). On confirm the row is re-checked
-    against current state; if it became ineligible in the interim the delete
-    is skipped and the user is told why instead of proceeding on stale
-    information.
+    unknown-risk copy above, a repository that can't be found
+    (`repositoryNotFound`), or a plain confirmation for a proven-green row
+    (`deleteDialogCopy` / `singleWorktreeDeleteDialogCopy`). On confirm the
+    row is re-checked against current state; if it became ineligible in the
+    interim the delete is skipped and the user is told why instead of
+    proceeding on stale information.
   - **Selection and bulk delete** use always-keyboard-reachable checkboxes
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
@@ -6040,8 +6145,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class
     (never one warning per row), names concrete dirty-loss counts, adds a
     neutral unverified-branch-status caveat and a separate unknown-risk
-    caveat for rows whose enrichment failed, and lists what was excluded from
-    the selection (in-use, still-checking, or otherwise not selected).
+    caveat for rows whose enrichment failed, names rows whose repository can't
+    be found (the window then shows every path in full), and lists what was
+    excluded from the selection (in-use, still-checking, or otherwise not
+    selected).
     Confirm re-checks every selected row and skips/names any that became
     ineligible; in-use rows can never be selected or deleted, and explain why
     inline.
@@ -6073,12 +6180,16 @@ set-state-in-effect` forbids the effect form, and an effect would also
   is "Status, updates and maintenance for the selected host." when no host is
   in scope, and "Status, updates and maintenance for {name}." otherwise.
   `HostIdentityCard` names the host once, with its kind glyph and rename
-  pencil; the name wraps in full on desktop and phone. The kind word
+  pencil. On desktop the header is always one name line and one fact line, so
+  the tab bar stays put from one host to the next: a long name or detail is
+  cut, and its tooltip has the whole of it. On a phone both wrap in full. The
+  kind word
   (Computer, Sandbox, or Team machine, or Host when the kind is unknown) is a
   tag on the name row. The fact line is the sandbox state word, or the health
   label when there is no sandbox or that word yields to health; **Out of
-  credits** when the sandbox is frozen; platform · architecture · version
-  when any of those is known; the work fact (a named breakdown with the
+  credits** when the sandbox is frozen, or **The team no longer pays** when it
+  is frozen because the person left the team that paid; platform ·
+  architecture · version when any of those is known; the work fact (a named breakdown with the
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
@@ -6091,13 +6202,15 @@ set-state-in-effect` forbids the effect form, and an effect would also
   supplies it; frozen sandboxes show Not billing.
   Installation omits the other rate during transitions.
 
-  The header offers Update now when due. A sandbox also offers Suspend while
+  The header offers Update now when due, beside the ⋯ menu; what the update
+  says of itself goes under the tab bar (`HostUpdateStatusSlotContext`). A sandbox also offers Suspend while
   awake, Resume while suspended, Start while stopped, or Repair setup when
   settings did not apply. Other lifecycle and maintenance actions are in More.
   CLI-floor remedies stay on Overview.
 
-  Exceptions sit below the state: offline, update required, settings failure,
-  out of credits with whose credits ran out and the removal date, withdrawal and update progress.
+  Exceptions sit under the tab bar, on every tab: offline, update required, settings failure,
+  out of credits with whose credits ran out (for a sandbox of the person's own
+  that a team pays for, only which team pays) and the removal date, withdrawal and update progress.
   The Environment row is a sentence plus a Move button, not a select. On a
   computer it is `HostEnvironmentSection`: **Move to Personal…** while the
   host is local, **Move to…** while it is on Personal. Both call
@@ -6107,7 +6220,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   which still offers **Move to…**. A sandbox draws the row with no Move
   button. There is no Remote access row and no Name row; the host header
   keeps the name.
-  Out of credits sits beside a frozen sandbox's lifecycle state. The separate
+  Out of credits, or The team no longer pays, sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
   The six host tools are Overview, Updates, Ports, Simulators, Data and
@@ -6117,6 +6230,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   connected computer's inventory appear inside Overview.
 
   **Settings for {host}** links to that host's Worktrees page, on every host.
+  A still-local computer seen from Personal has **Open this host’s settings**
+  beside that heading.
   For hosts bound to an environment it also links to Providers and
   Variables & shells with that host selected. Opening either
   page from the sidebar starts with **Environment**. **Choose host** opens
@@ -6196,11 +6311,11 @@ set-state-in-effect` forbids the effect form, and an effect would also
   long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
   line, and so does a computer that holds no secrets and names none it lacks.
   Costs holds the awake rate and the storage rate and, for a
-  personal sandbox, today's charge
+  personal sandbox, who pays, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
-  - **Frame.** The header, notices, settings source, tab bar and active body
+  - **Frame.** The header, tab bar, notices and active body
     share one surface. On desktop only the active tab body scrolls, and it is
     as tall as its content up to the pane. No wrapper
     clips the header's actions. On phone the full page scrolls and the Section
@@ -6209,8 +6324,8 @@ set-state-in-effect` forbids the effect form, and an effect would also
   - **Every tab, every state.** The tabs that exist for that host render in
     every state - connecting, restarting to finish an update, unreachable,
     stopped, not installed, update required. Secrets and Costs are regions of
-    Overview, not their own tabs. The header, the strip and
-    the bar sit outside anything that withholds a body, and each body decides
+    Overview, not their own tabs. The header, the bar and
+    the strip sit outside anything that withholds a body, and each body decides
     what it can show (the per-region `usable` gates it carried before the
     split). While the host connects, Updates shows the version list's loading
     shape (`HostScopeConnecting`) with no answer card above it: the answer
@@ -6251,10 +6366,10 @@ set-state-in-effect` forbids the effect form, and an effect would also
     host. Each tab mounts on its first visit and keeps its state while
     hidden. Closing the page or changing hosts resets visited tabs.
   - **The notices strip, top to bottom, drawing only what applies**
-    (`host-overview-notices.tsx`, between the header and the tab bar; its
+    (`host-overview-notices.tsx`, between the tab bar and the open tab; its
     decisions are in `host-overview-status-model.ts`, and the panel resolves
     each piece). At rest - a reachable host with no update in flight and no
-    wait - it draws nothing, and the header sits directly on the tab bar.
+    wait - it draws nothing.
     1. **The offline notice**, while the host can't be reached for a reason
        other than a restart (`!usable`, not connecting, the health word not
        "Restarting…"): "Can't reach build-box — last seen while
@@ -6665,7 +6780,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
     error: the host closed session admission, found work in flight and reopened
     it, so it renders as an amber notice with a Try again, never a red toast.
   - **Updates**: one hook, two places. The drain-gate force sits in the
-    notices strip above the tab bar; the host's own answer (`host.update.*`)
+    notices strip under the tab bar; the host's own answer (`host.update.*`)
     in the answer card, the VERSION LIST with Check now on its heading, and
     the account
     registry's auto-update policy sit on Updates
@@ -6815,7 +6930,9 @@ set-state-in-effect` forbids the effect form, and an effect would also
       existing `Show installation help` rather than restating it, the same
       shape as "Update status unavailable — see Diagnostics". The WORK park
       only: `waiting-to-activate` names a restart into bytes already placed,
-      which no CLI upgrade unblocks. The landing banner passes `false` and
+      which no CLI upgrade unblocks. An app that is too old doesn't
+      substitute either: a stage that waits for work resumes without asking the
+      release list. The landing banner passes `false` and
       keeps the count, because it has no floor lane and so no affordance for
       the substituted sentence to point at.
       **THREE conditions, and the first shipped version had none of them
@@ -7109,10 +7226,17 @@ set-state-in-effect` forbids the effect form, and an effect would also
       A stored CLI version that already satisfies the requirement does not
       clear it: the host can still be executing an older copy. A retained hash
       on a withdrawn platform build is not evidence of a CLI requirement.
+      An app requirement is the second authored reason
+      (`HOST_APP_FLOOR_REASON`): the release would refuse the Traycer app on
+      that machine, whatever its CLI, so the remedy is always the app's own
+      update. It is decided before every row below.
       `describeCliFloorRemedy` owns the sentence and actions together:
 
       | Installation and update state                                                                               | Card action                                                                                                                                                                                                                               |
       | ----------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+      | App requirement; local Desktop, no update that raises its epoch                                             | "…there is none for you yet. Your current host keeps working." Check again, unless the updater already holds a build                                                                                                                      |
+      | App requirement; local Desktop, any other update state                                                      | The Desktop rows below: download, progress, restart, check                                                                                                                                                                                |
+      | App requirement; another machine, or no Desktop bridge                                                      | "Update Traycer first." and where to do it; no command                                                                                                                                                                                    |
       | Any source, floor that is not a version                                                                     | Show installation help; no command, no recheck                                                                                                                                                                                            |
       | Local Desktop, feed's latest (or the installed build, when up to date) below or incomparable with the floor | The Desktop floor fallback, decided before the available, downloading, ready and up-to-date rows below (never for a missing floor): a sentence naming the shortfall plus the copy-command route for the bundled CLI and installation help |
       | Local Desktop, update available                                                                             | Download update, respecting the Desktop block reason                                                                                                                                                                                      |
@@ -7211,9 +7335,16 @@ set-state-in-effect` forbids the effect form, and an effect would also
       Environment, **Stays on** (`host-stays-on-row.tsx`: a sandbox's idle rule,
       or on this computer what quitting Traycer does, each with Change; another
       computer does not report it, so it has no row, and nor has an agent's
-      sandbox known only from a cached list) and, on a sandbox, **Cost**
+      sandbox known only from a cached list), **While asleep** for a sleeping
+      Linux sandbox with a current program status (saving, the local time
+      programs expire, or files only) and, on a sandbox, **Cost**
       (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
-      a team's sandbox with no price has no row). An unknown is said as unknown: "Not known while offline", "Not known
+      a team's sandbox with no price has no row). The open ledger names who
+      pays for one of the person's own sandboxes, **You** or **{team}, for
+      running time and storage**, with **Change who pays**
+      (`hosts/sandbox-payer-row.tsx`), off while the sandbox runs. A sandbox a
+      team pays for shows no balance, since the person's own does not pay for
+      it. An unknown is said as unknown: "Not known while offline", "Not known
       yet" for a cost only the ledger can say, "Not
       reported" for an older host, "Couldn't be read"; only a sandbox at rest
       is "None".
@@ -7342,7 +7473,7 @@ set-state-in-effect` forbids the effect form, and an effect would also
   The split is about REPETITION, not about per-row honesty. The single page was
   deliberately mixed-scope and said so per row: `App log level`, the heap
   capture and this window's own log tail described the app, while `CLI log
-level`, `Host log level` and the host's log tails described the selected host.
+  level`, `Host log level` and the host's log tails described the selected host.
   Each row was accurate. But the app half does not vary by host, so an account
   with four hosts drew four copies of it - four `App log level` selects and four
   `Capture heap snapshot` buttons writing the same single value, under four
@@ -7365,10 +7496,11 @@ level`, `Host log level` and the host's log tails described the selected host.
   `HostClient` - if any of that becomes necessary to render it, something
   host-varying has moved back on. Its bridges are independent
   (`platform.logLevels`, the heap bridges, and `platform.diagnostics`), so a
-  shell that has one still draws that one. On the desktop and in a browser the
+  shell that has one still draws that one. On the desktop the
   page stays in the rail, and a missing bridge is stated inside its own group
-  so the search anchors stay on the page. The installed mobile app drops the
-  rail, search and palette entry, because that shell has none of those bridges.
+  so the search anchors stay on the page. The installed mobile app and the
+  website drop the rail, search and palette entry, because those shells have
+  none of those bridges.
   The route does not redirect. A direct link renders one sentence, "App
   diagnostics are available on the desktop app.", and no placeholder cards. A
   bridge that is present still draws only its own group.

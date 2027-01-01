@@ -24,7 +24,6 @@ function InTask(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-/** The tab's removal, for an artifact the list holds or has lost. */
 function renderRemoval(listed: boolean) {
   return renderHook(
     (props: { readonly listed: boolean }) =>

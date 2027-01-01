@@ -15,33 +15,14 @@ import { inboundVideoJitterMs } from "@/lib/browser-view/sessions/webrtc-video-s
 import { compositeKey } from "./browser-view-keys";
 
 /**
- * Module-scoped registry of the video plane's peer connections, keyed host +
- * session + tab and refcounted like `visible-tile-registry`.
- *
- * A peer connection survives moving the tile to another pane or window and
- * restarting its subscription. The tile and PiP share one track through
- * separate acquires of the same connection.
- *
- * The registry knows nothing about React, about the screencast subscription,
- * or about `<video>`. Signaling reaches it through {@link WebrtcSignalPort}
- * (handed in per negotiation round, since the round is what owns the reply
- * channel) and the DOM through {@link MediaPeerFactory}.
- *
- * Liveness split - what the registry sees vs what its consumer reports:
- *
- * - The registry detects, and reports as `videoPlaneState: "failed"` itself:
- *   the track ending or muting for good, and the peer connection reaching a
- *   terminal state. Those are peer-level facts, visible without a video sink.
- * - The consumer reports in: the first decoded frame
- *   ({@link BrowserMediaEntry.reportFirstDecodedFrame}, which is a
- *   `requestVideoFrameCallback` tick on the `<video>` the registry never
- *   sees) and any sink-level failure such as the "no offer arrived"
- *   and "no first frame" deadlines ({@link BrowserMediaEntry.reportFailure}).
- *
- * Either way the registry owns the wire report, so `videoPlaneState` always
- * carries the `negotiationId` of the round it belongs to and is emitted at
- * most once per round - the host can then ignore a late "failed" from a round
- * it already abandoned.
+ * Refcount peers by host, session and tab so a tile and its PiP can
+ * share a track across remounts. Each offer carries the session's
+ * signaling port. The peer factory handles the DOM independently of React.
+ * The registry sees track endings and terminal peer failures. The sink
+ * reports deadline failures and the first usable frame, using video
+ * frame callbacks or media events. The registry tags reports with
+ * negotiationId so the host can ignore stale rounds. Live and failure
+ * have separate latches. A same-ID ICE restart reopens the live latch.
  */
 
 export interface WebrtcIceCandidate {
@@ -66,10 +47,8 @@ export interface WebrtcSignalPort {
     readonly negotiationId: number;
     readonly sdp: string;
     /**
-     * A12: local candidates gathered before the answer shipped, batched onto
-     * this frame instead of one `iceCandidate` frame each. Empty when
-     * gathering hadn't produced any yet - never omitted, so an older host
-     * (which ignores the field) and a new one see the same shape either way.
+     * Batch early candidates with the answer. Send an empty array if none
+     * are ready.
      */
     readonly candidates: readonly WebrtcIceCandidate[];
   }): void;
@@ -80,11 +59,7 @@ export interface WebrtcSignalPort {
   sendVideoStats(
     input: { readonly negotiationId: number } & WebrtcVideoStatsSample,
   ): void;
-  /**
-   * The subscription's measured control-plane RTT, `null` until
-   * an `rttProbe` has landed. A12's batch flush window derives from it - see
-   * {@link ICE_TRICKLE_BATCH_DEADLINE}.
-   */
+  /** RTT for the batch deadline, null until a probe lands. */
   readControlPlaneRttMs(): number | null;
 }
 
@@ -136,11 +111,7 @@ export interface MediaDataChannel {
 export interface MediaPeerHandlers {
   /** A locally gathered candidate to trickle back. */
   readonly onLocalIceCandidate: (candidate: WebrtcIceCandidate) => void;
-  /**
-   * A12: every local candidate has been gathered
-   * (`RTCPeerConnection.iceGatheringState === "complete"`). One of the two
-   * batch-flush triggers, alongside the RTT-derived deadline.
-   */
+  /** Gathering completion can flush the batch before its RTT deadline. */
   readonly onIceGatheringComplete: () => void;
   /** The remote stream, once `ontrack` delivers it. */
   readonly onStream: (stream: MediaStream) => void;
@@ -216,8 +187,8 @@ export interface BrowserMediaEntry {
   /** `useSyncExternalStore`-shaped; the snapshot identity changes on change. */
   subscribe(listener: () => void): () => void;
   /**
-   * Start a round. A higher `negotiationId` supersedes the round in flight
-   * (its peer is closed); a lower or equal one is ignored as stale.
+   * Higher IDs replace the peer. Ignore lower IDs on the same attachment.
+   * A changed SDP with the active ID restarts ICE on the same peer.
    */
   acceptOffer(input: {
     readonly negotiationId: number;
@@ -271,16 +242,9 @@ export interface BrowserMediaEntry {
 export const RELEASE_GRACE_MS = 1_000;
 
 /**
- * A12: how long a round's local-candidate batch waits for
- * {@link MediaPeerHandlers.onIceGatheringComplete} before shipping anyway.
- * Either trigger sends the same batch once - whichever fires first.
- *
- * Derived off the measured control-plane RTT table, not a flat
- * literal: on a fast link the window should shrink (nothing worth waiting
- * for), on a slow one it should grow with the path, same as every other
- * viewer deadline. Two round trips is the STUN gather itself - one request
- * plus response, with a second for a retry/relay hop - so it tracks the thing
- * this window is actually waiting on rather than an arbitrary multiple.
+ * Once the initial answer is ready, wait for gathering or the deadline.
+ * Allow two RTTs for STUN and a retry or relay hop, bounded to 150–500 ms.
+ * A paused port holds the answer until it resumes.
  */
 const ICE_TRICKLE_BATCH_DEADLINE: ControlPlaneDeadlineSpec = {
   floorMs: 150,
@@ -303,16 +267,9 @@ function iceTrickleBatchMs(rttMs: number | null): number {
 }
 
 /**
- * Blocker fix: `connectionState: "failed"` is potentially
- * recoverable - the host may drive a same-id ICE restart on this SAME peer
- * (see `acceptOffer`'s `===` branch) - so it must not fail the round the
- * instant it fires; that races the host's restart and always wins, tearing
- * the peer down before the restart offer can land. This is how long the
- * client waits for the connection to recover on its own before giving up and
- * reporting failure. `VIEWER_CONTROL_PLANE_DEADLINES.firstFrame` is "the
- * negotiation deadline spec" is the right bound: its floor
- * alone (no RTT reading is available at peer-creation time) already covers
- * the host's own restart window, which that same spec sizes.
+ * Immediate failure would tear down the peer before the host can restart
+ * ICE under the same ID. Use the shared first-frame floor for the restart
+ * window because no RTT is available at peer creation.
  */
 const CONNECTION_FAILED_GRACE_MS =
   VIEWER_CONTROL_PLANE_DEADLINES.firstFrame.floorMs;
@@ -340,11 +297,7 @@ interface ActiveRound {
   reportedLive: boolean;
   decodedFrame: "awaiting" | "decoded" | "ignored";
   reportedFailed: boolean;
-  /**
-   * Local candidates gathered before the answer ships (A12), batched onto
-   * the `sdpAnswer` frame instead of one `iceCandidate` frame each. Emptied
-   * the moment the batch flushes.
-   */
+  /** Early candidates for the answer. Overflow trickles after the flush. */
   readonly localCandidateBatch: WebrtcIceCandidate[];
   /** True once the batch has shipped; every later local candidate trickles individually. */
   answerSent: boolean;
@@ -682,13 +635,7 @@ function createPlayback(createPeer: MediaPeerFactory): Playback {
     });
   };
 
-  /**
-   * Runs one `answerOffer` round against `started`, whether this is its
-   * FIRST offer or a same-id ICE-restart re-offer on the SAME peer (blocker
-   * fix: the host restarts under the SAME `negotiationId`
-   * rather than minting a new one, so the round is reused, not recreated).
-   * Arms the A12 batch/flush machinery fresh each call.
-   */
+  /** Reset the batch for each negotiation, even on a reused peer. */
   const negotiateRound = (started: ActiveRound, restarting: boolean): void => {
     const offer = started.offer;
     const { port, sdp, iceServers } = offer;
@@ -709,11 +656,9 @@ function createPlayback(createPeer: MediaPeerFactory): Playback {
         for (const candidate of started.pendingCandidates.splice(0)) {
           void started.peer.addRemoteCandidate(candidate).catch(noop);
         }
-        // A12: ship the answer with whatever local candidates have already
-        // gathered, at end-of-gathering or the RTT-derived deadline -
-        // whichever comes first. `onIceGatheringComplete` may already have
-        // fired (gathering can finish before this promise settles), in which
-        // case the flush happens immediately instead of arming the timer.
+        // Flush as soon as the answer is ready for a restart or if gathering
+        // already finished. Otherwise batch until gathering finishes or the
+        // RTT-based timer fires. A held port must still wait.
         const flush = (): void => {
           if (!isCurrent() || started.answerSent || heldPorts.has(port)) return;
           clearFlushTimer(started);
@@ -775,11 +720,7 @@ function createPlayback(createPeer: MediaPeerFactory): Playback {
       if (currentId !== null && negotiationId < currentId) return;
       const offer: RoundOffer = { sdp, port, iceServers };
       if (round !== null && negotiationId === currentId) {
-        // Blocker fix: the staleness guard used to drop
-        // this outright, silently swallowing the host's same-id ICE-restart
-        // re-offer. A bit-for-bit resend of the SDP this round already
-        // answered is the one degenerate case left to drop - nothing
-        // changed, so there is nothing to renegotiate.
+        // Only identical SDP is a resend. A change signals an ICE restart.
         if (sdp === round.offer.sdp) return;
         const existing = round;
         clearFlushTimer(existing);
@@ -1077,13 +1018,9 @@ function errorText(error: unknown): string {
 function noop(): void {}
 
 /**
- * A4/F6: sizes the receiver's jitter buffer off the CURRENTLY measured
- * jitter instead of trusting Chromium's constant default (30-100ms,
- * inflated further by DERP's TCP burstiness). Re-evaluated on every
- * `getStats()` read - the existing 5s sampler in `video-plane-session.ts` -
- * rather than its own timer. `jitterBufferTarget` is absent on older
- * receivers, so it is feature-detected rather than assumed from the DOM
- * typings (which declare it unconditionally).
+ * Tune from measured jitter on the 5 s stats cadence. DERP's TCP bursts
+ * can inflate Chromium's 30–100 ms buffer. Older receivers may lack
+ * jitterBufferTarget despite the DOM types.
  */
 function applyAdaptiveJitterBufferTarget(
   receiver: RTCRtpReceiver | null,
@@ -1104,16 +1041,9 @@ function applyAdaptiveJitterBufferTarget(
 const H264_RTPMAP_PATTERN = /a=rtpmap:\d+ h264\//i;
 
 /**
- * A4/F6: prefers H.264 over the offer's default (VP8) ANSWERER-side, and
- * only when both ends can actually use it - this engine's
- * `RTCRtpReceiver.getCapabilities` reports H.264 decode support AND the
- * offer's SDP already carries an H.264 payload (the offerer negotiates
- * whatever its own `createOffer` puts on the wire; it does not itself
- * prefer a codec - that stays the `index.html` entry point,
- * untouched here). VP8 stays the floor otherwise: `setCodecPreferences` is
- * simply never called, so the default (VP8-first) order survives. Read
- * right after `setRemoteDescription`, before `createAnswer`, since the
- * answer is what carries the preference back to the offerer.
+ * Prefer H.264 after setRemoteDescription and before createAnswer so the
+ * answer carries the preference. Leave the codec order alone unless the
+ * offer includes H.264 and we can decode it.
  */
 function preferH264IfCapable(
   connection: RTCPeerConnection,
@@ -1163,15 +1093,9 @@ export function createBrowserMediaPeer(
     iceServers: rtcIceServers(iceServers),
   });
   let stream: MediaStream | null = null;
-  /** A4/F6: the video receiver, captured here so the stats sampler can tune its `jitterBufferTarget`. */
+  /** Keep the video receiver for jitter tuning during stats reads. */
   let videoReceiver: RTCRtpReceiver | null = null;
-  /**
-   * Blocker fix: armed the moment `connectionState` reads
-   * "failed", cleared the moment it reads anything else. "failed" is
-   * potentially recoverable - the host may drive a same-id ICE restart on
-   * this SAME peer - so it must not report failure the instant it fires;
-   * that races the restart and always wins. `null` while unarmed.
-   */
+  /** Allow recovery while failed. Any other state cancels the timer. */
   let connectionFailedTimer: number | null = null;
 
   const clearConnectionFailedTimer = (): void => {

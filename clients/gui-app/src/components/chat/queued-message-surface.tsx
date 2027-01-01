@@ -1,3 +1,4 @@
+import { holdQueuedRow } from "@/components/chat/chat-dock-row-drag";
 import { UnsentSendActions } from "./chat-message-user-body";
 import { useUnsentSend } from "./waiting-send-context";
 import {
@@ -55,8 +56,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   ChatActiveTurn,
+  ChatRunSettings,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -64,8 +67,11 @@ import { ComposerContentPreview } from "@/components/chat/composer/composer-cont
 import { NotificationDigestCard } from "@/components/chat/notification-digest-card";
 import { composerDisplayPlainText } from "@/lib/composer/composer-clipboard";
 import {
+  goesIntoRunningTurn,
   isReceivedAgentResponse,
+  isWaitingPersonSend,
   queuePausedAfterError,
+  queueSummary,
 } from "@/components/chat/chat-queue-utils";
 import {
   QUEUE_PAUSED_AFTER_ERROR_TOOLTIP,
@@ -77,7 +83,10 @@ import {
   useQueuedMessageRowSortable,
   type QueuedMessageDropPreview,
 } from "@/components/chat/queued-message-reorder-dnd";
-import { queueItemSteerLocked } from "@/lib/chat/queue-item-predicates";
+import {
+  queueItemRestartsTurn,
+  queueItemSteerLocked,
+} from "@/lib/chat/queue-item-predicates";
 import type { ChatSessionState } from "@/stores/chats/chat-session-store";
 import {
   MANAGED_COMMAND_OUTPUT_WINDOW_TITLE,
@@ -95,11 +104,29 @@ import {
   optimisticQueuedItemClientActionId,
 } from "@/stores/chats/optimistic-queue";
 import type { QueueItemInFlight } from "@/stores/chats/queue-edit-custody";
-import { QueuedMessageStagesContext } from "@/components/chat/queued-message-stages";
+import {
+  QueueChatSettingsContext,
+  QueuedMessageStagesContext,
+} from "@/components/chat/queued-message-stages";
+import {
+  chatPaysFor,
+  namedTraycerAccount,
+  traycerAccountLabel,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { formatClockTime } from "@/lib/relative-time";
 import { isDrainingQueueItem } from "@/lib/chat/draining-queue-item";
 import { mergeRefs } from "@/lib/merge-refs";
+import { PersonAvatar } from "@/components/identity/person-avatar";
+import { courierPersonName } from "@/components/courier/courier-reply-quote";
+import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import { useOtherRecordedPayer } from "@/hooks/traycer-accounts/use-recorded-payer";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { cn } from "@/lib/utils";
+import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
+import {
+  ChatDockAttachedPanelBody,
+  ChatDockPillActions,
+} from "@/components/chat/chat-dock-attached-panel";
 import {
   CHAT_DOCK_PANEL_LIST,
   CHAT_DOCK_PANEL_ROW,
@@ -164,10 +191,10 @@ export interface QueuedMessagePanelProps {
   readonly editingQueueItemId: string | null;
   readonly scrollRegionMaxHeightClass: string;
   /** A hairline above this panel, because a sibling drew before it in the
-   *  dock's shared frame (L-97). */
+   *  dock's shared frame. */
   readonly separated: boolean;
   /**
-   * Whether the list is unfolded. Owned by the caller, not the panel (#2441):
+   * Whether the full row's list is unfolded. Owned by the caller, not the panel (#2441):
    * the panel unmounts whenever the queue drains, so a fold it kept itself
    * came back open with the next queued message.
    */
@@ -194,7 +221,9 @@ function queueItemAllowsReorder(item: OpenChatQueuedItem): boolean {
 }
 
 export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
-  // The received agent rows the user unfolded to read (#2441). Panel-local on
+  // Attached above the composer because its chip is the open one.
+  const attached = useChatDockSectionAttached("queue");
+  // The received agent rows the user unfolded to read. Panel-local on
   // purpose: an agent row's default is the one-line one, so forgetting these
   // on a remount costs a click, never room.
   const [expandedQueueItemIds, setExpandedQueueItemIds] = useState<
@@ -219,22 +248,11 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     () => actionableItems.filter(queueItemAllowsReorder).length,
     [actionableItems],
   );
-  const agentCount = useMemo(
-    () => items.filter(isReceivedAgentResponse).length,
-    [items],
-  );
   const queueStatus = props.queue.status;
   const pausedAfterErrorTooltip = queuePausedAfterErrorTooltip(props.queue);
-  const hasSteerRestartPending = useMemo(
-    () =>
-      actionableItems.some(
-        (item) =>
-          item.kind === "prompt" &&
-          item.status === "steer_requested" &&
-          item.steerRequest?.mode === "interrupt_restart",
-      ),
-    [actionableItems],
-  );
+  const { steerRestartPending } = use(QueuedMessageStagesContext);
+  const hasSteerRestartPending =
+    steerRestartPending === true || actionableItems.some(queueItemRestartsTurn);
   const reorderDnd = useQueuedMessageReorderDnd({
     items: actionableItems,
     onReorder: props.onReorder,
@@ -285,7 +303,31 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     row?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [props.editingQueueItemId, items]);
 
+  // Escape puts back the row in hand and leaves the list it is in open.
+  const dragging = reorderDnd.dragging;
+  useEffect(() => (dragging ? holdQueuedRow() : undefined), [dragging]);
+
   if (items.length === 0) return null;
+
+  const onLegacyResume =
+    props.canAct &&
+    !props.readOnly &&
+    props.editingQueueItemId === null &&
+    props.queue.status === "paused" &&
+    props.queue.pausedReason === "user" &&
+    items.every(
+      (item) =>
+        item.kind === "prompt" &&
+        item.sender.type === "user" &&
+        item.message.kind === "user" &&
+        item.status === "paused" &&
+        item.delivery === "next_turn" &&
+        item.targetTurnId === null &&
+        item.steerRequest === null &&
+        item.fallbackReason === null,
+    )
+      ? props.onLegacyResume
+      : null;
 
   const list = (
     <DndContext
@@ -319,6 +361,7 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
                 readOnly={props.readOnly}
                 activeTurnStatus={props.activeTurnStatus}
                 hasSteerRestartPending={hasSteerRestartPending}
+                editingQueueItemId={props.editingQueueItemId}
                 editing={props.editingQueueItemId === item.queueItemId}
                 expanded={expandedQueueItemIds.has(item.queueItemId)}
                 onToggleExpanded={toggleExpanded}
@@ -337,6 +380,24 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
     </DndContext>
   );
 
+  if (attached) {
+    return (
+      <>
+        {onLegacyResume !== null || props.readOnly ? (
+          <ChatDockPillActions>
+            <QueuedMessageActions
+              onLegacyResume={onLegacyResume}
+              readOnly={props.readOnly}
+            />
+          </ChatDockPillActions>
+        ) : null}
+        <ChatDockAttachedPanelBody section="queue" testId="queued-message-list">
+          {list}
+        </ChatDockAttachedPanelBody>
+      </>
+    );
+  }
+
   return (
     <Collapsible
       open={props.open}
@@ -350,30 +411,9 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
       variant="panel"
     >
       <QueuedMessageHeader
-        onLegacyResume={
-          props.canAct &&
-          !props.readOnly &&
-          props.editingQueueItemId === null &&
-          props.queue.status === "paused" &&
-          props.queue.pausedReason === "user" &&
-          items.length > 0 &&
-          items.every(
-            (item) =>
-              item.kind === "prompt" &&
-              item.sender.type === "user" &&
-              item.message.kind === "user" &&
-              item.status === "paused" &&
-              item.delivery === "next_turn" &&
-              item.targetTurnId === null &&
-              item.steerRequest === null &&
-              item.fallbackReason === null,
-          )
-            ? props.onLegacyResume
-            : null
-        }
+        onLegacyResume={onLegacyResume}
         open={props.open}
-        count={items.length}
-        agentCount={agentCount}
+        summary={queueSummary(items)}
         queueStatus={queueStatus}
         turnRunning={props.activeTurnStatus !== null}
         readOnly={props.readOnly}
@@ -405,7 +445,7 @@ export function QueuedMessagePanel(props: QueuedMessagePanelProps) {
  * is still holding the queue is not something the absence of a routing card
  * can prove - a retry draws no card, and the frame is withdrawn while the
  * replacement runs - and even within one traversal a rejected row is not
- * released with the rest (F9/F10).
+ * released with the rest.
  */
 function queuePausedAfterErrorTooltip(
   queue: ChatSessionState["queue"],
@@ -416,39 +456,40 @@ function queuePausedAfterErrorTooltip(
     : QUEUE_PAUSED_AFTER_ERROR_TOOLTIP;
 }
 
-function messageCount(count: number): string {
-  return count === 1 ? "1 message" : `${count} messages`;
-}
-
 /**
- * The header's count, split once agents are in it (#2441): "2 messages · 12
- * from agents" says how much of the queue is the user's own pending sends and
- * how much is replies they only read.
+ * The queue's controls that belong to the whole list: Resume while the person
+ * paused it, and who manages it for someone who can only read.
  */
-function queueHeaderSummary(input: {
-  readonly count: number;
-  /** How many of `count` are received agent messages. */
-  readonly agentCount: number;
-}): string {
-  if (input.agentCount === 0) {
-    return messageCount(input.count);
-  }
-  const fromAgents =
-    input.agentCount === 1
-      ? "1 from an agent"
-      : `${input.agentCount} from agents`;
-  if (input.agentCount === input.count) {
-    return `${messageCount(input.count)} from ${input.count === 1 ? "an agent" : "agents"}`;
-  }
-  return `${messageCount(input.count - input.agentCount)} · ${fromAgents}`;
+function QueuedMessageActions(props: {
+  readonly onLegacyResume: (() => string | null) | null;
+  readonly readOnly: boolean;
+}): ReactNode {
+  return (
+    <>
+      {props.onLegacyResume !== null ? (
+        <Button
+          type="button"
+          size="icon-xs"
+          variant="ghost"
+          aria-label="Resume queue"
+          onClick={props.onLegacyResume}
+        >
+          <Play aria-hidden className="size-3.5" />
+        </Button>
+      ) : null}
+      {props.readOnly ? (
+        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
+          Owner manages queue
+        </span>
+      ) : null}
+    </>
+  );
 }
 
-function QueuedMessageHeader(props: {
+export function QueuedMessageHeader(props: {
   readonly onLegacyResume: (() => string | null) | null;
   readonly open: boolean;
-  readonly count: number;
-  /** How many of `count` are received agent messages. */
-  readonly agentCount: number;
+  readonly summary: string;
   readonly queueStatus: ChatSessionState["queue"]["status"];
   /**
    * This chat's turn is running. A runnable queue with no turn running is not
@@ -457,8 +498,7 @@ function QueuedMessageHeader(props: {
   readonly turnRunning: boolean;
   readonly readOnly: boolean;
 }) {
-  const { count, agentCount, queueStatus, turnRunning, readOnly, open } = props;
-  const summary = queueHeaderSummary({ count, agentCount });
+  const { summary, queueStatus, turnRunning, readOnly, open } = props;
   const tooltip =
     queueStatus === "paused"
       ? "Waiting for the chat to be ready"
@@ -513,22 +553,10 @@ function QueuedMessageHeader(props: {
           </span>
         </CollapsibleTrigger>
       </TooltipWrapper>
-      {props.onLegacyResume !== null ? (
-        <Button
-          type="button"
-          size="icon-xs"
-          variant="ghost"
-          aria-label="Resume queue"
-          onClick={props.onLegacyResume}
-        >
-          <Play aria-hidden className="size-3.5" />
-        </Button>
-      ) : null}
-      {readOnly ? (
-        <span className="flex shrink-0 items-center px-3 text-ui-xs text-muted-foreground">
-          Owner manages queue
-        </span>
-      ) : null}
+      <QueuedMessageActions
+        onLegacyResume={props.onLegacyResume}
+        readOnly={readOnly}
+      />
     </div>
   );
 
@@ -552,6 +580,7 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
   readonly readOnly: boolean;
   readonly activeTurnStatus: ChatActiveTurn["status"] | null;
   readonly hasSteerRestartPending: boolean;
+  readonly editingQueueItemId: string | null;
   readonly editing: boolean;
   /** A received agent row the user unfolded; meaningless for other rows. */
   readonly expanded: boolean;
@@ -688,17 +717,11 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
       className={cn(
         "group relative",
         CHAT_DOCK_PANEL_ROW,
-        // The four sibling panels all reveal the row under the pointer; this
-        // one is the only list of PROSE, so it needs the fill most and had
-        // none.
         // muted-fill-ok: row inside the canvas-surface panel above; --canvas never equals --muted
         "hover:bg-muted/40",
-        // The hairline `divide-y` used to draw, moved OUT of flow into the
-        // list's `gap-0.5` so it costs no height: a 1px rule per boundary is
-        // what broke "N one-line rows measure the same in all five" at every
-        // N above one. Two wrapped messages would otherwise be separated by
-        // 1.875px while their own lines are 15px apart, and read as one
-        // paragraph.
+        // Draw the 1px divider in the gap to match the other panels' row
+        // heights. Without it, the narrow gap can make adjacent wrapped
+        // messages look like one paragraph.
         "before:pointer-events-none before:absolute before:inset-x-2 before:-top-px before:h-px before:bg-border/40 first:before:hidden",
         editing ? "bg-primary/5" : null,
         actionState.isTransient ? "opacity-80" : null,
@@ -737,6 +760,7 @@ const QueuedMessageRow = memo(function QueuedMessageRow(props: {
             : null
         }
         editActionCopy={editActionCopy}
+        editingQueueItemId={props.editingQueueItemId}
         handleEdit={handleEdit}
         handleCancel={handleCancel}
         handleAbortSteer={handleAbortSteer}
@@ -764,13 +788,14 @@ function QueuedMessageRowContent(props: {
   readonly showSignInParkCancel: boolean;
   readonly canAbortSteer: boolean;
   /**
-   * A received agent row's fold (#2441), or `null` for every other row. Such
+   * A received agent row's fold, or `null` for every other row. Such
    * a row is one line until the user clicks its text, because twenty agent
    * replies at three lines each are mostly prose nobody acts on from here.
    */
   readonly agentFold: QueuedMessageRowContentAgentFold | null;
   /** `null` when the row offers no Edit. */
   readonly editActionCopy: QueuedMessageEditActionCopy | null;
+  readonly editingQueueItemId: string | null;
   readonly handleEdit: () => void;
   readonly handleCancel: () => void;
   readonly handleAbortSteer: () => void;
@@ -818,6 +843,7 @@ function QueuedMessageRowContent(props: {
               actionsDisabled={props.actionState.actionsDisabled}
               steerNowDisabled={props.actionState.steerNowDisabled}
               editCopy={props.editActionCopy}
+              editingQueueItemId={props.editingQueueItemId}
               onEdit={props.handleEdit}
               onCancel={props.handleCancel}
               onSteerNow={props.handleSteerNow}
@@ -850,10 +876,13 @@ function QueuedMessageRowContent(props: {
           reason comes back with the rest of the message when it is unfolded
           (#2441). */}
       {compact ? null : (
-        <QueuedMessageFallbackReason
-          item={item}
-          pauseReasonInTooltip={props.pauseReasonInTooltip}
-        />
+        <>
+          <QueuedMessageFallbackReason
+            item={item}
+            pauseReasonInTooltip={props.pauseReasonInTooltip}
+          />
+          <QueuedMessagePayer item={item} />
+        </>
       )}
     </div>
   );
@@ -869,7 +898,7 @@ const CONTENT_SCROLL_FULL = "max-h-[calc(3lh+--spacing(1))] overflow-y-auto";
 const CONTENT_SCROLL_SHELL_TOUCH =
   "pointer-coarse:max-h-[calc(6lh+--spacing(1))]";
 /**
- * A folded agent row's box. NOT clipped (#2441): the sender chip
+ * A folded agent row's box. NOT clipped: the sender chip
  * and the status toolbar float in this box and are taller than a text line,
  * so a one-line cap here cropped them, and at a narrow width wrapped them out
  * of sight altogether. `flow-root` contains the floats instead, and the one
@@ -911,7 +940,7 @@ function QueuedMessageRowText(props: {
   if (agentFoldCompact(props.agentFold)) {
     // Plain text, not the rich preview: a clamped rich preview still renders
     // every link in the message, so a link past the one visible line would be
-    // focusable and activatable with nothing on screen to show it (#2441).
+    // focusable and activatable with nothing on screen to show it.
     // The folded row is something to click open, not to act inside.
     return (
       <QueuedMessageAgentFoldToggle fold={props.agentFold}>
@@ -998,14 +1027,9 @@ function QueuedMessageAgentFoldToggle(props: {
  * copies, because the wire carries no kind for a row's `fallbackReason`: a
  * sentence not listed here is drawn, never dropped.
  *
- * - The errored-turn pause: the host's `ERRORED_TURN_QUEUE_PAUSE_REASON`,
- *   verbatim since #4505 (2026-07-18).
- * - The routing hold: `FALLBACK_HOLD_QUEUE_PAUSE_REASON`, in this wording since
- *   the routing rename (2026-09-27), the same host change that first publishes
- *   `pausedReason`.
- * - The routing hold as hosts from #5608 (2026-09-13) until that rename wrote
- *   it (`LEGACY_FALLBACK_HOLD_QUEUE_PAUSE_REASON`), which a row held across an
- *   upgrade in the middle of a traversal still carries.
+ * Match `ERRORED_TURN_QUEUE_PAUSE_REASON`, `FALLBACK_HOLD_QUEUE_PAUSE_REASON`
+ * and `LEGACY_FALLBACK_HOLD_QUEUE_PAUSE_REASON`. A row held across an upgrade
+ * can still carry the legacy wording.
  */
 const QUEUE_WIDE_PAUSE_HOST_REASONS: ReadonlySet<string> = new Set([
   "Queue paused because the previous turn ended with an error.",
@@ -1046,15 +1070,9 @@ const QUEUE_ROW_REASON_LABELS: ReadonlyMap<string, (noun: string) => string> =
 /**
  * The host's per-row note on why the row is held (`item.fallbackReason`).
  *
- * Omitted only when it says what the pill's tooltip already says (clutter
- * cuts, 2026-09-27): on a row held after a failed turn, a queue-wide pause note -
- * the errored-turn sentence, or the routing hold's while the routing card is
- * on screen saying the same - is stamped on every held row, the same fact once
- * per row. Every other reason is drawn there too - a pause keeps a row's
- * earlier reason (a leftover steer, a downgrade), and a restamp the new
- * provider rejected is stamped under a routing pause - since each says
- * something the pill does not. The wire gives the reason no kind, so the
- * queue-wide notes are recognised by the GUI's own copies of them.
+ * Hide only queue-wide notes already covered by the tooltip. A held row may
+ * keep its own reason, such as a leftover steer or downgrade, or report a
+ * restamp the new provider rejected. The wire gives these reasons no kind.
  */
 function QueuedMessageFallbackReason(props: {
   readonly item: OpenChatQueuedItem;
@@ -1078,34 +1096,52 @@ function QueuedMessageFallbackReason(props: {
   );
 }
 
-/**
- * The row's provenance marker, as a chip the message wraps around (L-172).
- *
- * It used to be a line of its own above the message. That made a queue with
- * one received agent response 54.5px against every other one-row panel's
- * 41.25px, so switching the pill from Background to Queue moved the
- * composer's upper edge by 13.25px - three times the original jump.
- * L-171 exempted the two-line case by fiat; L-172 narrows the
- * exemption, because the exemption did not make the jump go away.
- *
- * A float rather than an inline span, and the mirror of the toolbar floating
- * into the same scroll box from the other side: the message is a block
- * (`ComposerContentPreview` renders paragraphs), so an in-flow inline chip
- * before it would still start the text on a second line. Floated, the text
- * wraps around it and a one-line message stays one line.
- *
- * `max-h-[3lh]` is untouched. A queued message is the user's own text and the
- * one thing in the dock they may need to READ before deciding to edit or
- * cancel it, so the answer to "one line or two" is neither: metadata gives up
- * its line, content keeps its three. A received agent message is the
- * exception (#2441): the user can only reorder it, so it is one line until
- * clicked, and the chip is what that one line leads with.
- */
+/** Who pays for a message that stays on another account than its chat's. */
+function QueuedMessagePayer(props: { readonly item: OpenChatQueuedItem }) {
+  const { item } = props;
+  const chat = use(QueueChatSettingsContext);
+  if (chat === null || item.kind !== "prompt") return null;
+  const { settings, accountContext } = item;
+  const payer = namedTraycerAccount(settings);
+  if (payer !== null)
+    return chatPaysFor(chat, settings) ? null : <PaidBy payer={payer} />;
+  // One from an older app. What nobody sent from an app is paid by its chat.
+  return settings.harnessId === "traycer" && isWaitingPersonSend(item) ? (
+    <RecordedPayer chat={chat} recorded={accountContext} />
+  ) : null;
+}
 
-/** The one badge a queued row's provenance calls for, or `null` for none. */
-function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
+function RecordedPayer(props: {
+  readonly chat: ChatRunSettings;
+  readonly recorded: AccountContext;
+}) {
+  const payer = useOtherRecordedPayer(props.chat, props.recorded);
+  return payer === null ? null : <PaidBy payer={payer} />;
+}
+
+function PaidBy(props: { readonly payer: AccountContext }) {
+  const teams = useAuthStore((state) => state.shareableTeams);
+  return (
+    <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
+      Paid by {traycerAccountLabel(props.payer, teams)}
+    </p>
+  );
+}
+
+/** Returns the row's provenance badge, or `null` for none. */
+function queuedMessageProvenanceBadge(
+  item: OpenChatQueuedItem,
+  viewerUserId: string | null,
+): ReactNode {
   if (isReceivedAgentResponse(item))
     return <ReceivedAgentBadge sender={item.sender} />;
+  if (
+    isWaitingPersonSend(item) &&
+    item.sender.type === "user" &&
+    viewerUserId !== null &&
+    item.sender.userId !== viewerUserId
+  )
+    return <OtherPersonBadge userId={item.sender.userId} />;
   if (item.kind === "managed-command")
     return (
       <ManagedCommandBadge
@@ -1122,16 +1158,34 @@ function queuedMessageProvenanceBadge(item: OpenChatQueuedItem): ReactNode {
   return null;
 }
 
+/**
+ * Float the provenance chip so it does not reserve an extra line and
+ * shift the composer when switching from Background to Queue.
+ *
+ * A float rather than an inline span, and the mirror of the toolbar floating
+ * into the same scroll box from the other side: the message is a block
+ * (`ComposerContentPreview` renders paragraphs), so an in-flow inline chip
+ * before it would still start the text on a second line. Floated, the text
+ * wraps around it and a one-line message stays one line.
+ *
+ * `max-h-[3lh]` is untouched. A queued message is the user's own text and the
+ * one thing in the dock they may need to READ before deciding to edit or
+ * cancel it, so the answer to "one line or two" is neither: metadata gives up
+ * its line, content keeps its three. A received agent message is the
+ * exception. It has no Edit action, so it stays on one line until
+ * clicked, and the chip is what that one line leads with.
+ */
 function QueuedMessageProvenanceChip(props: {
   readonly item: OpenChatQueuedItem;
 }): ReactNode {
-  const badge = queuedMessageProvenanceBadge(props.item);
+  const viewerUserId = useAuthStore((state) => state.profile?.userId ?? null);
+  const badge = queuedMessageProvenanceBadge(props.item, viewerUserId);
   if (badge === null) return null;
   return (
     <span
       // `max-w-full`: a sender's name is a chat title and can be wider than a
       // narrow row, so the chip is held to the row and its name truncates
-      // rather than scrolling the whole list sideways (#2441).
+      // rather than scrolling the whole list sideways.
       className="float-left mr-1 inline-flex max-w-full"
       data-testid="queued-message-provenance-chip"
     >
@@ -1147,10 +1201,8 @@ function QueuedMessageProvenanceChip(props: {
  *
  * Also a door: clicking it opens or focuses that shell's output
  * window, so a human who wants to see what the agent is about to read does not
- * have to find the row in the sidebar first. The label names the shell either
- * way; only the glyph waits on the monitor flag, which a delivery queued by an
- * older build does not carry - it gets the neutral terminal glyph rather than a
- * guessed one.
+ * have to find the row in the sidebar first. Older builds can omit the
+ * monitor flag. Show the Shell output label without a glyph in that case.
  */
 export function ManagedCommandBadge(props: {
   readonly commandId: string;
@@ -1597,15 +1649,9 @@ function queuedMessageStatusLabel(
 ): QueuedMessageStatusLabel {
   if (isDrainingQueueItem(item)) return QUEUED_MESSAGE_QUEUED_LABEL;
   if (item.status === "paused") return QUEUED_MESSAGE_PAUSED_LABEL;
-  if (
-    item.delivery === "same_turn" ||
-    item.status === "steer_requested" ||
-    item.status === "steering" ||
-    item.status === "injected"
-  ) {
-    return QUEUED_MESSAGE_STEER_LABEL;
-  }
-  return QUEUED_MESSAGE_QUEUED_LABEL;
+  return goesIntoRunningTurn(item)
+    ? QUEUED_MESSAGE_STEER_LABEL
+    : QUEUED_MESSAGE_QUEUED_LABEL;
 }
 
 /**
@@ -1702,7 +1748,7 @@ function QueuedMessageStatusBadge(props: {
         className={cn(
           // `min-w-0` with the label's `truncate`: in a pane narrow enough
           // (a 239px pane leaves the row about 117px) the pill ellipsizes
-          // inside the row instead of running past its edge (#2441).
+          // inside the row instead of running past its edge.
           "inline-flex min-w-0 items-center gap-1 rounded-sm px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground",
           props.embedded ? null : "border border-border/60 bg-background/70",
         )}
@@ -1748,11 +1794,31 @@ function QueuedMessageLocalMarkIcon(props: {
   return null;
 }
 
-/**
- * Trailing marker for a received A2A response in the queue. It replaces the
- * edit/delete/steer actions a user-typed row carries, making clear the row is
- * read-only (reorder only) and naming the agent it came from.
- */
+/** Whose message a row is, where it is not the viewer's own: the picture alone
+ * where the panel is narrow, so the message keeps the line. */
+function OtherPersonBadge(props: { readonly userId: string }): ReactNode {
+  const identify = usePersonIdentityResolver();
+  const identity = identify(props.userId);
+  const name = courierPersonName(identity?.displayName ?? null, props.userId);
+  return (
+    <span
+      className="relative inline-flex min-w-0 items-center gap-1 rounded-sm border border-border/60 bg-foreground/5 px-1.5 py-0.5 text-ui-xs font-medium text-muted-foreground"
+      data-testid="queued-message-person-badge"
+    >
+      <PersonAvatar
+        userId={props.userId}
+        name={name}
+        avatarUrl={identity?.avatarUrl ?? null}
+        size="xs"
+      />
+      <span className="min-w-0 max-w-[8rem] truncate @max-md:sr-only">
+        {name}
+      </span>
+    </span>
+  );
+}
+
+/** Identifies the sender of a received agent response in the queue. */
 function ReceivedAgentBadge(props: {
   readonly sender: Extract<
     OpenChatQueuedPromptItem["sender"],
@@ -1840,30 +1906,11 @@ function QueuedMessageDragHandle({
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        {/* AX7, one surface over. dnd-kit's `attributes` were spread here, and
-            they advertise a keyboard gesture this surface does not implement:
-            `aria-roledescription="sortable"` plus an `aria-describedby`
-            pointing at "press the space bar to lift". `useSensors` registers
-            `PointerSensor` ONLY, so space and the arrow keys did nothing, on a
-            control that was in the tab order and named itself as draggable.
-
-            Registering `KeyboardSensor` was the other resolution and it is not
-            available here - not without redesigning the reorder hook. A
-            keyboard drag carries no `pointerCoordinates`, so
-            `queued-message-reorder-dnd.ts` resolves NO drop preview (its own
-            doc comment says exactly this), and `handleDragEnd` calls
-            `onReorder` only when a preview exists. Adding the sensor would turn
-            a false advertisement into a lift-move-drop that silently reorders
-            nothing, which is worse. Making that work means an index-based
-            preview path for keyboard drags, replacing the pointer-midline
-            math - a change to that hook's core, not to this handle.
-
-            So: pointer listeners only, out of the accessibility tree and out of
-            the tab order, which is what the `disabled` branch above already
-            does. Nothing is taken away - there is no keyboard reorder path on
-            this surface today either, and this stops claiming one. That gap is
-            real and is reported separately; it is a product decision, not an
-            attribute. */}
+        {/* Pointer only. Keep the handle out of the tab order and omit
+            dnd-kit's attributes advertising keyboard controls. A keyboard
+            drag has no pointer coordinates, so it produces no drop preview
+            and handleDragEnd cannot call onReorder. Keyboard support needs
+            an index-based preview before adding KeyboardSensor. */}
         <span
           ref={setHandleElement}
           {...listeners}
@@ -1940,11 +1987,21 @@ function QueuedMessageAbortSteerButton(props: {
 function QueuedMessageRowActions(props: {
   readonly actionsDisabled: boolean;
   readonly steerNowDisabled: boolean;
+  readonly editingQueueItemId: string | null;
   readonly editCopy: QueuedMessageEditActionCopy | null;
   readonly onEdit: () => void;
   readonly onCancel: () => void;
   readonly onSteerNow: () => void;
 }) {
+  // A press belongs to the edit and the action visible when it began.
+  const press = useRef<{ editing: string | null; label: string } | null>(null);
+  const rememberPress = () => {
+    if (props.editCopy)
+      press.current = {
+        editing: props.editingQueueItemId,
+        label: props.editCopy.label,
+      };
+  };
   // A chat that takes no person's message keeps Delete, not Edit or Steer.
   const messageInput = use(QueueMessageInputContext);
   return (
@@ -1964,7 +2021,26 @@ function QueuedMessageRowActions(props: {
               className="shrink-0"
               disabled={props.actionsDisabled}
               aria-label={props.editCopy.label}
-              onClick={props.onEdit}
+              onPointerDown={(event) => {
+                rememberPress();
+                // Keep the editor selection and phone keyboard on a refusal.
+                if (props.editingQueueItemId !== null) event.preventDefault();
+              }}
+              onPointerCancel={() => {
+                press.current = null;
+              }}
+              onKeyDown={rememberPress}
+              onClick={() => {
+                const started = press.current;
+                press.current = null;
+                if (
+                  started &&
+                  (started.editing !== props.editingQueueItemId ||
+                    started.label !== props.editCopy?.label)
+                )
+                  return;
+                props.onEdit();
+              }}
             >
               <Pencil className="size-3.5" />
             </Button>

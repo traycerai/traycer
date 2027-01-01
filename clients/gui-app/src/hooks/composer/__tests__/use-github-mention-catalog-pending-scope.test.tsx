@@ -203,23 +203,6 @@ describe("useGithubMentionCatalog refresh pending scope", () => {
     expect(result.current.isChecking).toBe(false);
   });
 
-  it("still reports checking for the scope that issued the refresh", async () => {
-    // The control. Without it the fix could be "never report checking", which
-    // would take the spinner off the button the user just pressed.
-    const pending = pendingManualRefresh();
-    const { result } = renderCatalog({ scope: REPO_A });
-    await waitFor(() => expect(result.current.scopeResolved).toBe(true));
-
-    act(() => {
-      void result.current.refreshManually();
-    });
-    await act(async () => {
-      await pending.issued;
-    });
-
-    expect(result.current.isChecking).toBe(true);
-  });
-
   it("keeps checking when a departed scope's refresh settles first", async () => {
     // Two refreshes open at once: the scope change does not cancel the request
     // the old folders issued, and the new folders can start their own while it

@@ -764,6 +764,31 @@ describe("<ProfileDropdown />", () => {
     ).toBeDefined();
   });
 
+  it("gives the shortcut of a row nobody can pick to the next row", () => {
+    renderDropdown(
+      baseDropdownInput({
+        profiles: [WORK, AMBIENT],
+        admissionByProfileId: new Map([
+          ["work-profile", { disabled: true, reason: "Not available" }],
+        ]),
+      }),
+      true,
+    );
+
+    expect(
+      within(
+        screen.getByRole("group", { name: "Work profile controls" }),
+      ).queryByTestId(/^model-profile-digit-/),
+    ).toBeNull();
+    expect(
+      within(
+        screen.getByRole("group", {
+          name: "Local sign-in on this computer profile controls",
+        }),
+      ).getByTestId("model-profile-digit-1"),
+    ).toBeDefined();
+  });
+
   it("keeps picker shortcut indexes aligned when controls are hidden", () => {
     renderDropdown(
       baseDropdownInput({
@@ -881,12 +906,6 @@ describe("<ProfileDropdown />", () => {
     expect(onCreateProfile).not.toHaveBeenCalled();
   });
 
-  // Digit-mapping/capping specifics (the shared platform helper, the single-
-  // digit limit, the index-9-shows-"0" quirk) are the PICKER's policy now,
-  // not this component's - see `harness-model-picker-shortcut-hint.test.ts`.
-  // This file only verifies the contract: render whatever the caller's
-  // `shortcutHintForIndex` returns, per row, and nothing when it returns
-  // `null` - `ProfileDropdown` itself owns no keybinding-formatting logic.
   it("renders each injected shortcut hint in the native Kbd component", () => {
     renderDropdown(baseDropdownInput({}), true);
 

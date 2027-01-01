@@ -8,8 +8,7 @@
  *   1. reads the running slot's `run.json` exactly like the Simulator lane,
  *   2. re-addresses the authn / cloud-ui URLs from `127.0.0.1` to the Mac's
  *      LAN IPv4 (the services already listen on all interfaces),
- *   3. starts its OWN Vite dev server bound to that LAN address (the slot's
- *      browser server stays on loopback and is untouched), and
+ *   3. binds the phone's Vite dev server to that LAN address, and
  *   4. hands Capacitor a live-reload target at the LAN address, installing
  *      the app over cable on first run.
  *
@@ -24,13 +23,17 @@
  * the point of this lane. Camera-less testing needs no lane at all — use
  * `make dev-ios` and the typed-code path in the Simulator.
  */
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
+import { DEV_ALLOW_LAN_BACKEND_ENV } from "@traycer-clients/shared/platform/dev-backend-urls";
 import {
-  mobileRoot,
+  buildWebAssets,
+  keepServing,
+  phoneViteEnv,
   readDevRun,
   readFlag,
   requireSlot,
-  waitForGuiApp,
+  runCapacitorLiveReload,
+  startPhoneVite,
   type DevRunUrls,
 } from "./dev-run";
 
@@ -67,37 +70,6 @@ function parsePort(raw: string | null): number {
   return port;
 }
 
-function deviceLaneEnv(
-  slot: string,
-  lanUrls: DevRunUrls,
-  lanIp: string,
-  port: number,
-): NodeJS.ProcessEnv {
-  return {
-    ...process.env,
-    DEV_DESKTOP_SLOT: slot,
-    PORT: String(port),
-    TRAYCER_DEV_VITE_HOST: lanIp,
-    TRAYCER_DEV_AUTHN_BASE_URL: lanUrls.authnBaseUrl,
-    TRAYCER_DEV_CLOUD_UI_BASE_URL: lanUrls.cloudUiBaseUrl,
-    TRAYCER_DEV_ALLOW_LAN_BACKEND: "1",
-  };
-}
-
-/** Bake `dist/web` with the LAN addresses so even the offline fallback bundle points at reachable services. */
-function buildLanWebAssets(env: NodeJS.ProcessEnv): void {
-  console.log("[device] building web assets against the LAN addresses");
-  const build = spawnSync("bun", ["run", "build:web"], {
-    cwd: mobileRoot,
-    env,
-    stdio: "inherit",
-  });
-  if (build.error !== undefined) throw build.error;
-  if (build.status !== 0) {
-    throw new Error(`web build failed with exit ${build.status}`);
-  }
-}
-
 const args = process.argv.slice(2);
 const slot = requireSlot(args);
 const lanIp = readFlag(args, "--lan-ip") ?? detectLanIpv4();
@@ -108,9 +80,16 @@ const run = readDevRun(slot);
 const lanUrls: DevRunUrls = {
   authnBaseUrl: withLanHost(run.urls.authnBaseUrl, lanIp),
   cloudUiBaseUrl: withLanHost(run.urls.cloudUiBaseUrl, lanIp),
-  guiAppBaseUrl: new URL(`http://${lanIp}:${port}/`),
+  serverBaseUrl: withLanHost(run.urls.serverBaseUrl, lanIp),
+  // The relay listens on the Mac's loopback only, so the phone cannot reach it.
+  relayBaseUrl: run.urls.relayBaseUrl,
+  mobileAppBaseUrl: new URL(`http://${lanIp}:${port}/`),
 };
-const env = deviceLaneEnv(slot, lanUrls, lanIp, port);
+const env: NodeJS.ProcessEnv = {
+  ...phoneViteEnv(slot, lanUrls),
+  TRAYCER_DEV_VITE_HOST: lanIp,
+  [DEV_ALLOW_LAN_BACKEND_ENV]: "1",
+};
 
 // Fail fast on the Mac when the backend stack is down: `run.json` outlives
 // the processes it describes, and a phone pointed at a dead authn reports
@@ -129,10 +108,13 @@ if (!authnAlive) {
   );
 }
 
-buildLanWebAssets(env);
+// With the LAN addresses, so even the offline fallback bundle points at
+// reachable services.
+console.log("[device] building web assets against the LAN addresses");
+buildWebAssets(env);
 
 console.log(`[device] slot=${slot}`);
-console.log(`[device] vite:   ${lanUrls.guiAppBaseUrl.origin}`);
+console.log(`[device] vite:   ${lanUrls.mobileAppBaseUrl.origin}`);
 console.log(`[device] authn:  ${lanUrls.authnBaseUrl}`);
 console.log(`[device] cloud:  ${lanUrls.cloudUiBaseUrl}`);
 // `dist/web` is left holding this run's LAN http URLs. A release build made
@@ -143,65 +125,14 @@ console.warn(
   "[device] dist/web now contains LAN http URLs — run `bun run build:web` before any release build from this checkout",
 );
 
-const vite = spawn("bun", ["x", "vite", "--config", "vite.config.ts"], {
-  cwd: mobileRoot,
-  env,
-  stdio: "inherit",
-});
-vite.once("error", (error: Error) => {
-  // `spawn` reports an unspawnable binary here, not by throwing: without a
-  // listener Node raises it as an uncaught exception and the lane dies with a
-  // stack trace instead of the one line that says what to install.
-  console.error(`[device] could not start vite: ${error.message}`);
-  process.exit(1);
-});
-vite.once("exit", (code) => {
-  // The phone loads everything from this server; without it the lane is over.
-  process.exit(code ?? 1);
-});
-const stopVite = () => {
-  vite.kill("SIGINT");
-};
-process.once("SIGINT", stopVite);
-process.once("SIGTERM", stopVite);
+await startPhoneVite(env, lanUrls.mobileAppBaseUrl);
 
-await waitForGuiApp(lanUrls.guiAppBaseUrl);
-
-const capacitorArgs = [
-  "x",
-  "cap",
-  "run",
-  "ios",
-  ...(target === null ? [] : ["--target", target]),
-  "--live-reload",
-  "--host",
-  lanIp,
-  "--port",
-  String(port),
-];
 // Without --target Capacitor lists simulators AND cable-connected devices and
 // prompts; pick the physical phone there, or pass --target <udid> (find it
 // via `xcrun xctrace list devices`).
-const capacitor = spawn("bun", capacitorArgs, {
-  cwd: mobileRoot,
-  env,
-  stdio: "inherit",
-});
-const capExit = await new Promise<number>((resolveExit, rejectExit) => {
-  capacitor.once("error", rejectExit);
-  capacitor.once("exit", (code) => resolveExit(code ?? 1));
-});
-if (capExit !== 0) {
-  stopVite();
-  process.exit(capExit);
-}
+await runCapacitorLiveReload("ios", target, env, lanUrls.mobileAppBaseUrl);
 
-console.log(
-  "[device] app installed and pointed at this server; leave this running.",
-);
 console.log(
   "[device] loop: desktop Settings → Link mobile app → scan (or type the code) in the app.",
 );
-// Keep serving until Ctrl-C: the installed app loads from this Vite server on
-// every launch.
-await new Promise(() => undefined);
+await keepServing();

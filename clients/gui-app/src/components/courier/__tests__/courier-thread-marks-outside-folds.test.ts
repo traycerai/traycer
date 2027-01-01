@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  courierThreadMarks,
+  type CourierMarksContext,
+} from "@/components/courier/courier-thread-marks";
+import {
   DAY_ONE,
   asListed,
   draw,
@@ -13,6 +17,16 @@ import {
   turn,
 } from "./courier-outside-folds-support";
 import { alert, event, requestRow } from "./courier-webhook-folds-support";
+
+const PERSONAL_CHAT: CourierMarksContext = {
+  now: DAY_ONE,
+  unseen: null,
+  greetedAt: null,
+  teamChat: false,
+  authors: null,
+  viewerUserId: null,
+  ownerUserId: null,
+};
 
 describe("courierThreadMarks around an activity line", () => {
   it("ends a run at the line, and starts another after its open conversation", () => {
@@ -124,7 +138,7 @@ describe("courierThreadMarks around an activity line", () => {
         asListed,
       );
       for (const { rows } of [closed, open]) {
-        expect(marksSince(rows, DAY_ONE).group).toBe(group);
+        expect(courierThreadMarks(rows, PERSONAL_CHAT).group).toBe(group);
       }
     },
   );

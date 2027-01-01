@@ -1,3 +1,5 @@
+import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
+import { useWindowMove } from "@/hooks/host/use-window-move";
 import {
   useCallback,
   useLayoutEffect,
@@ -84,6 +86,7 @@ import {
   NO_LOCAL_HOST_INSTALL_COMMAND,
   NO_LOCAL_HOST_RUN_HERE_APPLIED,
   NO_LOCAL_HOST_RUN_HERE_LABEL,
+  finishRemovingTraycer,
   hostLifecycleSetRefusalCopy,
 } from "@/lib/host/host-lifecycle-copy";
 import { appLogger, describeLogError } from "@/lib/logger";
@@ -136,10 +139,7 @@ export function HostReadinessControllerProvider(props: {
     servingPeerHostId === POOL_HOST_ID ||
     (servingPeerHostId !== effectiveHostId &&
       isServingLease(findLease(leases, servingPeerHostId)));
-  // The app-wide client, resolved from that id. It used to be the spine, whose
-  // answer came from the active slot; P4.2 deleted the slot, so the id-pinned
-  // requester is what reports "the effective host, once its row exists".
-  //
+  // Pin the app-wide client to the effective host id.
   // APP-WIDE BY CONSTRUCTION: this controller is a top-level provider, so every
   // host-scoped surface renders INSIDE it and none can re-provide above it. The
   // explicit hook is what keeps that true if the tree ever moves - this is the
@@ -208,20 +208,9 @@ export function HostReadinessControllerProvider(props: {
       leases,
       targetHostId: authorityTargetHostId,
     });
-  // Keyed on INTENT, not on "not remote". Keying it on the latter armed the
-  // real local lifecycle for an unresolved remote selection:
-  // `HostProvisioningController` forwards enablement whenever the local
-  // snapshot is unavailable, which fires `convergeReady`, enables the
-  // removal-state read, and burns the one-shot attempt latch on an episode
-  // belonging to a machine the user is not pointed at. `hasLocalHost` is
-  // folded into the intent - a shell with no local host is never booting one.
-  // SURFACE, not capability - and worth stating what this still drives, because
-  // its name outlived its old job. The automatic launch-time `convergeReady`
-  // was retired (D14/C5), so this no longer arms any process: what `enabled`
-  // reaches now is the removal-sentinel read in `useHostProvisioning`
-  // (`useRunnerHostRemovalStateQuery`), which asks this machine's own disk
-  // whether the user removed Traycer's background components. Every other
-  // lifecycle fact and gesture there is gated on `hasManagement` instead.
+  // Local boot intent enables the removal-sentinel read, never a launch.
+  // An unresolved remote selection must not trigger that local disk read.
+  // Other lifecycle actions depend on management access.
   //
   // That read is a purely local question, so it is admitted for `unverified`
   // like the rest of the local plane - the same predicate this file already
@@ -614,13 +603,6 @@ function useOpenedBeforeHost(admitted: boolean, waitEnded: boolean): boolean {
   return nextWaitingAccount !== null;
 }
 
-/**
- * Classifies the entry the default-host surface is pointed at. `undefined` -
- * no selection bound and no directory row for the active id - is `unknown`,
- * never local: see `HostTargetKind`. `mock` shells are local machines for
- * every purpose here, matching the pre-tri-state `kind !== "remote"` reading
- * for every entry that actually resolves.
- */
 function bootRemovalChecked(lifecycle: HostProvisioningLifecycle): boolean {
   return (
     lifecycle.provisioning.removalChecked ||
@@ -628,6 +610,7 @@ function bootRemovalChecked(lifecycle: HostProvisioningLifecycle): boolean {
   );
 }
 
+/** Unresolved entries are unknown. Mock shells count as local. */
 function resolveHostTargetKind(
   entry: HostDirectoryEntry | undefined,
 ): HostTargetKind {
@@ -647,8 +630,7 @@ function resolveHostTargetKind(
  *  - the selected id IS this machine's local host -> local start, even while
  *    the host is down and its row is the non-dialable booting twin;
  *  - any other selected id -> a remote pick. Nothing local may arm, even
- *    though the row has not resolved yet. This is the case that used to run a
- *    real `convergeReady` against the wrong machine.
+ *    though the row has not resolved yet.
  *
  * The intent must come from memory, not from persisted keys: the local-id
  * write is best-effort and swallows failures, so on a machine with blocked
@@ -753,6 +735,7 @@ function presentationFromLifecycle(args: {
     provisioningError: args.lifecycle.provisioning.error,
     ensureFailure: args.lifecycle.provisioning.ensureFailure,
     provisioning: args.lifecycle.provisioning.isProvisioning,
+    recoveryInFlight: args.lifecycle.provisioning.recoveryInFlight,
     removed: args.lifecycle.provisioning.removed,
     hostBusy: args.lifecycle.provisioning.hostBusy,
     canManageHost:
@@ -780,11 +763,8 @@ export function HostScopeReady(props: {
  * The full-screen surface for a readiness kind the WINDOW NARRATOR does not
  * own - i.e. the only kinds this gate still draws for itself.
  *
- * Which kinds those are is a TYPE now, not a runtime check: `GateDrawnReadiness`
- * is `SurfaceReadiness` minus `ready` minus everything `windowNarratorOwns`
- * claims. That is what makes the deletions below provable rather than argued -
- * add a kind to the narrator without removing its case here and this file stops
- * compiling, instead of quietly reviving a second narrator.
+ * `GateDrawnReadiness` excludes ready and narrator-owned kinds so adding
+ * a duplicate fallback is a type error.
  *
  * Exported for ONE reader outside this file: the boot-family screenshot gallery
  * (`__tests__/browser/host-boot-family-gallery.tsx`), which renders every face
@@ -812,10 +792,7 @@ export function SurfaceReadinessFallback(props: {
   ) {
     return <DesktopNoLocalHostFallback presentation={presentation} />;
   }
-  // No install-progress read here any more. Every kind that HAD progress to
-  // show (`loading-host`, `provisioning-host`, the slow-host card) belongs to
-  // the window narrator now; the kinds left are terminals with nothing
-  // streaming behind them.
+  // The window narrator owns install progress.
   return (
     <FallbackFrame
       fallback={fallbackContent(props.readiness, presentation)}
@@ -837,23 +814,18 @@ export function SurfaceReadinessFallback(props: {
  * OVER the app rather than in place of it.
  *
  * Once open the gate LATCHES and never replaces the app again (one exception
- * below). Blocking a second time is what made every host
- * switch - and every transient probe failure on a host that was running the
- * whole time - throw away the entire DOM: editors, terminals, scroll
- * positions, popovers. The recovery actions did not disappear with the block:
- * they are the window modal's now (D11), which derives from the
- * authority's leases and narrates once, for the window, wherever the app is.
+ * below). Blocking again would discard editors, terminals and scroll state
+ * on host switches or transient probe failures. The window modal handles
+ * recovery from the authority's leases.
  *
  * Latch semantics: per-window runtime state, so a window reload always
  * re-gates.
  *
  * Three properties are deliberate and must not be "simplified" away:
  *
- *  - It renders through `SurfaceReadinessFallback`, the same mapping the
- *    in-surface slot uses, so every recovery action (retry / force update /
- *    reinstall / report) survives the cold-start block. Collapsing this to a
- *    generic spinner - or re-deriving the surface here - would strand a user
- *    whose host cannot start, the exact lockout traycer#738 exists to prevent.
+ *  - `SurfaceReadinessFallback` and the in-app cover share `fallbackContent`
+ *    for local terminal states so both offer the same recovery actions. A
+ *    generic spinner here would strand the person.
  *  - `/settings` still bypasses it. The splash's own "Configure shell" button
  *    navigates there, so gating settings on a ready host would make the
  *    escape hatch unreachable from the screen that offers it.
@@ -872,10 +844,7 @@ export function DefaultHostReadyGate(props: {
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  // The latch is no longer this component's state - it moved to the readiness
-  // controller so the window modal can read it too. See
-  // `HostReadinessController.hasBeenDefaultHostReady`, which carries the reason
-  // it stays render-adjusted rather than becoming an effect.
+  // Share the controller's render-time latch with the window modal.
   const controller = useHostReadinessController();
   // Both questions come from ONE place, shared with the window modal. They are
   // genuinely different questions: for a narrator-owned kind this gate can
@@ -899,10 +868,12 @@ export function DefaultHostReadyGate(props: {
     signedIn: shellAdmission.admitted,
     bypassed: pathname.startsWith(GATE_BYPASS_PATH_PREFIX),
   };
+  const duringMove = useMovingWindowOpen(readiness);
   const sandboxBootstrap = useHostlessSandboxBootstrap(readiness);
   const inWhatsNew = useWhatsNewStore((state) => state.drawn);
-  if (sandboxBootstrap || !gateBlocksApp(predicateInput)) {
-    const cover = inWhatsNew ? null : gateCoverReadiness(predicateInput);
+  if (duringMove || sandboxBootstrap || !gateBlocksApp(predicateInput)) {
+    const cover =
+      inWhatsNew || duringMove ? null : gateCoverReadiness(predicateInput);
     // Settings, or a sandbox the person can start, keeps the app open with no
     // computer to hold a call.
     const openWithoutHost = gateBlocksApp({
@@ -917,9 +888,7 @@ export function DefaultHostReadyGate(props: {
       </>
     );
   }
-  // The frame stays (header + background) so the block still looks like the
-  // app rather than a blank document, and so a user whose modal is suppressed
-  // on `/settings` is not left staring at nothing.
+  // Keep the app frame visible even when the narrator draws no card.
   //
   // `null` here means the window narrator owns this kind: `ready` and the
   // not-blocking cases are already gone via `gateBlocksApp` above. The card gets
@@ -954,9 +923,9 @@ function useHostlessSandboxBootstrap(readiness: SurfaceReadiness): boolean {
   const noHost = readiness.kind === "mobile-no-host";
   const staged = useStagedSandbox(useComposerSurfaceHostKey()) !== null;
   const catalogue = useSandboxCatalogue(noHost).data ?? null;
-  if (!noHost) return false;
   return (
-    staged || (catalogue !== null && defaultStageShape(catalogue) !== null)
+    noHost &&
+    (staged || (catalogue !== null && defaultStageShape(catalogue) !== null))
   );
 }
 
@@ -1122,17 +1091,7 @@ type GateTerminalReadiness = Exclude<
   { readonly kind: "restoring-request-context" }
 >;
 
-/**
- * Three kinds, and the type says so.
- *
- * `loading-host`, `provisioning-host` and `unavailable-host` are absent because
- * `GateDrawnReadiness` excludes them - the window narrator speaks for all three.
- * Their renderers went with them: `loadingFallback` (its last live kind was the
- * compat probe, deleted by D13 with the rest of the compat readiness
- * vocabulary), and `unavailableFallback` + `SlowHostFallback`, which had been
- * unreachable since the narrator landed and which nothing detected because
- * reachability was a predicate rather than a type.
- */
+/** The window narrator owns loading, provisioning and unavailable hosts. */
 function fallbackContent(
   readiness: GateTerminalReadiness,
   presentation: DefaultHostReadinessPresentation,
@@ -1152,11 +1111,8 @@ function fallbackContent(
     case "removed-host":
       return {
         title: "Traycer was removed",
-        // The original card named the actual next step. "Reinstall to start
-        // the host again" answered a question the user was not asking: they
-        // removed it on purpose and need to know how to finish.
-        message:
-          "You removed Traycer's background components from this device, so the host won't start. Your agents and history are preserved. To finish, quit Traycer and drag it from Applications to the Trash.",
+        // Removal was deliberate. Explain how to finish.
+        message: `You removed Traycer's background components from this device, so the host won't start. Your agents and history are preserved. ${finishRemovingTraycer()}`,
         body: null,
         footer: null,
         actions: [
@@ -1308,15 +1264,9 @@ function provisioningErrorFallback(
     // Main's record first - it is the same failure when this card's Retry
     // produced it, and the only one when a launch ensure did.
     message: null,
-    // THE DIAGNOSTICS, and this card had none. It is drawn when this machine's
-    // install just failed, and it WINS over the window narrator on that state
-    // (`gateCardReadiness`) - which meant the narrator's settled arm, the one
-    // place the attempt panel and the bootstrap.log path lived, was unreachable
-    // for exactly the launch that most needed them. A user staring at "Could
-    // not start Traycer Host." with Retry and nothing else has no path to take
-    // the failure anywhere. Same body as the narrator's settled arm, by
-    // composition rather than by copy: the attempt panel first (it explains
-    // the state), then the log disclosure.
+    // When the gate draws this card, it takes precedence over the narrator.
+    // Share the narrator's diagnostics, with the attempt panel explaining the
+    // failure before the log disclosure.
     body: (
       <LocalHostBodyShell>
         <HostEnsureFailureMessage
@@ -1352,23 +1302,9 @@ function provisioningErrorFallback(
         pending: presentation.provisioning,
         onClick: presentation.retryProvisioning,
       },
-      // THE ESCAPE HATCH, and it was missing here.
-      //
-      // This card is drawn when the local host could not start, offering Retry -
-      // an action that may keep failing for a reason only Settings ▸ Shell can
-      // fix, since that page edits the launch config through the CLI with no
-      // running host involved. A card that can only retry the thing that just
-      // failed is a dead end for exactly the user who is stuck.
-      //
-      // Unconditional, deliberately, and the same rule the window modal states
-      // for its own copy of this button: gating the escape hatch behind the
-      // failure it exists to fix is the lockout that surface exists to prevent.
-      // It is NOT disabled while provisioning either - a retry in flight is
-      // precisely when someone wants to go and change the shell it is using.
-      //
-      // Independent of whether anything ever suppresses the modal over this
-      // card: the gap is real on its own, and this card has to be survivable
-      // whether it is the only narrator or not.
+      // Settings can fix a bad shell configuration through the CLI without a
+      // running host. Keep it reachable even during retries or a failed launch
+      // could leave the user with no way to fix it.
       {
         label: "Open settings",
         testId: "local-host-provisioning-open-settings",
@@ -1415,4 +1351,19 @@ function useHostDirectoryEntries(
   );
   const getSnapshot = useCallback(() => entriesRef.current, []);
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+function useMovingWindowOpen(readiness: SurfaceReadiness): boolean {
+  const effective = useDerivedEffectiveHostId();
+  const target = useSelectionAuthorityStore((state) => state.targetHostId);
+  const local = useReactiveLocalHostId();
+  const moving = useWindowMove(effective ?? target ?? local);
+  return (
+    moving &&
+    (readiness.kind === "mobile-no-host" ||
+      readiness.kind === "loading-host" ||
+      readiness.kind === "unavailable-host" ||
+      readiness.kind === "provisioning-host" ||
+      readiness.kind === "provisioning-error")
+  );
 }

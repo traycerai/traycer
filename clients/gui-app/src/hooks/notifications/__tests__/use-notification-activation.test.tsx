@@ -48,11 +48,8 @@ const activeHostIdStub: { value: string | null } = vi.hoisted(() => ({
   value: "stub-host",
 }));
 /**
- * `createRequesterForHostId` is not optional decoration: production resolves
- * the app-wide host through the spine's id-pinned requester (redesign P4.2),
- * so a stub without it takes the subject down at first render rather than
- * failing an assertion. One host per fixture means the requester IS the
- * client, which is what makes the self-return honest here.
+ * Activation resolves the app-wide client by ID during render. This
+ * stub returns one requester regardless of the host ID.
  */
 interface StubActivationHostClient {
   readonly getActiveHostId: () => string | null;
@@ -212,7 +209,7 @@ describe("useNotificationActivation", () => {
     expect(explicitNavigateCalls).toHaveBeenCalledTimes(1);
     expect(navigateSpy).not.toHaveBeenCalled();
     expect(explicitNavigateCalls.mock.calls[0][0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-owned" },
       search: {
         focusedAt: 789,
@@ -245,7 +242,7 @@ describe("useNotificationActivation", () => {
     expect(onResult).toHaveBeenCalledTimes(1);
     expect(onResult).toHaveBeenCalledWith("success");
     const navigateArg = navigateSpy.mock.calls[0][0];
-    expect(navigateArg.to).toBe("/epics/$epicId/$tabId");
+    expect(navigateArg.to).toBe("/task/$epicId/$tabId");
     expect(navigateArg.params.epicId).toBe("epic-browser");
     expect(navigateArg.search).toEqual({
       focusedAt: 456,
@@ -276,7 +273,7 @@ describe("useNotificationActivation", () => {
     // Same tick: route + onResult, no waitFor / no RPC gate.
     expect(navigateSpy).toHaveBeenCalledTimes(1);
     const navigateArg = navigateSpy.mock.calls[0][0];
-    expect(navigateArg.to).toBe("/epics/$epicId/$tabId");
+    expect(navigateArg.to).toBe("/task/$epicId/$tabId");
     expect(navigateArg.params.epicId).toBe("epic-shared");
     expect(navigateArg.search.focusedAt).toBe(123);
     expect(onResult).toHaveBeenCalledTimes(1);
@@ -378,7 +375,7 @@ describe("useNotificationActivation", () => {
 
     const [navigation] = navigateSpy.mock.calls[0];
     expect(navigation).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-terminal", tabId },
       replace: false,
       search: {
@@ -575,7 +572,7 @@ describe("useNotificationActivation", () => {
     expect(navigateSpy).toHaveBeenCalled();
     const [navigation] = navigateSpy.mock.calls[0];
     expect(navigation).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-retained", tabId },
       search: {
         focusedAt: 903,
@@ -630,7 +627,7 @@ describe("useNotificationActivation", () => {
     // `toMatchObject`, not `toEqual`: activation routes through
     // `activateTabIntent`, which also carries `replace` and a `state` thunk.
     expect(navigateSpy.mock.calls[0][0]).toMatchObject({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-chat", tabId: notifiedChatTabId },
       search: {
         focusedAt: 903,
@@ -1161,8 +1158,7 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
       registry: hostRpcRegistry,
       invalidator: createHostQueryInvalidator(queryClient),
       messenger,
-      // Resolves whichever host the pointer names; there is no bound host to
-      // fall back on since P4.2 deleted the slot.
+      // The pointer selects the host without a bound fallback.
       findHostById: (hostId) => (hostId === hostA.hostId ? hostA : hostB),
     });
     setEffectiveHost(hostA.hostId);
@@ -1187,9 +1183,7 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
   it("reports failure when the serving host rebinds during routing for a host feed", () => {
     const onResult = vi.fn();
     // Capture-before-route / check-after-route: move the APP-WIDE POINTER as
-    // a side effect of navigate, so the post-route check sees host B. Before
-    // P4.2 this drove `client.bind(hostB)` - the same event expressed against
-    // the slot that used to carry it.
+    // a side effect of navigate, so the post-route check sees host B.
     navigateSpy.mockImplementation(() => {
       setEffectiveHost(hostB.hostId);
       return Promise.resolve();
@@ -1281,20 +1275,9 @@ describe("useNotificationActivation origin-host guard (P0-1)", () => {
     expect(onResult).toHaveBeenCalledWith("success");
   });
 
-  // "selects an approval's origin host before routing to its exact tile" is
-  // deleted: its subject, `ensureOriginHostSelected`, no longer exists.
-  // Activation does not move the app-wide selection at all now (redesign
-  // P1.2) - a notification click routes against whatever host the target
-  // surface already resolves through.
-  //
-  // The fail-closed half of that guard came BACK, one limb narrower, and the
-  // pin below is it. Deleting the function took the refusal along with the
-  // selection write, and only the write was the violation: an origin-
-  // required prompt that routed through the wrong host still reported
-  // SUCCESS, so the popover closed and marked it read. What is refused now is
-  // the acknowledgment, never the navigation, and only on positive evidence
-  // that the route went elsewhere - routability itself remains the caller's
-  // decision, not this hook's.
+  // Activation leaves app-wide selection intact. Route before deciding
+  // whether to acknowledge. If a prompt requires its origin and routing
+  // falls back to a known different host, keep the prompt unread.
 
   it("opens a cloud approval on its origin host while another host is effective, and acknowledges it", () => {
     // Host A is effective, the approval was raised on host B, and no B-bound

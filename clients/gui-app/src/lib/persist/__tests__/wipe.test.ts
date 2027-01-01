@@ -59,8 +59,8 @@ vi.mock("@/stores/tabs/desktop-tabs-persistence", () => ({
 vi.mock("@/lib/tab-recovery/history", () => ({
   resetTabRecoveryHistory: () => resetTabRecoveryHistory(),
 }));
-// The real adapter reaches idb-keyval on first use; the wipe's own handling of
-// it (retiring queued saves, deleting its fixed database) is what runs here.
+// Both adapters use idb-keyval, which needs IndexedDB missing from jsdom.
+// Mock them so the wipe still handles queued saves and database deletion.
 const { retireCanvasBrowserStorage, CANVAS_BROWSER_DB_NAME } = vi.hoisted(
   () => ({
     retireCanvasBrowserStorage: vi.fn<() => Promise<void>>(() =>
@@ -74,10 +74,7 @@ vi.mock("@/stores/epics/canvas/canvas-browser-storage", () => ({
   retireCanvasBrowserStorage: () => retireCanvasBrowserStorage(),
 }));
 
-// The real module reaches `idb-keyval` on first use, which jsdom has no
-// native support for. Mocked wholesale; the wipe's OWN handling of it
-// (calling it, tolerating its rejection, and deleting its fixed db name
-// unconditionally) is what this file tests.
+// The wipe must delete the fixed database even if clearing the cache fails.
 // `vi.mock` factories run during import resolution - which, for ES modules,
 // happens BEFORE any of this file's own top-level `const`s execute (imports
 // hoist above regular statements). A factory that closes over a later
@@ -93,6 +90,7 @@ vi.mock("@/lib/appearance/appearance-cache", () => ({
 }));
 
 import { clearAllPersistedStores } from "@/lib/persist/wipe";
+import { setWebApp } from "@/lib/mobile-app";
 import { persistKey, recordMapStorageKey } from "@/lib/persist/keys";
 import { CURRENT_PERSIST_VERSION } from "@/lib/persist/persist-options";
 import { DEVICE_PREFERENCE_KEYS } from "@/lib/persist/routed-preference-keys";
@@ -555,9 +553,7 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
     await clearAllPersistedStores({ hostClear });
 
     expect(reloadSpy).toHaveBeenCalledTimes(1);
-    // reload is the final action.
     expect(order[order.length - 1]).toBe("reload");
-    // hostClear precedes every sweep removal.
     expect(order[0]).toBe("hostClear");
     // Seven seeded prefix keys are swept; the resume clear also removes its
     // presence hint after the prefix sweep.
@@ -637,6 +633,44 @@ describe("clearAllPersistedStores — blanket-prefix sweep", () => {
 });
 
 describe("clearAllPersistedStores — renderer IndexedDB drop", () => {
+  it("deletes the website's New bot and thread boxes, one that split off included", async () => {
+    installFreshIndexedDb();
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+    const drafts = await import("@/stores/task-bots/chat-draft-store");
+    const typed = (text: string) => ({
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+    });
+    const draft = await drafts.createChatDraft(
+      {
+        userId: "user-1",
+        epicId: "task-1",
+        hostId: "host-1",
+        thread: null,
+        fork: null,
+        anchorTitle: null,
+        anchorText: null,
+        startMessage: null,
+      },
+      null,
+    );
+    await drafts.editChatDraft(draft, { content: typed("one") });
+    await drafts.editChatDraft(draft, {
+      content: typed("two"),
+      seen: draft.content,
+    });
+    expect(
+      await drafts.readReleasedChatDrafts("user-1", "task-1"),
+    ).toHaveLength(1);
+
+    await clearAllPersistedStores({ hostClear: null });
+
+    expect(reloadSpy).toHaveBeenCalledTimes(1);
+    expect(await drafts.readChatDraft("user-1", draft.id)).toBeUndefined();
+    expect(await drafts.readReleasedChatDrafts("user-1", "task-1")).toEqual([]);
+  });
+
   // A mix of app-owned per-window partitions, a same-prefix db that is not one
   // of ours, and an unrelated db. Only the known renderer stores are deleted.
   const DB_NAMES = [
@@ -1126,7 +1160,6 @@ const quietLogger: DesktopStateLogger = {
   error: () => undefined,
 };
 
-/** The service's answer to one confirmed save, delivered onward unchanged. */
 interface ScheduledTimer {
   readonly id: number;
   readonly at: number;
@@ -1336,13 +1369,10 @@ class RefusingFs implements DesktopStateFs {
   private ledgerReadsRefused: boolean;
 
   constructor(failure: "ledger" | "folder" | "after-load") {
-    // `folder` refuses load's listing too. `after-load` stays listable until
-    // `refuseListings`, so load sees the folder.
     this.listingsRefused = failure === "folder";
     this.ledgerReadsRefused = failure === "ledger";
   }
 
-  /** Fail later listings with EIO. Load's listing already returned. */
   refuseListings(): void {
     this.listingsRefused = true;
   }

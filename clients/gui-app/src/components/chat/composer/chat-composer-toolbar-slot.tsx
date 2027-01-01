@@ -49,23 +49,9 @@ interface ChatComposerToolbarSlotProps {
  * these settings, and steering reconciles any turn-start-baked change through
  * the restart dialog.
  *
- * **There used to be a second component here** - a `PendingChatComposerToolbarSlot`
- * that froze the permission at the moment a turn became pending and rendered
- * "New mode applies to the next turn" once it differed. The sentence was false:
- * `handleComposerSettingsChange` forwards `activePermissionModeUpdate` the
- * moment the mode moves while a run is in progress, the host mutates the
- * running execution's mode on arrival, and `FileEditCoordinator` authorizes
- * against that live value - so a `supervised` turn that was putting every file
- * edit to the user starts auto-approving them, and `full_access` resolves the
- * approvals already on screen. It was also the opposite of what the picker's
- * own mid-turn notice now says, which is the contradiction that retired it.
- *
- * It is not replaced by a corrected sentence, because this surface cannot make
- * one true: the note rendered whenever `activeTurnStatus !== null ||
- * hasPendingApprovals`, while the forward is gated on `runStatus` being
- * `running`/`stopping` - so the same words would be right in one window and
- * wrong in the other. The honest carrier is the PICKER, which speaks at the
- * moment of the choice and knows the mode being chosen (`AUTO_MID_TURN_NOTICE`).
+ * The picker owns mode-specific timing. A pending approval can outlast the
+ * running or stopping state that forwards live permission updates. Full access
+ * can resolve outstanding approvals.
  */
 function ChatComposerToolbarSlotImpl(props: ChatComposerToolbarSlotProps) {
   const mobileViewport = useIsMobileViewport();

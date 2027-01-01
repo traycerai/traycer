@@ -41,6 +41,7 @@ import { registerCloudEpicTasksClient } from "@/lib/cloud-epic-tasks-query";
 import { epicTabLocalHomeListQueryOptions } from "@/lib/cloud-epic-tasks-query/reconciler-local-home-query";
 import { wasEpicCreatedThisSession } from "@/lib/epics/session-created-epics";
 import { cloudVerdictPreflight } from "@/lib/host/cloud-verdict-preflight";
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -54,44 +55,21 @@ import {
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 
 /**
- * Resolves existence for exactly the epic ids that have an open tab, via
- * `epic.getTaskContexts` - id-scoped, so the cost is O(open tabs) rather than
- * O(the account's whole epic history) as the previous `epic.listTasks` sweep
- * was (it paged the entire list and then intersected).
+ * Probe a frozen set of open and recovery ids with epic.getTaskContexts.
+ * The method is optional. Wait for advertised support and successful
+ * results from every batch. Only explicit cloud absence can lead to closing
+ * a tab, and only after every directory host accounts for local content.
  *
- * `epic.getTaskContexts` is an OPTIONAL (non-floor) method: it is absent from
- * `RELEASED_FLOOR_METHOD_NAMES`, so a host that predates it negotiates it away
- * instead of failing the handshake, and the client rejects the call locally
- * with `E_HOST_UNSUPPORTED`. Because this reconciler's only action is
- * DESTRUCTIVE (force-closing tabs), every path where existence is not
- * positively established must conclude nothing:
- *
- *  - the host has not advertised the method (or no handshake has completed
- *    yet) - the run never starts;
- *  - any batch is still pending, or failed for any reason including
- *    `E_HOST_UNSUPPORTED` - no ids are treated as missing.
- *
- * Reading an ambiguous or failed response as absence would close tabs that
- * may still exist, so only a positive absence result is actionable.
- *
- * Local-homed epics: pure cloud `getTaskContexts` cannot see unpromoted
- * epics, and a cloud `confirmed-absent` can name an epic whose never-uploaded
- * local edits are deliberately preserved. The host-merged first page of
- * `epic.listTasks` carries local-homed rows with `home: "local"` (durable via
- * the home registry); those ids are excluded as force-close candidates, so a
- * local epic's tab survives app relaunch without relying on session-scoped
- * exemptions.
+ * Cloud queries cannot see unpromoted tasks or protect orphaned edits.
+ * First-page listTasks markers preserve both across relaunches.
  */
 const RECONCILE_METHOD = "epic.getTaskContexts" as const;
 const LOCAL_HOME_LIST_LIMIT = 100;
 
 /**
- * Existence has to stay reasonably fresh - the whole point of the run is to
- * notice an epic deleted elsewhere - but a run's identity already changes on
- * every host / user / canvas-rehydration boundary, so the only repeats this
- * window covers are the ones a plain remount produces (a route change, a
- * StrictMode double-mount, a window reopened). Half a minute collapses those
- * into one RPC while still re-asking the host well inside a session.
+ * Reuse results across remounts for 30 seconds. Later mounts can check for
+ * remote deletes. Host, user, canvas hydration and recovery readiness
+ * distinguish runs.
  */
 const EXISTENCE_STALE_TIME_MS = 30_000;
 
@@ -214,10 +192,8 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
       })),
     [openEpicIds],
   );
-  // `null` until EVERY batch has succeeded - see the file header. The combined
-  // value is a fresh `Set` per computation, so the effect below can re-run on
-  // an unrelated render; `completionAppliedRef` keeps the apply once-only, as
-  // it did for the paginated implementation.
+  // A fresh combined Set can rerun the effect. completionAppliedRef
+  // ensures each run applies only once.
   const confirmedAbsentEpicIds = useHostQueries<
     HostRpcRegistry,
     typeof RECONCILE_METHOD,
@@ -306,22 +282,15 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
   for (const probe of localHomeProbes ?? []) {
     registerCloudEpicTasksClient(probe.hostId, probe.client);
   }
-  // Combined THROUGH `useQueries` rather than by a `useMemo` over its return
-  // value, matching `confirmedAbsentEpicIds` above. `useQueries` builds a fresh
-  // results array every render, so a `useMemo` keyed on it recomputed every
-  // render regardless - the memo read as a stability guarantee it never
-  // provided, which is what `@tanstack/query/no-unstable-deps` flags. Folding
-  // it into `combine` drops the false guarantee without changing when the
-  // combiner runs.
+  // Combine inside useQueries because the returned results array changes
+  // on every render and cannot serve as a stable memo dependency.
   const locallyProtectedEpicIds = useQueries({
     queries: (localHomeProbes ?? []).map((probe) => ({
       ...epicTabLocalHomeListQueryOptions({
         hostId: probe.hostId,
         userId: props.run.userId,
         params: localHomeListParams,
-        // Same identity the existence probe above keys on, plus a discriminator
-        // so the two queries never share a cache entry. `identity` alone carries
-        // per-run freshness now - the old separate attempt counter is gone.
+        // Reuse the run identity with a separate key for the local list.
         cacheKeyIdentity: props.run.identity,
       }),
       // Asked only once cloud absence names an epic. An empty or still-loading
@@ -341,24 +310,9 @@ function EpicTabExistenceProbe(props: { readonly run: ReconcileSeed }) {
     if (locallyProtectedEpicIds === null) return;
     if (completionAppliedRef.current) return;
     completionAppliedRef.current = true;
-    // Never force-close an epic this session just created (or is creating):
-    // cloud reads lag `epic.create` (that lag is exactly why
-    // `useEpicCreate.onSuccess` manually patches the cloud-tasks cache), so a
-    // freshly-created epic is legitimately absent for a short window. Closing
-    // its tab strands the route on a loading skeleton that never recovers.
-    // Such epics carry a live open-epic session and/or an active initial-chat
-    // handoff; a genuinely-stale persisted tab (its epic deleted while the app
-    // was closed) carries neither. A remote delete of an OPEN epic is handled
-    // by `EpicAccessCoordinator` (via the live session's `epicDeleted` /
-    // `accessLost` / unavailable-`snapshotFetchError` signals), not here, so
-    // this exclusion cannot hide a real "epic is gone" signal.
-    //
-    // Local-homed epics (`home: "local"` on the host-merged listTasks row)
-    // and cloud-homed rows preserved for never-uploaded local edits are never
-    // force-close candidates. Both markers are durable across app relaunches;
-    // the latter is intentionally cloud-absent, so `confirmed-absent` is not
-    // proof its locally protected content may be destroyed.
-    //
+    // Cloud reads can lag creation. Closing a new tab would strand the
+    // route on a loading screen. EpicAccessCoordinator handles remote
+    // deletes for live sessions.
     const staleEpicIds = closableStaleEpicIds(
       [...confirmedAbsentEpicIds],
       locallyProtectedEpicIds,
@@ -382,24 +336,10 @@ interface LocalHomeProbe {
 }
 
 /**
- * Whether a page's `localRows` marker says the host-synthesized rows on it are
- * the WHOLE local answer.
- *
- * An ALLOWLIST, deliberately, and not `!== "truncated"`. Every value that is
- * not one of these two is the host declining to make a complete claim, and
- * the consumer here force-closes tabs for epics it does not find - so reading
- * an incomplete page as complete deletes a tab whose epic is locally homed.
- * `suppressed-unprovable-filter` is exactly that case and was previously
- * accepted; the protocol's own note on this member names the collapse ("the
- * difference between 'you have no local epics matching' and 'this filter
- * cannot be answered locally'"). Stated as an allowlist so a fourth value
- * added later fails closed here instead of silently joining the accepted set -
- * which is the same warning the schema doc gives about branching on WHICH
- * producer fired.
- *
- * A missing marker (`undefined`) proves nothing: a persisted tab whose epic
- * fell beyond that page's cap would otherwise be force-closed on a page that
- * never claimed to be whole.
+ * Accept only explicit complete local-row markers. A missing, truncated,
+ * suppressed or unfamiliar marker can hide a local task, so treating it
+ * as complete could destroy its tab. In particular, an unanswerable
+ * filter does not establish that no local tasks match.
  */
 function localRowsAreComplete(
   localRows: ListTasksCompleteness["localRows"] | undefined,
@@ -432,16 +372,9 @@ function combineLocallyProtectedEpicIds(
 }
 
 /**
- * The subset of open epic ids the host positively confirmed absent, or `null`
- * when a batch has not completed successfully. `unknown` rows deliberately
- * stay out of this set: only an explicit `confirmed-absent` arm may close a
- * tab.
- *
- * `null` covers pending batches and ANY failure - a transport error, and
- * specifically `E_HOST_UNSUPPORTED` from a host that does not carry the
- * method. Do not soften this into an empty set: `useEpicGetTaskContexts`
- * deliberately degrades unsupported to an empty map because its callers only
- * enrich titles, but here an empty set means "every open tab is stale".
+ * Wait for all batches to succeed, including on hosts that might reject
+ * with E_HOST_UNSUPPORTED. Unknown rows never qualify. An empty set
+ * means there are no confirmed absences.
  */
 function combineConfirmedAbsentEpicIds(
   results: Array<UseQueryResult<GetTaskContextsResponse, HostRpcError>>,
@@ -459,7 +392,6 @@ function combineConfirmedAbsentEpicIds(
   return confirmedAbsentEpicIds;
 }
 
-/** The durable force-close exemption, which IS marker-conditional. */
 function locallyProtectedEpicIdsFromListTasks(
   page: ListTasksResponse,
 ): ReadonlySet<string> {
@@ -494,11 +426,12 @@ function chunkEpicIds(
  *    create time);
  *  - it has a live open-epic session in the registry (`peek` reads without
  *    disturbing MRU ordering);
+ *  - its page is looking for it or says why it cannot be opened;
  *  - it has an active (non-failed) initial-chat handoff (the GUI-chat flow);
  *  - the host-merged listTasks response tagged it `home: "local"` or
  *    `preservation: "orphaned-local-edits"` (durable across sessions via the
  *    home registry — not session-scoped).
- * The first three mark an epic this session opened or created, for which a
+ * All but the last mark an epic this session opened or created, for which a
  * transient absence from the cloud is propagation lag rather than a deletion.
  * The home and preservation markers are durable counterparts for unpromoted
  * and cloud-deleted-but-locally-preserved epics, respectively.
@@ -517,9 +450,16 @@ function closableStaleEpicIds(
     (epicId) =>
       !wasEpicCreatedThisSession(epicId) &&
       registry.peek(epicId) === null &&
+      !showsWhyItIsNotOpen(epicId) &&
       !selectHasActiveInitialChatHandoffForEpic(handoffState, epicId, userId) &&
       !locallyProtectedEpicIds.has(epicId),
   );
+}
+
+/** Its page is up, looking for the task or saying why it cannot be opened. */
+function showsWhyItIsNotOpen(epicId: string): boolean {
+  const presentation = getEpicSessionController().readPresentation(epicId);
+  return presentation?.kind === "failed" && presentation.unserved !== undefined;
 }
 
 function useVisibleEpicIds(): ReadonlyArray<string> {

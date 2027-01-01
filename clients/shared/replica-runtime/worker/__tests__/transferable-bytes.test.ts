@@ -1,11 +1,6 @@
 /**
- * Transfer semantics, driven through the REAL platform primitive.
- *
- * Every assertion here goes through `structuredClone(value, { transfer })`,
- * which is the same machinery `postMessage` uses. That matters: the property
- * under test is what the RUNTIME does with a transfer list, not what this
- * module believes it does, and a suite that only inspected the returned list
- * would agree with a helper that transfers the wrong buffer.
+ * Exercise the `structuredClone` transfer used by `postMessage`. Inspecting
+ * the list alone could miss a helper that transfers the wrong buffer.
  */
 import { describe, expect, it } from "vitest";
 import {
@@ -14,7 +9,6 @@ import {
   takeBytesForTransfer,
 } from "../transferable-bytes";
 
-/** Sends bytes the way the bridge does, and answers what the receiver sees. */
 function deliver(
   bytes: Uint8Array,
   transfer: readonly ArrayBuffer[],
@@ -30,14 +24,12 @@ describe("takeBytesForTransfer", () => {
 
     const prepared = takeBytesForTransfer(bytes);
 
-    // Zero-copy: the payload's own buffer is what moves.
     expect(prepared.transfer).toEqual([buffer]);
     expect(prepared.bytes).toBe(bytes);
     expect([...deliver(prepared.bytes, prepared.transfer)]).toEqual([
       9, 8, 7, 6,
     ]);
-    // ...and the sender's buffer is now detached, which is the cost that makes
-    // it zero-copy.
+    // Zero-copy transfer detaches the sender's buffer.
     expect(buffer.byteLength).toBe(0);
   });
 
@@ -90,8 +82,6 @@ describe("mergeTransferLists", () => {
     const buffer = new ArrayBuffer(4);
     const bytes = new Uint8Array(buffer);
     const once = takeBytesForTransfer(bytes);
-    // The same payload referenced twice in one frame - an update echoed beside
-    // its own state vector, say.
     const merged = mergeTransferLists([once, once]);
 
     expect(merged).toEqual([buffer]);

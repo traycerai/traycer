@@ -31,28 +31,13 @@ import type {
   ProcessIdentityVerdict,
 } from "../../store/process-identity";
 
-// The review's ruling (wall-clock silence, desktop-side): the desktop streams
-// `host restart` through `streamBundledTraycerCliJson`, whose idle timer
-// (`CLI_STREAM_IDLE_TIMEOUT_MS`, 600s) is re-armed by every NDJSON event the
-// CLI writes.
+// Each NDJSON event from `host restart` resets Desktop's 600s idle timer
+// (`CLI_STREAM_IDLE_TIMEOUT_MS`). Drive `runCommand` because the runner
+// installs `withBoundedWaitProgress`. Calling the command directly would
+// silence `reportBoundedWait` in the service and update code.
 //
-// The eventual fix emits progress from an ambient per-command scope the
-// RUNNER installs (`runner/bounded-wait-progress.ts`,
-// `withBoundedWaitProgress`), not from the `CommandFn` itself - deep service
-// code (`host/update-mutation.ts`, `service/platforms/desktop-agent-
-// shutdown.ts`) calls `reportBoundedWait(...)` straight into that ambient
-// scope. Driving `buildHostRestartCommand` directly, as this file's first
-// version did, never installs that scope, so every such call was a silent
-// no-op and the file could only ever see the top-level `ctx.progress` calls
-// `host-restart.ts` itself makes (there are none). This version drives the
-// REAL runner (`runCommand`) instead, so any progress the ambient scope
-// carries is visible exactly as Desktop would see it.
-//
-// HOME is redirected to a private temp dir before anything reads it, same
-// defensive pattern as every other file in this directory - `store/paths`
-// binds `homedir()` at module load and nothing here may risk the real
-// `~/.traycer`, even though almost everything this file touches is mocked
-// below.
+// Redirect HOME before `store/paths` captures `homedir()` at module load
+// to protect the real `~/.traycer`.
 const commandTest = await vi.hoisted(async () => {
   const { createCommandTestScope } = await import("./command-test-scope");
   return createCommandTestScope();
@@ -76,9 +61,7 @@ vi.mock("node:os", async (importOriginal) => {
   };
 });
 
-// Sentry is a runner-level side effect, not this file's concern - stubbed the
-// way `runner-sentry-capture.test.ts` does, so importing the real runner
-// never reaches a network client.
+// Stub Sentry before importing the real runner to avoid network calls.
 const sentryMocks = vi.hoisted(() =>
   commandTest.fixture(() => ({
     captureException: vi.fn<(err: unknown) => void>(),
@@ -120,15 +103,9 @@ function sleep(ms: number): Promise<void> {
   });
 }
 
-// `vi.mock` factories are hoisted above this file's own top-level code -
-// including its `import` statements - so a factory cannot read
-// `LONGEST_SINGLE_BOUND_MS`/`CEILING_MS` (below) directly: at the time the
-// factory *registers*, the protocol constants they are built from are not
-// bound yet. This holder is itself hoisted (so factories may close over it),
-// but its fields are only ever WRITTEN once, in ordinary module-scope code
-// after the real imports resolve, and only ever READ later still - inside a
-// mocked controller method, called long after this whole file finished
-// loading.
+// Mock factories are hoisted before imports bind protocol constants. Hoist
+// the holder too, set stopLadderMs after imports resolve and read the
+// durations inside the stubbed operations.
 const durations = vi.hoisted(() =>
   commandTest.fixture(() => ({
     stopLadderMs: 0,
@@ -139,12 +116,8 @@ const durations = vi.hoisted(() =>
   })),
 );
 
-// The named bound every gap is checked against: the Windows stop ladder for
-// ONE controller call - `WINDOWS_SCHTASKS_END_TIMEOUT_MS` (the `/End` wait)
-// plus a bounded scan-then-kill convergence loop (N+1 scans, N kills - a
-// final confirming scan the loop does not kill from). Derived from the same
-// protocol constants the eventual production bound will read, never a
-// hardcoded literal.
+// One Windows controller stop includes `/End`, then N scan/kill rounds
+// and one final confirming scan without a kill.
 const LONGEST_SINGLE_BOUND_MS =
   WINDOWS_SCHTASKS_END_TIMEOUT_MS +
   (WINDOWS_KILL_CONVERGENCE_ROUNDS + 1) * WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
@@ -160,8 +133,6 @@ const LONGEST_SINGLE_BOUND_MS =
 // literal with this citation rather than an import.
 const PUBLISHED_HOST_IDENTITY_PROBE_MS = 13_000;
 
-// The real ceiling: one controller call's longest bound now includes the
-// identity probe that precedes it.
 const CEILING_MS = PUBLISHED_HOST_IDENTITY_PROBE_MS + LONGEST_SINGLE_BOUND_MS;
 durations.stopLadderMs = CEILING_MS;
 
@@ -177,12 +148,8 @@ const HOST_RPC_ATTEMPT_BOUND_MS = 225_600;
 
 // ---- the world this file fakes ---------------------------------------------
 
-// `../../host/update-contender`: the outer lock/attempt-record machinery is
-// not this file's concern - only the gaps between progress events during the
-// bounded work it admits. `withCliUpdateContenderContext` runs `run` directly
-// against a fake capability/lock/context; `requireCliUpdateMutationCapability`
-// always resolves; `readSupervisorRelaunchInstalledIdentity` returns a
-// harmless value.
+// Skip outer lock and attempt handling to measure progress gaps inside
+// the admitted work.
 const recoveryAction = vi.hoisted(() =>
   commandTest.fixture(() => ({
     current: "restart-current" as "restart-current" | "stop-only",
@@ -243,7 +210,6 @@ vi.mock("@traycer-clients/shared/host-update", async (importOriginal) => {
   };
 });
 
-// `../../host/incumbent-check`: no host ever answers in g1/g2's rows.
 vi.mock("../../host/incumbent-check", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../host/incumbent-check")>()),
   findLiveIncumbentHost: async () => null,
@@ -417,19 +383,16 @@ vi.mock("../../service/spawn-edge", async (importOriginal) => {
   };
 });
 
-// `../../upgrade/finalize-helper`: no prior marker to reconcile.
 vi.mock("../../upgrade/finalize-helper", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../upgrade/finalize-helper")>()),
   reconcilePostFinalizeMarker: async () => ({ status: "no-marker" as const }),
 }));
 
-// `../cli-upgrade`: nothing pending to finalize.
 vi.mock("../cli-upgrade", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../cli-upgrade")>()),
   finalizePendingCliUpgrade: async () => ({ status: "no-pending" as const }),
 }));
 
-// `../../host/attested-install-runtime`: a harmless, valid attestation.
 vi.mock("../../host/attested-install-runtime", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("../../host/attested-install-runtime")
@@ -515,9 +478,6 @@ let priorExitCode: number | string | null | undefined;
 let priorCi: string | undefined;
 let priorNonInteractive: string | undefined;
 
-// Structural handle onto the stdout write spy's call count - narrower than
-// `vi.spyOn`'s own return type, so the assignment below is a plain widening,
-// never a cast (chained or otherwise).
 interface WriteCallCounter {
   readonly mock: { readonly calls: readonly unknown[][] };
 }
@@ -626,12 +586,9 @@ function maxGap(timestamps: readonly number[]): number {
 }
 
 /**
- * Drives `buildHostRestartCommand(args)` through the REAL `runCommand`
- * (`../../runner/runner`), capturing every NDJSON line and the moment it was
- * written. Fresh dynamic imports (`vi.resetModules()` ran in `beforeEach`)
- * pick up the mocks registered above; `process.stdout.write` is already
- * spied, so each write's `Date.now()` is recorded before the write itself can
- * advance anything.
+ * Fresh imports pick up the mocks after `vi.resetModules()`. Sample the
+ * stdout spy after each one-second step and timestamp newly seen writes
+ * together at that point.
  *
  * Fake timers advance in small steps until the command settles - never a
  * single huge jump, so every intermediate `await` the command chain performs

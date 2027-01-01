@@ -13,12 +13,9 @@
  *
  * Computed once on the host at block-build time (`agent-runtime-accumulator`)
  * and PERSISTED structured (`ToolCallBlock.inputDetail`); the raw harness input
- * is never stored. Displayed fields are persisted in FULL (no length cap) so the
- * expand renders exactly what the GUI shows. The never-displayed bulk carriers
- * (an `Edit`'s `old_string`/`new_string`, a `Write`'s `content`, an `apply_patch`
- * patch) are DROPPED entirely — those tool calls are suppressed in the GUI in
- * favour of the `file_change` diff card, so persisting their inline source is the
- * exact chat-doc bloat this refactor removes.
+ * is not stored as a separate field here. Keep display values in full
+ * but skip top-level bulk fields such as file bodies and patches in the
+ * field list. Repeating them alongside diff cards bloats the transcript.
  */
 
 import type { ToolInputDetail } from "@traycer/protocol/persistence/epic/content-blocks";
@@ -266,9 +263,8 @@ function humanizeFields(record: Record<string, unknown>): Array<{
 /**
  * Human-readable rendering of a tool's input, or null when there is no usable
  * input. A `command` kind renders as a `$ …` line; a `fields` kind as a
- * label/value list. Never returns raw JSON. Never-displayed bulk fields (file
- * bodies / patches, see {@link BULK_INPUT_FIELDS}) are dropped; every other field
- * is persisted in full.
+ * label/value list. Nested field values can use JSON, but the input object
+ * itself is never rendered as a JSON dump.
  */
 export function deriveToolInputDetail(
   toolName: string,

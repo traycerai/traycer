@@ -194,11 +194,8 @@ describe("layoutSnapshotProperties (L-46, L-54, L-55)", () => {
     const properties = layoutSnapshotProperties(snapshot);
     const serialized = JSON.stringify(properties);
 
-    // `layoutSnapshotProperties` only ever writes the declared key set
-    // (`LAYOUT_SETTING_PROPERTY_KEYS` plus the fifteen built-in
-    // arrangement/count fields the key-count test above pins), so these
-    // fields never reach the event even though the type's index signature
-    // would allow reading them.
+    // Only declared keys may reach the event, even though the index signature
+    // permits other fields.
     expect(properties.shownProfiles).toBeUndefined();
     expect(properties.providerLimits).toBeUndefined();
     expect(serialized).not.toContain("profile-a");
@@ -220,15 +217,13 @@ describe("the layout payloads survive the analytics sanitizer", () => {
       ...DEFAULT_LAYOUT_SNAPSHOT,
       basePreset: "compact",
       overrides: {
-        // Visibility (twice: mic, and railTerminals now that the plain
-        // rail panels default to shown rather than carrying the tri-state
-        // rule), RegionSize, RailVisibility's one non-default member left on
-        // a panel that still has one (railComments), ModelStyle, ContextStyle,
-        // AmountMode, a boolean leaf and the one list leaf.
+        // Exercise Visibility on railTerminals and override the auto default
+        // on railComments alongside scalar and list overrides.
         mic: { shown: "hidden" },
         runningAgents: { shown: "hidden", size: "full" },
         railTerminals: { shown: "hidden" },
         railComments: { shown: "hidden" },
+        messageButtons: { position: "beside" },
         model: { style: "bars-text", reasoningControl: "list" },
         contextUsage: {
           style: "ring",
@@ -250,6 +245,7 @@ describe("the layout payloads survive the analytics sanitizer", () => {
 
     const properties = layoutSnapshotProperties(snapshot);
 
+    expect(properties.layout_message_buttons_position).toBe("beside");
     expect(properties.layout_model_style).toBe("bars-text");
     expect(properties.layout_model_reasoning_control).toBe("list");
     expect(properties.layout_rail_terminals_shown).toBe("hidden");
@@ -437,11 +433,8 @@ describe("the 24h compare-and-set (L-54, C-46)", () => {
   });
 
   it("refuses rather than throws when storage is fully unavailable", () => {
-    // jsdom's `Storage` is Proxy-backed, so shadowing `getItem`/`setItem` as
-    // own properties on the existing object does not reliably intercept the
-    // module's own `localStorage.getItem(...)` calls - the whole
-    // `window.localStorage` reference has to be replaced, the same way
-    // `installMockLocalStorage` (`__tests__/test-browser-apis.ts`) does it.
+    // jsdom proxies Storage, so shadowing its methods can miss calls. Replace
+    // window.localStorage as installMockLocalStorage does.
     withThrowingLocalStorage(["getItem", "setItem"], () => {
       expect(claimLayoutSnapshotWindow(1_000)).toBe(false);
     });

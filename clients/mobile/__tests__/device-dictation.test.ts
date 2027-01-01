@@ -75,7 +75,6 @@ function openSession(plugin: DeviceDictationPluginSlice) {
   return { session, callbacks };
 }
 
-/** Opens a session and waits until its native start has been answered. */
 async function openStartedSession(plugin: DeviceDictationPluginSlice) {
   const opened = openSession(plugin);
   await vi.waitFor(() => {

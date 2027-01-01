@@ -251,8 +251,6 @@ describe("ComposerDraftsControl", () => {
     ).toBeGreaterThan(0);
   });
 
-  // H02: the start-page control has no filter any more - always `current`,
-  // so there is nothing left to toggle and no source chip to show.
   it("never shows a filter toggle", () => {
     renderLandingControl("landing-active");
     openList();
@@ -261,8 +259,6 @@ describe("ComposerDraftsControl", () => {
     expect(screen.queryByRole("button", { name: "New task" })).toBeNull();
   });
 
-  // The pill click is the "button" entry point (H06's shortcut and the
-  // palette are the other two, threaded through the registry below).
   it("fires drafts_list_opened with entry_point button when the pill opens the list", () => {
     const trackSpy = vi
       .spyOn(Analytics.getInstance(), "track")
@@ -319,8 +315,6 @@ describe("ComposerDraftsControl", () => {
     expect(listedRowIds()).toEqual(["landing-a"]);
     expect(trackSpy).not.toHaveBeenCalled();
 
-    // The regression this fix closes: choosing "Drafts" from an already-open
-    // palette must not close the list out from under it either.
     trackSpy.mockClear();
     act(() => {
       opened = openActiveDraftsControl("palette");
@@ -556,9 +550,6 @@ describe("ComposerDraftsControl", () => {
     expect(listedRowIds()).toEqual(["landing-b", "landing-c", "landing-d"]);
   });
 
-  // The row's own key buttons read a real click's `event.detail` (nonzero)
-  // apart from a synthetic Enter/Space activation (`detail: 0`) - the same
-  // distinction `event.detail === 0` draws in production.
   it("classifies a key button's activation by its event detail: 0 is keyboard, nonzero is pointer", () => {
     renderLandingControl("landing-active");
     openList();

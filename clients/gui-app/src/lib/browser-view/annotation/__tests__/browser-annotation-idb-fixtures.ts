@@ -34,8 +34,3 @@ export async function drainImages(): Promise<void> {
     releaseSession(hash);
   }
 }
-
-export {
-  createIdbKeyvalMock,
-  idbStringKey,
-} from "./browser-annotation-idb-mock";

@@ -62,12 +62,8 @@ function fakeClient(
   return { client: { request }, calls };
 }
 
-// `Error`, not `unknown`: the parameter was wider than anything this helper is
-// given (its one caller passes a `HostRpcError`, which extends `Error`), and a
-// rejection with a non-Error is what the lint forbids. Narrowing it costs no
-// coverage - the poll's catch arm only distinguishes `HostRpcError` from
-// everything else, and every "everything else" case a test could want is still
-// an `Error`.
+// Reject with an Error as lint requires. The poll distinguishes HostRpcError
+// from other errors.
 function throwingClient(error: Error): {
   readonly client: EpicExistenceClient;
   readonly calls: unknown[];
@@ -173,15 +169,10 @@ describe("pollEpicExistence", () => {
         isCurrent: alwaysCurrent,
       }),
     );
-    // EXACTLY the budget, not the budget plus slack. Advancing past it was what
-    // let the unclamped backoff hide: the schedule's last sleep started at 55s
-    // and ran a full 8, so the poll answered at 63s and an 80s window called
-    // that a pass.
+    // An unclamped 8s sleep starting at 55s would miss the 60s deadline.
     await vi.advanceTimersByTimeAsync(EPIC_EXISTENCE_POLL_BUDGET_MS);
 
-    // Asked as a FLAG before it is awaited: a poll that overran its budget
-    // would leave `await expect(promise)` hanging until the test timed out,
-    // which is a red that names no line and no claim.
+    // Check settlement before awaiting so an overrun fails here.
     expect(poll.settled).toBe(true);
     await expect(poll.promise).resolves.toBe("absent");
   });
@@ -209,14 +200,11 @@ describe("pollEpicExistence", () => {
     const beforeDeadline = calls.length;
     await vi.advanceTimersByTimeAsync(1);
     expect(poll.settled).toBe(true);
-    // Nothing is still scheduled: a clamped sleep that ended AT the deadline
-    // must not wake up and ask again.
+    // A sleep ending at the deadline must not trigger another probe.
     await vi.advanceTimersByTimeAsync(30_000);
 
     expect(calls).toHaveLength(beforeDeadline);
-    // The invariant stated directly rather than inferred from a count: every
-    // probe STARTED inside the budget. A count can be preserved by two
-    // compensating errors; a timestamp cannot.
+    // Compensating errors could preserve the count but miss the deadline.
     const deadline = started + EPIC_EXISTENCE_POLL_BUDGET_MS;
     expect(calls.every((call) => call.at < deadline)).toBe(true);
   });
@@ -245,9 +233,8 @@ describe("pollEpicExistence", () => {
     await vi.advanceTimersByTimeAsync(1);
 
     expect(poll.settled).toBe(true);
-    // `unknown`, not `absent`: the poll never got a reading at all.
+    // The deadline settled the poll without a reading from the lone probe.
     await expect(poll.promise).resolves.toBe("unknown");
-    // One probe, still unresolved. The verdict came from the clock.
     expect(calls).toHaveLength(1);
   });
 
@@ -370,12 +357,8 @@ describe("pollEpicExistence", () => {
     });
     expect(verdict).toBe("unknown");
 
-    // The second half is the part that is not vacuous. Counting requests on a
-    // client the poll was never GIVEN proves nothing - there is no way for it
-    // to have made one. What is worth pinning is that the early answer left no
-    // entry in `pollsInFlight`: a later caller that does have a client must
-    // reach the host, not join a poll that already gave up and inherit its
-    // `unknown`.
+    // An early return must leave no poll in flight. A later caller with a
+    // client must reach the host instead of inheriting `unknown`.
     const { client, calls } = fakeClient(() =>
       Promise.resolve({ tasks: { [EPIC]: { status: "found", task: {} } } }),
     );

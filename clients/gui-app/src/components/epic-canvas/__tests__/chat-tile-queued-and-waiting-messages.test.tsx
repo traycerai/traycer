@@ -1,4 +1,9 @@
 import {
+  atlas,
+  birch,
+  installPayers,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
   CHAT_ADDRESS,
   CHAT_ARTIFACT,
   CHAT_TILE_TAB_ID,
@@ -31,7 +36,7 @@ import {
   type ChatActiveTurn,
   type ChatSubscribeClientFrame,
 } from "@traycer/protocol/host/agent/gui/subscribe";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
   fireEvent,
@@ -60,9 +65,14 @@ import {
   heldArrivals,
 } from "@/components/courier/__tests__/held-activity-cases";
 import { optimisticQueuedItemId } from "@/stores/chats/optimistic-queue";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+
+  // The rows are what these cases read, so the queue is its full row here.
+  // The chip that holds them by default has its own cases below.
+  beforeEach(drawQueueAsRows);
 
   describe("a queued send that took the transcript first", () => {
     it("is drawn once while the host queues it, and once while its dock row is carried", async () => {
@@ -775,7 +785,10 @@ describe("<ChatTile />", () => {
     });
 
     const TWO_WAITING: ChatQueuedItem[] = [
-      waitingPrompt("same-turn", {}),
+      waitingPrompt("pending", {
+        delivery: "next_turn",
+        targetTurnId: null,
+      }),
       waitingPrompt("fallback", {
         delivery: "next_turn",
         status: "fallback",
@@ -792,28 +805,6 @@ describe("<ChatTile />", () => {
       targetTurnId: null,
     });
 
-    /**
-     * What a waiting message of hers draws on its bubble: the thin bar of a
-     * message the host has, over a bubble that is not faded. No bubble reads
-     * "Sent · waiting for" the bot as text; only the row's hidden live region
-     * does.
-     */
-    const waitingBars = (): HTMLElement[] => {
-      expect(
-        screen
-          .queryAllByText(/^Sent · waiting for /u)
-          .filter((line) => line.closest(".sr-only") === null),
-      ).toHaveLength(0);
-      return screen
-        .queryAllByTestId("courier-sending-bar")
-        .filter(
-          (bar) =>
-            bar.parentElement?.querySelector(
-              "[data-courier-stamp-body].opacity-55",
-            ) === null,
-        );
-    };
-
     async function openWith(items: ChatQueuedItem[]): Promise<void> {
       chatHarness.teardown();
       chatHarness.installWithSettings("owner", items, QUEUED_SETTINGS);
@@ -821,43 +812,45 @@ describe("<ChatTile />", () => {
       await waitForChatTileLoaded();
     }
 
-    it("is a sent message waiting for the bot in the conversation, and no row in the queue", async () => {
-      await openWith(TWO_WAITING);
+    it.each([
+      ["Focused", false],
+      ["Detailed", true],
+    ] as const)(
+      "is a queue row with Edit, Delete and Steer now in the %s view, and no waiting row",
+      async (_view, detailed) => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, detailed);
+        await openWith([NEXT_TURN_WAITING]);
 
-      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
-      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
-      expect(waitingBars()).toHaveLength(2);
-      expect(screen.getAllByText("Queued prompt").length).toBeGreaterThan(0);
-      // A message the host downgraded to run next says only that it waits.
-      expect(screen.queryByText(REASON)).toBeNull();
-    });
+        expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+        expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
+        for (const name of [
+          "Edit queued message",
+          "Delete queued message",
+          "Steer queued message now",
+        ]) {
+          expect(screen.getAllByRole("button", { name })).toHaveLength(1);
+        }
+        expect(screen.queryByTestId("pause-queue-button")).toBeNull();
+        expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+      },
+    );
 
-    it("is a queue row with Edit, Delete and Steer now in the Detailed view, and no waiting row", async () => {
-      setCourierDetailedView(CHAT_ARTIFACT.id, true);
-      await openWith([NEXT_TURN_WAITING]);
+    it.each([
+      ["Focused", false],
+      ["Detailed", true],
+    ] as const)(
+      "lists each of two waiting messages as its own queue row in the %s view",
+      async (_view, detailed) => {
+        setCourierDetailedView(CHAT_ARTIFACT.id, detailed);
+        await openWith(TWO_WAITING);
 
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
-      for (const name of [
-        "Edit queued message",
-        "Delete queued message",
-        "Steer queued message now",
-      ]) {
-        expect(screen.getAllByRole("button", { name })).toHaveLength(1);
-      }
-      expect(screen.queryByTestId("pause-queue-button")).toBeNull();
-      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
-    });
+        expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
+        expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
+        expect(screen.queryByText(REASON)).not.toBeNull();
+      },
+    );
 
-    it("lists each of two waiting messages as its own queue row in the Detailed view", async () => {
-      setCourierDetailedView(CHAT_ARTIFACT.id, true);
-      await openWith(TWO_WAITING);
-
-      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
-      expect(screen.queryAllByText(/Sending/)).toHaveLength(0);
-      expect(screen.queryByText(REASON)).not.toBeNull();
-    });
-
-    it("moves from a waiting row to a queue row when the view switches to Detailed, and back out of the queue when it returns", async () => {
+    it("stays one queue row when the view switches to Detailed and back", async () => {
       const text = "Queued prompt";
       await openWith([NEXT_TURN_WAITING]);
       const shown = (): number =>
@@ -880,10 +873,7 @@ describe("<ChatTile />", () => {
         await settleLegendList();
       };
 
-      await waitFor(() => {
-        expect(waitingBars()).toHaveLength(1);
-      });
-      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
       expect(shown()).toBe(1);
 
       act(() => setCourierDetailedView(CHAT_ARTIFACT.id, true));
@@ -896,11 +886,8 @@ describe("<ChatTile />", () => {
       act(() => setCourierDetailedView(CHAT_ARTIFACT.id, false));
       await hostAnswers();
 
-      // The panel lets go of it at once. Its waiting row coming back is pinned
-      // where the rows are made (rendered-messages-waiting-sends): jsdom draws
-      // no rows in a conversation list that is mounted over a loaded chat.
-      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
-      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(shown()).toBe(1);
     });
 
     function expectHeldQueueRow(): void {
@@ -914,16 +901,39 @@ describe("<ChatTile />", () => {
       ).toBeNull();
     }
 
-    it("shows a held human message in the conversation", async () => {
+    it("shows the paused message payer inside a chat now paid by Birch", async () => {
+      installPayers(HOST_ID, birch);
+      const chat = {
+        ...QUEUED_SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: "traycer:team:team-b",
+      };
+      const paused = waitingPrompt("paused", {
+        status: "paused",
+        settings: { ...chat, profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      });
+      chatHarness.teardown();
+      chatHarness.installWithSettings("owner", [paused], chat);
+      renderChatTile();
+      await waitForChatTileLoaded();
+      expect(
+        within(screen.getByTestId("queued-message-row")).getByText(
+          "Paid by Atlas",
+        ),
+      ).toBeTruthy();
+    });
+
+    it("lists a held human message as a paused queue row", async () => {
       await openWith([waitingPrompt("paused", { status: "paused" })]);
 
-      expectNoQueueBlock("held message");
-      expect(waitingBars()).toHaveLength(0);
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expectHeldQueueRow();
       expect(
-        screen.getByText("Held", { selector: '[aria-hidden="true"]' }),
-      ).toBeTruthy();
+        screen.queryByRole("button", { name: "Cancel held message" }),
+      ).toBeNull();
       fireEvent.click(
-        screen.getByRole("button", { name: "Cancel held message" }),
+        screen.getByRole("button", { name: "Delete queued message" }),
       );
       expect(chatHarness.sent.at(-1)).toMatchObject({
         kind: "queueCancel",
@@ -1146,7 +1156,7 @@ describe("<ChatTile />", () => {
     );
 
     it.each(["owner", "viewer"] as const)(
-      "shows a held send once on its saved row for the %s",
+      "lists a held send in the panel and leaves its saved row unmarked for the %s",
       async (access) => {
         await openWith([]);
         const saved = hostUserMessage();
@@ -1166,15 +1176,16 @@ describe("<ChatTile />", () => {
           }),
         );
         await settleLegendList();
-        expectNoQueueBlock("saved held send");
+        expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+        expectHeldQueueRow();
         expect(
-          screen.getAllByText("Held", { selector: '[aria-hidden="true"]' }),
-        ).toHaveLength(1);
+          screen.queryByText("Held", { selector: '[aria-hidden="true"]' }),
+        ).toBeNull();
         expect(screen.getAllByText("Host chat content").length).toBeGreaterThan(
           0,
         );
         expect(
-          screen.queryAllByRole("button", { name: "Cancel held message" }),
+          screen.queryAllByRole("button", { name: "Delete queued message" }),
         ).toHaveLength(access === "owner" ? 1 : 0);
       },
     );
@@ -1294,18 +1305,16 @@ describe("<ChatTile />", () => {
       expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
-    it("keeps all three human sends in the conversation and hides the agent row", async () => {
+    it("lists all three queued and paused human sends in the panel and hides the agent row", async () => {
       await openWith([
         ...TWO_WAITING,
         AGENT_PROMPT,
         waitingPrompt("paused", { status: "paused", createdAt: 5 }),
       ]);
 
-      expectNoQueueBlock("mixed queue");
-      expect(waitingBars()).toHaveLength(2);
-      expect(
-        screen.getAllByRole("button", { name: "Cancel held message" }),
-      ).toHaveLength(1);
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(3);
+      expect(screen.queryByTestId("queued-message-sender-badge")).toBeNull();
+      expect(screen.queryAllByTestId("courier-sending-bar")).toHaveLength(0);
     });
 
     function shellOutput(
@@ -1438,12 +1447,14 @@ describe("<ChatTile />", () => {
       );
     };
 
-    it("never draws the queue block while one person send goes from the composer to the transcript", async () => {
+    it("draws one copy of a person send, in the queue or the conversation, from the composer to the transcript", async () => {
       await openWith([]);
       const sentMessage = (
         changes: Partial<Extract<ChatQueuedItem, { kind: "prompt" }>>,
       ) => waitingPrompt("one", changes);
-      const steps: ReadonlyArray<readonly [string, ChatQueuedItem]> = [
+      // Each step with the queue rows it draws; the other copy is a
+      // transcript row.
+      const steps: ReadonlyArray<readonly [string, ChatQueuedItem, number]> = [
         [
           "optimistic",
           sentMessage({
@@ -1451,11 +1462,16 @@ describe("<ChatTile />", () => {
             delivery: "next_turn",
             targetTurnId: null,
           }),
+          1,
         ],
-        ["pending", sentMessage({ delivery: "next_turn", targetTurnId: null })],
-        ["steer_requested", sentMessage({ status: "steer_requested" })],
-        ["steering", sentMessage({ status: "steering" })],
-        ["injected", sentMessage({ status: "injected" })],
+        [
+          "pending",
+          sentMessage({ delivery: "next_turn", targetTurnId: null }),
+          1,
+        ],
+        ["steer_requested", sentMessage({ status: "steer_requested" }), 0],
+        ["steering", sentMessage({ status: "steering" }), 0],
+        ["injected", sentMessage({ status: "injected" }), 0],
         [
           "fallback",
           sentMessage({
@@ -1464,23 +1480,24 @@ describe("<ChatTile />", () => {
             targetTurnId: null,
             fallbackReason: REASON,
           }),
+          1,
         ],
       ];
 
-      for (const [step, item] of steps) {
+      for (const [step, item, queueRows] of steps) {
         emitQueue({ status: "running", items: [item] });
         await settleLegendList();
 
-        expectNoQueueBlock(step);
         expect(
-          screen.queryAllByText("Queued prompt").length,
+          screen.queryAllByTestId("queued-message-row"),
           step,
-        ).toBeGreaterThan(0);
+        ).toHaveLength(queueRows);
+        expect(screen.queryAllByText("Queued prompt"), step).toHaveLength(1);
       }
 
       emitQueue({ status: "idle", items: [] });
       await settleLegendList();
-      expectNoQueueBlock("queue emptied before the saved row");
+      expect(screen.queryAllByText("Queued prompt")).toHaveLength(1);
 
       act(() => {
         chatHarness.callbacks().onMessageAccepted({
@@ -1734,28 +1751,59 @@ describe("<ChatTile />", () => {
       },
     );
 
-    it("shows a pending send as held only while the whole queue is paused", async () => {
+    it("disables Steer now in the queue while a steer drawn in the conversation is ending the turn", async () => {
+      const textMessage = (text: string) => ({
+        kind: "user" as const,
+        content: {
+          type: "doc" as const,
+          content: [{ type: "paragraph", content: [{ type: "text", text }] }],
+        },
+        browserAnnotations: [],
+      });
+      const restarting = waitingPrompt("restarting", {
+        message: textMessage("Restart with this"),
+        delivery: "next_turn",
+        status: "steer_requested",
+        steerRequest: {
+          mode: "interrupt_restart",
+          targetTurnId: "turn-1",
+          requestedAt: 1,
+        },
+      });
+      const behind = waitingPrompt("behind", {
+        message: textMessage("Then this"),
+        delivery: "next_turn",
+        targetTurnId: null,
+        createdAt: 3,
+        updatedAt: 3,
+      });
       await openWith([]);
-      const items = [NEXT_TURN_WAITING];
-      emitQueue({ status: "paused", pausedReason: "user", items });
+      act(() =>
+        emitChatSnapshotWithMessages({
+          callbacks: chatHarness.callbacks(),
+          access: "owner",
+          queueItems: [restarting, behind],
+          settings: QUEUED_SETTINGS,
+          messages: [hostUserMessage()],
+          activeTurn: runningActiveTurn(),
+        }),
+      );
       await settleLegendList();
 
-      expectNoQueueBlock("whole queue paused");
-      expect(waitingBars()).toHaveLength(0);
-      expect(
-        screen.getByRole("button", { name: "Cancel held message" }),
-      ).toBeTruthy();
+      const steerNow = (): HTMLButtonElement =>
+        screen.getByRole("button", { name: "Steer queued message now" });
+      const row = screen.getByTestId("queued-message-row");
+      expect(within(row).getByText("Then this")).toBeTruthy();
+      expect(screen.getByText("Restart with this")).toBeTruthy();
+      expect(steerNow().disabled).toBe(true);
 
-      emitQueue({ status: "running", items });
+      emitQueue({ status: "running", items: [behind] });
       await settleLegendList();
 
-      expect(
-        screen.queryByRole("button", { name: "Cancel held message" }),
-      ).toBeNull();
-      expect(waitingBars()).toHaveLength(1);
+      expect(steerNow().disabled).toBe(false);
     });
 
-    it("keeps a held person send in the transcript through queue handoff", async () => {
+    it("keeps a held person send in the panel through queue handoff", async () => {
       await openWith([]);
       emitQueue({
         status: "paused",
@@ -1764,30 +1812,26 @@ describe("<ChatTile />", () => {
       });
       await settleLegendList();
 
-      expectNoQueueBlock("paused send");
-      expect(
-        screen.getByRole("button", { name: "Cancel held message" }),
-      ).toBeTruthy();
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expectHeldQueueRow();
 
       emitQueue({ status: "idle", items: [] });
 
       await settleLegendList();
-      expectNoQueueBlock("popped while paused");
+      expect(screen.getAllByTestId("queued-message-row")).toHaveLength(1);
+      expect(screen.queryByText("Paused")).toBeNull();
       expect(
-        screen.queryByRole("button", { name: "Cancel held message" }),
+        screen.queryByRole("button", { name: "Delete queued message" }),
       ).toBeNull();
-      expect(waitingBars()).toHaveLength(1);
     });
 
-    it("still draws the person's waiting message in the conversation while shell output waiting beside it draws no queue block", async () => {
+    it("lists the person's waiting message and not the shell output waiting beside it", async () => {
       await openWith([NEXT_TURN_WAITING, shellOutput("shell-a", {})]);
 
-      await waitFor(() => {
-        expect(waitingBars()).toHaveLength(1);
-      });
-      expect(screen.queryByTestId("queued-message-rows")).toBeNull();
-      expect(screen.queryAllByTestId("queued-message-row")).toHaveLength(0);
-      expect(screen.queryByText("Message queue")).toBeNull();
+      const rows = screen.getAllByTestId("queued-message-row");
+      expect(rows).toHaveLength(1);
+      expect(within(rows[0]).getByText("Queued prompt")).toBeTruthy();
+      expect(screen.queryByText("Shell output")).toBeNull();
     });
 
     it("draws the bot's reply and no queue block once the host takes the waiting shell output", async () => {

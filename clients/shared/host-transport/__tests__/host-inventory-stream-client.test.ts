@@ -6,11 +6,6 @@
  * registry (the promise the module's own doc comment makes), a frame this
  * build cannot parse for the session's negotiated minor is DROPPED rather
  * than guessed at, and a `pong` control frame is inert.
- *
- * Doubles mirror `chat-records-stream-client.test.ts` in this same
- * directory - that file's `StubSession` / `makeWsStreamClient` pair is the
- * established pattern for driving a typed stream client against a fake
- * `IStreamSession` without a real socket.
  */
 import { describe, expect, it, vi } from "vitest";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -186,14 +181,8 @@ describe("HostInventoryStreamClient", () => {
 
   describe("D1: the ceiling is pinned against the registry - the promise the module's doc comment makes", () => {
     it('equals hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor', () => {
-      // THE LOUD ARM. Registering a minor is an edit in the protocol package;
-      // negotiation derives `min(mine, theirs)` from the registry and never
-      // consults this client. Without this assertion a new minor is
-      // negotiated, parsed by the arm below it (or, since this client has
-      // only ONE arm, parsed by an arm that does not exist for it and
-      // dropped outright), silently regressing every consumer of a widened
-      // frame the moment the registry moves - exactly the class of bug
-      // `chat-records-stream-client.ts`'s own ceiling test exists to catch.
+      // Negotiation uses the registry, so a new minor can be selected
+      // before this client has a parser for its frames.
       expect(HOST_INVENTORY_STREAM_PARSED_MINOR_CEILING).toBe(
         hostStreamRpcRegistry["host.hostInventory.subscribe"][1].latestMinor,
       );

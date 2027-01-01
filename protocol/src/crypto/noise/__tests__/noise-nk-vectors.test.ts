@@ -5,8 +5,6 @@ import { publicKeyFromPrivate } from "../primitives";
 import type { NoiseKeyPair } from "../types";
 
 /**
- * Security-gate bar #1: official Noise `NK` test vectors pass.
- *
  * Source: the canonical Cacophony test-vector corpus, as published in the
  * `snow` reference implementation:
  *   https://raw.githubusercontent.com/mcginty/snow/main/tests/vectors/cacophony.txt
@@ -94,8 +92,6 @@ async function makeHandshakes(): Promise<{
 
 describe("Noise_NK_25519_AESGCM_SHA256 official vector", () => {
   it("derives the responder public static from the private static", () => {
-    // The vector's init_remote_static (what the initiator is given) must equal
-    // the X25519 public key of the responder's private static.
     const derived = publicKeyFromPrivate(hexToBytes(NK_VECTOR.resp_static));
     expect(bytesToHex(derived)).toBe(NK_VECTOR.init_remote_static);
   });

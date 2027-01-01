@@ -98,11 +98,8 @@ describe("compareProcessStartIdentity", () => {
    * canonical. Comparing raw bytes then answered `different` - the one
    * verdict that authorises treating a live pid as an impostor - for two
    * readings of one process.
-   *
-   * This is #740's failure mode arriving through formatting instead of
-   * through the clock, so it is pinned at the comparator: the module
-   * documents two independent writers on opposite sides of the OSS/internal
-   * boundary, and correctness cannot depend on both remembering to normalize.
+   * The OSS and internal writers are independent, so the comparator
+   * must tolerate padding from either one.
    */
   it("is same across non-canonical padding, not different", () => {
     // `ps -o lstart=` pads single-digit days to a fixed column width.
@@ -141,8 +138,7 @@ describe("compareProcessStartIdentity", () => {
    * only answer that lets a caller treat a live process as an impostor, and
    * the callers act on it by refusing to defer to a host or by allowing it to
    * be restarted. An absent, malformed, or cross-platform operand is a reason
-   * to know less - turning it into positive evidence is exactly the class of
-   * bug that produced traycerai/traycer#740.
+   * to know less.
    */
   it("is unknown when either operand is missing", () => {
     expect(compareProcessStartIdentity(null, "linux:boot-a 1")).toBe("unknown");
@@ -206,8 +202,8 @@ describe("parseWindowsWmiCreationDate", () => {
 });
 
 // Captured on a Windows Server VM in the New Zealand zone, whose clock was set
-// across the 2026-09-27 02:00 NZST -> 03:00 NZDT change (review round 1 DST
-// experiment). Probe A was created in NZST, probe B in NZDT. Every string below
+// across the 2026-09-27 02:00 NZST -> 03:00 NZDT change. Probe A was
+// created in NZST, probe B in NZDT. Every string below
 // is verbatim, and each was byte-identical before and after the clock crossed
 // the change in either direction:
 //  - `Get-WmiObject` printed BOTH probes at the STANDARD bias (+720), even

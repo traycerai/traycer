@@ -1,6 +1,7 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os"; // home-use homedir fixture service account probe
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -87,7 +88,7 @@ vi.mock("../home-binding", async (importOriginal) => {
       get platform() {
         return mocks.platform;
       },
-      processHome: homedir,
+      processHome: homedir, // home-use homedir fixture service account probe
       accountHome: () => mocks.accountHome,
     },
   };
@@ -187,15 +188,9 @@ let tempHome = "";
 let originalPlatform: PropertyDescriptor | undefined;
 let children: ChildProcess[] = [];
 
-/** `os.homedir()` reads USERPROFILE on Windows and HOME elsewhere. */
-function stubHome(home: string): void {
-  vi.stubEnv("HOME", home);
-  vi.stubEnv("USERPROFILE", home);
-}
-
 beforeEach(async () => {
   tempHome = await mkdtemp(join(tmpdir(), "traycer-install-home-binding-"));
-  stubHome(tempHome);
+  stubHome(tempHome, vi);
   vi.stubEnv("DEV_DESKTOP_SLOT", undefined);
   mocks.accountHome = tempHome;
   mocks.platform = process.platform;
@@ -242,6 +237,7 @@ async function publishLiveHost(): Promise<ChildProcess> {
     child.once("error", reject);
   });
   const path = hostPidMetadataPath(label.environment);
+  expect(path).toBe(join(tempHome, ".traycer", "host", "pid.json"));
   await mkdir(dirname(path), { recursive: true });
   await writeFile(
     path,
@@ -271,7 +267,7 @@ describe("install lifecycle home binding", () => {
     async ({ command, force }) => {
       const child = await publishLiveHost();
       mocks.accountHome = tempHome;
-      stubHome(join(tempHome, "second-home"));
+      stubHome(join(tempHome, "second-home"), vi);
 
       const lifecycle = createServiceInstallLifecycle({
         stagedUpdate: false,

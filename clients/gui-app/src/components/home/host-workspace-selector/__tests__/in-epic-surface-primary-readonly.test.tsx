@@ -672,23 +672,22 @@ describe("an idle chat's folder whose owed worktree failed", () => {
 
   it("reads an adopted worktree as that worktree, on its branch, once picked", async () => {
     failedWorktreePaths = ["/repo/alpha"];
-    listByPathsMocks.workspaces = listByPathsMocks.workspaces.map(
-      (workspace) =>
-        workspace.workspacePath === "/repo/alpha"
-          ? {
-              ...workspace,
-              worktrees: [
-                ...workspace.worktrees,
-                {
-                  worktreePath: "/wt/adopted",
-                  branch: "feat/adopted",
-                  head: null,
-                  isMain: false,
-                  isLocked: false,
-                },
-              ],
-            }
-          : workspace,
+    listByPathsMocks.workspaces = listByPathsMocks.workspaces.map((workspace) =>
+      workspace.workspacePath === "/repo/alpha"
+        ? {
+            ...workspace,
+            worktrees: [
+              ...workspace.worktrees,
+              {
+                worktreePath: "/wt/adopted",
+                branch: "feat/adopted",
+                head: null,
+                isMain: false,
+                isLocked: false,
+              },
+            ],
+          }
+        : workspace,
     );
     renderBoundSurface("chat", true, null, BINDING);
     const alphaRow = await findAlphaRow();
@@ -1172,7 +1171,6 @@ describe("InEpicSurface (chat owner)", () => {
   it("renders the primary pin read-only and offers NO Set-as-primary action on any bound row", async () => {
     renderBoundSurface("chat", true, null, BINDING);
 
-    // Open the folder-rows popover from the collapsed summary.
     fireEvent.click(screen.getByRole("button", { name: /^beta/ }));
     const rows = await screen.findAllByTestId("folder-row");
     expect(rows).toHaveLength(2);

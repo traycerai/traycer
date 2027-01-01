@@ -36,6 +36,7 @@ import {
   canvasCommentView,
   disposeBridges,
   realBridgeWithPages,
+  placeInView,
 } from "./canvas-edit-test-support";
 import { BoardFiles } from "./live-board-test-support";
 import { CanvasSelectionOverlay } from "../canvas-selection-overlay";
@@ -72,6 +73,7 @@ vi.mock("../canvas-editing-overlay", () => ({
       scope={props.scope}
       boardPath={props.boardPath}
       registry={props.registry}
+      revisions={props.revisions}
       pointerInPage={props.pointerInPage}
       onPick={props.onPick}
       onRetire={props.onRetire}
@@ -619,10 +621,6 @@ describe("CanvasSelectionProvider board selection", () => {
   });
 });
 
-/**
- * A minimal `onCanvasView` report with comment mode wired to the given spy,
- * matching the shape the toolbar/editor's real view supplies.
- */
 /** Stands in for the box of the open draft, to see it given the keyboard. */
 function watchOpenBox(): Mock<() => void> {
   const draftId = useAnchoredDraftStore.getState().byEpicId["epic-1"]?.draftId;
@@ -779,8 +777,6 @@ describe("CanvasSelectionProvider comment mode", () => {
     ).toBeNull();
   });
 
-  // The board's page answers a click a moment later. A comment started on a
-  // drawn item in the meantime keeps its box.
   it("keeps a drawn item's comment box when an earlier board pick answers late", async () => {
     commentsFlag.enabled = true;
     const provider = mountProvider("artifact-a");
@@ -1808,7 +1804,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
     ): Promise<void> {
       vi.spyOn(provider.host, "status", "get").mockReturnValue("ready");
       const measure = vi
-        .spyOn(provider.host, "elementPlace")
+        .spyOn(provider.host, "watchElementPlace")
         .mockResolvedValue(place);
       act(() => {
         provider.events().onBridge(BOARD, null);
@@ -1820,7 +1816,11 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
 
     // Only a page that draws the element says where its outline goes.
     it.each([
-      { says: "has it", place: element("div.a").box, outlined: "div.a" },
+      {
+        says: "has it",
+        place: placeInView(element("div.a").box),
+        outlined: "div.a",
+      },
       { says: "has no such element", place: "not-there", outlined: null },
       { says: "draws nothing of it", place: "not-drawn", outlined: null },
     ] as const)(
@@ -1856,7 +1856,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
         }),
       );
 
-      await showPageAgain(first, element("div.a").box);
+      await showPageAgain(first, placeInView(element("div.a").box));
 
       expect(selectedSelector()).toBe("p.b");
     });
@@ -1878,8 +1878,8 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
       const measure = vi
-        .spyOn(first.host, "elementPlace")
-        .mockResolvedValue(commented.box);
+        .spyOn(first.host, "watchElementPlace")
+        .mockResolvedValue(placeInView(commented.box));
       // No outline is on, as after Escape, as the reader picks.
       act(() => useCanvasSelectionStore.getState().clear());
       const request = first.pick();
@@ -1946,8 +1946,8 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       const { first } = await writingOnElement(element("div.a"));
       const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
-      vi.spyOn(first.host, "elementPlace").mockResolvedValue(
-        element("div.a").box,
+      vi.spyOn(first.host, "watchElementPlace").mockResolvedValue(
+        placeInView(element("div.a").box),
       );
       serveChangedPage(first);
       expect(openDraft().elementLost).toBeDefined();
@@ -1998,8 +1998,8 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       async ({ by, after }) => {
         const { first, draftId } = await writingOnElement(element("div.a"));
         vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
-        vi.spyOn(first.host, "elementPlace").mockResolvedValue(
-          element("div.a").box,
+        vi.spyOn(first.host, "watchElementPlace").mockResolvedValue(
+          placeInView(element("div.a").box),
         );
         act(() =>
           useAnchoredDraftStore
@@ -2028,8 +2028,8 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       first.unmount();
       const again = mountProviderInTile("tile-first");
       vi.spyOn(again.host, "status", "get").mockReturnValue("ready");
-      vi.spyOn(again.host, "elementPlace").mockResolvedValue(
-        element("div.a").box,
+      vi.spyOn(again.host, "watchElementPlace").mockResolvedValue(
+        placeInView(element("div.a").box),
       );
       readyToComment(again);
 
@@ -2070,7 +2070,7 @@ describe("CanvasSelectionProvider with one canvas in two panes", () => {
       );
       vi.spyOn(first.host, "status", "get").mockReturnValue("ready");
       const answers: ((place: CanvasElementPlace) => void)[] = [];
-      vi.spyOn(first.host, "elementPlace").mockImplementation(
+      vi.spyOn(first.host, "watchElementPlace").mockImplementation(
         () => new Promise((resolve) => answers.push(resolve)),
       );
       await pickIn(first, element("div.a"));

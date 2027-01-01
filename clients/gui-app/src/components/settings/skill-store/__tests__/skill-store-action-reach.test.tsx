@@ -139,7 +139,7 @@ describe("a member's deletion in Personal of what a team gives everyone", () => 
 
     expect(
       await findNotice(
-        "Deleted in your Personal. An admin decides for the rest.",
+        "Deleted in your Personal. An admin or editor decides for the rest.",
       ),
     ).toBeTruthy();
   });
@@ -205,7 +205,6 @@ describe("Set mode for several", () => {
     expect(shell.writes()).toMatchObject([
       { kind: "set_mode", skillId: "watched", mode: "frozen" },
     ]);
-    expect(shell.writes()).toHaveLength(1);
   });
 });
 

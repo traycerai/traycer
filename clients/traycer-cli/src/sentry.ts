@@ -1,3 +1,4 @@
+import { isDiskFullError } from "@traycer/protocol/config/disk-full";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import * as Sentry from "@sentry/node";
@@ -8,9 +9,11 @@ import {
 import { cutHostErrorTextInPlace } from "@traycer-clients/shared/platform/host-error-report";
 import {
   scrubSentryEventInPlace,
+  clientSentryPrivacy,
   scrubSentrySpanInPlace,
   scrubSentryTransactionInPlace,
 } from "@traycer-clients/shared/platform/sentry-scrub";
+import { resolveCliVersion } from "./resolve-cli-version";
 import { config } from "./config";
 import type { Environment } from "./runner/environment";
 import {
@@ -45,7 +48,15 @@ if (dsn) {
   // traces and profiles would be recorded only to be dropped.
   const samplingRate = sandbox ? 0 : isProd ? 0.1 : 1.0;
 
+  // The npm shim sets the distribution before imports. An empty release
+  // suppresses the SDK's SENTRY_RELEASE fallback without changing the shell
+  // environment. A SEA can inherit the shim's marker and has its own release.
+  const npm =
+    process.env.TRAYCER_CLI_DISTRIBUTION === "npm" &&
+    !process.getBuiltinModule?.("node:sea")?.isSea();
   Sentry.init({
+    ...(npm ? { release: "" } : {}),
+    initialScope: { tags: { cli_version: resolveCliVersion(process.env) } },
     dsn,
     environment: config.environment,
     serverName: "traycer-cli",
@@ -62,16 +73,15 @@ if (dsn) {
     // that address ahead of the transport: a dial of its own.
     spotlight: sandbox ? false : undefined,
     tracesSampleRate: samplingRate,
-    profilesSampleRate: samplingRate,
     attachStacktrace: true,
-    // Left on, this has Node start a thread for the hook, 10 to 15 MB for as
-    // long as the process lives. The hook's file is not in a packaged CLI, so
-    // the load fails there and only the thread stays.
-    registerEsmLoaderHooks: false,
+    ...clientSentryPrivacy,
+    enableRuntimeChannelInjection: false,
     // The client scrubber every other Traycer client runs. The CLI's frames
     // and the SDK's child-process breadcrumbs name absolute paths under the
     // person's home folder, and an error message carries whatever it quotes.
     beforeSend: (event, hint) => {
+      // The SDK's process listeners capture independently of the CLI runner.
+      if (isDiskFullError(hint.originalException)) return null;
       cutHostErrorTextInPlace(event, hint.originalException);
       scrubSentryEventInPlace(event);
       // The SDK's own id could repeat in a copy of this process, and Sentry
@@ -85,11 +95,14 @@ if (dsn) {
       scrubSentryTransactionInPlace(event);
       return event;
     },
-    beforeSendSpan: (span) => {
+    beforeSendSpan: Sentry.withStaticSpan((span) => {
       scrubSentrySpanInPlace(span);
       return span;
-    },
-    integrations: [
+    }),
+    integrations: (defaults) => [
+      // Modules searches for a package.json above the user's working
+      // directory. Dedupe drops independent reports with the same stack.
+      ...defaults.filter(({ name }) => name !== "Modules" && name !== "Dedupe"),
       Sentry.onUncaughtExceptionIntegration({
         exitEvenIfOtherHandlersAreRegistered: false,
       }),

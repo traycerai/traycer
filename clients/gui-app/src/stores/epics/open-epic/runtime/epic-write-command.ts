@@ -5,8 +5,10 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
+  ArtifactDeleteReplyExpiry,
   LaneArtifactIdentity,
   LaneReplySighting,
+  WriteCommandSendContext,
 } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 
 /**
@@ -14,11 +16,8 @@ import type {
  * cache was full, doubled per attempt by the queue and clamped by
  * `COMMAND_SELF_RETRY_MAX_DELAY_MS`.
  *
- * Saturation is a load condition, not a fault: the entries that make room are
- * the ones ahead of this command retiring, so the useful wait is on the order
- * of seconds. Short enough that an ordinary burst clears without the user
- * noticing, long enough that a host under sustained pressure is not re-asked
- * on every tick.
+ * Back off while earlier commands retire and free cache entries. Give bursts
+ * time to clear without polling a busy host on every tick.
  */
 const COMMAND_SATURATION_RETRY_BASE_MS = 2_000;
 
@@ -26,14 +25,9 @@ const COMMAND_SATURATION_RETRY_BASE_MS = 2_000;
  * First re-drive delay for a write whose unary dial kept failing while this
  * epic's lanes stayed up, doubled per attempt by the queue on the same clamp.
  *
- * `DEFAULT_TRANSPORT_RETRY_POLICY`'s own schedule tops out at `maxDelayMs`
- * (2s) and gives up after three attempts spanning well under a second, so
- * starting here resumes where the transport stopped rather than underneath it.
- *
- * Separate from {@link COMMAND_SATURATION_RETRY_BASE_MS} despite the equal
- * value, because the two are tuned against different signals: one is a host
- * that answered "my replay cache is full", the other a socket that never
- * opened. Moving one to fit its signal must not silently move the other.
+ * Start at `DEFAULT_TRANSPORT_RETRY_POLICY.maxDelayMs` (2s) to avoid restarting
+ * the transport backoff. Tune failed dials independently of replay cache
+ * pressure even when both delays match.
  */
 const COMMAND_DIAL_RETRY_BASE_MS = 2_000;
 
@@ -55,10 +49,6 @@ import {
   updateArtifactStatusRequestSchema,
   type UpdateArtifactStatusRequest,
 } from "@traycer/protocol/host/epic/unary-schemas";
-import {
-  readEpicWriteAdoptionBaseline,
-  type DeleteAdoptionWitness,
-} from "./epic-write-adoption-baseline";
 
 export const UNCONFIRMED_WRITE_EXPIRY = "unconfirmed-write-expiry";
 
@@ -197,7 +187,11 @@ export type EpicWriteCommandIntent =
       readonly kind: "delete-artifact";
       readonly artifactId: string;
       readonly fromSelection?: true;
-      readonly confirmedWitness?: DeleteAdoptionWitness | null;
+      /**
+       * Whole-list enqueue carries the view at the press, including null.
+       * The worker keeps accepted view IDs separately from queued intents.
+       */
+      readonly artifactDeleteView?: string | null;
     }
   | {
       readonly kind: "reparent-artifact";
@@ -287,18 +281,13 @@ export function carriedLaneAdmission(
  * or for a move, a move of its own artifact or of a link of its destination
  * path, or a deletion that removes any of them.
  *
- * A deletion request names only its root, and the host removes whatever lies
- * under it when the request runs. One that `mayStillRun` (it went out, and
- * the host did not refuse it) therefore touches every lane write, since
- * nothing shows what was or will be under it then. One that cannot run
- * touches what its confirmed cascade held, or, never confirmed, every lane
- * write.
+ * A deletion request names only its root. Its cascade is unknown here, so
+ * it touches every lane write.
  */
 export function laneWriteTouches(
   earlier: EpicWriteCommandIntent,
   later: LaneWriteIntent,
   lane: LaneWriteAdmission,
-  mayStillRun: boolean,
 ): boolean {
   if (earlier.kind === "update-epic-title") return false;
   if (earlier.kind === later.kind && earlier.artifactId === later.artifactId) {
@@ -308,15 +297,7 @@ export function laneWriteTouches(
     later.artifactId,
     ...(lane.destinationChain ?? []).map((link) => link.artifactId),
   ];
-  if (earlier.kind === "delete-artifact") {
-    const witness = earlier.confirmedWitness;
-    if (mayStillRun || witness === undefined || witness === null) return true;
-    const removed = [
-      witness.artifact.id,
-      ...witness.descendants.map(({ artifact }) => artifact.id),
-    ];
-    return named.some((artifactId) => removed.includes(artifactId));
-  }
+  if (earlier.kind === "delete-artifact") return true;
   return (
     earlier.kind === "reparent-artifact" &&
     later.kind === "reparent-artifact" &&
@@ -387,12 +368,10 @@ function readDeleteWriteIntent(
     artifactId,
     ...(selection === true ? { fromSelection: true as const } : {}),
   } as const;
-  const supplied: unknown = Reflect.get(value, "confirmedWitness");
-  if (supplied === undefined) return base;
-  if (supplied === null) return { ...base, confirmedWitness: null };
-  const witness = readEpicWriteAdoptionBaseline(supplied);
-  return witness?.kind === kind && witness.artifact.id === artifactId
-    ? { ...base, confirmedWitness: witness }
+  const view: unknown = Reflect.get(value, "artifactDeleteView");
+  if (view === undefined) return base;
+  return view === null || (typeof view === "string" && view.length > 0)
+    ? { ...base, artifactDeleteView: view }
     : null;
 }
 
@@ -533,12 +512,8 @@ function laneFits(intent: LaneWriteIntent, lane: LaneWriteAdmission): boolean {
 }
 
 /**
- * The ARTIFACT-shaped intents: every one keyed by an `artifactId`.
- *
- * Split from the epic-title arm below because `complexity` counts each `case`,
- * and one switch over five kinds cleared the cap without any single decision
- * being hard. The split is by SUBJECT - what the intent names - rather than an
- * arbitrary halving, so a new intent has an obvious home.
+ * Group intents keyed by `artifactId` separately from epic titles because
+ * each switch case counts toward the lint complexity limit.
  */
 function readArtifactIntent(
   value: object,
@@ -596,20 +571,12 @@ function readLaneCapableIntent(
 /**
  * The intent's wire form, narrowed.
  *
- * It crosses `command/enqueue` as `unknown` for the same reason
- * `main/write-command`'s does - it is the caller's clonable form and the
- * worker carries it opaquely - but the QUEUE is typed, so one side has to
- * narrow. Here, beside the union, so a member added above is one arm away from
- * the parser that has to accept it.
+ * The worker carries `command/enqueue` payloads as `unknown`. Narrow them here
+ * beside the typed queue’s intent union. Use the request schema for `status` so
+ * new host statuses cannot drift from a local list.
  *
- * `status` is validated with the REQUEST's own schema rather than a list of
- * literals copied out of it: a copied vocabulary rots against the request the
- * moment its line takes another status - silently, by refusing a status the
- * host accepts.
- *
- * Unrecognised payloads answer `null`, and the caller turns that into a
- * REFUSAL rather than an error. Enqueuing a malformed intent would mint an id
- * for a command that can never be dispatched, which is the never-settles hang.
+ * Return `null` so the caller refuses malformed commands before minting an id
+ * for a command that could never dispatch or settle.
  */
 export function readWriteCommandIntent(
   value: unknown,
@@ -630,6 +597,8 @@ export function readWriteCommandIntent(
 export interface EpicWriteCommandSendReceipt {
   readonly hostId: string;
   readonly deleted?: boolean;
+  /** The Records sequence for a durable artifact write on the pool. */
+  readonly committedSeq?: number;
 }
 
 /** The host's receipt for a send, with main's sighting for a lane write. */
@@ -649,7 +618,9 @@ export interface EpicWriteCommandSender {
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-    fieldValues: readonly (string | number | null)[] | null,
+    context: WriteCommandSendContext & {
+      readonly onDeleteExpiry: (expiry: ArtifactDeleteReplyExpiry) => void;
+    },
   ): Promise<EpicWriteCommandSent>;
 }
 
@@ -675,16 +646,10 @@ export class LaneWriteHeldError extends Error {
 /**
  * A failure that was already classified, on the other side of the bridge.
  *
- * `Error` does not survive structured clone, so a write command sent from the
- * worker is dispatched by MAIN, which owns the requester and therefore owns
- * the classification. What comes back is the classifier's own union - never a
- * thrown object the worker would have to reconstruct - and the queue's contract
- * is `classifyFailure(error)`, so the union has to be carried back INTO a throw
- * to reach it. This is that carrier, and the first branch below is where it
- * comes out again.
- *
- * The alternative was widening `CommandQueueOptions` to accept a pre-classified
- * failure, which would change a SHARED contract for one caller's transport.
+ * Structured cloning can lose custom error types. Main owns the requester
+ * and classifies failures before crossing the bridge.
+ * Carry its cloned result in a thrown error for the queue’s
+ * `classifyFailure(error)` contract without reconstructing the original error.
  */
 export class RelayedWriteCommandFailureError extends Error {
   readonly failure: CommandSendFailure;
@@ -767,37 +732,15 @@ export function classifyEpicWriteCommandFailure(
       kind: "queued",
       reason: error instanceof Error ? error.message : String(error),
       boundedRetry: dialExhausted,
-      // A self-timer for the dial failure ONLY, and the asymmetry is the whole
-      // point: this field asks "will anything ever wake this command", and the
-      // three members of the branch answer differently.
+      // Reconnect drains wait for an open transport and a fresh snapshot.
+      // Retry also depends on role and record readiness. A stale binding wakes
+      // on transport change. A missing requester or host id past the gate is
+      // unexpected and gets no timer either.
       //
-      // The other two are owed an event. `send`'s first gate raises
-      // `EpicWriteCommandTransportUnavailableError` on exactly the predicate
-      // `drainWritePathsAfterReconnect` gates on - transport open, fresh root
-      // snapshot for this cycle - so whatever clears it IS a `retryPending()`
-      // caller; and a stale host binding is a transport change, which reaches
-      // the same drain. A timer there would only race them. (The same error
-      // also covers a missing requester or host id past that gate, which is a
-      // state an open lane transport should not be in; it is not the case the
-      // `null` is chosen for, and a timer would be no worse there.)
-      //
-      // A transport failure is the opposite, and that same gate is the
-      // proof rather than an assumption: it can only be raised AFTER the gate
-      // passed, so the lane transport is open and its snapshot is fresh -
-      // nothing about the lane moved, and neither drain is owed. Unaries dial
-      // their own socket per attempt (`createRetryingMessenger` retries "on a
-      // fresh dial"), so this is a dial that kept failing underneath lanes that
-      // stayed up. `pump` refuses to look past the FIFO head, so with no timer
-      // this command and every later metadata write wait for a reconnect that
-      // is never coming.
-      //
-      // Same shape as `E_IDEMPOTENCY_CACHE_SATURATED` below, reached from the
-      // other side - there the transport answered, here it never dialled, and
-      // in both the control stream stays open so no event is owed. It differs
-      // in one way that matters: this one is `boundedRetry`, and it is the
-      // first failure to be both. `releaseQueuedCommand` in the queue is what
-      // keeps that safe, by checking the replay deadline on the TIMER's path
-      // and not only on the drain's.
+      // Unary calls dial separately. A failed dial can leave the lanes open
+      // with no event to wake the FIFO head or the writes behind it.
+      // `releaseQueuedCommand` must check the replay deadline on timer retries
+      // as well as drains.
       retryAfterMs: dialExhausted ? COMMAND_DIAL_RETRY_BASE_MS : null,
     };
   }
@@ -813,15 +756,9 @@ export function classifyEpicWriteCommandFailure(
       // queued with its stable key: a retry is safe and may succeed once
       // replay capacity returns. Because the host proved it did not run, this
       // refusal must never arm the ambiguous-send deadline.
-      //
-      // AND SCHEDULE THAT RETRY, because nothing else will. "A later reconnect
-      // drain" was the plan and there is no reconnect owed: this is an
-      // ordinary unary answer over a control stream that stays open, so
-      // neither `drainWritePathsAfterReconnect` nor the snapshot-landed path
-      // ever fires. The command would sit in `blockedUntilRetry` for the life
-      // of the session - and since `pump` only ever looks at the FIFO head,
-      // every later metadata write would queue behind it with no Retry
-      // affordance on any of them.
+      // A full cache can leave the control stream open with no reconnect or
+      // snapshot to wake the FIFO head. Schedule a retry so later writes can
+      // progress.
       return {
         kind: "queued",
         reason: error.message,

@@ -19,6 +19,7 @@ import {
 } from "@testing-library/react";
 import { vi } from "vitest";
 import type { CloudChatSummaryV13 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import type { HostNotificationEntryV23 } from "@traycer/protocol/host/notifications/contracts";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
   chatProjection,
@@ -34,6 +35,9 @@ import { ChatsAheadScope } from "@/components/epic-canvas/chats-ahead-scope";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TooltipsSuppressedProvider } from "@/components/ui/tooltip-wrapper";
+import { MobileTileOpenTargetContext } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import type { MobileTileOpenTarget } from "@/lib/canvas/tile-open/mobile-tile-open-target-context";
+import { __resetWorkerPagesForTests } from "@/stores/task-bots/worker-pages";
 import {
   __getOpenEpicRegistryForTests,
   EpicSessionContext,
@@ -62,12 +66,20 @@ import { openSentDraft } from "@/stores/epics/initial-chat-handoff-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { useThreadReadStore } from "@/stores/task-bots/thread-read-store";
 import { useTaskPanelStore } from "@/stores/task-bots/task-panel-store";
+import {
+  __resetHostNotificationsStoreForTests,
+  useHostNotificationsStore,
+} from "@/stores/notifications/host-notifications-store";
 import type { ChatProjection } from "@/stores/epics/open-epic/types";
 import { TaskPanelBotsTab } from "../task-panel-bots-tab";
 import { BotSettingsDialogMount } from "../../bot-settings-dialog";
 import { closeBotSettings } from "../../bot-settings-dialog-store";
 import { TaskPanelDrawerContext } from "../task-panel-drawer-context";
-import { TeammateTaskBotsContext } from "../use-teammate-task-bots";
+import {
+  TeammateTaskBotsContext,
+  TeammateThreadsOfOwnBotsContext,
+  type ThreadsOfOwnBots,
+} from "../use-teammate-task-bots";
 import type { TeammateTaskBot } from "../teammate-task-chats";
 import { useFrontBotChatId, useOpenTaskBots } from "../use-task-bots";
 import { useAgentActivityStore } from "@/stores/agent-activity-store";
@@ -114,6 +126,18 @@ export function bot(id: string, updatedAt: number): ChatProjection {
   });
 }
 
+export function worker(id: string, parentId: string | null, updatedAt: number) {
+  return chatProjection(id, {
+    title: `Worker ${id}`,
+    userId: OWNER,
+    hostId: HOST,
+    chatKind: "agent",
+    parentId,
+    updatedAt,
+    createdAt: 1,
+  });
+}
+
 export function thread(
   id: string,
   parentId: string | null,
@@ -135,8 +159,40 @@ export function archived<T extends { readonly id: string }>(chat: T): T {
   return { ...chat, archivedAt: 5 };
 }
 
+function approvalOf(chatId: string): HostNotificationEntryV23 {
+  return {
+    id: `approval-${chatId}`,
+    updatedAt: 10,
+    readAt: null,
+    kind: "approval.requested",
+    sourceRef: `approval-${chatId}`,
+    severity: "needs_action",
+    outcome: null,
+    resolvedAt: null,
+    epicId: EPIC_ID,
+    chatId,
+    payload: {
+      kind: "approval",
+      epicId: EPIC_ID,
+      chatId,
+      chatTitle: "Thread",
+      taskTitle: "Task",
+      approvalId: `approval-${chatId}`,
+    },
+  };
+}
+
+export function askApprovalOf(chatIds: readonly string[]): void {
+  useHostNotificationsStore.getState().applySnapshot({
+    attention: { entries: [], nextCursor: null },
+    recent: { entries: chatIds.map(approvalOf), nextCursor: null },
+    summary: { unreadCount: chatIds.length, attentionCount: 0 },
+  });
+}
+
 export interface BotsListState {
   tabId: string;
+  panelCopies: number;
   inDrawer: boolean;
   unreadFailures: ReadonlySet<string>;
   unreadReplies: ReadonlySet<string>;
@@ -144,6 +200,7 @@ export interface BotsListState {
   skippableReplies: ReadonlySet<string>;
   closeDrawer: () => void;
   teammates: ReadonlyArray<TeammateTaskBot>;
+  threadsOfOwnBots: ThreadsOfOwnBots;
   /** What the task's records say about who started a chat, by chat id. */
   starters: Readonly<Record<string, string>>;
   /** Origins supplied at the tab boundary, where the record has no field yet. */
@@ -151,20 +208,29 @@ export interface BotsListState {
   /** What the rows reach the bots' connector settings through; null: nothing. */
   connectors: BotConnectorSettingsClient | null;
   permissionRole: "editor" | null;
+  tooltipsSuppressed: boolean;
+  mobileTileTarget: MobileTileOpenTarget | null;
+  /** Gives the list a host runtime, which a dialog opened from a row reads. */
+  hostRuntime: boolean;
 }
 
 export const botsListState: BotsListState = {
   tabId: "",
+  panelCopies: 1,
   inDrawer: false,
   unreadFailures: new Set(),
   unreadReplies: new Set(),
   skippableReplies: new Set(),
   closeDrawer: vi.fn<() => void>(),
   teammates: [],
+  threadsOfOwnBots: new Map(),
   starters: {},
   origins: {},
   connectors: null,
   permissionRole: "editor",
+  tooltipsSuppressed: true,
+  mobileTileTarget: null,
+  hostRuntime: false,
 };
 
 function indicators() {
@@ -194,7 +260,8 @@ function indicators() {
   return { ...answer, byOriginHostId: { [HOST]: answer } };
 }
 
-function Panel(): ReactNode {
+function Panel(props: { readonly state: PanelState }): ReactNode {
+  const session = use(EpicSessionContext);
   const bots = useOpenTaskBots(EPIC_ID);
   const displayBots = useMemo(
     () =>
@@ -215,19 +282,28 @@ function Panel(): ReactNode {
   const frontBotId = useFrontBotChatId(botsListState.tabId);
   return (
     <TeammateTaskBotsContext value={botsListState.teammates}>
-      <TaskPanelDrawerContext
-        value={botsListState.inDrawer ? botsListState.closeDrawer : null}
-      >
-        <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
-          <TaskPanelBotsTab
-            epicId={EPIC_ID}
-            tabId={botsListState.tabId}
-            sessionHostId={HOST}
-            bots={displayBots}
-            frontBotId={frontBotId}
-          />
-        </TaskAttentionScope>
-      </TaskPanelDrawerContext>
+      <TeammateThreadsOfOwnBotsContext value={botsListState.threadsOfOwnBots}>
+        <TaskPanelDrawerContext
+          value={botsListState.inDrawer ? botsListState.closeDrawer : null}
+        >
+          <TaskAttentionScope epicId={EPIC_ID} tabId={botsListState.tabId}>
+            <EpicSessionContext
+              value={props.state === "without-session" ? null : session}
+            >
+              {Array.from({ length: botsListState.panelCopies }, (_, index) => (
+                <TaskPanelBotsTab
+                  key={index}
+                  epicId={EPIC_ID}
+                  tabId={botsListState.tabId}
+                  sessionHostId={HOST}
+                  bots={displayBots}
+                  frontBotId={frontBotId}
+                />
+              ))}
+            </EpicSessionContext>
+          </TaskAttentionScope>
+        </TaskPanelDrawerContext>
+      </TeammateThreadsOfOwnBotsContext>
     </TeammateTaskBotsContext>
   );
 }
@@ -243,10 +319,11 @@ function Scroller(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-type PanelState = "visible" | "suspended" | "unmounted";
+type PanelState = "without-session" | "visible" | "suspended" | "unmounted";
 
 export interface MountedPanel {
   readonly view: RenderResult;
+  readonly queryClient: QueryClient;
   readonly panelTree: (state: PanelState) => ReactElement;
 }
 
@@ -355,23 +432,35 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
           <EpicViewTabContext.Provider value={botsListState.tabId}>
             <DndContext sensors={[]}>
               <TooltipProvider delayDuration={150}>
-                <TooltipsSuppressedProvider value>
-                  <Suspense
-                    fallback={<div data-testid="bots-suspense-fallback" />}
+                <TooltipsSuppressedProvider
+                  value={botsListState.tooltipsSuppressed}
+                >
+                  <MobileTileOpenTargetContext
+                    value={botsListState.mobileTileTarget}
                   >
-                    {state === "unmounted" ? null : (
-                      <BotConnectorSettingsClientContext
-                        value={botsListState.connectors}
-                      >
-                        <Scroller>
-                          <ChatsAheadScope>
-                            <Panel />
-                          </ChatsAheadScope>
-                        </Scroller>
-                      </BotConnectorSettingsClientContext>
-                    )}
-                    <SuspendPanel active={state === "suspended"} />
-                  </Suspense>
+                    <Suspense
+                      fallback={<div data-testid="bots-suspense-fallback" />}
+                    >
+                      {state === "unmounted" ? null : (
+                        <BotConnectorSettingsClientContext
+                          value={botsListState.connectors}
+                        >
+                          <Scroller>
+                            <ChatsAheadScope>
+                              {botsListState.hostRuntime ? (
+                                <HostRuntimeTestProvider>
+                                  <Panel state={state} />
+                                </HostRuntimeTestProvider>
+                              ) : (
+                                <Panel state={state} />
+                              )}
+                            </ChatsAheadScope>
+                          </Scroller>
+                        </BotConnectorSettingsClientContext>
+                      )}
+                      <SuspendPanel active={state === "suspended"} />
+                    </Suspense>
+                  </MobileTileOpenTargetContext>
                   <HostRuntimeTestProvider>
                     <BotSettingsDialogMount epicId={EPIC_ID} />
                   </HostRuntimeTestProvider>
@@ -384,7 +473,7 @@ function mountPanel(handle: OpenEpicStoreHandle): MountedPanel {
     </QueryClientProvider>
   );
   const view = render(panelTree("visible"));
-  return { view, panelTree };
+  return { view, queryClient, panelTree };
 }
 
 /** The chat ids of the bots the list draws, in order. */
@@ -477,6 +566,7 @@ export function setShowArchived(on: boolean): void {
 
 export function resetBotsListBeforeEach(): void {
   taskPanelLayout.reset();
+  botsListState.panelCopies = 1;
   // A thread is the person's (under its bot, in My threads) once they are
   // signed in; its owner is the person.
   useAuthStore.setState({
@@ -486,6 +576,9 @@ export function resetBotsListBeforeEach(): void {
   botsListState.origins = {};
   botsListState.connectors = null;
   botsListState.permissionRole = "editor";
+  botsListState.tooltipsSuppressed = true;
+  botsListState.mobileTileTarget = null;
+  botsListState.hostRuntime = false;
   Object.defineProperty(Element.prototype, "scrollIntoView", {
     value: vi.fn(),
     configurable: true,
@@ -498,11 +591,14 @@ export function resetBotsListBeforeEach(): void {
   botsListState.skippableReplies = new Set();
   botsListState.closeDrawer = vi.fn<() => void>();
   botsListState.teammates = [];
+  botsListState.threadsOfOwnBots = new Map();
 }
 
 export function cleanupBotsListAfterEach(): void {
   closeBotSettings();
   cleanup();
+  __resetWorkerPagesForTests();
+  __resetHostNotificationsStoreForTests();
   useAuthStore.setState({ profile: null });
   useThreadReadStore.setState({ byViewer: {}, byChatId: {} });
   disposeAllChatSessions();

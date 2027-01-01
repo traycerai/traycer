@@ -224,12 +224,6 @@ function createDefaultLocalSelectionAuthority(localHostId: string): {
   };
 }
 
-/**
- * Shared `IRunnerHost` stub base for renderer/bridge-provider tests that need
- * a fully-typed host without the real desktop IPC/HTTP backing. Every field
- * here is a deterministic no-op; pass `overrides` for whatever a given test
- * actually exercises (spies, `hostTray`/`hostManagement` doubles, etc.).
- */
 /** A token source that never mints: the fake has no verified sign-in. */
 export function inertHostTokenSource(): HostTokenSource {
   return createHostTokenSource({
@@ -267,6 +261,7 @@ export async function heldHostTokenSource(
   return tokens;
 }
 
+/** Override the host services a renderer or bridge test exercises. */
 export function createFakeRunnerHost(
   overrides: Partial<IRunnerHost>,
 ): IRunnerHost {
@@ -280,8 +275,10 @@ export function createFakeRunnerHost(
     environmentTransport: fetchEnvironmentTransport,
     relayBaseUrl: "wss://relay.example.invalid/attach",
     poolBaseUrl: "",
+    webAppBaseUrl: null,
     hasLocalHost: true,
     canCopyImages: true,
+    readsClipboardQuietly: false,
     validateAuthTokenIdentity: () =>
       Promise.resolve({ kind: "rejected" as const }),
     listRegisteredHosts: () =>
@@ -351,6 +348,7 @@ export function createFakeRunnerHost(
       ),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
+    a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: () =>
@@ -407,6 +405,7 @@ export function createFakeRunnerHost(
     },
     notifications: {
       systemSettings: null,
+      browserPermission: null,
       show: () => Promise.resolve("presented" as const),
       onForegroundDisplay: () => ({ dispose: () => undefined }),
       onClick: () => ({ dispose: () => undefined }),
@@ -479,28 +478,17 @@ export function createFakeRunnerHost(
     hostManagement: null,
     hostTray: null,
     hostLifecycle: null,
-    // A real, attach-able in-window authority by default (D16) - the same
-    // topology `MockRunnerHost` mounts - seeded with one usable local host,
-    // so a suite that boots through `HostRuntimeProvider`/the selection
-    // bridge without caring about selection still gets a real effective
-    // host instead of silently binding nothing. A test that wants NO
-    // authority (e.g. to assert the detached/superseded UI) passes
-    // `createInertSelectionAuthorityClient()` through `overrides` instead.
+    // Seed a usable local host. Override with
+    // `createInertSelectionAuthorityClient()` to test detached selection.
     selectionAuthority: authority.client,
     zoom: null,
     // Desktop-shaped by default; a phone-shaped test passes its own
     // `pushPermission` double through `overrides`.
     deliveredNotifications: null,
     pushPermission: null,
-    // A test of the app icon badge passes its own double through `overrides`.
     appIconBadge: null,
-    // A test of on-device dictation passes its own double through
-    // `overrides`.
     deviceDictation: null,
-    // Likewise: a shell that raises an OS back request passes its own
-    // `systemBack` double through `overrides`.
     systemBack: null,
-    // The iOS status-bar tap, passed the same way by a test that needs it.
     statusBarTap: null,
     haptics: null,
   };

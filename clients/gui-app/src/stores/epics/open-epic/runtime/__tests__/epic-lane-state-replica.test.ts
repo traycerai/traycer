@@ -132,11 +132,6 @@ function snapshotEvent(args: {
   };
 }
 
-/**
- * A snapshot's metadata and claim rows, which the adapter emits on EVERY
- * snapshot - an epic with no claims is a fact the snapshot states, and omitting
- * the row would leave a previous epoch's set renderable.
- */
 function metaRows(args: {
   readonly title: string;
   readonly updatedAt: number;

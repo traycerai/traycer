@@ -3,12 +3,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The CLI log used to record only WHETHER a thrown error had a message and a
-// stack, never what they said. A Mac CLI that died inside a host archive
-// download left `{"name":"AssertionError","hasMessage":true,"hasStack":true}`
-// and nothing else - no assertion, no frame, no module. These pin the text now
-// landing in the file, and the redaction that makes writing it safe.
-
 let logDir = "";
 
 // The real `cliLogPath` resolves under the developer's own ~/.traycer tree,
@@ -17,9 +11,7 @@ vi.mock("../store/paths", () => ({
   cliLogPath: () => join(logDir, "cli.log"),
 }));
 
-// Same reason, and a sharper one: the threshold is read out of the real
-// config.json, so on a machine set to `warn` this whole file would pass by
-// writing nothing at all.
+// Isolate these tests from the local log-level configuration.
 vi.mock("@traycer/protocol/config/store", () => ({
   readLogLevelsSync: () => ({ cliLogLevel: "debug", hostLogLevel: "debug" }),
 }));

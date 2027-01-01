@@ -1,20 +1,7 @@
 /**
- * Integrated regression: `isActive`/`joined` thread into the drag overlay
- * from a REAL `RootDndProvider` gesture, not a hand-set prop. The dragged row
- * is a minimal fake draggable, not the real `TabItem` - only the OVERLAY
- * subtree is under test here, and that's driven by the tabs store and the
- * drag payload regardless of how the source row itself is drawn. (The real
- * `TabItem` also auto-activates a tab the instant a drag picks it up, so an
- * "inactive dragged tab" is momentary in production; this file proves the
- * overlay renders correctly for that instant regardless of how briefly it
- * lasts, which the fake row's lack of that effect doesn't undermine.)
- *
- * A joined overlay also names the pane it runs into (`surfaceJoinPane`), and
- * the top bridge it owns must name the same one: a task joins "task",
- * History "canvas". A split pair joins "task" when a member is a task,
- * "surface" when a member that holds a tab paints `--background`, and
- * "canvas" otherwise (`splitPairJoinPane`): an empty slot paints neither, so
- * History beside one keeps History's canvas.
+ * Use a real RootDndProvider gesture with a fake row. The store and drag
+ * payload drive the overlay. A real TabItem auto-activates on pickup, making
+ * the inactive state too brief to inspect.
  */
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -105,9 +92,7 @@ function withRouter(harness: () => ReactNode) {
 }
 
 /**
- * A bare draggable standing in for a strip item's row. `stripItemId` is the
- * item it stands for: the tab's own, or its split pair's (a pair is one drag
- * source, carried by one of its members).
+ * A split pair has one strip id even though a member carries the drag.
  */
 function StripRow(props: {
   readonly tabRef: TabRef;
@@ -183,7 +168,6 @@ function seedTwoTabs(): void {
   });
 }
 
-/** The History system tab, opened and made the active item. */
 function seedActiveHistory(): void {
   act(() => {
     useTabsStore.getState().openSystemTab({
@@ -195,7 +179,6 @@ function seedActiveHistory(): void {
   });
 }
 
-/** One split pair, active, and nothing else in the strip. */
 function seedActiveSplit(left: SplitSide, right: SplitSide): void {
   const members = [left, right].flatMap((side) =>
     side.kind === "tab" ? [side.ref] : [],
@@ -265,6 +248,7 @@ function pressAndActivate(row: HTMLElement, pointerId: number): Drag {
   });
   act(() => {
     fireEvent.pointerMove(row, {
+      isPrimary: true,
       pointerId,
       clientX: EPIC_CANVAS_DRAG_ACTIVATION_DISTANCE + 1,
       clientY: 0,
@@ -276,6 +260,7 @@ function pressAndActivate(row: HTMLElement, pointerId: number): Drag {
 function releaseAt(drag: Drag): void {
   act(() => {
     fireEvent.pointerUp(drag.source, {
+      isPrimary: true,
       pointerId: drag.pointerId,
       clientX: 0,
       clientY: 0,
@@ -343,10 +328,8 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
     releaseAt(drag);
   });
 
-  // The pane is the fill the join takes (`index.css`), and the bridge paints
-  // the same fill onto the sheet, so the two must name one pane. A task paints
-  // its ground along its top edge, so its tab joins "task" - not the canvas,
-  // which would leave the tab and the row under it two colours.
+  // The bridge must match the tab’s fill. Joining a task to canvas would leave
+  // a seam above the task pane.
   it("joins the active dragged task's overlay to the task pane, and the bridge with it", async () => {
     await mountTopStrip(EPIC_ROWS);
     const row = screen.getByTestId(`row-${ACTIVE.id}`);
@@ -377,10 +360,8 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
     releaseAt(drag);
   });
 
-  // A pair runs into the sheet under it as one box, in the pane its members
-  // paint (`splitPairJoinPane`): a task's ground when either member is a task,
-  // the canvas otherwise. An empty slot paints neither, so History beside one
-  // is the one pair that keeps History's canvas.
+  // A pair shares one join. Tasks take priority, then surface, then canvas.
+  // Empty slots contribute no fill, so History beside one keeps canvas.
   const SPLIT_PAIR_CASES: ReadonlyArray<{
     readonly pair: string;
     readonly left: SplitSide;
@@ -446,11 +427,9 @@ describe("top strip drag overlay: active/inactive chrome and sheet join", () => 
     },
   );
 
-  // A draft paints `--background` under its terminal panel, which is canvas:
-  // full, it covers the draft's whole page, so the pair meets canvas only when
-  // its other member is History (or an empty slot). The overlay reads what the
-  // panel publishes for that draft, so a page whose panel is not rendered (no
-  // entry) is the surface whatever its stored layout says.
+  // A full terminal covers the draft with canvas. The pair meets canvas if the
+  // other side also shows canvas or is empty. Without a published panel the
+  // draft paints surface regardless of stored layout.
   const DRAFT_PANEL_CASES: ReadonlyArray<{
     readonly panel: string;
     readonly coverage: LandingPanelCoverage | null;

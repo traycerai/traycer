@@ -442,19 +442,11 @@ function buildSharedSessionTransport(
  * it can be called wherever a stream transport must be OWNED for a non-React
  * lifetime.
  *
- * Selects the transport by `target.kind` (T14, mirrors `useHostClientFor`'s
- * `buildMessenger`):
- *  - `local`: a `WsStreamClient` dialing `endpoint` (read live on each
- *    (re)dial, so a host respawn on a new url is followed without a client
- *    rebuild); `auth` wires UNAUTHORIZED recovery (null = terminal, for
- *    one-shot streams).
- *  - `remote`: a persistent `RemoteSession` (Noise-NK + mux) behind a
- *    `RemoteStreamClient`, built the SAME way `useHostClientFor` builds its
- *    RPC messenger for the same host - an independent session, not a shared
- *    one (a true single mux session per host across the RPC/stream/app-wide
- *    consumers is a further optimization, not required for this transport
- *    selection). Returns `null` when the host's public key does not decode
- *    (a malformed registry row degrades to "unconnectable").
+ * Remote hosts share a Noise-NK mux session with RPC. Incomplete relay
+ * rows or invalid public keys yield null. Pool hosts use a direct session.
+ * Only local and mock targets can use the plain socket client, which reads
+ * the endpoint on each dial to follow respawns. A null sign-in recovery
+ * handler disables that route for one-shot streams.
  *
  * `bearer` is read live on each (re)dial for both branches so a credential
  * rotation is reflected.
@@ -1044,16 +1036,8 @@ export function useHostStreamClientBindingWithDemand(
     ],
   );
 
-  // Acquires the client inside an effect, not a `useMemo` - see
-  // `useHostClientFor`'s identically-shaped effect (`use-host-client-for.ts`)
-  // for the full "why": a discarded `useMemo` invocation (StrictMode dev
-  // double-invoke, or a discarded concurrent render in prod) used to be
-  // harmless (each built its own independent, unstarted client that GC
-  // reclaimed); under the shared `(hostId, userId)` session cache
-  // (S1) a discarded acquire instead holds a live,
-  // never-released reference on the ONE shared session, so the session's
-  // refCount would never return to zero. Only a committed effect acquires, and
-  // the release effect above returns exactly what it took.
+  // Acquire in a committed effect. A discarded render could leak a reference
+  // to the shared session because its cleanup would never run.
   useEffect(() => {
     if (
       dialKey === null ||
@@ -1080,10 +1064,8 @@ export function useHostStreamClientBindingWithDemand(
     };
     // Rebuilt from the primitive dependency values (not the live `target`
     // object identity) so a same-content directory re-emit does not rebuild
-    // the client - see the dependency array below. `remoteStatus` plays no
-    // role in transport construction (`buildHostStreamClient` only reads
-    // `hostId`/`websocketUrl`/`publicKey`); it is a placeholder purely to
-    // satisfy `isRemoteHostDirectoryEntry`'s shape check.
+    // the client. Transport setup needs the remote entry shape but does not
+    // use the contents of remoteStatus, so a placeholder suffices.
     //
     // `transportDialability` is written coarsely here for the same reason: this
     // is a FABRICATED entry describing an endpoint this effect has already
@@ -1165,10 +1147,7 @@ export function useHostStreamClientBindingWithDemand(
           // streams are snapshot-shaped, so a swept reconnect only
           // re-snapshots.
           proactiveWakeEligible: true,
-          // Never eager-start: this acquire is guaranteed exactly one matching
-          // release (unlike the old memo-based build), but the connect-on-first-
-          // subscribe laziness is an independent, unchanged behavior. `start()`
-          // is idempotent and `subscribe()` lazily starts.
+          // Start on first subscription. `start()` is idempotent.
           autoStart: false,
           watchHostTokens: true,
         }),

@@ -18,19 +18,28 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@noble/hashes": "^2.4.0",
+    "@noble/hashes": "^2.5.1",
+    "@sentry/browser": "catalog:",
+    "@sentry/core": "catalog:",
     "uuid": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@sentry/browser-utils": "catalog:",
     "@typescript-eslint/eslint-plugin": "catalog:",
     "@typescript-eslint/parser": "catalog:",
     "eslint": "catalog:",
+    "fake-indexeddb": "catalog:",
     "fflate": "catalog:",
     "prettier": "catalog:",
     "yaml": "catalog:"
   },
   "nx": {
+    "targets": {
+      "test": {
+        "cache": false
+      }
+    },
     "implicitDependencies": [
       "@traycer/protocol"
     ]

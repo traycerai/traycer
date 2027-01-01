@@ -116,9 +116,7 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
   it("sends one code on open, then leaves 'Sending code' for the code field", async () => {
     renderDialog(Wrapper, {});
 
-    expect(
-      await screen.findByText("Check your email for the verification code."),
-    ).toBeTruthy();
+    await screen.findByText("Check your email for the verification code.");
     expect(screen.queryByText("Sending code")).toBeNull();
     expect(codeField().disabled).toBe(false);
     expect(
@@ -155,7 +153,7 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
       "Couldn't send a verification code. Try again.",
     );
     expect(screen.queryByText("Sending code")).toBeNull();
-    expect(screen.getByText("Couldn't send a code.")).toBeTruthy();
+    screen.getByText("Couldn't send a code.");
     expect(
       screen.queryByText("Check your email for the verification code."),
     ).toBeNull();
@@ -165,9 +163,7 @@ describe.each(MOUNT_MODES)("<StepUpChallengeDialog /> $name", ({ Wrapper }) => {
 
     fireEvent.click(resend);
 
-    expect(
-      await screen.findByText("Check your email for the verification code."),
-    ).toBeTruthy();
+    await screen.findByText("Check your email for the verification code.");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(auth.requestStepUpChallenge).toHaveBeenCalledTimes(2);
     expect(codeField().disabled).toBe(false);
@@ -209,7 +205,7 @@ describe("<StepUpChallengeDialog /> code copy", () => {
     auth.requestStepUpChallenge.mockReturnValue(challenge.promise);
     renderDialog(Fragment, {});
 
-    expect(await screen.findByText("Sending code")).toBeTruthy();
+    await screen.findByText("Sending code");
     expect(screen.queryByText(/Enter the code sent to your email/)).toBeNull();
     // One live region spans sending and sent, so the change is announced.
     const status = screen.getByRole("status");
@@ -217,11 +213,9 @@ describe("<StepUpChallengeDialog /> code copy", () => {
 
     challenge.resolve(SENT);
 
-    expect(
-      await screen.findByText(
-        "Enter the code sent to your email to continue signing out sessions.",
-      ),
-    ).toBeTruthy();
+    await screen.findByText(
+      "Enter the code sent to your email to continue signing out sessions.",
+    );
     expect(screen.queryByText("Sending code")).toBeNull();
     expect(screen.getByRole("status")).toBe(status);
     expect(status.textContent).toBe(
@@ -259,11 +253,11 @@ describe("<StepUpChallengeDialog /> with no saved address", () => {
       const onSignInAgain = vi.fn();
       renderDialog(Fragment, { hasSavedEmail: false, purpose, onSignInAgain });
 
-      expect(screen.getByText(title)).toBeTruthy();
+      screen.getByText(title);
       expect(
         screen.getByRole("dialog").getAttribute("aria-describedby"),
       ).toBeNull();
-      expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+      screen.getByRole("button", { name: "Cancel" });
       fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
 
       expect(onSignInAgain).toHaveBeenCalledTimes(1);

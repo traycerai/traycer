@@ -1,0 +1,24 @@
+diff --git a/dist/cjs/index.js b/dist/cjs/index.js
+index 6ca28375f6831073bea242d8d71f6d5a23da2d83..d9f7c74a4ae6fe5ff9e980f258787f9ce58f644e 100644
+--- a/dist/cjs/index.js
++++ b/dist/cjs/index.js
+@@ -9945,6 +9945,7 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
+             this.root.nodes.remove(this);
+             this.getStack()?.remove(this);
+             this.parent?.children.delete(this);
++            this.resumeFrom = undefined;
+             this.instance = undefined;
+             this.eventHandlers.clear();
+             this.hasLayoutListener = false;
+diff --git a/dist/es/projection/node/create-projection-node.mjs b/dist/es/projection/node/create-projection-node.mjs
+index 725704c6f04ed1a91d10bd810b24bea7296ec21a..5e26e940fdceb3f4e62e822566cfd25eb4fb2910 100644
+--- a/dist/es/projection/node/create-projection-node.mjs
++++ b/dist/es/projection/node/create-projection-node.mjs
+@@ -562,6 +562,7 @@ function createProjectionNode({ attachResizeListener, defaultParent, measureScro
+             this.root.nodes.remove(this);
+             this.getStack()?.remove(this);
+             this.parent?.children.delete(this);
++            this.resumeFrom = undefined;
+             this.instance = undefined;
+             this.eventHandlers.clear();
+             this.hasLayoutListener = false;

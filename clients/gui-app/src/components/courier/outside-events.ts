@@ -112,6 +112,41 @@ export function unpostedOutsideTexts(
   );
 }
 
+/**
+ * What a text can name each outside message the bot is done with by: its id,
+ * and for a webhook request the key of the turn that took it in.
+ */
+export function finishedOutsideKeys(
+  messages: ReadonlyArray<ChatMessage>,
+): ReadonlySet<string> {
+  const keys = new Set<string>();
+  for (const message of messages) {
+    if (!isFinishedOutside(message)) continue;
+    keys.add(message.id);
+    if (message.finishedInTurn !== undefined) keys.add(message.finishedInTurn);
+  }
+  return keys;
+}
+
+/**
+ * The {@link finishedOutsideKeys} that can have a text of `message` drawn as
+ * the last words on an outside message. `target` is the message the index says
+ * the row is on: the row cannot tell before that message loads.
+ */
+export function outsideKeysOfTexts(
+  message: ChatMessage,
+  target: string | undefined,
+): ReadonlyArray<string> {
+  const unstamped = [target, assistantRowTurnKey(message.id)].filter(
+    (key) => typeof key === "string",
+  );
+  return message.segments.flatMap((segment) => {
+    if (segment.kind !== "text" || !isReplyBubble(segment)) return [];
+    const named = stampedEvent(segment);
+    return named === null ? unstamped : [named];
+  });
+}
+
 /** The finished webhook requests each turn took in before a row of it, by the row's id. */
 function finishedTurnRequests(
   messages: ReadonlyArray<ChatMessage>,

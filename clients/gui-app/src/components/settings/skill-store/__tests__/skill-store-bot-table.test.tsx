@@ -166,12 +166,9 @@ describe("a bot's table", () => {
     await showsRowsInOrder("gamma", "alpha", "delta", "beta");
     expect(sortOf("Inherited from")).toBe("none");
     // A head's third press goes back to how a bot's table opens.
-    for (const press of ["its own order", "turned round", "as it opened"]) {
+    for (const expected of ["Name", "Name", "Inherited from"]) {
       await user.click(columnHead("Skill"));
-      expect([press, sortedBy()]).toEqual([
-        press,
-        press === "as it opened" ? "Inherited from" : "Name",
-      ]);
+      expect(sortedBy()).toBe(expected);
     }
   });
 

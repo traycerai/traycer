@@ -1,20 +1,7 @@
 /**
- * `createMainAccountingBridge`'s `demoteColdestUnpinned` proxy
- * (`main-accounting-bridge.ts:83-93`) dispatches the demote and answers
- * `reclaimedBytes: 0` - a DEFERRED eviction, not a refused one. But it never
- * tells the accountant that: the split counter
- * (`deferred-eviction-contract.test.ts`) shows the accountant only counts a
- * deferral when the tier itself calls `MemoryAccountant.noteEvictionDeferred`
- * during the evict call, and this proxy never does. So every breach the
- * bridge defers is counted as a REFUSAL, which is wrong on its own terms and
- * also poisons the telemetry surface a memory-pressure affordance would read.
- *
- * Post-fix, the proxy calls `options.port.noteHotDocEvictionDeferred()`
- * immediately before `options.dispatchDemote(overBytes)`. That member does
- * not exist on `EpicRuntimeAccountingPort` yet, so the test double below adds
- * it as an extra property - safe at runtime, and accepted by the type system
- * because an object satisfying a wider shape is assignable to the narrower
- * parameter type.
+ * A dispatched demotion returns zero reclaimed bytes. Call
+ * noteHotDocEvictionDeferred before dispatch, inside eviction, so the
+ * accountant counts a deferral instead of a refusal.
  *
  * Built directly against `createMainAccountingBridge` with a REAL
  * `MemoryAccountant` and a real `HotDocBudgetBook` - not the in-process
@@ -177,9 +164,6 @@ describe("createMainAccountingBridge's demote proxy", () => {
     const plane = accountant
       .snapshot()
       .planes.find((usage) => usage.planeId === BUDGET_PLANE_IDS.hotDocs);
-    // Red today as `evictionsDeferred: 0, evictionsRefused: 1` - the proxy
-    // never calls `noteHotDocEvictionDeferred`, so the accountant has no way
-    // to tell this apart from a tier that genuinely declined.
     expect(plane?.evictionsDeferred).toBe(1);
     expect(plane?.evictionsRefused).toBe(0);
   });
@@ -316,15 +300,10 @@ describe("createMainAccountingBridge's demote proxy", () => {
     port.settleHotDocBytes("room-2", SOFT_LIMIT_BYTES * 2);
     port.settleHotDocBytes("room-3", SOFT_LIMIT_BYTES * 2);
 
-    // THE REDDENING ASSERTIONS.
-    //
     // Two asks, not one: pass 2 started at the cold tier (rotation), and pass 3
-    // started at the bridge's tier and got PAST it. Before the fix this is 1 -
-    // pass 3 was absorbed by a tier making its third unkept promise.
+    // started at the bridge and continued because its demotion was unanswered.
     expect(coldAsks.length).toBe(2);
-    // And exactly one demotion was ever dispatched. Before the fix this is 3:
-    // one per pass that reached the tier, each into a runtime that had answered
-    // none of the previous ones.
+    // Do not dispatch again while the first request is outstanding.
     expect(dispatched.length).toBe(1);
   });
 
@@ -373,9 +352,8 @@ describe("createMainAccountingBridge's demote proxy", () => {
     });
     expect(dispatched.length).toBe(1);
 
-    // A settlement arrives from this runtime - here a release, which is what a
-    // demotion that DID free something produces. That re-arms the deferral, and
-    // this event drives its own reconcile through the port.
+    // Release re-arms the latch. The stub does no work, so the next
+    // settlement drives reconciliation.
     bridge.handle({
       kind: "accounting/settle",
       settlement: { kind: "hot-doc-release", artifactRoomId: "room-1" },

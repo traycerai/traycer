@@ -11,7 +11,15 @@ import type {
 import { MobileFileSave, supportsDirectDownload } from "../src/file-save";
 
 const nativeMocks = vi.hoisted(() => ({
-  writeFile: vi.fn(),
+  writeFile:
+    vi.fn<
+      (options: {
+        path: string;
+        data: string;
+        directory: string;
+        recursive: boolean;
+      }) => Promise<{ uri: string }>
+    >(),
   stat: vi.fn(),
   share: vi.fn(),
   getPlatform: vi.fn<() => string>(),
@@ -35,35 +43,21 @@ vi.mock("@capacitor/share", () => ({
   Share: { share: nativeMocks.share },
 }));
 
-/** The nth `writeFile` payload, as the plugin received it. */
-function writtenFile(index: number): {
-  path: string;
-  data: string;
-  directory: string;
-  recursive: boolean;
-} {
+function writtenFile(index: number) {
   const call = nativeMocks.writeFile.mock.calls[index];
   if (call === undefined) throw new Error("Nothing was written.");
-  return call[0] as {
-    path: string;
-    data: string;
-    directory: string;
-    recursive: boolean;
-  };
+  return call[0];
 }
 
-/** The file name the OS would show, i.e. the last segment of a staged path. */
 function stagedBaseName(index: number): string {
   return writtenFile(index).path.split("/").at(-1) ?? "";
 }
 
-/** The directory a request staged into, everything above its basename. */
 function stagingDirectory(index: number): string {
   const segments = writtenFile(index).path.split("/");
   return segments.slice(0, -1).join("/");
 }
 
-/** The bytes the plugin was handed, decoded back out of its base64 payload. */
 function writtenBytes(): Uint8Array {
   const binary = atob(writtenFile(0).data);
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
@@ -113,7 +107,6 @@ function directDownload(): (
   return download;
 }
 
-/** The set of paths a stat should report as already taken. */
 function occupyDocuments(paths: readonly string[]): void {
   nativeMocks.stat.mockImplementation((options: { path: string }) =>
     paths.includes(options.path)
@@ -313,10 +306,8 @@ describe("MobileFileSave", () => {
       request(" . ", new Uint8Array([1])),
     );
 
-    // The property is that it names a FILE, not the directory or its parent -
-    // asserted as such, so the fallback's exact spelling stays free to move.
-    expect(stagedBaseName(0)).not.toBe(".");
-    expect(stagedBaseName(0)).not.toBe("..");
+    // The fallback prefix rules out both the staging directory and its
+    // parent without fixing the rest of the filename.
     expect(stagedBaseName(0).startsWith("traycer-export")).toBe(true);
   });
 
@@ -325,8 +316,6 @@ describe("MobileFileSave", () => {
       request(" .. ", new Uint8Array([1])),
     );
 
-    expect(stagedBaseName(0)).not.toBe(".");
-    expect(stagedBaseName(0)).not.toBe("..");
     expect(stagedBaseName(0).startsWith("traycer-export")).toBe(true);
   });
 
@@ -363,7 +352,6 @@ describe("MobileFileSave", () => {
     // A prefix of the real title, cut on a character boundary - no severed
     // multi-byte character, and nothing invented to pad it out.
     expect(title.startsWith(staged.slice(0, -".md".length))).toBe(true);
-    expect(staged).not.toContain("�");
     expect(saved).toEqual({ name: staged, path: null });
   });
 
@@ -509,19 +497,27 @@ describe("MobileFileSave.downloadFile", () => {
     expect(writtenFile(0).path).toBe("Traycer/usage (4).png");
   });
 
-  it("still writes something unique when every numbered name is taken", async () => {
-    // The numbering is bounded so a pathological directory cannot turn one
-    // download into an unbounded walk of the filesystem - but the download
-    // must still land, and still not clobber anything.
-    nativeMocks.stat.mockResolvedValue({ uri: "file:///docs/taken" });
+  it("uses a free stamped name when every numbered name is taken", async () => {
+    occupyDocuments([
+      "Traycer/usage.png",
+      ...Array.from({ length: 19 }, (_, i) => `Traycer/usage (${i + 2}).png`),
+    ]);
 
     await directDownload()(request("usage.png", new Uint8Array([1])));
 
-    const path = writtenFile(0).path;
-    expect(path.startsWith("Traycer/usage")).toBe(true);
-    expect(path.endsWith(".png")).toBe(true);
-    expect(path).not.toBe("Traycer/usage.png");
-    expect(path).not.toBe("Traycer/usage (2).png");
+    expect(writtenFile(0).path).toMatch(/^Traycer\/usage-[a-z0-9]+-\d+\.png$/);
+  });
+
+  it("refuses an occupied stamped name and releases the search for the next download", async () => {
+    nativeMocks.stat.mockResolvedValue({ uri: "file:///docs/taken" });
+    const download = directDownload();
+    const file = request("usage.png", new Uint8Array([1]));
+    await expect(download(file)).rejects.toThrow("No available file name");
+    expect(nativeMocks.writeFile).not.toHaveBeenCalled();
+
+    occupyDocuments([]);
+    await download(file);
+    expect(writtenFile(0).path).toBe("Traycer/usage.png");
   });
 
   it("keeps the collision suffix on a name already at the byte limit", async () => {
@@ -538,7 +534,6 @@ describe("MobileFileSave.downloadFile", () => {
 
     const written = writtenFile(0).path;
     const basename = written.split("/").at(-1) ?? "";
-    expect(written).not.toBe(`Traycer/${name}`);
     expect(basename).toContain(" (2)");
     expect(basename.endsWith(".png")).toBe(true);
     expect(new TextEncoder().encode(basename).length).toBeLessThanOrEqual(
@@ -559,7 +554,6 @@ describe("MobileFileSave.downloadFile", () => {
     ]);
 
     const paths = [writtenFile(0).path, writtenFile(1).path];
-    expect(new Set(paths).size).toBe(2);
     expect(paths).toContain("Traycer/usage.png");
     expect(paths).toContain("Traycer/usage (2).png");
   });
@@ -596,24 +590,17 @@ describe("MobileFileSave.downloadFile", () => {
   });
 
   it("takes a confirmed not-found as the name being free", async () => {
-    // The ordinary case, and the one the whole probe rests on: nothing is
-    // there, so the download keeps the name it asked for.
     await directDownload()(request("usage.png", new Uint8Array([1])));
 
     expect(writtenFile(0).path).toBe("Traycer/usage.png");
   });
 
-  it("treats a stat that failed for any other reason as occupied", async () => {
-    // The two mistakes are not equal. Reading an unknown failure as "free"
-    // lets the write replace a file that was there all along - the exact loss
-    // this collision handling exists to prevent - while reading it as "taken"
-    // costs the download nothing but a numbered name.
+  it("refuses to overwrite a file when every stat fails with an I/O error", async () => {
     nativeMocks.stat.mockRejectedValue(new Error("I/O error"));
-
-    await directDownload()(request("usage.png", new Uint8Array([1])));
-
-    expect(writtenFile(0).path).not.toBe("Traycer/usage.png");
-    expect(writtenFile(0).path.startsWith("Traycer/usage")).toBe(true);
+    await expect(
+      directDownload()(request("usage.png", new Uint8Array([1]))),
+    ).rejects.toThrow("No available file name");
+    expect(nativeMocks.writeFile).not.toHaveBeenCalled();
   });
 
   it("normalises the suggested name the same way the share leg does", async () => {

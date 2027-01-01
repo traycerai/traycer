@@ -32,11 +32,6 @@ type SendChatMessageInput = SendChatSessionMessageInput;
 /**
  * Memoised stable callbacks bound to a `ChatSessionStoreHandle`.
  *
- * The chat tile previously called `handle.store.getState().X()` from
- * inside callbacks. Each call read the store fresh, which is correct,
- * but the callbacks themselves were created on every render. That was
- * harmless but spread the host-RPC surface across the renderer.
- *
  * `useChatActions(handle)` consolidates every action the tile needs into
  * a single memoised object. The actions read store state fresh on
  * invocation (via `handle.store.getState()`), so the chat-session store
@@ -84,7 +79,7 @@ export interface ChatActions {
     harnessId: GuiHarnessId,
     profileId: string | null,
   ) => string | null;
-  readonly queueCancel: (queueItemId: string) => string | null;
+  readonly queueCancel: ChatSessionState["queueCancel"];
   readonly queueReorder: (
     queueItemId: string,
     beforeQueueItemId: string | null,
@@ -255,8 +250,8 @@ export function useChatActions(handle: ChatSessionStoreHandle): ChatActions {
         handle.store.getState().updateActivePermissionMode(permissionMode),
       updateActiveProfile: (harnessId, profileId) =>
         handle.store.getState().updateActiveProfile(harnessId, profileId),
-      queueCancel: (queueItemId) =>
-        tracked(handle.store.getState().queueCancel(queueItemId), () => {
+      queueCancel: (target) =>
+        tracked(handle.store.getState().queueCancel(target), () => {
           Analytics.getInstance().track(
             AnalyticsEvent.ChatQueueItemCancelled,
             null,

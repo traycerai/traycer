@@ -60,9 +60,7 @@ vi.mock("@/lib/settings-navigation", async (importOriginal) => ({
  * `document.startViewTransition` is installed for the whole suite, so every
  * `open` and `close` below takes the production branch: the session change is
  * deferred into the transition's update callback rather than landing inside the
- * call. A suite without it reads `session` straight after `open(...)` and
- * passes for a reason that does not exist in a browser - which is exactly how
- * the re-open-during-exit race got through gate 1.
+ * call. Reading the session immediately would miss a reopen during exit.
  *
  * The three cases that are ABOUT the guarded fallback turn a real guard on
  * (`data-reduce-panel-motion`) rather than uninstalling the API.
@@ -262,10 +260,8 @@ describe("the width gate (L-02, 5.1)", () => {
   });
 
   it("turns on 1100px exactly, and on no other number (L-64)", () => {
-    // The number is the point. A gate asserted only at 700px passes just as
-    // well on the 768px mobile breakpoint three surfaces used to read for
-    // this, which is the bug L-64 settles: the editor opened into a 900px
-    // window with no room for either half of itself.
+    // Checking only 700px would also pass with the 768px mobile breakpoint,
+    // which leaves too little room for the editor in a 900px window.
     expect(LAYOUT_EDITOR_MIN_WIDTH).toBe(1100);
 
     setViewportWidth(LAYOUT_EDITOR_MIN_WIDTH - 1);
@@ -295,9 +291,7 @@ describe("the width gate (L-02, 5.1)", () => {
 
 describe("the canvas (L-87, 5.1)", () => {
   it("opens the sample workspace, whatever the user was doing", () => {
-    // The user's own task tab used to BE the canvas (L-15). L-87 takes that
-    // away: the user's own task is never rearranged under them, so the same
-    // gesture opens the sample tab here and with nothing open at all.
+    // Use the sample even when a task is open to avoid rearranging that task.
     useTabsStore.setState((state) => ({
       items: [
         ...state.items,
@@ -340,21 +334,14 @@ describe("the canvas (L-87, 5.1)", () => {
       .items.find(
         (item) => item.kind === "tab" && item.ref.kind === "sample-workspace",
       );
-    expect(sample?.kind).toBe("tab");
     expect(sample?.kind === "tab" ? sample.sampleReturnItemId : "unset").toBe(
       null,
     );
   });
 
-  // Nothing here pins WHICH instance of a region the overlays follow, because
-  // a live session has one to choose from: `PaneVisibilityContext` is
-  // published by every top-level surface from its OWN visibility
-  // (`epic-surface.tsx`, `hosted-chat-surface-context-bridge.tsx`), not from
-  // split membership, so while the sample tab is the active item nothing else
-  // registers at all - and the sample tab cannot be in a split, being
-  // `splitEligibility: "ineligible"`. The gate itself is pinned where it
-  // lives: `use-layout-region.test.tsx`'s "leaves a hidden pane's copy out of
-  // the editor".
+  // The active sample cannot join a split. Each surface publishes its own
+  // visibility through PaneVisibilityContext, so hidden panes don't register
+  // competing copies of a region. See use-layout-region.test.tsx.
 
   it("preselects a deep-link target (5.3)", () => {
     open("minimap");
@@ -405,14 +392,9 @@ describe("the system overlay the editor opens under (L-91)", () => {
 
 describe("the command palette the door was reached from (L-134)", () => {
   /**
-   * LV2-06. The palette dismisses itself AFTER the item it ran - a `finally`
-   * in `runCommandItem`, a microtask later still because `run` is awaited -
-   * and the sample tab's activation did not survive that: the editor docked
-   * over the tab the user came from, with the sample workspace beside it as a
-   * retained background tab registering nothing.
-   *
-   * The ordering is the whole fix, so the assertion is the ordering: what the
-   * palette was doing at the moment the activation ran.
+   * runCommandItem normally dismisses the palette after awaiting this
+   * command. Close it before activating the sample so focus restoration
+   * cannot leave the editor over the original tab.
    */
   it("is already dismissed when the activation runs", () => {
     useCommandPaletteStore.setState({ open: true });
@@ -735,8 +717,7 @@ describe("the entry method (L-30, L-54)", () => {
     expect(useLayoutEditorStore.getState().session?.entry).toBe("pointer");
 
     close("done");
-    // Keyboard entry is one of L-30's guards, so this one lands in the frame
-    // it is made in whether or not the API is there.
+    // Keyboard entry bypasses the transition even when the API is available.
     openLayoutEditor({
       source: "command_palette",
       entry: "keyboard",
@@ -750,9 +731,8 @@ describe("the entry method (L-30, L-54)", () => {
 });
 
 describe("the guarded fallback exit (5.2)", () => {
-  // The inspector's own slide-out exists only on the fallback branch, so these
-  // three turn the app's Panel animations switch off rather than pretending
-  // the browser has no View Transition API.
+  // Disable panel motion to force the fallback with the API installed.
+  // The fake inspector supplies the slide-out that CSS would suppress.
   beforeEach(forceReducedMotion);
 
   it("keeps the session open until the inspector has slid out", async () => {
@@ -761,9 +741,7 @@ describe("the guarded fallback exit (5.2)", () => {
 
     closeLayoutEditor("done");
 
-    // Still rendering the section the user was in: an inspector torn down
-    // first would slide out as the empty index, which is the flash that was
-    // deferred rather than shipped.
+    // Tearing down the selected section first would flash the empty index.
     const state = useLayoutEditorStore.getState();
     expect(state.session).not.toBeNull();
     expect(state.selected).toBe("minimap");

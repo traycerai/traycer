@@ -33,7 +33,6 @@ export class FieldReports {
   private unreported: Typing | null = null;
   private next = Promise.withResolvers<void>();
 
-  /** The page's own report. */
   reported(sample: BrowserFieldReaderSample): void {
     const { last, unreported } = this;
     if (
@@ -164,7 +163,6 @@ function showsWhatGoes(
   );
 }
 
-/** Whether the text or the caret in `field` is another than in `before`. */
 function changedSince(
   field: BrowserFieldReaderSample,
   before: BrowserFieldReaderSample | null,
@@ -179,7 +177,6 @@ function changedSince(
   );
 }
 
-/** Whether the caret in `field` stands right behind `text`. */
 export function endsAtCaret(
   field: BrowserFieldReaderSample,
   text: string,

@@ -68,7 +68,6 @@ const fakeStreamClient: IHostStreamClient<HostStreamRpcRegistry> = {
   instanceId: "fake-fallback-stream-client",
 };
 
-/** The live callbacks of each open stream, keyed by what it subscribed to. */
 const streams = new Map<string, ResourcesStreamCallbacks>();
 
 function scopeKey(scope: ResourcesStreamScope): string {
@@ -183,7 +182,7 @@ describe("<EpicResourcesFallbackMount />", () => {
       "term-1",
     ]);
 
-    // The monitor closes: nothing on screen reads the fallback any more.
+    // Closing the monitor removes the last fallback reader.
     view.rerender(<EpicPane monitorOpen={false} />);
     expect(resourcesRegistry.get("epic-1")).toBeNull();
     expect(streams.has("epic:epic-1")).toBe(false);

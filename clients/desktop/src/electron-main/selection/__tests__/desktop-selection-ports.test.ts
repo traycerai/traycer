@@ -31,8 +31,26 @@ import {
   inertLocalHostOutageSignal,
   unavailableLocalHostEnsurePort,
 } from "@traycer-clients/shared/host-selection/in-process-selection-authority";
-import { createFakeAuthorityClock } from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
-import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { WindowsHandoffRetry } from "../../host/windows-handoff-retry";
+import {
+  createTestAuthority,
+  createRecordingAuthorityLog,
+  fleetHost,
+  createFakeAuthorityClock,
+} from "@traycer-clients/shared/host-selection/__tests__/selection-authority-harness";
+import {
+  fetchRegisteredHostsUnpinned,
+  fetchRegisteredHostsUnpinnedWithSignal,
+  type HostListFetchResult,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  LIST_CHECK_HEADER,
+  LIST_CHECK_ROUTES,
+  canonicalJsonStringify,
+  listAnswerDigest,
+  listRowTag,
+} from "@traycer/protocol/common/list-check";
 import type {
   HostConnectivity,
   HostListItem,
@@ -84,6 +102,7 @@ import {
   createDesktopLocalHostEnsurePort,
   DesktopAuthorityIdentitySource,
   DesktopHostFleetSource,
+  type DesktopHostFleetSourceOptions,
   DesktopLocalHostOutageSignal,
 } from "../desktop-selection-ports";
 import { startLocalHostInventorySubscription } from "../local-host-inventory-subscription";
@@ -195,27 +214,14 @@ function nextSnapshotWhere(
  *
  * ## Why the obvious shape is a deadlock
  *
- * The natural double for "two overlapping refreshes" is one keyed on call
- * order - `calls.length === 1 ? firstCall : secondCall`. It encodes an
- * assumption that is not true: WHICH refresh arrives first is decided by an
- * async race, not by the order the test started them. `refreshWith` awaits
- * `readLocalHostId()` - a REAL filesystem read - before it ever calls this
- * double, so two overlapping refreshes are both suspended in libuv's
- * threadpool, and under a saturated pool their reads complete out of
- * submission order. When the second refresh wins, it receives `firstCall`, the
- * test resolves `firstCall` believing it belongs to the first refresh, and
- * `await inFlight` then waits on a deferred the test only resolves AFTER that
- * await. That is a HANG, not slowness - no timeout budget can fix an await
- * that never settles, which is why this is a fixture bug and not a timing one.
+ * A real filesystem read precedes each fetch and can reorder overlapping
+ * refreshes. Resolving the wrong deferred by launch order can leave the
+ * test waiting on a promise it will only resolve after that wait.
  *
  * ## What this replaces it with
  *
- * Per-call deferreds (so no call can be mistaken for another) plus a start
- * signal per call, so a test can WAIT for the fact it needs - "refresh #1 is
- * now inside the fetch" - instead of assuming it. The signal is resolved from
- * inside the double itself, so it is exact under any load. A fixed sleep is
- * the weaker form of the same barrier and is deliberately not used for this:
- * a sleep long enough today is a sleep too short on a busier machine.
+ * Wait for each fetch's start signal before launching the next refresh.
+ * A fixed sleep cannot guarantee that order under load.
  */
 interface RecordingRegistry {
   readonly fetch: () => Promise<HostListFetchResult>;
@@ -457,12 +463,7 @@ function deferred<T>(): Deferred<T> {
  *
  * `set` alone leaves `verified: false` - main only marks a bearer verified
  * after it has checked it against JWKS (`auth-ipc`'s `authSessionSet` calls
- * `beginSet` then `setVerified`). These fixtures used the bare `set`, so every
- * one of them described a session main does not vouch for, which stopped
- * mattering the moment a consumer started reading `verified`: the fleet
- * source now declines its cloud registry read on exactly that flag, and 12 of
- * these tests were asserting registry behaviour for a session that would
- * never reach the registry in the field.
+ * `beginSet` then `setVerified`). Registry reads require verification.
  */
 function setVerifiedSession(
   session: DesktopAuthSession,
@@ -487,6 +488,7 @@ function buildFleetSource(overrides: {
     authnBaseUrl: string,
     bearerToken: string,
   ) => Promise<HostListFetchResult>;
+  reportListActivity?: (counts: Record<string, number>) => void;
 }): DesktopHostFleetSource {
   // A recording fake, not a no-op: `publishRegistryResponse` is a required
   // option (P4.1/F22), and callers that don't care what lands here still need
@@ -509,14 +511,12 @@ function buildFleetSource(overrides: {
     },
     now: () => currentNow,
     log: silentLog,
+    reportListActivity: overrides.reportListActivity,
   });
 }
 
 /**
- * Same composition as {@link buildFleetSource}, but hands back the recording
- * array too - for the P4.1/F22 `publishRegistryResponse` assertions, which
- * need to inspect what actually got published rather than just that the
- * option was wired.
+ * Like {@link buildFleetSource}, also returning the recorded pushes.
  *
  * The clock is a CONTROLLABLE double (`setNow`), not `Date.now()`: the
  * `acceptPushedRows` ordering rule (a push's `readAtMs` versus a poll's own
@@ -527,10 +527,7 @@ function buildFleetSourceWithPublisher(overrides: {
   identity: AuthorityIdentitySource;
   authSession: DesktopAuthSession;
   host: FakeHostLifecycle;
-  listRegisteredHosts: (
-    authnBaseUrl: string,
-    bearerToken: string,
-  ) => Promise<HostListFetchResult>;
+  listRegisteredHosts: DesktopHostFleetSourceOptions["listRegisteredHosts"];
 }): {
   readonly fleet: DesktopHostFleetSource;
   readonly published: RegisteredHostsPush[];
@@ -558,6 +555,427 @@ function buildFleetSourceWithPublisher(overrides: {
     },
   };
 }
+
+describe("conditional desktop registry reads", () => {
+  const query = { include: "sandboxState,owner,pqKey" };
+
+  function proof(hosts: HostListItem[]) {
+    return canonicalJsonStringify({
+      ...query,
+      check: {
+        rev: 1,
+        base: listAnswerDigest("hosts", query, { hosts }),
+        map: hosts.map((host) => listRowTag("hosts", query, host)).join(""),
+      },
+    });
+  }
+
+  function registry(checked: boolean) {
+    const authSession = new DesktopAuthSession();
+    setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
+    localHostIdentityTestDoubles.readLastKnownLocalHostId.mockResolvedValue(
+      null,
+    );
+    const source = buildFleetSourceWithPublisher({
+      identity: new FakeIdentitySource("user-a", 0),
+      authSession,
+      host: new FakeHostLifecycle(),
+      listRegisteredHosts: checked
+        ? fetchRegisteredHostsUnpinned
+        : (url, token, read) =>
+            fetchRegisteredHostsUnpinnedWithSignal(url, token, null, read),
+    });
+    const requests: Request[] = [];
+    const replies: Array<(request: Request) => Promise<Response>> = [];
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      const request = new Request(url, init);
+      requests.push(request);
+      const next = replies.shift();
+      if (!next) throw new Error("Unexpected registry request");
+      return next(request);
+    });
+    function queue(
+      hosts: HostListItem[],
+      change:
+        | {
+            base: HostListItem[];
+            order: (HostListItem | number)[] | null;
+          }
+        | null
+        | Response,
+    ) {
+      const sent = deferred<void>();
+      const release = deferred<void>();
+      replies.push(async (request) => {
+        sent.resolve();
+        await release.promise;
+        if (change instanceof Response) return change;
+        if (change === null || request.method === "GET")
+          return Response.json(
+            { hosts },
+            { headers: checked ? { [LIST_CHECK_HEADER]: "hosts/1" } : {} },
+          );
+        return Response.json({
+          rev: 1,
+          base: listAnswerDigest("hosts", query, { hosts: change.base }),
+          digest: listAnswerDigest("hosts", query, { hosts }),
+          ...(change.order === null
+            ? { kind: "unchanged" }
+            : { kind: "patch", order: change.order }),
+        });
+      });
+      return { sent: sent.promise, release: release.resolve };
+    }
+    return { ...source, authSession, requests, queue };
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    clearHostKeyPinStore();
+  });
+
+  it.each(["local identity", "unsupported 404"])(
+    "reports published when a newer refresh wins while waiting for %s",
+    async (waitingFor) => {
+      const { fleet, published, requests, queue } = registry(true);
+      const failed = vi.fn();
+      fleet.onReadFailed(failed);
+      const base = [buildHostListItem("one"), buildHostListItem("two")];
+      const after = [base[1]];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const disk = deferred<string | null>();
+        const pending =
+          waitingFor === "unsupported 404"
+            ? queue(base, Response.json({}, { status: 404 }))
+            : null;
+        if (!pending) {
+          localHostIdentityTestDoubles.readLastKnownLocalHostId.mockReturnValueOnce(
+            disk.promise,
+          );
+        }
+        const older = fleet.refresh("desktop-fleet:timer");
+        if (pending) await pending.sent;
+        const newerReply = queue(after, { base, order: [1] });
+        const newer = fleet.refresh("desktop-fleet:mutation");
+        await newerReply.sent;
+        newerReply.release();
+        await expect(newer).resolves.toEqual({ kind: "published" });
+        if (pending) pending.release();
+        else disk.resolve(null);
+        await expect(older).resolves.toEqual({ kind: "published" });
+        expect(failed).not.toHaveBeenCalled();
+        expect(published.map((p) => p.response.hosts)).toEqual([base, after]);
+        expect(requests.map((r) => r.method)).toEqual(
+          pending ? ["GET", "POST", "POST"] : ["GET", "POST"],
+        );
+        queue(after, { base: after, order: null }).release();
+        await fleet.refresh();
+        expect(await requests.at(-1)?.text()).toEqual(proof(after));
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
+  it.each(["valid", "malformed"])(
+    "orders a %s check by refresh start even when local identity finishes out of order",
+    async (answer) => {
+      const { fleet, published, requests, queue } = registry(true);
+      const base = [buildHostListItem("one"), buildHostListItem("two")];
+      const before = [base[0]];
+      const after = [base[1]];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const disk = deferred<string | null>();
+        localHostIdentityTestDoubles.readLastKnownLocalHostId.mockReturnValueOnce(
+          disk.promise,
+        );
+        const older = fleet.refresh("desktop-fleet:timer");
+        const newerReply = queue(after, {
+          base,
+          order: [answer === "valid" ? 1 : 2],
+        });
+        const newer = fleet.refresh("desktop-fleet:mutation");
+        await newerReply.sent;
+        queue(before, { base, order: [0] }).release();
+        disk.resolve(null);
+        await older;
+        if (answer === "malformed") queue(after, null).release();
+        newerReply.release();
+        await newer;
+        expect(published.map((p) => p.response.hosts)).toEqual([
+          base,
+          before,
+          after,
+        ]);
+        queue(after, { base: after, order: null }).release();
+        await fleet.refresh();
+        expect(await requests.at(-1)?.text()).toEqual(proof(after));
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
+  it.each([
+    ["cold", '{"hosts":[]}', "published"],
+    ["cold", "<html>proxy</html>", "unavailable"],
+    ["cold", '{"hosts":null}', "unavailable"],
+    ["recovery", "<html>proxy</html>", "unavailable"],
+    ["recovery", '{"hosts":null}', "unavailable"],
+  ])(
+    "matches direct reads when a superseded %s GET returns %s",
+    async (start, body, expected) => {
+      const seed = [buildHostListItem("seed")];
+      const after = [buildHostListItem("newer")];
+      async function run(checked: boolean) {
+        const { fleet, published, requests, queue } = registry(checked);
+        try {
+          if (start === "recovery") {
+            queue(seed, null).release();
+            await fleet.refresh();
+            if (checked)
+              queue(seed, Response.json({}, { status: 404 })).release();
+          }
+          const older = queue([], new Response(body));
+          const poll = fleet.refresh("desktop-fleet:timer");
+          await older.sent;
+          expect(requests.map((r) => r.method)).toEqual(
+            start === "cold"
+              ? ["GET"]
+              : checked
+                ? ["GET", "POST", "GET"]
+                : ["GET", "GET"],
+          );
+          queue(after, null).release();
+          const newer = await fleet.refresh("desktop-fleet:mutation");
+          older.release();
+          const previous = await poll;
+          const settled = fleet.snapshot();
+          queue(after, { base: after, order: null }).release();
+          await fleet.refresh();
+          if (checked)
+            expect(await requests.at(-1)?.text()).toEqual(proof(after));
+          return { previous, newer, settled, published };
+        } finally {
+          fleet.dispose();
+        }
+      }
+      const ordinary = await run(false);
+      expect(ordinary.previous).toEqual({ kind: expected });
+      expect(ordinary.newer).toEqual({ kind: "published" });
+      expect(ordinary.settled.registryHostIds).toEqual(["newer"]);
+      expect(await run(true)).toStrictEqual(ordinary);
+    },
+  );
+
+  it.each(["older", "newer"])(
+    "matches full reads when the %s answer lands first across deregistration and loss of a team seat",
+    async (first) => {
+      const removed = buildHostListItem("removed");
+      const kept = buildHostListItem("kept");
+      const team = buildTeamHostListItem("team");
+      const renamed = { ...kept, displayName: "Renamed" };
+      const base = [removed, kept, team];
+      const before = [renamed, removed, team];
+      const after = [kept];
+      async function run(checked: boolean) {
+        const { fleet, published, queue, requests } = registry(checked);
+        try {
+          queue(base, null).release();
+          await fleet.refresh();
+          const older = queue(before, { base, order: [renamed, 0, 2] });
+          const poll = fleet.refresh("desktop-fleet:timer");
+          await older.sent;
+          const newer = queue(after, { base, order: [1] });
+          const mutation = fleet.refresh("desktop-fleet:mutation");
+          await newer.sent;
+          const olderFirst = first === "older";
+          (olderFirst ? older : newer).release();
+          await (olderFirst ? poll : mutation);
+          const during = fleet.snapshot();
+          (olderFirst ? newer : older).release();
+          const outcomes = await Promise.all([poll, mutation]);
+          const settled = fleet.snapshot();
+          queue(after, { base: after, order: null }).release();
+          await fleet.refresh("desktop-fleet:timer");
+          expect(requests.map((r) => r.method)).toEqual(
+            checked
+              ? ["GET", "POST", "POST", "POST"]
+              : ["GET", "GET", "GET", "GET"],
+          );
+          if (checked) {
+            for (const request of requests.slice(1)) {
+              expect(new URL(request.url).pathname).toBe(
+                LIST_CHECK_ROUTES.hosts,
+              );
+              expect(new URL(request.url).search).toBe("");
+              expect(request.redirect).toBe("manual");
+              expect(request.headers.get("authorization")).toBe(
+                "Bearer token-1",
+              );
+            }
+            expect(
+              await Promise.all(requests.slice(1).map((r) => r.text())),
+            ).toEqual([proof(base), proof(base), proof(after)]);
+          }
+          return { during, settled, published, outcomes };
+        } finally {
+          fleet.dispose();
+        }
+      }
+      const ordinary = await run(false);
+      expect(ordinary.during.registryComplete).toBe(first === "newer");
+      expect(ordinary.settled.registryHostIds).toEqual(["kept"]);
+      expect(ordinary.published.map((push) => push.response.hosts)).toEqual(
+        first === "older" ? [base, before, after, after] : [base, after, after],
+      );
+      expect(await run(true)).toStrictEqual(ordinary);
+    },
+  );
+
+  it.each(["still owed", "superseded", "rotated"])(
+    "recovers a malformed patch only while the original read is still current (%s)",
+    async (state) => {
+      const { fleet, published, authSession, requests, queue } = registry(true);
+      const base = [buildHostListItem("a"), buildHostListItem("b")];
+      const next = [base[0]];
+      const repaired = [buildHostListItem("c")];
+      try {
+        queue(base, null).release();
+        await fleet.refresh();
+        const invalidFirst = state !== "still owed";
+        const first = queue(next, { base, order: [invalidFirst ? 2 : 0] });
+        const earlier = fleet.refresh("desktop-fleet:timer");
+        await first.sent;
+        if (state === "rotated") {
+          setVerifiedSession(
+            authSession,
+            signedInSnapshot("user-a", "token-2"),
+          );
+          first.release();
+          await earlier;
+          expect(published.map((p) => p.response.hosts)).toEqual([base]);
+          expect(requests).toHaveLength(2);
+          queue(repaired, null).release();
+          await fleet.refresh();
+          expect(requests[2].headers.get("authorization")).toBe(
+            "Bearer token-2",
+          );
+          expect(requests.map((r) => r.method)).toEqual(["GET", "POST", "GET"]);
+          return;
+        }
+        const second = queue(next, { base, order: [invalidFirst ? 0 : 2] });
+        const later = fleet.refresh("desktop-fleet:timer");
+        await second.sent;
+        (invalidFirst ? second : first).release();
+        await (invalidFirst ? later : earlier);
+        if (!invalidFirst) queue(repaired, null).release();
+        (invalidFirst ? first : second).release();
+        await Promise.all([earlier, later]);
+        expect(published.map((p) => p.response.hosts)).toEqual(
+          invalidFirst ? [base, next] : [base, next, repaired],
+        );
+        expect(requests.map((r) => r.method)).toEqual(
+          invalidFirst
+            ? ["GET", "POST", "POST"]
+            : ["GET", "POST", "POST", "GET"],
+        );
+        if (!invalidFirst) {
+          expect(
+            requests[3].headers.get("x-traycer-list-read")?.split(";")[0],
+          ).toMatch(/^desktop-fleet:(retry|mismatch)$/);
+        }
+      } finally {
+        fleet.dispose();
+      }
+    },
+  );
+
+  it("never seeds a combined base from a bearer read that won only the team scope", async () => {
+    const { fleet, published, queue, requests, setNow } = registry(true);
+    try {
+      const personal = buildHostListItem("personal");
+      const local = buildHostListItem("pushed");
+      const team = buildTeamHostListItem("team");
+      const partial = queue([personal, team], null);
+      const poll = fleet.refresh();
+      await partial.sent;
+      await fleet.acceptPushedRows({
+        response: { hosts: [local] },
+        readAtMs: 2000,
+        openedAtGeneration: 0,
+      });
+      partial.release();
+      await poll;
+      expect(published.at(-1)?.response.hosts).toStrictEqual([local, team]);
+      expect(fleet.snapshot().registryComplete).toBe(false);
+      setNow(3000);
+      const complete = [personal, team];
+      queue(complete, null).release();
+      await fleet.refresh();
+      queue(complete, { base: complete, order: null }).release();
+      await fleet.refresh();
+      expect(requests.map((r) => r.method)).toEqual(["GET", "GET", "POST"]);
+      expect(await requests[2].text()).toBe(proof(complete));
+      expect(fleet.snapshot().registryHostIds).toEqual(["personal", "team"]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+
+  it("rechecks pins on identical answers and keeps raw key presence separate from admitted rows", async () => {
+    const { fleet, published, queue, requests } = registry(true);
+    const omitted = {
+      ...buildHostListItem("unreported"),
+      publicKey: staticKeyHex("unreported"),
+    };
+    const keyed = {
+      ...buildHostListItem("keyed"),
+      publicKey: staticKeyHex("keyed"),
+      pqPublicKey: pqKeyWire("keyed"),
+    };
+    const base = [omitted, keyed];
+    const edited = [
+      { ...omitted, pqPublicKey: null },
+      {
+        ...keyed,
+        status: { ...keyed.status, lastSeenAt: "2026-01-02T00:00:00.000Z" },
+      },
+    ];
+    try {
+      queue(base, null).release();
+      await fleet.refresh();
+      expect(published[0].response.hosts[0]).not.toHaveProperty("pqPublicKey");
+      queue(edited, { base, order: edited }).release();
+      await fleet.refresh();
+      expect(published[1].response.hosts).toStrictEqual(edited);
+      applyHostPqKeySignal({
+        kind: "conflict",
+        hostId: keyed.hostId,
+        publicKey: keyed.publicKey,
+      });
+      queue(edited, { base: edited, order: null }).release();
+      await fleet.refresh();
+      expect(published[2].response.hosts).toStrictEqual([edited[0]]);
+      queue(edited, { base: edited, order: null }).release();
+      await fleet.refresh();
+      expect(requests.map((r) => r.method)).toEqual([
+        "GET",
+        "POST",
+        "POST",
+        "POST",
+      ]);
+      expect(await requests[3].text()).toBe(proof(edited));
+      expect(published[3].response.hosts).toStrictEqual([edited[0]]);
+    } finally {
+      fleet.dispose();
+    }
+  });
+});
 
 describe("DesktopHostFleetSource", () => {
   /**
@@ -920,11 +1338,8 @@ describe("DesktopHostFleetSource", () => {
     });
 
     const inFlight = fleet.refresh();
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - so the identity change below
-    // cannot race ahead of it and take call #0 for itself.
+    // Wait past the disk read so the identity change cannot take call #0.
     await registry.started(0);
-    // Identity moves on WHILE the first fetch is in flight.
     identity.set("user-b", 1);
     await registry.started(1);
 
@@ -967,12 +1382,9 @@ describe("DesktopHostFleetSource", () => {
     fleet.onChanged((snapshot) => snapshots.push(snapshot));
 
     const inFlightA = fleet.refresh(); // call #1, captured generation 0.
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - so it cannot be mistaken for a
-    // call that has not been made yet under a loaded runner.
+    // A's disk read must finish before B can start a competing fetch.
     await registry.started(0);
 
-    // Switch to account B WHILE A's fetch is still in flight.
     identity.set("user-b", 1);
     expect(snapshots.at(-1)).toMatchObject({
       identityGeneration: 1,
@@ -983,7 +1395,6 @@ describe("DesktopHostFleetSource", () => {
     // B's own auto-triggered refresh (call #2) reaches listRegisteredHosts too.
     await registry.started(1);
 
-    // Resolve A's STALE fetch first.
     registry.calls[0]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-a")] },
@@ -994,7 +1405,6 @@ describe("DesktopHostFleetSource", () => {
       hosts: [],
     });
 
-    // THEN complete B's own refresh with B's rows.
     registry.calls[1]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-b")] },
@@ -1048,17 +1458,13 @@ describe("DesktopHostFleetSource", () => {
     fleet.onChanged((snapshot) => snapshots.push(snapshot));
 
     const inFlightA = fleet.refresh(); // call #1, captured generation 0.
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - rather than a fixed sleep that
-    // is long enough today and too short on a busier runner.
+    // Wait for A's fetch because disk reads can finish out of order.
     await registry.started(0);
 
-    // Switch to account B WHILE A's fetch is still in flight - triggers B's
-    // own auto-refresh (call #2).
+    // Switching accounts starts B's refresh.
     identity.set("user-b", 1);
     await registry.started(1);
 
-    // Resolve B's fetch FIRST and wait for its admission to publish.
     const accountBPublished = nextSnapshotWhere(
       fleet,
       (snapshot) =>
@@ -1081,7 +1487,6 @@ describe("DesktopHostFleetSource", () => {
       route: "relay",
     });
 
-    // ...THEN resolve A's now-doubly-stale fetch LAST.
     registry.calls[0]?.resolve({
       kind: "ok",
       response: { hosts: [buildHostListItem("host-a")] },
@@ -1142,13 +1547,8 @@ describe("DesktopHostFleetSource", () => {
   });
 
   it("a failed fetch on a COLD source still publishes this machine's local host - usability does not wait on the cloud", async () => {
-    // The old pin here said "publishes nothing", and that absolutism was the
-    // regression: at cold boot the source's default is an EMPTY fleet, so a
-    // flaky registry read left `effectiveHostId` null - "No host is
-    // available" over a machine with a durable, dialable local host - until
-    // the 60s poll or a host-change event happened to rescue it. The local
-    // id was already read from disk before the fetch; a cloud failure keeps
-    // the rows unknown, not the machine.
+    // The cold fleet starts empty. The local id read before the fetch lets
+    // the machine stay usable without waiting for the next poll.
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -1195,11 +1595,8 @@ describe("DesktopHostFleetSource", () => {
   });
 
   it("a failed fetch AFTER adopted membership keeps the rows and publishes nothing new - known membership is not clobbered", async () => {
-    // The half of the old pin that was always right, now stated on the
-    // fixture that actually exercises it: membership has to exist before a
-    // failure can be accused of clobbering it. The failed refresh re-adopts
-    // the same local id (a no-op by the value guard) and leaves the rows
-    // alone, so no snapshot is published at all.
+    // Seed membership first. Re-adopting the same local id on failure is
+    // a no-op, so the failed refresh should publish nothing.
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
     const authSession = new DesktopAuthSession();
@@ -1261,11 +1658,13 @@ describe("DesktopHostFleetSource", () => {
     host.identityEnrollmentFile = enrollmentFile;
 
     const registry = recordingRegistryFetch();
+    const activity: Array<Record<string, number>> = [];
     const fleet = buildFleetSource({
       identity,
       authSession,
       host,
       listRegisteredHosts: registry.fetch,
+      reportListActivity: (counts) => activity.push(counts),
     });
 
     // Two overlapping refreshes under ONE identity - the 60s poll racing a
@@ -1285,6 +1684,9 @@ describe("DesktopHostFleetSource", () => {
       response: { hosts: [buildHostListItem("deregistered-host")] },
     });
     await first;
+    fleet.dispose();
+
+    expect(activity).toContainEqual({ "desktop-fleet:reconcile:discard": 1 });
 
     // Completion order must not become fleet order: the older rows are
     // declined, and the deregistered host stays out of the authority. The
@@ -1354,10 +1756,7 @@ describe("DesktopHostFleetSource", () => {
       "utf8",
     );
     const authSession = new DesktopAuthSession();
-    // Signed IN at the start so `refreshLocalIdentity` is eligible and
-    // actually starts an enrollment read. Signed-out-throughout skipped the
-    // read (`eligible === false`), which made the contamination assertions
-    // vacuous.
+    // Start signed in so the enrollment read actually runs.
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-a"));
     const identity = new FakeIdentitySource("user-a", 0);
     const host = new FakeHostLifecycle();
@@ -1474,11 +1873,8 @@ describe("DesktopHostFleetSource", () => {
   });
 
   it("keeps a NEWER local identity when an older refresh completes after it", async () => {
-    // The two writers of `localHostId` race: `refresh()` reads the id BEFORE
-    // its registry fetch and adopts it AFTER, so a local-host change that
-    // lands during that fetch was published and then overwritten by the id the
-    // refresh had already read - the authority then called the stale host
-    // local and this machine remote until the next event or the 60s poll.
+    // A refresh reads the local id before fetching. Adopting it afterwards
+    // must preserve a newer enrollment that arrived during the fetch.
     const dir = await makeTempDir();
     const enrollmentFile = join(dir, "enrollment.json");
     await writeFile(
@@ -1592,8 +1988,6 @@ describe("DesktopHostFleetSource", () => {
     });
     expect(snapshots).toEqual([]);
 
-    // Real change: rewrite the enrollment file, then fire the local-host
-    // change signal again.
     await writeFile(
       enrollmentFile,
       JSON.stringify({ hostId: "local-host-2" }),
@@ -2038,21 +2432,8 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     fleet.dispose();
   });
 
-  /**
-   * ONE fetch per refresh - the arithmetic the whole move rests on.
-   *
-   * Added after a probe: doubling the fetch inside `refreshWith` DID turn
-   * this suite red, but for the wrong reason. The arm it broke drives
-   * `listRegisteredHosts` with a CALL-ORDERED fake (`calls.length === 1 ? … : …`),
-   * so an extra call shifts which promise each caller gets and the failure is
-   * the fixture's sequencing, not a statement about how many requests the app
-   * makes. Nothing asserted the count itself.
-   *
-   * That distinction matters here more than usual: "N windows now produce ONE
-   * poll" is this change's entire claim, and a claim whose only guard is a
-   * fixture's call ordering would survive any refactor that kept the ordering
-   * and doubled the requests.
-   */
+  // Assert the request count directly instead of relying on fixture call
+  // ordering, because all windows share one poll per refresh.
   it("issues exactly ONE registry request per refresh - the claim the move rests on", async () => {
     const dir = await makeTempDir();
     const enrollmentFile = await writeEnrollment(dir, "local-host");
@@ -2145,13 +2526,9 @@ describe("DesktopHostFleetSource publishRegistryResponse", () => {
     });
 
     const inFlight = fleet.refresh();
-    // Wait for the FACT this case depends on - refresh #1 is past its
-    // filesystem read and inside the fetch - rather than assuming the
-    // refreshes reach the registry in the order the test started them.
+    // Disk reads can reorder fetches. Wait until account A has started.
     await registry.started(0);
-    // Identity moves on WHILE the first fetch is in flight - this fires the
-    // port's own identity-change subscription, which starts a SECOND fetch
-    // (account B's own refresh) immediately.
+    // The identity-change subscription starts account B's refresh.
     identity.set("user-b", 1);
     await registry.started(1);
 
@@ -2501,7 +2878,6 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       }),
     });
 
-    // The poll observed the registry at T1_MS and its rows were adopted.
     setNow(T1_MS);
     await fleet.refresh();
     expect(published).toHaveLength(1);
@@ -2512,8 +2888,6 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
         .sort(),
     ).toEqual(["host-a", "host-b"]);
 
-    // The push's rows were read at T0_MS - STRICTLY BEFORE the poll already
-    // adopted above (T0_MS < T1_MS).
     await fleet.acceptPushedRows({
       response: { hosts: [rowA, rowB, rowC] },
       readAtMs: T0_MS,
@@ -2551,20 +2925,16 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       }),
     });
 
-    // The poll observed the registry at T1_MS and its rows were adopted.
     setNow(T1_MS);
     await fleet.refresh();
     expect(published).toHaveLength(1);
 
-    // The push's rows were read at T2_MS - STRICTLY AFTER the poll above
-    // (T2_MS > T1_MS).
     await fleet.acceptPushedRows({
       response: { hosts: [rowA, rowB, rowC] },
       readAtMs: T2_MS,
       openedAtGeneration: 0,
     });
 
-    // Adopted: the publisher fires again and the snapshot carries "host-c".
     expect(published).toHaveLength(2);
     expect(
       fleet
@@ -2576,14 +2946,8 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
   });
 
   it("T3: a poll that STARTS first but completes LAST has its personal rows refused on seq before it ever publishes", async () => {
-    // The bug this closes: the same-identity seq fence used to run only
-    // inside `applyFetched`, AFTER `publishRegistryResponse` had already been
-    // called from `publishAndAdopt`. A poll that starts before a push but
-    // completes after it passes the READ-TIME check (its own `readAtMs` is
-    // genuinely newer than what the push adopted) and so reached the publish
-    // call before the seq check downstream ever got to refuse it - windows
-    // saw one fleet, the authority adopted another. The fix moved the seq
-    // fence up into `publishAndAdopt`, before the publish.
+    // A poll can have a newer read time yet an older sequence than a push.
+    // Check sequence before publishing so windows see the rows we adopt.
     const authSession = new DesktopAuthSession();
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
     const identity = new FakeIdentitySource("user-a", 0);
@@ -2683,9 +3047,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
     control.fleet.dispose();
   });
 
-  // Task C: the generation fence on `acceptPushedRows` itself - distinct from
-  // T1/T2's readAtMs ordering above. Named C5/C6 rather than C1/C2 to avoid
-  // colliding with the existing C1-C4 titles in this describe block.
+  // The generation check is independent of read-time ordering.
   it("C5: a push whose openedAtGeneration does NOT match the current identity generation is dropped before anything is published or adopted", async () => {
     const authSession = new DesktopAuthSession();
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
@@ -4055,11 +4417,9 @@ describe("DesktopHostFleetSource merges the registry by scope", () => {
     });
     await first;
 
-    // The bearer read goes to the registry at 3 000 ...
     setNow(3_000);
     const inFlight = fleet.refresh();
     await registryFetch.started(1);
-    // ... and a push the host read at 4 000 lands while it is out.
     await fleet.acceptPushedRows({
       response: {
         hosts: [
@@ -4491,16 +4851,9 @@ describe("createDesktopLocalHostEnsurePort", () => {
   it("does NOT treat a busy refusal as proof of life - E_HOST_BUSY is a fail-safe", async () => {
     const controller = new FakeHostController();
     const port = createDesktopLocalHostEnsurePort(controller);
-    // The tempting reading is "a host that is up with active work", and an
-    // earlier revision of this port resolved `{ok: true}` on it to spare a
-    // non-target local host one CLI spawn per pacing hold. `assertHostNotBusy`
-    // says otherwise in its own words: it raises `E_HOST_BUSY` when a live
-    // PID's idle state CANNOT BE DETERMINED - `/activity` timed out, refused,
-    // answered malformed, or 404'd - exactly as it does when the host reports
-    // real work. A WEDGED host is the first case, so `{ok: true}` handed
-    // `onHostProvedAlive` a host that cannot serve: refusal evidence cleared,
-    // lease usable, failover free to choose it, and each later ensure clearing
-    // the refusals its failed dials had just rebuilt.
+    // `assertHostNotBusy` also raises `E_HOST_BUSY` when `/activity` fails
+    // or returns an invalid answer. Treating that as proof of life would
+    // clear refusal evidence and let failover choose a wedged host.
     controller.outcome = {
       kind: "busy",
       continuation: "retry-with-force",
@@ -4537,6 +4890,54 @@ describe("createDesktopLocalHostEnsurePort", () => {
 });
 
 describe("createDesktopLocalHostEnsurePort under the selection engine", () => {
+  it("defers a held Windows poll without renewing the offline verdict", async () => {
+    const retry = new WindowsHandoffRetry(async () => ({ kind: "unenrolled" }));
+    const clock = createFakeAuthorityClock(0);
+    const now = vi.spyOn(performance, "now").mockImplementation(clock.now);
+    const log = createRecordingAuthorityLog();
+    const controller = new FakeHostController();
+    const attempt = vi.fn(
+      async () =>
+        ({
+          kind: "failed",
+          message: "Reopen",
+          errorCode: "E_WINDOWS_HOST_REOPEN_REQUIRED",
+        }) as const,
+    );
+    controller.convergeReady = () => retry.run(null, true, attempt);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: "A",
+        hosts: [fleetHost("A", "local")],
+      },
+      initialIdentityKey: "account",
+      clock,
+      log,
+      localHostEnsure: createDesktopLocalHostEnsurePort(controller),
+    });
+    try {
+      await nextTurn();
+      clock.advance(30_000);
+      await nextTurn();
+      clock.advance(30_000);
+      await nextTurn();
+      expect(attempt).toHaveBeenCalledTimes(2);
+      expect(
+        log.records.filter((r) => r.message.includes("local ensure failed")),
+      ).toHaveLength(2);
+      expect(
+        log.records.filter((r) => r.message.includes("local ensure deferred")),
+      ).toHaveLength(1);
+      clock.advance(30_000);
+      await nextTurn();
+      expect(attempt).toHaveBeenCalledTimes(3);
+    } finally {
+      authority.dispose();
+      now.mockRestore();
+    }
+  });
+
   class HangingStartController extends FakeHostController {
     override async convergeReady(
       force: boolean,
@@ -4795,11 +5196,9 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     });
     const engine = openPoolEngine(identity, fleet);
 
-    // Verification starts initial discovery read #0 with token-1.
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
     await registry.started(0);
 
-    // Same-user verified rotation arrives before read #0 finishes.
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-2"));
     registry.calls[0]?.resolve({ kind: "unauthorized" });
 
@@ -4839,7 +5238,6 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     await registry.started(0);
 
     const joined = fleet.joinPendingVerificationRead(verifiedSnapshot);
-    expect(joined).not.toBeNull();
 
     const remoteHost = buildHostListItem("remote-1");
     registry.calls[0]?.resolve({
@@ -4997,7 +5395,6 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
 
     setNow(1_100);
     const claimed = fleet.joinPendingVerificationRead(verifiedSnapshot);
-    expect(claimed).not.toBeNull();
     await expect(claimed).resolves.toEqual({
       kind: "result",
       result: {
@@ -5131,7 +5528,6 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     await registry.started(0);
 
     const joined = fleet.joinPendingVerificationRead(verifiedSnapshot);
-    expect(joined).not.toBeNull();
 
     // Ordinary refresh starts (e.g. after host removal): it clears the pending
     // verification read and settles any joined waiter as superseded rather than

@@ -30,8 +30,7 @@ export const draftHeadSchemaVersionSchema = lazySchema(() =>
  * Reader acceptance is the SAME pin as the writer. A 1.0 decoder must not
  * admit a 1.1 head: every level is a plain `z.object`, so an any-minor
  * reader would strip unknown fields, seed, and re-publish without them
- * (silent persisted-data loss on the claim path). Fail closed. Residual
- * capture can arrive with a real 1.1; do not build it speculatively.
+ * (silent persisted-data loss on the claim path). Fail closed.
  */
 export const draftHeadReaderVersionSchema = draftHeadSchemaVersionSchema;
 

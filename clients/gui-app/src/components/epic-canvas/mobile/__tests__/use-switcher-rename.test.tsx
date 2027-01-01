@@ -1,19 +1,7 @@
 /**
- * Viewport-parity acceptance criterion for Phase 1.1: the narrow-viewport
- * rename path never had a local update at all before the optimistic overlay,
- * so this pins that `useSwitcherRename` now stamps + retires it exactly like
- * the desktop tab-strip rename does.
- *
- * Mocks ONLY the network layer (the chat and artifact rename mutation hooks,
- * the raw terminal rename mutation, and the session host client);
- * `useOpenEpicHandle`
- * is backed by a REAL `createOpenEpicStore` session so `beginRenameMutation` /
- * `retirePendingMutation` run for real against a served lane task.
- *
- * Call sites use `void mutateAsync(vars).then(landed, failed)`, and
- * `retirePendingMutation` takes a required `outcome` argument. Mocks below
- * expose `mutateAsync` returning a controllable Promise instead of a
- * synchronous `mutate`.
+ * Use a real session for mobile chat and artifact rename overlays.
+ * Control when the RPC settles to check the pending title first and
+ * then distinguish a landed rename from a failed one.
  */
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,11 +48,8 @@ const mocks = vi.hoisted(() => ({
    * client follows the caller-supplied hostId, not the ambient session. */
   recordMutationClientCalls: [] as { readonly hostId: string | null }[],
   settleAs: "success",
-  /**
-   * One settle function per `mutateAsync` call, in call order - a queue
-   * rather than a single slot, so a test firing two consecutive renames can
-   * settle each independently and assert BOTH stamps retire.
-   */
+  // Queue settlements so tests can inspect the pending overlay before
+  // resolving or rejecting each asynchronous rename independently.
   pendingSettles: [] as (() => void)[],
 }));
 
@@ -157,14 +142,7 @@ const OTHER_HOST_ID = "host-2";
 const SPEC_ID = "spec-1";
 const CHAT_ID = "chat-1";
 
-/**
- * A real `HostRequester` wired to an in-memory `MockHostMessenger`, in place
- * of the `mutateAsync` control the retired `use-epic-node-mutations` mock
- * used to hand tests. `epic.renameArtifact` is the one handler these suites
- * drive - `pendingSettles` and `artifactCalls` are the SAME hoisted queues
- * the chat mock still pushes into, so a test that mixes tile types
- * sees one call-order queue regardless of which path produced each entry.
- */
+// Artifact and chat renames share pendingSettles to preserve call order.
 function buildCommandRequester(): HostRequester<HostRpcRegistry> {
   const entry: HostDirectoryEntry = {
     hostId: HOST_ID,
@@ -183,7 +161,7 @@ function buildCommandRequester(): HostRequester<HostRpcRegistry> {
       return new Promise((resolve, reject) => {
         mocks.pendingSettles.push(() => {
           if (mocks.settleAs === "success") {
-            resolve({ updated: true });
+            resolve({ updated: true, committedSeq: null });
           } else {
             reject(new Error("mock mutation failure"));
           }
@@ -429,11 +407,6 @@ describe("useSwitcherRename", () => {
     mocks.handle.current = handle;
     renderHook(() => useSwitcherRename(EPIC_ID, HOST_ID));
 
-    // `useEpicSessionHostClient` (mocked to `null` for this whole suite) is
-    // no longer what `useTerminalRenameFor` is built from - the hook must
-    // resolve through `useEpicRecordMutationClient()({hostId})` instead, so
-    // the caller-supplied host is what decides the client even though the
-    // ambient session client stays null throughout this file.
     expect(mocks.recordMutationClientCalls).toEqual([{ hostId: HOST_ID }]);
   });
 

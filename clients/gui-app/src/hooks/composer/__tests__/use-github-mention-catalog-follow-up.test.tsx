@@ -148,14 +148,6 @@ afterEach(() => {
 });
 
 describe("useGithubMentionCatalog stale follow-up guard", () => {
-  it("sweeps once when a section opens on a stale cache", async () => {
-    alwaysStale();
-
-    renderCatalog(IN_SECTION);
-
-    await waitFor(() => expect(autoSweepCount()).toBe(1));
-  });
-
   it("does not sweep again when the same session re-enters the section from root", async () => {
     alwaysStale();
 

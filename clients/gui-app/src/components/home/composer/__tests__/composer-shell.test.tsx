@@ -7,6 +7,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import {
   cleanup,
   fireEvent,
@@ -56,9 +57,7 @@ afterEach(() => {
   }
 });
 
-// The layout signal, faked per test. Real module spread back in so everything
-// else it exports keeps working. Mirrors the mocking approach used in
-// chat-tile-lower-surfaces-agent-stop-host-routing.test.tsx.
+// Use the real exports except for the per-test viewport signal.
 const viewportMock = vi.hoisted(() => ({ phone: false }));
 vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/hooks/ui/use-mobile-viewport")>()),
@@ -348,7 +347,6 @@ describe("ComposerShell phone expansion", () => {
     fireEvent.click(button);
     expect(expansion.onExpandedChange).toHaveBeenCalledWith(false);
 
-    // The owner collapses; the button is the same element, still focused.
     view.rerender(shellWith(makeExpansion(false), FITTING_EDITOR));
     expect(screen.getByRole("button", { name: "Expand composer" })).toBe(
       button,
@@ -378,8 +376,7 @@ describe("ComposerShell phone expansion", () => {
     renderShellWithEditor(expansion, FITTING_EDITOR);
     const zone = grabberOrThrow();
 
-    // 30px was enough to open before; a scroll of the chat starting on the
-    // card's edge travels that far.
+    // A chat scroll starting at the card edge can travel 30px.
     pull(zone, 100, 70);
     expect(expansion.onExpandedChange).toHaveBeenCalledTimes(1);
     expect(expansion.onExpandedChange).toHaveBeenCalledWith(true);
@@ -415,7 +412,6 @@ describe("ComposerShell phone expansion", () => {
     pull(zone, 100, 130);
     pull(zone, 100, 60);
 
-    // The second pull moved nothing: the top still rests on the card's place.
     expect(
       zone.parentElement?.style.getPropertyValue("--composer-sheet-top"),
     ).toBe("0px");
@@ -620,7 +616,6 @@ describe("ComposerShell focus layout", () => {
 
       fireEvent.pointerDown(zone, { clientY: 100, pointerId: 1 });
       fireEvent.pointerMove(zone, { clientY: 40, pointerId: 1 });
-      // What follows the finger is the card, as from the edge's zone.
       expect(shell().hasAttribute("data-composer-pulling")).toBe(true);
       // The sheet took the row, and the zone with it; the sheet holds the
       // pointer, so the release reaches it.
@@ -641,7 +636,6 @@ describe("ComposerShell focus layout", () => {
   });
 
   it("keeps a sheet pulled open as the sheet, with the full toolbar", () => {
-    // Only a phone draws the sheet.
     viewportMock.phone = true;
     renderUnder(true, true);
     expect(shell().hasAttribute("data-composer-expanded")).toBe(true);
@@ -692,6 +686,18 @@ describe("ComposerShell browser keyboard", () => {
     expect(slotOf()).toBeNull();
     expect(clientHeightReads).not.toHaveBeenCalled();
     expect(listen).not.toHaveBeenCalled();
+  });
+
+  it("leaves the slot to the shell on the website, which already subtracts the keyboard", () => {
+    viewportMock.phone = true;
+    installKeyboardOverBrowser();
+    setWebApp(true);
+    try {
+      renderShellWithEditor(makeExpansion(true), FITTING_EDITOR);
+      expect(slotOf()?.style.bottom).toBe("");
+    } finally {
+      setWebApp(false);
+    }
   });
 
   it("lifts the open sheet's slot by the cover a browser keyboard measures", () => {

@@ -26,6 +26,7 @@ import type { ConfigurationWriteIssue } from "./configuration-write-issue";
 import { useConfigurationIsPersonal } from "./configuration-source";
 import {
   connectorApprovalEnded,
+  needsSentryFileApproval,
   connectorWebhookStopped,
   type ConnectorApprovalWait,
 } from "./connector-approval";
@@ -78,6 +79,7 @@ import {
   type ToolListQuery,
 } from "./connector-reach";
 import { McpToolReads } from "./connector-tool-reads";
+import { useConnectorFailurePrefix } from "./use-connector-failure-prefix";
 import { ConnectorToolsPanel } from "./connector-tools-panel";
 import { ConnectorHostsMenu } from "./hosts-differ-menu";
 import type {
@@ -315,7 +317,7 @@ function SettledService(props: SettledRowProps): ReactNode {
       toolsServer={null}
       rowBusy={false}
       turnOn={null}
-      pending={page.disconnectingKey === listing.key}
+      disconnecting={page.disconnectingKey === listing.key}
       items={
         page.canEdit &&
         service !== undefined &&
@@ -433,10 +435,13 @@ function SettledServer(
   };
   const { switching, shown, toolsServer, setServerEnabled } =
     useServerSwitch(writes);
-  const { removing, removeServer } = useServerRemoval(writes);
+  const {
+    removing,
+    disconnecting: removingConnection,
+    removeServer,
+  } = useServerRemoval(writes);
   const savingTools = useSavingConnectorTools(toolsServer);
-  const rowBusy =
-    switching || removing || page.disconnectingKey === listing.key;
+
   const effectiveServer = serverWithEnabled(toolsServer, shown);
   const effectiveListing = listingWithEnabled(listing, effectiveServer);
   /** The question a press opened, and the "⋯" it came from. */
@@ -445,6 +450,10 @@ function SettledServer(
     readonly bots: readonly ConnectorUsageBot[] | null;
     readonly opener: HTMLElement;
   } | null>(null);
+  // The question can close before the server list finishes refreshing.
+  const disconnecting =
+    removingConnection || page.disconnectingKey === listing.key;
+  const rowBusy = switching || removing || disconnecting;
   const can = serverAbilities(
     effectiveListing,
     serverActionOffered(effectiveListing),
@@ -499,7 +508,7 @@ function SettledServer(
               }
             : null
         }
-        pending={rowBusy}
+        disconnecting={disconnecting}
         items={items}
       />
       {removal !== null ? (
@@ -635,7 +644,7 @@ interface RowParts extends SettledRowProps {
   readonly rowBusy: boolean;
   readonly turnOn: TurnOn | null;
   readonly items: readonly ConnectorMenuItem[];
-  readonly pending: boolean;
+  readonly disconnecting: boolean;
 }
 
 function SettledRow(props: RowParts): ReactNode {
@@ -791,6 +800,7 @@ function RowFrame(
           <Standing
             listing={listing}
             page={page}
+            disconnecting={props.disconnecting}
             refusal={webhook.refusal}
             usedBy={open === "bots" ? null : usedBy}
           />
@@ -805,7 +815,7 @@ function RowFrame(
               />
             )}
             <ConnectorBotsButton
-              usedBy={usedBy}
+              usedBy={props.disconnecting ? listedBots(usedBy) : usedBy}
               expanded={open === "bots"}
               onToggle={() => setOpen(open === "bots" ? null : "bots")}
             />
@@ -842,6 +852,7 @@ function RowFrame(
               held={held}
             />
             <ConnectButton
+              disconnecting={props.disconnecting}
               listing={listing}
               page={page}
               held={held}
@@ -860,7 +871,11 @@ function RowFrame(
               listing={listing}
               page={page}
               items={items}
-              pending={props.pending || slackBots?.wait?.pending === true}
+              pending={
+                props.rowBusy ||
+                props.disconnecting ||
+                slackBots?.wait?.pending === true
+              }
               held={menuHeld(page, webhook.switching)}
             />
           </>
@@ -957,13 +972,21 @@ function slackMenu({ wait }: SlackRowBots): readonly ConnectorMenuItem[] {
   ];
 }
 
+interface StandingProps extends ListingProps {
+  readonly disconnecting: boolean;
+  /** What Switch on was just refused for. */
+  readonly refusal: ConnectorFailureLine | null;
+  readonly usedBy: ConnectorBots | null;
+}
+
 /** What the row says of its connection, as the reads stand. */
 function rowLine(
-  { listing, page }: ListingProps,
+  { listing, page, disconnecting, refusal, usedBy }: StandingProps,
   personal: boolean,
   slack: SlackStanding,
-  usedBy: ConnectorBots | null,
 ): StandingLine | null {
+  if (disconnecting) return { tone: "waiting", line: "Disconnecting" };
+  if (refusal !== null) return { tone: "failed", line: refusal.line };
   const need = shownNeed(listing);
   if (need !== null) return linearStandingLine(need, personal);
   if (listing.jiraWait !== null)
@@ -1020,6 +1043,7 @@ function ReadStanding(props: {
   readonly children: (standing: StandingLine) => ReactNode;
 }): ReactNode {
   const { server, providers, lists, standing, children } = props;
+  const prefix = useConnectorFailurePrefix();
   const retried = useProvidersAskedAgain(server.item?.key);
   const reads = lists.map((list, at) => ({
     list,
@@ -1027,35 +1051,34 @@ function ReadStanding(props: {
       retried.includes(providers[at]) ||
       (providers[at] === "antigravity" && list.isFetching),
   }));
-  return children(reachedLine(serverReach(server, reads), standing));
+  return children(reachedLine(serverReach(server, reads), standing, prefix));
 }
 
-function reachedLine(reach: ServerReach, standing: StandingLine): StandingLine {
+function reachedLine(
+  reach: ServerReach,
+  standing: StandingLine,
+  prefix: string,
+): StandingLine {
   switch (reach.kind) {
     case "connected":
       return { tone: "done", line: COPY.connected(standing.line) };
     case "failed":
-      return { tone: "failed", line: `${reach.reason} · ${standing.line}` };
+      return {
+        tone: "failed",
+        line: `${prefix}${reach.reason} · ${standing.line}`,
+      };
     case "unknown":
       return standing;
   }
 }
 
-function Standing(
-  props: ListingProps & {
-    /** What Switch on was just refused for, which says more than the standing. */
-    readonly refusal: ConnectorFailureLine | null;
-    readonly usedBy: ConnectorBots | null;
-  },
-): ReactNode {
-  const { listing, page, refusal } = props;
+function Standing(props: StandingProps): ReactNode {
+  const { listing, page } = props;
   const { name, catalogueId } = listing;
   const personal = useConfigurationIsPersonal();
   const slack = slackStanding(listing, page.slack);
-  const standing =
-    refusal === null
-      ? rowLine(props, personal, slack, props.usedBy)
-      : ({ tone: "failed", line: refusal.line } as const);
+  const standing = rowLine(props, personal, slack);
+  const files = needsSentryFileApproval(listing.service);
   const ended = slack.connectAgain || connectorApprovalEnded(listing.service);
   return (
     <>
@@ -1068,14 +1091,16 @@ function Standing(
           )}
         </ReachedStanding>
       )}
-      {standing !== null && ended ? (
+      {standing !== null && (ended || files) ? (
         <ConnectorLine tone="waiting">
-          {COPY.approvalEnded(connectorShortName(catalogueId, name))}
+          {files
+            ? "Reconnect to let bots open files attached to events and feedback."
+            : COPY.approvalEnded(connectorShortName(catalogueId, name))}
         </ConnectorLine>
       ) : null}
       {slack.leftBehind.length === 0 ? null : (
         <ConnectorLine tone="plain">
-          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove them in Slack.`}
+          {`Still in Slack: ${slack.leftBehind.join(", ")}. Remove ${slack.leftBehind.length === 1 ? "it" : "them"} in Slack.`}
         </ConnectorLine>
       )}
     </>
@@ -1261,13 +1286,14 @@ function TurnOnButton(props: {
   );
 }
 
-/** Whether a press can finish the connection, repair it, or sign in to it. */
-function offersConnect(listing: ConnectorListing): boolean {
+/** A refresh can show a signed-out server before Disconnect finishes. */
+function offersConnect(
+  listing: ConnectorListing,
+  disconnecting: boolean,
+): boolean {
+  if (disconnecting) return false;
   const { standing } = listing;
   return (
-    standing === "unfinished" ||
-    standing === "lost" ||
-    standing === "ended" ||
     standing === "absent" ||
     (standing === "signed-out" && serverActionOffered(listing))
   );
@@ -1330,6 +1356,7 @@ function ConnectButton(
   props: ListingProps & {
     readonly variant: "default" | "outline";
     readonly held: boolean;
+    readonly disconnecting: boolean;
     /** Slack's wait for its admins, where this person may end it. */
     readonly wait: SlackRowBots["wait"];
   },
@@ -1347,13 +1374,18 @@ function ConnectButton(
   const live =
     service !== undefined &&
     standing !== "unsure" &&
-    (slack.connectAgain || connectorApprovalEnded(service));
+    (slack.connectAgain ||
+      connectorApprovalEnded(service) ||
+      needsSentryFileApproval(service));
   const shared = onlySharedTeams(page.teams, listing);
-  // Only a Linear admin can give what is missing.
-  if (need?.kind === "admin" || (!live && !shared && !offersConnect(listing)))
-    return null;
   const reconnects =
     ["unfinished", "lost", "ended"].includes(standing) || live || shared;
+  // Only a Linear admin can give what is missing.
+  if (
+    need?.kind === "admin" ||
+    (!reconnects && !offersConnect(listing, props.disconnecting))
+  )
+    return null;
   return (
     <Button
       type="button"

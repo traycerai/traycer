@@ -88,7 +88,6 @@ export function TelegramTile(
   );
 }
 
-/** Telegram's row: how many bots are there, or the one on its way. */
 export function TelegramListRow(props: TelegramEntryProps): ReactNode {
   const { telegram } = props;
   const { setup } = telegram;
@@ -148,7 +147,6 @@ function TelegramConnectedRow(props: TelegramEntryProps): ReactNode {
   );
 }
 
-/** The bots in Telegram that this person may change. */
 function TelegramBots(props: TelegramEntryProps): ReactNode {
   const { environmentId, telegram } = props;
   const activity = useTelegramActivityQuery(
@@ -346,7 +344,6 @@ function editableBots(
   };
 }
 
-/** One bot on its way into Telegram. */
 function TelegramSetupRow(props: {
   readonly setup: TelegramSetupBot;
   readonly begin: () => boolean;

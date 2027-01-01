@@ -6,7 +6,7 @@ import { boxOf, fixture, nextFrames, type Point } from "./support/fixtures.ts";
 // after it got focus, because a browser can put the cursor somewhere else on
 // focus. By then that check is overdue. It must not undo what the person has
 // just done, and it must still bring the cursor back when the browser misplaced
-// it. `prosemirror-view` does both from 1.42.9 on, and our patch of 1.42.3 takes
+// it. `prosemirror-view` does both from 1.42.9 on, and our patch of 1.42.6 takes
 // that over.
 // jsdom cannot decide it: the browser moves the cursor, and it orders input,
 // timers and `selectionchange`.

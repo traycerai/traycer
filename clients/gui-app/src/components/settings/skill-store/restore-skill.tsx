@@ -113,7 +113,6 @@ function RestoreAction(props: {
     const node = button.current;
     return () => {
       if (node !== document.activeElement) return;
-      // The first button of the row or the window it stood in.
       node
         ?.closest("li, [role=dialog]")
         ?.querySelector<HTMLElement>("button")

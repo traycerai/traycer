@@ -2,11 +2,8 @@
  * What the worker entry does once the bootstrap has landed: build the
  * composition root and install it.
  *
- * Separate from `epic-runtime-worker-entry.ts` for the reason that module's
- * header gives - an entry runs on import and cannot be exercised by any suite
- * in this package - and separate from `epic-runtime-worker-host.ts` because
- * the host is the BRIDGE and this is the RUNTIME. The host answers frames with
- * or without a core; this is what gives it one.
+ * The entry runs on import, so keep installation testable separately.
+ * The host handles bridge frames even before a core is installed.
  *
  * Every live read is a function, never a captured value. The manifest and the
  * signed-in user are main-thread facts that arrive as pushes, so a composition
@@ -231,13 +228,8 @@ export function epicRuntimeCorePortSourceOf(
 /**
  * @param buildFactories How to construct the four typed stream clients.
  *
- * EXPLICIT, and this is the seam `epic-runtime-composition.ts` already
- * documents: "The factories are an option rather than something this module
- * derives, and that is one seam with two users rather than a testing
- * convenience: the production bootstrap passes the proxy-built ones, and a
- * caller that supplies its own stream (the provider's override seam, and
- * `store.test.ts`'s fake) passes those." The composition took them all along;
- * this root simply did not pass through what its callee already accepted.
+ * Production builds factories over the proxy. In-process tests supply
+ * their own factories through the same parameter.
  *
  * A PARAMETER rather than a module-scoped override slot, deliberately: this
  * module is on the worker entry's value graph, where a module-scoped `let` is
@@ -274,32 +266,29 @@ export function installEpicRuntimeCore(
       writeCommandSender: {
         // The BOOTSTRAP's host id, which this session is bound to for life.
         //
-        // This returned `null` unconditionally, under the comment "`null` is
-        // the honest answer, and the send below is what actually fails or
-        // succeeds." The second half was false, and it is the whole defect:
-        // `epic-replica-runtime.ts`'s send gate reads this value and throws
-        // `EpicWriteCommandTransportUnavailableError` when it is null BEFORE
-        // reaching `send`, so "the send below" was unreachable and every write
-        // command a worker-hosted runtime enqueued - rename, delete, reparent,
-        // epic title - sat in `queued` forever.
-        //
-        // Worth naming as a shape rather than a one-off: the comment reasoned
-        // correctly about its OWN module (the worker genuinely did not know the
-        // host) and was wrong about the consequence, because the code that
-        // decides lives one layer up. A claim about what happens NEXT cannot be
-        // verified from inside the module that makes it.
+        // A null id makes the replica throw
+        // `EpicWriteCommandTransportUnavailableError` before `send`,
+        // leaving write commands queued.
         currentHostId: () => facts.hostId,
-        async send(commandId, intent, attempt, fieldValues) {
+        async send(
+          commandId,
+          intent,
+          attempt,
+          { fieldValues, deleteViewId, onDeleteExpiry },
+        ) {
           const outcome = await host.main.call("main/write-command", {
             commandId,
             intent,
             attempt,
             fieldValues,
+            ...(deleteViewId === undefined ? {} : { deleteViewId }),
           });
           // Re-thrown as the classifier's own union, never as a reconstructed
           // `Error`: an `Error` does not survive structured clone, so main
           // classifies and this side's `classifyFailure` unwraps.
           if (!outcome.ok) {
+            if (outcome.deleteExpiry !== undefined)
+              onDeleteExpiry(outcome.deleteExpiry);
             throw new RelayedWriteCommandFailureError(
               outcome.failure,
               outcome.mayHaveRun === true,

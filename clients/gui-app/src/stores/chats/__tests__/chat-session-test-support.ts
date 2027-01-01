@@ -8,10 +8,12 @@ import type {
   PendingReturn,
 } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { ChatStreamCallbacks } from "@traycer-clients/shared/host-transport/chat-stream-client";
+import { runningActiveTurn } from "./held-records-host-fixture";
 import type { Chat } from "@traycer/protocol/persistence/epic/schemas";
 import {
   createChatSessionStore,
   type ChatSessionStoreHandle,
+  type ChatStreamClientFactory,
 } from "@/stores/chats/chat-session-store";
 import { IMMEDIATE_STREAM_FLUSH_COORDINATOR } from "@/stores/chats/stream-flush-coordinator";
 import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-store-test-environment";
@@ -49,10 +51,7 @@ export interface ChatSessionTestTurnState {
 export function createLegacyChatSessionHarness(
   identity: ChatSessionTestIdentity,
 ): LegacyChatSessionHarness {
-  const sent: ChatSubscribeClientFrame[] = [];
-  let closeCount = 0;
-  let supportsSendCheck = false;
-  let callbacks: ChatStreamCallbacks | null = null;
+  const { streamClientFactory, ...chat } = createLegacyChatStream();
   const handle = createChatSessionStore({
     environment: CHAT_STORE_TEST_ENVIRONMENT,
     hostId: identity.hostId,
@@ -63,27 +62,40 @@ export function createLegacyChatSessionHarness(
     onProviderAuthError: null,
     wakeTransport: null,
     streamFlushCoordinator: IMMEDIATE_STREAM_FLUSH_COORDINATOR,
-    streamClientFactory: (_epicId, _chatId, nextCallbacks) => {
-      callbacks = nextCallbacks;
-      return {
-        sendAction: (frame) => {
-          sent.push(frame);
-        },
-        sameTurnSteeringProtocolSupported: () => true,
-        draftBlobBridgeSupported: () => false,
-        accessPublicationProtocolSupported: () => true,
-        sendCheckProtocolSupported: () => supportsSendCheck,
-        requestTranscriptRange: () => undefined,
-        requestResnapshot: () => undefined,
-        heldRecordsLine: () => null,
-        close: () => {
-          closeCount += 1;
-        },
-      };
-    },
+    streamClientFactory,
   });
+  return { handle, ...chat };
+}
+
+export function createLegacyChatStream() {
+  const sent: ChatSubscribeClientFrame[] = [];
+  let closeCount = 0;
+  let supportsSendCheck = false;
+  let callbacks: ChatStreamCallbacks | null = null;
+  const streamClientFactory: ChatStreamClientFactory = (
+    _epicId,
+    _chatId,
+    nextCallbacks,
+  ) => {
+    callbacks = nextCallbacks;
+    return {
+      sendAction: (frame) => {
+        sent.push(frame);
+      },
+      sameTurnSteeringProtocolSupported: () => true,
+      draftBlobBridgeSupported: () => false,
+      accessPublicationProtocolSupported: () => true,
+      sendCheckProtocolSupported: () => supportsSendCheck,
+      requestTranscriptRange: () => undefined,
+      requestResnapshot: () => undefined,
+      heldRecordsLine: () => null,
+      close: () => {
+        closeCount += 1;
+      },
+    };
+  };
   return {
-    handle,
+    streamClientFactory,
     sent,
     closeCount: () => closeCount,
     enableSendCheck: () => {
@@ -154,6 +166,27 @@ export function emitLegacySnapshot(
       portForwards: [],
       pendingFallback: state.pendingFallback,
       pendingReturn: state.pendingReturn,
+    },
+  });
+}
+
+export function emitOpeningTurn(
+  callbacks: ChatStreamCallbacks,
+  identity: ChatSessionTestIdentity,
+  userMessageId: string,
+  turnId: string,
+): void {
+  callbacks.onTurnStateChanged({
+    kind: "turnStateChanged",
+    hasBinaryPayload: false,
+    chatId: identity.chatId,
+    epicId: identity.epicId,
+    runStatus: "running",
+    activeTurn: {
+      ...runningActiveTurn(),
+      status: "starting",
+      turnId,
+      userMessageId,
     },
   });
 }

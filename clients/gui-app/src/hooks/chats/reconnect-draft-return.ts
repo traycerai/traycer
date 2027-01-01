@@ -20,6 +20,7 @@ import {
   useLandingDraftRetirements,
   useLandingSendStamps,
 } from "@/lib/persist/landing-sends-port";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { subscribeDraftsClear } from "@/lib/persist/preference-storage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -166,6 +167,7 @@ export function parkReconnectDraft(
       content: input.content,
       browserAnnotations: waiting.browserAnnotations,
       settings: input.settings,
+      accountContext: readMessageAccount(input.settings, hostId),
       worktreeIntent: null,
       deliveryPolicy: input.deliveryPolicy,
     })
@@ -358,39 +360,37 @@ export function editReconnectDraft(
       reason: null,
     };
     let committed = false;
-    return (
-      session
-        .getState()
-        .recoverUnsentMessage(row.messageId, {
-          kind: "edit",
-          waiting: { message, current: stillWaiting },
-          prepareRestore: () =>
-            !stillWaiting()
-              ? null
-              : async (claim, current) => {
-                  await restoreBrowserComposerDraft(
-                    address,
-                    (content) =>
-                      waitingContent([send.input.restore], content, null),
-                    claim,
-                    {
-                      current: () => stillWaiting() && current(),
-                      unsent: message,
-                      onCommitted: () => {
-                        committed = true;
-                      },
+    return session
+      .getState()
+      .recoverUnsentMessage(row.messageId, {
+        kind: "edit",
+        waiting: { message, current: stillWaiting },
+        prepareRestore: () =>
+          !stillWaiting()
+            ? null
+            : async (claim, current) => {
+                await restoreBrowserComposerDraft(
+                  address,
+                  (content) =>
+                    waitingContent([send.input.restore], content, null),
+                  claim,
+                  {
+                    current: () => stillWaiting() && current(),
+                    unsent: message,
+                    onCommitted: () => {
+                      committed = true;
                     },
-                  );
-                  return committed;
-                },
-        })
-        // A receipt survives a lost publication or a failed row deletion.
-        // A provisional marker alone cannot release the next waiting send.
-        .then(
-          () => committed,
-          () => committed,
-        )
-    );
+                  },
+                );
+                return committed;
+              },
+      })
+      // A receipt survives a lost publication or a failed row deletion.
+      // A provisional marker alone cannot release the next waiting send.
+      .then(
+        () => committed,
+        () => committed,
+      );
   }
   return restoreWaiting({
     source: "edit",

@@ -21,6 +21,7 @@ import {
   importedSkill,
 } from "./skill-repository-import-test-support";
 import {
+  binOf,
   SkillStoreShell,
   findListRow,
   findNotice,
@@ -224,6 +225,40 @@ describe("editing a skill's text on the page", () => {
 
     await findNotice("Saved");
     expect(shell.writes()).toMatchObject([{ kind: "edit", base: "notes-v1" }]);
+  });
+
+  it("asks about unsaved text before asking to delete the skill", async () => {
+    const shell = shellOfNotes();
+    const user = userEvent.setup();
+    const dialog = await openNotes(shell, user);
+    await typeInto(user, dialog, "notes.md", "Date them.");
+
+    const pressDelete = async () => {
+      await user.click(binOf(dialog, "notes"));
+      expect(
+        screen.queryByRole("dialog", { name: "Delete notes?" }),
+      ).toBeNull();
+      return screen.getByRole("dialog", { name: "Discard unsaved changes?" });
+    };
+    const discard = await pressDelete();
+    await user.click(within(discard).getByRole("button", { name: "Cancel" }));
+    expect(textOf(dialog, "notes.md").value).toContain("Date them.");
+    expect(shell.writes()).toEqual([]);
+
+    const again = await pressDelete();
+    await user.click(
+      within(again).getByRole("button", { name: "Discard changes" }),
+    );
+    const question = await screen.findByRole("dialog", {
+      name: "Delete notes?",
+    });
+    expect(shell.writes()).toEqual([]);
+    await user.click(within(question).getByRole("button", { name: "Cancel" }));
+    await user.click(
+      await within(dialog).findByRole("button", { name: "Edit" }),
+    );
+    expect(textOf(dialog, "notes.md").value).toBe(FILES["notes.md"]);
+    expect(shell.writes()).toEqual([]);
   });
 
   it("keeps what was typed through History and another file, and asks before closing it away", async () => {

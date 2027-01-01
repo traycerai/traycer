@@ -217,7 +217,7 @@ export function formatBotAttribution(bots: ReadonlyArray<SetupBotRef>): string {
 function serverConfiguredAndConnected(
   server: ConfigurationConnectorServer,
 ): boolean {
-  if (server.item === null) return false;
+  if (server.omittedFromComputers || server.item === null) return false;
   if (server.authType === "OAUTH" && !server.oauthConnected) return false;
   return true;
 }

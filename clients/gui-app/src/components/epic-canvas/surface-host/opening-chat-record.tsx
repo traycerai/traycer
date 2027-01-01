@@ -1,3 +1,23 @@
+import { OpeningStopContext } from "@/components/chat/opening-stop-context";
+import { ConfirmTurnStop } from "@/components/chat/confirm-turn-stop";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
+import {
+  getChatSessionRegistry,
+  useExistingChatSessionHandle,
+} from "@/lib/registries/chat-session-registry";
+import {
+  openingStopFor,
+  matchesOpeningSeed,
+  selectOpeningHandoff,
+  localOpeningSeed,
+  stopOpening,
+  useInitialChatHandoffStore,
+} from "@/stores/epics/initial-chat-handoff-store";
+import {
+  accessRefusesSend,
+  connectionChatAccessVerdict,
+} from "@/stores/chats/chat-session-store";
+import type { OpeningTarget } from "@/stores/chats/opening-stop";
 /**
  * A hosted chat record drawn before its task opens: a new task's first chat,
  * whose slot publishes geometry while the task's session handle is still on
@@ -11,6 +31,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -28,7 +49,6 @@ import {
 import {
   OpeningBotContext,
   useCourierChatSkin,
-  useIsCourierChat,
 } from "@/components/courier/use-courier-chat";
 import {
   openingPreviews,
@@ -104,6 +124,85 @@ export function OpeningChatRecordDock(
   );
 }
 
+function localTarget(chat: OpeningChat): OpeningTarget | null {
+  if (!chat.userId) return null;
+  const row = localOpeningSeed(useInitialChatHandoffStore.getState(), chat);
+  if (
+    !row?.messageId ||
+    !row.clientActionId ||
+    row.chatId !== chat.chatId ||
+    row.hostId !== chat.hostId
+  )
+    return null;
+  return {
+    ...chat,
+    ...(row.opensNewTask ? {} : { sentDraftId: row.key }),
+    userId: chat.userId,
+    messageId: row.messageId,
+    clientActionId: row.clientActionId,
+  };
+}
+
+const subscribeToNothing = () => () => undefined;
+
+function currentTarget(target: OpeningTarget): boolean {
+  if (useAuthStore.getState().profile?.userId !== target.userId) return false;
+  const state = useInitialChatHandoffStore.getState();
+  const row = selectOpeningHandoff(state, target);
+  if (row && !matchesOpeningSeed(target, row)) return false;
+  const handle = getChatSessionRegistry().peek(
+    target.epicId,
+    target.chatId,
+    target.hostId,
+  );
+  if (!handle) return row !== null;
+  if (handle.userId !== target.userId || handle.servingHostId !== target.hostId)
+    return false;
+  const live = handle.store.getState();
+  const verdict = connectionChatAccessVerdict(live);
+  if (
+    accessRefusesSend(verdict) ||
+    (verdict.kind === "allowed" && live.access?.canAct === false)
+  )
+    return false;
+  if (live.activeTurn)
+    return live.activeTurn.userMessageId === target.messageId;
+  const delivery = live.messageDelivery;
+  if (delivery?.messageId === target.messageId)
+    return (
+      delivery.state.phase === "pending" || delivery.state.phase === "preparing"
+    );
+  return row !== null;
+}
+
+function sameTarget(
+  target: OpeningTarget | null,
+  pressed: OpeningTarget,
+): boolean {
+  return (
+    target !== null &&
+    target.sentDraftId === pressed.sentDraftId &&
+    target.clientActionId === pressed.clientActionId &&
+    target.messageId === pressed.messageId &&
+    target.userId === pressed.userId &&
+    target.epicId === pressed.epicId &&
+    target.hostId === pressed.hostId &&
+    target.chatId === pressed.chatId
+  );
+}
+
+function presentsSender(props: OpeningChatRecordDockProps): boolean {
+  const {
+    environment,
+    opening: { chat, tile },
+  } = props;
+  return (
+    props.presented &&
+    namesOpeningTile(environment, tile) &&
+    (!environment || environment.identity.hostId === chat.hostId)
+  );
+}
+
 function OpeningChatDockOwner(
   props: OpeningChatRecordDockProps & {
     readonly initial: ChatTileOpening | null;
@@ -112,9 +211,55 @@ function OpeningChatDockOwner(
   const { opening, environment, focused, initial } = props;
   const { chat, tile } = opening;
   const settings = initial?.settings ?? null;
-  // A bot's working line stands on the box, and the queue's frame on it
-  // where the chat's queue lists the follow-ups (`OpeningChatTranscript`).
-  const lineDrawn = useIsCourierChat(chat.chatId);
+  const phone = useIsMobileViewport();
+  const owner = useAuthStore((state) => state.profile?.userId === chat.userId);
+  const heldStop = useInitialChatHandoffStore((state) =>
+    openingStopFor(state, chat),
+  );
+  const [confirmation, confirm] = useState<OpeningTarget | null>(null);
+  const handle = useExistingChatSessionHandle(
+    chat.epicId,
+    chat.chatId,
+    chat.hostId,
+  );
+  const [target] = useState(() => localTarget(chat));
+  const establishing = environment?.presentation.establishing === true;
+  const available =
+    owner &&
+    presentsSender(props) &&
+    (!environment?.presentation.readOnly || establishing);
+  const eligible = useSyncExternalStore(
+    handle?.store.subscribe ?? subscribeToNothing,
+    () =>
+      available &&
+      target !== null &&
+      chat.chatId === target.chatId &&
+      chat.hostId === target.hostId &&
+      chat.epicId === target.epicId &&
+      currentTarget(target),
+    () => false,
+  );
+  const stopping = heldStop !== undefined;
+  const queueWhileStopping =
+    eligible && heldStop !== undefined && sameTarget(target, heldStop.target);
+  const request = useMemo(() => {
+    if (!eligible || !target) return null;
+    return () => {
+      if (!currentTarget(target)) return null;
+      if (phone) {
+        confirm(target);
+        return null;
+      }
+      return stopOpening(target).id;
+    };
+  }, [eligible, target, phone]);
+  const offerChildren = useRef<((messageId: string) => boolean) | null>(null);
+  const gate = useMemo(
+    () => (request ? { confirm, offerChildren } : null),
+    [request],
+  );
+  // OpeningChatTranscript always reserves the working line. The queue
+  // determines whether its frame joins the box.
   const steerByDefault = useCourierChatSkin(chat.chatId);
   const queued =
     initial !== null &&
@@ -140,7 +285,10 @@ function OpeningChatDockOwner(
                 viewTabId={tile.viewTabId}
               />
             ),
+            queueWhileStopping,
             onSubmitMessage: (input) => {
+              if (queueWhileStopping && (!target || !currentTarget(target)))
+                return false;
               const held = pendingTaskText(chat.epicId);
               if (held === null)
                 return enqueueFollowUp(
@@ -168,23 +316,23 @@ function OpeningChatDockOwner(
                 return press.merged ? "merged" : true;
               });
             },
-            topSpacing: lineDrawn || queued ? "connected" : "normal",
+            topSpacing: "connected",
             openingDraft: unsent,
             sendDisabled: false,
             sendDisabledHint: null,
             sendDisabledNotice: "toast",
-            // The first message is on its way, as a running turn: Stop is
-            // drawn as one, and it is inert until the chat's own box, which
-            // can act on it, takes the box's place.
-            activeTurnStatus: "running",
-            stopDisabled: false,
+            activeTurnStatus: stopping ? "stopping" : "running",
+            stopDisabled: stopping,
+            onStopTurn: request,
           },
     [
       capturePress,
+      queueWhileStopping,
+      target,
+      stopping,
+      request,
       chat,
       focused,
-      lineDrawn,
-      queued,
       settings,
       steerByDefault,
       tile.viewTabId,
@@ -200,9 +348,37 @@ function OpeningChatDockOwner(
       routeMatches={namesOpeningTile(environment, tile)}
       presented={props.presented}
       liveReadOnly={environment?.presentation.readOnly === true}
+      establishing={establishing}
+      openingStop={request}
+      stopping={stopping}
       composing={props.composing}
     >
-      {props.children}
+      <OpeningStopContext value={gate}>{props.children}</OpeningStopContext>
+      {confirmation ? (
+        <ConfirmTurnStop
+          open
+          onOpenChange={(open) => {
+            if (!open) confirm(null);
+          }}
+          onConfirm={() => {
+            confirm(null);
+            if (
+              !eligible ||
+              !sameTarget(target, confirmation) ||
+              !currentTarget(confirmation)
+            )
+              return;
+            const live = handle?.store.getState();
+            if (live?.activeTurn) {
+              if (live.activeTurn.userMessageId !== confirmation.messageId)
+                return;
+              if (offerChildren.current?.(confirmation.messageId)) return;
+            }
+            const stop = stopOpening(confirmation);
+            live?.adoptOpeningStop(stop);
+          }}
+        />
+      ) : null}
     </OpeningChatComposerOwner>
   );
 }

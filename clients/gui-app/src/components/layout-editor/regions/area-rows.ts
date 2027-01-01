@@ -13,21 +13,15 @@ import {
   type RowDependency,
   type RowRule,
 } from "@/components/layout-editor/regions/row-availability";
-import { isMobileFooterRowAvailable } from "@/lib/settings/settings-availability";
+import {
+  isDesktopLayoutRowAvailable,
+  isMobileFooterRowAvailable,
+} from "@/lib/settings/settings-availability";
 
 /**
- * The rows that belong to an AREA rather than to a region, as data: which
- * area draws each, whether before or after its lists, and what it depends on
- * (P1) - the same {@link RowDependency} a region's detail row declares, so
- * both are nested, ordered and greyed by one rule.
- *
- * The rows themselves are drawn by `inspector/rows/surface-placement-rows.tsx`,
- * one component per id; their words are the Settings search definitions'
- * (`layout-settings.definitions.ts`), whose `availableWhen` and these rules
- * call the same shell predicates, so search never offers a row the form
- * withholds.
- *
- * Declaration order is the order on screen.
+ * Declare area rows in display order. Share RowDependency with region rows
+ * for consistent nesting, ordering and disabled states. Use the same shell
+ * predicates as Settings search so it only offers rows the form can show.
  */
 
 export type AreaRowId =
@@ -37,6 +31,8 @@ export type AreaRowId =
   | "sidebarSide"
   | "sidebarStartCollapsed"
   | "taskTitleActions"
+  | "showWorkers"
+  | "botsOrdering"
   | "resourceReadings"
   | "readingWidth"
   | "wideReadingWidth"
@@ -117,10 +113,27 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
     depends: DESKTOP_LAYOUT_ROW,
   },
   {
+    id: "showWorkers",
+    surface: "sidebar",
+    place: "trailing",
+    depends: INDEPENDENT,
+  },
+  {
+    id: "botsOrdering",
+    surface: "sidebar",
+    place: "trailing",
+    depends: INDEPENDENT,
+  },
+  {
     id: "resourceReadings",
     surface: "sidebar",
     place: "trailing",
-    depends: DESKTOP_LAYOUT_ROW,
+    // A narrow browser still shows readings in the terminal switcher.
+    depends: {
+      under: null,
+      availability: (context) =>
+        isDesktopLayoutRowAvailable(context.shell) ? LIVE : ABSENT,
+    },
   },
   {
     id: "readingWidth",
@@ -152,7 +165,7 @@ export const AREA_ROWS: ReadonlyArray<AreaRow> = [
     depends: INDEPENDENT,
   },
   {
-    // The whole toolbar row's chrome, on every layout (C3).
+    // Applies to the entire toolbar on every layout.
     id: "toolbarStyle",
     surface: "composer",
     place: "leading",

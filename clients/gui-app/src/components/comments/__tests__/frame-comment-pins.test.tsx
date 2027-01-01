@@ -434,6 +434,55 @@ describe("<FrameCommentPins />", () => {
     bridge.dispose();
   });
 
+  // A page says when the sight of one element changes, which moves nothing.
+  it("does not measure again at its page's word of a change of sight", async () => {
+    vi.useFakeTimers();
+    const bridge = createBridge(ON_SCREEN_BOX);
+    const measured = vi
+      .spyOn(bridge, "elementBox")
+      .mockResolvedValue(ON_SCREEN_BOX);
+    bridge.frameLoaded();
+    bridge.receive({
+      jsonrpc: "2.0",
+      method: "traycer/notifications/document-ready",
+      params: { nonce: "n", height: 100 },
+    });
+    render(
+      <FrameCommentPins
+        epicId={EPIC_ID}
+        artifactId={ARTIFACT_ID}
+        artifactType="html"
+        ordered={ordered}
+        threads={[openThread]}
+        source={SOURCE}
+        bridge={bridge}
+        frame={document.createElement("iframe")}
+        locateWithoutId={() => null}
+        onUnplaced={() => undefined}
+        onActivate={() => undefined}
+      />,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const before = measured.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    const heard: string[] = [];
+    bridge.onPageActivity(({ kind }) => heard.push(kind));
+
+    await act(async () => {
+      bridge.receive({
+        jsonrpc: "2.0",
+        method: "traycer/canvas/sight",
+        params: { nonce: "n" },
+      });
+      // Past the frame the report is told in, and short of the next poll.
+      await vi.advanceTimersByTimeAsync(20);
+    });
+
+    expect(heard).toEqual(["sight"]);
+    expect(measured).toHaveBeenCalledTimes(before);
+    bridge.dispose();
+  });
+
   // Pins step down only from a pin already on their spot: threads on two
   // different elements keep their own corners.
   it("leaves pins on different elements where their elements are", async () => {

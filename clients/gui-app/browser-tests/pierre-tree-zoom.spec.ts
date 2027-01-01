@@ -7,26 +7,9 @@ import {
 } from "./support/electron-app.ts";
 import { fixture } from "./support/fixtures.ts";
 
-// The Pierre file tree's truncation ellipsis under Electron's page zoom.
-//
-// Pierre decides a name is middle-truncated by asking whether a hidden
-// measurement container is taller than one line. At a fractional zoom that
-// container can exceed `1lh` by a subpixel even when the name fits, and the
-// tree then paints both ellipsis markers over otherwise roomy rows
-// (`PIERRE_FILE_TREE_TRUNCATION_TOLERANCE_CSS` is the workaround). The claim is
-// about ELECTRON's zoom - `webContents.setZoomFactor` scales the page the way
-// Ctrl-plus does in the desktop app, which Chrome's device-metrics emulation
-// does not reproduce - so this runs in a small real Electron app
-// (`support/electron-app.ts`). The test process writes a zoom factor to the
-// app's stdin, and the app applies it and answers on stdout once two frames
-// have painted.
-//
-// At every zoom from 0.8x to 1.25x a name that fits gets no ellipsis and a name
-// that genuinely overflows keeps its own. Each is its own test; a worker starts
-// Electron once and every test in it sets the zoom it needs.
-
+// webContents.setZoomFactor reproduces desktop Ctrl-plus rounding. Chrome's
+// device-metrics emulation does not.
 const ZOOM_LEVELS = [0.8, 0.9, 1, 1.1, 1.25] as const;
-// A zoom the page reports through `devicePixelRatio` is exact to this much.
 const ZOOM_TOLERANCE = 0.0001;
 
 const test = base.extend<
@@ -42,16 +25,15 @@ const test = base.extend<
       const app = await launchElectronPageApp({
         chromium: playwright.chromium,
         pageUrl: new URL(fixture("pierre-tree-zoom"), baseURL).href,
-        isReady: (page) =>
-          page.waitForFunction(() => {
-            const trees = document.querySelectorAll("file-tree-container");
-            return (
-              trees.length === 2 &&
-              [...trees].every((tree) =>
-                tree.shadowRoot?.querySelector("[data-truncate-marker]"),
-              )
-            );
-          }),
+        isReady: async (page) => {
+          for (const name of ["roomy", "overflow"]) {
+            await expect(
+              page
+                .locator(`[data-tree-case="${name}"] button[data-item-path]`)
+                .first(),
+            ).toBeVisible();
+          }
+        },
       });
       await use(app);
       await app.close();
@@ -60,82 +42,97 @@ const test = base.extend<
   ],
 });
 
-// Every test here runs in one worker, so the Electron app launches once per
-// run instead of once per worker that gets a test (the config is
-// `fullyParallel`).
 test.describe.configure({ mode: "default" });
 
-interface TreeReading {
-  readonly rows: number;
-  readonly markerOpacities: string[];
-}
-
-interface ZoomReading {
-  readonly devicePixelRatio: number;
-  readonly roomy: TreeReading;
-  readonly overflow: TreeReading;
-}
-
-/** Zooms the app and reads both trees at that zoom. */
-async function readAt(
+// Native ellipses have no DOM node. Compare the actual paint with and
+// without each name, then with ellipses disabled.
+async function checkNames(
   app: ElectronPageApp,
   zoom: number,
-): Promise<ZoomReading> {
+  name: "roomy" | "overflow",
+): Promise<void> {
   await app.setZoom(zoom);
-  const reading = await app.page.evaluate((): ZoomReading => {
-    const inspect = (name: string): TreeReading => {
-      const root = document
-        .querySelector(`[data-tree-case="${name}"]`)
-        ?.querySelector("file-tree-container")?.shadowRoot;
-      const markers = [
-        ...(root?.querySelectorAll("[data-truncate-marker]") ?? []),
-      ];
+  const ratio = await app.page.evaluate(() => window.devicePixelRatio);
+  expect(Math.abs(ratio - zoom)).toBeLessThan(ZOOM_TOLERANCE);
+
+  const tree = app.page.locator(`[data-tree-case="${name}"]`);
+  const labels = tree.locator(
+    'button[data-item-path] [data-item-section="content"]',
+  );
+  const names = await labels.evaluateAll((rows) =>
+    rows.map((row) => {
+      const parts = [...row.querySelectorAll("[data-truncate-container]")];
+      const { x, y, width, height } = row.getBoundingClientRect();
+      if (!row.textContent || !parts.some((part) => part.clientWidth > 0)) {
+        throw new Error("Missing Pierre name");
+      }
       return {
-        rows: root?.querySelectorAll('button[data-type="item"]').length ?? 0,
-        markerOpacities: markers.map(
-          (marker) => getComputedStyle(marker).opacity,
+        box: { x, y, width, height },
+        text: row.textContent,
+        overflowing: parts.some(
+          (part) => part.clientWidth > 0 && part.scrollWidth > part.clientWidth,
         ),
       };
-    };
-    return {
-      devicePixelRatio: window.devicePixelRatio,
-      roomy: inspect("roomy"),
-      overflow: inspect("overflow"),
-    };
-  });
-  expect(
-    Math.abs(reading.devicePixelRatio - zoom),
-    `Electron did not apply zoom ${String(zoom)}: ${String(reading.devicePixelRatio)}`,
-  ).toBeLessThan(ZOOM_TOLERANCE);
-  return reading;
+    }),
+  );
+  expect(names).toHaveLength(name === "roomy" ? 5 : 1);
+  expect(names.some((item) => item.overflowing)).toBe(name === "overflow");
+
+  // CDP screenshots can stall on a still, zoomed page. Electron captures one
+  // frame per state and crops all names from it so other rows cannot interfere.
+  const boxes = names.map((item) => item.box);
+  const painted = await app.captureRegions(boxes);
+  const style = await tree
+    .locator("file-tree-container")
+    .evaluateHandle((host) => {
+      if (!host.shadowRoot) throw new Error("Missing file tree shadow root");
+      const sheet = document.createElement("style");
+      host.shadowRoot.append(sheet);
+      return sheet;
+    });
+  const repaint = async (css: string) => {
+    await style.evaluate((sheet, rules) => {
+      sheet.textContent = rules;
+    }, css);
+    return app.captureRegions(boxes);
+  };
+  try {
+    const hidden = await repaint(
+      "[data-truncate-container] { -webkit-text-fill-color: transparent !important; }",
+    );
+    for (const [index, item] of names.entries()) {
+      expect(hidden[index], `Hiding ${item.text} at ${String(zoom)}x`).not.toBe(
+        painted[index],
+      );
+    }
+    // A generated marker would survive text-overflow: clip.
+    const withoutMarkers = await repaint(
+      "*::before, *::after { visibility: hidden !important; }",
+    );
+    expect(withoutMarkers, "Unexpected generated marker").toEqual(painted);
+    const clipped = await repaint(
+      "[data-truncate-container] { text-overflow: clip !important; }",
+    );
+    if (name === "roomy") expect(clipped).toEqual(painted);
+    else expect(clipped).not.toEqual(painted);
+  } finally {
+    await style.evaluate((sheet) => sheet.remove());
+  }
+  expect(await app.captureRegions(boxes), "The baseline frame changed").toEqual(
+    painted,
+  );
 }
 
 for (const zoom of ZOOM_LEVELS) {
   test(`at ${String(zoom)}x a name that fits gets no ellipsis`, async ({
     electronApp,
   }) => {
-    const { roomy } = await readAt(electronApp, zoom);
-    expect(
-      roomy.rows,
-      `roomy tree has no rows at zoom ${String(zoom)}`,
-    ).toBeGreaterThan(0);
-    expect(
-      roomy.markerOpacities.length,
-      `roomy tree has no truncation markers at zoom ${String(zoom)}`,
-    ).toBeGreaterThan(0);
-    expect(
-      roomy.markerOpacities.every((opacity) => opacity === "0"),
-      `roomy names gained an ellipsis at zoom ${String(zoom)}: ${roomy.markerOpacities.join(", ")}`,
-    ).toBe(true);
+    await checkNames(electronApp, zoom, "roomy");
   });
 
   test(`at ${String(zoom)}x a name that genuinely overflows keeps its ellipsis`, async ({
     electronApp,
   }) => {
-    const { overflow } = await readAt(electronApp, zoom);
-    expect(
-      overflow.markerOpacities.some((opacity) => opacity === "1"),
-      `genuine overflow lost its ellipsis at zoom ${String(zoom)}`,
-    ).toBe(true);
+    await checkNames(electronApp, zoom, "overflow");
   });
 }

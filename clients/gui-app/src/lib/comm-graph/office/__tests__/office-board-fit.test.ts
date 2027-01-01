@@ -27,13 +27,7 @@ import {
   OFFICE_VIEWS,
 } from "@/lib/comm-graph/office/views/office-view";
 
-/**
- * NOTHING IN ANY WARD, AND NO ARCHIVE TALLY: what a case that is not about the
- * civic signs hands the resolver.
- *
- * The storeys passed beside it are the real plan's, so a civic sign that does
- * appear still resolves against its own room - it just counts nobody.
- */
+/** Real storeys still resolve civic rooms even when all counts are empty. */
 const NO_CIVIC_COUNTS = {
   occupiedByRoom: new Map<string, number>(),
 };
@@ -82,13 +76,12 @@ const TWO_WORD_NAMES: ReadonlyArray<string> = [
 ];
 
 interface NamePool {
-  readonly label: string;
   readonly names: ReadonlyArray<string>;
 }
 
 const NAME_POOLS: ReadonlyArray<NamePool> = [
-  { label: "single-word", names: SINGLE_WORD_NAMES },
-  { label: "two-word", names: TWO_WORD_NAMES },
+  { names: SINGLE_WORD_NAMES },
+  { names: TWO_WORD_NAMES },
 ];
 
 function namesFor(
@@ -111,12 +104,8 @@ interface RealBoardPlan {
 }
 
 /**
- * A real plan for `viewId`, built the way `office-signs.test.ts`'s
- * `realObliqueSigns` builds one, generalized to every view rather than just
- * the oblique pair: `makeTestEpic` -> `partitionOfficePopulation` -> the
- * view's own `plan`. 309 agents at a mixed roster of statuses is the
- * recording's own scale, and large enough that every view which produces a
- * board at all produces one here.
+ * The recorded scale of 309 agents with mixed statuses exercises every view
+ * that produces a board.
  */
 function realBoardPlanFor(viewId: OfficeViewId): RealBoardPlan {
   const epic = makeTestEpic("triage", 309, 1);
@@ -216,12 +205,8 @@ describe("a board stays within its tiles and what it takes of the plate beside i
   });
 
   it("sees at least one board-producing view and knows which views produce none", () => {
-    // Not every registered view places a `board`/`hq-board` sign at all -
-    // Floor, Campus and City currently name their rooms with a `plate` sign
-    // instead and carry no summary board. Recorded as an explicit assertion
-    // rather than left implicit, so a view that starts emitting boards (or
-    // stops) is a deliberate, visible change to this suite rather than a
-    // silent shift in what the property above actually covers.
+    // Floor, Campus and City have no summary boards. Pin the set so changes
+    // in board coverage are visible.
     const viewsWithBoards = OFFICE_VIEW_IDS.filter(
       (viewId) => realBoardPlanFor(viewId).boardSigns.length > 0,
     );

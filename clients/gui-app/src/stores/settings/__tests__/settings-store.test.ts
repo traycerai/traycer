@@ -18,7 +18,6 @@ import {
   type StartPageWallpaper,
 } from "@/stores/settings/settings-store";
 
-/** Seeds localStorage with one persisted payload and rehydrates from it. */
 async function rehydrateFrom(state: Record<string, unknown>): Promise<void> {
   window.localStorage.setItem(
     "traycer-gui-app:settings",
@@ -357,13 +356,8 @@ describe("useSettingsStore", () => {
   );
 
   it("rolls the agent office default view generation to a collision-free random stamp on a real change, not a per-window +1 counter (Finding 37)", () => {
-    // Codex: the generation is compared by EQUALITY and rehydrates across
-    // windows via storage events, so a per-window `+1` counter let two
-    // windows land on the SAME next value for two DIFFERENT changes. The
-    // fix rolls to `Math.floor(Math.random() * Number.MAX_SAFE_INTEGER)`
-    // instead - stubbed here to a fixed draw so the new generation is an
-    // exact, deterministic number to assert on rather than merely "some
-    // number that isn't G+1".
+    // Two windows can increment to the same stamp for different changes.
+    // Fix the random draw to check the exact stamp used for equality.
     const random = vi.spyOn(Math, "random").mockReturnValue(0.25);
     try {
       useSettingsStore.setState({
@@ -384,9 +378,6 @@ describe("useSettingsStore", () => {
   });
 
   it("does not roll the agent office default view generation when the value does not actually change (Finding 37)", () => {
-    // The setter's own no-op guard (`s.agentOfficeDefaultView === value ? s
-    // : {...}`) - setting the SAME value is not a "real change" and must not
-    // burn a fresh stamp, collision-free or not.
     const random = vi.spyOn(Math, "random").mockReturnValue(0.9);
     try {
       useSettingsStore.setState({
@@ -1014,8 +1005,6 @@ describe("useSettingsStore", () => {
   });
 
   it("still shallow-merges unrelated persisted fields through the custom merge", async () => {
-    // Custom merge only special-cases worktreeBranchPrefix; other fields must
-    // still rehydrate via the normal shallow spread path.
     window.localStorage.setItem(
       "traycer-gui-app:settings",
       JSON.stringify({

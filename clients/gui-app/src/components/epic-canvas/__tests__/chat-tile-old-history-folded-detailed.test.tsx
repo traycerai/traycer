@@ -24,8 +24,11 @@ import {
   openTile,
   PLAIN,
 } from "./chat-tile-old-history-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 let animations: AnimationDoubles | null = null;
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   animations = installAnimationDouble();

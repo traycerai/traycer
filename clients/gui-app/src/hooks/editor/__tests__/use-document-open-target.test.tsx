@@ -1,10 +1,7 @@
 /**
- * The client half of the editor.openPaths "system" emission gate, now per
- * document format: a 1.0 host's request schema hard-rejects the literal and a
- * 1.1 host rejects a `.docx` path behind it, so this hook may only return
- * "system" once the handshake positively negotiated the minor that admitted
- * THAT format - pdf from 1.1, Word documents from 1.2. Every other state falls
- * back to the default-editor behavior that predates it.
+ * Gate "system" on the negotiated `editor.openPaths` minor for each format.
+ * 1.0 rejects the literal. 1.1 allows PDF but refuses Word paths. 1.2 adds
+ * Word support with the same schema. Otherwise use the default editor.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
@@ -52,9 +49,6 @@ describe("useDocumentOpenExternallyTarget", () => {
     expect(result.current).toBe("system");
   });
 
-  // 1.2 is a schema-identical BEHAVIOR minor: the literal parses on a 1.1
-  // host, but that host refuses a `.docx` path behind it - so the format's own
-  // floor, not the target's, is what this hook gates on.
   it("falls back to the default editor for a Word document on a 1.1 host", () => {
     state.version = { major: 1, minor: 1 };
     useSettingsStore.setState({ defaultEditor: "cursor" });

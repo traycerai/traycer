@@ -2,7 +2,7 @@
 
 const DEV_DESKTOP_DISPLAY_NAME_ENV = "TRAYCER_DESKTOP_DEV_DISPLAY_NAME";
 
-function resolveDevDesktopIdentity(env) {
+function resolveDevDesktopDisplayName(env) {
   const rawSlot = env.DEV_DESKTOP_SLOT;
   if (typeof rawSlot !== "string") {
     return null;
@@ -12,14 +12,7 @@ function resolveDevDesktopIdentity(env) {
     throw new Error("DEV_DESKTOP_SLOT must contain a usable slot name");
   }
   const worktreeLabel = displayNameForSlot(slot);
-  return {
-    displayName: `Traycer Dev — ${worktreeLabel}`,
-    worktreeLabel,
-  };
-}
-
-function resolveDevDesktopDisplayName(env) {
-  return resolveDevDesktopIdentity(env)?.displayName ?? null;
+  return `Traycer Dev — ${worktreeLabel}`;
 }
 
 function sanitizeDevDesktopSlot(value) {

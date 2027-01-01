@@ -299,9 +299,23 @@ function BackgroundClosedTooltip(): ReactNode {
   );
 }
 
+// Radix listens for Escape before its own autofocus.
+// Move real focus in layout, after refs attach and before passive effects.
+function useEarlyDialogFocus(enabled: boolean): void {
+  useLayoutEffect(() => {
+    if (!enabled) return;
+    const dialogs = document.querySelectorAll<HTMLElement>(
+      '[data-slot="dialog-content"]',
+    );
+    if (dialogs.length > 0) dialogs.item(dialogs.length - 1).focus();
+  });
+}
+
 function WithBackgroundTooltip(props: {
+  readonly deferFocus?: boolean;
   readonly children: ReactNode;
 }): ReactNode {
+  useEarlyDialogFocus(!props.deferFocus);
   return (
     <>
       <BackgroundClosedTooltip />
@@ -315,7 +329,8 @@ async function renderSettledBackgroundTooltip(
 ): Promise<RenderResult> {
   const view = render(<WithBackgroundTooltip>{null}</WithBackgroundTooltip>);
   await act(async () => {});
-  expect(keydownTracker.captureActiveCount()).toBe(1);
+  // Tooltip input modality tracking and its mounted dismissable layer.
+  expect(keydownTracker.captureActiveCount()).toBe(2);
   return view;
 }
 
@@ -342,6 +357,7 @@ function DialogWithBoundaryPopover(props: {
   readonly onPopoverOpenChange: (open: boolean) => void;
 }): ReactNode {
   const [boundary, setBoundary] = useState<HTMLDivElement | null>(null);
+  useEarlyDialogFocus(boundary !== null);
   return (
     <Dialog open onOpenChange={props.onDialogOpenChange}>
       <DialogContent
@@ -370,6 +386,11 @@ function NestedDialogs(props: {
 }): ReactNode {
   const [innerBoundary, setInnerBoundary] = useState<HTMLDivElement | null>(
     null,
+  );
+  useEarlyDialogFocus(
+    !props.showInner ||
+      !props.innerHasBoundaryPopover ||
+      innerBoundary !== null,
   );
 
   return (
@@ -607,7 +628,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
 
     await act(async () => {});
     expect(keydownTracker.captureAddCount()).toBeGreaterThan(baselineAddCount);
-    expect(keydownTracker.captureActiveCount()).toBe(1);
+    expect(keydownTracker.captureActiveCount()).toBe(3);
     expect(keydownTracker.bubbleAddCount()).toBeGreaterThan(0);
     expect(keydownTracker.bubbleActiveCount()).toBe(0);
     expect(keydownTracker.handoffHasContinuousCoverage(baselineAddCount)).toBe(
@@ -811,7 +832,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
       isComposing: false,
       openDialog: () => {
         view.rerender(
-          <WithBackgroundTooltip>
+          <WithBackgroundTooltip deferFocus>
             <DialogWithBoundaryPopover
               onDialogOpenChange={onDialogOpenChange}
               onDialogEscapeKeyDown={onDialogEscapeKeyDown}
@@ -830,7 +851,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
     expect(onPopoverOpenChange).not.toHaveBeenCalled();
 
     await act(async () => {});
-    expect(keydownTracker.captureActiveCount()).toBe(1);
+    expect(keydownTracker.captureActiveCount()).toBe(4);
 
     const popoverButton = screen.getByRole("button", {
       name: "Popover action",
@@ -896,10 +917,10 @@ describe("Dialog pre-arm Escape dismissal", () => {
     const popover = screen.getByTestId("body-portaled-popover");
     expect(dialog.contains(popover)).toBe(false);
     expect(
-      (dialog.compareDocumentPosition(popover) &
-        Node.DOCUMENT_POSITION_FOLLOWING) !==
-        0,
-    ).toBe(true);
+      dialog
+        .querySelector('[data-slot="popover-trigger"]')
+        ?.getAttribute("aria-controls"),
+    ).toBe(popover.id);
     expect(result.sawFocusIn).toBe(true);
     expect(result.radixCaptureArmedAtDispatch).toBe(false);
     expect(result.dispatchedEvent?.defaultPrevented).toBe(false);
@@ -1072,6 +1093,7 @@ describe("Dialog pre-arm Escape dismissal", () => {
 
     expect(result.sawFocusIn).toBe(true);
     expect(result.radixCaptureArmedAtDispatch).toBe(false);
+    expect(result.dispatchedEvent?.defaultPrevented).toBe(true);
     expect(onOuterEscapeKeyDown).not.toHaveBeenCalled();
     expect(onOuterOpenChange).not.toHaveBeenCalled();
     expect(onInnerEscapeKeyDown).not.toHaveBeenCalled();

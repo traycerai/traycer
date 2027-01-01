@@ -208,11 +208,7 @@ export function useGithubMentionSections(
     ),
   );
   // Reconciled ONCE, here, and published through the chrome - so the list, the
-  // radios, and the funnel's dot cannot disagree about what is selected. The
-  // popover used to re-read the raw store, which meant a stored repo that had
-  // left the scope produced an unfiltered list, a lit dot claiming a filter was
-  // active, and a Repository group with nothing selected - three symptoms of
-  // one split source of truth.
+  // radios and filter dot agree even if the stored repository leaves scope.
   //
   // Not reconciled until the host has actually answered: an unresolved scope is
   // an empty `repositories`, and reconciling against it would clear a
@@ -320,9 +316,7 @@ export function useGithubMentionSections(
   // The catalog only ever sweeps the DEFAULT view, so a filter it cannot answer
   // - `State: Merged` over a cache of open PRs - excludes every cached row the
   // instant it is selected, and the only thing left to render is the appended
-  // `Searching GitHub…` row. The menu collapsed from a full list to one line
-  // and back on every filter change, and while the remote was slow or paused
-  // that empty frame read as "changing the filter does nothing".
+  // `Searching GitHub…` row.
   //
   // An empty local list under an in-flight search is "not answered yet", not
   // "nothing matches", so the rows already on screen stay until the answer
@@ -416,9 +410,6 @@ export function useGithubMentionSections(
     ) {
       return null;
     }
-    // Every decision below - ⓘ suppression, banner, empty-scope copy - lives in
-    // `githubMentionChromeFor`, which is pure and directly tested. This hook
-    // only supplies what the host said.
     return githubMentionChromeFor({
       section: openSection,
       scopeKey,
@@ -480,10 +471,8 @@ export function useGithubMentionSections(
  *
  * At ROOT both catalogs are read cache-only, and those reads gate the
  * zero-match dismissal too: root search ranks their ANSWERS, which are empty
- * until they land. Reporting nothing there let a title query whose 250 ms
- * debounce settled first see zero matches with nothing loading, and the
- * zero-match rule closed the picker moments before the cached PRs and issues
- * it was about to match arrived.
+ * until they land. A 250 ms title debounce can finish first, so keep loading to
+ * prevent premature dismissal.
  *
  * Inside a section only that section's catalog matters - and `checking` covers
  * a background refetch behind rows already on screen, which has to
@@ -684,11 +673,8 @@ function preferredScopeAnswer(
   const other = openSection === "issues" ? pullRequests : issues;
   if (!preferred.scopeResolved) return other;
   if (!other.scopeResolved) return preferred;
-  // Arrival recency decides between two resolved answers, INCLUDING when one
-  // of them is the open section's. Being open earns the tie, not the
-  // comparison: the other query can be sitting on a newer answer and still
-  // not refetch, because a 60s `staleTime` covers exactly the window in which
-  // a user refreshes one section and steps straight into the other.
+  // Prefer the newer resolved answer. The open section wins ties but can hold
+  // an older answer for the 60s stale time after a refresh elsewhere.
   return (other.answeredAt ?? 0) > (preferred.answeredAt ?? 0)
     ? other
     : preferred;
@@ -719,9 +705,7 @@ interface RootRowsInput {
  * cannot resolve as insertable mentions; an unresolved read has said nothing
  * at all. Neither window renders a false zero-match verdict, because the
  * hydration reads gate `loading` for exactly as long as they are unanswered
- * (see `sectionActivity`'s root branch) - a brief Loading row where a
- * session-lived row store used to serve whatever an older resolution left
- * behind.
+ * (see sectionActivity at the root).
  */
 function useRootRows(input: RootRowsInput): ReadonlyArray<GithubMentionRow> {
   const { catalog, section, atRoot, query, limit, resolvedScopeRepositories } =

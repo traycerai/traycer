@@ -29,10 +29,8 @@ export type { FeatureAnnouncementId } from "./feature-announcements-record";
  * is the first one to show it - a toast for a user who has already finished
  * onboarding, the tour act for one who has not - and either consumes the id,
  * so exactly one of them ever appears per install and skipping the tour act
- * does not resurrect the toast. A version-keyed "what's new" would need a
- * version compare against `snapshot.currentVersion`, which is empty without a
- * desktop bridge; a feature id needs nothing. A future announcement is one
- * more member of the union.
+ * does not resurrect the toast. Stable feature IDs work even without the
+ * desktop bridge that supplies the app version.
  *
  * The timestamp is when the id was consumed, kept for support reports rather
  * than read by any surface.

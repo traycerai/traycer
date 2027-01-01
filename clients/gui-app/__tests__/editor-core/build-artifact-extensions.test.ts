@@ -78,7 +78,6 @@ describe("buildArtifactExtensions", () => {
     const wireframe = schema.nodes.uiPreviewBlock;
     expect(mermaid).toBeDefined();
     expect(wireframe).toBeDefined();
-    // Atom + draggable + isolating contract.
     expect(mermaid.spec.atom).toBe(true);
     expect(mermaid.spec.draggable).toBe(false);
     expect(mermaid.spec.isolating).toBe(true);
@@ -273,8 +272,7 @@ describe("buildArtifactExtensions", () => {
   });
 
   it("pairs the artifact-room doc fragment with artifactRoom awareness - Collaboration binds to the artifact-room doc and CollaborationCaret binds to the same artifactRoom awareness", () => {
-    // Per ticket 4a598302-…/Fix: GUI artifact-room-doc awareness and reconnect-safe
-    // body edits - when the body fragment lives in a artifact-room doc, the
+    // When the body fragment lives in an artifact-room doc, the
     // CollaborationCaret extension must consume the SAME artifactRoom's Awareness
     // instance, not the root Epic awareness. Otherwise per-artifact-room presence
     // updates would be misrouted onto the root channel.
@@ -329,8 +327,6 @@ describe("buildArtifactExtensions", () => {
   });
 
   it("applies a Y.Doc update from one editor to a fresh editor and preserves node types", () => {
-    // Extension regression smoke: author a doc with mixed nodes, encode the
-    // full state, apply it to a fresh editor, and verify node counts match.
     const docA = new Y.Doc();
     const fragmentA = docA.getXmlFragment("default");
     const awarenessA = new Awareness(docA);

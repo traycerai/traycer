@@ -4,13 +4,8 @@ import { resolvePersistedOverrides } from "@/lib/layout/layout-values-persist";
 import type { LayoutSnapshot } from "@/lib/layout/layout-snapshot";
 
 /**
- * Undo, Redo and Discard, as pure operations over whole snapshots (L-18).
- *
- * A snapshot rather than a patch per gesture: the store's whole state is a
- * preset id, a minimal delta and an arrangement - small enough that storing 80
- * of them is cheaper than the per-slice patches the old editor carried, and
- * exact, because a patch that names slices has to be right about which slices
- * a gesture touched.
+ * Whole snapshots are small enough to keep per gesture and let Undo,
+ * Redo and Discard restore every affected field without tracking slices.
  */
 
 export interface LayoutHistory {
@@ -22,13 +17,9 @@ export interface LayoutHistory {
 
 export const EMPTY_LAYOUT_HISTORY: LayoutHistory = { past: [], future: [] };
 
-/**
- * Deep enough for a whole editing session and shallow enough that the oldest
- * entries are no longer worth keeping in memory.
- */
+// Balance editing history against memory use.
 export const LAYOUT_HISTORY_CAP = 80;
 
-/** Where one step of travel lands: the new stacks and the snapshot to apply. */
 export interface LayoutTravel {
   readonly history: LayoutHistory;
   readonly snapshot: LayoutSnapshot;
@@ -49,7 +40,6 @@ export function recordLayoutChange(
   };
 }
 
-/** One step back, or `null` when there is nothing to go back to. */
 export function undoLayout(
   history: LayoutHistory,
   current: LayoutSnapshot,
@@ -65,7 +55,6 @@ export function undoLayout(
   };
 }
 
-/** One step forward, or `null` when nothing was undone. */
 export function redoLayout(
   history: LayoutHistory,
   current: LayoutSnapshot,
@@ -88,8 +77,7 @@ export function redoLayout(
  * from ANOTHER window - or from a settings surface outside the editor - must
  * not be undone by it: whatever the external write changed becomes part of
  * what Discard restores, and everything else stays as it was on entry. The
- * editor rebases every Undo/Redo snapshot the same way rather than wiping the
- * stacks, which is what the old editor did on any external write.
+ * editor also rebases every Undo and Redo snapshot to preserve history.
  *
  * The grain is the field, and the region for values: two writers touching the
  * same region in the same window is the case this cannot be exact about, and
@@ -232,6 +220,16 @@ function rebaseArrangement(
       previous.sidebarStartCollapsed,
       next.sidebarStartCollapsed,
     ),
+    showWorkers: pick(
+      entry.showWorkers,
+      previous.showWorkers,
+      next.showWorkers,
+    ),
+    botsOrdering: pick(
+      entry.botsOrdering,
+      previous.botsOrdering,
+      next.botsOrdering,
+    ),
     taskTitleActions: pick(
       entry.taskTitleActions,
       previous.taskTitleActions,
@@ -270,9 +268,7 @@ function rebaseArrangement(
  * One field's rebased value: the external write's if it moved the field, the
  * entry's otherwise.
  *
- * Compared as JSON because these are plain data built by the same resolvers on
- * both sides, so key order is not a variable - the same comparison the editor
- * this replaces used to decide a gesture had changed anything.
+ * Compare serialized fields. A different key order counts as a change.
  */
 function pick<Value>(entry: Value, previous: Value, next: Value): Value {
   return JSON.stringify(previous) === JSON.stringify(next) ? entry : next;

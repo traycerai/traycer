@@ -13,11 +13,8 @@ import { useRenameInFlight } from "@/stores/epics/open-epic/rename-in-flight";
 
 /**
  * Keeps a record-backed tile's persisted `name` snapshot at the last title the
- * strip resolved live. The snapshot is written once at open, which for a chat
- * is before its title is generated, and only an explicit rename touched it
- * afterwards: so every reader that has no live source (the drag overlay chip,
- * the strip before the projection hydrates) kept announcing "Untitled agent"
- * for the tile's life. Chat titles are written to the resolving instance.
+ * strip resolved live. The drag overlay and the strip before hydration
+ * read this snapshot. Update chat titles on the resolving instance.
  * Other record-backed tiles use the artifact rename action. The live answer must be
  * a different non-empty title - the hook falls back to the snapshot itself,
  * so an unresolved title never writes. Terminal tiles are out: their snapshot

@@ -18,11 +18,7 @@ import { appLogger } from "@/lib/logger";
  *    RPC's rejection, never its own.
  *  - The RETIRE-only arm, for a kind with no RPC to ack it.
  *
- * Shared rather than per-file because it was per-file: this handler existed in
- * `use-rename-canvas-tab.ts` alone while the mobile switcher and the sidebar
- * tree ran the same three shapes unguarded - which is how one round's fix left
- * five siblings for the next round to find. One helper means the next surface
- * that detaches a mutation inherits the answer instead of re-deriving it.
+ * Share the handler so callers log whichever of these paths rejects.
  *
  * A LOG, not a toast: these are the paths whose user-visible outcome is already
  * decided elsewhere (an optimistic overlay that rolls back, a projection that

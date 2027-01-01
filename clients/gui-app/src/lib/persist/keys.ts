@@ -14,8 +14,7 @@ import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-op
 export const PERSIST_PREFIX = "traycer-gui-app";
 
 // Account-scoped stores bucket their key by the signed-in identity; an absent/empty
-// identity collapses to the shared anonymous bucket. Preserved verbatim from
-// the per-store `ANONYMOUS_USER_KEY = "anon"` + `value.length > 0` logic.
+// identity collapses to the shared anonymous bucket.
 export const scopeBucket = (value: string | null): string =>
   value !== null && value.length > 0 ? value : "anon";
 
@@ -56,13 +55,6 @@ export const retiredMobilePreferredHostKeyPrefix = (): string =>
 // An email is passed to a builder only ONCE per sign-in, as a bridge's
 // `legacyName` argument to `retargetPersistedStore` — a one-shot migration
 // name for adopting a pre-userId-scoping bucket, never an ongoing identity.
-// The registry never changes WHICH value a store passes, so keys stay
-// byte-identical; only construction is centralized.
-//
-// Shared shape: every builder below takes `identity: string | null` — the
-// canonical user id, or `null` for the anonymous bucket. A caller may also
-// pass an email string here, but ONLY as the one-shot `legacyName` described
-// above; it is not a second kind of identity the builder understands.
 
 export const composerRunSettingsKey = (identity: string | null): string =>
   scopedPersistKey("composer-run-settings", scopeBucket(identity));
@@ -89,6 +81,34 @@ export const landingDraftKey = (identity: string | null): string =>
 export const epicCanvasKey = (identity: string | null): string =>
   scopedPersistKey("epic-canvas", scopeBucket(identity));
 
+// The rows of ONE browser tab of the website. `epicCanvasKey` and
+// `persistKey("tabs")` are the places of every shell with a single window's
+// worth of storage. An empty `windowId` is the prefix of all the account's
+// windows.
+export const epicCanvasWindowKey = (userId: string, windowId: string): string =>
+  scopedPersistKey(
+    STORE_KEYS.epicCanvas,
+    encodeURIComponent(userId),
+    encodeURIComponent(windowId),
+  );
+
+export const tabsWindowKey = (userId: string, windowId: string): string =>
+  scopedPersistKey(
+    STORE_KEYS.tabs,
+    encodeURIComponent(userId),
+    encodeURIComponent(windowId),
+  );
+
+// Which start-page drafts that browser tab has open. The drafts themselves
+// are the account's (`landingDraftRowKey`).
+export const draftViewWindowKey = (userId: string, windowId: string): string =>
+  scopedPersistKey(
+    STORE_KEYS.landingDraft,
+    "view",
+    encodeURIComponent(userId),
+    encodeURIComponent(windowId),
+  );
+
 export const landingTerminalsKey = (identity: string | null): string =>
   scopedPersistKey("landing-terminals", scopeBucket(identity));
 
@@ -98,9 +118,6 @@ export const landingTerminalsKey = (identity: string | null): string =>
 export const surfaceHostSelectionKey = (identity: string | null): string =>
   scopedPersistKey("surface-host-selection", scopeBucket(identity));
 
-// Arg order is `(identity, epicId)` but the emitted string keeps today's
-// `…:open-epic:{identityBucket}:{epicId}` order (the current store's local
-// `persistKey(epicId, userId)` emitted exactly this).
 export const openEpicKey = (identity: string | null, epicId: string): string =>
   scopedPersistKey("open-epic", scopeBucket(identity), epicId);
 
@@ -152,8 +169,7 @@ export const rememberedHostsKey = (identity: string): string =>
   scopedPersistKey("remembered-hosts", scopeBucket(identity));
 
 // The installed mobile app's window identity (browser-tab-identity.ts).
-// Identity-free like the key above: it names the device, not who is signed in,
-// the way a desktop window's bridge id does.
+// The app installation keeps one window ID across sign-ins.
 export const mobileWindowIdKey = (): string => persistKey("mobile-window");
 
 export const appLocalNotificationsKey = (userId: string | null): string =>
@@ -397,6 +413,12 @@ export const PERSIST_STORES = [
 
   // ── Static zustand stores ───────────────────────────────────────────
   { camelName: "onboarding", leaf: "onboarding", kind: "static" },
+  // Whose settings this device holds, and what the cloud last had of them.
+  {
+    camelName: "accountSettingsSync",
+    leaf: "account-settings-sync",
+    kind: "static",
+  },
   // Keep-local answers, per account, on this computer.
   {
     camelName: "onePlanKeptLocal",
@@ -471,7 +493,6 @@ export const PERSIST_STORES = [
     leaf: "dashboard-preferences",
     kind: "static",
   },
-  { camelName: "workersView", leaf: "workers-view", kind: "static" },
   {
     camelName: "initialChatHandoff",
     leaf: "initial-chat-handoffs",
@@ -681,16 +702,17 @@ export const PERSIST_STORES = [
     leaf: "bot-rules-list-hidden",
     kind: "static",
   },
-  // Each claim notice is shown once per device.
-  {
-    camelName: "claimNoticesTold",
-    leaf: "claim-notices-told",
-    kind: "static",
-  },
   // Each finished task move is told once per device (`task-move-told-store.ts`).
   {
     camelName: "taskMovesTold",
     leaf: "task-moves-told",
+    kind: "static",
+  },
+  // Each failed download of a sandbox's repository is told once per device
+  // (`failed-repositories-told-store.ts`).
+  {
+    camelName: "failedRepositoriesTold",
+    leaf: "failed-repositories-told",
     kind: "static",
   },
   // Per device, per signed-in person, per thread chat: whether the person
@@ -746,6 +768,14 @@ export const PERSIST_STORES = [
   // ── Non-zustand keys ─────────────────────────────────────────────────────
   // `last-route:<windowId>` — per-window router history (persistent-history.ts).
   { camelName: "lastRoute", leaf: "last-route", kind: "static" },
+  // `saved-call-length:<callId>`: the length of a call in progress, for the
+  // next start to report when the app goes away during it
+  // (lib/voice/saved-call-length.ts).
+  {
+    camelName: "savedCallLength",
+    leaf: "saved-call-length",
+    kind: "static",
+  },
   // This machine's own local host id (host-directory-service.ts).
   { camelName: "lastLocalHostId", leaf: "last-local-host-id", kind: "static" },
   // The installed mobile app's per-install window id (browser-tab-identity.ts).
@@ -766,6 +796,11 @@ export const PERSIST_STORES = [
   {
     camelName: "deletedEpicEventsChannel",
     leaf: "deleted-epic-events:v1",
+    kind: "channel",
+  },
+  {
+    camelName: "chatDraftSentChannel",
+    leaf: "chat-draft-sent:v1",
     kind: "channel",
   },
   // Ephemeral exact-turn completion acks shared across renderer windows.

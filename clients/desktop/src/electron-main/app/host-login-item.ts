@@ -3,7 +3,9 @@ import { app } from "electron";
 import { execFile, spawn } from "node:child_process";
 import {
   classifyLaunchctlPrintResult,
+  launchdJobRemovalState,
   deriveWedgeVerdict,
+  parseLaunchctlDisabledServices,
   type ProbeCommandResult,
 } from "@traycer-clients/shared/host-lifecycle";
 import type { RestartTargetPublished } from "@traycer-clients/shared/host-lock/restart-target";
@@ -133,29 +135,18 @@ export type RegisterHostLoginItemResult =
    * was booted out or re-registered; whatever host was running is still
    * running the bytes it started with.
    *
-   * Its own arm, and not the prior primary status it used to return in its
-   * place: an `enabled` here read as a completed register cycle, so the
-   * caller waited a full readiness timeout for a replacement process nobody
-   * had asked launchd to spawn, retried the same parked cycle, waited again,
-   * and reported the activation failed - two minutes after a committed
-   * install that one cooperative restart would have finished.
+   * Returning the prior status could make callers wait for a replacement
+   * process that a parked cycle never asked launchd to start.
    */
   | "parked";
 
 type LoginItemRegistrationSnapshot = {
   readonly primary: HostLoginItemStatus | null;
   readonly legacy: HostLoginItemStatus | null;
-  /** A raw legacy LaunchAgent cannot be restored exactly through Electron. */
   /**
-   * Tri-state, deliberately NOT a boolean.
-   *
-   * Collapsing `unreadable` into "present" is what permanently parked the
-   * <=1.1.6 upgrade cohort: a present manifest is migration work this cycle
-   * exists to perform, while an unreadable one is the only state that is
-   * genuinely disqualifying. One bit could not tell them apart, so it refused
-   * both - and since `retireLegacyLabelRegistrations` (the only code that
-   * removes the manifest) runs AFTER the entry guard, the manifest was never
-   * removed, the guard never passed, and registration could never proceed.
+   * A present manifest alone must not block entry. Retirement can remove it
+   * only after the guard passes. An unreadable manifest blocks entry because we
+   * cannot establish that retirement is safe.
    */
   readonly legacyManifest: "present" | "absent" | "unreadable";
 };
@@ -221,12 +212,8 @@ export function readHostStartLoginItemStatus(): HostLoginItemStatus | null {
  * nothing to restore: SMAppService cannot see the in-bundle agent plist at all
  * (`not-found` - an ad-hoc-signed build, or a BTM record keyed to a previous
  * build - or `not-supported`). No register cycle in this process will ever
- * put a login item there, so re-running the cycle cannot start a host. On
- * 2026-09-06 that stranded a machine: `host uninstall` had removed the CLI
- * registration the host had always run under, the reinstalled app parked on
- * `not-found`, and every boot retry failed "no host is running to restart"
- * until a person ran `host service install` by hand. That command is what
- * the takeover runs, so the desktop can run it itself.
+ * put a login item there. CLI takeover can restore auto-start even if
+ * uninstall removed the previous CLI registration.
  *
  * `not-registered` is deliberately NOT in that set, although
  * `HostController.isCliTakeoverRecoverableStatus` admits it after a cycle
@@ -322,7 +309,7 @@ export async function readParkedRegistrationTakeover(): Promise<ParkedRegistrati
 async function probeLaunchdJobProcess(
   labelId: string,
 ): Promise<"none" | "job-running" | "job-indeterminate"> {
-  const job = await readLaunchdJobProcess(labelId);
+  const job = await readLaunchdJobProcess(labelId, "takeover");
   return job.kind === "running" ? "job-running" : job.kind;
 }
 
@@ -334,6 +321,7 @@ async function probeLaunchdJobProcess(
  */
 async function readLaunchdJobProcess(
   labelId: string,
+  purpose: "takeover" | "teardown",
 ): Promise<
   | { readonly kind: "none" | "job-indeterminate" }
   | { readonly kind: "running"; readonly pid: number | null }
@@ -341,12 +329,10 @@ async function readLaunchdJobProcess(
   if (typeof process.getuid !== "function") {
     return { kind: "job-indeterminate" };
   }
+  const target = `gui/${process.getuid()}/${labelId}`;
   let result: ProbeCommandResult;
   try {
-    result = await runAgentPrint(
-      `gui/${process.getuid()}/${labelId}`,
-      PRINT_TIMEOUT_MS,
-    );
+    result = await runAgentPrint(target, PRINT_TIMEOUT_MS);
   } catch {
     return { kind: "job-indeterminate" };
   }
@@ -357,7 +343,7 @@ async function readLaunchdJobProcess(
   // changed format) is `observed` with an indeterminate OWNERSHIP, and its
   // run state is then empty by construction, not because the job is idle.
   // Reading that as "no process" would let unreadable evidence authorize
-  // the takeover (Codex, traycer#1761); it fails closed like a non-answer.
+  // the takeover. Fail closed as for an unanswered probe.
   if (probe.ownership.kind === "indeterminate") {
     return { kind: "job-indeterminate" };
   }
@@ -374,6 +360,11 @@ async function readLaunchdJobProcess(
   ) {
     return { kind: "running", pid: livePid };
   }
+  if (
+    purpose === "teardown" &&
+    launchdJobRemovalState(probe.fields, probe.raw, target) !== "idle"
+  )
+    return { kind: "job-indeterminate" };
   return { kind: "none" };
 }
 
@@ -386,7 +377,15 @@ async function readLaunchdJobProcess(
  * teardown keeps no false proof that nothing runs.
  */
 export async function readHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
-  const job = await readLaunchdJobProcess(HOST_AGENT_LABEL);
+  return readJobTarget(HOST_AGENT_LABEL);
+}
+
+export async function readLegacyHostLaunchdJobTarget(): Promise<RestartTargetPublished> {
+  return readJobTarget(CLI_HOST_LABEL);
+}
+
+async function readJobTarget(label: string): Promise<RestartTargetPublished> {
+  const job = await readLaunchdJobProcess(label, "teardown");
   if (job.kind !== "running") {
     return job.kind === "none" ? { kind: "absent" } : { kind: "unreadable" };
   }
@@ -531,10 +530,9 @@ const REGISTER_JOB_POLL_INTERVAL_MS = 200;
  * *job* loaded until a cycle actually proceeds.
  *
  * That coupling no longer extends to the manifest FILE:
- * `retireCompetingCliRegistrationAtLaunch` deletes it on every launch with
- * no busy check. Deliberate - an orphaned loaded job keeps running on
- * launchd's in-memory definition, so the only thing lost is its auto-restart
- * after a crash, and that is precisely the competing host we want gone.
+ * `retireCompetingCliRegistrationAtLaunch` can delete it once launchd
+ * confirms a running SMAppService job. The loaded CLI job keeps running
+ * on launchd's in-memory definition until it exits.
  *
  * The agent-label bootout (step 4) is the load-bearing LWCR step on macOS
  * 26+; the SMAppService unregister → register pair is kept for
@@ -658,9 +656,7 @@ async function registerHostLoginItemUnserialized(
     // undo those edges. Park before the first bootout and leave a newly
     // admitted repair to make the next registration decision from current
     // evidence.
-    // The snapshot is the whole diagnosis, so it goes in the line: a bare
-    // "parked" left an incident with no way to tell WHICH of the three
-    // guards refused, and the answer was not recoverable after the fact.
+    // Log all three inputs to identify the failed guard before state changes.
     log.warn(
       "[host-login-item] registration parked: prior registration cannot be restored exactly",
       {
@@ -750,17 +746,9 @@ async function registerHostLoginItemUnserialized(
     status,
   });
   if (status === "enabled") {
-    // `enabled` is BTM's record of the login item, not launchd's job. On
-    // 2026-10-06 (macOS 27.0.1) smd refused both halves of step 5 with
-    // "rejected by BTM: invalid record generation" while the status kept
-    // reading `enabled` and neither Electron call threw. Step 4 had already
-    // booted the job out, so nothing was left to start a host: the caller
-    // waited a full readiness timeout, ran the same cycle again, waited
-    // again, and reported the host as not starting. A register that left no
-    // job in launchd did not register anything, and saying so hands the
-    // caller to the CLI takeover like every other register that fails after
-    // its own bootout. Only launchd's own not-found counts: an unanswerable
-    // probe keeps `enabled`, which is what this cycle returned before.
+    // BTM can report enabled even when smd silently rejects registration
+    // after bootout. In this branch, allow CLI takeover only if launchd
+    // reports no job throughout the poll. An inconclusive probe keeps enabled.
     if ((await pollAgentJobAfterRegister()) === "absent") {
       log.warn(
         "[host-login-item] SMAppService reports the agent enabled but launchd holds no job under its label - treating the register as failed",
@@ -785,50 +773,18 @@ async function registerHostLoginItemUnserialized(
 }
 
 /**
- * Steps 1–3 of the register cycle: retire the legacy shared-label
- * registrations so nothing can start a second host beside the agent-label
- * one at the next login.
- *
- *   1. Remove the CLI-written `~/Library/LaunchAgents/<cli-label>.plist`
- *      (pre-1.1.7 installs) - an intact file with an `[enabled]` BTM legacy
- *      record would `RunAtLoad` the old CLI's host alongside the agent.
- *   2. Bootout the legacy/CLI job under `<cli-label>` so a currently-loaded
- *      one stops running against the label we just orphaned.
- *   3. Unregister the old serviceName (`<cli-label>.plist`) - drops the old
- *      app-scoped BTM record on machines that were SMAppService-registered
- *      under the shared label before the split. Resolves against the inert
- *      copy of the old plist the bundle keeps shipping; on machines whose
- *      only old-label record is the untouchable dangling LEGACY record this
- *      is a harmless no-op.
- *
- * Every step is best-effort (warn + continue): the agent-label register
- * does not depend on any of them, and a failed cleanup leaves the machine
- * no worse than before the cycle ran.
- */
-/**
  * Remove the raw CLI `RunAtLoad` manifest and PROVE it is gone.
  *
- * Shared by register and unregister, and sharing it is the point. Ticket 05
- * made the destructive-entry guard permissive about a present legacy manifest
- * - correctly, because a readable manifest is work to do, not a reason to
- * refuse. But that guard is shared, while the retirement step was not: register
- * removed the plist, unregister only booted out the jobs and cleared the
- * SMAppService records. So on a migration machine, deregistering reported
- * success with `~/Library/LaunchAgents/<cli-label>.plist` still on disk, and
- * `RunAtLoad` started the host again at next login - silently undoing the
- * user's explicit deregistration.
- *
- * Admission and retirement have to travel together. One helper, two callers.
+ * Both register and unregister admit a readable legacy manifest, so both
+ * must remove it. Otherwise `RunAtLoad` can start a second host at login
+ * or restart a host the user explicitly deregistered.
  */
 async function removeCliLabelManifestProvably(
   revalidateBeforeMutation: (() => Promise<boolean>) | undefined,
 ): Promise<boolean> {
   const removed = await removeCliLabelManifest(revalidateBeforeMutation);
-  // `failed` parks exactly as `deferred` does. Letting it fall through was the
-  // second half of the same defect: the cycle would go on while a legacy
-  // manifest it could not remove was still on disk, which is the
-  // competing-`RunAtLoad`-host state this retirement exists to prevent.
-  // (`removeCliLabelManifest` already maps an unreadable probe to `failed`.)
+  // Park on failure (including an unreadable probe) as on deferral.
+  // The manifest could still start a competing host at login.
   if (removed === "deferred" || removed === "failed") return false;
   if (removed === "removed") {
     // Positively re-probe absence before anything downstream. `rm(force)`
@@ -1001,14 +957,11 @@ export type LaunchCompetingRegistrationRepair =
   | "retired"
   | "retire-failed";
 
-// Real spawn observation for the retirement gate: classify the agent's own
-// `launchctl print` through the shared wedge predicate. Only POSITIVE
-// markers report `wedged` - at launch the agent may legitimately not have
-// spawned yet, so the loaded-but-no-pid heuristic stays disarmed
-// (`loginItemEnabled: null`).
+// Only a running agent with a positive pid can pass the retirement gate.
+// A job that has yet to spawn is unknown, not evidence of a wedge.
 export type AgentWedgeProbeResult = "wedged" | "not-wedged" | "unknown";
 
-type AgentPrintRunner = (
+type LaunchctlReadRunner = (
   target: string,
   timeoutMs: number,
 ) => Promise<ProbeCommandResult>;
@@ -1016,12 +969,19 @@ type AgentPrintRunner = (
 // Test seam, mirroring `runLaunchctlBootout`'s injected spawn: the suite
 // must never read the developer's real launchd domain. Production always
 // runs the real execFile.
-let agentPrintRunnerOverride: AgentPrintRunner | null = null;
+let agentPrintRunnerOverride: LaunchctlReadRunner | null = null;
+let printDisabledRunnerOverride: LaunchctlReadRunner | null = null;
 
 export function overrideAgentPrintRunnerForTests(
-  runner: AgentPrintRunner | null,
+  runner: LaunchctlReadRunner | null,
 ): void {
   agentPrintRunnerOverride = runner;
+}
+
+export function overridePrintDisabledRunnerForTests(
+  runner: LaunchctlReadRunner | null,
+): void {
+  printDisabledRunnerOverride = runner;
 }
 
 // execFile's rejection shape: numeric `code` for a non-zero exit (output
@@ -1039,10 +999,27 @@ function runAgentPrint(
   if (agentPrintRunnerOverride !== null) {
     return agentPrintRunnerOverride(target, timeoutMs);
   }
+  return runLaunchctlRead(["print", target], timeoutMs);
+}
+
+function runPrintDisabled(
+  domain: string,
+  timeoutMs: number,
+): Promise<ProbeCommandResult> {
+  if (printDisabledRunnerOverride !== null) {
+    return printDisabledRunnerOverride(domain, timeoutMs);
+  }
+  return runLaunchctlRead(["print-disabled", domain], timeoutMs);
+}
+
+function runLaunchctlRead(
+  args: readonly string[],
+  timeoutMs: number,
+): Promise<ProbeCommandResult> {
   return new Promise((resolve) => {
     execFile(
       "/bin/launchctl",
-      ["print", target],
+      args,
       { timeout: timeoutMs, encoding: "utf8" },
       (error, stdout, stderr) => {
         if (error === null) {
@@ -1086,7 +1063,7 @@ async function probeAgentWedgeForRetirement(): Promise<AgentWedgeProbeResult> {
   const target = `gui/${process.getuid()}/${HOST_AGENT_LABEL}`;
   let result: ProbeCommandResult;
   try {
-    result = await runAgentPrint(target, PRINT_TIMEOUT_MS);
+    result = await runAgentPrint(target, REGISTER_JOB_POLL_DEADLINE_MS);
   } catch {
     return "unknown";
   }
@@ -1103,12 +1080,77 @@ async function probeAgentWedgeForRetirement(): Promise<AgentWedgeProbeResult> {
   ) {
     return "unknown";
   }
+  const { jobState, pid } = probe.runState;
+  if (
+    jobState.kind !== "observed" ||
+    jobState.value.toLowerCase() !== "running" ||
+    pid.kind !== "observed" ||
+    pid.value <= 0
+  ) {
+    return "unknown";
+  }
   const verdict = deriveWedgeVerdict(probe, {
     loginItemEnabled: null,
     hasPidMetadata: false,
     hasAttemptProgress: false,
   });
   return verdict.kind === "wedged" ? "wedged" : "not-wedged";
+}
+
+/**
+ * `fallback-disabled` and `fallback-unknown` are given only when everything
+ * else allowed the refresh.
+ */
+export type HostLoginItemRefreshVerdict =
+  | "allowed"
+  | "not-refreshable"
+  | "fallback-disabled"
+  | "fallback-unknown";
+
+/**
+ * Only refresh an agent already running under SMAppService. A pending
+ * revision or a saved owner can outlive a fallback to the CLI. Starting a
+ * second supervisor as a trial is unsafe: it exits successfully when it
+ * sees the incumbent, so even a briefly live pid can leave both jobs down.
+ *
+ * The refresh boots the running agent out, and macOS can then report the login
+ * item as enabled without loading a job. Only the CLI-owned service brings the
+ * host back from there, so it has to be startable before the refresh begins.
+ */
+export async function probeHostLoginItemRefresh(): Promise<HostLoginItemRefreshVerdict> {
+  const refreshable =
+    readHostLoginItemStatus() === "enabled" &&
+    (await probeAgentWedgeForRetirement()) === "not-wedged" &&
+    (await probeLaunchdJobProcess(CLI_HOST_LABEL)) === "none";
+  if (!refreshable) return "not-refreshable";
+  const fallback = await readCliFallbackState();
+  return fallback === "enabled" ? "allowed" : `fallback-${fallback}`;
+}
+
+// An override set with `launchctl disable` survives every bootout. The CLI
+// refuses a takeover when its own label or the agent's is disabled.
+async function readCliFallbackState(): Promise<
+  "enabled" | "disabled" | "unknown"
+> {
+  if (typeof process.getuid !== "function") return "unknown";
+  let result: ProbeCommandResult;
+  try {
+    result = await runPrintDisabled(
+      `gui/${process.getuid()}`,
+      PRINT_TIMEOUT_MS,
+    );
+  } catch {
+    return "unknown";
+  }
+  if (result.exitCode !== 0 || result.timedOut || result.spawnFailed) {
+    return "unknown";
+  }
+  const disabledServices = parseLaunchctlDisabledServices(result.stdout);
+  if (disabledServices === null) return "unknown";
+  const refused =
+    disabledServices.get(CLI_HOST_LABEL) === true ||
+    disabledServices.get(HOST_AGENT_LABEL) === true;
+  return refused ? "disabled" : "enabled";
 }
 
 /**
@@ -1146,11 +1188,8 @@ async function probeAgentWedgeForRetirement(): Promise<AgentWedgeProbeResult> {
  *      `service install --takeover`). The "real spawn observation this
  *      code has no access to" now exists: the agent's own `launchctl
  *      print` classified through the shared wedge predicate
- *      (`probeAgentWedgeForRetirement`). A missing or unverified job
- *      or positive wedge markers skip retirement. Wrongly keeping a
- *      duplicate costs one more login of dual-host (which Layer 0 makes
- *      data-safe), wrongly deleting costs the machine its only working
- *      host.
+ *      (`probeAgentWedgeForRetirement`). Only a verified running job
+ *      with a positive pid and no wedge markers permits retirement.
  *   2. Removes the manifest but does NOT bootout the running job. Boot-out
  *      would kill a host that may be serving this session's tabs right now
  *      - and at launch we have no idea whether the competing host or the
@@ -1244,7 +1283,7 @@ export async function hasPendingLoginItemRevision(
   return fileExists(getHostFsLayout(environment).pendingLoginItemRevisionFile);
 }
 
-// M-B (finding): `clearPendingLoginItemRevision` is best-effort - a failed
+// Clearing the pending revision is best-effort. A failed
 // unlink leaves the marker on disk AFTER a successful apply. A plain existence
 // check would then re-run the disruptive SMAppService cycle on every monitor
 // tick / convergeReady forever. Remember the mtime of a marker whose clear
@@ -1258,7 +1297,7 @@ let appliedPendingRevisionMtimeMs: number | null = null;
 /**
  * Whether there is a pending LaunchAgent revision this process has NOT already
  * applied. Differs from `hasPendingLoginItemRevision` only when a prior
- * successful apply could not delete its marker (see M-B above): that lingering
+ * successful apply could not delete its marker. That lingering
  * marker reads as "nothing pending" here, so the controller never churns
  * re-registering an already-active plist.
  */
@@ -1292,7 +1331,7 @@ async function clearPendingLoginItemRevision(
     appliedPendingRevisionMtimeMs = null;
     return true;
   } catch (err) {
-    // M-B: the marker for the revision we just applied could not be removed.
+    // The marker for the applied revision could not be removed.
     // Latch its mtime so `hasUnappliedPendingLoginItemRevision` stops treating
     // it as pending; a newer revision (different mtime) still re-arms.
     try {
@@ -1470,6 +1509,27 @@ async function unregisterHostLoginItemUnserialized(
   return true;
 }
 
+/**
+ * Whether macOS says the host's login item is gone, for a removal that read
+ * the status `before`. Stricter than the teardown's own check: `not-found` can
+ * also be a record that this build cannot see, so it counts only when this
+ * build saw the record before. The legacy label reads `not-found` on a Mac
+ * that never registered it, so that answer is enough there. An unloaded
+ * legacy record of an earlier build, which no status shows, stays unseen.
+ */
+export function hostLoginItemRemoved(before: HostLoginItemStatus): boolean {
+  const primary = readLoginItemStatusEvidence(HOST_SERVICE_NAME);
+  const legacy = readLoginItemStatusEvidence(LEGACY_HOST_SERVICE_NAME);
+  if (primary.kind !== "read" || !primary.explicit) return false;
+  if (legacy.kind !== "read" || !legacy.explicit) return false;
+  const seenBefore = before === "enabled" || before === "requires-approval";
+  return (
+    (primary.status === "not-registered" ||
+      (primary.status === "not-found" && seenBefore)) &&
+    (legacy.status === "not-registered" || legacy.status === "not-found")
+  );
+}
+
 function hostLoginItemRegistrationAbsent(serviceName: string): boolean {
   const evidence = readLoginItemStatusEvidence(serviceName);
   return (
@@ -1553,13 +1613,9 @@ async function canBeginDestructiveRegistration(
  * is disqualifying there for exactly that reason — we have no primitive that
  * recreates a BTM approval state — and that refusal stays untouched.
  *
- * Removal has nothing to restore. `requires-approval` means REGISTERED with the
- * user's toggle off (`pollRegisterStatusUntilSettled` says so in as many
- * words: "both terminal: register succeeded; the only difference is whether the
- * user has the toggle on"). Sharing the registration guard here meant an
- * explicit deregister parked on precisely the state it exists to clear, and a
- * user who had toggled the login item off could never remove it — the
- * registration outlived the uninstall.
+ * Removal has nothing to restore. `requires-approval` means the item is
+ * registered with the user's toggle off. Explicit deregistration must
+ * still clear that record.
  *
  * `not-found` and `not-supported` are removable too, for the same "nothing to
  * restore" reason: both mean the SMAppService leg for that label has nothing

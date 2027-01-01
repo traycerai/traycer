@@ -42,6 +42,7 @@ import type { HostScopeOption } from "@/components/settings/host-scope/host-scop
 import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
 import { LocalUpgradeCard } from "@/components/settings/move/one-plan/local-upgrade-card";
 import { OnePlanMoveDialog } from "@/components/settings/move/one-plan/one-plan-move-dialog";
+import { MoveProgressDialog } from "@/components/settings/move/move-progress-dialog";
 import {
   buildMoveReview,
   plannedMoveCount,
@@ -467,6 +468,7 @@ function mountPickerAndCardHarness(input: {
 }): MountedHarness {
   const memberRequests: string[] = [];
   const executeCalls: Array<Record<string, unknown>> = [];
+  let isLocal = input.isLocalStatus;
   const plans: PickerPlan[] = [];
 
   const { client } = buildEnvironmentClient({
@@ -475,8 +477,8 @@ function mountPickerAndCardHarness(input: {
       "host.effectiveSettings.read": () => input.initialSnapshot,
       "environment.status": () => {
         const status = environmentStatusFixture({
-          principal: input.isLocalStatus ? null : { kind: "personal" },
-          planes: input.isLocalStatus
+          principal: isLocal ? null : { kind: "personal" },
+          planes: isLocal
             ? { records: "local", broker: "local", room: "local" }
             : { records: "moved", broker: "moved", room: "moved" },
         });
@@ -500,6 +502,7 @@ function mountPickerAndCardHarness(input: {
       }),
       "environment.move.execute": (request) => {
         executeCalls.push(Object.fromEntries(Object.entries(request)));
+        isLocal = request.targetEnvironmentId === null;
         return {
           outcome: "completed",
           newEnvironmentId: request.targetEnvironmentId,
@@ -599,6 +602,7 @@ function mountPickerAndCardHarness(input: {
         )}
         {input.showEnvironmentRow === true ? <LocalEnvironmentRow /> : null}
         <OnePlanMoveDialog />
+        <MoveProgressDialog />
       </QueryClientProvider>
     </RunnerHostProvider>,
   );
@@ -714,7 +718,7 @@ describe("Move review", () => {
       declarative: {
         providerEnabled: { claude: true, codex: true },
         mcpServers: [
-          ...["shared-c", "disabled-c"].map((name) => ({
+          ...["gh_0123456789ab", "disabled-c"].map((name) => ({
             scope: "environment" as const,
             name,
             transport: "stdio" as const,
@@ -732,7 +736,9 @@ describe("Move review", () => {
           },
         ],
       },
-      nativeMcpServers: { codex: { "shared-c": true, "disabled-c": true } },
+      nativeMcpServers: {
+        codex: { gh_0123456789ab: true, "disabled-c": true },
+      },
     });
     const plan = buildServerMovePlanResponse({
       planIndex: 1,
@@ -755,6 +761,7 @@ describe("Move review", () => {
       hostName: TEST_HOST_NAME,
       sourceLabel: "Personal",
       destination: { kind: "local" },
+      githubLogins: new Map([["gh_0123456789ab", "orbit-user"]]),
     });
     const removed = review.sections.find(
       (section) => section.kind === "depart",
@@ -767,7 +774,7 @@ describe("Move review", () => {
         {
           id: "claude",
           title: "Claude Code",
-          connectors: ["disabled-c", "shared-c"],
+          connectors: ["disabled-c", "GitHub (orbit-user)"],
         },
       ],
     });
@@ -777,7 +784,7 @@ describe("Move review", () => {
         {
           id: "codex",
           title: "Codex",
-          connectors: ["disabled-c", "shared-c"],
+          connectors: ["disabled-c", "GitHub (orbit-user)"],
         },
       ],
     });
@@ -1530,6 +1537,79 @@ describe("Move review", () => {
       { kind: "stay", groups: [{ title: "OpenCode", models: ["OpenAI"] }] },
     ]);
   });
+
+  it.each(["personal_to_local", "local_to_personal"] as const)(
+    "counts distinct profiles with the same name on one line per provider for %s",
+    (direction) => {
+      const leaving = direction === "personal_to_local";
+      const snapshot = makeEffectiveSnapshot({
+        hostId: TEST_HOST_ID,
+        hostOs: "macos",
+        bindingKind: leaving ? "personal" : "local",
+        environmentId: leaving ? TEST_PERSONAL_ENV_ID : null,
+        teamId: null,
+        detectedPathVersions: {},
+        declarative: {
+          providerEnabled: { claude: true, codex: true },
+          providerAccounts: [
+            ...[
+              "Mist",
+              "Acorn",
+              "Acorn",
+              "Acorn",
+              "Birch",
+              "Acorn",
+              "Acorn",
+            ].map((label, i) => ({
+              harnessId: "claude",
+              profileId: `folder-${i}`,
+              label,
+              shared: false,
+            })),
+            {
+              harnessId: "codex",
+              label: "Acorn",
+              profileId: "other",
+              shared: false,
+            },
+          ],
+        },
+      });
+      const plan = buildServerMovePlanResponse({
+        planIndex: 1,
+        hostId: TEST_HOST_ID,
+        hostName: TEST_HOST_NAME,
+        sourceHostOs: "macos",
+        direction,
+        sourceEnvironmentId: leaving ? TEST_PERSONAL_ENV_ID : null,
+        sourceEnvironmentLabel: "Personal",
+        sourceTeamId: null,
+        sourceSnapshot: snapshot,
+        destSnapshot: leaving ? null : makeCloudSnapshot({ hostCount: 0 }),
+        storedSourceTeamSnapshot: null,
+        isThisHost: true,
+        sourceOnline: true,
+        skills: { before: [], after: [] },
+      }).response;
+      const review = buildMoveReview({
+        plan,
+        snapshot,
+        hostName: TEST_HOST_NAME,
+        sourceLabel: "Personal",
+        destination: { kind: leaving ? "local" : "personal" },
+      });
+      expect(
+        review.sections.find(
+          (section) => section.kind === (leaving ? "keep" : "move"),
+        ),
+      ).toMatchObject({
+        groups: [
+          { title: "Claude Code", lines: ["Accounts: Acorn (5), Birch, Mist"] },
+          { title: "Codex", lines: ["Account: Acorn"] },
+        ],
+      });
+    },
+  );
 
   it("keeps accounts, variables and connector states separate for each provider", () => {
     const baseSummary = {
@@ -3260,6 +3340,7 @@ describe("<LocalUpgradeCard /> and useLocalUpgradeCardShown", () => {
     const confirmBtn = await screen.findByTestId("one-plan-move-confirm");
     fireEvent.click(confirmBtn);
 
+    fireEvent.click(await screen.findByTestId("move-progress-dialog-done"));
     await waitFor(() =>
       expect(useOnePlanMoveStore.getState().request).toBeNull(),
     );

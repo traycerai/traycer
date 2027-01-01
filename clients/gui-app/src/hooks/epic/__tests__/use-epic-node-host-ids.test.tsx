@@ -33,7 +33,6 @@ import { useEpicNodeHostIds } from "@/hooks/epic/use-epic-node-host-ids";
 
 const EPIC_ID = "epic-node-host-ids-test";
 
-/** One open handle per test, disposed in `afterEach` - never shared. */
 let session: OpenedStoreForTest | null = null;
 
 /** Opens a fresh lane-served session, with no chat listed. */

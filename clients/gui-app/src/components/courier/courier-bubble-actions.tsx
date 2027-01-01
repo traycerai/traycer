@@ -1,8 +1,6 @@
 import {
   useCallback,
   useEffect,
-  useLayoutEffect,
-  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -16,31 +14,29 @@ import {
   Reply,
 } from "lucide-react";
 import type { CourierChatScope } from "@/components/courier/courier-chat-scope";
-import { COURIER_CHAT_TILE_SELECTOR } from "@/components/courier/courier-message-details";
+import { CourierCapsule } from "@/components/courier/courier-capsule";
 import { CourierFocusMenuItem } from "@/components/courier/courier-focus-menu";
 import {
   beforeAccessMark,
   useCourierFocusMenu,
 } from "@/components/courier/use-courier-focus-menu";
 import { useCourierSiblingThreads } from "@/components/courier/courier-sibling-threads";
-import { CourierBubbleTouchLine } from "@/components/courier/courier-touch-actions";
-import { scrollParent } from "@/components/courier/scroll-parent";
 import { useOpenAfterMenu } from "@/components/chat/segments/use-open-after-menu";
 import {
   CourierDotsMenuContext,
-  useCourierButtonsFit,
+  useCourierActionPlacement,
+  useCourierActionPopup,
   useCourierDotsMenu,
 } from "@/components/courier/use-courier-action-room";
 import { useCopyTextEntry } from "@/components/courier/use-copy-text-entry";
 import {
-  CourierActionLineContext,
   useCourierActionLine,
   useCourierTouchLine,
   actionTabIndex,
   ownHitArea,
-  type CourierActionLine,
 } from "@/components/courier/use-courier-touch-line";
 import { usePaneFocused } from "@/components/epic-tabs/pane-visibility-context";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -54,7 +50,6 @@ import {
   viewersThreadAt,
   type BotThreadAnchor,
 } from "@/lib/bots-in-tasks/start-thread";
-import { cn } from "@/lib/utils";
 import { ThreadGlyph } from "@/components/task-bots/thread-glyph";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { focusIntroComposer } from "@/components/task-bots/intro-choices";
@@ -63,200 +58,16 @@ import {
   type CourierQuotedMessage,
 } from "@/stores/courier/courier-reply-store";
 
-/**
- * Off a touch screen: shown while the pointer is anywhere on the bubble's row
- * of the list ({@link POINTED}), the bubble and the capsule beside it
- * included, unless something else lies over them ({@link lineIsClear}) or a
- * menu opened from another bubble's actions is open in the pane
- * ({@link MENU_OPEN}); while a
- * key's focus is on the bubble or on one of its actions; and while a menu
- * opened from one of them is open. A click leaves nothing that shows them:
- * the bubble takes focus from a click, and only a key's focus
- * (`:focus-visible`) counts; a card the pointer opened hands no focus back as
- * it closes. They fade in over 140ms and out over 100ms, and stop taking the
- * pointer at once. Only the keys take the pointer, never the capsule's shell
- * or the gaps between them.
- */
-const SHOWN_WHILE_POINTED = cn(
-  "pointer-events-none opacity-0 transition-opacity duration-100 ease-in motion-reduce:transition-none",
-  "not-in-[[data-courier-menu-open]]:data-courier-pointed:[&_button]:pointer-events-auto not-in-[[data-courier-menu-open]]:data-courier-pointed:opacity-100 not-in-[[data-courier-menu-open]]:data-courier-pointed:duration-140 not-in-[[data-courier-menu-open]]:data-courier-pointed:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:[&_button]:pointer-events-auto group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:opacity-100 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:duration-140 group-has-[[data-courier-bubble-box]:focus-visible]/courier-bubble:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "has-[:focus-visible]:[&_button]:pointer-events-auto has-[:focus-visible]:opacity-100 has-[:focus-visible]:duration-140 has-[:focus-visible]:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-  "has-data-[state=open]:[&_button]:pointer-events-auto has-data-[state=open]:opacity-100 has-data-[state=open]:duration-140 has-data-[state=open]:ease-[cubic-bezier(0.2,0.75,0.25,1)]",
-);
+const PLACEMENT = {
+  above: "top",
+  below: "bottom",
+  beside: "side",
+  dots: "side",
+} as const;
 
 /**
- * The capsule: a pill of the chat's own ground (`--canvas`, a step lighter in
- * a dark theme) on a hairline and a soft shadow, a 4px shell around 24px keys
- * 2px apart (the widths `use-courier-action-room.ts` counts), 16px icons, the
- * keys quiet until pointed at, focused or holding an open menu. The hairline
- * is drawn inside its box (`inset`). It is sticky inside its rail
- * ({@link CAPSULE_RAIL}): while the bubble's top is scrolled away it stays in
- * view, just below the round eye at the top right of the conversation
- * (`CourierFloatingEye`).
- */
-const CAPSULE = cn(
-  "sticky top-[calc(var(--courier-eye-bottom,2rem)_+_0.5rem)] rounded-full p-1",
-  "bg-canvas shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--foreground)_12%,transparent),0_2px_4px_rgb(0_0_0/0.05),0_6px_16px_rgb(0_0_0/0.09)] dark:bg-[color-mix(in_oklab,var(--foreground)_6%,var(--canvas))]",
-  "text-[color-mix(in_oklab,var(--foreground)_81%,var(--canvas))] [&_svg]:size-4 [&_svg]:stroke-[1.8]",
-  "[&_button]:rounded-full [&_button]:transition-colors [&_button]:duration-90 [&_button]:ease-out [&_button:is(:hover,:focus-visible,[data-state=open])]:bg-[color-mix(in_oklab,var(--foreground)_10%,var(--canvas))] [&_button:is(:hover,:focus-visible,[data-state=open])]:text-foreground",
-  "[&_button:focus-visible]:border-transparent [&_button:focus-visible]:ring-2 [&_button:focus-visible]:ring-ring [&_button:focus-visible]:ring-inset",
-);
-
-/**
- * The column the capsule is sticky in: at the right of the box it is drawn in,
- * which is the bubble's own, and nearly as tall, so the capsule never leaves
- * its own bubble. It stands by the first line of a tall bubble and centred on
- * one too short for that. It takes no pointer and draws nothing of its own.
- */
-const CAPSULE_RAIL =
-  "pointer-events-none absolute inset-y-[min(0.4375rem,calc(50%_-_1rem))] left-full z-10 ml-1.5";
-
-/** The element a bubble and its actions are one group in. */
-const BUBBLE_GROUP = "[data-courier-bubble-group]";
-
-/** The bubble's own box, which takes its focus. */
-const BUBBLE_BOX = "[data-courier-bubble-box]";
-
-/**
- * The box around a row of a bot's conversation (`ChatTimelineRow`), which
- * shows its bubble's actions while the pointer is on it ({@link POINTED}): as
- * wide as the list and with no gap to the next row's, so the pointer is on
- * one row wherever it is level with it, beside the reading column too. A row
- * holds at most one bubble: a bot's turn is cut into a row per text block
- * (`assistantTurnPartCuts`).
- */
-const ROW_BOX = "[data-courier-row-box]";
-
-/**
- * Set while the pointer is on a bubble's row, on the three elements that look
- * different then and on no other: the capsule, the bubble's box (its outline,
- * courier-cards.tsx) and the list's item around the row, which stands over
- * the rows around it (`index.css`). Where no capsule is drawn, on the
- * bubble's box alone. A `:hover` rule that reaches them from
- * the row's box makes the browser style everything in the row again, which
- * for a long answer is most of a task switch.
- */
-const POINTED = "data-courier-pointed";
-
-/**
- * Set on the pane while a menu opened from a bubble's actions is open there:
- * that bubble's actions stay shown, and no other bubble's show from the
- * pointer until it closes.
- */
-const MENU_OPEN = "data-courier-menu-open";
-
-/** Less than the narrowest thing that can lie over the list, in px. */
-const CLEAR_STEP_PX = 16;
-
-/**
- * Whether a click anywhere on `line` lands in `list`, and not on something
- * that lies over it there: the round arrow or eye, the find bar, the message
- * box. Asked of the browser over the whole of the line's box.
- */
-function lineIsClear(line: HTMLElement, list: HTMLElement): boolean {
-  const box = line.getBoundingClientRect();
-  const steps = Math.ceil(box.width / CLEAR_STEP_PX);
-  return [box.top + 1, box.top + box.height / 2, box.bottom - 1].every((y) =>
-    Array.from(
-      { length: steps + 1 },
-      (_, step) => box.left + 1 + ((box.width - 2) * step) / steps,
-    ).every((x) => list.contains(document.elementFromPoint(x, y))),
-  );
-}
-
-/**
- * Marks `parts` while the pointer is on `row`, from now on, and the bubble's
- * `line` with them while nothing lies over it ({@link lineIsClear}): what does
- * keeps its click, and a small scroll brings the line out from under it.
- * Returns what ends that.
- */
-function markPointed(
-  row: HTMLElement,
-  parts: ReadonlyArray<Element | null>,
-  line: HTMLElement | null,
-): () => void {
-  // The list the row scrolls in, found as the pointer enters it.
-  let list: HTMLElement | null = null;
-  let frame = 0;
-  const markLine = (): void => {
-    line?.toggleAttribute(POINTED, list === null || lineIsClear(line, list));
-  };
-  // The list moves under what lies over it while the pointer rests on the row.
-  const moved = (): void => {
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(markLine);
-  };
-  const sized = new ResizeObserver(moved);
-  const enter = (): void => {
-    list = line === null ? null : scrollParent(line);
-    for (const part of parts) part?.toggleAttribute(POINTED, true);
-    markLine();
-    if (list === null) return;
-    list.addEventListener("scroll", moved, { passive: true });
-    sized.observe(list);
-  };
-  const leave = (): void => {
-    list?.removeEventListener("scroll", moved);
-    sized.disconnect();
-    cancelAnimationFrame(frame);
-    for (const part of [...parts, line]) part?.toggleAttribute(POINTED, false);
-  };
-  const cameBack = (): void => {
-    if (row.matches(":hover")) enter();
-  };
-  // Mouse events, as pointer events say the pointer left a row as soon as
-  // something of it is dragged. A drag that ends off the row says nothing,
-  // nor does the pointer coming straight back from there.
-  const dropped = (): void => {
-    if (row.matches(":hover")) return;
-    leave();
-    row.addEventListener("mousemove", cameBack, { once: true });
-  };
-  // At once, so that a capsule drawn anew under a resting pointer is there
-  // instead of fading in.
-  if (row.matches(":hover")) enter();
-  row.addEventListener("mouseenter", enter);
-  row.addEventListener("mouseleave", leave);
-  row.addEventListener("dragend", dropped);
-  return () => {
-    row.removeEventListener("mouseenter", enter);
-    row.removeEventListener("mouseleave", leave);
-    row.removeEventListener("dragend", dropped);
-    row.removeEventListener("mousemove", cameBack);
-    leave();
-  };
-}
-
-/**
- * Marks the bubble's box while the pointer is on its row, for a bubble that
- * draws no capsule: a mouse in a narrow window brightens its outline too.
- */
-function useMarkPointedBubble(bubble: HTMLElement | null): void {
-  useLayoutEffect(() => {
-    const row = bubble?.closest<HTMLElement>(ROW_BOX) ?? null;
-    const box =
-      bubble?.closest(BUBBLE_GROUP)?.querySelector(BUBBLE_BOX) ?? null;
-    if (row === null || box === null) return;
-    return markPointed(row, [box], null);
-  }, [bubble]);
-}
-
-/** A menu opened from a bubble's actions, open now. */
-const OPEN_MENU = "[data-courier-line] [data-state=open]";
-
-/**
- * A bubble's actions. Driven by a mouse they show while the bubble is pointed
- * at, holds a key's focus or has one of its menus open, inside the
- * `group/courier-bubble` element (marked `data-courier-bubble-group`) that
- * holds them both, in a capsule at the bubble's right: its buttons, or where
- * the conversation has no room for them there (`CourierActionRoom`) three
- * dots that open the same actions. On a touch screen
- * ({@link useCourierTouchLine}) a tap on the bubble shows them over the
- * conversation instead ({@link CourierBubbleTouchLine}). They take no room, so
- * nothing moves when they show. The bubble's time is inside the bubble, so
- * nothing shows at rest. The line is drawn inside the box that holds just the
- * bubble (`bubble`), a positioned one.
+ * Touch keeps its dock. With a pointer only the side placement collapses
+ * the actions into a menu when the reading column leaves too little room.
  */
 export function CourierBubbleLine(props: {
   /** The side the bubble stands on, which the touch screen's line keeps. */
@@ -270,115 +81,22 @@ export function CourierBubbleLine(props: {
   readonly bubble: HTMLElement | null;
 }): ReactNode {
   const touch = useCourierTouchLine();
-  useMarkPointedBubble(touch && props.actions !== null ? props.bubble : null);
+  const position = useCourierActionPlacement();
   if (props.actions === null) return null;
-  if (touch) {
-    return (
-      <CourierBubbleTouchLine
-        align={props.align}
-        actions={props.actions}
-        bubble={props.bubble}
-      />
-    );
-  }
-  return <CourierBubbleCapsule actions={props.actions} bubble={props.bubble} />;
-}
-
-function CourierBubbleCapsule(props: {
-  readonly actions: ReactNode;
-  readonly bubble: HTMLElement | null;
-}): ReactNode {
-  const { bubble } = props;
-  const buttonsFit = useCourierButtonsFit();
-  const lineRef = useRef<HTMLDivElement>(null);
-  const holdsFocus = useRef(false);
-  // The buttons and the dots give way to each other as the pane is resized: a
-  // key's place among them goes on to the first of what is drawn now.
-  useLayoutEffect(() => {
-    if (!holdsFocus.current) return;
-    lineRef.current?.querySelector("button")?.focus({ preventScroll: true });
-  }, [buttonsFit]);
-  // The pane a key's label stays inside.
-  const pane = useMemo(
-    () => bubble?.closest(COURIER_CHAT_TILE_SELECTOR) ?? null,
-    [bubble],
-  );
-  useLayoutEffect(() => {
-    const line = lineRef.current;
-    const group = bubble?.closest<HTMLElement>(BUBBLE_GROUP) ?? null;
-    if (line === null || group === null) return;
-    const box = group.querySelector<HTMLElement>(BUBBLE_BOX);
-    // Drawn outside a list, a bubble has no row: its group stands in.
-    const rowBox = group.closest<HTMLElement>(ROW_BOX);
-    const stopMarking = markPointed(
-      rowBox ?? group,
-      [box, rowBox?.parentElement ?? null],
-      line,
-    );
-    // Escape on one of its keys hands the focus back to the bubble, without
-    // a key's ring, so the actions go once the pointer is off the row, even
-    // while that key's label shows. A menu or card open from them takes its
-    // own Escape first.
-    const escape = (event: KeyboardEvent): void => {
-      if (event.key !== "Escape" || box === null) return;
-      if (line.querySelector("[aria-expanded=true]") !== null) return;
-      event.preventDefault();
-      box.focus({ preventScroll: true, focusVisible: false });
-    };
-    line.addEventListener("keydown", escape);
-    // A menu opening or closing here, as its trigger's `data-state` says,
-    // gives the pane to this bubble's actions or hands it back; so does its
-    // trigger going away with the menu open (the host no longer offering it).
-    const markMenuOpen = (): void => {
-      pane?.toggleAttribute(MENU_OPEN, pane.querySelector(OPEN_MENU) !== null);
-    };
-    const menus = new MutationObserver(markMenuOpen);
-    menus.observe(line, {
-      attributes: true,
-      attributeFilter: ["data-state"],
-      childList: true,
-      subtree: true,
-    });
-    return () => {
-      menus.disconnect();
-      // A line removed with its menu open hands the pane back once it is gone.
-      queueMicrotask(markMenuOpen);
-      stopMarking();
-      line.removeEventListener("keydown", escape);
-    };
-  }, [bubble, pane]);
-  const line = useMemo(
-    (): CourierActionLine => ({ size: "icon-xs", tooltipBoundary: pane }),
-    [pane],
-  );
+  const dots = !touch && position === "dots";
   return (
-    <CourierActionLineContext value={line}>
-      <div data-courier-capsule-rail="" className={CAPSULE_RAIL}>
-        <div
-          ref={lineRef}
-          data-testid="courier-bubble-line"
-          data-courier-line=""
-          className={cn(CAPSULE, SHOWN_WHILE_POINTED)}
-          onFocus={() => {
-            holdsFocus.current = true;
-          }}
-          onBlur={() => {
-            holdsFocus.current = false;
-          }}
-        >
-          <div
-            data-testid="courier-bubble-actions"
-            className="flex items-center gap-0.5"
-          >
-            {buttonsFit ? (
-              props.actions
-            ) : (
-              <CourierActionDots>{props.actions}</CourierActionDots>
-            )}
-          </div>
-        </div>
-      </div>
-    </CourierActionLineContext>
+    <CourierCapsule
+      align={props.align}
+      bubble={props.bubble}
+      placement={touch ? "touch" : PLACEMENT[position]}
+      dots={dots}
+    >
+      {dots ? (
+        <CourierActionDots>{props.actions}</CourierActionDots>
+      ) : (
+        props.actions
+      )}
+    </CourierCapsule>
   );
 }
 
@@ -475,10 +193,11 @@ function CourierDotsMenuInView(props: {
 
 /**
  * An entry of a bubble's More: copying the bubble's text, with whether a copy
- * just landed.
+ * is still fetching what it carries and whether one just landed.
  */
 export interface CourierBubbleMoreEntry {
   readonly kind: "copy-text";
+  readonly copying: boolean;
   readonly copied: boolean;
   readonly onCopy: () => void;
 }
@@ -649,13 +368,20 @@ function CourierCreateThreadButton(props: {
 export function CourierBubbleMore(props: {
   readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
 }): ReactNode {
-  const { size, tooltipBoundary } = useCourierActionLine();
   if (props.entries.length === 0) return null;
   const alone =
     props.entries.length === 1 ? soleEntryButton(props.entries[0]) : null;
   if (alone !== null) return alone;
+  return <MoreMenu entries={props.entries} />;
+}
+
+function MoreMenu(props: {
+  readonly entries: ReadonlyArray<CourierBubbleMoreEntry>;
+}): ReactNode {
+  const { size, tooltipBoundary } = useCourierActionLine();
+  const [open, setOpen] = useCourierActionPopup(size);
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <TooltipWrapper
         label="More"
         side="top"
@@ -699,8 +425,9 @@ function soleEntryButton(entry: CourierBubbleMoreEntry): ReactNode {
 }
 
 /**
- * Copies the bubble's text, showing a check while the copy has just landed,
- * which a status beside it announces.
+ * Copies the bubble's text, showing a spinner while the copy fetches what it
+ * carries and a check once it has just landed, which a status beside it
+ * announces.
  */
 function CopyTextButton(props: {
   readonly entry: CourierBubbleMoreEntry;
@@ -708,16 +435,31 @@ function CopyTextButton(props: {
   return (
     <>
       <BubbleActionButton label="Copy text" onClick={props.entry.onCopy}>
-        {props.entry.copied ? (
-          <Check className="size-3.5" aria-hidden />
-        ) : (
-          <Copy className="size-3.5" aria-hidden />
-        )}
+        <CopyTextGlyph entry={props.entry} />
       </BubbleActionButton>
       <span className="sr-only" role="status">
         {props.entry.copied ? "Copied" : ""}
       </span>
     </>
+  );
+}
+
+function CopyTextGlyph(props: {
+  readonly entry: CourierBubbleMoreEntry;
+}): ReactNode {
+  if (props.entry.copying) {
+    return (
+      <AgentSpinningDots
+        className="size-3.5"
+        testId={undefined}
+        variant={undefined}
+      />
+    );
+  }
+  return props.entry.copied ? (
+    <Check className="size-3.5" aria-hidden />
+  ) : (
+    <Copy className="size-3.5" aria-hidden />
   );
 }
 

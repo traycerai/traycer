@@ -45,7 +45,6 @@ function seat(
   };
 }
 
-/** A layout with these people at these desks. */
 function layoutWith(desks: ReadonlyArray<OfficeDesk>): OfficeLayout {
   return {
     view: "building",
@@ -76,7 +75,6 @@ function population(ids: ReadonlyArray<string>, shown: ReadonlyArray<string>) {
   });
 }
 
-/** What each building has to have: so many desks, so many of them lettered. */
 function needsOf(
   ...buildings: ReadonlyArray<readonly [string, number, number]>
 ): OfficeDeskNeeds {
@@ -375,7 +373,6 @@ describe("the desks each building has to have", () => {
       aheadAgentIds: everybody,
     });
   }
-  /** Who is on the books of each building, by its computer. */
   function idsByHost(hosts: ReadonlyArray<OfficeHostPopulation>) {
     return hosts.map((host) => [
       host.hostId,

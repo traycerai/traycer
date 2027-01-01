@@ -79,14 +79,12 @@ function paragraphTexts(fragment: Y.XmlFragment): string[] {
 
 /** Every edit names the paragraph it changes, counting from 0. */
 export const edits = {
-  /** A word at the end of the line. */
   append:
     (paragraph: number, word: string): BodyEdit =>
     (fragment) => {
       const text = paragraphTextAt(fragment, paragraph);
       text.insert(text.length, ` ${word}`);
     },
-  /** A word at the start of the line. */
   prepend:
     (paragraph: number, word: string): BodyEdit =>
     (fragment) => {
@@ -104,9 +102,7 @@ export const edits = {
 } as const;
 
 export interface BlinkRigSnapshot {
-  /** What the window shows. */
   readonly shown: readonly string[] | null;
-  /** What the computer holds. */
   readonly computer: readonly string[];
   /** The pill: the window owes something. */
   readonly unsynced: boolean;
@@ -123,7 +119,6 @@ export interface BlinkRigSnapshot {
 export interface PendingSend {
   /** Pieces of text already inside the computer's state vector. */
   readonly textTheComputerHas: number;
-  /** Pieces of text the computer lacks. */
   readonly textTheComputerLacks: number;
 }
 
@@ -235,7 +230,6 @@ export async function openConnectionBlinkRig(
   const bodyOf = (doc: Y.Doc) =>
     doc.getXmlFragment(artifactBodyFragmentName(artifactId));
 
-  // The computer's copy: a real document, seeded with the paragraphs.
   const computerDoc = new Y.Doc();
   computerDoc.clientID = 4000;
   onTestFinished(() => computerDoc.destroy());
@@ -296,11 +290,9 @@ export async function openConnectionBlinkRig(
   const handle: OpenEpicStoreHandle | null = registry.peek(epicId);
   assertTestFixture(handle, "expected the computer's handle");
 
-  // The tile: it holds the body open and writes it.
   const releaseLease = handle.store
     .getState()
     .acquireArtifactBodyLease(artifactId);
-  // The tile shows the seeded spec as a spec.
   const unmount = handle.observeMountedBody?.(artifactId, "spec");
   const stopWriter = handle.registerBodyWriter?.(artifactId, () => undefined);
   onTestFinished(() => {
@@ -321,7 +313,6 @@ export async function openConnectionBlinkRig(
       });
   };
 
-  // The frames the computer sends on the document stream.
   const sendDoc = (update: Uint8Array, seededFromOffer: boolean) => {
     const frame = artifactSubscribeServerFrameSchemaV15.parse({
       kind: "doc",

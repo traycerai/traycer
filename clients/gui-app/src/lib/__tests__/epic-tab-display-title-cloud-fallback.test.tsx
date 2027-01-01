@@ -203,7 +203,6 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
     fixtures.push(fixture);
     const rendered = renderTitle(fixture);
 
-    // Before the list answers the snapshot is all there is.
     expect(rendered.result.current.display).toBe("Untitled agent");
     await waitFor(() => {
       expect(rendered.result.current.display).toBe(CLOUD_TITLE);
@@ -260,8 +259,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
     });
     const rendered = renderTitle(fixture);
 
-    // The projection's "untitled" is an answer, not an absence: the list is
-    // never requested and the snapshot stands.
+    // An untitled projection counts as an answer, so skip the list.
     await act(async () => {
       await Promise.resolve();
     });
@@ -344,9 +342,7 @@ describe("useEpicTabDisplayTitle cloud-list fallback", () => {
 
       expect(rendered.result.current).toEqual({
         display: name,
-        // The viewer's own record keeps the tab's saved fallback. The record
-        // is titled, so it is not an untitled one: the saved name is not
-        // renamed from the chat's kind and stays as saved.
+        // A titled viewer record preserves the tab's saved fallback.
         saveable: owner === null ? name : "Untitled agent",
       });
     },

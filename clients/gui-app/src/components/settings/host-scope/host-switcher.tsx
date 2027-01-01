@@ -9,10 +9,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import {
-  HOST_FROZEN_WORD,
-  HOST_KIND_WORDS,
-} from "@traycer/protocol/host/host-status";
+import { HOST_KIND_WORDS } from "@traycer/protocol/host/host-status";
 import { ChevronDown, Plus, Settings, type LucideIcon } from "lucide-react";
 import type { HostChoice } from "./host-choice-model";
 import { HostChoiceList } from "./host-choice-list";
@@ -40,6 +37,7 @@ import { HostGlyph } from "@/components/settings/host-scope/host-glyph";
 import { HostOptionRow } from "@/components/settings/host-scope/host-option-row";
 import {
   AVAILABLE_HOST_ROW_SURFACE_STATE,
+  hostFrozenWord,
   hostOptionStatusWord,
   hostOptionUpdateBadge,
   sandboxWaitingForCapacity,
@@ -61,10 +59,7 @@ import {
   accountWriteLifetimeCurrent,
 } from "@/lib/persist/preference-storage";
 
-/**
- * The trigger's accessible name. A `view` surface keeps the wording it has had
- * since it was Settings' own control; a `bind` surface says what it is.
- */
+/** Accessible trigger label, distinguishing `view` scope from `bind`. */
 function hostSwitcherLabel(
   intent: HostPickIntent,
   name: string | null,
@@ -80,14 +75,8 @@ export type HostSwitcherActionKind = "add-host" | "manage-hosts";
 
 /**
  * The picker's trailing action — a prop rather than a constant because only
- * Settings owns the add-host flow; every other surface points back to it.
- *
- * Settings owns ADD: the dialog, the known-hosts snapshot it takes and every
- * failure state it can land in all live there, and this footer is its only
- * opener. A surface that merely WATCHES a host (the header's usage popover) has
- * no business growing a second copy of that flow, so it ends the list by
- * pointing at Settings instead. The rows above are identical either way, which
- * is the point: one picker, one row vocabulary, two endings.
+ * Settings owns the add-host dialog and its known-hosts snapshot; monitoring
+ * surfaces point back to Settings instead.
  */
 export interface HostSwitcherAction {
   readonly kind: HostSwitcherActionKind;
@@ -151,10 +140,8 @@ export interface HostSwitcherComposerMode {
  *   the rail is far too narrow to read host names in.
  * - `field`: one control among other controls, inside a panel that is already
  *   open (the workspace and worktree pickers, where a search field sits right
- *   under it). A quiet fill is not enough there: everything around it is flat,
- *   so the row read as a heading with a stray chevron rather than something you
- *   could open. It borrows the search field's own border and fill, which is
- *   what makes the two read as siblings instead of as a label above a control.
+ *   under it). Matches the adjacent search field's border and fill so it
+ *   reads as an interactive sibling control rather than a flat heading.
  * - `toolbar`: the first of the buttons over a table, as high as the search
  *   beside it and outlined as they are.
  * - `inline`: a compact peer of other ghost controls below a composer. It
@@ -177,18 +164,9 @@ export type HostSwitcherSurface =
 
 interface HostSwitcherSurfacePresentation {
   /**
-   * On the rail: a filled row, not a bordered card. It has to read as a CONTROL
-   * among navigation — the sections below it are transparent rows, so a quiet
-   * fill separates "this thing opens" from "this thing navigates" without
-   * adding a second vertical edge beside the rail's own border, which is what
-   * made the earlier bordered version look like a panel wedged into the
-   * sidebar. Muted, never accent: the accent is spoken for by the selected
-   * section.
-   *
-   * As a panel header: no resting fill and no radius. The strip already has the
-   * card's own edges around it and a divider under it, so a second rounded fill
-   * inside them is the "panel wedged into a panel" problem again, one level in.
-   * The hover fill still says it opens.
+   * `rail`: muted fill without a border so it reads as an opener among
+   * transparent nav rows without doubling the rail's edge or taking accent.
+   * `panel-header`: square with no resting fill inside the card's own frame.
    */
   readonly trigger: string;
   /** Squares off the two corners that would cut back in under the strip. */
@@ -261,11 +239,6 @@ const HOST_SWITCHER_ACTIONS: Record<
  * composer all mount this component. They may write different selections, but
  * host rows, states, keyboard behavior, and menu layout stay identical.
  *
- * It replaced four separate `Select`s (Providers' header, Worktrees' toolbar,
- * the snapshots row, the agent-instructions strip) that differed in width,
- * placement and scoping mechanism while doing one job — and, in an earlier
- * pass, a whole second "Hosts" page that duplicated every host verb.
- *
  * The caller's `intent` owns the consequence of choosing; it never changes the
  * picker anatomy or invents a second status vocabulary.
  */
@@ -331,11 +304,8 @@ interface HostSwitcherProps {
    * Resolves each row's projected update state, or `null` for a picker that
    * does not show update badges.
    *
-   * `null` for three of the four callers — the landing workspace selector, the
-   * header rate-limit popover, the resource monitor — because the settled
-   * product decision puts fleet update state in **Settings**, and `intent` is
-   * not a proxy for that (those popovers are `view` surfaces too). Only
-   * `SettingsSidebar` passes a resolver.
+   * Reserve fleet update badges for Settings. Monitoring popovers also
+   * use `view`, so intent alone cannot decide whether to show badges.
    *
    * Passing the RESOLVER rather than a flag is what keeps this honest: a
    * surface can only badge state it already has, so no picker can turn badges
@@ -371,14 +341,9 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
   const { hosts, selected } = props;
   const surface = HOST_SWITCHER_SURFACES[props.surface];
 
-  // The empty state keys on the LIST, not on the selection.
-  //
-  // Keying it on `selected === null` conflated two opposite situations: "you
-  // own no hosts" and "the host you were viewing was deregistered". The second
-  // one still has hosts, and this early return replaced the picker with a dead
-  // div — removing the only way back to a working host, and taking Settings'
-  // `Add host…` with it, since that footer is its sole opener. So the one moment
-  // a person most needs the picker was the one moment it disappeared.
+  // The empty state keys on the LIST, not on `selected === null`: when the
+  // viewed host is deregistered or destroyed while other hosts remain, the
+  // picker (and Settings' `Add host…` footer) must stay reachable.
   if (
     hosts.length === 0 &&
     props.composer === null &&
@@ -445,12 +410,9 @@ export function HostSwitcher(props: HostSwitcherProps): ReactNode {
             onKeyDown={(event) => event.stopPropagation()}
           >
             <HostSwitcherMenu {...props} onDismiss={() => setOpen(false)} />
-            {/* The same "a FAILED list is not an empty account" rule, at its third
-              consumer — the non-empty case. When one source list fails while the
-              other still contributes rows, `hosts` is nonempty, so the empty
-              branch above never runs and nothing said the picture was partial:
-              the sidebar presented half an account as all of it. The rows stay
-              usable; this footer says what is missing and offers the retry. */}
+            {/* Partial list failure (`hosts` nonempty while one source failed):
+              keep rows usable, warn that some may be missing and offer Retry
+              once loading finishes. */}
             {/* Rows can be listed while a list is still on its first read (a
               sandbox list withholds its rows until it answers): say more are
               coming, so the rows shown do not read as the whole account. */}
@@ -540,13 +502,8 @@ function HostSwitcherEmptyList(props: {
     | null;
 }): ReactNode {
   const { trailingAction } = props;
-  // A FAILED list is not an empty account, here as much as in the gate — the
-  // same rule, at its second consumer. This branch used to claim "No hosts
-  // yet" and offer the trailing action over a union that was empty because a
-  // request never came back: contradicting the panel beside it, and letting
-  // Add record an empty known-hosts snapshot that a later successful retry
-  // turned into "your existing host just connected". Retry is the honest
-  // action; the rest returns the moment the claim can be made.
+  // A failed list is not an empty account: offer Retry instead of claiming
+  // "No hosts yet" or letting Add snapshot an empty known-hosts baseline.
   if (props.listsFailed && !props.isLoading) {
     return (
       <div
@@ -576,9 +533,6 @@ function HostSwitcherEmptyList(props: {
       data-testid="settings-host-switcher-empty"
     >
       <span className="text-ui-xs text-muted-foreground">{emptyLine}</span>
-      {/* Genuinely zero hosts is exactly when this action matters most, and
-          it used to be unreachable here — the only opener lived in a popover
-          this branch returned before rendering. */}
       {props.isLoading || trailingAction === null ? null : (
         <button
           type="button"
@@ -826,6 +780,7 @@ function hostSwitcherTriggerText(
   readonly label: string;
   readonly ariaLabel: string;
   readonly status: string | null;
+  readonly frozenWord: string | null;
 } {
   const stagedLabel = composer === null ? null : composer.stagedLabel;
   if (stagedLabel !== null) {
@@ -833,6 +788,7 @@ function hostSwitcherTriggerText(
       label: stagedLabel,
       ariaLabel: `Host: ${stagedLabel}`,
       status: null,
+      frozenWord: null,
     };
   }
   const status =
@@ -840,14 +796,16 @@ function hostSwitcherTriggerText(
       ? null
       : hostOptionStatusWord(selected, AVAILABLE_HOST_ROW_SURFACE_STATE);
   const name = selected?.name ?? null;
+  const frozenWord = selected === null ? null : hostFrozenWord(selected);
   const spokenStatus =
-    status !== null && selected?.sandbox?.frozen
-      ? `${status} · ${HOST_FROZEN_WORD}`
+    status !== null && frozenWord !== null
+      ? `${status} · ${frozenWord}`
       : status;
   return {
     label: name ?? "Select a host",
     ariaLabel: hostSwitcherLabel(intent, name, spokenStatus),
     status,
+    frozenWord,
   };
 }
 
@@ -965,9 +923,9 @@ function HostSwitcherTrigger(props: {
                 <span data-testid="settings-host-switcher-status">
                   {triggerStatus}
                 </span>
-                {selected?.sandbox?.frozen ? (
-                  <Badge variant="warning">{HOST_FROZEN_WORD}</Badge>
-                ) : null}
+                {text.frozenWord === null ? null : (
+                  <Badge variant="warning">{text.frozenWord}</Badge>
+                )}
               </span>
             )}
           </span>

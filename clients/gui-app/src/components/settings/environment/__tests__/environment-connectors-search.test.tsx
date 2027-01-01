@@ -88,40 +88,33 @@ function serviceWithWorkspace(
 }
 
 describe("a service closed to new connections", () => {
-  const closed = [
-    "vercel",
-    "figma",
-    "intercom",
-    "circleci",
-    "dropbox",
-    "pagerduty",
-  ];
+  const closed = ["figma", "intercom", "circleci", "pagerduty"];
   const page = async (standing: "absent" | "unfinished" | "connected") => {
     const added = standing !== "absent";
     const connected = standing === "connected";
-    const vercel = serverDeclaration(
+    const figma = serverDeclaration(
       SELECTED_TOOLS_SERVER_ID,
-      "vercel",
-      catalogueEntryById("vercel").url,
-      { key: "vercel", revision: 1, toolToggles: {}, offFor: [] },
+      "figma",
+      catalogueEntryById("figma").url,
+      { key: "figma", revision: 1, toolToggles: {}, offFor: [] },
     );
     const harness = mountEnvPage({
-      servers: () => (added ? [vercel] : []),
+      servers: () => (added ? [figma] : []),
       hostServers: [],
       revision: () => "1",
       mcpServers: () => ({
         servers: added
           ? [
               connected
-                ? connectedOAuthAuthnServer(vercel)
-                : startedOAuthAuthnServer(vercel),
+                ? connectedOAuthAuthnServer(figma)
+                : startedOAuthAuthnServer(figma),
             ]
           : [],
       }),
       services: () => ({
         connectors: [...closed, "square", "posthog"].map((catalogueId) => {
           const tools =
-            added && catalogueId === "vercel"
+            added && catalogueId === "figma"
               ? {
                   status: connected ? "connected" : "disconnected",
                   serverId: SELECTED_TOOLS_SERVER_ID,
@@ -169,9 +162,9 @@ describe("a service closed to new connections", () => {
     expect(connectorsNamed("PagerDuty")).toEqual([]);
     fireEvent.change(
       screen.getByRole("searchbox", { name: "Search connectors" }),
-      { target: { value: "vercel" } },
+      { target: { value: "figma" } },
     );
-    expect(connectorsNamed("Vercel")).toEqual([]);
+    expect(connectorsNamed("Figma")).toEqual([]);
   });
 
   it.each(["connected", "unfinished"] as const)(
@@ -179,8 +172,8 @@ describe("a service closed to new connections", () => {
     async (standing) => {
       await page(standing);
 
-      expect(listedConnectors().rows).toEqual(["Vercel"]);
-      expect(isTile(connectorNamed("Vercel"))).toBe(false);
+      expect(listedConnectors().rows).toEqual(["Figma"]);
+      expect(isTile(connectorNamed("Figma"))).toBe(false);
     },
   );
 });

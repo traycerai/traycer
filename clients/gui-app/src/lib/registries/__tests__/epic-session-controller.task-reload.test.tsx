@@ -1,8 +1,3 @@
-/**
- * A sign-out, another account and another host end a session, and with it a
- * task it was keeping on screen while loading again: none of them reads the
- * records that session kept.
- */
 import { cleanup, waitFor, act } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {

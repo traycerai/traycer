@@ -182,7 +182,7 @@ function rangeResponse(input: {
   };
 }
 
-/** A window with a complete 10-row skeleton at epoch 1 and nothing hydrated. */
+/** A complete skeleton at epoch 1 with nothing hydrated. */
 function windowWithSkeleton(rowCount: number): TranscriptWindow {
   const seeded = applyWindowedSnapshot(
     emptyTranscriptWindow(),
@@ -883,8 +883,6 @@ describe("idempotent voiding", () => {
     // time, which is exactly what re-announcing at the current epoch would do
     // to `projectedRowCache` and the rest of window-identity-keyed state.
     expect(repeat).toBe(voided);
-    expect(repeat.staleSpans).toBe(voided.staleSpans);
-    expect(repeat.clock).toBe(voided.clock);
   });
 
   it("a repeat void with a moved rowCount takes the full void path and adopts it", () => {
@@ -977,13 +975,8 @@ describe("idempotent voiding", () => {
   });
 
   it("pending byte measurements survive an idempotent repeat void", () => {
-    // Pending byte measurements USED to force the full void path (a third
-    // exclusion from the repeat guard), when the full void's carry settled
-    // eagerly and a no-op repeat would silently skip that work. The ledger now
-    // carries the debt (`unsettledByteMessageIds` and the entries both
-    // survive) through a void, so a repeat with pending measurements is safe
-    // to short-circuit: it skips nothing because there is nothing left to
-    // settle-on-void.
+    // A void retains carried records and their pending byte measurements.
+    // A repeat can short-circuit because there is no settlement due on void.
     const held = heldWindowWithHydratedSpan();
     const voided = applyIndexChange(held, {
       activeTurnId: null,
@@ -992,10 +985,7 @@ describe("idempotent voiding", () => {
       indexRevision: 1,
       changes: [{ type: "reindexed" }],
     });
-    // `voidedTranscriptWindow` rebuilds from `emptyTranscriptWindow()`, which
-    // never carries a pending byte measurement - so this marker can only be
-    // organic here if something streamed into the window AFTER this void.
-    // Spread it in directly to isolate the guard from that timing.
+    // Inject the marker directly to isolate the guard from stream timing.
     const pending = { ...voided, unsettledByteMessageIds: ["m1"] };
 
     const repeat = applyIndexChange(pending, {
@@ -2218,13 +2208,9 @@ describe("held-copy preference for the active turn", () => {
   });
 
   it("prefers the later-served copy when a record sits in two spans", () => {
-    // One turn's records reach every span its rows do, and adjacent spans are
-    // not always merged, so the same id sits in several spans at different
-    // serves. `hydratedRecords` bodies a duplicate from the greatest
-    // `servedAt`; answering this preference from the earliest ORDINAL instead
-    // compares the served copy against a record the reader is not looking at,
-    // and seats that verdict at the newest stamp - so the freshest body is
-    // displaced and every later delta builds on the regressed one.
+    // Several spans can reference the same turn. Choosing by earliest ordinal
+    // could replace a newer body with an older one at the newest stamp,
+    // leaving later deltas to build on the wrong body.
     const turnId = "turn-two-spans";
     const messageId = "assistant-two-spans";
     const rowId = assistantRowId(turnId);
@@ -3367,33 +3353,11 @@ describe("stale spans", () => {
   });
 
   it("keeps the carry the renderer draws from when two hold one row and warmth ties", () => {
-    // `seatStaleRows` draws a duplicated row from the greatest `servedAt`, but
-    // `boundedStaleSpans` decides which carry SURVIVES first-come in warmth
-    // order - so ordering the two by anything else discards the copy the
-    // renderer had selected and regresses that row to an older serve. No budget
-    // pressure is involved: the coverage dedupe alone drops it.
-    //
-    // The tie is the ordinary case rather than a contrivance. A viewport report
-    // bumps every carry holding a visible row, so two carries the reader can
-    // see are equally warm, and a stable sort then falls back to input order -
-    // which for the re-bound below is the STORED ordinal order, putting the
-    // older carry first.
-    //
-    // Message ids match their row ids throughout, as production seats a plain
-    // user row (`row-projection.ts`: `rowId: message.messageId`).
-    //
-    // Under single ownership this pin's ORIGINAL premise (a coverage dedupe
-    // could discard the FRESHER carry's row while a redundant OLDER copy
-    // survives) is unrepresentable: `older` and `fresher` both reference
-    // "row-5" through the one ledger entry, so they tie in derived warmth AND
-    // serve stamp by construction. `boundedStaleSpans`' admission pass then
-    // sees `fresher` (processed second on the stable tie-break) contribute NO
-    // uncovered row at all - `older` already covers "row-5" too - so `fresher`
-    // is dropped as wholly redundant, not "discarded despite being the newer
-    // copy". That is a correct consequence of single ownership, not the
-    // regression this test used to guard: there is only one "row-5" body to
-    // render, and it renders correctly (asserted below) whichever span
-    // structurally carries the reference.
+    // Plain user rows use their message ids. Both carries reference the same
+    // ledger entry for row-5, so either can render its latest body. A viewport
+    // report warms both equally. On a tie the stable sort keeps stored ordinal
+    // order, so coverage alone can drop the second carry without any budget
+    // pressure.
     const seeded = applyRangeResponse(
       windowWithSkeleton(30),
       rangeResponse({
@@ -3447,9 +3411,7 @@ describe("stale spans", () => {
       ["row-5", "row-6"],
       ["row-5"],
     ]);
-    // No per-span serve comparison here any more: both carries reference
-    // "row-5" through the single ledger entry, so their derived serve stamps
-    // tie BY CONSTRUCTION - there is no per-span copy left to disagree.
+    // Both carries share the serve stamp of the row-5 ledger entry.
 
     // Both rows on screen, so both carries are warmed to the same clock.
     const named = applySkeletonChunk(carried, {
@@ -3479,8 +3441,7 @@ describe("stale spans", () => {
       null,
     );
 
-    // `fresher` contributed no coverage the admitted `older` span did not
-    // already have (see the migration note above), so only one carry survives.
+    // The second carry adds no coverage beyond the first.
     expect(seat.staleSpans.map((span) => span.rowIds)).toEqual([
       ["row-5", "row-6"],
     ]);
@@ -3591,16 +3552,9 @@ describe("stale spans", () => {
 
   // ── The settled arm's image tiebreak decides on DIRECTIONAL evidence ──
   //
-  // Two pins used to live here ("keeps a held copy whose image resolved after
-  // the serve was sliced", "keeps a held copy whose image entry was REPLACED
-  // for a source both list") pinning the any-difference-means-held-is-newer
-  // preference. That preference was the defect: "different" is not "newer",
-  // and a held copy seated from an OLDER slice differs from a fresher serve
-  // in exactly the same way, so the preference pinned the stale copy with the
-  // row hydrated and no gap left for the planner. Their scenarios return
-  // below with the write WITNESSED, where rule 2 decides them correctly - and
-  // the unwitnessed forms now pin the opposite outcome, so the preference
-  // cannot be resurrected.
+  // A difference alone cannot tell which copy is newer. Keeping a stale
+  // hydrated row leaves no gap for the planner. A witnessed write can
+  // establish direction under rule 2.
 
   function imageEntry(state: "pending" | "resolved", source: string) {
     return state === "pending"
@@ -3961,9 +3915,8 @@ describe("stale spans", () => {
       witnesses,
     );
 
-    // Read the SEAT decisions off the spans the delayed serves produced -
-    // `hydratedRecords` dedupes to the freshest copy, and the snapshot's own
-    // tail copy of M would mask what the row-5 seat decided.
+    // Check each delayed span directly. A lookup across all spans could
+    // find M in the snapshot tail even if row 5 never seated it.
     const seatedStateOf = (fromOrdinal: number, messageId: string): string => {
       const span = delayed.spans.find(
         (candidate) =>
@@ -4038,19 +3991,9 @@ describe("stale spans", () => {
   });
 
   it("multi-source dominance survives alternating applies across two sources", () => {
-    // Rule 2's held-wins arm requires EVERY differing source to carry a
-    // held-later verdict (dominance). Before `carryRewrittenCopy`, each
-    // `updateWindowMessage` rewrite minted a fresh record object and
-    // `stampRewrittenCopies` seeded a BRAND NEW evidence map on it, discarding
-    // whatever the previous object held - so alternating writes across two
-    // sources (S1, S2, S1, S2) stranded the OTHER source's stamp at every
-    // step, and by W4 only S2 carried a stamp at all. S1 then reads
-    // `heldStamp` 0 - silent - which breaks dominance outright, and the
-    // held-wins arm becomes unreachable for any record with two or more
-    // differing sources. `carryRewrittenCopy` fixes this by copying the
-    // discarded object's stamps onto its replacement at every swap, so each
-    // rewrite's `stampRewrittenCopies` call only ever MERGES its one source's
-    // stamp into what the carry already restored.
+    // Rule 2 requires a later held stamp for every differing source. Across
+    // alternating writes, carryRewrittenCopy must preserve the other source’s
+    // stamp so stampRewrittenCopies can merge the new evidence.
     const witnesses = createImageWitnessStore();
     const s1 = "https://example.test/dom-s1.png";
     const s2 = "https://example.test/dom-s2.png";
@@ -4157,16 +4100,9 @@ describe("stale spans", () => {
   });
 
   it("a non-image rewrite carries the held copy's image evidence across the swap", () => {
-    // W1(S1) stamps the held copy with an exact apply sequence. A LATER
-    // rewrite that touches an unrelated field (`reasoningEffort`, never
-    // `imageResolutions`) still swaps the record object - `updateWindowMessage`
-    // always mints a new copy via spread - and before `carryRewrittenCopy`
-    // that swap stranded W1's stamp on the discarded object: nothing re-seeds
-    // evidence for a rewrite that is not itself a witnessed image apply, so
-    // `heldStamp` reads 0 for S1 on the new object, rule 2 goes silent, and
-    // dominance is unreachable. An unrelated edit (a block delta, a steer
-    // remap) would then silently revert a correctly-applied image resolution
-    // back to its pre-write state on the next delayed serve.
+    // A reasoningEffort rewrite replaces the object without stamping image
+    // evidence. carryRewrittenCopy must preserve W1’s stamp or a delayed
+    // serve could undo the resolution.
     const witnesses = createImageWitnessStore();
     const s1 = "https://example.test/nonimg.png";
     const preWrite = imageEntry("pending", s1);
@@ -4300,16 +4236,9 @@ describe("stale spans", () => {
     expect(rebased.visibleOrdinals).toEqual({ fromOrdinal: 0, toOrdinal: 11 });
   });
   it("warms a shared row's one record and nothing beside it", () => {
-    // The pre-ledger pin here - "only the freshest carry warms" - rested on
-    // two carries holding two COPIES of the row, where only the fresher copy
-    // would render. Single ownership dissolves that premise: both carries
-    // reference the ONE ledger entry, seat it at the same named ordinal, and
-    // render the same bytes, so warming the record moves every span drawing
-    // it together - that is the record grain working, not a leak. What stays
-    // pinned is the SCOPING: the bump reaches only the record backing the
-    // viewed row, so the older carry's private "row-6" record earns nothing
-    // from a viewport it is not in, and a later squeeze still sees its
-    // exclusive holdings at their true temperature.
+    // Both carries warm through the same viewed record. The older carry’s
+    // private row-6 stays outside the viewport and must gain no warmth
+    // that could protect it from later eviction.
     const seeded = applyRangeResponse(
       windowWithSkeleton(30),
       rangeResponse({
@@ -4985,10 +4914,8 @@ describe("the record ledger", () => {
     expect(window.spans.map((span) => span.fromOrdinal)).toEqual([0, 10, 18]);
 
     const spanA = window.spans.find((span) => span.fromOrdinal === 0);
-    const spanB = window.spans.find((span) => span.fromOrdinal === 10);
     const tailSpan = window.spans.find((span) => span.fromOrdinal === 18);
     expect(spanA).toBeDefined();
-    expect(spanB).toBeDefined();
     expect(tailSpan).toBeDefined();
     const exclusiveA = window.records.messages.get("m-excl4a")?.record;
     const exclusiveB = window.records.messages.get("m-excl4b")?.record;
@@ -5932,17 +5859,9 @@ describe("the streaming row's byte charge", () => {
   });
 
   it("carries a deferred figure's debt across a rebase, unsettled", () => {
-    // `unsettledByteMessageIds` records what still owes a measurement. A
-    // "settle-before-carry" pass USED to run here - the windows a carry feeds
-    // are rebuilt from `emptyTranscriptWindow()`, so the marker itself could
-    // not survive the transition, and settling eagerly was the only way the
-    // carried figure stayed correct. Class E retired that pass:
-    // `retainLedgerForSpans` now carries the ledger entry AND the
-    // `unsettledByteMessageIds` marker through a rebase exactly as it does
-    // through a void (see `voidedTranscriptWindow`), so the debt survives
-    // instead of being paid at the boundary. The carried figure is still
-    // correct either way - `spanChargeBytes` re-measures an unsettled record
-    // live - so this pins that the debt rides along, not that it disappears.
+    // As on a void, rebasing retains carried ledger entries and their
+    // unsettledByteMessageIds. spanChargeBytes measures unsettled records
+    // live, so correct bytes alone would not prove the debt survived.
     const bulk = "x".repeat(Math.ceil(TRANSCRIPT_WINDOW_MAX_BYTES * 0.6));
     const seeded = applyRangeResponse(
       windowWithSkeleton(30),
@@ -7925,15 +7844,10 @@ describe("what an overlap keeps", () => {
 
 describe("one record across several spans", () => {
   /**
-   * A steered turn is MANY rows over ONE record set, and `SPAN_MERGE_MAX_BYTES`
-   * stops touching spans from always merging - so one turn's slices can sit in
-   * several spans, each holding its own copy of the turn's records.
-   *
-   * Two questions fall out of that, and they are answered in different places.
-   * Which COPY renders is `servedAt`'s job, here in the window. Whether a span
-   * survives is geometry's job, and must not depend on the records, because
-   * record-sharing is SYMMETRIC and a rule that drops the sharer makes two
-   * slices of one turn evict each other forever.
+   * A steered turn shares records across rows. SPAN_MERGE_MAX_BYTES can
+   * keep adjacent spans separate. Serve order governs the shared body,
+   * while geometry governs coverage. Evicting on shared records alone
+   * would let two slices evict each other indefinitely.
    */
   function spanCarrying(
     window: TranscriptWindow,

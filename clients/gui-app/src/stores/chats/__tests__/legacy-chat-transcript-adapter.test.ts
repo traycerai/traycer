@@ -18,9 +18,7 @@ import {
  * `resumeOffer(): null`, exact emission while attached, silence after
  * detach, and proof it never asks its host for a replacement.
  *
- * Mirrors `legacy-epic-stream-adapter.test.ts`'s seam: no socket, no store,
- * no projection - a fake `AdapterHost` recording exactly what the adapter
- * does to it.
+ * A fake AdapterHost records calls without a socket, store or projection.
  */
 
 function createFakeRuntimeEnvironment(): RuntimeEnvironment {
@@ -199,8 +197,6 @@ describe("createLegacyChatTranscriptAdapter - detach", () => {
     adapter.ingestSnapshot(legacyFrame("chat-2"));
     adapter.ingestSnapshot(legacyFrame("chat-3"));
 
-    // No further emission reached the ORIGINAL host - proves detach() drops
-    // the host reference rather than merely flagging future calls.
     expect(host.emitted).toHaveLength(1);
     expect(host.emitted[0]).toEqual({
       kind: "legacy-unbounded-snapshot",

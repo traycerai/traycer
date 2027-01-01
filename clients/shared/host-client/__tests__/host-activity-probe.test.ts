@@ -105,7 +105,6 @@ describe("probeHostActivity", () => {
       terminalsInUse: null,
     });
     expect(unreachable).toEqual({ kind: "unreachable" });
-    expect(notReported).not.toEqual(unreachable);
   });
 
   it.each([

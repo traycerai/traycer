@@ -26,7 +26,7 @@ import {
   type AssignableCollaboratorRole,
 } from "@/lib/epic-collaborator-roles";
 import { formatGithubHandle } from "@/lib/epic-invites";
-
+import { cn } from "@/lib/utils";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 export interface PeopleWithAccessProps {
   readonly loadState: SharingAccessLoadState;
@@ -307,6 +307,8 @@ function OwnerTeamDetails(props: OwnerTeamAccessProps) {
   const { row } = props;
   const name = row.name ?? "Team";
   const memberLabel = buildMemberLabel(row.memberCount);
+  const ownerLabel = memberLabel === null ? "Owner" : `Owner · ${memberLabel}`;
+  const subtitle = row.lent ? memberLabel : ownerLabel;
   return (
     <li
       className="flex flex-wrap items-center gap-3 py-2.5 first:pt-0 last:pb-0"
@@ -323,9 +325,11 @@ function OwnerTeamDetails(props: OwnerTeamAccessProps) {
         <p className="truncate text-ui-sm font-medium text-foreground">
           {name}
         </p>
-        <p className="truncate text-ui-xs text-muted-foreground">
-          {memberLabel === null ? "Owner" : `Owner · ${memberLabel}`}
-        </p>
+        {subtitle === null ? null : (
+          <p className="truncate text-ui-xs text-muted-foreground">
+            {subtitle}
+          </p>
+        )}
       </div>
       <span
         className={ROLE_PILL_CLASS}
@@ -475,17 +479,14 @@ function TeamAccessRow(props: TeamAccessProps) {
 }
 
 function TeamAccessDetails(props: TeamAccessProps) {
-  const { row, isOwner, isPending, isSharePending, isRevokePending } = props;
+  const { row } = props;
   const name = row.name ?? "Team";
   const initials = name.slice(0, 1).toUpperCase();
   const memberLabel =
     row.kind === "unshared" ? "Not shared" : buildMemberLabel(row.memberCount);
 
-  return (
-    <li
-      className="flex items-center gap-3 py-3 first:pt-0 last:pb-0"
-      data-testid="team-access-row"
-    >
+  const identity = (
+    <>
       <Avatar size="sm">
         {row.avatarUrl !== null ? (
           <AvatarImage src={row.avatarUrl} alt="" />
@@ -503,72 +504,104 @@ function TeamAccessDetails(props: TeamAccessProps) {
         ) : null}
       </div>
       {row.kind === "shared" ? (
+        <RoleBadge
+          value={row.role}
+          testId="team-role-badge"
+          ariaLabel={undefined}
+          tooltip={undefined}
+        />
+      ) : null}
+    </>
+  );
+  const wrapActions = row.kind === "shared" && props.canMove;
+  const actions = <TeamAccessActions {...props} name={name} />;
+
+  return (
+    <li
+      className={cn(
+        "flex items-center gap-3 py-3 first:pt-0 last:pb-0",
+        wrapActions && "flex-wrap",
+      )}
+      data-testid="team-access-row"
+    >
+      {wrapActions ? (
         <>
-          <RoleBadge
-            value={row.role}
-            testId="team-role-badge"
-            ariaLabel={undefined}
-            tooltip={undefined}
-          />
-          {isOwner ? (
-            <Button
-              type="button"
-              variant="muted-destructive"
-              size="icon-xs"
-              onClick={() => props.onRevoke(row)}
-              disabled={isPending}
-              aria-label={`Remove ${name}`}
-              className="disabled:opacity-30"
-              data-testid="team-revoke-button"
-            >
-              {isRevokePending ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId="team-revoke-spinner"
-                  variant={undefined}
-                  tone="muted"
-                />
-              ) : (
-                <Trash2 className="size-3.5" />
-              )}
-            </Button>
-          ) : null}
+          <div className="flex min-w-0 grow basis-40 items-center gap-2">
+            {identity}
+          </div>
+          <div className="ms-auto flex shrink-0 items-center gap-3">
+            {actions}
+          </div>
         </>
       ) : (
         <>
-          {isOwner && props.canShare ? (
-            <Button
-              type="button"
-              size="sm"
-              onClick={props.onShare}
-              disabled={isPending}
-              data-testid="team-share-button"
-            >
-              {isSharePending ? (
-                <AgentSpinningDots
-                  className={undefined}
-                  testId="team-share-spinner"
-                  variant={undefined}
-                />
-              ) : null}
-              Share
-            </Button>
-          ) : null}
-          {props.canMove ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={props.onMove}
-              disabled={isPending}
-              data-testid="team-move-button"
-            >
-              Move here
-            </Button>
-          ) : null}
+          {identity}
+          {actions}
         </>
       )}
     </li>
+  );
+}
+
+function TeamAccessActions(props: TeamAccessProps & { readonly name: string }) {
+  const { row, isOwner, isPending, isSharePending, isRevokePending } = props;
+  return (
+    <>
+      {row.kind === "unshared" && isOwner && props.canShare ? (
+        <Button
+          type="button"
+          size="sm"
+          onClick={props.onShare}
+          disabled={isPending}
+          data-testid="team-share-button"
+        >
+          {isSharePending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="team-share-spinner"
+              variant={undefined}
+            />
+          ) : null}
+          Share
+        </Button>
+      ) : null}
+      {props.canMove ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={props.onMove}
+          disabled={isPending}
+          aria-label={`Move here: ${props.name}`}
+          data-testid="team-move-button"
+        >
+          Move here
+        </Button>
+      ) : null}
+      {row.kind === "shared" && isOwner ? (
+        <Button
+          type="button"
+          variant="muted-destructive"
+          size="icon-xs"
+          onClick={() => props.onRevoke(row)}
+          disabled={isPending}
+          aria-label={`Remove ${props.name}`}
+          className="disabled:opacity-30"
+          data-testid="team-revoke-button"
+        >
+          {isRevokePending ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="team-revoke-spinner"
+              variant={undefined}
+              tone="muted"
+            />
+          ) : (
+            <Trash2 className="size-3.5" />
+          )}
+        </Button>
+      ) : null}
+    </>
   );
 }
 

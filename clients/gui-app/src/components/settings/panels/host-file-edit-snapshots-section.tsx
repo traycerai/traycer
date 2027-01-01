@@ -181,10 +181,8 @@ function ClearFileEditSnapshotsRow(props: {
         cascadeSummary={null}
         actionLabel="Clear snapshots"
         isPending={clearSnapshotsMutation.isPending}
-        // The clear is one host call that can run long on a large store and
-        // finishes on its own once dispatched. Closing abandons nothing: the
-        // opener above stays disabled while it runs, so it cannot be stacked,
-        // and the result still arrives as a toast.
+        // Closing does not cancel the dispatched host clear; the opener stays
+        // disabled while pending and completion still surfaces via toast.
         dismissableWhilePending
         onConfirm={() => {
           if (!canEditNow() || !props.enabled || client === null) return;

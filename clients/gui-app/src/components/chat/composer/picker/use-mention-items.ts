@@ -46,7 +46,9 @@ import { usePickerListRefresh } from "@/hooks/home/use-on-screen-list-refresh";
 import { useOnScreenWhile } from "@/hooks/ui/use-on-screen";
 import { useDebouncedValue } from "@/hooks/ui/use-debounced-value";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
-import { ownBotsInOrder } from "@/lib/bots-in-tasks/bot-order";
+import { inBotOrder } from "@/lib/bots-in-tasks/bot-order";
+import { useRailTeammates } from "@/components/task-bots/task-panel/use-teammate-task-bots";
+import { useCloudChatHasCloudAuthorization } from "@/hooks/chats/use-cloud-chat-queries";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { artifactsAwaitIndex } from "@/lib/registries/artifact-index-seam";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
@@ -189,14 +191,14 @@ function selectMentionSlice(state: {
 }
 
 /**
- * The Bots page's own copy of `bots` in the person's Bots order, `null` while
+ * The Bots page's own copy of the bots in the person's Bots order, `null` while
  * none is served. Root search ranks `bots` as they are, and at an equal match
  * keeps their order, so it is not reordered in place.
  */
 function useBotPageEntries(
   active: boolean,
   epicId: string | null,
-  bots: ReadonlyArray<EpicChatMentionEntry>,
+  rankedBots: TaskBotMentionEntries["rankedBots"],
   tracy: EpicChatMentionEntry | null,
 ): ReadonlyArray<EpicChatMentionEntry> | null {
   // A closed picker reads no order, so an order moving redraws no composer.
@@ -206,10 +208,12 @@ function useBotPageEntries(
       order === null
         ? null
         : appendTracyBotEntry(
-            ownBotsInOrder(bots, (entry) => entry.chatId, order),
+            inBotOrder(rankedBots, ({ rank }) => rank, order).map(
+              ({ entry }) => entry,
+            ),
             tracy,
           ),
-    [bots, order, tracy],
+    [order, rankedBots, tracy],
   );
 }
 
@@ -268,7 +272,8 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   }, [bindingsQuery.data?.rows]);
   // Sample the task on the picker's subscription. Reopening with the same
   // query must read fresh rows, but chat streaming ticks must never drive
-  // composer renders.
+  // composer renders. While the menu is open, `useTeamBots` renders it again
+  // when a chat is added or removed, which samples the task again.
   const handle = useMaybeOpenEpicHandle();
   const task = useStore(pickerStore, (picker) =>
     picker.open &&
@@ -278,6 +283,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       ? handle.store.getState()
       : null,
   );
+  const teamBots = useTeamBots(active, currentEpicId);
   const taskBotEntries = useMemo<TaskBotMentionEntries>(() => {
     if (task === null || currentEpicId === null) {
       return NO_TASK_BOT_MENTION_ENTRIES;
@@ -287,8 +293,9 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       epicId: currentEpicId,
       epicTitle: taskMentionTitle(task.epic.title),
       currentChatId,
+      cloudOnly: { bots: teamBots.bots, threads: teamBots.threads },
     });
-  }, [task, currentEpicId, currentChatId]);
+  }, [task, currentEpicId, currentChatId, teamBots.bots, teamBots.threads]);
 
   // Plain terminals are the one Task entity that never reaches the Y.Doc - the
   // host's `terminal.list` is their source of truth - so unlike the chat and
@@ -583,7 +590,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
   const botPageEntries = useBotPageEntries(
     active,
     currentEpicId,
-    taskBotEntries.bots,
+    taskBotEntries.rankedBots,
     tracyMention.entry,
   );
   const epicRequests = useMemo<ReadonlyArray<MentionEpicRequest>>(
@@ -802,6 +809,11 @@ export function useMentionItems(params: UseMentionItemsParams): void {
         isArtifactMentionStep(step),
         items.length,
       ),
+      teamBotsPending: teamBotsHoldLoading(
+        teamBots.waiting,
+        step,
+        items.length,
+      ),
       membersPending: collaborators.isLoading,
       tracyPending: tracyMention.loading,
       githubPending: github.loading,
@@ -821,6 +833,7 @@ export function useMentionItems(params: UseMentionItemsParams): void {
       // sections drive it too. They sit in the same menu as the section that
       // does; reporting in-flight work differently there would read as one of
       // them being broken.
+      teamBotsPending: teamBots.waiting,
       membersPending: collaborators.isFetching,
       tracyPending: tracyMention.fetching,
       githubPending: github.checking,
@@ -916,15 +929,14 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     epicRequestCount: epicRequests.length,
     epicError,
     titleSearchUnanswered: indexedArtifacts.unanswered,
-    // The terminal list feeds root-search entries but lives outside the
-    // aggregated loading/fetching flags above (those cover only the
-    // query-driven workspace/epic requests) - so its state gates the
-    // zero-match verdict separately.
+    // Terminal entries count toward matches, but the combined loading flags
+    // exclude the terminal list. Gate dismissal on its state separately.
     terminalRequested: terminalsRequested,
     terminalLoading: terminalListQuery.isLoading,
     terminalFetching: terminalListQuery.isFetching,
     terminalError: terminalListQuery.error,
     membersErrored: collaborators.errored,
+    teamBotsErrored: teamBots.unreadable,
     githubErrored: github.errored,
     // Only a reference the GitHub sections could actually resolve earns the
     // exemption. The exemption exists because those sections offer a
@@ -958,6 +970,41 @@ export function useMentionItems(params: UseMentionItemsParams): void {
     }
     state.closeSession(sessionId);
   }, [dismissForNoMatches, pickerStore, sessionId]);
+}
+
+/**
+ * The bots and threads the Bots panel lists from the cloud, read only while
+ * the menu is open.
+ */
+function useTeamBots(active: boolean, epicId: string | null) {
+  const { bots, threads, list, teamStream } = useRailTeammates(
+    active && epicId !== null ? epicId : "",
+    undefined,
+  );
+  // The team's chats come from Traycer cloud, so only the task's own list
+  // depends on whether its sandbox sleeps: a sleeping one answers nothing.
+  const asleep = useHostAsleep(useRequesterHostId(useEpicSessionHostClient()));
+  const authorized = useCloudChatHasCloudAuthorization();
+  const asked = active && epicId !== null && authorized;
+  const answers = asleep ? [teamStream] : [list, teamStream];
+  return {
+    bots,
+    threads,
+    waiting: asked && answers.includes("waiting"),
+    unreadable: asked && answers.includes("unreadable"),
+  };
+}
+
+/** A root list with rows shows them without waiting for the team's bots. */
+function teamBotsHoldLoading(
+  waiting: boolean,
+  step: MentionFlowStep,
+  rowCount: number,
+): boolean {
+  return (
+    waiting &&
+    (rowCount === 0 || (step.kind === "provider" && step.providerId === "bots"))
+  );
 }
 
 function useMentionTeam(
@@ -999,6 +1046,7 @@ interface SourcePendingInput {
   /** The current task's title search, which rides the epic lane's request. */
   readonly indexPending: boolean;
   readonly membersPending: boolean;
+  readonly teamBotsPending: boolean;
   readonly tracyPending: boolean;
   readonly githubPending: boolean;
 }
@@ -1009,6 +1057,7 @@ function anySourcePending(input: SourcePendingInput): boolean {
     (input.workspaceRequested && input.workspacePending) ||
     (input.epicRequested && (input.epicPending || input.indexPending)) ||
     input.membersPending ||
+    input.teamBotsPending ||
     input.tracyPending ||
     input.githubPending
   );
@@ -1171,30 +1220,14 @@ interface MentionStepChromeInput {
   readonly artifactFetching: boolean;
   /** This task's title search failed with no answer for the query. */
   readonly titleSearchFailed: boolean;
-  /** The rows the step shows now. */
   readonly rowCount: number;
-  /**
-   * The bound host, part of the refresh button's target identity beside the
-   * epic. The landing composer's `epicId` is empty on EVERY host, so without
-   * the host in the key an app-wide host swap mid-refresh keeps the same
-   * control mounted - its component-local spinner then holds the NEW host's
-   * Refresh disabled until the DEPARTED host's promise settles or times out.
-   */
   readonly hostId: string | null;
   /** Artifacts are per-epic, so the epic is this refresh button's target. */
   readonly epicId: string;
 }
 
-/**
- * The chrome the CURRENT step publishes.
- *
- * The GitHub sections bring their own; Artifacts contributes only a refresh,
- * and this is where the long-standing no-op is fixed. The button used to call
- * `setStep` with the step it was already on, which the picker store
- * early-returns from - so it spun for its 350ms minimum and refetched nothing.
- * It now calls the real `refetch` of the queries that list the artifacts: the
- * `epic.mention*` queries, and this task's title search where it is asked.
- */
+/** GitHub sections supply their own controls. Artifacts refreshes the
+ *  epic mention queries and any active title search for this task. */
 function useMentionStepChrome(
   input: MentionStepChromeInput,
 ): MentionStepChrome | null {
@@ -1236,10 +1269,6 @@ function useMentionStepChrome(
         refreshing: artifactFetching,
         label: "Refresh artifacts",
         timeoutMs: ARTIFACT_REFRESH_TIMEOUT_MS,
-        // Answered BY the bound host FOR the current epic, so both name the
-        // target - same identity rule as the GitHub sections' key, whose
-        // `scopeKey` already carries the host. See `hostId` above for the
-        // landing-composer swap this remounts across.
         targetKey: artifactsRefreshTargetKey(hostId, epicId),
       },
       freshness: null,
@@ -1304,6 +1333,8 @@ interface MentionNoMatchVerdictInput {
    */
   readonly githubErrored: boolean;
   readonly membersErrored: boolean;
+  /** The team's bots could not be read, so one may match the query. */
+  readonly teamBotsErrored: boolean;
   readonly referenceQuery: boolean;
 }
 
@@ -1324,7 +1355,8 @@ export function mentionNoMatchDismissVerdict(
     (input.epicRequestCount > 0 && input.epicError !== null) ||
     (input.terminalRequested && input.terminalError !== null) ||
     input.githubErrored ||
-    input.membersErrored;
+    input.membersErrored ||
+    input.teamBotsErrored;
   const terminalPending =
     input.terminalRequested &&
     (input.terminalLoading || input.terminalFetching);
@@ -1396,9 +1428,8 @@ export interface BrowserTabMentionSource {
  * Resolves each open coordinator's directory label once, so the projection
  * below reads it off the source object instead of threading a resolver.
  *
- * A coordinator with no host id yet (its stream has not answered) carries a
- * null label rather than being dropped: its rows are still mentionable, just
- * unattributed.
+ * A null host id skips lookup. The source keeps a null label and the
+ * projection emits no entries for it.
  */
 export function browserTabMentionSourcesFrom(
   coordinators: ReadonlyArray<BrowserSessionsCoordinatorEntry>,
@@ -1415,11 +1446,9 @@ export function browserTabMentionSourcesFrom(
  * Pure projection of every open host's live browser-sessions state into
  * @-mention tab suggestions.
  *
- * The picker used to see exactly ONE coordinator - the canvas host's - and
- * dropped its rows whenever that host was not the chat's. Cross-host mentions
- * invert that: every host with an open browser surface in
- * this epic contributes rows, and the ones that are not the chat's host come
- * back marked `contextOnly`. Those attach a snapshot (url, title, screenshot)
+ * With the picker active and chat host known, every host with open tabs in this
+ * epic contributes rows, and the ones that are not the chat's host come back
+ * marked `contextOnly`. Those attach a snapshot (url, title, screenshot)
  * instead of a `browser-tab:` drive token, because a session is host-local for
  * life and the chat's agent could never attach to it.
  */
@@ -1654,7 +1683,6 @@ export function currentEpicArtifactMentionEntry(
   );
 }
 
-/** What an artifact suggestion is built from. */
 export type MentionedArtifact = Pick<
   ArtifactProjection,
   "id" | "kind" | "title" | "status" | "updatedAt"

@@ -7,13 +7,9 @@ import {
   type TrayProbeRunner,
 } from "../linux-tray-host";
 
-// `probeLinuxTrayHost` asks a session-bus watcher whether a StatusNotifier
-// host (a panel that shows tray icons) is registered right now. Every test
-// in the first block injects a `TrayProbeRunner` double directly, so it
-// exercises the gdbus/dbus-send decision tree without spawning a real
-// process. The second block drives the REAL runner (`run: null`) against a
-// mocked `node:child_process`, to pin the ENOENT -> "missing" mapping and the
-// `timeout` option actually reaching `execFile`.
+// Inject a runner to test gdbus fallback without spawning processes.
+// Mock execFile for the real runner so tests cover ENOENT mapping and
+// timeout forwarding.
 
 const GDBUS_TRUE_STDOUT = "(<true>,)\n";
 const GDBUS_FALSE_STDOUT = "(<false>,)\n";
@@ -217,10 +213,7 @@ describe("probeLinuxTrayHost(null) - the real runner", () => {
   });
 });
 
-// `trayVisibleAtClose`: no tray object is no tray anywhere (the probe is
-// never asked); on Linux a constructed tray still has to be SEEN, so the
-// probe decides; on every other platform a constructed tray is visible by
-// construction, so the probe is never asked either.
+// On Linux, constructing a tray does not guarantee a panel displays it.
 
 describe("trayVisibleAtClose", () => {
   it("linux + constructed + probe true -> true", async () => {

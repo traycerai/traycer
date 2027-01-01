@@ -10,25 +10,9 @@ import {
   type StreamRuntimeBinding,
 } from "@/lib/host/stream-runtime-context";
 
-/**
- * `useSurfaceHostStreamBinding` pins the three answers the hook's own doc
- * comment names: FOLLOWING re-provides the ambient binding untouched (so a
- * surface following the effective host shares its `git.subscribeStatus`
- * rather than opening a second one - the cache the app-wide `HostStreamProvider`
- * exists to protect); pinned-and-MATCHED re-provides the pinned host's own
- * binding, named with ITS hostId; pinned-and-not-yet-matched is `null` -
- * PENDING, never the ambient value.
- *
- * That last arm is the one this file exists to pin. Before this hook, callers
- * wrote `pinned ?? ambient`, which read the commit after a pin lands or moves -
- * before `useHostStreamClientBindingFor`'s own effect has built or re-keyed its
- * client - as "following", and rode the AMBIENT host's socket carrying the
- * PINNED host's params for one commit on every mount: a git-diff tile pinned to
- * host B dispatched `git.subscribeStatus` for B's path over host A's socket,
- * and A started a watcher on a path that commonly exists on both machines.
- * `null` is the honest state instead - `useWsStreamClient()` reads it as "no
- * client yet" and subscriptions wait.
- */
+// Reuse the ambient binding when it names the target. Otherwise wait for
+// a matching transport key. Returning the ambient socket while a pin is
+// pending could start a watcher for the pinned path on the wrong machine.
 
 const refs = vi.hoisted<{
   effective: string | null;
@@ -152,11 +136,8 @@ afterEach(() => {
 describe("useSurfaceHostStreamBinding", () => {
   describe("following - resolvedHostId is null or matches the effective host", () => {
     it("re-provides the AMBIENT binding when the pin resolves TO the effective host", () => {
-      // The app-wide `HostStreamProvider` builds its client outside the
-      // per-host cache, so a surface that built its own here - even for the
-      // host it is already following - would hold a DIFFERENT object than
-      // every other app-wide consumer and split one `git.subscribeStatus`
-      // into two against the same host.
+      // HostStreamProvider builds outside the per-host cache. A new client
+      // for this same host would duplicate git.subscribeStatus.
       refs.effective = "host-a";
 
       const { result } = renderHook(
@@ -283,11 +264,8 @@ describe("useSurfaceHostStreamBinding", () => {
 
   describe("pinned to another host, transport key NOT yet matched - PENDING", () => {
     it("returns null - not the ambient binding - while the underlying hook has not built a client yet", () => {
-      // The underlying hook holds its binding in state and only replaces it
-      // in an EFFECT, so for one commit after a pin lands it can still be
-      // `null` while `resolvedHostId` has already moved off the ambient host.
-      // Folding that into "following" (the old `pinned ?? ambient` shape)
-      // would ride host A's socket under host B's name for that commit.
+      // The pinned binding can still be null before the effect runs.
+      // Return null so a child cannot subscribe to B over A's socket.
       refs.effective = "host-a";
       refs.entry = HOST_B;
       refs.binding = null;
@@ -303,11 +281,8 @@ describe("useSurfaceHostStreamBinding", () => {
     });
 
     it("returns null - not the ambient binding - for the commit after a pin MOVES, before the binding re-keys", () => {
-      // A binding can be non-null yet still describe the PREVIOUS host: the
-      // transport-key guard is what tells the two apart. A mismatched key
-      // means there is no client yet for the CURRENT target, so this must
-      // read exactly like the "no binding" arm above, not like "keep serving
-      // the stale client".
+      // The previous binding can still be present. Its transport key
+      // distinguishes a stale client from one built for this target.
       refs.effective = "host-a";
       refs.entry = HOST_B;
       refs.binding = {

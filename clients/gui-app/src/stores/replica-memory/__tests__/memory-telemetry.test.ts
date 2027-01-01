@@ -83,11 +83,8 @@ describe("collectReplicaMemoryTelemetry", () => {
         runtime.accountant.noteEvictionDeferred(BUDGET_PLANE_IDS.hotDocs);
         return {
           reclaimedBytes: 0,
-          // This fixture MODELS the deferring proxy - it raises the deferral
-          // flag on the line above - so it has to report the ask it accepted.
-          // Saying zero here would be a double that calls itself deferring
-          // while behaving like a refusal, which is exactly the conflation the
-          // field was added to end.
+          // Match the deferral notification with the accepted byte count.
+          // Zero deferred bytes would indicate refusal.
           deferredBytes: overBytes,
           protectedBytesByKind: [{ kind: "leased", bytes: 4_096 }],
         };

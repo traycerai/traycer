@@ -15,19 +15,11 @@ import {
  * it never waits - and pinning it through the whole install would need a host,
  * a bridge and a bootstrap to observe one promise settling.
  *
- * Named members rather than the runtime itself: the runtime has 42 members and
- * these ports need eight. A parameter typed as the whole runtime would let a
- * future member reach across this seam without anyone noticing the seam had
- * moved.
+ * Name the members the ports need. Passing the entire runtime would let
+ * the ports use new members without an explicit change to this interface.
  *
- * This paragraph used to cite `in-process-runtime-port.ts` as the discipline's
- * other practitioner. That module is retired, and the sentence was corrected in
- * the SAME commit that deleted it rather than left to be found later - a
- * deletion that leaves a name behind mints a stale-prose instance instead of
- * merely inheriting one. `epicRuntimeCorePortSourceOf` in
- * `install-epic-runtime-core.ts` is the mapping that fills these members now,
- * and it is exported so the arm-equality pin uses production's rather than a
- * copy.
+ * `install-epic-runtime-core.ts` exports `epicRuntimeCorePortSourceOf` so
+ * the arm equality test uses the production mapping.
  */
 import type { SendOutcome } from "@traycer-clients/shared/replica-runtime/adapter";
 import type { CompatibleChatRecordSummary } from "@traycer/protocol/host/epic/chat-records";
@@ -617,11 +609,10 @@ export function buildEpicRuntimeCorePorts(
    * together, and a room whose doc stopped being watched while its presence
    * was not is a half-live room no assertion is looking for.
    *
-   * Detached at THREE corners: an accepted demote, a drop, and core dispose.
-   * The third is the one that gets forgotten - a worker tearing down with
-   * observers attached is the same shape as the pending-await park, and this
-   * leak is worse to find because the tier, the projection and the tile all
-   * look correct throughout it.
+   * Detach on an accepted demote, a drop or disposal. Also detach before
+   * rebinding and when a bound request must wait for a seed.
+   * A leaked observer can leave the tier, projection and tile looking
+   * correct even after teardown.
    */
   const bodyObservers = new Map<string, () => void>();
 
@@ -629,12 +620,9 @@ export function buildEpicRuntimeCorePorts(
    * Demand retained for a body that has no bytes YET - one release per docKey,
    * held rather than called.
    *
-   * The defect it closes: on the lane arm the lease taken at the top of
-   * `materialize` IS the `artifact.subscribe` open, so a cold open runs
-   * lease → no bytes → release, and the release closes the subscription that
-   * was about to deliver those bytes. Nothing retried, because the tile's
-   * effect keys on a docKey that never moves. Every artifact body on that arm
-   * was unreachable.
+   * On lanes a lease requests `artifact.subscribe`. Releasing the last
+   * lease on a cold open could close it before the bytes arrive. The tile
+   * effect does not retry while the handle, artifact id and docKey stay put.
    *
    * Disjoint from {@link heldLeases} BY CONSTRUCTION, and the disjointness is
    * what makes "already held" answerable in one question: a docKey is resident
@@ -663,9 +651,8 @@ export function buildEpicRuntimeCorePorts(
    * syncing after a reconnect. `observeBodyDoc` binds to the replica's `Y.Doc`
    * object, and a room leaving `ready` destroys that replica while the lease -
    * and so this map's entry - survives; the next snapshot builds a NEW doc.
-   * An early return on `bodyObservers.has(docKey)` then kept the handler on the
-   * destroyed doc, so the re-materialized body reached main and never received
-   * another update. Every caller is a materialize that is handing bytes over
+   * Reusing an observer would leave it watching the destroyed doc.
+   * Every caller is a materialize that is handing bytes over
    * this same tick, so detaching first and binding to what the tier holds now
    * cannot miss an update in between - Yjs emits synchronously - and costs a
    * no-op swap when the doc did not change.
@@ -716,13 +703,9 @@ export function buildEpicRuntimeCorePorts(
   /**
    * Record demand for a body whose bytes have not arrived, and answer nothing.
    *
-   * NO OBSERVER IS ATTACHED HERE, and that is not an omission to tidy up later.
-   * `observeArtifactBodyDoc` on an unmaterialized key is a documented no-op
-   * that watches nothing and hands back a no-op detach, so attaching here would
-   * record a binding to nothing. {@link attachBodyObserver} now rebinds on the
-   * retry's materialize, so such an entry would no longer make the real attach
-   * a silent no-op - but it would still be an entry claiming a watch that does
-   * not exist, and the retry is where the doc exists to be watched.
+   * Defer {@link attachBodyObserver} until materialize retries with a doc.
+   * `observeArtifactBodyDoc` on an unmaterialized key returns a no-op
+   * detach and would record a watch that does not exist.
    */
   function holdAwaitingDemand(docKey: string, release: () => void): void {
     // Demand from either map already covers this body; a second retained
@@ -1021,13 +1004,8 @@ export function buildEpicRuntimeCorePorts(
        * guarantee for a direction with no responses.
        */
       apply: (command) => {
-        // Dispatched by FAMILY, not one 15-arm switch. The families are real
-        // groupings - record-plane ingest, payload-free control gestures, and
-        // the ones carrying an argument - and splitting on them is also what
-        // keeps each function readable. Exhaustiveness survives the split:
-        // anything the two predicates do not claim lands in
-        // `applyArgumentCommand`, whose `assertNever` makes an unhandled kind
-        // a COMPILE error rather than a silent drop.
+        // Keep the families separate for readability. `applyArgumentCommand`
+        // checks exhaustiveness with `assertNever` after both predicates.
         if (isRecordPlaneCommand(command)) {
           applyRecordPlaneCommand(source, command);
           return;

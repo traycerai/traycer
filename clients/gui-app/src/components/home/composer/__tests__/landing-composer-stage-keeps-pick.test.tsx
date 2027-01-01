@@ -37,7 +37,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   afterEach,
   beforeEach,
@@ -48,9 +48,18 @@ import {
   vi,
 } from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import type { ProviderCliState } from "@traycer/protocol/host/provider-schemas";
+import { useLayoutEffect, type ReactElement } from "react";
+import type {
+  ProviderCliState,
+  ProvidersListResponse,
+} from "@traycer/protocol/host/provider-schemas";
 import type { LandingStagedSandboxTaskArgs } from "@/components/home/hooks/use-landing-composer-actions";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
+import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
+import { setMobileApp } from "@/lib/mobile-app";
+import { openBoundLandingWindow } from "@/components/home/__tests__/bound-landing-window.fixture";
+import { flushLandingDraftProjection } from "@/stores/home/landing-draft-store";
+import { selectLandingDraftRunSelection } from "@/stores/composer/composer-run-settings-store";
 import { createRealSignInBinding } from "@/hooks/environment/__tests__/real-sign-in-binding";
 import { LandingComposer } from "../landing-composer";
 import { queryClient } from "@/lib/query-client";
@@ -111,6 +120,137 @@ import { fakeDraftStreamClient } from "@/lib/drafts/__tests__/draft-mirror-test-
 import { tabCommandCoordinator } from "@/stores/tabs/tab-command-coordinator";
 import { flattenLayoutRefs, tabRefKey } from "@/stores/tabs/layout";
 import { useTabsStore } from "@/stores/tabs/store";
+import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
+import { ClaudeSignInOnReturn } from "@/components/chat/composer/claude-sign-in-on-return";
+import { useTabHostId } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { providersListQueryKey } from "@/lib/query-keys";
+
+// The start pick runs for real. These are the reads it makes from the account
+// and the computer, none of which holds anything here.
+vi.mock("@/hooks/sandboxes/use-on-team-sandbox", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useSandboxHostPayer: () => undefined,
+}));
+vi.mock(
+  "@/hooks/environment/use-addressed-environment",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    usePersonalEnvironment: () => ({ environmentId: null, resolved: false }),
+  }),
+);
+vi.mock(
+  "@/hooks/environment/use-provider-environment-items",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useEnvironmentItemsByIdQuery: () => ({
+      data: undefined,
+      isFetching: false,
+    }),
+  }),
+);
+
+async function keepsAccountPick(
+  shell: "phone" | "desktop",
+  signal: AbortSignal,
+): Promise<void> {
+  setMobileApp(shell === "phone");
+  onTestFinished(() => {
+    setMobileApp(false);
+    useAccountLastPickStore.setState({ pick: null });
+  });
+  signInUserA();
+  if (shell === "desktop") {
+    resources.signIn = await createRealSignInBinding();
+    await openBoundLandingWindow(signal, {
+      accountId: "user-a",
+      windowId: "account-pick",
+      directory: null,
+      bindSends: true,
+    });
+  }
+  useComposerRunSettingsStore.getState().resetForTests();
+  useComposerRunSettingsStore.setState({ legacyGlobalLastRunSettings: PICK });
+  useAccountLastPickStore.setState({
+    pick: {
+      harnessId: "claude",
+      model: "sonnet-5.5",
+      reasoningEffort: null,
+      serviceTier: null,
+    },
+  });
+  host.harnesses = {
+    harnesses: [
+      { id: "claude", available: true },
+      { id: "codex", available: true },
+    ],
+  };
+  const first = mount(null, null);
+  await waitFor(() =>
+    expect(pickedRunSettings(toolbar().getState())).toMatchObject({
+      harnessId: "claude",
+      model: "sonnet-5.5",
+    }),
+  );
+
+  typeFirstKeystroke();
+  await flushLandingDraftProjection();
+
+  const id = useLandingDraftStore.getState().activeDraftId;
+  if (id === null) throw new Error("the keystroke did not create a draft");
+  const savedSettings = () =>
+    shell === "phone"
+      ? draftSettings(id)
+      : (selectLandingDraftRunSelection(
+          useComposerRunSettingsStore.getState(),
+          id,
+        )?.settings ?? null);
+  if (shell === "phone")
+    expect(savedSettings()).toMatchObject({
+      harnessId: "claude",
+      model: "sonnet-5.5",
+    });
+  first.unmount();
+  if (shell === "phone") await useLandingDraftStore.persist.rehydrate();
+  mount(id, savedSettings());
+  await waitFor(() =>
+    expect(pickedRunSettings(toolbar().getState())).toMatchObject({
+      harnessId: "claude",
+      model: "sonnet-5.5",
+    }),
+  );
+}
+
+describe("a landing composer whose computer remembers no agent", () => {
+  it("keeps the account pick through the first phone keystroke and reopening with legacy settings", async ({
+    signal,
+  }) => {
+    await keepsAccountPick("phone", signal);
+  });
+
+  it("starts on the account's last pick", async () => {
+    useComposerRunSettingsStore.getState().resetForTests();
+    onTestFinished(() => useAccountLastPickStore.setState({ pick: null }));
+    useAccountLastPickStore.setState({
+      pick: {
+        harnessId: "claude",
+        model: "sonnet-5.5",
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    });
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    mount(null, null);
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.harnessId).toBe("claude"),
+    );
+  });
+});
 
 describe("a landing composer with a sandbox staged", () => {
   it("writes the kept pick to its draft and not to the host's last-run settings, and shows it after a reload", async () => {
@@ -1152,6 +1292,126 @@ function seedSignedOutTerminal(): ChatRunSettings | null {
   return lastRunSettings();
 }
 
+function setupReturnDraft(followsDefault: boolean) {
+  const account = createAccountHost({});
+  resources.accountHost = account;
+  host.placementHostId = account.hostId;
+  host.placementClient = account.client;
+  const draftId = followsDefault ? "return-default" : "return-picked";
+  useLandingDraftStore.getState().createDraftWithId(draftId, EMPTY_TERMINAL);
+  useLandingDraftStore
+    .getState()
+    .setDraftAccountFollowsDefault(draftId, followsDefault);
+
+  let workAvailable = false;
+  const list = (): ProvidersListResponse => ({
+    providers: [
+      claudeListing({
+        terminalSignedIn: false,
+        signedInProfileIds: workAvailable ? [WORK_PROFILE] : [],
+      }),
+    ],
+    native: null,
+  });
+  const initialData = list();
+  const read = vi.fn(() => Promise.resolve(list()));
+  let getReturnQueryState: () => unknown = () => undefined;
+  const original = providerReads.useList.getMockImplementation();
+  if (!original) throw new Error("Missing provider list fixture");
+  onTestFinished(() => {
+    providerReads.useList.mockImplementation(original);
+    host.returnBanner = null;
+    resources.accountHost = null;
+    account.spine.dispose();
+  });
+  providerReads.useList.mockImplementation(
+    function useReturnProviderList(_client, activity) {
+      return useQuery(
+        queryOptions({
+          queryKey: providersListQueryKey(account.hostId),
+          queryFn: read,
+          initialData,
+          enabled: activity.enabled,
+          subscribed: activity.subscribed,
+          retry: false,
+          staleTime: Infinity,
+        }),
+      );
+    },
+  );
+  function ReturnCheck(): ReactElement {
+    const hostId = useTabHostId();
+    const returnQueries = useQueryClient();
+    useLayoutEffect(() => {
+      getReturnQueryState = () =>
+        returnQueries.getQueryState(providersListQueryKey(hostId));
+    }, [hostId, returnQueries]);
+    return <ClaudeSignInOnReturn client={account.client} hostId={hostId} />;
+  }
+  host.returnBanner = ReturnCheck;
+  return {
+    draftId,
+    read,
+    getReturnQueryState: () => getReturnQueryState(),
+    makeWorkAvailable: () => {
+      workAvailable = true;
+    },
+  };
+}
+
+describe("landing Claude return picks", () => {
+  it.each([true, false])(
+    "only moves a default-following draft to Work after a new return (followsDefault=%s)",
+    async (followsDefault) => {
+      const { draftId, read, makeWorkAvailable, getReturnQueryState } =
+        setupReturnDraft(followsDefault);
+      mount(draftId, EMPTY_TERMINAL);
+
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(getReturnQueryState()).toMatchObject({ fetchStatus: "idle" }),
+      );
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      expect(read).toHaveBeenCalledTimes(1);
+
+      makeWorkAvailable();
+      act(() => {
+        window.dispatchEvent(new Event("blur"));
+      });
+      act(() => {
+        window.dispatchEvent(new Event("focus"));
+      });
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+      await waitFor(() =>
+        expect(getReturnQueryState()).toMatchObject({
+          fetchStatus: "idle",
+          data: {
+            providers: [
+              {
+                profiles: [
+                  { profileId: "terminal-login" },
+                  { profileId: WORK_PROFILE },
+                ],
+              },
+            ],
+          },
+        }),
+      );
+      await waitFor(() =>
+        expect(toolbar().getState().selection.profileId).toBe(
+          followsDefault ? WORK_PROFILE : null,
+        ),
+      );
+      expect(host.submit).not.toHaveBeenCalled();
+    },
+  );
+});
+
 function typeFirstKeystroke(): void {
   const editContent = host.editContent;
   if (editContent === null) throw new Error("the composer did not mount");
@@ -2038,4 +2298,10 @@ describe("Start once hands an unsent draft to the awake sandbox", () => {
       await waitFor(() => expect(read().label).toBe("Select model"));
     },
   );
+});
+
+it("keeps the desktop account pick through the first keystroke and reopening with legacy settings", async ({
+  signal,
+}) => {
+  await keepsAccountPick("desktop", signal);
 });

@@ -1,4 +1,9 @@
 import {
+  chooseAcme,
+  expectAcmeCreate,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
+import {
   recordNegotiatedHostManifest,
   resetNegotiatedManifests,
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
@@ -125,7 +130,6 @@ const testState = vi.hoisted(() => ({
       return null;
     },
   ),
-  /** Whether the composer's placement can take a task now. */
   placementAdmits: true,
   refetchAuthUser:
     vi.fn<
@@ -174,11 +178,8 @@ const testState = vi.hoisted(() => ({
   displayedHarness: "claude",
   /** The resolved host's catalog: `null` until it answers. */
   catalogHostId: null as string | null,
-  /** Whether the current host's workspace can start a send. */
   workspaceReady: true,
-  /** Whether the current host's selected profile is ineligible. */
   profileDisabled: false,
-  /** Whether the current host's provider pack is still downloading. */
   packBlocked: false,
   /** The resolved host's `providers.list`, `undefined` until it answers. */
   providers: undefined as
@@ -278,6 +279,9 @@ function claudeCodeProvider(
   };
 }
 
+vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
+  useSandboxDefaultAgent: () => null,
+}));
 vi.mock("@/components/home/composer/composer-body", async () => {
   const React = await import("react");
   const { ComposerSendButton } =
@@ -350,9 +354,7 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     setDraftAccountFollowsDefault: vi.fn(),
     seedUnseededDraft: vi.fn(() => false),
     createDraft: vi.fn(() => "draft-for-test"),
-    // handleSnapshot's unbound-create branch now calls createDraftWithId
-    // (reusing a pre-minted pendingCreateId when present) rather than
-    // createDraft directly.
+    // An unbound draft can reuse a pre-minted pending id.
     createDraftWithId: vi.fn(() => "draft-for-test"),
     restoreDraftWorkspaceForHost: vi.fn(),
     settleDraftPlacement: vi.fn(),
@@ -378,12 +380,10 @@ vi.mock("@/stores/home/landing-draft-store", () => {
     // Every draft in this suite is this window's own: none is another
     // host's replica, so an edit never forks it.
     landingRowIsForeign: () => false,
-    // No desktop projection bridge is installed.
     landingDraftsUseDesktopProjection: () => false,
     // The draft mirror's sign-in watcher calls this when a case signs the
     // window in; off desktop the real one restores nothing.
     restoreLandingMirrorsAfterAccountChange: () => undefined,
-    // Every draft in this suite is an ordinary one: none was opened for a host.
     useLandingDraftNamedHostId: () => testState.namedDraftHostId,
     // Off desktop no draft holds an account-scoped run selection.
     useLandingDraftRunSelection: () => null,
@@ -406,6 +406,7 @@ vi.mock("@/stores/composer/composer-run-settings-store", () => {
   return {
     useComposerRunSettingsStore,
     selectGlobalLastRunSettings: () => null,
+    selectLastRunSettingsBeforeAccountPick: () => null,
     selectHostRunSettings: () => null,
   };
 });
@@ -808,10 +809,8 @@ vi.mock("@/components/home/hooks/use-landing-composer-actions", () => ({
       },
       startTaskOnStagedSandbox: testState.startTask,
       placementAdmitsTask: () => testState.placementAdmits,
-      // `isSubmitting` reads `actions.isPending` (`createEpic.isPending`).
-      // Mirror `testState.createPending` here, the same flag the neighboring
-      // `useEpicCreateForClient` mock drives, so a create in flight still
-      // reaches the composer.
+      // Mirror the create mutation so `actions.isPending` reaches the submit
+      // gate.
       isPending: testState.createPending,
     };
   },
@@ -838,8 +837,7 @@ vi.mock("@/hooks/composer/use-landing-composer-paste", async (importActual) => {
     ...actual,
     useLandingComposerPaste: (params: { readonly disabled: boolean }) => {
       testState.pasteDisabled = params.disabled;
-      // Mirror runPendingImageJob → isIngestingImages so submit gating covers
-      // the in-place paste path (not the deleted attach-at-anchor path).
+      // Mirror image ingestion so in-place paste gates submission.
       const runPendingImageJob = (
         job: (signal: AbortSignal) => Promise<void>,
       ) => {
@@ -896,10 +894,6 @@ vi.mock("@/hooks/composer/use-workspace-mention-roots", () => ({
   useLandingRunWorkingDirectory: () => null,
 }));
 vi.mock("@/hooks/providers/use-provider-pack-gate", () => ({
-  // Same treatment as `use-composer-dictation` above: a host-backed readiness
-  // hook stubbed to its "nothing to report" answer so these gate tests stay
-  // about the gate they name. `blocked: false` is also the hook's real
-  // fail-open answer before `providers.list` resolves.
   // The app-wide host's gate: a composer pinned to another machine must not
   // read it.
   useProviderPackGate: () => {
@@ -947,10 +941,6 @@ vi.mock("@/hooks/composer/use-composer-dictation", () => ({
 vi.mock("@/hooks/composer/use-landing-image-fetcher", () => ({
   useLandingImageFetcher: () => vi.fn(),
 }));
-// The composer resolves its placement (pin ?? effective) through this
-// one hook. These suites are about paste/gating/banner behaviour, not
-// selection derivation, so it is stubbed at that single boundary - the same
-// treatment the other host-backed hooks above get.
 vi.mock("@/hooks/host/use-composer-placement", () => ({
   useComposerPlacement: (overrideHostId: string | null) => {
     testState.placementInputs.push(overrideHostId);
@@ -1012,7 +1002,10 @@ vi.mock("@/stores/tabs/use-system-tab-modal", () => ({
   useSystemTabModalActions: () => ({ openSettings: vi.fn() }),
 }));
 // The setup line prices a resting sandbox from the account's list.
-vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/sandboxes/use-sandbox-list-query")
+  >()),
   useSandboxList: () => ({ data: undefined }),
 }));
 
@@ -1026,7 +1019,9 @@ vi.mock(
   }),
 );
 
-vi.mock("@/lib/host", () => ({
+vi.mock("@/lib/host", async () => ({
+  HostDirectoryService: (await import("@/lib/host/host-directory-service"))
+    .HostDirectoryService,
   useHostBinding: () => null,
   useHostClient: () => null,
   // The staged send's terminal launcher reads the new host's row.
@@ -1050,14 +1045,10 @@ vi.mock("@/hooks/providers/use-refresh-providers-list-on-turn", () => ({
   useRefreshProvidersListOnTurn: () => undefined,
 }));
 
-/** The window's host binding while a case has signed it in. */
 let signedInBinding: HostRuntimeBinding<HostRpcRegistry> | null = null;
 
-// `useDraftAuthorityControl` no longer claims anything (the fork rule is a
-// synchronous local re-key, no host RPC) - the Query client here is kept
-// for the other host-RPC hooks `LandingComposer` still uses. Shadows RTL's
-// `render` so each case below keeps reading as a plain render, under the
-// signed-in binding when a case has one.
+// Provide a Query client for host RPCs and the signed-in binding when the case
+// has one.
 function render(ui: ReactElement): RenderResult {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -1133,7 +1124,6 @@ function recordUncaughtError(event: ErrorEvent): void {
  */
 const boundDraftRows = new Map<string, DraftRuntimeSourceDraft>();
 
-/** Opens a durable, empty row for a draft id a case mounts the composer on. */
 function openBoundDraftRow(draftId: string): void {
   boundDraftRows.set(draftId, {
     content: { type: "doc", content: [{ type: "paragraph" }] },
@@ -1422,13 +1412,56 @@ describe("LandingComposer direct submit gate", () => {
         HOST_PROGRESS_IDLE_HEADING,
       );
 
+      expect(screen.getByRole("status").textContent).toBe("");
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+        enterSubmit();
+      });
+
+      expect(
+        screen.getAllByRole("status").map((node) => node.textContent),
+      ).toEqual([HOST_PROGRESS_IDLE_HEADING]);
       fireEvent.click(send);
+      expect(screen.getByRole("status").textContent).toBe(
+        HOST_PROGRESS_IDLE_HEADING,
+      );
+      expect(testState.submit).not.toHaveBeenCalled();
+      expect(testState.clearEditor).not.toHaveBeenCalled();
+    });
+
+    it("uses the sandbox setup hint after a failed start", () => {
+      const stages = useStagedSandboxStore.getState();
+      stages.stage("landing:window-test", NEW_STAGE);
+      stages.report("landing:window-test", {
+        phase: "creating",
+        draftStart: true,
+        clientRequestId: "first-start",
+        failure: { kind: "unavailable" },
+      });
+      renderWithLatches(true);
+      const enterSubmit = testState.bodySubmit;
+      if (enterSubmit === null) throw new Error("expected ComposerBody seam");
+      act(() => {
+        enterSubmit();
+      });
+      expect(screen.getByRole("status").textContent).toBe(
+        "Check the sandbox setup to continue.",
+      );
+      expect(testState.submit).not.toHaveBeenCalled();
+    });
+
+    it("explains a missing model on Enter before a task can start", () => {
+      testState.modelSlug = "";
+      renderWithLatches(true);
       const enterSubmit = testState.bodySubmit;
       if (enterSubmit === null) throw new Error("expected ComposerBody seam");
       act(() => {
         enterSubmit();
       });
 
+      expect(screen.getByRole("status").textContent).toBe("Loading models…");
       expect(testState.submit).not.toHaveBeenCalled();
       expect(testState.clearEditor).not.toHaveBeenCalled();
     });
@@ -1508,6 +1541,34 @@ describe("LandingComposer direct submit gate", () => {
     expect(testState.startTask).not.toHaveBeenCalled();
     expect(usePendingSandboxSendStore.getState().sends).toEqual({});
     expect(readStagedSandbox("landing:window-test")?.phase).toBe("staged");
+  });
+
+  it("keeps the payer shown at Send across the landing account refresh", async () => {
+    testState.displayedHarness = "codex";
+    testState.modelSlug = "gpt-6.1-sol";
+    await signInWindow();
+    chooseAcme();
+    const checked =
+      Promise.withResolvers<
+        Pick<QueryObserverResult<AuthenticatedUser | null>, "data" | "isError">
+      >();
+    testState.refetchAuthUser.mockReturnValue(checked.promise);
+    useStagedSandboxStore.getState().stage("landing:window-test", NEW_STAGE);
+    await sendFromComposer();
+    expect(testState.refetchAuthUser).toHaveBeenCalledOnce();
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    await act(async () => {
+      checked.resolve({ data: null, isError: false });
+      await checked.promise;
+    });
+    await waitFor(() => expect(testState.startTask).toHaveBeenCalledOnce());
+    const send = onlyPendingSend();
+    act(() => usePendingSandboxSendStore.getState().confirmEpic(send.id));
+    await act(async () =>
+      expectAcmeCreate(pendingSendSurfaceKey(send.id), send.epicId),
+    );
   });
 
   it("starts staged owner and balance refresh together, then creates the task under the sandbox's team", async () => {
@@ -2551,13 +2612,9 @@ describe("LandingComposer direct submit gate", () => {
   });
 
   it("submits the draft handleSnapshot minted, not null, while props.draftId is still catching up", () => {
-    // The real race: the first submittable edit mints an unbound draft inside
-    // this component, but `props.draftId` only flips on the parent's next
-    // render - so a type-then-Enter submits with the prop still `null`. If that
-    // `null` reaches the action, `ensureSubmissionDraft` mints a SECOND draft
-    // and the one already holding the user's content is stranded. Nothing
-    // re-render carries a new `draftId`, so the prop is still `null` at submit
-    // time exactly as it is in the app.
+    // The first submittable edit mints a draft before the parent supplies its
+    // id. Keep the prop null through the click. Passing null would mint a second
+    // draft and strand the first edit.
     const view = render(
       <LandingComposer
         draftId={null}
@@ -2591,8 +2648,6 @@ describe("LandingComposer direct submit gate", () => {
     });
   });
 
-  // Item 8: a live runPendingImageJob (landing in-place paste) holds submit closed
-  // until the job settles, then clears.
   it("blocks submit while a runPendingImageJob is in flight and opens after it settles", async () => {
     const gate: { release: (() => void) | null } = { release: null };
     const view = render(
@@ -2649,7 +2704,6 @@ describe("LandingComposer direct submit gate", () => {
     expect(testState.submit).toHaveBeenCalledTimes(1);
   });
 
-  // Pure path-resolution must also hold submit open.
   it("blocks the actual landing submit path while file-path resolution is pending", () => {
     testState.resolvingPaths = true;
     const view = render(
@@ -2769,6 +2823,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,

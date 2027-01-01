@@ -1,7 +1,9 @@
+import { WindowsStartEvidenceTimeout } from "../service/windows-start-evidence";
 import * as Sentry from "@sentry/node";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import { spawnAckSentryTags } from "../host/spawn-ack-tags";
 import { errorFromUnknown } from "../logger";
+import { windowsHandoffSentryTags } from "../service/windows-handoff-tags";
 import { withBoundedWaitProgress } from "./bounded-wait-progress";
 import {
   type CliError,
@@ -35,25 +37,15 @@ import {
   recordCliFailureForSentry,
 } from "./sentry-repeat-gate";
 
-// Context handed to every CommandFn. `progress(info)` is a thin
-// convenience mirroring output.progress so command bodies don't have
-// to reach into `ctx.output` for the common case. Field shape matches
-// the NDJSON progress event 1:1 - pass `null` for unknown fields.
+// Pass null for unknown progress measurements.
 export interface CommandContext {
   readonly runtime: RuntimeContext;
   readonly output: Output;
   progress(info: ProgressInfo): void;
 }
 
-// What a command returns to the runner:
-//   - `data` is the structured payload surfaced as `result.data` in NDJSON.
-//   - `human` is the optional text to print on the human path.
-//     `null` means "command already emitted its own human output" (e.g.
-//     host-status renders its own multi-line block).
-//   - `exitCode` defaults to 0; non-zero lets a command succeed in the
-//     "we did our job, here's the answer" sense while still signalling a
-//     state the shell convention treats as a failure (e.g. whoami when
-//     not logged in).
+// A null human result leaves printing to the command. A successful result
+// can still carry a nonzero shell status, as when whoami finds no login.
 export interface CommandResult {
   readonly data: unknown;
   readonly human: string | null;
@@ -62,18 +54,8 @@ export interface CommandResult {
 
 export type CommandFn = (ctx: CommandContext) => Promise<CommandResult>;
 
-// Drives a single command end-to-end:
-//   1. Resolve runtime flags + env into a RuntimeContext.
-//   2. Build the appropriate Output (NDJSON or human).
-//   3. Invoke the command function.
-//   4. Render the human result OR emit the NDJSON `result` event.
-//   5. On throw: emit the terminal `result` event with status=error and
-//      exit with the code on the CliError (or 1 for unknown errors).
-//
-// The runner owns process termination - callers should not exit themselves.
-// It terminates through `finishAndExit`, which records the code on
-// `process.exitCode` and lets the loop end rather than calling
-// `process.exit()`; see exit.ts for the win32 teardown abort that motivates it.
+// The runner owns termination. See exit.ts for why commands must let the
+// event loop drain on Windows.
 export async function runCommand(
   fn: CommandFn,
   flags: RawRunnerFlags,
@@ -105,11 +87,8 @@ export async function runCommandWithExit(
     nonInteractive: runtime.nonInteractive,
   });
   let result: CommandResult;
-  // Bracketing the ONE await the command body lives in. A process-fatal
-  // handler that fires inside it records its code but must leave the exit to
-  // this function - it cannot know whether the command is mid-download or mid
-  // install-directory swap - and the two `finishAndExit` calls below are where
-  // that exit happens. See `finishAfterProcessFatal` in exit.ts.
+  // Bracket the command body so finishAfterProcessFatal in exit.ts defers
+  // the drain watchdog during work such as an install swap.
   markCommandStarted();
   try {
     // The waits deep inside the body report through `ctx.progress` too, so
@@ -124,11 +103,8 @@ export async function runCommandWithExit(
       return;
     }
     const cliErr = toCliError(err);
-    // Classify BEFORE reporting. An expired token, a missing argument or a
-    // busy host is a typed outcome this command already answers for, and
-    // reporting those made the CLI a quarter of the account's error volume.
-    // A skipped code still leaves a breadcrumb, so an unexpected capture
-    // later in the same process shows what preceded it.
+    // Classify before reporting. Leave a Sentry breadcrumb for expected
+    // errors so later unexpected failures have context.
     const expected = EXPECTED_CLI_ERROR_CODES.has(cliErr.code);
     if (expected) {
       Sentry.addBreadcrumb({
@@ -137,12 +113,9 @@ export async function runCommandWithExit(
         data: { code: cliErr.code },
       });
     }
-    // An automatic update parked over a service this account cannot start
-    // again is an expected state, not a failure: one INFO line naming the
-    // code (which says why - disabled, or another account's task), never an
-    // ERROR with a stack. The park stays visible in the log once per run, and
-    // the host's reconciler latches on the exit, so it runs about once per
-    // state change (`host/update-service-unstartable.ts`).
+    // Deferring an update when this account cannot restart the service is
+    // expected. Log the reason at info. The reconciler can latch this exit
+    // for the latest launch if the CLI slot identity is known.
     if (cliErr.exitCode === HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE) {
       runtime.logger.info("CLI command deferred", {
         code: cliErr.code,
@@ -167,23 +140,12 @@ export async function runCommandWithExit(
     if (!expected) {
       await reportCommandFailure(runtime, cliErr, err);
     }
-    // The error envelope was just written to a possibly-piped stdout, and the
-    // Sentry client is still live. `finishAndExit` flushes the first and shuts
-    // down the second before letting the loop end - see exit.ts for why the
-    // process no longer tears itself down here.
     await finish(cliErr.exitCode);
     return;
   }
   markCommandSettled();
-  // A process-fatal handler (unhandled rejection / uncaught exception) may
-  // have fired WHILE this command was running. Draining is what makes that
-  // survivable - the command keeps going and can still return a result - but
-  // the process has already failed, and Desktop now trusts a terminal `ok`
-  // over a non-zero exit. Emitting success here would report a failed
-  // install/update/ensure as successful, so report what actually happened.
-  // This is also where the drain watchdog is armed for such a process: the
-  // fatal handler recorded its 1 at once but deferred the arming to here, so
-  // its `process.exit` cannot land inside the work the command was doing.
+  // Desktop trusts terminal ok over a nonzero exit, even if the process
+  // failed while the command was running.
   if (isProcessFatal()) {
     runtime.logger.error(
       "CLI command completed after a process-fatal failure",
@@ -192,12 +154,8 @@ export async function runCommandWithExit(
       // handler; this record is about the result going out under an error.
       null,
     );
-    // The status stays `error`, but what the command did is not thrown away:
-    // by now it has run to its end, and a `host restart` that reports only
-    // "the process failed" leaves the caller unable to tell whether the host
-    // was restarted (traycerai/traycer#2093). The envelope carries the
-    // command's own result beside its exit code, and the human path prints the
-    // command's text ahead of the error line.
+    // Preserve the command result alongside the fatal error so callers can
+    // tell whether the requested action, such as a host restart, completed.
     if (result.human !== null) {
       output.human(result.human);
     }
@@ -216,10 +174,6 @@ export async function runCommandWithExit(
   } else if (result.human !== null && !runtime.quiet) {
     output.human(result.human);
   }
-  // Terminal `result` line just went out. `finishAndExit` still flushes it
-  // first - that is the flush the `host available --include-pre-releases`
-  // truncation turned on, and it is unrelated to the teardown abort the rest
-  // of that helper addresses. See std-write.ts and exit.ts.
   await finish(result.exitCode);
 }
 
@@ -238,8 +192,12 @@ async function reportCommandFailure(
     defaultRepeatGateIo,
   );
   if (decision.kind === "report") {
-    const extra = { repeatsSinceLastReport: decision.repeatsSinceLastReport };
-    const tags = spawnAckSentryTags(err);
+    const { repeatsSinceLastReport } = decision;
+    const extra = { repeatsSinceLastReport, ...cliErr.verification };
+    const tags =
+      err instanceof WindowsStartEvidenceTimeout
+        ? err.sentryTags()
+        : (spawnAckSentryTags(err) ?? windowsHandoffSentryTags(cliErr));
     Sentry.captureException(err, tags === null ? { extra } : { extra, tags });
     return;
   }

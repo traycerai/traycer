@@ -193,10 +193,7 @@ describe("resolveProviderRateLimitViewState", () => {
     });
   });
 
-  // The Settings half of the still-running suppression. Suppressing `isError`
-  // alone left this resolver falling through to `empty`, so the usage card
-  // rendered BLANK for the whole collection window and then popped to data -
-  // the silent half of the transition the suppression exists to remove.
+  // With no data yet, show loading during collection to avoid a blank card.
   it("is loading, not empty, while a suppressed read is being collected", () => {
     const state = resolveProviderRateLimitViewState({
       isPending: false,
@@ -249,11 +246,7 @@ describe("resolvePopoverProviderRateLimitState", () => {
     expect(state.kind).toBe("error");
   });
 
-  // The COLD half of the still-running suppression. With no envelope there is
-  // nothing to fall back on, so inferring the failure from "idle with no data"
-  // reported one even though the caller had already suppressed it - and then
-  // went quietly green when the delayed collection landed. That is the exact
-  // visible-failure-then-silent-success transition the suppression removes.
+  // Idle no-data reads with suppressed errors stay `cold` rather than `error`.
   it("stays cold when an idle no-data read had its failure suppressed", () => {
     const state = resolvePopoverProviderRateLimitState({
       isPending: false,

@@ -53,7 +53,6 @@ const EMPTY_RECT: TileRect = {
   height: 0,
 };
 
-/** A detached element whose measured rect the test controls. */
 function stubRect(element: HTMLElement, rect: TileRect): void {
   element.getBoundingClientRect = () => ({
     ...rect,

@@ -32,10 +32,7 @@ test("after Cancel the window takes clicks again, on both cancel paths", async (
     'document.querySelector("#app-button") !== null && typeof window.__probeEmitQuit === "function"',
   );
 
-  // The retention is the premise of the whole fixture. Assert it POSITIVELY
-  // before anything that depends on it: a fixture whose premise silently did
-  // not happen proves nothing, and every later assertion here would still
-  // pass on an empty registry.
+  // Check retention first so an empty registry cannot mask a failure.
   expect(
     await page.evaluate("window.__probeRetainedRows()"),
     "expected exactly one un-syncable unsynced row (the retained buffer) before the quit request",
@@ -109,7 +106,6 @@ test("after Cancel the window takes clicks again, on both cancel paths", async (
     "the window must be interactive again after the second cancel too",
   ).toHaveAttribute("data-app-clicks", "3");
 
-  // And the point of cancelling: the work is still there.
   expect(
     await page.evaluate("window.__probeRetainedRows()"),
     "the retained unsynced buffer must survive a cancel - preserving it is the reason the verb exists",

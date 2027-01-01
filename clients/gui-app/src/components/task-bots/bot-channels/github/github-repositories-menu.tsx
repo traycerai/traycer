@@ -127,24 +127,31 @@ function AccountRepositories(
         </DropdownMenuLabel>
       ) : null}
       {listed(installKey, places, picked).map((repository) => {
-        const checked = picked.some((item) => same(item, repository));
+        // A transfer keeps the repository id, so picking its new owner replaces the old pick.
+        const previous = picked.find(
+          (item) => item.scopeKey === repository.scopeKey,
+        );
+        const checked = previous?.installKey === installKey;
         return (
           <DropdownMenuCheckboxItem
             key={repository.scopeKey}
             indicator="box"
             checked={checked}
             // The last tick stays: without it the name would work nowhere.
-            disabled={checked ? picked.length === 1 : picked.length >= MOST}
+            disabled={
+              checked
+                ? picked.length === 1
+                : previous === undefined && picked.length >= MOST
+            }
             // The menu stays open: several can be ticked in a row.
             onSelect={(event) => event.preventDefault()}
-            onCheckedChange={() =>
+            onCheckedChange={() => {
+              const others = picked.filter((item) => item !== previous);
               props.onChange({
                 kind: "picked",
-                repositories: checked
-                  ? picked.filter((item) => !same(item, repository))
-                  : [...picked, repository],
-              })
-            }
+                repositories: checked ? others : [...others, repository],
+              });
+            }}
           >
             <span className="min-w-0 flex-1 truncate">{repository.label}</span>
             {repository.connected ? null : (
@@ -176,11 +183,18 @@ function listed(
     }));
   return [
     ...repositories,
-    ...picked.filter(
-      (item) =>
-        item.installKey === installKey &&
-        !repositories.some((repository) => same(repository, item)),
-    ),
+    ...picked
+      .filter(
+        (item) =>
+          item.installKey === installKey &&
+          !repositories.some((repository) => same(repository, item)),
+      )
+      .map((item) =>
+        places.whole !== null &&
+        !places.whole.some(({ key }) => key === item.scopeKey)
+          ? { ...item, connected: false }
+          : item,
+      ),
   ];
 }
 

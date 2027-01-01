@@ -1,0 +1,47 @@
+diff --git a/android/src/main/java/com/capacitorjs/plugins/pushnotifications/PushNotificationsPlugin.java b/android/src/main/java/com/capacitorjs/plugins/pushnotifications/PushNotificationsPlugin.java
+index c00494ef5606288e1ae6f5a2d433186cf95195dc..02dc51938d2a2b234ad4c9e96df0fd048a2a423d 100644
+--- a/android/src/main/java/com/capacitorjs/plugins/pushnotifications/PushNotificationsPlugin.java
++++ b/android/src/main/java/com/capacitorjs/plugins/pushnotifications/PushNotificationsPlugin.java
+@@ -112,9 +112,11 @@ public class PushNotificationsPlugin extends Plugin {
+ 
+     @PluginMethod
+     public void register(PluginCall call) {
+-        FirebaseMessaging.getInstance().setAutoInitEnabled(true);
+-        FirebaseMessaging.getInstance()
+-            .getToken()
++        FirebaseMessaging messaging = getFirebaseMessagingOrReject(call);
++        if (messaging == null) return;
++
++        messaging.setAutoInitEnabled(true);
++        messaging.getToken()
+             .addOnCompleteListener((task) -> {
+                 if (!task.isSuccessful()) {
+                     sendError(task.getException().getLocalizedMessage());
+@@ -127,11 +129,25 @@ public class PushNotificationsPlugin extends Plugin {
+ 
+     @PluginMethod
+     public void unregister(PluginCall call) {
+-        FirebaseMessaging.getInstance().setAutoInitEnabled(false);
+-        FirebaseMessaging.getInstance().deleteToken();
++        FirebaseMessaging messaging = getFirebaseMessagingOrReject(call);
++        if (messaging == null) return;
++
++        messaging.setAutoInitEnabled(false);
++        messaging.deleteToken();
+         call.resolve();
+     }
+ 
++    // Firebase configuration is optional for local builds. Reject on the
++    // bridge instead of throwing through its reflective plugin invocation.
++    private FirebaseMessaging getFirebaseMessagingOrReject(PluginCall call) {
++        try {
++            return FirebaseMessaging.getInstance();
++        } catch (IllegalStateException error) {
++            call.reject("Push notifications are not configured for this build", error);
++            return null;
++        }
++    }
++
+     @PluginMethod
+     @SuppressWarnings("deprecation")
+     public void getDeliveredNotifications(PluginCall call) {

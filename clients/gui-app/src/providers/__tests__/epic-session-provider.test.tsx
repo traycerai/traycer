@@ -96,15 +96,7 @@ const sessionHostRows = vi.hoisted(
 interface StubSessionHostClient {
   readonly request: Mock;
   readonly getActiveHost: () => unknown;
-  /**
-   * The host this client addresses.
-   *
-   * Absent from this stub since the store gained a memory book keyed by host
-   * (`store.ts` reads it at construction), which made every test in this file
-   * throw `getActiveHostId is not a function` before the store was built. The
-   * stub is already one object per host id, so the honest answer is the id it
-   * was resolved for.
-   */
+  /** Return the host ID this client was resolved for, even across a switch. */
   readonly getActiveHostId: () => string;
   readonly getRequestContextUserId: () => string | null;
 }
@@ -860,10 +852,8 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   it("preserves the setup worker after a fixture-only test installs nothing", () => {
-    // This deliberately follows the fixture-construction guard above. That
-    // test never installs a worker factory, but its `afterEach` still runs. The
-    // setup override must survive; `null` would select the production Worker
-    // constructor and make the next jsdom session crash.
+    // Keep this after the fixture-only case to check that teardown restores
+    // the setup factory. A null override would select the production Worker.
     expect(setupWorkerFactory).not.toBeNull();
     expect(getEpicRuntimeWorkerFactoryOverride()).toBe(setupWorkerFactory);
   });
@@ -1194,10 +1184,7 @@ describe("<TestEpicSessionTab />", () => {
   });
 
   // ── `handleHostClients` stamping ──────────────────────────────────────────
-  // Oracle for the risk analysis's "`releaseMounted` on unmount;
-  // `handleHostClients` stamping; imported-unseen `markSeen`" untested list.
-  // The stamp is read by imperative callers OUTSIDE this subtree (the DnD
-  // reparent commit); nothing in this suite reads it today.
+  // The sidebar title commit reads this stamp for its host and user IDs.
   //
   // The controller stamps `handleHostClients` itself, SYNCHRONOUSLY, before it
   // publishes a handle (`restampHostClient` runs before `publishSnapshots`'s
@@ -1695,7 +1682,6 @@ describe("<TestEpicSessionTab />", () => {
         hostAClient.request.mockClear();
         hostBClient.request.mockClear();
 
-        // THE REDDENING ONE - the candidate's unary must go to B.
         await spawnedRuntimeOptions.laneUnaries[1]({
           kind: "workspace-context",
         });
@@ -1703,9 +1689,7 @@ describe("<TestEpicSessionTab />", () => {
           "epic.getWorkspaceContext",
           { epicId: "fixture-epic" },
         );
-        // ...and not to A - today it goes to A instead, since `getCommandRequester`
-        // resolves from `session?.hostId ?? targetHostId`, and `session` is still
-        // A while the candidate is establishing.
+        // A remains mounted while the candidate establishes its session.
         expect(hostAClient.request).not.toHaveBeenCalledWith(
           "epic.getWorkspaceContext",
           { epicId: "fixture-epic" },
@@ -4404,10 +4388,6 @@ describe("<TestEpicSessionTab />", () => {
     // dead handle - so a second tab opening this epic between the fatal and any
     // Retry has no `current`, skips that gate entirely, and adopts the corpse
     // from `acquireMounted`. Same bug shape, one path over.
-    //
-    // A fix on one path to a state has to enumerate EVERY path to it, and
-    // `acquireMounted` is the seam every path goes through: it has exactly one
-    // production caller, and it is the line that hands out the handle.
     const EPIC_ID = "epic-corpse-window";
     const rig = installWorkerWithFatalOnFirstSpawn(silentLaneFactories());
 

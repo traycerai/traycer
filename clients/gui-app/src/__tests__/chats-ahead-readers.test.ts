@@ -84,8 +84,6 @@ const READERS: Readonly<Record<string, string>> = {
  * that back until the task's own list has them.
  */
 const ACTS: Readonly<Record<string, string>> = {
-  "components/chat/segments/connector-proposal-live.tsx":
-    "the computer sends no text ahead for a chat that has such a card",
   "components/courier/use-courier-chat.ts":
     "a chat counts as seen from its snapshot on",
   "components/epic-canvas/canvas/use-rename-canvas-tab.ts":
@@ -94,6 +92,8 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/epic-canvas/renderers/chat-draft-tile.tsx":
     "drawn where the task alone is read",
+  "components/epic-canvas/renderers/chat-tile.tsx":
+    "HeldPresses holds Undo and Edit until the chat's own snapshot opens it and drops the press on refusal",
   "components/epic-canvas/sidebar/epic-sidebar.tsx":
     "drawn where the task alone is read",
   "components/epic-canvas/sidebar/new-conversation-modal.tsx":
@@ -108,6 +108,8 @@ const ACTS: Readonly<Record<string, string>> = {
     "drawn where the task alone is read",
   "components/task-bots/bot-triggers/webhook/bot-webhooks.tsx":
     "drawn in the bot settings, where the task alone is read",
+  "components/task-bots/task-panel/thread-row-manage.tsx":
+    "a row changes nothing while its chats are drawn ahead of the task's list",
 };
 
 const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");

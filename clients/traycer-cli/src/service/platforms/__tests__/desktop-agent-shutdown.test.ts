@@ -17,6 +17,7 @@ import {
   forceStopHostProcessReporting,
   requestCooperativeShutdown,
   requestCooperativeShutdownReporting,
+  requestRemovalShutdown,
   requestShutdownClaimReporting,
   requestShutdownClaimReportingWithCause,
   requestStrictCooperativeShutdown,
@@ -40,7 +41,10 @@ import { createLinuxController } from "../linux";
 import { serviceLabelFor } from "../../label";
 import { withStopIntent } from "../../index";
 import { hostRpcRegistry } from "@traycer/protocol/host/registry";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import {
+  HostMethodVersionUnsatisfiedError,
+  HostRpcError,
+} from "@traycer-clients/shared/host-transport/host-messenger";
 import { markTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { prepareRequestPayload } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 
@@ -2278,4 +2282,83 @@ describe("the host refuses the update's claim as unverified or unchecked", () =>
       });
     },
   );
+});
+
+describe("requestRemovalShutdown", () => {
+  const host = {
+    ...LIVE_METADATA,
+    processStartIdentity: "linux:fixture-boot 44",
+    processStartIdentityRead: "present" as const,
+  };
+  const target = { pid: host.pid, startIdentity: host.processStartIdentity };
+
+  beforeEach(() => {
+    MOCKS.readHostPidMetadata.mockResolvedValue(host);
+    MOCKS.readHostPidMetadataEvidence.mockResolvedValue({
+      kind: "read",
+      metadata: host,
+    });
+    MOCKS.getPublishedProcessIdentityVerdict.mockResolvedValue("current");
+  });
+
+  it("claims a shutdown for removal, and only from a host that checks for one", async () => {
+    MOCKS.callHostRpcAtEndpoint.mockResolvedValue({ denied: "busy" });
+
+    await expect(
+      requestRemovalShutdown("production", target, async () => undefined),
+    ).resolves.toEqual({ kind: "busy" });
+
+    expect(MOCKS.callHostRpcAtEndpoint).toHaveBeenCalledExactlyOnceWith(
+      "lifecycle.claimShutdown",
+      {
+        transitionId: expect.stringMatching(/^cli-uninstall-/),
+        ttl: expect.any(Number),
+        intent: "shutdown",
+        purpose: "removal",
+      },
+      { hostId: host.hostId, websocketUrl: host.websocketUrl },
+      expect.objectContaining({
+        requiredHostMethodVersion: {
+          method: "lifecycle.claimShutdown",
+          version: { major: 1, minor: 4 },
+        },
+      }),
+    );
+  });
+
+  it("asks for a separate stop of a host too old to check, never for --force", async () => {
+    MOCKS.callHostRpcAtEndpoint.mockRejectedValue(
+      new HostMethodVersionUnsatisfiedError({
+        requirement: {
+          method: "lifecycle.claimShutdown",
+          version: { major: 1, minor: 4 },
+        },
+        negotiated: { major: 1, minor: 3 },
+        requestId: "removal-claim",
+        method: "lifecycle.claimShutdown",
+        hostId: host.hostId,
+      }),
+    );
+    const announce = vi.fn(async () => undefined);
+
+    const refusal: unknown = await requestRemovalShutdown(
+      "production",
+      target,
+      announce,
+    ).then(
+      () => null,
+      (error: unknown) => error,
+    );
+
+    expect(refusal).toMatchObject({
+      code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,
+      message: expect.stringContaining("Stop the host before removing Traycer"),
+      details: { serviceDeregistrationRequested: false },
+    });
+    expect(String(refusal)).not.toContain("--force");
+    expect(announce).not.toHaveBeenCalled();
+    expect(
+      MOCKS.callHostRpcAtEndpoint.mock.calls.map((call) => call[0]),
+    ).toEqual(["lifecycle.claimShutdown"]);
+  });
 });

@@ -1,10 +1,7 @@
 /**
- * A separate file from `chat-session-store.test.ts` (another agent's file at
- * time of writing) so both can land without touching the same lines. Covers
- * The byte-custody roots: `pendingActions[*].restore.content`,
- * `pendingUserMessages[*].restore.content` and `failedSendRestoration.content`
- * keep an image hash live in `landingLiveImageRootHashes()` for as long as the
- * send is outstanding or its restoration is what the composer will get back.
+ * Restore content in pendingActions and pendingUserMessages keeps image
+ * hashes live through outstanding sends. failedSendRestoration.content
+ * keeps them live while the composer awaits hand-back.
  */
 import { afterEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";

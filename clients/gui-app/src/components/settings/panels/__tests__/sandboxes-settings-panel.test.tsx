@@ -920,6 +920,7 @@ function setupFailedMenu(repair: "Retry applying" | "Repair setup"): string[] {
     repair,
     "—",
     "Open terminal",
+    "Suspend",
     "Stop",
     "Choose another host",
     "—",
@@ -2103,6 +2104,38 @@ describe("<SandboxesSettingsPanel />", () => {
       };
     }
 
+    it("replaces Resume with a payer change when membership is lost", async () => {
+      renderActionableRows([
+        row("private", {
+          environmentId: PERSONAL_ENV,
+          state: "suspended",
+          payerTeamId: "former",
+          frozen: true,
+          frozenAt: 1,
+        }),
+      ]);
+      act(() => useAuthStore.setState({ status: "unverified" }));
+      expect(
+        within(rowOf("private")).queryByText(/The team no longer pays/),
+      ).toBeNull();
+      act(() => useAuthStore.setState({ status: "signed-in" }));
+      expect(
+        within(rowOf("private")).getByText(/The team no longer pays/),
+      ).toBeTruthy();
+      expect(rowOf("private").textContent).not.toMatch(/out of credits/i);
+      const menu = await openRowMenu("private");
+      expect(menuLines(menu)[0]).toBe("Change who pays…");
+      expect(
+        within(menu).queryByRole("menuitem", { name: "Resume" }),
+      ).toBeNull();
+      fireEvent.click(
+        within(menu).getByRole("menuitem", { name: "Change who pays…" }),
+      );
+      expect(
+        screen.getByRole("radio", { name: "Your own account", checked: true }),
+      ).toBeTruthy();
+    });
+
     it("keeps a row in its place while its Suspend confirmation is open", async () => {
       const page = renderActionableRows([
         row("first", { lastActivityAt: 300 }),
@@ -3186,13 +3219,13 @@ describe("<SandboxesSettingsPanel />", () => {
       };
     }
 
-    it("sums the environments that are none of the viewer's teams' for Personal, destroyed sandboxes included", () => {
+    it("sums only the owner-paid charges outside team environments, destroyed sandboxes included", () => {
       mocks.configurations = [{ kind: "personal" }, TEAM_DAY];
       mocks.costs = costsOf(
         [
           {
             environmentId: "env-personal",
-            todayMillicredits: 300,
+            todayMillicredits: 900,
             todayYoursMillicredits: 300,
           },
           {
@@ -3212,6 +3245,27 @@ describe("<SandboxesSettingsPanel />", () => {
       renderPanel([row("sbx-a", {})]);
 
       expect(strip().textContent).toContain("$0.50 today");
+    });
+
+    it("excludes team-paid rows from Personal's live rate and fallback day total", () => {
+      const personal = costsOf([], 20);
+      mocks.costs = {
+        ...personal,
+        sandboxes: [
+          ...personal.sandboxes,
+          {
+            ...personal.sandboxes[0],
+            sandboxId: "sbx-b",
+            todayMillicredits: 420,
+          },
+        ],
+      };
+      renderPanel([
+        row("sbx-a", { environmentId: PERSONAL_ENV, payerTeamId: null }),
+        row("sbx-b", { environmentId: PERSONAL_ENV, payerTeamId: "team-1" }),
+      ]);
+      expect(strip().textContent).toContain("$0.12");
+      expect(strip().textContent).toContain("$0.02 today");
     });
 
     it("reads the team's own environment for a team", () => {
@@ -3346,13 +3400,6 @@ describe("<SandboxesSettingsPanel />", () => {
           "$1.00",
         ),
       );
-    });
-
-    it("falls back to the listed rows' sum when the server sends no per-environment totals", () => {
-      mocks.costs = costsOf([], 20);
-      renderPanel([row("sbx-a", {})]);
-
-      expect(strip().textContent).toContain("$0.02 today");
     });
 
     it("says No sandboxes yet. on an empty Personal list, with the strip only once something was spent today", () => {
@@ -3816,6 +3863,7 @@ describe("<SandboxesSettingsPanel />", () => {
     await waitFor(() =>
       expect(page.queryClient.getQueryState(queryKey)?.status).toBe("error"),
     );
+    expect(reads.mock.calls[1]).toEqual(["sandbox-query:reconcile"]);
     const held = lines();
     expect(held[0]).toBe("Awake");
     expect(await menuOfRow(cachedAwake.id)).toEqual(HEALTHY_AWAKE_MENU);

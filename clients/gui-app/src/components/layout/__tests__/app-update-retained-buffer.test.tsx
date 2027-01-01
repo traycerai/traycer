@@ -45,39 +45,13 @@ import type {
   DesktopAppUpdatesBridge,
 } from "@/lib/windows/types";
 
-/**
- * REPRODUCTION - an app-update install destroys a RETAINED unsynced buffer
- * with nothing asked.
- *
- * Scoped deliberately to a retained buffer rather than to "any unsynced
- * edits". A dirty session that still holds a transport drains through it, and
- * `b2a1097a` removed the restart confirmation on exactly that reasoning; a
- * reproduction seeded with a generic dirty session would therefore reproduce a
- * case we are deliberately NOT fixing, and a fix built from it would revert
- * that commit. Retention is the narrower state `30819ce6` created three weeks
- * afterwards: `retainDirtyHandle` calls `detachTransport()`, so the buffer is
- * a live `Y.Doc` with no socket, un-syncable by construction.
- *
- * Every arm asserts its premise positively before anything is clicked, and
- * names WHICH of the three states it is in rather than inheriting whatever the
- * seeding happened to leave: a retained buffer exists, and the live session is
- * explicitly clean or explicitly dirty. Neither half alone identifies the case
- * - "an unsynced row exists" is equally true of the syncable case, and "the
- * live session is clean" is true of a healthy app with nothing pending at all.
- *
- * The clean arms isolate the case; the dirty arm exists so the isolation is
- * not mistaken for the fix's trigger. A reproduction narrows deliberately, and
- * a predicate must not inherit that narrowing - see the mixed-case arm at the
- * bottom for the predicate this distinction rules out.
- */
+// A retained buffer has lost its transport and cannot sync before restart.
+// Live work can still drain if its transport can sync it. Pending or
+// dropped memory-only edits also need confirmation. Check both retained and
+// live work since the registry merges them in its public unsynced list.
 
-/**
- * The toast never reaches the DOM on its own - `showAppUpdateToast` hands its
- * content to sonner, which owns the host. Mocked so the fixture can render the
- * real toast content and click the real "Restart" affordance, rather than
- * calling the `onRestart` callback directly: invoking the handler would prove
- * the handler installs, not that the SURFACE a user actually clicks does.
- */
+// Capture sonner's content to click the actual Restart button and test
+// the toast wiring as well as its handler.
 const toastMock = vi.hoisted(() => {
   const calls: { last: ReactNode | null } = { last: null };
   const toast = vi.fn((message: ReactNode) => {
@@ -212,13 +186,7 @@ function renderWithHost(
 
 const EPIC_ID = "epic-retained-update";
 
-/**
- * Drives the real retention path rather than poking the registry's internals:
- * a dirty outgoing handle replaced by a clean incoming one is what
- * `replaceMounted` turns into a retention, and `retainDirtyHandle` is what
- * detaches its transport. Constructing the retained state any other way would
- * be testing a state the product cannot reach.
- */
+// replaceMounted retains the dirty outgoing handle and detaches its transport.
 function seedRetainedBuffer(liveDirty: boolean): {
   readonly liveIsDirty: () => boolean;
 } {
@@ -227,8 +195,7 @@ function seedRetainedBuffer(liveDirty: boolean): {
     epicId: EPIC_ID,
     userId: null,
     factories: silentLaneFactories(),
-    // Explicit: `null` means this suite never writes, so a write in
-    // one that said so fails rather than resolving quietly.
+    // Use null so unexpected writes fail.
     writeCommand: null,
   });
   outgoing.store.setState({
@@ -245,8 +212,6 @@ function seedRetainedBuffer(liveDirty: boolean): {
     epicId: EPIC_ID,
     userId: null,
     factories: silentLaneFactories(),
-    // Explicit: `null` means this suite never writes, so a write in
-    // one that said so fails rather than resolving quietly.
     writeCommand: null,
   });
   if (liveDirty) {
@@ -266,39 +231,18 @@ function assertRetainedPremise(
   expectedLiveDirty: boolean,
 ): void {
   const registry = __getOpenEpicRegistryForTests();
-  // Half 1: the un-syncable buffer really is retained. `retainedCountForTests`
-  // is the ONLY accessor that can see this - the public reads merge live and
-  // retained deliberately - which is itself why the fix needs new plumbing.
   expect(registry.retainedCountForTests(EPIC_ID)).toBe(1);
-  // Half 2: the live session's dirtiness is PINNED, so each arm states which
-  // of the three states it is in rather than inheriting whatever the seeding
-  // happened to leave. The clean arms are what keep this fixture off the
-  // syncable case that `b2a1097a` deliberately left alone.
   expect(live.liveIsDirty()).toBe(expectedLiveDirty);
-  // And the merged row exists off the retained buffer alone - which is exactly
-  // why `getUnsyncedEdits().length > 0` cannot be the fix's predicate: it is
-  // equally true here and in the syncable case.
   expect(registry.getUnsyncedEdits().length).toBe(1);
 }
 
-/**
- * The fixed behaviour, asserted as a POSITIVE consequence.
- *
- * "`installUpdate` was not called" alone is an absence, and the absence is also
- * what a build that never wired the button produces - so it is paired with the
- * confirmation actually being raised, NAMING the epic whose work is at risk.
- * A gate that fired but raised nothing would be a worse bug than the one being
- * fixed: the user would click Restart and simply get nothing.
- */
+// Require a prompt naming the epic. A disconnected button also skips install.
 async function expectPromptedInsteadOfInstalling(
   bridge: FakeAppUpdatesBridge,
   epicId: string,
 ): Promise<void> {
-  // AWAITED because the check is now a round trip: the install door asks MAIN
-  // for the unsyncable set across every window, since `installUpdate()`
-  // restarts the whole app and one renderer can only see its own registry.
-  // The dialog therefore opens a microtask after the click rather than inside
-  // it.
+  // Restart affects all windows. Wait for the asynchronous check,
+  // which falls back to local work if main cannot answer.
   await waitFor(() => {
     expect(useDesktopDialogStore.getState().activeDialog).toBe(
       "update-unsynced-confirm",
@@ -307,19 +251,11 @@ async function expectPromptedInsteadOfInstalling(
   expect(bridge.installUpdate).not.toHaveBeenCalled();
   const dialog = useDesktopDialogStore.getState();
   expect(dialog.updateUnsyncedEpics.map((row) => row.epicId)).toEqual([epicId]);
-  // And the work is still there to be decided about.
   expect(__getOpenEpicRegistryForTests().retainedCountForTests(epicId)).toBe(1);
 }
 
-/**
- * Installs the desktop-only `appLifecycle` namespace this shell would carry,
- * answering with work held by ANOTHER window. Returns the teardown.
- *
- * The namespace is read off `window`, not off the React host context, because
- * that is how every gui-app consumer of a desktop-only namespace feature
- * detects it - the renderer must run unchanged on shells that have no Electron
- * preload at all.
- */
+// Detect appLifecycle on window.runnerHost so shells without an Electron
+// preload can run the same renderer.
 interface WindowWithRunnerHost {
   runnerHost?: unknown;
 }
@@ -404,22 +340,7 @@ describe("app update install vs a retained unsynced buffer", () => {
     await expectPromptedInsteadOfInstalling(bridge, EPIC_ID);
   });
 
-  /**
-   * The MIXED case, and the one a predicate mirroring this fixture's premise
-   * pair would silently drop.
-   *
-   * An epic can hold a retained buffer AND a dirty live session at once. The
-   * live half will drain through its transport; the retained half never can,
-   * and the restart destroys it just the same - so this must prompt. A
-   * predicate written as `retained && !liveDirty`, which is the natural thing
-   * to write from the two arms above, drops exactly this case, and drops it in
-   * the direction of data loss.
-   *
-   * `unsyncableWork()` must therefore read the retained bucket ALONE and ignore
-   * live state entirely - which is also the honest reading of its name: which
-   * work here can never sync? Without this arm the two candidate predicates are
-   * indistinguishable on the fixture set.
-   */
+  // Only the live half can drain. Restart would still lose the retained work.
   it("a retained buffer beside a DIRTY live session still prompts", async () => {
     const live = seedRetainedBuffer(true);
     assertRetainedPremise(live, true);
@@ -429,32 +350,16 @@ describe("app update install vs a retained unsynced buffer", () => {
 
     fireEvent.click(await screen.findByTestId("app-update-header-button"));
 
-    // Fires even though the live session is dirty: the predicate reads the
-    // retention ALONE. `retained && !liveDirty` would drop exactly this case.
     await expectPromptedInsteadOfInstalling(bridge, EPIC_ID);
   });
 
-  /**
-   * THE MULTI-WINDOW CASE, and the one every arm above is blind to.
-   *
-   * `installUpdate()` quits and relaunches the whole Electron app, and the
-   * update quit deliberately bypasses the unsynced-edits interception - so this
-   * prompt is the only thing standing between the restart and a retained
-   * buffer. But the check used to read a MODULE-SCOPED registry, which holds
-   * only the Epics open in the window that was clicked. A user with a retained
-   * buffer in window B who clicked Update in window A saw no prompt at all and
-   * lost it.
-   *
-   * This renderer's own registry is deliberately EMPTY here: every other arm
-   * would pass on a build that never asks main, and this one cannot.
-   */
+  // Updates bypass quit interception. Leave this registry empty to prove
+  // the prompt protects work held solely by another window.
   it("prompts for a retained buffer held by ANOTHER window", async () => {
     const restore = installOtherWindowUnsyncable([
       { epicId: "epic-in-window-b", title: "Rewrite the onboarding" },
     ]);
     try {
-      // Premise: nothing local. The old predicate answers "nothing to lose"
-      // here, which is exactly the defect.
       expect(__getOpenEpicRegistryForTests().getUnsyncedEdits().length).toBe(0);
 
       const bridge = new FakeAppUpdatesBridge(readySnapshot(1));
@@ -468,8 +373,6 @@ describe("app update install vs a retained unsynced buffer", () => {
         );
       });
       expect(bridge.installUpdate).not.toHaveBeenCalled();
-      // NAMED, not merely counted: main's answer has to reach the dialog, or
-      // the user gets a confirmation about nothing.
       expect(
         useDesktopDialogStore
           .getState()
@@ -528,17 +431,11 @@ describe("app update install vs a retained unsynced buffer", () => {
   });
 
   it("a syncable dirty session installs with NO prompt - b2a1097a is preserved", async () => {
-    // The negative control, and the reason this fix is not a revert of #683.
-    // A dirty LIVE session with no retention still holds its transport and
-    // drains, which is the world the user removed the confirmation for. If this
-    // ever starts prompting, the scope has widened into their decision.
     const registry = __getOpenEpicRegistryForTests();
     const handle = openStoreForTest({
       epicId: "epic-syncable",
       userId: null,
       factories: silentLaneFactories(),
-      // Explicit: `null` means this suite never writes, so a write in
-      // one that said so fails rather than resolving quietly.
       writeCommand: null,
     });
     handle.store.setState({
@@ -548,8 +445,7 @@ describe("app update install vs a retained unsynced buffer", () => {
     });
     registry.acquireMounted("epic-syncable", () => handle);
 
-    // Premise: there IS unsynced work, and none of it is unsyncable. Without
-    // the first half this passes on an empty registry.
+    // Require unsynced work so an empty registry cannot pass.
     expect(registry.getUnsyncedEdits().length).toBe(1);
     expect(registry.retainedCountForTests("epic-syncable")).toBe(0);
 
@@ -609,9 +505,9 @@ describe("app update install vs a retained unsynced buffer", () => {
         }),
       ]);
 
-      // 2. Once the worker admits ownership and projects the divergent room,
-      //    the session stays dirty yet becomes syncable across both ambient
-      //    and post-flush reads (untracked cuts are not marked journal-stalled).
+      // 2. Worker ownership makes the edit syncable even while the room
+      //    diverges and the live session stays dirty. The post-flush read
+      //    skips untracked cuts when marking stalled journal writes.
       worker.respondBodyUpdate(0, {
         outcome: { kind: "queued", reason: "worker accepted" },
         admission: { kind: "worker-owned", dirtyRevision: 2 },

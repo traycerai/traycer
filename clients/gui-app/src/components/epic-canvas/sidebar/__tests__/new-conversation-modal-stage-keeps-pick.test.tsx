@@ -28,6 +28,8 @@ import type { ComposerPromptEditorHandle } from "@/components/chat/composer/comp
 import type { SandboxStagingSurface } from "@/components/composer/use-sandbox-staging";
 import { createComposerEditorIncarnation } from "@/lib/composer/composer-editor-incarnation";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
+import { withPool } from "@/hooks/account-settings/__tests__/account-settings-surface";
+import { useAccountLastPickStore } from "@/stores/composer/account-last-pick-store";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 
 // What the host can run: the person's Codex pick is not among it, so Claude
@@ -169,6 +171,39 @@ vi.mock(
   }),
 );
 
+// The start pick runs for real. These are the reads it makes from the account
+// and the computer, none of which holds anything here.
+vi.mock("@/hooks/sandboxes/use-on-team-sandbox", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useSandboxHostPayer: () => undefined,
+}));
+vi.mock(
+  "@/hooks/environment/use-addressed-environment",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    usePersonalEnvironment: () => ({ environmentId: null, resolved: false }),
+  }),
+);
+vi.mock(
+  "@/hooks/environment/use-provider-environment-items",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useEnvironmentItemsByIdQuery: () => ({
+      data: undefined,
+      isFetching: false,
+    }),
+  }),
+);
+vi.mock(
+  "@/components/settings/hosts/tabs/host-provider-standing",
+  async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useHostProviderExistingAuth: () => ({
+      fetchingFor: () => false,
+      hasExistingAuth: () => false,
+    }),
+  }),
+);
 vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
   useGuiHarnessesQueryForClient: () => ({ data: host.harnesses }),
   useGuiHarnessModelsQueryForClient: (
@@ -591,6 +626,7 @@ function editorHandle(): ComposerPromptEditorHandle {
     beginPathInsertion: () => null,
     rewriteImageAttachmentHashById: () => false,
     removeImageAttachmentById: () => undefined,
+    changeAttachments: () => undefined,
     insertDictatedText: () => undefined,
     insertPlainText: () => undefined,
     draftGeneration: () => 0,
@@ -658,6 +694,33 @@ afterEach(() => {
     profile: null,
   });
   useNewConversationModalStore.getState().resetForTests();
+});
+
+describe("a new-conversation modal whose computer remembers no agent", () => {
+  it("starts on the account's last pick", async ({ onTestFinished }) => {
+    useNewConversationModalStore.getState().resetForTests();
+    useNewConversationModalStore.getState().setContent(EPIC_ID, DIRTY_CONTENT);
+    onTestFinished(() => useAccountLastPickStore.setState({ pick: null }));
+    useAccountLastPickStore.setState({
+      pick: {
+        harnessId: "claude",
+        model: "sonnet-5.5",
+        reasoningEffort: null,
+        serviceTier: null,
+      },
+    });
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: true },
+      ],
+    };
+    renderModal();
+
+    await waitFor(() =>
+      expect(toolbar().getState().selection.harnessId).toBe("claude"),
+    );
+  });
 });
 
 describe("a new-conversation modal with a sandbox staged", () => {
@@ -1506,6 +1569,55 @@ function terminalEcho(draftId: string, revision: number): DraftDocument {
     },
   };
 }
+
+describe("the account's last pick after a send from the new-agent box", () => {
+  afterEach(() => {
+    useAccountLastPickStore.setState({ pick: null });
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [
+      "notes nothing when another agent ran in place of the person's",
+      false,
+      true,
+    ],
+    ["notes the person's own agent and model on an ordinary send", true, true],
+    ["notes nothing when the first message is refused", true, false],
+  ])("%s", async (_name, codexRuns, accepted) => {
+    if (!accepted) host.createChat.mockRejectedValue(new Error("refused"));
+    host.harnesses = {
+      harnesses: [
+        { id: "claude", available: true },
+        { id: "codex", available: codexRuns },
+      ],
+    };
+    const before = useAccountLastPickStore.getState().pick;
+    renderModal();
+    await waitFor(() =>
+      expect(toolbar().getState().selection.harnessId).toBe(
+        codexRuns ? "codex" : "claude",
+      ),
+    );
+    act(() => host.installEditor?.());
+    withPool(true);
+
+    act(() => host.bodySubmit?.());
+
+    // Noted with the computer's last run, so by now the pick is settled too.
+    await waitFor(() =>
+      expect(
+        useComposerRunSettingsStore.getState().getGlobalRunSettings("host-a"),
+      ).not.toBeNull(),
+    );
+    expect(host.createChat).toHaveBeenCalledTimes(1);
+    expect(useAccountLastPickStore.getState().pick).toEqual(
+      codexRuns && accepted
+        ? expect.objectContaining({ harnessId: "codex", model: PICK.model })
+        : before,
+    );
+  });
+});
 
 describe("a new-conversation modal on a computer with no last used agent", () => {
   const CLAUDE_RUN: ChatRunSettings = {

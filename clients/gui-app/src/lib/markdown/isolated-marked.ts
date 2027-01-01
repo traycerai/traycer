@@ -23,21 +23,10 @@ export type MarkedModule = typeof marked;
 /**
  * A `marked` module object backed by its own private `Marked` instance.
  *
- * WHY THIS EXISTS. `@tiptap/markdown`'s `MarkdownManager` falls back to the
- * module-level `marked` singleton when no `marked` option is passed, and its
- * `registerTokenizer` calls `marked.use({ extensions: [...] })` once per
- * extension that declares a `markdownTokenizer` - with a closure that captures
- * the manager. Nothing ever unregisters them: `marked.use()` unshifts into the
- * singleton's `defaults.extensions.inline/block` arrays for the life of the
- * page. Every Tiptap editor ever created therefore stayed reachable from
- * module scope through its manager, its extension configs, and their option
- * closures (composer callbacks, the whole chat-messages render scope). The
- * 2026-09-03 staging heap snapshot measured 94 managers for 6 live editors and
- * 161 MB dominated by the singleton's defaults object.
- *
- * Passing an instance built here makes the registrations die with the editor:
- * the manager is the only thing that references this object, and the object
- * is the only thing that references the private `Marked`.
+ * Tiptap creates a private instance by default but copies the module's
+ * registrations into it. Start with a clean lexer so that another renderer
+ * cannot change how a page or message is read. Each registration captures
+ * the editor, so the lifetime of the instance must match that of the editor.
  *
  * WHY AN ADAPTER RATHER THAN `new Marked()`. The option is typed
  * `typeof marked` - a callable with the module's statics - and a `Marked`

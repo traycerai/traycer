@@ -7,6 +7,7 @@ import {
   GO_BACK,
   IN_VIEW,
   lineSays,
+  type LineSays,
   NO_BOX,
   NOT_SAVED,
   NOT_SHOWN,
@@ -15,6 +16,11 @@ import {
   recordNotices,
   SELECT_AGAIN,
 } from "./support/comment-line.ts";
+import {
+  clipDrawing,
+  drawInstead,
+  SHAPES_BEYOND_THEIR_DRAWING,
+} from "./support/drawn-shapes.ts";
 import { fixture, pageDrawn } from "./support/fixtures.ts";
 import {
   holdAnswers,
@@ -22,6 +28,13 @@ import {
   releaseAnswers,
   waitForHeldAnswer,
 } from "./support/held-page-answers.ts";
+import { holdPolls, installPollHold } from "./support/held-polls.ts";
+import {
+  type PageReport,
+  type PlaceAnswer,
+  recordPageReports,
+  recordPlaceAnswers,
+} from "./support/place-answers.ts";
 import {
   edgeApart,
   hoverOutline,
@@ -1223,6 +1236,665 @@ test("says out of view, with no arrow and no outline, while its element is in a 
   await expect.poll(() => offUnder(page, "#fold p")).toBeLessThanOrEqual(1);
   await expect.poll(ringOff).toBeLessThanOrEqual(2);
 });
+
+/** Where an element is put: in what, and with which styles of its own. */
+interface Standing {
+  /** The element goes where this has `data-here`. */
+  readonly around: string;
+  readonly style: string;
+}
+
+async function stand(
+  page: Page,
+  selector: string,
+  { around, style }: Standing,
+): Promise<void> {
+  await pageFrame(page)
+    .locator(selector)
+    .evaluate(
+      (element: HTMLElement, standing) => {
+        const holder = document.createElement("div");
+        element.before(holder);
+        holder.innerHTML = standing.around;
+        holder.querySelector("[data-here]")?.append(element);
+        element.style.cssText += standing.style;
+      },
+      { around, style },
+    );
+}
+
+/** Whether the browser finds the element at its middle. */
+function seenAtMiddle(page: Page, selector: string): Promise<boolean> {
+  return pageFrame(page)
+    .locator(selector)
+    .evaluate((element) => {
+      const { left, top, width, height } = element.getBoundingClientRect();
+      return element.contains(
+        document.elementFromPoint(left + width / 2, top + height / 2),
+      );
+    });
+}
+
+const SHORT_LIST = "height:40px;overflow:hidden";
+/** A list with room to scroll the element in it far past its top. */
+const LIST = `<div data-list style="height:40px;overflow:auto"><div data-here></div><div style="height:3000px"></div></div>`;
+
+function scrollList(page: Page, to: number): Promise<void> {
+  return pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list, top) => {
+      list.scrollTop = top;
+    }, to);
+}
+
+test("says out of view, with no arrow, of an element its list is scrolled past, and points once its place has left the page", async ({
+  page,
+}) => {
+  await commentOn(page, "#fresh");
+  await stand(page, "#fresh", { around: LIST, style: "" });
+  const says = (): Promise<LineSays> => lineSays(draftBox(page));
+
+  await scrollList(page, 60);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  // Half of it back in the list.
+  await scrollList(page, 23);
+  await expect.poll(says).toEqual(IN_VIEW);
+  await scrollList(page, 60);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  await scrollList(page, 0);
+  await expect.poll(says).toEqual(IN_VIEW);
+  // The list shuts over it, which moves nothing.
+  const list = pageFrame(page).locator("[data-list]");
+  await list.evaluate((element: HTMLElement) => {
+    element.style.height = "0px";
+  });
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  await list.evaluate((element: HTMLElement) => {
+    element.style.height = "40px";
+  });
+  await expect.poll(says).toEqual(IN_VIEW);
+
+  await scrollList(page, 60);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+  await draftLabel(page).click();
+  await expect.poll(says).toEqual(IN_VIEW);
+  expect(await seenAtMiddle(page, "#fresh")).toBe(true);
+  await expect(draftText(page)).toBeFocused();
+
+  // Above the page's view, where an arrow has a place to point to.
+  await scrollList(page, 2000);
+  await expectPointing(draftBox(page), 0);
+});
+
+// The browser calls an element that only touches an edge intersecting it, with
+// none of it in view.
+test("says out of view of an element that only touches the edge of its list, and not with a pixel of it back", async ({
+  page,
+}) => {
+  await commentOn(page, "#fresh");
+  // At the top of its list and 20 px high: scrolled by 20 it only touches it.
+  await stand(page, "#fresh", {
+    around: LIST,
+    style: "margin:0;padding:0;height:20px",
+  });
+  const says = (): Promise<LineSays> => lineSays(draftBox(page));
+
+  await scrollList(page, 20);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+
+  await scrollList(page, 19);
+  await expect.poll(says).toEqual(IN_VIEW);
+});
+
+// A shape goes by its whole drawing: WebKit 17 mistakes the shape itself.
+test("does not say out of view of a shape its list is scrolled past while some of its drawing is still there", async ({
+  page,
+}) => {
+  await openAt(page, "?drawing");
+  await pressComments(page, true);
+  await mousePick(page, "#shape");
+  await expect(newComment(page)).toBeVisible();
+  await draftText(page).fill(WORDS);
+  const says = (): Promise<LineSays> => lineSays(draftBox(page));
+  // The whole drawing is out of its list, the shape's place still in view.
+  await scrollList(page, 310);
+  await expect.poll(says).toEqual(NOT_SHOWN);
+
+  // The shape is still past the list, and some of its drawing is back.
+  await scrollList(page, 100);
+
+  await expect.poll(says).toEqual(IN_VIEW);
+  expect(await seenAtMiddle(page, "#shape")).toBe(false);
+});
+
+for (const shape of SHAPES_BEYOND_THEIR_DRAWING)
+  test(`does not say out of view, on a page, of a shape ${shape.shape}, while its drawing is out of its list`, async ({
+    page,
+  }) => {
+    await commentOn(page, "#top");
+    const top = pageFrame(page).locator('[data-tid="top"]');
+    await drawInstead(top, shape);
+    const says = (): Promise<LineSays> => lineSays(draftBox(page));
+    // As a drawing that ends at its box it is cut off, and said to be.
+    await clipDrawing(top, "hidden");
+    await expect.poll(says).toEqual(NOT_SHOWN);
+
+    await clipDrawing(top, "visible");
+
+    await expect.poll(says).toEqual(IN_VIEW);
+  });
+
+interface Rewrites {
+  layouts: number;
+  isDone: boolean;
+}
+
+interface RewriteWindow extends Window {
+  __rewrites?: Rewrites;
+}
+
+/**
+ * Has a script write the element with `tid` anew `times` over, under the same id
+ * and as it was, and the app measure each new one. Each is left to be drawn
+ * after `waitsFor` has asked after it, the comment's line where one is open.
+ * Answers how often the page said its layout had changed meanwhile, and how
+ * often the line asked after the element.
+ */
+async function rewriteElement(
+  page: Page,
+  {
+    tid,
+    times,
+    waitsFor,
+  }: {
+    readonly tid: string;
+    readonly times: number;
+    readonly waitsFor: "line" | "any";
+  },
+): Promise<{ readonly layouts: number; readonly askedByLine: number }> {
+  await page.evaluate(() => {
+    const rewrites = { layouts: 0, isDone: false };
+    Object.assign(window, { __rewrites: rewrites });
+    window.addEventListener(
+      "message",
+      (
+        event: MessageEvent<{
+          readonly method?: unknown;
+          readonly rewrite?: "start" | "next" | "done";
+        } | null>,
+      ) => {
+        const { method, rewrite } = event.data ?? {};
+        if (method === "traycer/canvas/layout") rewrites.layouts += 1;
+        if (rewrite === "start") rewrites.layouts = 0;
+        // The app asks again at once, rather than at its next poll.
+        if (rewrite === "next") window.dispatchEvent(new Event("resize"));
+        if (rewrite === "done") rewrites.isDone = true;
+      },
+    );
+  });
+  const askedByLine = await pageFrame(page)
+    .locator("html")
+    .evaluate(
+      async (_, [id, count, asker]) => {
+        let byLine = 0;
+        let heard = (): void => undefined;
+        window.addEventListener(
+          "message",
+          (
+            event: MessageEvent<{
+              readonly method?: unknown;
+              readonly params?: {
+                readonly tid?: unknown;
+                readonly watchesSight?: unknown;
+              };
+            } | null>,
+          ) => {
+            const { method, params } = event.data ?? {};
+            if (method !== "traycer/canvas/element-box" || params?.tid !== id)
+              return;
+            const isLine = params.watchesSight === true;
+            if (isLine) byLine += 1;
+            if (isLine || asker === "any") heard();
+          },
+        );
+        // Long enough for what the browser sees of an element to be said.
+        const drawn = async (): Promise<void> => {
+          for (let frame = 0; frame < 4; frame += 1)
+            await new Promise(requestAnimationFrame);
+        };
+        await drawn();
+        window.parent.postMessage({ rewrite: "start" }, "*");
+        for (let written = 0; written < count; written += 1) {
+          const element = document.querySelector(`[data-tid="${id}"]`);
+          const asked = new Promise<void>((resolve) => {
+            heard = resolve;
+          });
+          element?.replaceWith(element.cloneNode(true));
+          window.parent.postMessage({ rewrite: "next" }, "*");
+          await asked;
+          await drawn();
+        }
+        window.parent.postMessage({ rewrite: "done" }, "*");
+        return byLine;
+      },
+      [tid, times, waitsFor] as const,
+    );
+  await page.waitForFunction(
+    () => (window as RewriteWindow).__rewrites?.isDone === true,
+  );
+  const layouts = await page.evaluate(
+    () => (window as RewriteWindow).__rewrites?.layouts ?? Number.NaN,
+  );
+  return { layouts, askedByLine };
+}
+
+const REWRITES = 30;
+
+// A page's script can write an element anew many times over, where it was and as
+// big. A word about its layout each time would have the app measure all it has
+// on the page again, for nothing.
+test("has a page say nothing of its layout as an element with a saved comment is written anew where it was", async ({
+  page,
+}) => {
+  await open(page);
+  await pressComments(page, true);
+  await expect(page.locator("[data-comment-pin]").first()).toBeVisible();
+
+  const { layouts } = await rewriteElement(page, {
+    tid: "top",
+    times: REWRITES,
+    waitsFor: "any",
+  });
+
+  expect(layouts).toBe(0);
+});
+
+test("has a page say nothing of its layout as the element of an open comment is written anew, in view", async ({
+  page,
+}) => {
+  await commentOn(page, "#top");
+
+  const { layouts, askedByLine } = await rewriteElement(page, {
+    tid: "top",
+    times: REWRITES,
+    waitsFor: "line",
+  });
+
+  expect(layouts).toBe(0);
+  expect(askedByLine).toBeGreaterThanOrEqual(REWRITES);
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+});
+
+/** A comment on `#top`, then put in a list that is scrolled past it. */
+async function commentOutOfList(page: Page): Promise<void> {
+  await commentOn(page, "#top");
+  await stand(page, "#top", {
+    around: `<div style="height:100px"></div>${LIST}`,
+    style: "",
+  });
+  await scrollList(page, 60);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+}
+
+/** The page's answers to the questions of the comment's line, in order. */
+async function answersToLine(
+  answers: () => Promise<readonly PlaceAnswer[]>,
+): Promise<readonly PlaceAnswer[]> {
+  return (await answers()).filter(({ watchesSight }) => watchesSight === true);
+}
+
+// A list can write its rows anew again and again, where they were. Each new one
+// is as out of view as the one before, to the reader and to the page.
+test("goes on saying out of view of a row written anew where it was, and its page says nothing", async ({
+  page,
+}) => {
+  await commentOutOfList(page);
+  const reports = await recordPageReports(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  const notices = await recordNotices(page);
+
+  await rewriteElement(page, { tid: "top", times: 12, waitsFor: "line" });
+
+  expect(await reports()).toEqual([]);
+  const answered = await answersToLine(answers);
+  expect(answered.length).toBeGreaterThanOrEqual(12);
+  expect(answered.filter(({ cutOff }) => !cutOff)).toEqual([]);
+  expect([...new Set(await notices())]).toEqual(["Out of view"]);
+});
+
+/**
+ * Has the script of a page write the row in the list anew, where it is seen, and
+ * then again at every picture if `everyPicture`.
+ */
+async function writeInView(
+  page: Page,
+  { everyPicture }: { readonly everyPicture: boolean },
+): Promise<void> {
+  await pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list: HTMLElement, isRedrawn) => {
+      // Or the list would scroll to keep what it shows where it is.
+      list.style.overflowAnchor = "none";
+      const write = (): void => {
+        const row = list.querySelector("#top");
+        row?.replaceWith(row.cloneNode(true));
+      };
+      write();
+      const seen = list.querySelector<HTMLElement>("#top");
+      if (seen !== null) seen.style.marginTop = "60px";
+      window.parent.postMessage({ mark: true }, "*");
+      if (!isRedrawn) return;
+      const drawAgain = (): void => {
+        write();
+        requestAnimationFrame(drawAgain);
+      };
+      requestAnimationFrame(drawAgain);
+    }, everyPicture);
+}
+
+/**
+ * The mark a page has posted, waited for: the post can still be on its way when
+ * the script that made it has answered.
+ */
+async function markOf(
+  reports: () => Promise<readonly PageReport[]>,
+): Promise<PageReport> {
+  const find = async (): Promise<PageReport | undefined> =>
+    (await reports()).find(({ kind }) => kind === "mark");
+  await expect.poll(find).toBeDefined();
+  const mark = await find();
+  if (mark === undefined) throw new Error("the page posted no mark");
+  return mark;
+}
+
+// A second question can reach the page before its browser has drawn the new row,
+// as while the window's edge is dragged.
+test("goes on saying out of view of a row written anew, asked about twice before the page has drawn it", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentOutOfList(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+  const notices = await recordNotices(page);
+  await pageFrame(page)
+    .locator("#top")
+    .evaluate((row) => {
+      row.replaceWith(row.cloneNode(true));
+    });
+
+  // Two moves of the app within one picture.
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event("resize"));
+    window.dispatchEvent(new Event("resize"));
+  });
+
+  await expect
+    .poll(async () => (await answersToLine(answers)).length)
+    .toBeGreaterThanOrEqual(2);
+  await painted(page);
+  await painted(page);
+  expect(await reports()).toEqual([]);
+  expect(
+    (await answersToLine(answers)).filter(({ cutOff }) => !cutOff),
+  ).toEqual([]);
+  expect([...new Set(await notices())]).toEqual(["Out of view"]);
+});
+
+// The page sees the new row once the line has asked after it, so until then the
+// line goes on saying what it said of the old one.
+test("drops the notice of a row written anew where it is seen, once its page has been asked and has seen it", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentOutOfList(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+  const kinds = async () => (await reports()).map(({ kind }) => kind);
+  await writeInView(page, { everyPicture: false });
+  const mark = await markOf(reports);
+  await painted(page);
+  await painted(page);
+  expect(await kinds()).toEqual(["mark"]);
+
+  // One question, as a resize of the app brings.
+  await page.evaluate(() => window.dispatchEvent(new Event("resize")));
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  expect(await kinds()).toEqual(["mark", "sight"]);
+  const [, sight] = await reports();
+  expect(
+    (await answersToLine(answers))
+      .filter(
+        ({ receipt }) => receipt > mark.receipt && receipt < sight.receipt,
+      )
+      .map(({ cutOff }) => cutOff),
+  ).toEqual([true]);
+});
+
+// A list can draw its rows anew at every picture, so that the browser never gets
+// to see one of them.
+test("stops saying out of view of a row in view that its list draws anew at every picture", async ({
+  page,
+}) => {
+  await commentOutOfList(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  const reports = await recordPageReports(page);
+
+  await writeInView(page, { everyPicture: true });
+
+  const mark = await markOf(reports);
+  const since = async (): Promise<readonly PlaceAnswer[]> =>
+    (await answersToLine(answers)).filter(
+      ({ receipt }) => receipt > mark.receipt,
+    );
+  await expect
+    .poll(async () => (await since()).length)
+    .toBeGreaterThanOrEqual(4);
+  // The first can still have the old row's answer.
+  expect((await since()).slice(1).filter(({ cutOff }) => cutOff)).toEqual([]);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  const notices = await recordNotices(page);
+  const asked = (await since()).length;
+  await expect
+    .poll(async () => (await since()).length)
+    .toBeGreaterThanOrEqual(asked + 2);
+  expect((await notices()).filter((notice) => notice !== "")).toEqual([]);
+});
+
+/** A comment on `#top`, then made the second row of a list that shows both. */
+async function commentInRows(page: Page): Promise<void> {
+  await commentOn(page, "#top");
+  await stand(page, "#top", {
+    around: `<div data-list style="height:200px;overflow:hidden"><div data-other style="height:60px">Another row.</div><div data-here></div></div>`,
+    style: "",
+  });
+}
+
+/** Cuts the list off at `height`, which no scroll tells the app of. */
+async function setListHeight(page: Page, height: number): Promise<void> {
+  await pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list: HTMLElement, to) => {
+      list.style.height = `${String(to)}px`;
+    }, height);
+}
+
+/**
+ * Has the list, `height` high from then on, give the commented row's id to its
+ * other row, as a list that reuses its rows does.
+ */
+async function handIdOver(page: Page, height: number): Promise<void> {
+  await pageFrame(page)
+    .locator("[data-list]")
+    .evaluate((list: HTMLElement, to) => {
+      const held = list.querySelector<HTMLElement>('[data-tid="top"]');
+      const other = list.querySelector<HTMLElement>("[data-other]");
+      if (held === null || other === null) throw new Error("no two rows");
+      list.style.height = `${String(to)}px`;
+      held.dataset.tid = "gone";
+      other.dataset.tid = "top";
+      window.parent.postMessage({ mark: true }, "*");
+    }, height);
+}
+
+test("says nothing of the row its list gives the id to, from what the page saw of the one that had it", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentInRows(page);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await expect
+    .poll(async () => (await answersToLine(answers)).at(-1))
+    .toMatchObject({ cutOff: false });
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+  const notices = await recordNotices(page);
+
+  // The row that had the id goes out of view as the other takes it.
+  await handIdOver(page, 40);
+  const mark = await markOf(reports);
+  await painted(page);
+  await painted(page);
+
+  expect((await reports()).map(({ kind }) => kind)).toEqual(["mark"]);
+  await holdPolls(page, false);
+  const since = async (): Promise<readonly PlaceAnswer[]> =>
+    (await answersToLine(answers)).filter(
+      ({ receipt }) => receipt > mark.receipt,
+    );
+  await expect
+    .poll(async () => (await since()).length)
+    .toBeGreaterThanOrEqual(2);
+  expect((await since()).filter(({ cutOff }) => cutOff)).toEqual([]);
+  expect((await notices()).filter((notice) => notice !== "")).toEqual([]);
+});
+
+test("drops the notice as a row in view takes the id of one that was cut off, told by the page before the line asks", async ({
+  page,
+}) => {
+  await installPollHold(page);
+  await commentInRows(page);
+  await setListHeight(page, 40);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await expect
+    .poll(async () => (await answersToLine(answers)).at(-1))
+    .toMatchObject({ cutOff: true });
+  await holdPolls(page, true);
+  const reports = await recordPageReports(page);
+
+  // The row that had the id comes into view as the other takes it.
+  await handIdOver(page, 200);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(IN_VIEW);
+  const said = await reports();
+  expect(said.map(({ kind }) => kind)).toEqual(["mark", "sight"]);
+  const [mark, sight] = said;
+  expect(
+    (await answersToLine(answers)).filter(
+      ({ receipt }) => receipt > mark.receipt && receipt < sight.receipt,
+    ),
+  ).toEqual([]);
+  await holdPolls(page, false);
+  await expect
+    .poll(
+      async () =>
+        (await answersToLine(answers)).filter(
+          ({ receipt }) => receipt > sight.receipt,
+        ).length,
+    )
+    .toBeGreaterThanOrEqual(2);
+  expect((await reports()).map(({ kind }) => kind)).toEqual(["mark", "sight"]);
+});
+
+test("has a page watch nothing once its comment is cancelled, and watch afresh for the next one there", async ({
+  page,
+}) => {
+  answerConfirms(page).accept = true;
+  await commentOn(page, "#top");
+  await stand(page, "#top", {
+    around: `<div data-list style="height:200px;overflow:hidden"><div style="height:60px"></div><div data-here></div></div>`,
+    style: "",
+  });
+  await setListHeight(page, 40);
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+  const document = pageFrame(page).locator("html");
+  await document.evaluate(() => {
+    window.addEventListener(
+      "message",
+      (event: MessageEvent<{ readonly method?: unknown } | null>) => {
+        if (event.data?.method === "traycer/canvas/stop-watching-sight")
+          window.document.documentElement.dataset.stopped = "";
+      },
+    );
+  });
+
+  await draftBox(page).getByRole("button", { name: "Cancel" }).click();
+
+  await expect(draftBox(page)).toHaveCount(0);
+  await expect(document).toHaveAttribute("data-stopped");
+  const reports = await recordPageReports(page);
+  for (let crossing = 0; crossing < 10; crossing += 1) {
+    await setListHeight(page, crossing % 2 === 0 ? 200 : 40);
+    await painted(page);
+    await painted(page);
+  }
+  expect(await reports()).toEqual([]);
+
+  // The last the page said of it was that it is cut off, which it is not now.
+  await setListHeight(page, 200);
+  const answers = await recordPlaceAnswers(page, pageFrame(page));
+  await mousePick(page, "#top");
+  await expect(newComment(page)).toBeVisible();
+  await expect
+    .poll(async () => (await answersToLine(answers)).length)
+    .toBeGreaterThanOrEqual(2);
+  expect((await answersToLine(answers)).filter(({ cutOff }) => cutOff)).toEqual(
+    [],
+  );
+  expect(await lineSays(draftBox(page))).toEqual(IN_VIEW);
+
+  await setListHeight(page, 40);
+
+  await expect.poll(() => lineSays(draftBox(page))).toEqual(NOT_SHOWN);
+});
+
+// What an element with no box, or no size, of its own shows can stand anywhere,
+// whatever list the element itself is past the view of: here what it shows is
+// placed outside the list, as a popup on an anchor is.
+for (const own of [
+  { lacks: "box", style: "display:contents" },
+  { lacks: "size", style: "width:0;height:0;padding:0" },
+])
+  test(`does not say out of view of an element with no ${own.lacks} of its own, whose content is seen outside its list`, async ({
+    page,
+  }) => {
+    await commentOn(page, "#top");
+    await stand(page, "#top", {
+      around: `<div style="${SHORT_LIST}"><div style="height:100px"></div><div data-here></div></div>`,
+      style: "",
+    });
+    const says = (): Promise<LineSays> => lineSays(draftBox(page));
+    // Out of view first, so that the line has to change for what follows.
+    await expect.poll(says).toEqual(NOT_SHOWN);
+
+    await pageFrame(page)
+      .locator("#top")
+      .evaluate((element: HTMLElement, style) => {
+        const shown = document.createElement("span");
+        shown.dataset.shown = "";
+        shown.style.cssText = "position:absolute;top:300px;left:16px";
+        shown.append(...element.childNodes);
+        element.append(shown);
+        element.style.cssText += style;
+      }, own.style);
+
+    await expect.poll(says).toEqual(IN_VIEW);
+    expect(await seenAtMiddle(page, "#top [data-shown]")).toBe(true);
+  });
 
 // Its pin has nowhere to stand either, and where it was stands the next
 // paragraph, which the pin would seem to be on.

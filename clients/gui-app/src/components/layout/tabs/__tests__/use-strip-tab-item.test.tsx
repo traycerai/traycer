@@ -1344,12 +1344,7 @@ describe("TabItem waiting state", () => {
   });
 });
 
-/**
- * The top strip's hover card converged onto the vertical strip's own
- * `HoverCard` primitive (fix/layout-regression-and-improvements): same rich
- * body, same gating. These mirror `side-tab-row.test.tsx`'s hover-card
- * coverage for the horizontal strip's own `TabItem`.
- */
+// Mirror side-tab-row.test.tsx for the shared hover card body and gating.
 function hoverCard(): HTMLElement | null {
   return document.querySelector<HTMLElement>(
     '[data-slot="hover-card-content"]',

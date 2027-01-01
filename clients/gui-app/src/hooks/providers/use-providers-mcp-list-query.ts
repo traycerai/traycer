@@ -1,7 +1,10 @@
 import { useEffect } from "react";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION } from "@traycer/protocol/host";
+import {
+  ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION,
+  CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION,
+} from "@traycer/protocol/host";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import type {
   ProviderNativeAccountSelector,
@@ -26,7 +29,7 @@ export function useProvidersMcpList(args: {
   readonly account?: ProviderNativeAccountSelector | null | "environment";
   readonly enabled: boolean;
   /** False leaves asking again while a server is discovered to another reader. */
-  readonly polls?: boolean;
+  readonly polls?: boolean | readonly string[];
 }): UseQueryResult<McpListData, HostRpcError> {
   const client = useHostClient();
   const listParams = {
@@ -42,18 +45,17 @@ export function useProvidersMcpList(args: {
     "providers.list",
     McpListData
   >({
-    // Semantic suffix: independent of deleted providers.mcpList method name.
     cacheKeyIdentity: ["providers", "native", "mcp"],
     client,
     method: "providers.list",
-    params:
-      args.account === "environment"
-        ? { native: { ...listParams, kind: "mcp", account: null } }
-        : nativeMcpListParams({ ...listParams, account: args.account }),
-    requiredHostMethodVersion: () =>
-      requiresAccountFloor
+    params: nativeMcpListParams({ ...listParams, account: args.account }),
+    requiredHostMethodVersion: () => {
+      if (args.account === "environment" && args.providerId !== "antigravity")
+        return CONNECTOR_ARRIVAL_REQUIRED_HOST_VERSION;
+      return requiresAccountFloor
         ? ANTIGRAVITY_NATIVE_LIST_REQUIRED_HOST_VERSION
-        : null,
+        : null;
+    },
     mapResponse: ({ response }) => {
       // Some hosts accept the account field but require a selected account.
       const native = response.native;
@@ -69,37 +71,32 @@ export function useProvidersMcpList(args: {
     options: {
       enabled: args.enabled,
       staleTime: 30_000,
-      // Opt out of the table-owned condition polling for `providers.list`:
-      // that policy classifies the CLASSIC response shape, while this query
-      // caches a mapped MCP shape under its own `cacheKeyIdentity`. The
-      // pending cadence below stands in for it.
+      // The built-in poller expects the classic providers.list response.
+      // This query caches mapped MCP rows and watches their pending flags.
       poll: false,
     },
   });
 
-  // Table-owned polling can't serve this query (see `poll: false` above) and
-  // the host-query layer owns `refetchInterval`, so the pending cadence is
-  // driven here while any server is still discovering or connecting.
   const { refetch } = query;
-  const servers = query.data?.servers;
-  const needsPoll =
-    args.enabled &&
-    args.polls !== false &&
-    (servers ?? []).some(
-      (server) => server.discoveryPending || server.status === "connecting",
-    );
+  const scope = typeof args.polls === "object" ? new Set(args.polls) : null;
+  const pending = query.data?.servers.some(
+    (server) =>
+      (!scope || scope.has(server.name)) &&
+      (server.discoveryPending || server.status === "connecting"),
+  );
+  const polling = args.enabled && args.polls !== false && pending;
+  // A failed snapshot says nothing about whether discovery has finished.
+  // Follow the last successful pending state until the host settles it.
   useEffect(() => {
-    if (!needsPoll) return;
+    if (!polling) return;
     return startVisibleInterval({
       tick: () => {
-        // Join a pending read instead of restarting it every polling tick.
-        // In particular, a manual Retry must be allowed to finish.
         void refetch({ cancelRefetch: false });
       },
       intervalMs: MCP_LIST_PENDING_REFRESH_MS,
       fireOnShow: true,
     });
-  }, [needsPoll, refetch]);
+  }, [polling, refetch]);
 
   return query;
 }

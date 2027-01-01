@@ -11,7 +11,7 @@ export interface CodexTraycerCommand {
   /** The tool's own name, such as `traycer_run_shell`. */
   readonly toolName: string;
   readonly command: string;
-  /** Every argument of the call. */
+  /** Displayable arguments of the call. */
   readonly detail: ToolInputDetail | null;
 }
 

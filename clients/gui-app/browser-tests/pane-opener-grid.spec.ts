@@ -7,31 +7,8 @@ import { fixture, nextFrames } from "./support/fixtures.ts";
 /**
  * The pane opener's categorized grid, laid out and driven by real Chrome.
  *
- * Keyboard and focus contract held by this file (the jsdom twin is
- * `pane-opener.test.tsx`):
- * - An active pane focuses its search input on a fine pointer.
- * - Back: Enter and Escape on the focused Back button return to the root, never
- *   reach the list's selected row, and hand focus to the search input.
- * - Clicking a category keeps the search input focused on a fine pointer, so
- *   typing filters at once.
- * - Root arrows: Right/Left walk reading order and wrap; Up/Down stay in the
- *   column across headings and wrap, skipping a missing cell.
- * - One column (narrower than 20⅓rem): Up/Down move linearly.
- * - `aria-activedescendant` names the DOM id of the selected option, on the
- *   root, in ranked results and after clearing a search.
- * - A split that mounts late and inactive never takes focus from the pane being
- *   typed in.
- * - A selected cell stays scrolled into view when a resize changes the column
- *   count.
- * - The global palette is untouched.
- * - The first filter on Bots and Threads (a paste into an empty search,
- *   including an archived match) selects the first visible enabled
- *   match, names it as the active descendant, and Enter opens it.
- * - Legacy combined queries ("agents release", "agent changelog") reach the
- *   moved Bots and Threads rows.
- * - A chat row on another computer keeps its title readable in a 280px pane,
- *   whatever the computer's name, and its full name stays in the accessible
- *   name.
+ * See `pane-opener-grid.test.tsx` for jsdom coverage. Below 20⅓rem inner
+ * width, keyboard navigation follows the single column.
  *
  * Set PANE_OPENER_SHOTS_DIR to also write review screenshots of the root,
  * Bots and Threads in both themes at 900, 320 and 390 wide, and of
@@ -158,7 +135,7 @@ test.describe("wide pane", () => {
 
     const bots = await rect(option(page, "Bots"));
     const threads = await rect(option(page, "Threads"));
-    const workers = await rect(option(page, "Workers"));
+    const workers = await rect(option(page, "Workers in 3D"));
     const office = await rect(option(page, "Office"));
     const files = await rect(option(page, "Files"));
     expect(Math.abs(bots.y - threads.y)).toBeLessThan(2);
@@ -195,7 +172,7 @@ test.describe("wide pane", () => {
     await page.keyboard.press("ArrowLeft");
     await expectSelected(page, "Files");
     await page.keyboard.press("ArrowUp");
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Workers in 3D");
 
     const before = await selectedValue(page);
     await page.setViewportSize({ width: 280, height: 620 });
@@ -861,7 +838,7 @@ test.describe("narrow split pane", () => {
     await page.keyboard.press("ArrowDown");
     await expectSelected(page, "Threads");
     await page.keyboard.press("ArrowDown");
-    await expectSelected(page, "Workers");
+    await expectSelected(page, "Workers in 3D");
   });
 
   test("keeps a chat's title readable beside a long computer name", async ({

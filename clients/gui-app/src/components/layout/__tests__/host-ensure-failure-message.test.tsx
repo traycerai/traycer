@@ -268,7 +268,7 @@ function mountRealChainWithNarrator(
               <DefaultHostReadyGate>
                 <main>app</main>
               </DefaultHostReadyGate>
-              <WindowHostModalHost bypassed={false} />
+              <WindowHostModalHost bypassed={false} taskOrStartPage={false} />
             </HostReadinessControllerProvider>
           </HostCompatibilityProvider>
         </HostRuntimeProvider>
@@ -428,12 +428,6 @@ describe("host-ensure-failure-message", () => {
     expect(narratorSurface()).toBeNull();
     expect(screen.queryByTestId("host-ensure-failure-message")).toBeNull();
   });
-
-  // Dropped: `provisioningError.message` rendering verbatim on the
-  // gate's card is already pinned by
-  // `default-host-ready-gate.test.tsx:671-675` and `:745-759`
-  // (`getByText("boom")`), and is untouched by `lastEnsureFailure` - a
-  // duplicate not worth its ~10s real-timer wait.
 
   it("after a user Retry, the pushed failure shows SENTENCE again; withheld while the retry is in flight", async () => {
     // A holder, not a `let`: TypeScript does not see the executor's

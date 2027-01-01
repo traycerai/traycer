@@ -1,8 +1,3 @@
-/**
- * What the Triggers section writes: create, update and remove, the answers to
- * those writes, and reads that fail. Over a fake connector client
- * (`bot-triggers-test-support.tsx`).
- */
 import {
   act,
   fireEvent,
@@ -70,7 +65,6 @@ describe("Triggers create", () => {
     expect(nothingCanBeSent()).toBe(true);
 
     await choosePlace(user, "linear", "Repo One");
-    // A place alone starts nothing.
     expect(saveGateText()).toBe("open");
     expect(nothingCanBeSent()).toBe(true);
     await user.click(screen.getByRole("checkbox", { name: "Push" }));
@@ -593,7 +587,6 @@ describe("Triggers reads that fail", () => {
     });
 
     expect(await screen.findByText("Couldn't load Triggers.")).toBeTruthy();
-    // The known row stays, and nothing on it can be changed.
     expect(screen.getByText("Repo One · Push")).toBeTruthy();
     expect(screen.getByRole("switch").hasAttribute("disabled")).toBe(true);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();

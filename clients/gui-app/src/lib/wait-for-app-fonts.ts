@@ -1,6 +1,5 @@
 /**
- * Longest the first render waits for the app's font. The files are bundled with
- * the app, so this is reached only when one is broken or missing.
+ * Longest the first render waits for the app's bundled font.
  */
 export const APP_FONT_WAIT_LIMIT_MS = 1000;
 

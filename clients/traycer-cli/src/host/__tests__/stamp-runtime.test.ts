@@ -259,10 +259,8 @@ describe("stampRuntime", () => {
   });
 
   it("superseded: generation mismatch when a different install now occupies the record - uninstall/reinstall between readiness and stamp, debt preserved on the NEW record", async () => {
-    // Simulates the controller observing readiness of install A's fresh
-    // process, then - before it calls stampRuntime - an
-    // uninstall/reinstall lands (install B, also null-runtime, its own
-    // independent debt).
+    // Install B has its own unstamped runtime. Readiness for A cannot pay
+    // that debt.
     const installA = await writeInstall({ installId: "install-a" });
     const pid = writePid({});
     const expectedGenerationFromA = generationFor(installA);
@@ -285,8 +283,6 @@ describe("stampRuntime", () => {
       outcome: "superseded",
       reason: "generation-mismatch",
     });
-    // Install B's own debt survives untouched - it was never stamped
-    // with A's stale readiness observation.
     const stored = await readHostInstallRecord(ENV);
     expect(stored?.installId).toBe("install-b");
     expect(stored?.runtimeVersion).toBeNull();
@@ -403,15 +399,9 @@ describe("stampRuntime", () => {
   });
 });
 
-// Finding 3 (ticket-2 review round 1): the static pid.json comparison
-// above proves pid.json wasn't rewritten out from under the caller, but
-// says nothing about whether that pid is actually alive - a crashed host
-// that left pid.json behind would satisfy every check with a fabricated
-// pid (the pre-fix `writePid({})` default of 4242 is never a real
-// process). These tests spawn a REAL process so the new liveness probe
-// has genuine positive evidence to find - `cat` has no Windows
-// equivalent fixture, matching `store/__tests__/process-identity.test.ts`'s
-// own convention of skipping this exact scenario there.
+// Matching pid.json cannot distinguish a live host from stale metadata
+// after a crash. Spawn a real process for the liveness probe and skip
+// Windows because the fixture requires cat.
 describe.skipIf(process.platform === "win32")(
   "stampRuntime - live pid probe (Finding 3)",
   () => {
@@ -633,10 +623,6 @@ describe.skipIf(process.platform === "win32")(
     });
 
     it("superseded: pid-not-live when pid.json matches statically but the process has exited (crashed host, stale pid.json)", async () => {
-      // The exact miss Finding 3 closes: every static check (generation,
-      // pid, startedAt, version) passes because pid.json was never
-      // cleaned up after the crash - only a genuine liveness probe can
-      // tell this apart from a real live host.
       const installed = await writeInstall({});
       const live = await spawnLiveProcess();
       const pid = writePid({ pid: live.pid, startedAt: live.startedAt });
@@ -661,15 +647,9 @@ describe.skipIf(process.platform === "win32")(
   },
 );
 
-// Finding 5 (ticket-2 review round 1): the in-process "generation
-// mismatch" test above proves the CAS logic itself is correct, but two
-// sequential in-process writes can't reveal anything a single-threaded
-// test couldn't already guarantee by ordering its own calls - it's not a
-// genuine race. This spawns a REAL separate OS process
-// (`fixtures/stamp-runtime-terminal-install-worker.ts`) that invokes the
-// real terminal `host install --no-service-register` command between the
-// moment command A returns its attested generation and the stamp call. This
-// proves the CAS consumes the command result, never a post-race disk reread.
+// Run a terminal install in another process between command A’s attestation
+// and the stamp. The stamp must consume A’s result even after B replaces
+// the record on disk.
 describe.skipIf(process.platform === "win32")(
   "stampRuntime - genuine two-process attested-generation CAS race (Finding 5)",
   () => {
@@ -712,10 +692,7 @@ describe.skipIf(process.platform === "win32")(
     }
 
     it("a real terminal install landing in a separate OS process between the attested generation and the stamp call is superseded, never stamped onto the interloper's record", async () => {
-      // The controller's cycle: a real command A lands an install and
-      // returns its generation. Capture that return value exactly as the
-      // caller does; computing it from a fixture would not exercise the
-      // attestation boundary this race protects.
+      // A fixture generation would bypass the command’s attestation boundary.
       mkdirSync(join(sandboxRoot, ".traycer", "cli", ENV), {
         recursive: true,
       });
@@ -748,9 +725,6 @@ describe.skipIf(process.platform === "win32")(
         installGeneration: canonicalGenerationA,
       });
 
-      // Before the caller gets to call stampRuntime, a REAL separate
-      // process performs a terminal bytes-only install - install B -
-      // landing via actual cross-process filesystem writes.
       const sourceB = join(sandboxRoot, "source-b");
       writeLocalHostSource(sourceB);
       const worker = spawnTerminalInstallWorker(sourceB);
@@ -780,8 +754,6 @@ describe.skipIf(process.platform === "win32")(
         outcome: "superseded",
         reason: "generation-mismatch",
       });
-      // Install B's own debt survives untouched - A's stale readiness
-      // observation was never stamped onto it.
       const stored = await readHostInstallRecord(ENV);
       expect(stored?.source).toEqual({ kind: "local-file", value: sourceB });
       expect(stored?.runtimeVersion).toBeNull();

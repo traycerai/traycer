@@ -1,11 +1,5 @@
+import type { DiffEditorOptions } from "@/components/diff/use-diff-click-to-edit";
 /**
- * Independent regression coverage for the click-to-edit partial-diff attach fix.
- *
- * Unlike `diff-content-primitive.test.tsx` (which mocks `@pierre/diffs`) and
- * unlike `pierre-diffs-partial-diff-hydration.test.ts` (library-only, no React),
- * this suite mounts the real production `DiffContentPrimitive` against the real
- * unmocked `@pierre/diffs@1.3.1` parse/hydrate APIs.
- *
  * The React `<FileDiff>` leaf is instrumented (not replaced with a fake parse
  * pipeline) so we can observe the `FileDiffMetadata` objects the primitive
  * actually hands the library after pre-hydration. Attach is then proven against
@@ -36,7 +30,7 @@ import {
   type FileContents,
   type FileDiffMetadata,
 } from "@pierre/diffs";
-import { Editor, type EditorOptions } from "@pierre/diffs/edit";
+import { Editor } from "@pierre/diffs/edit";
 import type { WorkerPoolManager } from "@pierre/diffs/worker";
 import type { ReactNode } from "react";
 import { DiffContentPrimitive } from "@/components/diff/diff-content-primitive";
@@ -49,13 +43,8 @@ interface CapturedFileRender {
 }
 const capturedFileRenders: CapturedFileRender[] = [];
 
-/**
- * The worker pool `useWorkerPool()` reads from React context. No provider is
- * ever mounted in this file's render tree, so every existing test's `pool`
- * has always been `undefined` - this mock keeps that default, and lets the
- * two new empty-file-editor tests below control it explicitly, the same
- * store-vs-context seam `use-diff-highlight-ready.test.tsx` drives directly.
- */
+// No provider mounts here. The useWorkerPool mock defaults to undefined so
+// empty-file tests can simulate when the pool reaches React context.
 const poolState = vi.hoisted(() => ({
   pool: undefined as WorkerPoolManager | undefined,
 }));
@@ -91,7 +80,7 @@ vi.mock("@pierre/diffs/react", async (importOriginal) => {
     FileDiff: (props: {
       readonly fileDiff: FileDiffMetadata;
       readonly edit?: boolean;
-      readonly editorOptions?: EditorOptions<undefined>;
+      readonly editorOptions?: DiffEditorOptions;
       readonly options?: unknown;
     }): ReactNode => {
       capturedFileDiffs.push(props.fileDiff);
@@ -108,7 +97,7 @@ vi.mock("@pierre/diffs/react", async (importOriginal) => {
     File: (props: {
       readonly file: FileContents;
       readonly edit?: boolean;
-      readonly editorOptions?: EditorOptions<undefined>;
+      readonly editorOptions?: DiffEditorOptions;
       readonly options?: unknown;
     }): ReactNode => {
       capturedFileRenders.push({ file: props.file, edit: props.edit === true });
@@ -141,8 +130,7 @@ beforeAll(() => {
     }),
   });
   const realPostMessage = window.postMessage.bind(window);
-  window.postMessage = ((message: unknown) =>
-    realPostMessage(message, "*")) as typeof window.postMessage;
+  window.postMessage = (message: unknown) => realPostMessage(message, "*");
 });
 
 const CHANGE_PATCH = `diff --git a/src/app.ts b/src/app.ts
@@ -203,15 +191,9 @@ const CHANGE_NEW: FileContents = {
   contents: "context before\nnew line\ncontext after\n",
 };
 
-const EMPTY_EDITOR_OPTIONS: EditorOptions<undefined> = {};
+const EMPTY_EDITOR_OPTIONS: DiffEditorOptions = {};
 
-function wait(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-function applyEditError(editor: Editor<undefined>): string | null {
+function applyEditError(editor: Editor<"file-diff">): string | null {
   try {
     editor.applyEdits([
       {
@@ -229,7 +211,6 @@ function applyEditError(editor: Editor<undefined>): string | null {
 }
 
 function requireCapturedFileDiff(): FileDiffMetadata {
-  expect(capturedFileDiffs.length).toBeGreaterThan(0);
   const latest = capturedFileDiffs.at(-1);
   if (latest === undefined)
     throw new Error("No FileDiff metadata was captured");
@@ -248,11 +229,15 @@ async function assertLibraryAcceptsHydratedDiff(
   expect(first.isPartial).toBe(false);
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const instance = new FileDiffCore({}, undefined, true);
+  const instance = new FileDiffCore({ useTokenTransformer: true });
   instance.hydrate({ fileDiff: first, fileContainer: container });
-  const editor = new Editor<undefined>({});
+  const attached = Promise.withResolvers<void>();
+  const editor = new Editor("file-diff", {
+    onAttach: () => attached.resolve(),
+  });
+  await instance.prepareForEditing();
   const detach = editor.edit(instance);
-  await wait(50);
+  await attached.promise;
   expect(applyEditError(editor)).toBeNull();
   if (second !== null) {
     expect(second.isPartial).toBe(false);
@@ -263,32 +248,28 @@ async function assertLibraryAcceptsHydratedDiff(
   container.remove();
 }
 
-/**
- * Prove the real library never attaches for a still-partial diff - the
- * "legitimately missing required side" case: no `contentEditable` surface
- * ever attaches, and applying an edit fails the same way it does for a
- * fresh, never-hydrated diff (`pierre-diffs-partial-diff-hydration.test.ts`'s
- * untracked/new-file case).
- */
 async function assertLibraryRejectsPartialDiff(
   fileDiff: FileDiffMetadata,
 ): Promise<void> {
   expect(fileDiff.isPartial).toBe(true);
   const container = document.createElement("div");
   document.body.appendChild(container);
-  const instance = new FileDiffCore({}, undefined, true);
+  const instance = new FileDiffCore({ useTokenTransformer: true });
   instance.hydrate({ fileDiff, fileContainer: container });
-  const editor = new Editor<undefined>({});
-  const detach = editor.edit(instance);
-  await wait(50);
-  expect(applyEditError(editor)).toBe("Editor is not attached");
-  detach();
+  const editor = new Editor("file-diff", {});
+  await expect(instance.prepareForEditing()).rejects.toThrow(
+    "loadDiffFiles is required",
+  );
+  expect(() => editor.edit(instance)).toThrow(
+    "a complete diff is required before editing",
+  );
   container.remove();
 }
 
 function renderPrimitive(args: {
   readonly patch: string;
   readonly cacheScope: string;
+  readonly ignoreWhitespace?: boolean;
   readonly editSession:
     | {
         readonly oldFile: FileContents | null;
@@ -312,6 +293,7 @@ function renderPrimitive(args: {
           ? undefined
           : {
               editorOptions: EMPTY_EDITOR_OPTIONS,
+              ignoreWhitespace: args.ignoreWhitespace,
               oldFile: args.editSession.oldFile,
               newFile: args.editSession.newFile,
             }
@@ -403,6 +385,133 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
     await assertLibraryAcceptsHydratedDiff(hydrated, rehydrated);
   });
 
+  it("attaches an editable diff when the worktree grew after the patch was drawn", async () => {
+    const newFile = {
+      ...CHANGE_NEW,
+      contents: CHANGE_NEW.contents + "extra\n",
+    };
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "before-append",
+      editSession: { oldFile: CHANGE_OLD, newFile },
+    });
+    const diff = requireCapturedFileDiff();
+    expect(diff.hunks.at(-1)?.additionCount).toBe(4);
+    await assertLibraryAcceptsHydratedDiff(diff, null);
+  });
+
+  it("moves the change marker when a rewrite keeps the same number of lines", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "before-rewrite",
+      editSession: {
+        oldFile: CHANGE_OLD,
+        newFile: {
+          ...CHANGE_NEW,
+          contents: "replacement\nold line\ncontext after\n",
+        },
+      },
+    });
+    const diff = requireCapturedFileDiff();
+    expect(diff.hunks.flatMap((hunk) => hunk.hunkContent)).toMatchObject([
+      { type: "change", additionLineIndex: 0, additions: 1 },
+      { type: "context", lines: 2 },
+    ]);
+  });
+
+  it("finds a rewrite in the unchanged lines omitted from a Git patch", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "before-tail-change",
+      editSession: {
+        oldFile: { ...CHANGE_OLD, contents: CHANGE_OLD.contents + "tail\n" },
+        newFile: { ...CHANGE_NEW, contents: CHANGE_NEW.contents + "updated\n" },
+      },
+    });
+    const changes = requireCapturedFileDiff().hunks.flatMap((hunk) =>
+      hunk.hunkContent.filter((block) => block.type === "change"),
+    );
+    expect(changes.map((change) => change.additionLineIndex)).toEqual([1, 3]);
+  });
+
+  it("keeps Git's narrow hunk for CRLF context and an unterminated last line", () => {
+    const patch = [
+      "diff --git a/src/app.ts b/src/app.ts",
+      "--- a/src/app.ts",
+      "+++ b/src/app.ts",
+      "@@ -2,2 +2,2 @@",
+      " context\r",
+      "-old",
+      "\\ No newline at end of file",
+      "+new",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n");
+    renderPrimitive({
+      patch,
+      cacheScope: "crlf",
+      editSession: {
+        oldFile: { ...CHANGE_OLD, contents: "prefix\r\ncontext\r\nold" },
+        newFile: { ...CHANGE_NEW, contents: "prefix\r\ncontext\r\nnew" },
+      },
+    });
+    expect(requireCapturedFileDiff().hunks).toMatchObject([
+      { additionStart: 2, additionCount: 2 },
+    ]);
+  });
+
+  it.each([
+    ["ignores an indentation change with Git -w", true, "  prefix", "\n", [7]],
+    ["shows an indentation change by default", false, "  prefix", "\n", [0, 7]],
+    ["accepts a CRLF worktree with an LF index", false, "prefix", "\r\n", [7]],
+    [
+      "preserves non-breaking spaces with Git -w",
+      true,
+      "\u00a0prefix",
+      "\n",
+      [0, 7],
+    ],
+  ] as const)("%s", (...args) => {
+    const [, ignoreWhitespace, prefix, eol, expected] = args;
+    const middle = ["2", "3", "4", "5", "6", "7"];
+    const contents = [prefix, ...middle, "new", ""].join(eol);
+    renderPrimitive({
+      patch:
+        "diff --git a/src/app.ts b/src/app.ts\n--- a/src/app.ts\n+++ b/src/app.ts\n@@ -7,2 +7,2 @@\n 7\n-old\n+new\n",
+      cacheScope: "whitespace",
+      ignoreWhitespace,
+      editSession: {
+        oldFile: {
+          ...CHANGE_OLD,
+          contents: ["prefix", ...middle, "old", ""].join("\n"),
+        },
+        newFile: { ...CHANGE_NEW, contents },
+      },
+    });
+    const diff = requireCapturedFileDiff();
+    const changes = diff.hunks.flatMap((hunk) =>
+      hunk.hunkContent.filter((block) => block.type === "change"),
+    );
+    expect(changes.map((change) => change.additionLineIndex)).toEqual(expected);
+    expect(diff.additionLines.join("")).toBe(contents);
+  });
+
+  it("shows raw changes and a lost final newline when rebuilding a stale -w patch", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "stale-whitespace",
+      ignoreWhitespace: true,
+      editSession: {
+        oldFile: { ...CHANGE_OLD, contents: "pre fix\nold\nsame\ntail\n" },
+        newFile: { ...CHANGE_NEW, contents: "prefix\r\nnew\r\nsame\r\ntail" },
+      },
+    });
+    const changes = requireCapturedFileDiff().hunks.flatMap((hunk) =>
+      hunk.hunkContent.filter((block) => block.type === "change"),
+    );
+    expect(changes.map((change) => change.additionLineIndex)).toEqual([0, 3]);
+  });
+
   it("keeps a real non-empty change diff in FileDiff when host metadata incorrectly says zero bytes", () => {
     render(
       <DiffContentPrimitive
@@ -472,7 +581,18 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
     expect(requireCapturedFileDiff()).toBe(first);
   });
 
-  it("pre-hydrates rename-pure and rename-changed diffs", async () => {
+  it("opens the full file when the worktree has returned to the index", () => {
+    renderPrimitive({
+      patch: CHANGE_PATCH,
+      cacheScope: "restored",
+      editSession: { oldFile: CHANGE_OLD, newFile: { ...CHANGE_OLD } },
+    });
+    expect(capturedFileRenders).toMatchObject([
+      { edit: true, file: CHANGE_OLD },
+    ]);
+  });
+
+  it("uses the plain editor for pure renames and hydrates changed renames", async () => {
     capturedFileDiffs.length = 0;
     renderPrimitive({
       patch: RENAME_PURE_PATCH,
@@ -482,15 +602,9 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
         newFile: { name: "new.ts", contents: "identical body\n" },
       },
     });
-    expect(capturedFileDiffs).toHaveLength(1);
-    const pure = requireCapturedFileDiff();
-    expect(pure.type).toBe("rename-pure");
-    // hydratePartialDiff clears isPartial and fills line arrays for pure
-    // renames. The editor still refuses to attach when the patch carries zero
-    // hunks (library behaviour independent of this fix) - so we only pin the
-    // non-partial contract here, not applyEdits.
-    expect(pure.isPartial).toBe(false);
-    expect(pure.additionLines.length).toBeGreaterThan(0);
+    expect(capturedFileRenders).toMatchObject([
+      { edit: true, file: { name: "new.ts", contents: "identical body\n" } },
+    ]);
 
     capturedFileDiffs.length = 0;
     renderPrimitive({
@@ -509,13 +623,10 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
   });
 
   it("keeps a change/rename-changed diff partial and read-only when the required old side is missing", async () => {
-    // `hydrateFileDiffForEdit` cannot hydrate a "change"/"rename-changed"
-    // diff without an old side, so it must stay partial - a legitimately
-    // missing required side (e.g. a race between the diff-type computation
-    // and the content fetch) - rather than silently claim a working editor.
-    // The real library never re-attempts hydration for a partial diff once
-    // `edit` is true, so getting this wrong would permanently strand the
-    // editor exactly like the original bug this whole fix closes.
+    // A fetch race can leave a `change` or `rename-changed` diff without
+    // its required old side.
+    // Keep the partial diff read-only because the library won't retry
+    // hydration once editing starts.
     const change = renderPrimitive({
       patch: CHANGE_PATCH,
       cacheScope: "missing-old-side-change",
@@ -558,8 +669,6 @@ describe("<DiffContentPrimitive /> edit hydration (real @pierre/diffs)", () => {
     // The library's own loadDiffFiles path never hydrates type==="new"
     // (canHydrateDiff excludes it). This fix's synchronous path uses
     // parseDiffFromFile for new/deleted instead, which DOES clear isPartial.
-    // That is a structural improvement over the pre-fix world for untracked
-    // files - documented here rather than treated as out of scope.
     renderPrimitive({
       patch: NEW_FILE_PATCH,
       cacheScope: "new-file",
@@ -664,11 +773,7 @@ index 1111111..2222222 100644
   });
 
   it("renders the plain File editor for a confirmed-empty new file once the pool resolves to unavailable (no provider mounted)", async () => {
-    // No creator is ever registered anywhere in this file, so once this
-    // component's own mount asks for the pool, availability settles to
-    // "unavailable" the same way it does for every other test here -
-    // confirmed explicitly, not assumed, since this is the first test to
-    // exercise the emptyFileEditSession branch at all.
+    // With no creator registered for this test, demand resolves unavailable.
     const rendered = render(
       <DiffContentPrimitive
         patch={EMPTY_NEW_FILE_PATCH}
@@ -700,10 +805,8 @@ index 1111111..2222222 100644
   });
 
   it("holds the empty-file editor behind the highlight loader until the pool reaches React context, then renders File instead", async () => {
-    // The regression fix 3 closes: before it, `<File>` mounted as soon as
-    // `emptyFileEditSession` was non-null, regardless of `highlightReady` -
-    // before the pool ever reached context - and stayed on the main thread
-    // for that editor's whole lifetime. The gate now precedes the branch.
+    // Mounting File before the pool reaches context would keep highlighting
+    // on the main thread for this editor's lifetime.
     const manager = fakeWorkerPoolManager();
     registerDiffWorkerPoolCreator(() => manager);
 

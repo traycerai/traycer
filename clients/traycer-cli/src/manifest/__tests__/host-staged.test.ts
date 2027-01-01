@@ -12,12 +12,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 let sandboxRoot = "";
 
-// `store/paths` computes `TRAYCER_HOME` from `os.homedir()` once at module
-// load - any export this mock leaves un-overridden would otherwise resolve
-// against the REAL production `~/.traycer`, not this sandbox. Redirect the
-// `os` boundary itself so `vi.importActual`'s fresh module evaluation picks
-// up the sandbox (falling back to the real tmpdir, never the real home,
-// before the first `beforeEach` has set `sandboxRoot`).
+// Path helpers resolve the data root on use. Mock homedir with a tmpdir
+// fallback so even calls before setup stay clear of the real home.
 // `vi.mock` factories are hoisted above this file's own top-level `let
 // sandboxRoot` - a direct reference hits a TDZ `ReferenceError`, so the
 // live value has to live in `vi.hoisted` instead.

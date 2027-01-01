@@ -2,11 +2,8 @@ import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
 /**
- * Wire mirror of `@traycerai/common`'s `UsageSummary` shapes (the shared
- * aggregator's output) - `@traycer/protocol` is an OSS package and must not
- * depend on the internal `@traycerai/common` package, so these are
- * independently declared here, the same way `usageAnalyticsIngestFactV1Schema`
- * mirrors the host's fact enums without importing them.
+ * Mirror the aggregator's UsageSummary here because this OSS package
+ * cannot import the internal `@traycerai/common`.
  */
 
 export const usageSummaryOutcomeSchema = lazySchema(() =>
@@ -34,11 +31,8 @@ export const usageSummaryTokenTotalsSchema = lazySchema(() =>
 );
 
 /**
- * The aggregator's grouping key: a local calendar day in the request's
- * timezone, `YYYY-MM-DD` (what `en-CA` numeric formatting emits). Shaped
- * rather than merely length-bounded because this key is parsed, sorted and
- * decremented as a calendar date on the client - a `"2026-1-1"` would pass
- * a length check and then mis-sort and mis-label.
+ * Local calendar day in the request's timezone (YYYY-MM-DD).
+ * The client sorts and decrements these dates, so require zero padding.
  */
 const usageDayKeySchema = lazySchema(() =>
   z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
@@ -150,14 +144,8 @@ export const usageSummaryChatBucketSchemaV41 = lazySchema(() =>
 );
 
 /**
- * One host's totals within the window - the per-host grouping alongside
- * `chatBuckets`, same shape discipline (identity key + the four "known" sums
- * + weakest-wins provenance).
- *
- * No host NAME rides the wire. A display name is directory state that
- * changes without the fact changing, and only the client holds the directory
- * - so the client joins names by `hostId` and renders a truncated id for one
- * it does not recognize, rather than the host guessing at a name.
+ * Per-host known sums with weakest-wins provenance. Names can change
+ * independently of facts, so the client looks them up by hostId.
  */
 export const usageSummaryHostBucketSchema = lazySchema(() =>
   z.object({
@@ -220,18 +208,12 @@ export const usageSummarySchema = lazySchema(() =>
     totals: usageSummaryTotalsSchema,
     buckets: z.array(usageSummaryBucketSchema),
     /**
-     * Sorted by `chatId`. The contract on every version of this line: it is
-     * guaranteed only for an epic- or chat-scoped read (`epicId` or `chatId`
-     * set), where it groups BY chat regardless of whether the request
-     * filtered to one chat. The cloud plane counts an epic-scoped read's
-     * workers into their bot or thread, whichever line the caller negotiated;
-     * `@4.1`'s `lineage` says so. On an account-wide read (neither set) its content
-     * is unspecified and consumers must not read it: the cloud plane and
-     * current hosts return it empty, keeping no per-chat state there, while
-     * a host whose local plane predates that may still fill it. No released
-     * client reads it on such a read; the only renderer is the epic-scoped
-     * usage dialog. `distinctEpicCount`/`distinctChatCount` are filled on
-     * every read.
+     * Sorted by chatId for epic or chat reads, even for one chat. On epic
+     * reads, cloud can group workers under their bot or thread across
+     * versions when lineage is known. @4.1 can report that lineage.
+     * Ignore on account-wide reads. Older local hosts may populate this
+     * array where current hosts and cloud return it empty. Use the distinct
+     * chat and epic counts, which are populated on every read.
      */
     chatBuckets: z.array(usageSummaryChatBucketSchema),
     /**
@@ -246,12 +228,9 @@ export const usageSummarySchema = lazySchema(() =>
     outcomeBreakdown: usageSummaryOutcomeBreakdownSchema,
     usageCompletenessBreakdown: usageSummaryCompletenessBreakdownSchema,
     /**
-     * Chat-scoped per-turn drill-down rows - populated only when the request
-     * carried a `chatId` filter (chat-scope-only by design). The cap is part
-     * of the contract, not just host-side policy: `turnRowsTruncated` is how
-     * an over-cap window is meant to be reported, so an uncapped array is a
-     * host bug the wire should catch rather than an unbounded list for the
-     * drill-down to render.
+     * Only for a chatId filter. Enforce the cap on the wire so a host bug
+     * cannot send unbounded drill-down rows. Report omissions through
+     * `turnRowsTruncated`.
      */
     turnRows: z.array(usageTurnRowSchema).max(USAGE_TURN_ROWS_MAX).nullable(),
     /** `true` when `turnRows` was capped and older turns were omitted. Always `false` when `turnRows` is `null`. */
@@ -275,14 +254,8 @@ export const usageCostCoverageSchema = lazySchema(() =>
 );
 
 /**
- * The `host.usage.summary` request FIELDS, before either line's `.strict()`.
- *
- * Factored out so `@2.0` can grow the request without restating `@1.0`'s
- * shape - and so the two lines cannot drift, which on a `.strict()` schema
- * is not a cosmetic risk: an unknown key here is REJECTED, not stripped.
- *
- * A MAJOR, not a minor, and the `.strict()` above is the whole reason: the
- * additivity a new minor promises is exactly what a strict object refuses.
+ * Share fields across majors to prevent drift. Strict requests reject
+ * unknown keys, so adding a field requires a major.
  */
 const hostUsageSummaryRequestFields = lazySchema(() =>
   z.object({
@@ -290,29 +263,20 @@ const hostUsageSummaryRequestFields = lazySchema(() =>
     windowDays: z.number().int().positive(),
     epicId: z.string().min(1).max(191).nullable(),
     /**
-     * Ticket 10 addition - `.optional()` (unlike the original fields above,
-     * which are required-but-nullable) so a client built against the
-     * original v1.0 shape (no chat filter) still validates: the key can be
-     * absent entirely, not merely `null`. Chat implies its epic - not
-     * required alongside `epicId`. Host-side, the chat must belong to the
-     * authenticated caller.
+     * Optional so original @1.0 requests with no key still parse. A chat
+     * implies its epic and must belong to the authenticated caller.
      */
     chatId: z.string().min(1).max(191).nullable().optional(),
     /**
-     * Ticket 10 addition, same `.optional()` compatibility reasoning as
-     * `chatId`. Absent = the original `windowDays`-bounded behavior.
-     * `"epic"` is valid only alongside a non-null `epicId`/`chatId` -
-     * bounded by that epic/chat's own fact span, never a general unbounded
-     * query.
+     * Omitting window uses windowDays. With "epic", supply epicId or
+     * chatId. The window starts at the first matching fact or now if
+     * there are none, and runs through now.
      */
     window: z.enum(["epic"]).optional(),
     /**
-     * Ticket 13 addition, same `.optional()` compatibility reasoning as
-     * `chatId`. Absent or `null` = every host on the account - the global
-     * dashboard's "All hosts" default. Only ever a NARROWING: the host
-     * resolves the plane and the owner itself, so this cannot widen a read
-     * past the authenticated caller, and on the local plane a host id other
-     * than that host's own simply matches zero facts.
+     * Absent or null means all hosts. This filter can only narrow the
+     * authenticated read because the host resolves plane and owner. On the
+     * local plane another host's id matches no facts.
      */
     hostId: z.string().min(1).max(36).nullable().optional(),
   }),
@@ -365,13 +329,8 @@ export const hostUsageSummaryRequestSchema = lazySchema(() =>
  * environment; a turn on a computer in no environment belongs to the person
  * who ran it alone.
  *
- * - `environment`: the facts filed under that environment.
- * - `none`: the caller's own facts recorded under no environment.
- *
- * Wire mirror of `@traycerai/common`'s owner scope, declared here because
- * this OSS package must not import the internal one. The environment id is
- * the one shape every environment wire carries, `env_` plus a ULID, so a
- * malformed id is refused at the host's boundary rather than by the cloud.
+ * Validate the environment ID's shape (env_ plus 26 Crockford Base32
+ * characters) at the host boundary before making the cloud request.
  */
 export const usageOwnerScopeSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -388,17 +347,10 @@ const usageDashboardOwnerScopeSchema = lazySchema(() =>
 export type UsageOwnerScope = z.infer<typeof usageDashboardOwnerScopeSchema>;
 
 /**
- * `@3.0`: the read names its owner.
- *
- * `owner: null` means every owner the caller can read, and is accepted only
- * on a read scoped by `epicId` or `chatId`; an account-wide read (neither
- * set) must name one, and the host refuses it with a 400 otherwise. Required
- * rather than `.optional()`: a new major has no older caller to tolerate,
- * since `@2.0` callers reach this line through the upgrade path, which
- * chooses for them.
- *
- * A MAJOR for the same mechanical reason as `@2.0`: the request is
- * `.strict()`, so an older peer rejects the new key instead of stripping it.
+ * Null selects every readable owner for an epic or chat. The host rejects
+ * null on account-wide reads with a 400. The strict request needs a new
+ * major for this field, so the upgrade from @2.0 can supply it for older
+ * callers and the key can be required.
  */
 export const hostUsageSummaryRequestSchemaV30 = lazySchema(() =>
   hostUsageSummaryRequestFields
@@ -423,10 +375,7 @@ export type HostUsageSummaryRequest = z.infer<
 >;
 
 /**
- * `servedBy` names which bounded reader answered the request - see the
- * replication-and-read-path artifact's "one implementation, two bounded
- * readers". Never a client-side choice: the host resolves the plane from
- * the account's cloud-sync capability.
+ * The host reports which reader answered. @1.0 has no plane selector.
  */
 export const hostUsageSummaryResponseSchemaV10 = lazySchema(() =>
   z.object({

@@ -9,10 +9,8 @@
  * the form a request that is already filled in - see
  * `delete-account-settings-panel.tsx`.
  *
- * Kept a pure module, apart from the panel, so the URL is unit-testable
- * without mounting anything: this is the part a typo makes useless in a way no
- * render test would notice, since a wrong `entry.*` id still produces a
- * perfectly valid URL that silently drops the answer.
+ * Test the URL separately from the panel. A wrong entry id produces a
+ * valid URL but silently drops the answer.
  */
 
 const FORM_BASE_URL =
@@ -27,7 +25,6 @@ const FORM_BASE_URL =
  * branch; the account address is the same on every branch, so prefilling both
  * addresses covers whichever the user picks.
  *
- * Apple is on that list because Sign in with Apple is a supported provider.
  * An Apple account whose owner chose Hide My Email carries the relay address
  * on the account, and that is exactly the address the prefill uses, so the
  * request still names the right account.

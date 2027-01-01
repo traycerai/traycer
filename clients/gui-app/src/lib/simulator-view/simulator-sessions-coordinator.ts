@@ -48,7 +48,7 @@ export interface SimulatorSessionsState {
 export const SIMULATORS_UNSUPPORTED_MESSAGE =
   "This host needs an update before it can show simulators.";
 
-/** The host's `simulators`, booted ones first, then by name. */
+/** Booted first, then iOS before Android, then by name. */
 export function orderSimulators(
   simulators: readonly SimulatorSummary[],
 ): readonly SimulatorSummary[] {

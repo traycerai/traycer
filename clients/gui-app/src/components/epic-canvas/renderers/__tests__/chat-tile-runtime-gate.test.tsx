@@ -1,4 +1,11 @@
 import {
+  ChatComputerMoving,
+  useChatComputerMove,
+} from "@/hooks/epic/use-task-computer-move";
+import { createLegacyChatSessionHarness } from "@/stores/chats/__tests__/chat-session-test-support";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { moveComputer } from "@/components/epic-canvas/__tests__/computer-move-fixture";
+import {
   recordConfirmedSandboxEnd,
   forgetEndedSandboxes,
 } from "@/stores/sandboxes/listed-sandbox-states-store";
@@ -40,6 +47,7 @@ import {
   ChatTileSetAside,
   type ChatTilePreContentSession,
 } from "../chat-tile-runtime-gate";
+import { ChatStateLineContext } from "../chat-state-line";
 import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import {
   openStoreForTest,
@@ -174,7 +182,7 @@ function frameForHostKind(
     restartWait,
     reachability: { ...reachability(status), hostKind },
     hasReadySession: false,
-    sandboxFooter: false,
+    sandbox: null,
   };
 }
 
@@ -261,6 +269,7 @@ beforeEach(() => {
     remotePending: false,
     remoteRequired: false,
     remoteRequested: false,
+    repairNotice: null,
     localStatus: null,
     failure: null,
   });
@@ -694,6 +703,105 @@ describe("<ChatTilePreContent />: the calm waits", () => {
   });
 });
 
+describe("<ChatTilePreContent />: a sandbox on its way", () => {
+  const LINE = "Connecting to build-box…";
+  const frameWhileSandboxWaits = (
+    hostAnswers: boolean,
+  ): ChatTilePreContentFrame => ({
+    ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+    sandbox: {
+      line: { allowsPoolActions: false, line: LINE, actions: null },
+      hostAnswers,
+    },
+  });
+  const failedLoad = (): ChatTilePreContentSession =>
+    session({
+      connectionStatus: "closed",
+      fatalClose: {
+        code: "CHAT_STORE_UNUSABLE",
+        reason: "CHAT_STORE_UNUSABLE: damaged",
+        upgradeGuidance: null,
+      },
+    });
+
+  it.each([false, true])(
+    "says the sandbox's wait in the loading line's place (host answers: %s)",
+    (hostAnswers) => {
+      renderPreContent(frameWhileSandboxWaits(hostAnswers), session({}));
+
+      expect(arm()).toBe("sandbox-wait");
+      expect(screen.getByText(LINE)).toBeTruthy();
+      expect(screen.queryByText(/Loading/)).toBeNull();
+    },
+  );
+
+  it("shows the wait for a load that failed only because the sandbox does not answer yet", () => {
+    renderPreContent(frameWhileSandboxWaits(false), failedLoad());
+
+    expect(arm()).toBe("sandbox-wait");
+  });
+
+  it("shows a failed load, with Try again, once the host answers", () => {
+    renderPreContent(frameWhileSandboxWaits(true), failedLoad());
+
+    expect(arm()).toBe("failed");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    expect(screen.queryByText(LINE)).toBeNull();
+  });
+
+  it("leaves the wait to the footer over a drawn transcript", () => {
+    const { container } = renderPreContentOver(
+      "transcript",
+      frameWhileSandboxWaits(false),
+      session({}),
+    );
+
+    expect(container.textContent).toBe("");
+  });
+
+  describe("while the message box says the same line, its payer not known yet", () => {
+    const renderBesideBox = (
+      calmWait: "body" | "transcript",
+      hostAnswers: boolean,
+      sessionValue: ChatTilePreContentSession,
+    ): RenderResult =>
+      render(
+        <ChatStateLineContext
+          value={{ allowsPoolActions: false, line: LINE, actions: null }}
+        >
+          <ChatTilePreContent
+            calmWait={calmWait}
+            chatId="chat-1"
+            testId={TEST_ID}
+            frame={frameWhileSandboxWaits(hostAnswers)}
+            session={sessionValue}
+          />
+        </ChatStateLineContext>,
+        { wrapper: WithQueryClient },
+      );
+
+    it("still shows a failed load once the host answers", () => {
+      renderBesideBox("body", true, failedLoad());
+
+      expect(arm()).toBe("failed");
+      expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+    });
+
+    it.each([false, true])(
+      "never covers a drawn first message (host answers: %s)",
+      (hostAnswers) => {
+        const { container } = renderBesideBox(
+          "transcript",
+          hostAnswers,
+          session({}),
+        );
+
+        expect(container.textContent).toBe("");
+      },
+    );
+  });
+});
+
 describe("<ChatTilePreContent /> over a transcript drawn before the snapshot", () => {
   it("renders nothing for a calm wait", () => {
     const { container } = renderPreContentOver(
@@ -763,6 +871,25 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
+  it("shows storage exhaustion instead of counting refusals while retrying", () => {
+    renderPreContent(
+      frameFor(firstRenderWait(), "reachable", vi.fn()),
+      session({
+        connectionStatus: "reconnecting",
+        retries: {
+          ...streak(STALLED_CHAT_LOAD_ATTEMPTS, Date.now(), "CHAT_OPEN_FAILED"),
+          storageFull: true,
+        },
+      }),
+    );
+    expect(
+      screen.getByText(
+        "The host computer is out of disk space. Free some space on it, then try again.",
+      ),
+    ).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
   it("sends Try again to the person's retry after beginning a new wait, which returns the tile to loading", () => {
     vi.useFakeTimers();
     const restartWait = vi.fn<(attemptsNow: number) => void>();
@@ -821,6 +948,126 @@ describe("<ChatTilePreContent />: escalation and Try again", () => {
     );
     expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   });
+
+  it.each(["before dispatch", "after commit"])(
+    "mounts a chat closed %s and keeps its verdict through Done",
+    (order) => {
+      const { contextMetadata } = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      const start = () => moveComputer(HOST_ID, "viewer", "team");
+      const alreadyMoving = order === "after commit" ? start() : null;
+      const chat = createLegacyChatSessionHarness({
+        hostId: HOST_ID,
+        snapshotHostId: HOST_ID,
+        userId: "viewer",
+        epicId: "epic-1",
+        chatId: "chat-1",
+      });
+      try {
+        chat.callbacks().onConnectionStatus(
+          "closed",
+          {
+            kind: "fatalError",
+            signInVerdict: null,
+            details: {
+              code: "CHAT_INVALID",
+              reason: "CHAT_INVALID: nope",
+              retryable: false,
+              incompatibleMethods: null,
+              upgradeGuidance: null,
+            },
+          },
+          null,
+          null,
+        );
+        const finish = alreadyMoving ?? start();
+        const onRetry = vi.fn();
+        const frame = {
+          ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+          servingHostId: HOST_ID,
+        };
+        function Pane() {
+          const moving = useChatComputerMove(HOST_ID, chat.handle) !== null;
+          const state = chat.handle.store.getState();
+          return (
+            <ChatComputerMoving value={moving}>
+              <div inert={moving}>
+                <ChatTilePreContent
+                  calmWait="body"
+                  chatId="chat-1"
+                  testId={TEST_ID}
+                  frame={frame}
+                  session={session({
+                    connectionStatus: state.connectionStatus,
+                    fatalClose: state.fatalClose,
+                    onRetry,
+                  })}
+                />
+              </div>
+            </ChatComputerMoving>
+          );
+        }
+        const view = render(<Pane />, { wrapper: WithQueryClient });
+        const check = () => {
+          if (order === "before dispatch") {
+            expect(arm()).toBe("loading");
+            expect(
+              screen.queryByRole("button", { name: "Try again" }),
+            ).toBeNull();
+          } else {
+            const retry = screen.getByRole("button", { name: "Try again" });
+            expect(retry.closest("[inert]")).toBeNull();
+            fireEvent.click(retry);
+          }
+        };
+        check();
+        finish();
+        check();
+        expect(onRetry).toHaveBeenCalledTimes(order === "after commit" ? 2 : 0);
+        view.unmount();
+      } finally {
+        chat.handle.dispose();
+        useAuthStore.setState({ contextMetadata });
+      }
+    },
+  );
+
+  it.each([HOST_ID, "host-2"])(
+    "offers retry for a refusal from the chat's serving host %s while the tab host moves",
+    (servingHostId) => {
+      const { contextMetadata } = useAuthStore.getState();
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "Viewer" },
+      });
+      try {
+        moveComputer(HOST_ID, "viewer", "team");
+        const onRetry = vi.fn();
+        const { unmount } = renderPreContent(
+          {
+            ...frameFor(firstRenderWait(), "reachable", vi.fn()),
+            servingHostId,
+          },
+          session({
+            connectionStatus: "closed",
+            fatalClose: {
+              code: "CHAT_INVALID",
+              reason: "CHAT_INVALID: nope",
+              upgradeGuidance: null,
+            },
+            onRetry,
+          }),
+        );
+        expect(arm()).toBe("failed");
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(onRetry).toHaveBeenCalledTimes(1);
+        unmount();
+      } finally {
+        useAuthStore.setState({ contextMetadata });
+      }
+    },
+  );
 
   it("starts a fresh budget after a Try again from the fatal body - time spent on the error was not loading time", () => {
     vi.useFakeTimers();

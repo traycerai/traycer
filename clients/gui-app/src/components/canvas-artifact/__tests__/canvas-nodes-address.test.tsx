@@ -37,7 +37,7 @@ vi.mock("@xyflow/react", () => ({
   NodeResizer: () => null,
   NodeToolbar: () => null,
   Position: { Top: "top" },
-  useStore: <T,>(selector: (state: { transform: number[] }) => T): T =>
+  useViewportStore: <T,>(selector: (state: { transform: number[] }) => T): T =>
     selector({ transform: [0, 0, 1] }),
 }));
 

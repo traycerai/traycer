@@ -1,3 +1,4 @@
+import { invalidateListAfterMutation } from "@/lib/list-reads";
 import { useCallback } from "react";
 import {
   useQueryClient,
@@ -170,7 +171,7 @@ export function useSandboxRepairGuestConfigurationOnHost(
         void queryClient.invalidateQueries({
           queryKey: hostQueryKeys.methodScope(hostId, "environment.status"),
         });
-        void queryClient.invalidateQueries({
+        void invalidateListAfterMutation(queryClient, {
           queryKey: sandboxQueryKeys.listAll(),
         });
       },

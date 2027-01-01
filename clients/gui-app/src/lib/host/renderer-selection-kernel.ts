@@ -2,11 +2,11 @@ import type { SelectionAuthorityClient } from "@traycer-clients/shared/host-sele
 import { SelectionEvidenceKernel } from "@traycer-clients/shared/host-selection/selection-evidence-kernel";
 import { selectionAuthorityLog } from "@/lib/host/authority-log";
 import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
+import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
 import { appLogger } from "@/lib/logger";
 
 /**
- * This renderer's evidence kernel, owned at the RENDERER's lifetime rather
- * than at a React effect's (redesign P1.3, F2).
+ * The evidence kernel belongs to the renderer load.
  *
  * ## Why the effect could not own it
  *
@@ -16,22 +16,11 @@ import { appLogger } from "@/lib/logger";
  * describes. And the client is built ONCE per renderer load - the preload
  * bridge constructs it at bridge-construction time, well above React.
  *
- * The kernel used to be constructed inside `HostRuntimeProvider`'s runtime
- * effect and disposed in its cleanup. Under StrictMode's deliberate
- * setup -> cleanup -> setup, that means a SECOND kernel attaching against the
- * SAME already-consumed client: `superseded`, terminal by contract, and the
- * window spends the rest of its life with a detached kernel - no leases, no
- * effective host, and every transport reporting into a relay bound to a kernel
- * that was disposed a tick earlier. Nothing about that is dev-only in
- * principle; StrictMode is just the thing that makes it happen every launch.
- *
- * The two lifetimes have to match, and it is the CLIENT's that is real. So the
- * kernel is keyed to the client instance and outlives every effect that reads
- * it. `mountSelectionAuthorityBridge` already anticipated this construction -
- * its subscribe-time `apply(kernel.snapshot())` was documented as provably
- * unreachable only "while the bridge owned construction", and becomes the line
- * that delivers the opening binding once the kernel is handed over
- * already-attached. That is now the ordinary case, not the exotic one.
+ * Keep the kernel with its client across effect lifetimes. StrictMode
+ * repeats setup after cleanup. Attaching a second kernel would return
+ * `superseded` and leave the window without leases or an effective host.
+ * `mountSelectionAuthorityBridge` applies the existing snapshot when it
+ * subscribes so it also sees a binding established before subscription.
  *
  * ## What "released" means here
  *
@@ -79,8 +68,7 @@ export function acquireRendererSelectionKernel(
   });
   // BIND BEFORE START. The transports must be able to report from their very
   // first dial: evidence produced before the attach begins is dropped by the
-  // buffering client, and an engine deriving from an evidence vacuum is the
-  // exact failure P1.1 refused to build.
+  // buffering client.
   transportEvidenceRelay.bind(kernel);
   owned = { client, kernel };
   void kernel.start().then((result) => {
@@ -94,4 +82,22 @@ export function acquireRendererSelectionKernel(
     });
   });
   return kernel;
+}
+
+/** Read the installed kernel without starting or attaching a client. */
+export function readChatLease(hostId: string) {
+  const kernel = owned?.kernel;
+  const revision = kernel?.appliedLeasesRevision;
+  return {
+    storeLease:
+      useSelectionAuthorityStore
+        .getState()
+        .leases.find((row) => row.hostId === hostId)?.status ?? "missing",
+    kernelRevision:
+      revision !== undefined && revision >= 0 ? revision : "unknown",
+    kernelLease: kernel
+      ? (kernel.snapshot().leases.find((row) => row.hostId === hostId)
+          ?.status ?? "missing")
+      : "unknown",
+  };
 }

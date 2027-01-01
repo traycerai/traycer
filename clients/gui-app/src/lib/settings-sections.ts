@@ -34,7 +34,7 @@ import {
   Volume2,
   Waypoints,
 } from "lucide-react";
-import { isMobileApp } from "@/lib/mobile-app";
+import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { soundtrackOffered } from "@/lib/soundtrack/manifest";
 
 export type SettingsSectionId =
@@ -99,22 +99,14 @@ export const FALLBACK_SETTINGS_SECTION_ID =
   "fallback" as const satisfies SettingsSectionId;
 
 /**
- * What a section BELONGS to — the organising idea of the whole surface.
+ * Environment groups configuration settings, including Hosts. Account groups
+ * account pages. Application covers the app itself and Guide holds Getting
+ * started. Keep the sidebar flat because Providers already nests a rail and
+ * tabs.
  *
- * One rule, said beside the map:
- * if it is a configuration's (Personal's, a team's, or one computer's own
- * settings) it sits under Environment, Hosts included; if it is about your
- * account rather than your settings it sits under Account; the rest is the app
- * itself.
- *
- * The scopes are groups, not levels. Settings has already spent its nesting
- * budget inside Providers — that panel is a rail plus a per-provider tab bar,
- * so the sidebar itself gets exactly one level. One group carries a picker: the
- * Environment switcher opens the Environments page naming the configuration its
- * pages show (`environments-page.tsx`; Personal reads through the window's own
- * host, a Local row through that computer, via `usePersonalHostScope`). Hosts
- * lists the configuration's machines and picks one inside its own page. Account
- * pages read through the window's own host.
+ * The Environment picker chooses the configuration. Personal and Account use
+ * the window's host, Local uses that computer, and Hosts picks a machine within
+ * the configuration.
  */
 export type SettingsSectionGroupId = "guide" | "app" | "account" | "personal";
 
@@ -123,10 +115,6 @@ export interface SettingsSectionGroup {
   readonly label: string;
 }
 
-/**
- * Getting started leads in its own group, followed by Application, Account
- * and Environment.
- */
 export const SETTINGS_SECTION_GROUPS: ReadonlyArray<SettingsSectionGroup> = [
   { id: "guide", label: "Guide" },
   { id: "app", label: "Application" },
@@ -144,14 +132,9 @@ export interface SettingsSection {
   readonly group: SettingsSectionGroupId;
 }
 
-// No `requiresLocalHost` flag any more. It marked Shell and Diagnostics as
-// reachable only while the selected host was the one running on this computer,
-// because both were backed by the on-disk config store through the local CLI
-// bridge. `config.*` / `diagnostics.*` retired that limit: every section here
-// reads the selected host over its own RPC, so no row can be unreachable for a
-// reason the sidebar would have to encode. (The one surviving local path —
-// this computer's host with its process stopped — is a per-panel FALLBACK that
-// keeps those pages working, not a restriction on reaching them.)
+// Shell and Diagnostics can reach the selected host over RPC. The local
+// fallback for a stopped host belongs in each panel and does not restrict
+// sidebar navigation.
 
 /** The `appearance` page's name, wherever the app says it. */
 export const APPEARANCE_LABEL = "Appearance";
@@ -162,15 +145,9 @@ export const APPEARANCE_LABEL = "Appearance";
  * below, which preserves this order) and it groups the sidebar. Entries must
  * stay contiguous per group or the sidebar renders a group heading twice.
  *
- * Only the first ten entries can carry a digit
- * (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`), and there are twenty-seven on desktop
- * (twenty-eight with a team's Members). Getting started and the Application
- * entries come first. In a build that offers Sounds they take 1 to 9, and
- * Sessions, the first Account entry, takes 0; without Sounds they take 1 to 8,
- * Sessions takes 9 and Link mobile app 0. Everything after goes without - the
- * rest of Account and all of Environment. The groups follow the design's
- * order, so shortcut order stays sidebar reading order and command-palette row
- * order.
+ * The first ten visible sections can have a leader digit
+ * (`SINGLE_DIGIT_LEADER_INDEX_LIMIT`). The palette uses the same order
+ * but skips the current section.
  *
  * Section `id`s are a compatibility surface — routes (`/settings/<id>`), the
  * settings-modal panel table, the command palette and remembered tab paths key
@@ -181,10 +158,9 @@ export const APPEARANCE_LABEL = "Appearance";
  * icon (Diagnostics). Two pages that control different things get different
  * words and icons (Sounds vs Alerts). Surfaces with no scope carrier
  * qualify the label themselves — report-issue route labels already do
- * ("App diagnostics" / "Host diagnostics"). The mobile header still shows
- * the bare section label; that case is unresolved, not an example of the rule.
- * Putting the group word into a row the heading already scopes is the
- * inconsistent move, not the consistent one.
+ * ("App diagnostics" / "Host diagnostics"). The mobile header still uses the
+ * bare label, an unresolved exception. Avoid repeating the scope when a
+ * group heading already supplies it.
  */
 export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
   {
@@ -218,12 +194,8 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: PanelsTopLeft,
     group: "app",
   },
-  // A different word and icon than the retired Notifications page had (see the
-  // rail-table rule above). The id `app-notifications` now names
-  // the soundtrack's page - the chimes moved to Alerts below, as the OS and
-  // push rows did before them - and it stays, because ids are a compatibility
-  // surface (routes, remembered tab paths, analytics, the panel table). Only a
-  // build with a soundtrack offers it (`visibleSettingsSections`).
+  // Keep `app-notifications` for routes, remembered tabs, analytics and the
+  // panel table. Offer Sounds only in builds with the soundtrack.
   {
     id: "app-notifications",
     label: "Sounds",
@@ -292,8 +264,7 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: LineChart,
     group: "account",
   },
-  // Account, beside Usage: credits are the person's to add and spend. The
-  // page is E8's (`panels/credits-settings-panel`).
+  // Credits belong beside Usage because the person adds and spends them.
   {
     id: "credits",
     label: "Credits",
@@ -320,11 +291,9 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: UserX,
     group: "account",
   },
-  // The Environment group (id `personal`): the configuration the Environment
-  // switcher picks. Personal's pages read through the window's own host and
-  // what they save applies wherever the person signs in; a Local row's read
-  // through that computer and hide what only a cloud configuration has
-  // (`environmentSectionShown`).
+  // Environment keeps the `personal` id for compatibility. Personal settings
+  // follow the user across devices. Local configurations hide cloud-only
+  // settings (`environmentSectionShown`).
   {
     id: "environments",
     label: "Environments",
@@ -372,18 +341,12 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: Sparkles,
     group: "personal",
   },
-  // What an agent may do on its own: the mode a conversation starts in, the
-  // judge that reviews actions under the `auto` permission mode, the rules it
-  // follows, and what it decided. Its own page rather than rows on Agent
-  // selection - that page is about which agent gets CHOSEN for a task, and
-  // permissions are a different question. Under Environment because the
-  // approval policy is the configuration's, whichever computer the agent runs
-  // on.
+  // Approval policy belongs to the configuration across computers and is
+  // separate from agent selection.
   {
     id: "permissions",
     label: "Permissions",
-    // A key, the common permissions glyph; a gavel at sidebar size read as a
-    // broom.
+    // A gavel looks like a broom at sidebar size.
     icon: KeyRound,
     group: "personal",
   },
@@ -425,17 +388,13 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
     icon: MousePointerClick,
     group: "personal",
   },
-  // Where secrets and GitHub access are managed. The page itself lives on the
-  // web dashboard; this entry is how Settings reaches it.
   {
     id: "secrets",
     label: "Secrets",
     icon: LockKeyhole,
     group: "personal",
   },
-  // Every sandbox on the picked configuration's settings. The page itself is
-  // the sandboxes plan's, mounted in the Environment page registry's
-  // `sandboxes` slot.
+  // Sandboxes belong to the selected configuration.
   {
     id: "sandboxes",
     label: "Sandboxes",
@@ -498,33 +457,16 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSection> = [
 ];
 
 /**
- * Sections the installed mobile app does not offer. Two different reasons sit
- * here, and the difference is worth keeping straight:
- *
- * - **Keybindings — the shell cannot drive it.** Every chord is captured from
- *   a `keydown` on `window` (`chord-capture-core.tsx`), a binding is cleared
- *   with Backspace and committed by the next full chord, so on a touch shell
- *   the chip arms to "Press chord…" and can never resolve, and an existing
- *   binding can never be removed. A section whose every control needs a
- *   hardware keyboard is a dead end on a phone, not a sparse page.
- * - **Link mobile app — the role is backwards.** The panel DISPLAYS a QR and a
- *   one-time code for another device to read, and in the mobile app that
- *   device is the one holding the panel: the phone is the SCANNER
- *   (`link-code-sign-in.tsx` redeems a code this panel mints, and its own copy
- *   says "On your desktop, open Settings → Link mobile app"). A phone could
- *   physically show the code to a second phone, so this is a product decision
- *   about which end of the pairing each build is, not an inability.
- * - **Application Diagnostics — every control needs a desktop bridge.** Log
- *   level, heap capture and this window's log file all read bridges the
- *   installed app does not have, so the rail, search and the palette would
- *   open a page with nothing to do. Unlike the two above, its route does NOT
- *   redirect: `/settings/app-diagnostics` still renders the panel, which says
- *   so in one sentence. A bridge that later exists still draws its own group
- *   there; this set stays a shell decision, resolved once with the rest of
- *   the offered list, rather than a live bridge check.
- * - **Sounds — nothing to set.** It holds only the soundtrack, which the phone
- *   does not play yet (`isSoundtrackRowAvailable`). Its route and a remembered
- *   section open Alerts, where its chimes went.
+ * The installed mobile app omits these sections from navigation.
+ * - Keybindings needs hardware keys to capture chords and clear bindings with
+ *   Backspace. The route redirects to General.
+ * - Link mobile app shows a code. The phone is the scanner by design, so this
+ *   route also redirects to General.
+ * - Application Diagnostics needs desktop bridges for logs and heap capture.
+ *   Its route still renders the panel, which can show available groups.
+ *   Navigation is fixed per build regardless of live bridge availability.
+ * - Sounds needs the soundtrack, unavailable on the phone. Its route and
+ *   remembered section open Alerts.
  */
 const MOBILE_APP_OMITTED_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "keybindings",
@@ -539,15 +481,10 @@ const MOBILE_APP_OMITTED_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
  * - **Delete account — the requirement is the App Store's.** Guideline
  *   5.1.1(v) obliges an app that creates accounts to offer deletion from
  *   inside the app, and this section is how Traycer's iOS build satisfies it.
- *   Desktop and the web GUI are not under that rule and already reach account
- *   management on the web, so a second, slower route there would be a worse
- *   answer to a question they can already answer. It is a scope decision, not
- *   an inability: nothing in the panel needs a phone.
+ *   Desktop and web already offer account management on the web.
  *
- * Kept a separate set from `MOBILE_APP_OMITTED_SECTION_IDS` rather than a
- * per-entry flag on the table, because the two lists answer different
- * questions and a single `availableOn` column would have to be read in both
- * directions at every call site.
+ * Keep mobile-only and mobile-omitted sets separate so callers need not
+ * interpret one availability flag in opposite directions.
  */
 const MOBILE_APP_ONLY_SECTION_IDS: ReadonlySet<SettingsSectionId> = new Set([
   "delete-account",
@@ -643,9 +580,9 @@ export function retiredMachineSetupState(): HistoryState & {
  * reference. (This used to be `SETTINGS_SECTIONS` itself on every non-mobile
  * build, which gave the same guarantee for free; now that both builds drop
  * something, both need a constant of their own, and the desktop one a second
- * without Sounds.) The `isMobileApp()` read stays inside the function below:
- * the flag is written by the Capacitor entry before the first render, which is
- * not necessarily before this module is evaluated.
+ * without Sounds.) The `isMobileApp()` and `isWebApp()` reads stay inside the
+ * function below: each flag is written by its shell's entry before the first
+ * render, which is not necessarily before this module is evaluated.
  */
 const OFFERED_SECTIONS = SETTINGS_SECTIONS.filter(
   (section) =>
@@ -667,6 +604,18 @@ const MOBILE_APP_SECTIONS: ReadonlyArray<SettingsSection> =
   );
 
 /**
+ * The website's lists. Application Diagnostics is left out for the phone's
+ * reason: every control on it needs a desktop bridge. Its route still renders
+ * the panel, which says so in one sentence.
+ */
+const WEB_SECTIONS: ReadonlyArray<SettingsSection> = DESKTOP_SECTIONS.filter(
+  (section) => section.id !== "app-diagnostics",
+);
+
+const WEB_SECTIONS_WITHOUT_SOUNDS: ReadonlyArray<SettingsSection> =
+  WEB_SECTIONS.filter((section) => section.id !== "app-notifications");
+
+/**
  * The sections a build OFFERS, as opposed to the ones it can resolve.
  *
  * `SETTINGS_SECTIONS` stays whole because it is the compatibility table:
@@ -681,9 +630,9 @@ export function visibleSettingsSections(): ReadonlyArray<SettingsSection> {
   // Sounds holds only the soundtrack, so a build with nothing to play would
   // offer an empty page. Read here for the same reason as `isMobileApp()`:
   // the desktop bridge it reads is a window global, not a module constant.
-  return soundtrackOffered()
-    ? DESKTOP_SECTIONS
-    : DESKTOP_SECTIONS_WITHOUT_SOUNDS;
+  const sounds = soundtrackOffered();
+  if (isWebApp()) return sounds ? WEB_SECTIONS : WEB_SECTIONS_WITHOUT_SOUNDS;
+  return sounds ? DESKTOP_SECTIONS : DESKTOP_SECTIONS_WITHOUT_SOUNDS;
 }
 
 /**

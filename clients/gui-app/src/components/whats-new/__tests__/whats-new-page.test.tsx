@@ -20,6 +20,8 @@ import type { TourSetup } from "@/components/whats-new/tour-setup";
 import { WhatsNewNotice } from "@/components/whats-new/whats-new-notice";
 import { WhatsNewPage } from "@/components/whats-new/whats-new-page";
 import {
+  giveWhatsNewBotToTask,
+  takeWhatsNewBotTask,
   recordWhatsNewOpening,
   useWhatsNewProgressStore,
 } from "@/stores/onboarding/whats-new-progress-store";
@@ -284,7 +286,15 @@ describe("WhatsNewPage", () => {
     expect(document.body.textContent).toContain(
       "Agents could start agents, and you found them all in one list.",
     );
+    const previous = document.querySelector<HTMLElement>(".whats-new-before");
+    const heading = document.querySelector<HTMLElement>(".whats-new-now h1");
+    expect(document.activeElement).toBe(previous);
+    expect(previous?.hasAttribute("inert")).toBe(false);
+    expect(heading?.closest("[inert]")).not.toBeNull();
     press("Turn on the light");
+    expect(document.activeElement).toBe(heading);
+    expect(previous?.hasAttribute("inert")).toBe(true);
+    expect(heading?.closest("[inert]")).toBeNull();
     expect(lampSwitch()?.getAttribute("aria-checked")).toBe("true");
     expect(scenes.at(-1)).toMatchObject({ step: 0, lamp: true });
     fireEvent.click(screen.getByRole("switch"));
@@ -426,20 +436,34 @@ describe("WhatsNewPage", () => {
     expect(scenes.at(-1)).toMatchObject({ step: 0, round: 2 });
   });
 
-  it("keeps a bot that was dressed for the next task of whoever looks around first", () => {
-    openTour("new");
-    press("Show me around");
-    rideTo("Send the heavy work to the cloud.");
-    press("Send it to the cloud");
-    press("Finish");
-    toTheEnd();
-    press("Cat");
-    press("Look around first");
-    expect(useWhatsNewProgressStore.getState().progress).toMatchObject({
-      botWaits: true,
-      bot: { look: { mark: { kind: "mascot", shape: "cat" } } },
-    });
-  });
+  it.each(["Escape", "Look around first"])(
+    "gives the dressed bot to the next task once after leaving with %s",
+    (exit) => {
+      openTour("new");
+      press("Show me around");
+      rideTo("Send the heavy work to the cloud.");
+      press("Send it to the cloud");
+      press("Finish");
+      toTheEnd();
+      press("Cat");
+      expect(useWhatsNewProgressStore.getState().progress.botWaits).toBe(false);
+      if (exit === "Escape") fireEvent.keyDown(window, { key: "Escape" });
+      else press(exit);
+      expect(useWhatsNewProgressStore.getState().progress).toMatchObject({
+        botWaits: true,
+        onStartPage: true,
+      });
+      giveWhatsNewBotToTask("user-1", {
+        epicId: "epic-1",
+        chatId: "chat-1",
+        hostId: "host-1",
+      });
+      expect(takeWhatsNewBotTask("epic-1", "user-1")).toMatchObject({
+        look: { mark: { kind: "mascot", shape: "cat" } },
+      });
+      expect(takeWhatsNewBotTask("epic-1", "user-1")).toBeNull();
+    },
+  );
 
   it("shows the chats somebody upgrading had open, named ones only, up to the end", () => {
     const chat = (id: string, name: string): EpicArtifactRef => ({

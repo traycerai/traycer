@@ -53,9 +53,7 @@ import { RemoteSession, type RemoteSessionEvidence } from "../session";
  * phase timer (`handshake-timeout` / `open-ack-timeout`) to fail it and redial.
  *
  * The relay sends `host_detached` right after `attach_ack` when no host leg is
- * attached, and again in reply to every data frame while that holds. Before
- * the change, the 15 s phase timer fired, reported a refusal and redialled -
- * 15 s timeout, 1-30 s backoff, repeat - for a host that was simply off. Now
+ * attached, and again in reply to every data frame while that holds. Then
  * the phase timer is cleared and the socket stays open with its scheduler
  * paused. The authority still hears of the absence at the old pace: one
  * refusal at once and another every `NOISE_HANDSHAKE_TIMEOUT_MS`
@@ -641,8 +639,6 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
     try {
       await startParked(relay, session);
 
-      // At once: refusal 1, and the relay's second host_detached (the reply
-      // to the Noise initiator) added nothing.
       expect(refusalNumbers(spies, 1)).toEqual([1]);
       const [first] = noHostRefusals(spies);
       expect(spies.reportDialHostAbsent).toHaveBeenCalledWith(
@@ -1110,9 +1106,7 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       await startParked(relay, session);
       expect(refusalNumbers(spies, 1)).toEqual([1]);
 
-      const parkedSocket = relay.sockets[0];
       session.redialIfWaiting("user-retry");
-      expect(parkedSocket?.closeCalls).toBe(0);
       expect(refusalNumbers(spies, 1)).toEqual([1]);
       expectStillOneParkedSocket(relay, spies);
 
@@ -1128,10 +1122,6 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
     }
   });
 
-  /**
-   * `close()` before a frame is enqueued: `HostTransportFailureError`, no
-   * verdict, "Remote session is closed", and it did not reach the host.
-   */
   function expectClosedBeforeSend(error: unknown): void {
     expect(error).toBeInstanceOf(HostTransportFailureError);
     expect(error).not.toBeInstanceOf(RetryableTransportError);
@@ -1257,7 +1247,6 @@ describe("RemoteSession parks on host_detached before the ready boundary", () =>
       expect(relay.sockets).toHaveLength(1);
       expect(relay.sockets[0]?.closeCalls).toBe(0);
       expect(spies.reportDialIndeterminate).not.toHaveBeenCalled();
-      // Parked, so the cadence (and only it) has been speaking.
       expect(refusalNumbers(spies, 1).slice(0, 2)).toEqual([1, 2]);
     } finally {
       session.close();

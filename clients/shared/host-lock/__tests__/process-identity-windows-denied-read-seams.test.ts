@@ -11,13 +11,6 @@ import {
   type ProcessIdentityToken,
 } from "../process-identity";
 
-// Post-fix-only coverage of the Windows denied-read fallback, through the
-// READER seams rather than the spawn boundary - `__setWindowsDeniedRead
-// CreationReaderForTest` and `__setAsyncWindowsDeniedReadCreationReaderForTest`
-// do not exist on the pre-fix bytes, so this file is deliberately kept out of
-// the red-proof swap (see the sibling `process-identity-windows-denied-
-// read.test.ts` for the red-first coverage that drives the real spawn).
-//
 // `matchLiveProcessStartIdentity` never probes liveness itself (it answers
 // only "is the live process at this pid the one `recorded` names", for a
 // caller that already knows the pid is worth asking about), so it is the sync

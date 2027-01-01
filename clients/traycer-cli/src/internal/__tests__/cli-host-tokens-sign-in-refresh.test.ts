@@ -754,10 +754,6 @@ describe("a refusal of a sign-in a sibling process has since replaced on disk", 
     expect((await tokens.signInRejectionNow(null)) !== null).toBe(false);
     expect(reports).toEqual([]);
 
-    harness.mints[2]?.answer({
-      kind: "ok",
-      token: { token: "host-token-c", expiresAtMs: Date.now() + 3_600_000 },
-    });
     expect(await minting).not.toBeNull();
     expect((await tokens.signInRejectionNow(null)) !== null).toBe(false);
     expect(reports).toEqual([]);

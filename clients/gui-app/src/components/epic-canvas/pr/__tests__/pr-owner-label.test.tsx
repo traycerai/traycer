@@ -182,7 +182,6 @@ describe("PrOwnerBadges overflow", () => {
     expect(screen.queryByTestId("pr-owner-overflow")).toBeNull();
   });
 
-  // The reported bug: a large epic wrapped this row into tens of lines.
   it("caps the inline chips and counts the rest once the set is large", () => {
     renderBadges(chatOwners(12));
 
@@ -255,8 +254,7 @@ describe("PrOwnerBadges overflow", () => {
 
 /**
  * Worktree bindings cascade on epic delete but not on chat delete, so a PR
- * keeps naming owners whose chat is gone. They used to render as bare "Removed
- * chat" text in a row of pills - no title, no tile, nothing to click.
+ * keeps naming owners whose chat is gone.
  */
 describe("PrOwnerBadges deleted owners", () => {
   it("renders nothing for an owner whose chat has been deleted", () => {
@@ -321,9 +319,7 @@ describe("PrOwnerBadges deleted owners", () => {
 });
 
 /**
- * The reported bug: a PR derived from a chat AND the sub-agents it spawned
- * listed them flat, and since a spawned agent inherits its parent's title the
- * popover read as the same chat repeated once per child.
+ * Children can inherit titles and look like duplicate chats in a flat list.
  *
  * Indent values are the sidebar's own arithmetic (`BASE_PAD_LEFT` 8 +
  * `INDENT_PX` 16 per level), asserted as literals so a change to either
@@ -396,11 +392,8 @@ describe("PrOwnerBadges overflow hierarchy", () => {
   });
 
   /**
-   * jsdom has no layout engine, so this pins the CLASS CONTRACT the scrolling
-   * depends on rather than observing a scroll. The original bug was a
-   * `ScrollArea` under a `max-h` with no definite height, whose viewport
-   * resolved to `auto` - it never scrolled and the rows painted outside the
-   * popover.
+   * jsdom cannot measure scrolling. Check classes because max-height alone
+   * can leave the viewport auto-sized and let rows spill outside the popover.
    */
   it("caps the popover against measured space and viewport, never a fixed rem", () => {
     renderBadges(chatOwners(12));
@@ -425,11 +418,8 @@ describe("PrOwnerBadges overflow hierarchy", () => {
   });
 
   /**
-   * Same jsdom caveat as the height cap above: this pins the class contract, not
-   * an observed layout. The width used to be SET (`w-[min(80vw,20rem)]`), so a
-   * two-row list painted a mostly-empty column and a deep lineage - whose indent
-   * eats the title column that IS the reason to open this list - got no more
-   * room on a display with plenty. It is now sized by content and only capped.
+   * jsdom can check only the classes. Content sizing leaves room for deep
+   * indentation without wasting space on a short list.
    */
   it("sizes the popover to its content and caps the width rather than setting it", () => {
     renderBadges(chatOwners(12));

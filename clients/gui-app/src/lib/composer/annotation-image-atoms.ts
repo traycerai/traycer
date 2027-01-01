@@ -28,11 +28,8 @@ function atomFor(
   return {
     id: uuidv4(),
     fileName,
-    // SNIFFED, not assumed. A crop is a PNG when the browser view captures
-    // it, and it is not one after a stash round trip: the stash canonicalizes
-    // a large PNG to WebP and re-points the record at those bytes. Labelling
-    // WebP bytes `image/png` was wrong in the atom, in the media type and in
-    // the data URL a preview builds from them.
+    // The stash can convert a large PNG crop to WebP. Use the stored bytes
+    // to label the atom and preview data URL correctly.
     mimeType: sniffImageMimeType(bytes) ?? "image/png",
     size: bytes.byteLength,
     b64content: bytesToBase64(bytes),

@@ -44,6 +44,8 @@ import {
   EMPTY_CHATS_SLICE,
   EMPTY_RECORD_STAND_INS,
 } from "@/stores/epics/open-epic/types";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { indexedDbFileEditRecoveryJournal } from "@/lib/workspace/file-edit-recovery-store";
 import { fileEditRuntimeRegistry } from "@/lib/workspace/file-edit-runtime-registry";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import {
@@ -154,6 +156,7 @@ function buildHandle(epicId: string, title: string): FakeHandle {
 }
 
 interface FreshRequest {
+  readonly saveFileEdits?: boolean;
   readonly requestId: string;
   readonly reviewOnly?: boolean;
 }
@@ -428,14 +431,8 @@ describe("QuitInterceptBridge", () => {
     expect(list.textContent).toContain("Beta");
   });
 
-  // F: `unsyncable` was declared on `AppLifecycleUnsyncedEditsEntry` but the
-  // parser never read it off the wire payload, so it was permanently
-  // `undefined` regardless of what main sent. Pins both directions: an
-  // explicit `false` must round-trip as `false` (not get coerced to the
-  // absent-value default), and an explicit `true` and a genuinely absent
-  // field must both come out `true` - the safe reading when durability is
-  // unknown, since main's own parser (ipc-parsers.ts) refuses a row missing
-  // it outright rather than guessing.
+  // Preserve explicit unsyncable flags. Default missing flags to true
+  // because durability is unknown. Main rejects rows missing the flag.
   it("round-trips unsyncable: true, false, and defaults an absent field to true", () => {
     const parsed = __parseQuitSnapshotForTests([
       { epicId: "eA", title: "Alpha", queueSize: 2, unsyncable: true },
@@ -868,6 +865,104 @@ describe("QuitInterceptBridge", () => {
     ]);
   });
 
+  it.each(["close", "quit", "sign out", "switch account"])(
+    "only a non-last close saves the current person's active file before replying (%s)",
+    async (action) => {
+      const fake = installAppLifecycleFake();
+      const previous = useAuthStore.getState();
+      const userId = "author";
+      previous.setSignedIn(
+        { userId, userName: "Author", email: "author@example.com" },
+        { userId, username: "Author" },
+        [],
+      );
+      vi.spyOn(indexedDbFileEditRecoveryJournal, "load").mockResolvedValue(
+        null,
+      );
+      vi.spyOn(indexedDbFileEditRecoveryJournal, "save").mockResolvedValue(
+        undefined,
+      );
+      vi.spyOn(indexedDbFileEditRecoveryJournal, "remove").mockResolvedValue(
+        undefined,
+      );
+      const writerStarted = Promise.withResolvers<void>();
+      const publish = Promise.withResolvers<void>();
+      const { runtime } = fileEditRuntimeRegistry.attach({
+        identity: {
+          userId,
+          hostId: "host",
+          workspacePath: "/repo",
+          filePath: "a",
+        },
+        surfaceId: "tile",
+        initialDisk: { content: "before", revision: "base" },
+        writer: async (request) => {
+          writerStarted.resolve();
+          await publish.promise;
+          return {
+            workspacePath: request.workspacePath,
+            filePath: request.filePath,
+            status: "saved",
+            revision: "new",
+          };
+        },
+      });
+      try {
+        await runtime.whenRecovered();
+        expect(runtime.claimOwnership("tile")).toBe(true);
+        runtime.setDraft("tile", "after");
+        if (action === "sign out") useAuthStore.getState().setSignedOut();
+        if (action === "switch account")
+          useAuthStore.getState().setSignedIn(
+            {
+              userId: "other",
+              userName: "Other",
+              email: "other@example.com",
+            },
+            { userId: "other", username: "Other" },
+            [],
+          );
+        render(<QuitInterceptBridge />);
+        const reply = Promise.withResolvers<void>();
+        fake.respondFreshUnsyncedSnapshot.mockImplementation(() => {
+          reply.resolve();
+          return Promise.resolve();
+        });
+        act(() =>
+          fake.emitFreshQuery(
+            action === "quit"
+              ? { requestId: action }
+              : { requestId: action, saveFileEdits: true },
+          ),
+        );
+        const first = await Promise.race([
+          writerStarted.promise.then(() => "writer"),
+          reply.promise.then(() => "reply"),
+        ]);
+        if (action !== "close") {
+          expect(first).toBe("reply");
+          expect(runtime.store.getState()).toMatchObject({
+            status: "dirty",
+            recoveryStatus: "persisted",
+          });
+          return;
+        }
+        expect(fake.respondFreshUnsyncedSnapshot).not.toHaveBeenCalled();
+        publish.resolve();
+        await reply.promise;
+        expect(runtime.store.getState()).toMatchObject({
+          status: "clean",
+          baselineContent: "after",
+          baselineRevision: "new",
+        });
+      } finally {
+        publish.resolve();
+        await fileEditRuntimeRegistry.teardown();
+        useAuthStore.setState(previous, true);
+      }
+    },
+  );
+
   it("defers the fresh-snapshot reply until file recovery persistence completes", async () => {
     const fake = installAppLifecycleFake();
     const recoveryStarted = Promise.withResolvers<void>();
@@ -1000,13 +1095,8 @@ describe("QuitInterceptBridge", () => {
     expect(screen.queryByTestId("quit-intercept-dialog")).toBeNull();
   });
 
-  // T-userCancelled: prior to the third quit-decision verb, Escape / the close
-  // button / an outside click were all swallowed by `onOpenChange` refusing
-  // every close - the only working control was "Quit and discard". These
-  // fixtures pin the reopened doors: each one now RESPONDS "userCancelled",
-  // not just dismisses. A path that dismisses without responding leaves main
-  // waiting forever - that is the original hang reintroduced, so these stay
-  // as separate `it`s rather than one collapsed assertion.
+  // Escape, close and outside clicks must each respond userCancelled.
+  // Dismissing the dialog alone would leave main waiting.
 
   /**
    * Builds a dirty buffer retained across a host re-point (F10): acquire a
@@ -1480,32 +1570,10 @@ describe("QuitInterceptBridge", () => {
   // NOT COVERED HERE - COVERED IN A REAL BROWSER: the third dismissal path, an
   // outside/overlay pointer-down, is asserted end to end by
   // `browser-tests/quit-intercept-cancel.spec.ts` (Playwright, real Chrome).
-  // There it responds `userCancelled`, unmounts, and the window is measurably
-  // interactive again afterwards. Read
-  // the rest of this note as "why not in jsdom", not as "untested".
-  //
-  // It could not be driven in this jsdom/vitest
-  // setup, in or out of this file. Confirmed by direct repro against a bare
-  // `radix-ui` `Dialog.Root`/`Content` (no app code at all): firing
-  // `fireEvent.pointerDown(document.body)` after flushing the real macrotask
-  // Radix's `DismissableLayer` defers its listener registration by
-  // (`await act(async () => { await new Promise(r => setTimeout(r, 0)); })`)
-  // does dispatch `dismissableLayer.pointerDownOutside` in an *isolated*
-  // scratch file, but the identical sequence against this repo's actual
-  // `<Dialog><DialogContent>` wrapper (still with zero other app code
-  // mounted) never fires it - `onOpenChange` is not called. `vi.useFakeTimers()`
-  // is not the variable: the failure reproduces with real timers throughout.
-  // This repo's own `promotable-modal-frame.test.tsx` documents the same
-  // class of gap ("a bare unguarded dialog does NOT dismiss on
-  // `fireEvent.pointerDown` in jsdom either") for a different modal, so this
-  // is a pre-existing environment limitation, not something introduced by
-  // this change. Escape and the close button both route through the exact
-  // same `onOpenChange(false)` callback this component wires up (see the
-  // `handleCancel` call site in `quit-intercept-bridge.tsx`'s `onOpenChange`),
-  // so the two fixtures above exercise all of the app-level wiring an outside
-  // click would also exercise; the part this environment cannot drive is
-  // Radix's own decision to call `onOpenChange` on that gesture - which is
-  // exactly what the browser regression named above does drive.
+  // The browser checks userCancelled, unmount and restored interactivity.
+  // In jsdom the wrapped Radix dialog misses outside pointer-down even
+  // with real timers. Escape and close exercise the same onOpenChange(false)
+  // callback here.
 
   it("re-arms quitDecisionResolvedRef/quitRequestIdRef after Cancel, so a later quit request gets a fresh decision", () => {
     const fake = installAppLifecycleFake();

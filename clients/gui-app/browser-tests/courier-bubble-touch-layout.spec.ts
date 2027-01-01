@@ -1,14 +1,19 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 import { capsuleOf, groupOf } from "./support/courier-bubble-line.ts";
 
 async function openWidths(page: Page, width: number): Promise<void> {
   await page.goto(
-    `${fixture("courier-bubble-line-room")}?scene=widths&width=${String(width)}`,
+    `${fixture("courier-bubble-line-room")}?scene=widths&width=${String(width)}&messageButtons=beside`,
   );
   await page.waitForFunction(
     () => window.__courierBubbleLineRoom?.ready === true,
   );
+  await expectFixtureMessageButtonsPosition(page, "beside");
   await expect(page.locator("[data-courier-bubble]").first()).toBeVisible();
   await nextFrames(page, 8);
 }

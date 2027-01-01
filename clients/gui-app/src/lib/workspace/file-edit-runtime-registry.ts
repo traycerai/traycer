@@ -27,6 +27,17 @@ export interface AttachFileEditRuntimeArgs {
 export class FileEditRuntimeRegistry {
   private readonly runtimes = new Map<string, FileEditRuntime>();
 
+  // A read can outlive the last surface and the runtime draining its save.
+  // Keep only the latest acknowledgement per saved file until sign-out.
+  private readonly saves = new Map<string, symbol>();
+  private initialToken = Symbol();
+
+  captureRead(identity: FileEditIdentity): () => boolean {
+    const key = fileEditIdentityKey(identity);
+    const token = this.saves.get(key) ?? this.initialToken;
+    return () => (this.saves.get(key) ?? this.initialToken) === token;
+  }
+
   constructor(
     private readonly journal: FileEditRecoveryJournal,
     private readonly options: FileEditRuntimeOptions,
@@ -46,6 +57,7 @@ export class FileEditRuntimeRegistry {
     const runtime = new FileEditRuntime(identity, initialDisk, {
       journal: this.journal,
       options: this.options,
+      onSaved: () => this.saves.set(key, Symbol()),
       onDisposable: () => {
         if (this.runtimes.get(key) === runtime && runtime.canDispose()) {
           this.runtimes.delete(key);
@@ -86,11 +98,28 @@ export class FileEditRuntimeRegistry {
     ).then(() => undefined);
   }
 
+  async flushForWindowClose(userId: string | null): Promise<void> {
+    await Promise.allSettled(
+      Array.from(this.runtimes.values(), (runtime) => {
+        const state = runtime.store.getState();
+        // A recovered draft without an editor must still wait for the person to resume.
+        return userId !== null &&
+          state.identity.userId === userId &&
+          state.ownerSurfaceId !== null &&
+          state.isDirty
+          ? runtime.flush()
+          : runtime.flushRecovery();
+      }),
+    );
+  }
+
   teardown(): Promise<void> {
     const recoveries = Array.from(this.runtimes.values(), (runtime) =>
       runtime.teardown(),
     );
     this.runtimes.clear();
+    this.saves.clear();
+    this.initialToken = Symbol();
     // `allSettled`, not `all`: every caller (sign-out/user-switch teardown,
     // the local-state wipe) either discards this promise or awaits it without
     // a `.catch`. One runtime's rejected teardown must not fail the whole

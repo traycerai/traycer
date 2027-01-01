@@ -7,13 +7,8 @@ import { hostLogPath } from "../store/paths";
 // verb and the long-running supervisor entrypoint every service definition
 // executes (launchd / systemd-user / Windows Scheduled Task).
 //
-// The command blocks for the life of the host, and it used to block SILENTLY:
-// the child's stdout is bound to the host-log descriptor and the supervisor's
-// stderr tee appends to that same file, so a person who typed
-// `traycer host start` got an unresponsive terminal with no output and no
-// indication that anything had happened. This module is the repair - it
-// announces what the invocation is doing, names the log, and says how to stop
-// and how to follow that log from another terminal.
+// The child writes stdout to the host log and the supervisor tees stderr
+// there. Announce the foreground run so the terminal doesn't look stuck.
 //
 // The child's stdio contract is deliberately UNCHANGED, and nothing here reads
 // or streams the log: see the mode doc below for why streaming it from this
@@ -30,9 +25,6 @@ import { hostLogPath } from "../store/paths";
  * - `silent` - a service manager, a script, or `--quiet`: byte-for-byte the
  *   behaviour this command has always had.
  *
- * THERE IS NO LOG-MIRRORING MODE, and that is a deliberate retreat from the
- * first version of this feature.
- *
  * Mirroring meant writing arbitrary log volume to stdout from the supervisor's
  * own event-loop thread, and there is no non-blocking way to do that. Node and
  * Bun both make `process.stdout.write` a BLOCKING syscall on a TTY; wrapping
@@ -44,10 +36,8 @@ import { hostLogPath } from "../store/paths";
  * command this feature exists to make usable, and doing it on the interactive
  * path where a person is definitely present.
  *
- * The banner keeps everything the audit actually asked for - the invocation
- * identifies itself immediately, names the log, and says how to stop - and
- * points at `traycer host logs --follow`, which streams the same file from a
- * process that is not supervising anything.
+ * Run `traycer host logs --follow` separately so a blocked log stream
+ * cannot stall the supervisor.
  */
 export type ForegroundStartMode = "banner" | "events" | "silent";
 
@@ -119,9 +109,7 @@ export const defaultForegroundConsoleDeps: ForegroundConsoleDeps = {
   logPath: hostLogPath,
   // Synchronous: these lines are written before the first long wait, they are
   // exactly the output a fast exit would otherwise lose, and each is far below
-  // a pipe buffer. they are written
-  // before the first long wait, they are the output a fast exit would
-  // otherwise lose, and each is far below a pipe buffer.
+  // a pipe buffer.
   writeText: (text) => writeStdoutSync(Buffer.from(text, "utf8")),
   now: () => new Date().toISOString(),
 };
@@ -179,8 +167,7 @@ export function openForegroundConsole(
 
   // Printed BEFORE the first long wait - before target resolution, the
   // incumbent probe, and the spawn - because the whole defect is a terminal
-  // that looks hung. Everything below it is streamed log content, so the
-  // banner is the last line this CLI writes in its own voice.
+  // that looks hung.
   deps.writeText(
     [
       `Running the Traycer host in the foreground (environment=${options.environment}).`,

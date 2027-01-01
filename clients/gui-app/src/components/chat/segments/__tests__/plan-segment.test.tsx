@@ -109,12 +109,10 @@ describe("PlanSegment", () => {
     renderPlan(planSegment({ fullContentRef: null }));
 
     const card = screen.getByTestId("plan-segment");
-    // The header shows the plan title plus a decorative harness icon; the card
-    // refactor dropped the harness name text and the generic "Plan" kind label.
+    // The header pairs the plan title with a decorative harness icon.
     expect(within(card).getByText("Renderer plan")).toBeTruthy();
     expect(within(card).getByText("Wire plan card UI")).toBeTruthy();
-    // Expand and Implement are grouped together as the card's actions (the
-    // Expand button now sits alongside Implement, not as a separate affordance).
+    // Expand and Implement share the card's action group.
     expect(
       within(card).getByRole("button", { name: "Expand plan" }),
     ).toBeTruthy();
@@ -354,8 +352,7 @@ describe("PlanSegment", () => {
     );
 
     const card = screen.getByTestId("plan-segment");
-    // The superseded state is conveyed by the status badge alone; the card
-    // refactor dropped the "Superseded by <planId>" detail line.
+    // The badge alone marks a superseded plan.
     expect(within(card).getByText("Superseded")).toBeTruthy();
     // Compact: a terminal (superseded) plan exposes no actions - neither
     // Implement nor Expand (card actions are only shown while drafting/ready).

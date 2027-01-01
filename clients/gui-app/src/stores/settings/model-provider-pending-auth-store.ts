@@ -1,24 +1,12 @@
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
+import { dismissBlockedLink } from "@/lib/links/blocked-link-toast";
 
 /**
- * Navigate-safe pending OAuth state for the Model Providers tab, mirroring
- * `mcp-pending-auth-store.ts`.
- *
- * The key carries `hostId` even though the HOST's own registry keys attempts by
- * `(providerId, modelProviderId)` alone. The two are keying different things:
- * the host keys within one host, while this store is a single client-side map
- * spanning every host Settings can be pointed at. Without `hostId`, starting a
- * sign-in for the same provider on host B would overwrite host A's record, and
- * A's panel would then resume against an `attemptId` that names nothing on A -
- * the same "a visible host name must match the client behind it" rule the rest
- * of Settings is built on.
- *
- * `attemptId` is the field this store has that the MCP one does not, and it is
- * the whole reason the entry is worth keeping: attempts are single-flight per
- * key and a newer one SUPERSEDES the pending one, so a resumed panel that
- * polled by key alone would be handed the newer attempt's status under the
- * impression it was its own.
+ * Pending OAuth attempts survive navigation. Include hostId because this
+ * map spans hosts with independent per-provider attempt registries.
+ * A new attempt supersedes the old one for a key, so resume by attemptId
+ * to avoid polling the replacement.
  *
  * No secret is ever stored here. `authorizationUrl` and `instructions` are what
  * the provider itself put on screen.
@@ -47,14 +35,8 @@ interface ModelProviderPendingAuthStore {
   readonly entries: Readonly<Record<string, ModelProviderPendingAuthEntry>>;
   readonly upsert: (entry: ModelProviderPendingAuthEntry) => void;
   /**
-   * Drops the record for `key` ONLY if it still belongs to `attemptId`.
-   *
-   * The guard is load-bearing, not defensive dressing. Every teardown path
-   * (cancel, expiry, a late completion) resolves asynchronously, and by the
-   * time one lands the user may already have started a NEWER attempt for the
-   * same row - which legitimately overwrote this slot. An unconditional delete
-   * would then discard the live attempt's only resume record, leaving a host
-   * attempt holding a server lease that no surface can reach.
+   * Match attemptId so a late cancel, expiry or completion cannot discard
+   * a newer attempt’s only resume record and strand its server lease.
    */
   readonly remove: (
     key: ModelProviderPendingAuthKey,
@@ -70,17 +52,23 @@ export const useModelProviderPendingAuthStore =
     entries: {},
     upsert: (entry) => {
       const id = keyString(entry.key);
+      const replaced = Object.hasOwn(get().entries, id)
+        ? get().entries[id].authorizationUrl
+        : null;
+      // A replaced sign-in takes its blocked-tab offer along.
+      if (replaced !== null && replaced !== entry.authorizationUrl) {
+        dismissBlockedLink(replaced);
+      }
       set((state) => ({ entries: { ...state.entries, [id]: entry } }));
     },
     remove: (key, attemptId) => {
       const id = keyString(key);
+      const existing = Object.hasOwn(get().entries, id)
+        ? get().entries[id]
+        : null;
+      if (existing === null || existing.attemptId !== attemptId) return;
+      dismissBlockedLink(existing.authorizationUrl);
       set((state) => {
-        const existing = Object.hasOwn(state.entries, id)
-          ? state.entries[id]
-          : null;
-        if (existing === null || existing.attemptId !== attemptId) {
-          return state;
-        }
         const next = { ...state.entries };
         delete next[id];
         return { entries: next };
@@ -99,17 +87,8 @@ export function modelProviderPendingAuthKeyString(
  * The attempt the tab AUTO-ADOPTS on mount: the most recently started of one
  * host+provider's live attempts.
  *
- * Two different upstream providers on the same host can each hold a live
- * attempt (the host's single-flight rule is per `(providerId,
- * modelProviderId)`), so this has to pick one, and newest wins - it is the flow
- * the user was most recently in, and it is deterministic where "first row in
- * the map" was an accident of insertion order.
- *
- * This answers "which row should re-open by itself", NOT "does the row the user
- * just clicked have an attempt". That second question is
- * {@link getModelProviderPendingAuth}, and conflating them is what left the
- * older of two live attempts unreachable: it existed in the store, but the only
- * lookup was one that could never name it.
+ * Attempts can coexist for different modelProviderIds. For a row opened
+ * explicitly, use {@link getModelProviderPendingAuth} instead.
  */
 export function findModelProviderPendingAuth(
   entries: Readonly<Record<string, ModelProviderPendingAuthEntry>>,
@@ -129,11 +108,8 @@ export function findModelProviderPendingAuth(
 /**
  * The attempt belonging to ONE row, by its full key.
  *
- * Separate from {@link findModelProviderPendingAuth} on purpose. The tab uses
- * that one to decide which row re-opens by itself and this one for whichever
- * row the user actually opened - so an older live attempt stays resumable
- * instead of being restart-only just because a newer attempt for a different
- * provider exists.
+ * An explicitly opened row must still resume an older attempt even if
+ * {@link findModelProviderPendingAuth} picks a newer one on mount.
  */
 export function getModelProviderPendingAuth(
   entries: Readonly<Record<string, ModelProviderPendingAuthEntry>>,

@@ -8,12 +8,11 @@ import { fixture, nextFrames, wheelsDelivered } from "./support/fixtures.ts";
 // or "Waiting on workers") at the left and the chips at the right end of
 // the same row: the workers chip first, then the dock's (file changes,
 // background tasks, the Todo). The line truncates where the tile is too narrow,
-// and the chips stay on its row. The row has no band of its own: its container paints no
-// background and takes no pointer, so the transcript behind it shows and
-// scrolls by wheel wherever there is no chip, and each chip stays opaque.
-// Outside the bots view (Detailed view) the chips keep a row of their own, at
-// the left, and the dock keeps its band: it paints its own ground and takes
-// the pointer across it.
+// and the chips stay on its row. The working line and pill are opaque.
+// A wheel over the status scrolls the transcript, but pressing there must
+// not activate a control underneath. Empty space passes pointer input
+// through. In a non-bot chat in Detailed view the pill stays on the right,
+// and even the empty part of the dock's opaque band takes pointer input.
 //
 // The fixture is the real `ChatLowerInteractionSurfaces` in the positioning
 // layer a chat tile puts it in, over a scrolled transcript of filler text.
@@ -1016,6 +1015,7 @@ for (const width of [1280, 390] as const) {
         chips: "none",
         view: "detailed",
         agents: 0,
+        preset: "detailed",
         queue: true,
       });
 
@@ -1128,6 +1128,7 @@ for (const viewport of [
         chips: "none",
         view: "detailed",
         agents: 0,
+        preset: "detailed",
         queue: true,
       });
 
@@ -1183,6 +1184,7 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       restored: true,
       reconnecting: true,
@@ -1207,6 +1209,7 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       reconnecting: true,
     });
@@ -1228,6 +1231,7 @@ test.describe("a notice inside the composer above the box", () => {
       chips: "none",
       view: "detailed",
       agents: 0,
+      preset: "detailed",
       queue: true,
       reconnecting: false,
     });

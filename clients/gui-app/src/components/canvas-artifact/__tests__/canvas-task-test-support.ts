@@ -29,7 +29,6 @@ export const canvasTask = {
     canvasTask.registry = null;
     canvasTask.serve(null);
   },
-  /** Someone deletes the canvas, and the task's list of artifacts says so. */
   deleteCanvas(): void {
     delete canvasTask.artifacts.canvas;
     canvasTask.deletedArtifacts = { canvas: {} };
@@ -61,6 +60,9 @@ const handle = {
 export const canvasTaskRegistry = {
   getOpenEpicRegistry: () => ({
     peek: () => handle,
+    nextByteEvictionGraceDeadlineMs: () =>
+      canvasTask.registry?.nextByteEvictionGraceDeadlineMs() ?? null,
+    liveHandles: () => canvasTask.registry?.liveHandles() ?? [],
     subscribe: (listener: () => void) => {
       follow.add(listener);
       const unsubscribe = canvasTask.registry?.subscribe(listener);

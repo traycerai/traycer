@@ -1,3 +1,7 @@
+import {
+  environmentSectionShown,
+  type EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronRight, Search, X } from "lucide-react";
 import {
@@ -26,6 +30,7 @@ import { useSettingsAvailabilityContext } from "@/hooks/settings/use-settings-av
 const RESULTS_SELECTOR = "[data-settings-search-results]";
 
 export interface SettingsSearchProps {
+  readonly environmentPick: EnvironmentPick;
   readonly canReviewMessages?: boolean;
   readonly connectorEntries?: readonly SettingsSearchEntry[] | null;
   readonly query: string;
@@ -33,28 +38,18 @@ export interface SettingsSearchProps {
 }
 
 /**
- * The search field at the top of the settings rail, and the results it
- * produces.
- *
- * Field and results are ONE component because they share a keyboard: the input
- * keeps focus the whole time — so a wrong first guess can be refined without
- * clicking back — which means the arrow keys that move the highlight arrive as
- * `keydown` on the input, not on the list. Splitting them would have put the
- * highlight index in one component and the events that move it in another.
- *
- * The query itself belongs to the caller, because the caller has to hide its
- * section list while a search is running and cannot ask a child for that.
+ * Keep the highlight with the input that receives arrow keys so typing can
+ * refine the query without refocusing. The caller owns the query to hide the
+ * section list during search.
  */
 export function SettingsSearch(props: SettingsSearchProps): ReactNode {
   const { query, onQueryChange } = props;
-  // The highlight, not a selection: nothing is chosen until Enter or a click.
-  // Reset to the top on every query change, because result 3 of the previous
-  // query has nothing to do with result 3 of this one.
+  // Highlighting does not pick a result. Enter or a click does.
+  // Reset on edits because a new result list can reorder the options.
   const [highlighted, setHighlighted] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  // The input owns focus the whole time, so the highlighted option is exposed
-  // to assistive tech through `aria-activedescendant` — which needs the list
-  // and every option to have an id the input can point at.
+  // While focus stays on the input, `aria-activedescendant` names the
+  // highlighted option by id.
   const listboxId = useId();
   // The shell decides which entries exist at all — a row this build never
   // draws must not be offered. The same context the panels gate their rows on.
@@ -65,17 +60,21 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
       searchSettings(query, {
         ...availability,
         connectorEntries: props.connectorEntries,
-      }).filter(
-        (result) =>
-          result.entry.section !== "message-review" ||
-          props.canReviewMessages === true,
-      ),
-    [query, availability, props.canReviewMessages, props.connectorEntries],
+        sectionShown: (section) =>
+          section === "members"
+            ? environmentSectionShown(props.environmentPick, section)
+            : section !== "message-review" || props.canReviewMessages === true,
+      }),
+    [
+      query,
+      availability,
+      props.environmentPick,
+      props.canReviewMessages,
+      props.connectorEntries,
+    ],
   );
   const active = isSettingsSearchActive(query);
-  // Clamped rather than stored-and-corrected: `results` shrinks as the user
-  // types, and a highlight index kept in state would spend a render pointing
-  // past the end of the list.
+  // Clamp during render so a shrinking list never points past its end.
   const activeIndex =
     results.length === 0 ? -1 : Math.min(highlighted, results.length - 1);
 
@@ -85,14 +84,8 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
       source: "direct_ui",
       section: entry.section,
     });
-    // Asked for page results too (`anchor: null` scrolls the pane to its top):
-    // when the section is already on screen, the navigation moves nothing.
-    //
-    // The surface-agnostic navigator, not the router: this component is
-    // rendered by the sidebar in BOTH surfaces, and the modal one has no route
-    // of its own to move. It swaps the section in place under the overlay and
-    // focuses the settings tab at that section otherwise — the same path the
-    // leader-digit shortcuts take.
+    // Use the shared navigator because the modal has no route. Even the current
+    // page needs a reveal request to scroll to the top on a null anchor.
     if (entry.region === null)
       navigateToSettingsAnchor(entry.section, entry.anchor);
     else navigateToLayoutRegion(entry.region);
@@ -105,25 +98,18 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
         results.length) %
       results.length;
     setHighlighted(next);
-    // Queried from the document rather than held as a ref: only one settings
-    // rail is ever mounted, so the list is unique, and passing a ref down into
-    // the list component reads to `react-hooks/refs` as a render-time ref
-    // access. The row may not exist yet on the frame a key repeat produces —
-    // `?.` is the whole handling that needs, since the next keypress re-runs
-    // this and the highlight itself is already correct in state.
+    // Only one rail is mounted. Passing a ref to the list triggers a
+    // render-time react-hooks/refs diagnostic. A repeat can outrun mount,
+    // so keep the highlight and skip scrolling a missing row.
     document
       .querySelector(`${RESULTS_SELECTOR} [data-result-index="${next}"]`)
       ?.scrollIntoView({ block: "nearest" });
   };
 
   return (
-    // A flex child of the rail's scrolling column must not give way to the
-    // section list below it: the section blocks keep `min-height: auto`, so a
-    // shrinkable box here is the only thing that collapses once the list is
-    // taller than the aside, and its `h-8` input then paints over the first
-    // group header. `min-h-0` belongs only to the branch that scrolls - while
-    // results are up they replace the section list, and letting this box
-    // shrink is what keeps the input pinned above them.
+    // Prevent the section list from squeezing the search field over the first
+    // heading. Only the results branch should shrink to let results scroll
+    // under the pinned input.
     <div
       className={cn(
         "mb-3 flex flex-col gap-2",
@@ -156,21 +142,14 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
               return;
             }
             if (event.key === "Enter") {
-              // Guarded on the INDEX, not on the row: `activeIndex` is already
-              // clamped into range whenever there is a range at all, and -1 is
-              // its own statement that there is nothing to open.
               if (activeIndex < 0) return;
               event.preventDefault();
               select(results[activeIndex]);
               return;
             }
             if (event.key === "Escape" && active) {
-              // Clearing a search is not closing the window it runs in. In the
-              // modal, the dialog's capture-phase Escape listener fires before
-              // this and has already cleared the query (see the settings
-              // overlay's `consumeEscape`); this handler is what clears it in
-              // the tab surface, and it keeps the key from reaching anything
-              // above the rail.
+              // The modal handles Escape during capture. In the tab, clear the
+              // search and keep Escape inside the rail.
               event.preventDefault();
               event.stopPropagation();
               onQueryChange("");
@@ -196,12 +175,8 @@ export function SettingsSearch(props: SettingsSearchProps): ReactNode {
               type="button"
               size="icon-xs"
               aria-label="Clear settings search"
-              // Clearing unmounts this button, so if it held focus, focus
-              // would fall to the document and the next keystroke would
-              // search nothing. Two routes reach it: a pointer press, which
-              // never takes focus from the input, and a keyboard activation
-              // (Tab, then Enter or Space), which already has it — so the
-              // click hands focus back to the input explicitly as well.
+              // Clearing unmounts this button. Prevent mouse focus transfer and
+              // restore input focus after keyboard activation.
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 onQueryChange("");
@@ -317,14 +292,8 @@ function SettingsSearchResultRow(props: {
 }
 
 /**
- * "Application › Appearance › Text and size" — the scope, the page, and
- * the group inside it.
- *
- * The scope is not decoration: two pages are both called "Diagnostics" and two
- * are both called "Notifications", and the ONLY thing that distinguishes them
- * is which of Application and Host they belong to — exactly as the rail's
- * group headings do it. Dropping the scope would leave a user choosing between
- * two identical rows.
+ * Include the scope to distinguish matching names across sections, such as
+ * the Application Diagnostics page and the Diagnostics tab under Hosts.
  */
 function Breadcrumb(props: {
   readonly result: SettingsSearchResult;
@@ -347,7 +316,6 @@ function Breadcrumb(props: {
   );
 }
 
-/** The id `aria-activedescendant` names for the option at `index`. */
 function settingsSearchOptionId(listboxId: string, index: number): string {
   return `${listboxId}-option-${index}`;
 }

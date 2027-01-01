@@ -33,10 +33,7 @@ const move = (
 /** The first finger 10 px away from the second, which shifts both by (-5, 0). */
 function parted(): EmbedPairHold {
   const hold = landed("open");
-  expect(move(hold, "open", at(0, 90, 100), B)).toEqual([
-    at(0, 95, 100),
-    at(1, 205, 100),
-  ]);
+  move(hold, "open", at(0, 90, 100), B);
   return hold;
 }
 

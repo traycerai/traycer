@@ -61,7 +61,6 @@ export interface FocusedCheckedTurn {
   readonly blocksById: ReadonlyMap<string, OpenContentBlock>;
   /** The steered user records given, by message id. */
   readonly steeredUsers: ReadonlyMap<string, UserRecord>;
-  /** The events given that decorate the turn. */
   readonly events: readonly OpenChatEvent[];
   /**
    * A message from outside started the turn or was steered into it, so its

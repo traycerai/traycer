@@ -10,10 +10,7 @@ import type { CredentialsMutationStore } from "@traycer/protocol/config/credenti
  * each copy is a place that stops compiling, separately, the next time the
  * interface grows a method. Overrides are spread last, so a suite names only
  * the behaviour it is actually asserting.
- *
- * Lives outside a `*.test.ts` name on purpose: the workspace's vitest
- * `include` is `src/**‍/__tests__/**‍/*.test.ts`, so this file is importable
- * from tests without being collected as one.
+ * Keep this helper outside the *.test.ts discovery pattern.
  */
 export function fakeCredentialsMutationStore(
   overrides: Partial<CredentialsMutationStore>,

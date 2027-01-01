@@ -14,10 +14,8 @@ export function desktopStamp(target: "production" | "staging") {
     hostDiscoveryTag: staging
       ? "released-host-versions-staging"
       : "released-host-versions",
-    // The third fabrication in this fixture, and the one that mattered most:
-    // `TRAYCER_RELEASE_TOKEN` is a variable that exists nowhere. Production
-    // reaches a PUBLIC repository anonymously, so the generator emits `null`
-    // with two empty arrays - the shape that, until now, no test presented.
+    // Production reads a public repo anonymously, with no credential sources
+    // or authorized origins.
     credentialEnvironmentVariable: staging
       ? "TRAYCER_STAGING_RELEASE_TOKEN"
       : null,
@@ -30,19 +28,12 @@ export function desktopStamp(target: "production" | "staging") {
     appId: staging ? "ai.traycer.desktop.staging" : "ai.traycer.desktop",
     productName: staging ? "Traycer Staging" : "Traycer",
     protocolScheme: staging ? "traycer-staging" : "traycer",
-    // NOT `target`: the production line's channel is `stable`, and only
-    // staging's channel happens to share its target's name. Spelling it
-    // `production` here fabricated a stamp the generator has never emitted,
-    // which is exactly what `readClientTargetStamp`'s channel check refuses.
+    // readClientTargetStamp expects `stable` for production.
     releaseChannel: staging ? "staging" : "stable",
     mac: {
       bundleName: staging ? "Traycer Staging" : "Traycer",
-      // Same fabrication the `releaseChannel` note above describes, twice more:
-      // `ai.traycer.<target>.host` interpolates the TARGET NAME into an id the
-      // descriptor derives from the app id, so it matched neither row. The real
-      // values are `ai.traycer.desktop[.staging].host` and, for the agent,
-      // `<serviceLabelId>.agent` - which is what the CLI registers and what
-      // SMAppService resolves the in-bundle plist by.
+      // The helper ID derives from appId. SMAppService looks up the plist
+      // by the CLI’s `<serviceLabelId>.agent` label.
       helperBundleId: staging
         ? "ai.traycer.desktop.staging.host"
         : "ai.traycer.desktop.host",

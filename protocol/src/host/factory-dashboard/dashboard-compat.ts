@@ -15,11 +15,9 @@ import {
   type FactoryWidgetV2,
 } from "@traycer/protocol/host/factory-dashboard/widgets-v2";
 
-/**
- * A `@1` dashboard is the Work tab alone (decision 2 of the plan). Its
- * inherited list stays `DEFAULT_FACTORY_DASHBOARD_WIDGETS` and its overrides
- * are the Work tab's, so a released app reads what it read before tabs.
- */
+// A `@1` dashboard is the Work tab alone. Its inherited list stays
+// `DEFAULT_FACTORY_DASHBOARD_WIDGETS` and its overrides are the Work tab's,
+// so a released app reads what it read before tabs.
 
 /**
  * A `@1` widget as a Work tab holds it. Usage widgets are left out: since

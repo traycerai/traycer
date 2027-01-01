@@ -83,7 +83,7 @@ function answer(rows: ReadonlyArray<CloudIndicatorRow>): void {
   const projection = selectCloudNotificationIndicatorProjection(
     Object.fromEntries(rows.map((row) => [row.entryId, row])),
     [EPIC_ID],
-    ["w-a", "w-b", "w-thread", "w-local"],
+    ["w-a", "w-b", "w-thread", "w-local", "child", "archived-parent"],
   );
   act(() => {
     indicators.setState(
@@ -131,6 +131,15 @@ function seed(): void {
       chatKind: "agent",
       parentId: BOT,
       hostId: HOST_A,
+    }),
+    chatProjection("archived-parent", {
+      chatKind: "agent",
+      parentId: BOT,
+      archivedAt: 1,
+    }),
+    chatProjection("child", {
+      chatKind: "agent",
+      parentId: "archived-parent",
     }),
   ]);
 }
@@ -225,6 +234,17 @@ describe("a bot's worker lists", () => {
     renderLists(BOT, true);
 
     expect(failed().split(",").sort()).toEqual(["w-a", "w-b"]);
+  });
+
+  it("lists a descendant failure under an archived starter but excludes a failure on an archived worker", () => {
+    answer([
+      failedTurn("child", HOST_A),
+      failedTurn("archived-parent", HOST_A),
+    ]);
+
+    renderLists(BOT, true);
+
+    expect(failed()).toBe("child");
   });
 
   it("count a failure this app had on a worker's chat", () => {

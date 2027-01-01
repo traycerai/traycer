@@ -28,12 +28,8 @@ import { admitsLocalPlane, useAuthStore } from "@/stores/auth/auth-store";
  * `AuthLandingPage` left to carry the message for them. Without this arm the
  * expiry is announced NOWHERE and the user silently stops syncing.
  *
- * That coupling is load-bearing, not incidental: the decision to hold the
- * local plane through a credential-scoped rejection (see the `AuthStatus`
- * definition in `stores/auth/auth-store.ts`) was taken ON THE CONDITION that
- * the user is told. Narrowing this bridge back to `signed-out` alone does not
- * merely lose a toast - it invalidates that ruling. Change the two together
- * or not at all.
+ * Holding local access after a rejected refresh requires this notification.
+ * Keep the bridge in sync with the AuthStatus policy in auth-store.ts.
  *
  * `signing-in` is excluded because an attempt in flight is about to replace
  * this state either way.
@@ -56,8 +52,6 @@ export function AuthSessionExpiredToastBridge(): null {
     }
     if (lastError === AUTH_ERROR_SESSION_EXPIRED) {
       authSessionExpiredToast.error("Session expired - sign in again.");
-      // Transient: the toast has delivered it, so clear the durable signal
-      // before an inline surface renders stale copy.
       auth.clearLastError();
       return;
     }

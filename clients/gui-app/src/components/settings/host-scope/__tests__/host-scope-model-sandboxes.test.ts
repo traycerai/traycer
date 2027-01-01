@@ -444,18 +444,6 @@ describe("sleeping sandbox picks", () => {
     expect(isHostOptionSelectable(host, "pin", available)).toBe(false);
   });
 
-  it("lists the Automations pod in no host list and offers it to no picker", () => {
-    const pod = sandboxOption({
-      state: "awake",
-      frozen: false,
-      connectable: true,
-      kind: "automation",
-    });
-    expect(hostOptionPickerGroup(pod, false)).toBe("hidden");
-    expect(hostOptionPickerGroup(pod, true)).toBe("hidden");
-    expect(pickableHostOptions([pod], null)).toEqual([]);
-  });
-
   it("hides the Automations pod from every picker and the host list", () => {
     for (const state of ["awake", "released"] as const) {
       const pod = sandboxOption({
@@ -466,6 +454,7 @@ describe("sleeping sandbox picks", () => {
       });
       expect(hostOptionPickerGroup(pod, false)).toBe("hidden");
       expect(hostOptionPickerGroup(pod, true)).toBe("hidden");
+      expect(pickableHostOptions([pod], null)).toEqual([]);
       expect(groupHostOptions([pod], false, null).sandboxes).toEqual([]);
       expect(groupHostOptions([pod], true, null).sandboxes).toEqual([]);
     }

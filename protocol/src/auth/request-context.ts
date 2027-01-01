@@ -159,10 +159,6 @@ export interface RequestContext {
    * because what a token IS and what it may BUY change independently, in both
    * directions. Each host-side boundary passes the parsed value here.
    *
-   * A peer that sends no field at all is authorized, which is the same rule as
-   * the paragraph above and not a separate compatibility hack: absence is how
-   * a peer with no verdict to state says so.
-   *
    * `host-background` contexts are always `true`. They are the host acting on
    * its own credential rather than for a caller, which is a separate authority
    * that no GUI session's verdict speaks for.
@@ -336,12 +332,8 @@ class RequestContextImpl implements RequestContext {
     this.origin = options.origin;
     this.connectionId = options.connectionId;
     this.operationId = options.operationId;
-    // A caller that says nothing gets `true`, which is the compatible answer
-    // and not a lax one: every peer that predates the verdict has no
-    // `unverified` state to be in, so it is always authorized in fact. The
-    // fail-closed half of the rule lives one level up, at the peer boundaries
-    // that parse an `open` frame: a peer that states a verdict is held to it,
-    // and the default here answers only for the peers that state none.
+    // Open-frame parsers validate supplied verdicts at the peer boundary.
+    // Older peers without a verdict have no unverified state.
     this.cloudAuthorizedState = options.cloudAuthorized ?? true;
     this.credentials = new CredentialLeaseImpl(
       options.identity,
@@ -442,18 +434,8 @@ export function buildBearerHeadersFromContext(
     );
     throw error;
   }
-  // The verdict gate, and it belongs HERE rather than at the call sites for the
-  // same reason the abort check does: this is the single choke point every
-  // outbound cloud call passes through, so a subsystem cannot spend by
-  // forgetting to ask. That matters most for the callers no UI gate can reach -
-  // background timers, detached promises, outbox drains - which hold a context
-  // captured long before the verdict was withdrawn and would otherwise keep
-  // minting headers from it.
-  //
-  // Ahead of the token read on purpose. An unauthorized context usually still
-  // HOLDS a perfectly well-formed bearer; that is what `unverified` is. Reading
-  // it first would produce a valid header and leave the decision to whoever
-  // happened to look at the verdict afterwards.
+  // Timers and detached work can outlive authorization while retaining a
+  // valid bearer. Check the current verdict here before reading the token.
   if (!ctx.cloudAuthorized) {
     throw new Err(
       `${options.operationLabel}: request context holds no cloud verdict`,

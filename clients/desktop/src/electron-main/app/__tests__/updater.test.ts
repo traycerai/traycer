@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../../scripts/test-home";
 import { execFile } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -42,14 +43,8 @@ class FakeAutoUpdater extends EventEmitter {
   readonly quitAndInstall = vi.fn(
     (_isSilent: boolean, _isForceRunAfter: boolean): void => undefined,
   );
-  // macOS only: whether this fake auto-completes native preparation right
-  // after its own `update-downloaded` fires (see `emit` override below). Every
-  // pre-existing test emits the wrapper event expecting immediate readiness,
-  // which is only true once native preparation has also finished - so the
-  // default here reproduces that common (native succeeds right away) case
-  // without touching every call site. A regression test that needs to observe
-  // the gap between wrapper staging and native completion sets this to
-  // `false` and drives `nativeAutoUpdater` itself.
+  // macOS readiness requires native preparation after the wrapper event.
+  // Set false to drive nativeAutoUpdater separately and test the gap.
   autoForwardNativeSuccess = true;
 
   constructor(readonly nativeAutoUpdater: FakeNativeAutoUpdater) {
@@ -790,19 +785,58 @@ describe("desktop app updater", () => {
     });
   });
 
-  it("shows a generic message for an unrecognized update error", async () => {
-    const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
-    autoUpdater.checkForUpdates.mockRejectedValue(
-      new Error("Unexpected updater failure"),
-    );
-    await updater.installAutoUpdater(true, makeDeps(true));
+  it.each([
+    ["darwin", new Error("Unexpected updater failure")],
+    [
+      "darwin",
+      new Error(
+        "ENOENT: no such file or directory, open '/Volumes/-60006/Traycer.app/Contents/Resources/config.json'",
+      ),
+    ],
+    [
+      "darwin",
+      new Error(
+        "ENOENT: no such file or directory, open '/Users/Shared/更新-60007.zip'",
+      ),
+    ],
+    ["darwin", new Error("Invalid byte range bytes=-60006")],
+    ["darwin", new Error("Invalid version 2.0.3--60005")],
+    [
+      "darwin",
+      Object.assign(new Error("Internal error"), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60008,
+      }),
+    ],
+    [
+      "darwin",
+      Object.assign(new Error("Unexpected status"), {
+        domain: "NSOSStatusErrorDomain",
+        code: "-60006",
+      }),
+    ],
+    [
+      "win32",
+      Object.assign(new Error("Unexpected status"), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60006,
+      }),
+    ],
+  ] as const)(
+    "keeps unrelated errors generic on %s: %s",
+    async (platform, error) => {
+      setPlatform(platform);
+      const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
+      autoUpdater.checkForUpdates.mockRejectedValue(error);
+      await updater.installAutoUpdater(true, makeDeps(true));
 
-    await updater.checkForUpdatesNow(false, "manual");
+      await updater.checkForUpdatesNow(false, "manual");
 
-    expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
-      "Traycer ran into a problem while updating. Please try again in a little while.",
-    );
-  });
+      expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
+        "Traycer ran into a problem while updating. Please try again in a little while.",
+      );
+    },
+  );
 
   // On Windows a completed, sha512-verified download is thrown away whenever
   // electron-updater's Authenticode check REJECTS - which its PowerShell call
@@ -2268,7 +2302,7 @@ describe("Linux deb/rpm silent-install gating", () => {
         "XDG_CONFIG_HOME",
         type === "deb" ? "/tmp/custom config" : undefined,
       );
-      vi.stubEnv("HOME", "/tmp/custom home");
+      stubHome("/tmp/custom home", vi);
       const { updater, autoUpdater, app, execFileSync, spawn, file } =
         await readyPackage(type, true);
       updater.installDownloadedUpdate();
@@ -3670,11 +3704,8 @@ describe("staging updater release authentication and channel", () => {
   // downloader and never passes through `fetchStagingGitHubRelease`, so a
   // masked 404 surfacing from `downloadUpdate()` cannot resolve its own
   // ambiguity the way discovery does - `handleUpdaterError` routes it through
-  // the same repository-visibility probe instead. Driven through the
-  // `autoUpdater.emit("error", …)` event (not a rejected `downloadUpdate()`
-  // promise) so `handleUpdaterError` runs exactly once per attempt, the same
-  // shape the pre-existing "emits an error instead of staying stuck when a
-  // download fails" test above uses.
+  // the same repository-visibility probe instead. Emit the error event so
+  // handleUpdaterError runs just once per attempt.
   it("treats a masked download-time 404 as an authentication failure when the repository is invisible, and discards the lease", async () => {
     process.env.TRAYCER_STAGING_RELEASE_TOKEN = "first-token";
     const { autoUpdater, updater, logger } = await loadStagingUpdater();
@@ -4445,6 +4476,62 @@ describe("macOS native update preparation", () => {
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
   });
 
+  it("keeps the same native code in a different domain generic", async () => {
+    const { autoUpdater, nativeAutoUpdater, updater } =
+      await loadUpdater(NOT_LINUX_GUIDANCE);
+    await stageMacDownload(updater, autoUpdater);
+
+    nativeAutoUpdater.emit(
+      "error",
+      Object.assign(new Error("Erreur inconnue"), {
+        domain: "NSCocoaErrorDomain",
+        code: -60006,
+      }),
+    );
+
+    expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
+      "Traycer ran into a problem while updating. Please try again in a little while.",
+    );
+  });
+
+  it("explains administrator permission when macOS denies authorization", async () => {
+    const { autoUpdater, nativeAutoUpdater, updater } =
+      await loadUpdater(NOT_LINUX_GUIDANCE);
+    await stageMacDownload(updater, autoUpdater);
+
+    nativeAutoUpdater.emit(
+      "error",
+      Object.assign(new Error("Impossible de terminer l’opération."), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60005,
+      }),
+    );
+
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "error",
+      errorMessage:
+        "This update needs administrator permission. Choose Traycer → Check for Updates and enter the administrator password if asked.",
+    });
+  });
+
+  it("directs the user to an administrator when macOS cannot prompt", async () => {
+    const { autoUpdater, nativeAutoUpdater, updater } =
+      await loadUpdater(NOT_LINUX_GUIDANCE);
+    await stageMacDownload(updater, autoUpdater);
+
+    nativeAutoUpdater.emit(
+      "error",
+      Object.assign(new Error("Interacción no permitida."), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60007,
+      }),
+    );
+
+    expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
+      "macOS couldn't ask for permission to update Traycer. Ask an administrator to install the update.",
+    );
+  });
+
   it("treats a native preparation failure as a download failure and clears the stage so install can't hang", async () => {
     const { autoUpdater, nativeAutoUpdater, updater } =
       await loadUpdater(NOT_LINUX_GUIDANCE);
@@ -4498,21 +4585,28 @@ describe("macOS native update preparation", () => {
     expect(autoUpdater.quitAndInstall).not.toHaveBeenCalled();
   });
 
-  it("lets a retried download reach ready after an earlier native preparation failure", async () => {
+  it("allows a manual retry after cancelling the macOS password prompt", async () => {
     const { autoUpdater, nativeAutoUpdater, updater } =
       await loadUpdater(NOT_LINUX_GUIDANCE);
     await stageMacDownload(updater, autoUpdater);
     nativeAutoUpdater.emit(
       "error",
-      new Error("sha512 checksum mismatch, expected abc got def"),
+      Object.assign(new Error("Åtgärden kunde inte slutföras."), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60006,
+      }),
     );
-    expect(updater.getAppUpdateSnapshot().status).toBe("error");
+    expect(updater.getAppUpdateSnapshot()).toMatchObject({
+      status: "error",
+      errorMessage:
+        "This update needs administrator permission. Choose Traycer → Check for Updates and enter the administrator password if asked.",
+    });
 
-    // Retry: a fresh check resurfaces the same candidate, and this time
-    // native preparation succeeds.
-    await updater.checkForUpdatesNow(false, "automatic");
+    await updater.checkForUpdatesNow(false, "manual");
     expect(updater.getAppUpdateSnapshot().status).toBe("available");
+    autoUpdater.downloadUpdate.mockClear();
     updater.startUpdateDownload();
+    await untilDownloadStarts(autoUpdater);
     autoUpdater.emit("update-downloaded", { version: "2.0.0" });
     expect(updater.getAppUpdateSnapshot().status).toBe("downloading");
 
@@ -4553,14 +4647,9 @@ describe("macOS native update preparation", () => {
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
   });
 
-  // PR review finding: `updateArtifactStaged` used to be raised at the
-  // WRAPPER's own `update-downloaded` (`stageMacDownload`'s last line), before
-  // Squirrel.Mac had validated anything - so a failed native preparation left
-  // it permanently `true` (nothing ever un-sets it on error) and every later
-  // channel-switch attempt was refused as `refused-update-pending` forever,
-  // even though nothing was ever actually staged natively. The fix raises it
-  // for darwin only once native preparation succeeds; non-mac keeps raising it
-  // at the wrapper event, same as before.
+  // On macOS, wait for native success before setting updateArtifactStaged.
+  // Setting it at the wrapper event could block channel changes permanently
+  // after native preparation fails.
   it("refuses a channel switch while native preparation is still pending", async () => {
     const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
     await stageMacDownload(updater, autoUpdater);
@@ -4625,13 +4714,6 @@ describe("macOS native update preparation", () => {
     // Not "restart-to-clear-staged": nothing is staged to clear.
     expect(plan.route).toBe("manual");
   });
-
-  // Not duplicated here: "keeps a channel switch refused after an install
-  // attempt on a staged artifact errors (finding 2)" (RC release discovery
-  // describe block) already runs on the default darwin platform and covers
-  // native success followed by a POST-install `quitAndInstall` failure -
-  // `updateArtifactStaged` is raised at native success there, same as it is
-  // under this fix, and the switch stays refused.
 
   // PR review finding: electron-updater's wrapper can emit its OWN `error`
   // for something that has nothing to do with native preparation (e.g. a
@@ -4754,13 +4836,7 @@ interface LoadedUpdater {
 /**
  * The app version every test that does not care about the channel model runs
  * as, and it is deliberately a STABLE SemVer.
- *
- * The suite used to mock `1.0.0-test`. Under the three-mode model that string
- * is not a canonical release candidate, so it still derives `stable-only` - but
- * a fixture one character away from `1.0.0-rc.1` silently deciding whether 80
- * tests run under implicit RC following is not a baseline anything should rest
- * on. RC behavior is now opted into explicitly, per test, via
- * {@link loadUpdaterForVersion}.
+ * Opt into RC behavior explicitly via {@link loadUpdaterForVersion}.
  */
 const STABLE_APP_VERSION = "1.0.0";
 

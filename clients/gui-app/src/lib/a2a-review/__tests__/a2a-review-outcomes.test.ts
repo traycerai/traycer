@@ -85,7 +85,7 @@ describe("describeA2aReviewDecideResult", () => {
       [{ byCaller: true }, "Already approved by you"],
       [
         { byCaller: false, source: "admin" as const },
-        "Already approved by another admin",
+        "Already approved by another reviewer",
       ],
       [{ byCaller: false, source: "auto" as const }, "Already approved"],
     ])("names who made it: %j", (decision, title) => {
@@ -126,7 +126,7 @@ describe("describeA2aReviewDecideResult", () => {
             }),
           ),
         ).toMatchObject({
-          title: `Already ${decision === "approve" ? "approved" : "rejected"} by another admin`,
+          title: `Already ${decision === "approve" ? "approved" : "rejected"} by another reviewer`,
           detail,
         });
       },

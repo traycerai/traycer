@@ -10,6 +10,7 @@ import {
   type NewBotTabHost,
 } from "@/hooks/host/use-new-bot-tab-host";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import type { HandoffOwnerWatch } from "@/stores/composer/staged-sandbox-store";
 import { subscribeSurfaceHostSelection } from "@/stores/host/surface-host-selection-store";
 import {
@@ -55,37 +56,33 @@ export function NewBotTabHostNotice(props: {
   const { draft, rule, hostId, follows, unavailable, onPick } = props;
   const sandboxOnItsWay = useMessageSandboxOnItsWay(draft.epicId);
   if (rule === null || !unavailable || draft.submission !== null) return null;
-  const actions = (
-    <PoolComposerActions
-      epicId={draft.epicId}
-      draftId={draft.id}
-      surfaceKey={draft.id}
-      place={props.onSandboxReady}
-      watchPlacement={watchDraft(draft.id)}
-      releaseNamedHostOnConnect={null}
-      afterSandboxReady={null}
-    />
-  );
   if (hostId === POOL_HOST_ID)
-    return rule.answer.none && rule.hostsKnown && !sandboxOnItsWay
-      ? actions
-      : null;
+    return rule.answer.none && rule.hostsKnown && !sandboxOnItsWay ? (
+      <PoolComposerActions
+        epicId={draft.epicId}
+        draftId={draft.id}
+        surfaceKey={draft.id}
+        chatAccount={namedTraycerAccount(draft.settings)}
+        place={props.onSandboxReady}
+        watchPlacement={watchDraft(draft.id)}
+        releaseNamedHostOnConnect={null}
+        afterSandboxReady={null}
+      />
+    ) : null;
   if (follows) return null;
   const host = findHostOption(rule.hosts, hostId);
   if (host === null || !isSleepingSandboxPick(host))
     return <div role="status">{newBotTabHostHint(rule.hosts, hostId)}</div>;
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <Button
-        type="button"
-        onClick={() => {
-          onPick(host.hostId);
-          wakeSandboxOnPick(host, null);
-        }}
-      >
-        Wake {host.name}
-      </Button>
-      {actions}
-    </div>
+    <Button
+      type="button"
+      className="self-start"
+      onClick={() => {
+        onPick(host.hostId);
+        wakeSandboxOnPick(host, null);
+      }}
+    >
+      Wake {host.name}
+    </Button>
   );
 }

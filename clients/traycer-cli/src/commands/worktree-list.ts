@@ -59,23 +59,9 @@ interface WorktreeListPage {
  * `--json` hands the enriched entries to the caller (the skill), each carrying
  * the shared classifier's computed `tier` (null without `--include-activity`).
  *
- * The canonical parse is load-bearing, not tidiness. This read used to decode
- * the v1.4 response, and Zod strips unknown keys, so two facts a current host
- * sends were dropped before anything saw them:
- *
- *   - `gitUnreadable` (v1.6) - git cannot resolve the repository the worktree's
- *     gitlink points at, so its branch and `uncommittedCount` are placeholders.
- *     `classifyWorktreeTier` reads it at rung 1b and returns `review`
- *     specifically so such a row does NOT read as an fs-only cleanup. Stripped,
- *     the row fell through to rung 2 (`!gitRemovable`) and rendered `Orphaned`,
- *     whose whole meaning is "forced cleanup, nothing to lose" - the one
- *     reading the ladder is written to prevent, and the `traycer-housekeeping`
- *     skill takes `tier` verbatim.
- *   - `presence` (v1.5) - never consumed here, but it is part of the `--json`
- *     contract the skill reads.
- *
- * The classifier tolerates the field's absence (older hosts omit it), which is
- * why the loss was silent rather than a parse failure.
+ * Older hosts can omit `gitUnreadable` (v1.6), so stripping it silently
+ * risks classifying placeholder Git data as Orphaned instead of Review.
+ * Housekeeping trusts that tier. Keep `presence` (v1.5) in the JSON too.
  */
 export function buildWorktreeListCommand(
   opts: WorktreeListCommandOpts,
@@ -220,10 +206,18 @@ export function formatWorktreeListTable(
     return formatWorktreeListTailHints([], nextCursor);
   const rows = worktrees.map((entry) => [
     entry.repoLabel,
-    entry.branch ?? "(detached)",
+    entry.gitUnreadable === true
+      ? entry.branch === null
+        ? "unknown"
+        : `${entry.branch} (partial)`
+      : (entry.branch ?? "(detached)"),
     entry.tier === null ? "-" : WORKTREE_TIER_LABEL[entry.tier],
     entry.inUse ? "yes" : "no",
-    String(entry.uncommittedCount),
+    entry.gitUnreadable === true
+      ? entry.uncommittedCount === 0
+        ? "unknown"
+        : `${String(entry.uncommittedCount)} (partial)`
+      : String(entry.uncommittedCount),
     formatLastActive(entry.lastActivityAt),
     String(entry.owners.length),
     entry.worktreePath,

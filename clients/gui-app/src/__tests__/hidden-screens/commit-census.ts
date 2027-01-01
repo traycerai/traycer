@@ -7,7 +7,6 @@
 
 import * as React from "react";
 
-/** The fields of a fiber this reads. */
 interface Fiber {
   readonly tag: number;
   readonly flags: number;

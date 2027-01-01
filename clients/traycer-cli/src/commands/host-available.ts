@@ -1,4 +1,7 @@
-import { HOST_CLIENT_FLOOR_REASON_PREFIX } from "@traycer-clients/shared/host-version/client-floor-reason";
+import {
+  HOST_APP_FLOOR_REASON,
+  HOST_CLIENT_FLOOR_REASON_PREFIX,
+} from "@traycer-clients/shared/host-version/client-floor-reason";
 import {
   isCanonicalReleaseCandidate,
   isHiddenFromDefaultCatalog,
@@ -10,10 +13,12 @@ import {
   currentHostPlatformKey,
   resolveManifestUrl,
 } from "../registry";
+import { installedAppEpoch } from "../registry/app-epoch";
 import {
   evaluateHostClientFloor,
   hostClientFloorRefusalMessage,
   isHostClientFloorRefusal,
+  type HostClientFloorRefusal,
 } from "../registry/client-floor";
 import { resolveCliVersion } from "../cli-version";
 import { readHostInstallRecord } from "../manifest/host-install";
@@ -51,6 +56,8 @@ interface HostAvailableListingArgs {
   readonly includePreReleasesSource: HostIncludePreReleasesSource;
   /** THIS CLI's version - the floor is about the runner, not the archive. */
   readonly cliVersion: string;
+  /** The app on this computer, as `installedAppEpoch` answers it. */
+  readonly appEpoch: number | null;
 }
 
 interface HostAvailableListing {
@@ -158,6 +165,7 @@ export function buildHostAvailableCommand(args: HostAvailableArgs): CommandFn {
       includePreReleases: resolved.includePreReleases,
       includePreReleasesSource: resolved.source,
       cliVersion: resolveCliVersion(process.env),
+      appEpoch: await installedAppEpoch(ctx.runtime.environment),
     });
     return {
       data: {
@@ -189,6 +197,7 @@ export function buildHostAvailableListing(
       projectPlatformAsset(entry, args.platformKey),
       args.platformKey,
       args.cliVersion,
+      args.appEpoch,
     ),
   );
   const manifest: HostVersionsManifest = {
@@ -284,7 +293,7 @@ function projectPlatformAsset(
   };
 }
 
-// Project the CLI floor into availability, with the registry client's OWN
+// Project the client floors into availability, with the registry client's OWN
 // evaluator so the listing and the install path cannot disagree about one
 // value: `client.ts` rejects a floored target with HOST_CLIENT_FLOOR_UNMET
 // only at download time, AFTER the RPC has answered `accepted` - so a listing
@@ -295,31 +304,44 @@ function projectClientFloor(
   entry: HostVersionEntry,
   platformKey: HostPlatformKey,
   cliVersion: string,
+  appEpoch: number | null,
 ): HostVersionEntry {
   const asset = entry.platforms[platformKey];
   if (asset === undefined || !asset.available) return entry;
   const floor = evaluateHostClientFloor({
     cliVersion,
     requiredCliVersion: entry.requiredCliVersion,
+    minimumEpoch: entry.minimumEpoch,
+    appEpoch,
   });
   if (!isHostClientFloorRefusal(floor)) return entry;
-  // Only a valid floor can be repaired by upgrading the CLI. Keep malformed
-  // registry data outside the GUI's repairable-reason prefix or it will keep
-  // asking for an upgrade that cannot fix the manifest.
-  const unavailableReason =
-    floor.kind === "floor-unreadable"
-      ? hostClientFloorRefusalMessage(floor, entry.version)
-      : `${HOST_CLIENT_FLOOR_REASON_PREFIX}${floor.requiredCliVersion} or newer (this host's CLI is ${cliVersion}).`;
   return {
     ...entry,
     platforms: {
       [platformKey]: {
         ...asset,
         available: false,
-        unavailableReason,
+        unavailableReason: clientFloorReason(floor, entry.version),
       },
     },
   };
+}
+
+function clientFloorReason(
+  floor: HostClientFloorRefusal,
+  version: string,
+): string {
+  switch (floor.kind) {
+    case "app-below-epoch":
+      return HOST_APP_FLOOR_REASON;
+    case "below-floor":
+      return `${HOST_CLIENT_FLOOR_REASON_PREFIX}${floor.requiredCliVersion} or newer (this host's CLI is ${floor.cliVersion}).`;
+    case "floor-unreadable":
+      // Only a valid floor can be repaired by upgrading the CLI. Keep
+      // malformed registry data outside the GUI's repairable reasons or it
+      // will keep asking for an upgrade that cannot fix the manifest.
+      return hostClientFloorRefusalMessage(floor, version);
+  }
 }
 
 // Both predicates are the SHARED ones rather than local copies: Desktop's

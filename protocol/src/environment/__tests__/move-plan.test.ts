@@ -561,7 +561,6 @@ describe("computeMovePlan — local_to_personal", () => {
     expect(plan.summary.hasRemoteAccessChange).toBe(false);
     expect(plan.rows.some((r) => r.category === "remote_access")).toBe(false);
 
-    // Accounts move
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "move",
@@ -577,7 +576,6 @@ describe("computeMovePlan — local_to_personal", () => {
       profileId: "prof-1",
     });
 
-    // Variables move with launch-sensitive classification
     expect(isLaunchSensitiveEnvName("NODE_OPTIONS")).toBe(true);
     expect(isLaunchSensitiveEnvName("FOO")).toBe(false);
     expect(plan.operations).toContainEqual({
@@ -760,7 +758,6 @@ describe("computeMovePlan — local_to_personal", () => {
       requiresExecutableWrite: true,
     });
 
-    // traycer_cloud model provider moves + hidden config
     expect(plan.operations).toContainEqual({
       op: "stage_model_provider_key",
       environmentId: "env-personal",
@@ -777,7 +774,6 @@ describe("computeMovePlan — local_to_personal", () => {
       requiresExecutableWrite: false,
     });
 
-    // Machine-only xconn / xmprov stay
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "stay",
@@ -944,7 +940,6 @@ describe("computeMovePlan — local_to_personal", () => {
 
     expect(plan.firstMoveToPersonal).toBe(false);
 
-    // Personal's values win (replaced)
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "replaced",
@@ -953,7 +948,6 @@ describe("computeMovePlan — local_to_personal", () => {
         after: "personal",
       }),
     );
-    // Identical items appear as same
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "same",
@@ -962,7 +956,6 @@ describe("computeMovePlan — local_to_personal", () => {
         after: "1",
       }),
     );
-    // Items only in Personal appear as gain
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "gain",
@@ -971,7 +964,6 @@ describe("computeMovePlan — local_to_personal", () => {
         after: "from-personal",
       }),
     );
-    // Missing items still move
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "move",
@@ -1942,7 +1934,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
         after: "gain-val",
       }),
     );
-    // Ignores os: "macos" completely on linux host
     expect(zeroTeamPlan.rows.some((r) => r.key === "var:MAC_ONLY_VAR")).toBe(
       false,
     );
@@ -1960,7 +1951,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       credentialHandoff: "team_enrolled_key",
     });
 
-    // Populated team comparison
     const populatedTeam = makeCloudSnapshot({
       kind: "team",
       environmentId: "env-team-pop",
@@ -2132,7 +2122,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       },
     ]);
 
-    // Offline clean departure WITH storedSourceTeamSnapshot
     const offlineWithStored = parsePlan(
       computeMovePlan(
         null,
@@ -2221,7 +2210,6 @@ describe("computeMovePlan — remaining 6 directed routes", () => {
       offline: true,
     });
 
-    // Offline clean departure WITHOUT storedSourceTeamSnapshot
     const offlineBare = parsePlan(
       computeMovePlan(
         null,
@@ -2919,7 +2907,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Differing visibility produces a single replaced mprov row
     const destHidden = makeCloudSnapshot({
       kind: "personal",
       environmentId: "env-personal",
@@ -3132,7 +3119,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       ),
     );
 
-    // Both active destination harnesses flipped Off -> On
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "replaced",
@@ -3150,7 +3136,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Gained account on Off -> On harness is NOT suppressed
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "gain",
@@ -3169,7 +3154,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Machine-only stay rows + put_host_override operations are preserved on Off -> On
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "stay",
@@ -3483,7 +3467,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
       }),
     );
 
-    // Toggle-only grouping remains preserved
     expect(plan.rows).toContainEqual(
       expect.objectContaining({
         category: "replaced",
@@ -3801,7 +3784,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     );
     expect(() => canonicalJsonStringify(gainPlan)).not.toThrow();
 
-    // Matching own empty string `""` for `constructor` => `same`
     const destEmptyCtor = makeCloudSnapshot({
       kind: "team",
       environmentId: "env-team",
@@ -3842,7 +3824,6 @@ describe("computeMovePlan — suppression, xmprov reconciliation, and determinis
     );
     expect(() => canonicalJsonStringify(samePlan)).not.toThrow();
 
-    // Differing own string (`""` vs `"dest-ctor"`) for `constructor` => `replaced`
     const replacedPlan = parsePlan(
       computeMovePlan(
         makeDeclarative({ variables: ownEmptySource }),
@@ -6069,3 +6050,93 @@ it("offers the usual choice for empty provider strings on either side", () => {
     ),
   ).toBe(false);
 });
+
+it.each([
+  "local_to_personal",
+  "personal_to_team",
+  "team_to_personal",
+  "team_to_team",
+] as const)(
+  "separates OpenCode key consent from visibility on %s",
+  (direction) => {
+    const team = direction.endsWith("team");
+    const fromTeam = direction.startsWith("team");
+    const source = makeHostSnapshot(
+      {
+        providerEnabled: { opencode: true },
+        modelProviders: [
+          {
+            harnessId: "opencode",
+            modelProviderId: "openai",
+            origin: "local_native",
+            sourceKind: "api_key",
+            hidden: false,
+          },
+        ],
+      },
+      { openCodeKeyWitness: "a".repeat(64) },
+      {
+        hostId: "host-1",
+        hostOs: "linux",
+        bindingKind: fromTeam
+          ? "team"
+          : direction.startsWith("personal")
+            ? "personal"
+            : "local",
+        environmentId: direction.startsWith("local") ? null : "env-old",
+        teamId: fromTeam ? "11111111-1111-4111-8111-111111111111" : null,
+        sharingGeneration: 1,
+      },
+    );
+    const dest = makeCloudSnapshot({
+      kind: team ? "team" : "personal",
+      label: team ? "Studio" : "Personal",
+      teamId: team ? "22222222-2222-4222-8222-222222222222" : null,
+      modelProviderKeys: [
+        {
+          harnessId: "opencode",
+          modelProviderId: "openai",
+          sourceKind: "api_key",
+        },
+      ],
+    });
+    const ctx = makeContext({
+      direction,
+      sourceEnvironmentId: source.environmentId,
+      sourceTeamId: source.teamId,
+    });
+    const review = parsePlan(computeMovePlan(source, dest, ctx));
+    expect(
+      review.rows.filter((r) => r.settingKind === "model_provider"),
+    ).toMatchObject([
+      {
+        category: "replaced",
+        label: "OpenAI key in OpenCode",
+        after: team ? "Studio's key" : "Personal's key",
+      },
+    ]);
+    expect(review.choosableRowIds).toEqual([
+      "replaced:model-key:opencode::openai",
+    ]);
+    const old = computeMovePlan(
+      { ...source, telemetry: makeTelemetry({}) },
+      dest,
+      ctx,
+    );
+    expect(old.choosableRowIds).toEqual([]);
+    expect(
+      old.rows.find((r) => r.settingKind === "model_provider")?.afterDetail,
+    ).toContain("Update this computer");
+    expect(review.operations).toEqual(old.operations);
+    const edited = computeMovePlan(
+      {
+        ...source,
+        telemetry: makeTelemetry({ openCodeKeyWitness: "b".repeat(64) }),
+      },
+      dest,
+      ctx,
+    );
+    expect(edited.planHash).not.toEqual(review.planHash);
+    expect(edited.sourceSnapshotHash).not.toEqual(review.sourceSnapshotHash);
+  },
+);

@@ -1,6 +1,6 @@
 /**
  * The mermaid node view primes the mermaid chunk at mount, before its
- * debounced render. When the renderer cannot load that chunk, the prime's
+ * scheduled render. When the renderer cannot load that chunk, the prime's
  * rejection must stay handled: the render reports the failure in the block.
  */
 import { cleanup, render } from "@testing-library/react";
@@ -62,7 +62,7 @@ describe("MermaidNodeView prime", () => {
           </EditorContext.Provider>
         </QueryClientProvider>,
       );
-      // The prime rejects at mount, well inside the render's 500 ms debounce,
+      // The prime rejects at mount before the first render task,
       // so nothing else holds the promise yet. Node reports an unhandled
       // rejection once a macrotask passes.
       await new Promise((resolve) => setTimeout(resolve, 50));

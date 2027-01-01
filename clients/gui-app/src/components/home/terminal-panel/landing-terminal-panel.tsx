@@ -67,9 +67,11 @@ import {
   landingTerminalRightActionsKey,
   useMobileHeaderStore,
 } from "@/stores/layout/mobile-header-store";
-import { useVirtualKeyboardInsetWhen } from "@/hooks/ui/use-virtual-keyboard-inset";
+import {
+  surfaceLiftsForKeyboard,
+  useVirtualKeyboardInsetWhen,
+} from "@/hooks/ui/use-virtual-keyboard-inset";
 import { useNativeKeyboardOpen } from "@/hooks/ui/use-native-keyboard-open";
-import { isMobileApp } from "@/lib/mobile-app";
 import { MobileTerminalKeyBar } from "@/components/epic-canvas/mobile/mobile-terminal-key-bar";
 import { terminalSessionTitle } from "@/lib/terminals/terminal-title";
 import { requestLandingTerminalClose } from "@/lib/terminals/landing-terminal-close-coordinator";
@@ -168,12 +170,6 @@ import {
   type LandingTerminalHostContext,
 } from "./landing-terminal-host-context";
 
-/**
- * The one "the device has not answered yet" string, shared by the body's status
- * line, the terminal create gate, and the chooser's cards. All three show
- * the SAME message, and four separate literals is four chances
- * for one to drift.
- */
 const LANDING_PANEL_CONNECTING_MESSAGE = "Connecting to the selected host…";
 
 /** The strip "+" tooltip. The chord is spelled out because "+" is not. */
@@ -183,7 +179,6 @@ function landingNewTabTooltip(chord: ChordString | null): string {
     : `New tab (${formatChordForDisplay(chord)})`;
 }
 
-/** The one property the open/collapse slide animates (`landingTerminalPanelStyle`). */
 const PANEL_SLIDE_PROPERTY = "margin-right";
 
 /**
@@ -337,41 +332,16 @@ function dispatchLandingTerminalClose(args: {
     .catch(() => undefined);
 }
 
-/*
- * There is deliberately no browser counterpart to
- * `dispatchLandingTerminalClose`. The browser arm had one, and its docstring
- * claimed the recovery bridge's drain could not collide with it. That was
- * false: the drain gates on the same `inventoryReady` this did, decides from
- * the published inventory, and a tab whose close is in flight is still IN that
- * inventory until the device answers - so both senders read "present, not yet
- * attempted" and both sent. The fast path only ever bought the latency of one
- * effect flush, because unlike the terminal drain the browser drain has no
- * backoff or dialability gate to wait through; the alternative, teaching this
- * call to write the drain's per-host ready-generation bookkeeping, would have
- * put that bookkeeping in a second place to save that flush. So the drain owns
- * every browser close, and `closePanelTab` writes the tombstone and stops.
- */
+// Only the recovery drain dispatches browser closes. An in-flight close
+// stays in the inventory until the device answers, so a second sender
+// could dispatch twice. The drain needs no backoff or dialability check,
+// so a fast path would save only one effect flush.
 
 /**
- * Whether the selected target's verdict may speak for these rows.
- *
- * `target.availability` is the TERMINAL target host's verdict, and it decides
- * two things about this panel: whether the panel is mounted at all, and whether
- * its body is replaced by a status line. Both are correct for a legacy terminal
- * row, which needs that host's capability and launch context.
- *
- * A BROWSER row, and a terminal row its own host has acknowledged, are not.
- * Each follows its own bound host's lifecycle and renders that host's own
- * reconnecting and dormant state, and none of that is the target's to answer
- * for - so a target that is unsupported, unselected or still resolving must
- * not take a working tile off screen and replace it with a sentence about a
- * machine it has nothing to do with.
- *
- * This is the rule in ONE place on purpose. It was first written as a term
- * inside the body's status branch, and the mount decision above that branch
- * kept the harm reachable through a sibling verdict - a per-level exemption is
- * how that happens. Pass what the verdict is about to govern: every row for the
- * mount decision, the row on screen for the body.
+ * The target verdict governs legacy terminals that need its launch context.
+ * Browser rows and acknowledged terminals follow their own hosts and must
+ * stay visible even if the target is unavailable. Pass the full strip to
+ * decide whether to mount and just the visible row for the status line.
  */
 function landingTargetVerdictGoverns(
   rows: ReadonlyArray<LandingPanelTabRef>,
@@ -382,25 +352,12 @@ function landingTargetVerdictGoverns(
 }
 
 /**
- * The panel's recency order over browser tab hosts - which device's tab was
- * activated last, second-last, and so on. It is what fills the watched budget
- * `landingBrowserWatchedHostIds` has left after the two pinned devices, and it
- * decides which device an activation past the cap evicts.
- *
- * An EXTERNAL store rather than a ref or a piece of state, and neither is an
- * accident. The order has to be read during render (the mount list is a
- * `useMemo`), which rules out a ref - `react-hooks/refs` bans reading
- * `.current` there, and the ban is right: a ref mutation schedules nothing, so
- * the mount list would keep whatever order the last unrelated render happened
- * to see. And it has to be written from an EFFECT, because activation reaches
- * the panel by more routes than the panel's own handlers - `fulfillPlaceholder`
- * activates, a close promotes a neighbour, and reconciliation can drop the
- * active row - so `activeInstanceId` moving is the only signal that catches
- * every one of them; `react-hooks/set-state-in-effect` rules out `useState`
- * there. `useSyncExternalStore` is the seam that is legal on both sides.
- *
- * Not persisted: a reload starts from the active tab and fills from the strip
- * order, which is what `landingBrowserWatchedHostIds` does with an empty one.
+ * Browser host recency fills the remaining watch budget. Render needs a
+ * subscription because ref mutations cannot refresh the mount list.
+ * Observe activation in an effect to catch placeholder fulfillment, close
+ * and reconciliation as well as clicks. An external store avoids reading
+ * refs during render or setting React state in the effect.
+ * Reload starts from the active tab and falls back to strip order.
  */
 interface LandingBrowserHostRecency {
   readonly subscribe: (listener: () => void) => () => void;
@@ -577,10 +534,7 @@ interface LandingDeferredTerminalCreate {
  * The reveal half of a settled reconciliation pass: reuse a terminal already
  * running at the launch cwd, else spawn one, and hand it the keyboard.
  *
- * Split out of `runReconciliationSettlement` the way `settleDirectoryRequest`
- * is - it decides everything from the settled snapshot it is handed and the
- * store as it stands, never from React state - and because that callback is
- * already carrying the whole gate ladder above this point.
+ * Use the settled snapshot and the current store, independent of React state.
  */
 function settleTerminalReveal(args: {
   readonly context: LandingTerminalHostContext;
@@ -595,15 +549,8 @@ function settleTerminalReveal(args: {
 }): void {
   const state = useLandingPanelStore.getState();
   const terminals = landingTerminalTabs(state.tabs);
-  // A strip with no TERMINAL row is being REVEALED, not added to. The
-  // empty-panel branch in the caller cannot cover this one: a browser-only
-  // strip is not empty, so the chooser does not claim it, and reuse-or-create
-  // then found nothing to reuse and spawned a shell the reader never asked for
-  // - a state this feature created by making the strip mixed.
-  //
-  // `⇧⌘J` is exempt, because it asks for a terminal in as many words. It
-  // reaches here only when it could not create synchronously (a host whose
-  // context has not reconciled yet), which is exactly what the record carries.
+  // The empty-panel chooser doesn't cover browser-only strips. Only
+  // an explicit deferred create may spawn a shell when revealing one.
   if (terminals.length === 0 && args.deferredCreate === null) {
     args.clearIfPending();
     return;
@@ -619,12 +566,8 @@ function settleTerminalReveal(args: {
     // generation's reconciliation and its settlement), so the focus hand-off is
     // conditional on a tab actually existing.
     //
-    // The row is the DEFERRED command's own, when this settlement is one:
-    // `⇧⌘J` claimed a row before the host made it wait, and this is that same
-    // ask landing late. Everything else here answers the OPEN gesture and asked
-    // from no row at all, so it appends and takes the strip live - leaving a
-    // chooser alone if one is up, because that chooser was opened after the
-    // gesture being answered.
+    // A deferred create keeps any row it claimed. A reveal claims none,
+    // so it leaves a chooser opened during the wait alone.
     const created = args.addTerminalTab(
       args.context.hostId,
       args.launchCwd,
@@ -641,12 +584,6 @@ function settleTerminalReveal(args: {
   args.clearIfPending();
 }
 
-/**
- * Landing-only independent-terminal surface. It is a CONSUMER of
- * `LandingTerminalGestureProvider`: routing identity comes from its captured
- * target, while chooser presentation reads the provider's workspace source for
- * that same captured draft. No consumer reads live host or draft focus.
- */
 function landingTerminalLaunchBlocked(
   noResolvedComputer: boolean,
   hasStage: boolean,
@@ -756,43 +693,13 @@ export function LandingTerminalPanel(): ReactNode {
   // terminals beside it keep their PTYs - so "mounted" says nothing about
   // whether anything of it is being looked at.
   const paneVisible = usePaneVisible();
-  // A browser stream is a socket, a relay attach, a desktop identity
-  // attestation and a whole contributed-set replay, and the desktop caps a
-  // window at `MAX_STREAMS_PER_WINDOW` of them, refusing whichever is asked
-  // for LAST. So a panel holding streams for hosts it is showing nothing of
-  // can cost the reader the tab they are actually looking at.
-  //
-  // The target host follows the PANE rather than the panel: creating a browser
-  // tab goes through that device's coordinator, so `app.browser.new` and the
-  // chooser's tab-cap count both need one mounted before the first tab exists,
-  // and both work while the panel is collapsed. Neither is reachable on a
-  // BACKGROUNDED page - the chords register under the same surface gate - so a
-  // retained Start Page held that stream for as long as it stayed mounted,
-  // which is indefinitely, and paid for it out of the window's allowance.
-  //
-  // Devices with an unanswered open are held regardless, which is the one
-  // thing this release must not get wrong. See `landingBrowserWatchedHostIds`.
-  //
-  // The tab hosts follow the PANEL, not the individual tab. A collapsed panel
-  // and a backgrounded Start Page render nothing, so nothing needs a tab
-  // host's inventory; an OPEN one renders a strip row per tab, and that row
-  // reads its title, address and dormancy from its host's inventory. Gating
-  // per tab instead - only the active one's host - would leave every other
-  // browser row reading "status unavailable" against a device that is fine and
-  // freeze its title, which is a worse lie than the cost it saves.
-  //
-  // That reasoning stands, which is why the fix for the cap is a BOUND on the
-  // set rather than a gate on each row: at most
-  // `LANDING_BROWSER_WATCHED_HOST_CAP` devices, the target and the active
-  // tab's device always among them, the rest going to the most recently
-  // activated. A row past the bound is rendered from the store alone and says
-  // `· not watched` in place of the two claims this window can no longer make
-  // about its device - an admission rather than the lie a per-tab gate told -
-  // and activating it brings its device back into the set.
-  //
-  // `browserTabs` is deliberately still the whole slice, unfiltered by the
-  // bound: the ORDER it contributes is the strip's own, which is what fills
-  // the budget for devices this session has never activated.
+  // Desktop refuses additional streams once MAX_STREAMS_PER_WINDOW is
+  // reached. Save slots by skipping background pages. Pending opens have
+  // priority. Even collapsed, a visible pane needs the target for
+  // app.browser.new and the chooser count. An open, visible panel needs
+  // inventories for strip titles, addresses and dormancy. Allocate spare
+  // slots to the active host, then recent hosts, then all tabs in strip
+  // order. Unwatched rows use stored data and report “not watched”.
   const [browserHostRecency] = useState(createLandingBrowserHostRecency);
   const recentlyActivatedHostIds = useSyncExternalStore(
     browserHostRecency.subscribe,
@@ -915,21 +822,10 @@ export function LandingTerminalPanel(): ReactNode {
   );
 
   /**
-   * The row the ask being dispatched RIGHT NOW is answering, opening the one
-   * an empty panel is about to show when there is none.
-   *
-   * Every opener reads the placeholder at dispatch, because an answer must not
-   * consume a chooser the reader opened while the device (or the directory
-   * picker) was replying - that is a later choice than the ask. A gesture that
-   * REVEALS the panel has a gap in that rule: an empty panel shows the
-   * chooser, and the open-transition effect is what opens it, AFTER this
-   * handler runs. So a revealing ask would name no row and then land beside
-   * the very chooser it was meant to fill.
-   *
-   * Claiming the row here closes the gap in one place: the effect finds a
-   * placeholder and adds none, and the ask names what it is going to fill.
-   * Returns the existing row when there already is one, and `null` when the
-   * strip has tabs and no chooser - an ask made from no row at all.
+   * Claim at dispatch so a late reply cannot consume a newer chooser.
+   * On an empty panel, create the placeholder before the open-transition
+   * effect runs or the reply would land beside the chooser. With tabs but
+   * no chooser the request owns no row.
    */
   const claimAskedRow = useCallback((): string | null => {
     const state = useLandingPanelStore.getState();
@@ -955,11 +851,8 @@ export function LandingTerminalPanel(): ReactNode {
       const authority = authorityEntries[hostId];
       if (!landingTerminalAuthorityReady(authority)) return null;
       const instanceId = `landing-terminal-${uuidv4()}`;
-      // Through the placeholder, always. `fulfillPlaceholder` replaces the row
-      // the create was asked from in its own strip position, and appends
-      // quietly when that row is gone - which is the case a create routed
-      // through the directory picker can land in, since the chooser can be
-      // dismissed, and a new one opened, while that picker is up.
+      // Replace the claimed row in place. If the user dismissed it while
+      // picking a directory, append quietly and preserve any new chooser.
       fulfillPlaceholder(
         {
           kind: "terminal",
@@ -977,9 +870,6 @@ export function LandingTerminalPanel(): ReactNode {
           hostAuthorityAcknowledged: false,
           pendingCreate: authority.authority.capability.status === "capable",
         },
-        // The row the ask was made from. A synchronous create names the row on
-        // screen right now; a picker-backed one names the row that was on
-        // screen when the picker opened, which by now may be someone else's.
         forPlaceholderInstanceId,
       );
       return instanceId;
@@ -994,19 +884,9 @@ export function LandingTerminalPanel(): ReactNode {
   // React re-renders, so the captured `routing.hostId` alone is not enough to
   // satisfy the host-identity guardrail.
   /**
-   * The gesture that asked for a TERMINAL and could not be served
-   * synchronously, or `null`.
-   *
-   * `capture()` cannot say what it was captured for: `app.terminal.toggle`, the
-   * phone header's toggle and the open-transition effect all capture too, and a
-   * settlement that treated every captured gesture as a create spawned a
-   * terminal on a strip holding only browser tabs - nothing to reuse, and not
-   * empty enough for the chooser to cover it. Keyed by generation so it can
-   * never leak onto the next gesture.
-   *
-   * It carries the ROW the gesture was made from as well - see
-   * {@link LandingDeferredTerminalCreate} for why the settlement cannot read
-   * the strip again for one.
+   * Capture also runs for panel reveals, which must not create a terminal
+   * on a browser-only strip. Record explicit deferred creates with their
+   * original row and generation so they cannot leak into a later gesture.
    */
   const deferredCreateRef = useRef<LandingDeferredTerminalCreate | null>(null);
   // The staging surface of the draft this panel targets: a draft opened for
@@ -1121,11 +1001,8 @@ export function LandingTerminalPanel(): ReactNode {
       focusTerminalInstance(instanceId);
       return;
     }
-    // Refused for now - a host whose context has not reconciled yet has no
-    // launch directory to spawn into. This chord asked for a terminal, so the
-    // settlement finishes it; nothing else may - and it finishes it into the
-    // row claimed above, which is the row this command was made from however
-    // long the host takes to answer.
+    // Only settlement may finish this request when the host has yet to
+    // reconcile a launch directory. Keep the row claimed before the wait.
     deferredCreateRef.current = {
       generation: captured.generation,
       placeholderInstanceId: claimedRow,
@@ -1241,13 +1118,9 @@ export function LandingTerminalPanel(): ReactNode {
     const previous = previousPanelLayoutRef.current;
     previousPanelLayoutRef.current = { landingPageId, panelOpen };
     const store = useLandingPanelStore.getState();
-    // An open panel holding nothing shows the CHOOSER. This is a CONDITION,
-    // not an open-transition step, because the panel reaches that state by
-    // several routes that are not `togglePanel`: the phone header's toggle
-    // writes `setPanelOpen` on the store directly, a page can mount with a
-    // persisted open layout, and a reconciliation pass can drop the last tab
-    // without collapsing. It replaces the auto-spawn that used to fill the
-    // same gap from reconciliation settlement.
+    // Check for an empty open panel on mount and after changes. A saved
+    // layout, phone toggle or reconciliation removing the last tab can
+    // require the chooser without a togglePanel call.
     if (panelOpen) {
       const opening = useLandingPanelStore.getState();
       if (opening.tabs.length === 0 && opening.placeholder === null) {
@@ -1315,13 +1188,9 @@ export function LandingTerminalPanel(): ReactNode {
     [],
   );
 
-  // Runs after every settled reconciliation pass (the reconciliation key
-  // includes the open/closed bit, so every panel-open transition lands here).
-  // Empty panels auto-spawn at the resolved launch cwd (the routing target's
-  // primary folder, else the settled context's home); a gesture-opened panel
-  // additionally re-targets that cwd: reuse a terminal already running there,
-  // otherwise spawn a fresh one, and focus it either way. The settled
-  // generation's context is authoritative - not React state.
+  // Settle requests using the generation's context and current store.
+  // The reconciliation key includes panel visibility, so opening triggers
+  // a pass even if the host stays the same.
   const runReconciliationSettlement = useCallback(
     (generation: number, context: LandingTerminalHostContext) => {
       const state = useLandingPanelStore.getState();
@@ -1428,19 +1297,11 @@ export function LandingTerminalPanel(): ReactNode {
     ],
   );
 
-  // Settlement is the panel's other outward-facing act, and it must gate on
-  // surface activity for the same reason the chords do. Before the panel
-  // outlived its page's activation, a tab switch UNMOUNTED it and aborted the
-  // in-flight pass; now the pass survives, so an `open -> switch away ->
-  // settle` sequence would auto-spawn a terminal into a `display:none` pane
-  // (which cannot be measured, so it lands at the 80x24 fallback grid) and pull
-  // the keyboard out of whatever the user switched to.
-  //
-  // Held rather than dropped: the reconciliation key does not change on the way
-  // back, so a discarded settlement would never be recomputed and a panel
-  // opened just before the switch would sit empty forever. The newest
-  // settlement wins - an older one is superseded, which is what the generation
-  // and host-identity guards inside the body already check for.
+  // Settling in a hidden pane can steal focus and force the 80x24 fallback
+  // because the terminal cannot be measured. Replay the newest settlement
+  // on activation because the reconciliation key stays unchanged and a
+  // discarded result would never be recomputed. Generation and host checks
+  // still apply.
   const surfaceActive = useLandingTerminalSurfaceActive();
   const deferredSettlementRef = useRef<{
     readonly generation: number;
@@ -1464,20 +1325,12 @@ export function LandingTerminalPanel(): ReactNode {
     runReconciliationSettlement(deferred.generation, deferred.context);
   }, [runReconciliationSettlement, surfaceActive]);
 
-  // A folderless terminal asked for from outside the panel (a sandbox row's
-  // Open terminal, a staged sandbox's handoff), one-shot for the landing visit
-  // it was filed for. The panel targets the asked host while it is unserved
-  // (`LandingTerminalGestureProvider`), whether or not the ask also pinned the
-  // composer to it, and a pin moved elsewhere drops it (`setSelection`). A host that cannot start one (an old host, no home
-  // directory) never will, so that drops it too; a list that could not be
-  // read says nothing permanent, so the request waits through it. It is bound to
-  // the start page in front of the person, which drops it when it unmounts
-  // unserved (`LandingTerminalPaneAnchor`), and it is served there once the
-  // host can start one - its authority ready, its home reconciled, which the
-  // reconciliation publishes whether or not the panel is open. It is shown as
-  // the sign-in terminal is: a REVEAL of the tab just added, across every start
-  // page with a pane, so the open is not settled as a gesture that would
-  // re-target the draft's folder.
+  // A folderless request targets its host for one landing visit, even
+  // without a composer pin. Moving the pin away or unmounting the bound
+  // page drops it, as do unsupported hosts and confirmed missing homes.
+  // Keep requests through list failures. Wait for authority and reconciled
+  // home, which can arrive with the panel closed. Reveal the created tab
+  // across pages with panes so the open cannot retarget the draft folder.
   const terminalRequest = useLandingPanelStore(
     (state) => state.terminalRequest,
   );
@@ -1619,18 +1472,9 @@ export function LandingTerminalPanel(): ReactNode {
   );
 
   const closeAllPanelTabs = useCallback(() => {
-    // Every tab closes - "Close All" means all of them, both kinds, including
-    // tabs whose device cannot be asked yet, whose closes the recovery bridge
-    // drains later.
-    //
-    // This replays a single close per tab, so the durability ordering is
-    // per-tab: each tombstone is written with its own tab's removal, then that
-    // tab's kill dispatches. An interruption mid-loop therefore leaves every
-    // tab either untouched or tombstoned, never removed without a tombstone -
-    // which is the invariant that matters, and it keeps focus handling and the
-    // terminal dispatch in one place instead of duplicating them per tab.
-    // Routing is per tab inside `closePanelTab`, so a mixed list needs no
-    // partition here.
+    // Close both kinds, including unavailable devices the bridge drains
+    // later. Each removal writes its tombstone before dispatch so even
+    // an interruption mid-loop leaves no removed tab without one.
     replaceDirectoryRequest(null);
     clearPending();
     useLandingPanelStore.getState().tabs.forEach(closePanelTab);
@@ -1647,12 +1491,7 @@ export function LandingTerminalPanel(): ReactNode {
     replaceDirectoryRequest,
   ]);
 
-  /**
-   * Open the "New tab" placeholder and show the chooser in it.
-   *
-   * Reveals the panel first when it is collapsed, and focuses an existing
-   * placeholder rather than adding a second - only one exists at a time.
-   */
+  /** Reveal the panel first and reuse its single placeholder if present. */
   const openNewTabPlaceholder = useCallback(() => {
     if (
       hostStarting ||
@@ -1695,7 +1534,10 @@ export function LandingTerminalPanel(): ReactNode {
       return;
     }
     const captured = capture();
-    const request = directoryRequestFor(captured, "reuse-or-create", true);
+    const request =
+      landingTerminalTabs(state.tabs).length === 0
+        ? null
+        : directoryRequestFor(captured, "reuse-or-create", true);
     replaceDirectoryRequest(request);
     if (state.activeInstanceId !== null) {
       notePersonTileOpening(state.activeInstanceId);
@@ -1729,26 +1571,18 @@ export function LandingTerminalPanel(): ReactNode {
   const browserOpenTab = useLandingBrowserOpenTab({
     hostId: target.hostId,
     browserSessions,
-    // Same rule as the terminal arm: replace the placeholder it was picked from
-    // in that row's own strip position, and append when that row is gone.
-    // The row is read off the REQUEST, so an answer can only ever act on the
-    // row its own ask was made from - two devices can be answering at once,
-    // and the first back must not consume the other's association.
+    // Devices can answer concurrently. Use each request's own chooser ID.
+    // New tabs append if the row is gone. Equivalent tabs can be reused.
     onOpened: (tab, request) => {
       fulfillPlaceholder(tab, request.placeholderInstanceId);
     },
   });
   const openBrowserTab = browserOpenTab.open;
-  // Reveal for a BROWSER open. Deliberately not `openPanel`: that opens the
-  // chooser on an empty panel, and this gesture has already answered the very
-  // question the chooser asks.
+  // Reveal the panel directly because this chord already chose Browser. Claim
+  // an existing placeholder or create one on an empty panel before dispatch.
   const revealAndOpenBrowserTab = useCallback(() => {
     if (hostStarting || readPoolComputerUnavailable(target.hostId)) return;
     if (!panelOpen) setPanelOpen(true);
-    // The row this ask is for, read NOW like every other opener - a chooser
-    // the reader opens while the device is answering is a later choice than
-    // this one, and `fulfillPlaceholder` leaves a row this ask did not name
-    // alone.
     openBrowserTab({ placeholderInstanceId: claimAskedRow() });
   }, [
     claimAskedRow,
@@ -2134,10 +1968,11 @@ function LandingTerminalPanelContents(
     fullOverlay,
     panelOpen: props.panelOpen,
     panelWidthFraction: props.panelWidthFraction,
-    // Browser-only, like the epic tile view's padding: the installed app's
-    // shell already subtracts `--keyboard-inset` in its safe-height tokens,
+    // Dev browser tab only, like the epic tile view's padding: the installed
+    // app's and the website's shell already subtracts `--keyboard-inset` in its safe-height tokens,
     // so the measured inset would double the lift there.
-    keyboardInsetPx: keyBarActive && !isMobileApp() ? keyboardInset : 0,
+    keyboardInsetPx:
+      keyBarActive && surfaceLiftsForKeyboard() ? keyboardInset : 0,
   });
   const handlePanelTransitionEnd = useCallback(
     (event: ReactTransitionEvent<HTMLElement>): void => {
@@ -2343,13 +2178,10 @@ function LandingTerminalMobileKeyBar(
 }
 
 /**
- * Why the strip's "+" is unavailable (surfaced as its tooltip), `null` when
- * creating is live. Mirrors the empty-state copy so the strip explains itself
- * even when tabs are already open (e.g. the last folder was removed after the
- * terminals were spawned and the host cannot report a home directory).
- * `clientReady` is false when the host client cannot be pinned (fail-closed):
- * the action stays disabled rather than falling back to the live default
- * client.
+ * The Terminal card and target-host tiles share the create gate. Use the
+ * target client and the same authority as addTerminalTab. A pending gesture
+ * cannot fall back to the default client if pinning fails. A workspace
+ * supplies the cwd without a reconciled home.
  */
 function landingTerminalCreateDisabledReason(args: {
   readonly availability: LandingTerminalAvailability;
@@ -2363,8 +2195,6 @@ function landingTerminalCreateDisabledReason(args: {
   if (args.availability !== "supported") {
     return LANDING_PANEL_CONNECTING_MESSAGE;
   }
-  // Same predicate `addTerminalTab` enforces, so the "+" cannot look live for
-  // a host whose authority would refuse the create.
   if (!landingTerminalAuthorityReady(args.authority)) {
     return LANDING_PANEL_CONNECTING_MESSAGE;
   }
@@ -2382,13 +2212,7 @@ function landingTerminalCreateDisabledReason(args: {
   return null;
 }
 
-/**
- * The create gate, resolved once from either the captured opening-gesture
- * snapshot or live focus (the caller decides which by passing the effective
- * values). `createEnabled` drives the terminal tiles; `createDisabledReason`
- * drives the `+` button's disabled state and tooltip. Both stay in lockstep so
- * a fail-closed client or an unsupported host disables the action either way.
- */
+/** Publish separate pool overrides for terminal and browser availability. */
 function usePublishLandingNewTabAvailability(args: {
   readonly surfaceActive: boolean;
   readonly hostStarting: boolean;
@@ -2458,11 +2282,6 @@ function landingTerminalCreateGate(args: {
     authority: args.authority,
   });
   // Derived from the reason rather than restated, so the two cannot drift.
-  // They previously did: a captured workspace path makes the reason `null`
-  // (the launch cwd is that folder, so no reconciled `homeCwd` is needed),
-  // while this condition still demanded a reconciled context matching the
-  // captured host - leaving the "+" enabled with its tooltip clear but the
-  // tiles' create affordance shut.
   const createEnabled =
     args.panelOpen && args.hostId !== null && createDisabledReason === null;
   return { createEnabled, createDisabledReason };
@@ -2670,10 +2489,9 @@ function useLandingTerminalShortcuts(args: {
             );
           },
           // Same digit convention as the canvas strip: physical "1"-"9"
-          // reach tabs 1-9; "0" maps to index -1 and falls through. Counted
-          // over the strip's REAL rows in display order, through the same
-          // projection the strip renders, so the placeholder is skipped rather
-          // than shifting every digit past it.
+          // reach tabs 1-9. Counted over the strip's REAL rows in display
+          // order, through the same projection the strip renders, so the
+          // placeholder is skipped rather than shifting every digit past it.
           dispatch: (digit) => {
             const index = digit - 1;
             const state = useLandingPanelStore.getState();
@@ -2761,22 +2579,10 @@ function LandingTerminalPanelToggle(props: {
 }
 
 /**
- * Both directions of the panel control, rendered into the mobile header's
- * route-actions slot instead of floating in the content area. Free to leave
- * that corner at phone width because the open panel goes through the
- * full-overlay path there, so there is no docked-split geometry to stay
- * aligned with.
- *
- * It carries collapse as well as reveal because the overlay is `absolute
- * inset-0` inside the PAGE container, which sits below the app header - so it
- * never covers the header, and a collapse button inside the panel would stack a
- * second bar under a header that is still on screen. One control in one bar
- * instead.
- *
- * Reads the store itself rather than taking handlers as props: the slot holds a
- * baked `ReactNode`, and one closing over a caller's handler would go stale
- * (see `MobileEpicHeaderActionsBinder`). The page id is data, not a handler:
- * the binder re-bakes the slot whenever it changes, so it stays current.
+ * The phone overlay stays below the header, so one header slot handles
+ * reveal and collapse without a second bar. The slot holds a baked node,
+ * so read current state here to avoid stale handlers. The binder rebuilds
+ * the node when the hosting page changes.
  */
 function LandingTerminalHeaderToggle(props: {
   readonly landingPageId: string;
@@ -2827,18 +2633,8 @@ function LandingTerminalHeaderToggle(props: {
 }
 
 /**
- * Registers the panel toggle in the mobile header's right-actions registry
- * while the panel is mounted. Rendered from the panel contents, so it inherits
- * the availability guard above - no toggle is registered where no terminal can
- * run.
- *
- * Registration is availability, not presentation: the panel deliberately
- * OUTLIVES its page's activation (it stays mounted behind an epic tab, History
- * or Settings to keep its PTYs warm), and whether the toggle is SHOWN is the
- * header's resolution from the presented surface. So the entry stays put while
- * the landing surface is backgrounded - invisible there by resolution - and is
- * showing again the moment the landing surface is presented, with no event on
- * this side.
+ * The panel stays mounted in the background to keep PTYs warm. Keep the toggle
+ * registered so the mobile header can show it when this page has focus.
  */
 function MobileLandingTerminalActionBinder(props: {
   readonly landingPageId: string;
@@ -2866,12 +2662,8 @@ function MobileLandingTerminalActionBinder(props: {
 }
 
 /**
- * Desktop-only chrome row. Both of its controls are meaningless at phone width:
- * the open panel is a full overlay regardless of the maximized bit, so
- * Maximize/Restore is a no-op, and collapse lives in the app header's slot
- * because the overlay never covers that header - keeping a collapse button here
- * would stack a second bar directly under one that is still on screen. The tab
- * strip becomes the panel's top row there instead.
+ * The phone overlay fills the page regardless of maximize state. Collapse
+ * lives in the app header, leaving the tab strip as the first panel row.
  */
 function LandingTerminalPanelHeader(props: {
   readonly isMobile: boolean;
@@ -3157,13 +2949,8 @@ function LandingTerminalEmptyState(props: {
       </div>
     );
   }
-  // Nothing, deliberately. This branch used to say "Starting terminal…", which
-  // was true while an open empty panel auto-spawned one; it now holds the
-  // chooser instead, and the open-transition effect opens that placeholder in
-  // the same commit. So the only state this can render in is the single frame
-  // before that effect lands - where a line promising the one thing the core
-  // flows removed would flash under the chooser replacing it. An empty frame
-  // says nothing, which is what there is to say.
+  // Leave the frame before the chooser mounts empty so it never flashes
+  // a promise to start a terminal.
   return null;
 }
 

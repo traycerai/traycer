@@ -118,6 +118,14 @@ vi.mock("@/hooks/host/use-host-stream-client-for", async (importOriginal) => ({
   useHostStreamClientBindingFor: () => null,
 }));
 
+// The app loads these ahead of the first open too. Here rather than in the test:
+// compiling them takes most of its time budget.
+await Promise.all([
+  preloadEpicSurface(),
+  preloadLandingDraftSurface(),
+  preloadDraftSurfaceProvider(),
+]);
+
 const OWNER_ID = "owner-1";
 const LOCAL_HOST = "host-local";
 /** Listed as connectable, but every read sent to it fails. */
@@ -409,7 +417,7 @@ function mountApp(): App {
       </QueryClientProvider>
     ),
   });
-  const routes = ["/", "/epics/$epicId/$tabId", "/draft/$draftId"].map((path) =>
+  const routes = ["/", "/task/$epicId/$tabId", "/draft/$draftId"].map((path) =>
     createRoute({
       getParentRoute: () => rootRoute,
       path,
@@ -461,7 +469,7 @@ async function openTask(
       ref: { kind: "epic", id: task.tabId },
     });
     await app.router.navigate({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: task.epicId, tabId: task.tabId },
     });
   });
@@ -630,7 +638,6 @@ function hiddenScreens(): Map<string, Element> {
   return screens;
 }
 
-/** The first match inside `root`. None fails the test. */
 function find(root: ParentNode | undefined, selector: string): HTMLElement {
   const element = root?.querySelector<HTMLElement>(selector);
   if (!element) throw new Error(`expected ${selector}`);
@@ -664,10 +671,14 @@ async function idleWork(name: string, step: () => unknown): Promise<string[]> {
   return [...before].flatMap(([testId, screen]) => {
     const current = after.get(testId);
     if (current === undefined) return [];
+    // A hidden landing toolbar must stay idle even when it only follows
+    // its parent. Changing only the Send handler still costs a render.
+    const hiddenDraft = testId.startsWith("top-level-surface-draft-");
     const labels = (work.get(testId) ?? [])
       .filter(
         (render) =>
-          hasItsOwnReason(render) &&
+          (hasItsOwnReason(render) ||
+            (hiddenDraft && render.component === "ComposerToolbarView")) &&
           !accepted.some((entry) => isAccepted(render, entry)),
       )
       .map((render) => render.label);
@@ -805,12 +816,6 @@ describe("hidden task screens", () => {
       );
     }
 
-    // The app loads these ahead of the first open too.
-    await Promise.all([
-      preloadEpicSurface(),
-      preloadLandingDraftSurface(),
-      preloadDraftSurfaceProvider(),
-    ]);
     const app = mountApp();
     await settle();
     // The local host's transport reports a session, so its lease is ready.

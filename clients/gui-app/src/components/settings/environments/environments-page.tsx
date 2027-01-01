@@ -65,7 +65,7 @@ import { useRereadEnvironmentListOnFocus } from "@/hooks/environment/use-reread-
 import { useSandboxList } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { listedSandboxRows } from "@/lib/sandboxes/listed-sandbox-rows";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
-import { resolvePlatformBaseUrl } from "@/lib/auth/platform-base-url";
+import { dashboardUrl } from "@/lib/auth/platform-base-url";
 import type { LinkClickEvent } from "@/lib/links/open-link";
 import {
   environmentPickValue,
@@ -584,9 +584,8 @@ export function EnvironmentsPage(): ReactNode {
       to: { kind: "personal" },
     });
   };
-  const openCreateTeam = useDashboardPageOpener(
-    (signInUrl) =>
-      `${resolvePlatformBaseUrl(signInUrl)}/settings?create-team=1`,
+  const openCreateTeam = useDashboardPageOpener((signInUrl) =>
+    dashboardUrl(signInUrl, "/settings?create-team=1"),
   );
 
   const [reviewingInvitation, setReviewingInvitation] =
@@ -1186,7 +1185,6 @@ function TeamsListHeading(props: TeamsListSectionProps): ReactNode {
   );
 }
 
-/** The last row of a list that starts folded: it opens the list, then folds it. */
 function ShowMoreRow(props: {
   readonly testId: string;
   readonly expanded: boolean;

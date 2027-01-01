@@ -29,13 +29,8 @@ export function windowOnScreen(window: IpcManagedWindow): boolean {
  * focus or a title change (all of which reach the registry's events) is not
  * an edge in the renderer.
  *
- * Keyed on what was TOLD, not on what was last derived, and that distinction
- * is the whole point. An earlier cut memoised only what `publish` had sent and
- * treated an absent entry as the renderer's default (`true`). That premise
- * fails once the snapshot or the replay has said `false`: a window registered
- * `show: false` before the bridge installs, answered `false` at startup and
- * shown afterwards derived `true`, matched the absent-entry default, and was
- * never told - its renderer kept `false` and parked the epic on screen.
+ * Record a hidden startup snapshot or replay so showing the window sends
+ * `true` even when no change event has yet reached the renderer.
  *
  * An absent entry still reads as `true`, because that IS the renderer's
  * default until something here tells it otherwise, and every route that tells

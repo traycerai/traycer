@@ -34,6 +34,8 @@ import {
 } from "vitest";
 import { useLayoutEffect, type ComponentProps, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
+import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { UNKNOWN_HOST_PLACEHOLDER } from "@/lib/host/constants";
 import { buildProviderRouterSource } from "@/providers/__tests__/keybinding-router-source";
 import type { CloudChatSummary } from "@traycer/protocol/host/epic/cloud-chat";
@@ -322,8 +324,7 @@ interface TestState {
    * fixture on the live render path.
    */
   readonly unreachableHostIds: Set<string>;
-  /** Value the `useAddressableHostId` mock returns; null matches the
-   * provider-less default the older fixtures render under. */
+  /** The useCanvasHostId mock reads this field, which defaults to null. */
   sessionHostId: string | null;
   /** Per-chat `fatalClose.code` the `useExistingChatSessionClosure` mock
    * answers; unlisted chat ids answer `null` (no fatal close observed). */
@@ -1508,17 +1509,19 @@ function groupView(
   paneVisible: boolean,
 ): ReactNode {
   return (
-    <QueryClientProvider client={routingMenuQueryClient}>
-      <TooltipProvider>
-        <PaneVisibilityContext.Provider value={paneVisible}>
-          <TabGroupView
-            epicId="epic-1"
-            tabId={VIEW_TAB_ID}
-            pane={pane(tabs, activeTabId)}
-          />
-        </PaneVisibilityContext.Provider>
-      </TooltipProvider>
-    </QueryClientProvider>
+    <RunnerHostProvider runnerHost={createFakeRunnerHost({})}>
+      <QueryClientProvider client={routingMenuQueryClient}>
+        <TooltipProvider>
+          <PaneVisibilityContext.Provider value={paneVisible}>
+            <TabGroupView
+              epicId="epic-1"
+              tabId={VIEW_TAB_ID}
+              pane={pane(tabs, activeTabId)}
+            />
+          </PaneVisibilityContext.Provider>
+        </TooltipProvider>
+      </QueryClientProvider>
+    </RunnerHostProvider>
   );
 }
 
@@ -1658,10 +1661,6 @@ function hostedGroupView(
   );
 }
 
-/**
- * F2 residual: the four-way ownership shape the
- * original probe used, resampled on demand.
- */
 interface OwnershipSnapshot {
   readonly deleted: boolean;
   readonly member: boolean;
@@ -1683,9 +1682,7 @@ function ownershipSnapshot(instanceId: string): OwnershipSnapshot {
 }
 
 /**
- * F2 residual: a genuine sibling `useLayoutEffect`
- * (no deps array - it re-samples on EVERY commit that touches this tree)
- * captures the four-way ownership shape the original probe used.
+ * Omit the deps array to sample every commit that renders the probe.
  * Rendered as the LAST sibling after `TabGroupView` and
  * `StableTileSurfaceHost`, its layout effect only runs once React has
  * finished processing every earlier sibling's own layout effects for the
@@ -1702,20 +1699,8 @@ function ownershipSnapshot(instanceId: string): OwnershipSnapshot {
  * re-render is necessarily a LATER React commit than the one containing
  * `TabGroupView`'s own layout effect - still synchronous and still strictly
  * pre-paint (nothing yields to the browser in between), but after this
- * probe's own same-commit vantage point has already sampled. Three other
- * techniques were tried to also pin `hosted` at this exact vantage point and
- * rejected, each confirmed empirically rather than assumed: an `act()`-
- * wrapped `rerender()`, a raw non-act `setState` plus a `setTimeout`
- * macrotask tick, and `react-dom`'s `flushSync` ALL settle to the fully
- * "fixed" shape even under the reverted `useEffect` mutation - in this
- * environment none of them stop short of also draining the passive effect,
- * so none can tell "resolved without ever yielding to a paint" apart from
- * "resolved, but only after yielding once" (a stricter case of the
- * established React-19 act-environment lesson - see
- * `chat-timeline.test.tsx` - which this component's simpler, unvirtualized
- * effect chain leaves no natural gap for even the raw-non-act/macrotask
- * variant to exploit). `hosted` clearing is instead covered by the
- * post-flip `waitFor` below, which confirms real eventual settlement.
+ * probe has sampled. act, timer ticks and flushSync can drain passive
+ * effects too, so use waitFor to check eventual removal of the hosted tile.
  */
 function LayoutPhaseOwnershipProbe(props: {
   readonly instanceId: string;
@@ -2621,11 +2606,8 @@ describe("<TabGroupView />", () => {
   });
 
   it("falls back to the first tab when pane.activeTabId is null (resolveActivePaneTab wiring)", async () => {
-    // Byte-equivalence pin: TabGroupView delegates
-    // body active-tab resolution to `resolveActivePaneTab`. A null
-    // activeTabId must still mount/select the first strip tab - same as the
-    // previous inline fallback. Inactive never-visited tabs stay unmounted
-    // under the keep-alive policy (not display:none).
+    // The first spec tab becomes active. The unvisited second spec stays
+    // unmounted.
     const tabs = [specTab(1), specTab(2)];
     seedCanvas(tabs, null);
     const { container } = render(groupView(tabs, null, true));
@@ -2853,13 +2835,8 @@ describe("<TabGroupView /> stable tile surface host routing", () => {
     rerender(tree());
 
     await waitFor(() => {
-      // Confirms real eventual settlement - including `StableTileSurfaceHost`
-      // actually dropping the stale record - so a genuinely broken
-      // transition doesn't silently pass this test. See
-      // `LayoutPhaseOwnershipProbe`'s doc comment for why `hosted`'s exact
-      // pre-paint timing isn't independently provable in this environment,
-      // even though it's provably synchronous by construction (a plain,
-      // uninterrupted `useSyncExternalStore` cascade from the same report).
+      // Check eventual removal by StableTileSurfaceHost here. The sibling
+      // probe cannot establish its exact pre-paint timing.
       expect(isChatRemoteDeleted(CHAT.instanceId)).toBe(true);
       expect(
         document.querySelector(
@@ -2869,15 +2846,8 @@ describe("<TabGroupView /> stable tile surface host routing", () => {
     });
 
     expect(snapshots.length).toBeGreaterThan(0);
-    // The FIRST post-trigger commit's layout-phase snapshot is the one that
-    // discriminates the report's own effect type: `LayoutPhaseOwnershipProbe`
-    // is the LAST sibling, so by the time ITS layout effect runs,
-    // `TabGroupView`'s own layout effect (and the synchronous registry/
-    // membership chain it calls directly) has already completed for that
-    // same commit - a passive-effect report would not have run yet at this
-    // point, reproducing the exact `{ deleted: false, member:
-    // true, inline: true, hosted: true }` red shape under the useEffect
-    // mutation below.
+    // The probe runs after TabGroupView's layout effect in the same commit.
+    // Check its first snapshot before a passive report could catch up.
     expect(snapshots[0].deleted).toBe(true);
     expect(snapshots[0].member).toBe(false);
     expect(snapshots[0].inline).toBe(true);
@@ -3195,7 +3165,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
     useComposerRunSettingsStore.getState().setGlobalRunSettings(
       "destination-host",
       {
-        harnessId: "traycer",
+        harnessId: "qwen",
         model: "target-model",
         permissionMode: "supervised",
         profileId: null,
@@ -3214,7 +3184,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         chatId: CHAT.id,
         ownerUserId: "user-1",
       },
-      runSettingsSummary: "traycer",
+      runSettingsSummary: "qwen",
       title: input.omitPublishedTitle === true ? null : "Published team title",
     };
     if (input.headOnly) {
@@ -3267,7 +3237,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
       expect(target.requests[0].settings).toBeNull();
       if (listedTaskId === "epic-1") {
         expect(target.requests[1].settings).toMatchObject({
-          harnessId: "traycer",
+          harnessId: "qwen",
           model: "target-model",
         });
         expect(target.requests[1].title).toContain("Published team title");
@@ -3357,7 +3327,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
         expect(mayHaveReachedHost(unsent)).toBe(false);
         const firstRequest = createChatRequestSchemaV16.parse(first.params);
         expect(firstRequest.chatId).toBe(chatId);
-        expect(firstRequest.settings?.harnessId).toBe("traycer");
+        expect(firstRequest.settings?.harnessId).toBe("qwen");
         socket.fireMessage({
           kind: "response",
           requestId: frame.requestId,
@@ -3367,7 +3337,7 @@ describe("<TabGroupView /> published-copy fallback for an unreachable bound host
           error: null,
         });
       } else {
-        expect(settings?.harnessId).toBe("traycer");
+        expect(settings?.harnessId).toBe("qwen");
         expect(title).toContain("Published team title");
         act(() => setCloneCloudVerdict(false));
         socket.drop();
@@ -4563,11 +4533,7 @@ describe("<TabGroupView /> published-copy fallback for a same-host chat with no 
 
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
 
-  // This assertion is the INVERSE of the one that shipped first
-  // ("substitutes for a same-host chat with no local record that is still
-  // cloud-known"), which codified the defect: post-sweep that shape is every
-  // healthy migrated chat, and substituting locked each one read-only on its
-  // own connected host.
+  // A published chat can lose its local record during a normal migration sweep.
   it("keeps the LIVE chat surface for a same-host record-less cloud-known chat while its owner is REACHABLE", async () => {
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = CHAT.hostId;
@@ -4948,14 +4914,6 @@ describe("<TabGroupView /> open-tab retraction from the record plane", () => {
   const PUBLISHED_COPY_TILE_ID = "published-chat:epic-1:user-1:chat-1";
 
   it("routes a DELETED retraction into the existing remote-deleted close flow", async () => {
-    // The chat is cloud-known and its host is reachable - the exact shape
-    // `computeIsRemoteDeleted` was narrowed to LEAVE ALONE, because a
-    // record-less cloud-known chat is the steady state of a healthy migrated
-    // one. A `deleted` delta is the positive evidence that was missing.
-    //
-    // Ablation: drop the `retractedAsDeleted` check from
-    // `computeIsRemoteDeleted` and this renders the live tile forever - the
-    // stale transcript of a chat the host has destroyed.
     testState.missingArtifactIds.add(CHAT.id);
     testState.sessionHostId = CHAT.hostId;
     // Positive deletion evidence must outrank both unresolved absence gates.
@@ -8194,7 +8152,6 @@ describe("<TabGroupView /> reading an artifact tab through the index lane", () =
       for (const store of opened.splice(0)) store.dispose();
     });
 
-    /** The task's session, opened for `HELD_USER`, which holds SPEC's body from another session. */
     function heldBodyTask(): OpenedStoreForTest {
       const task = openStoreForTest({
         epicId: "epic-1",

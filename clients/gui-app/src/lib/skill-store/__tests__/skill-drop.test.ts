@@ -39,7 +39,6 @@ function filePaths(files: readonly SkillFolderFile[]): string[] {
 }
 
 function expectSkill(result: SkillDrop): DroppedSkill {
-  expect(result.kind).toBe("skill");
   if (result.kind !== "skill") {
     throw new Error(`Expected skill drop, got ${result.kind}`);
   }

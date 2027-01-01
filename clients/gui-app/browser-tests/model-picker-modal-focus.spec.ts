@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
+import { installFrameReader } from "./support/painted-frames.ts";
 import { centreOf, fixture } from "./support/fixtures.ts";
+
+// Leave room below the trigger so the popover cannot cover the prompt.
+test.use({ viewport: { width: 1100, height: 900 } });
 
 for (const setting of ["model", "reasoning", "fast mode"] as const) {
   test(`the new-agent prompt receives the next click after changing ${setting}`, async ({
@@ -106,4 +110,79 @@ test("pointer Speed selection and Escape keep the model picker open", async ({
   await page.keyboard.press("Escape");
   await expect(ultrafast).not.toBeVisible();
   await expect(picker).toBeVisible();
+});
+
+for (const count of [4, 100]) {
+  test(`a list of ${String(count)} models shows the selected first row on its first frame`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("model-picker-modal-focus")}?count=${String(count)}&index=0`,
+    );
+    await installFrameReader(page);
+    const firstFrame = page.evaluate(
+      () =>
+        new Promise<boolean>((resolve) => {
+          const stop = window.__inEveryFrame((_, final) => {
+            const list = document.getElementById("fixture-model-listbox");
+            if (!final || !list?.clientHeight) return;
+            stop();
+            const selected = list.querySelector(
+              '[role="option"][aria-selected="true"]',
+            );
+            resolve(
+              !!selected && getComputedStyle(selected).visibility === "visible",
+            );
+          });
+        }),
+    );
+    await page.getByRole("button", { name: /Test Model/ }).click();
+    expect(await firstFrame).toBe(true);
+    await expect(page.getByRole("option", { selected: true })).toHaveText(
+      "Test Model 001",
+    );
+  });
+}
+
+for (const [count, index] of [
+  [12, 7],
+  [100, 84],
+] as const) {
+  test(`an overflowing list of ${String(count)} models opens centered on the selected row`, async ({
+    page,
+  }) => {
+    await page.goto(
+      `${fixture("model-picker-modal-focus")}?count=${String(count)}&index=${String(index)}`,
+    );
+    await page.getByRole("button", { name: /Test Model/ }).click();
+    const selected = page.getByRole("option", { selected: true });
+    await expect(selected).toBeVisible();
+    const distance = await selected.evaluate((row) => {
+      const list = row.closest('[role="listbox"]');
+      if (!list) throw new Error("Expected a model list");
+      const box = list.getBoundingClientRect();
+      const item = row.getBoundingClientRect();
+      return Math.abs(item.top + item.height / 2 - box.top - box.height / 2);
+    });
+    expect(distance).toBeLessThan(10);
+  });
+}
+
+test("selecting another row keeps the open list in place", async ({ page }) => {
+  await page.goto(`${fixture("model-picker-modal-focus")}?count=9&index=0`);
+  await page.getByRole("button", { name: /Test Model 001/ }).click();
+  const list = page.getByRole("listbox");
+  const first = await list.elementHandle();
+  const fifth = page.getByRole("option", { name: /Test Model 005/ });
+  await expect(fifth).toBeVisible();
+  // A locator click may scroll the list before it dispatches the click.
+  const point = await centreOf(fifth);
+  expect(await first.evaluate((node) => node.scrollTop)).toBe(0);
+  await page.mouse.click(point.x, point.y);
+  await expect(page.getByRole("option", { selected: true })).toHaveText(
+    "Test Model 005",
+  );
+  expect(
+    await first.evaluate((node) => node.isConnected && node.scrollTop === 0),
+  ).toBe(true);
 });

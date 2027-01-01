@@ -4,7 +4,10 @@
  */
 import { afterEach, describe, expect, it } from "vitest";
 import type { WindowLink } from "@traycer-clients/shared/platform/app-link";
-import type { ChatLink } from "@traycer-clients/shared/platform/chat-link";
+import type {
+  ChatLink,
+  TaskLink,
+} from "@traycer-clients/shared/platform/chat-link";
 import { MobileAppLinks } from "../src/app-links";
 import { MobileConnectorLinks } from "../src/connector-links";
 import {
@@ -16,6 +19,8 @@ const EPIC_ID = "550e8400-e29b-41d4-a716-446655440000";
 const BOT_CHAT_ID = "6ba7b810-9dad-41d1-80b4-00c04fd430c8";
 const CHAT_ID = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
 const URL = `traycer://open/${EPIC_ID}/${BOT_CHAT_ID}/${CHAT_ID}`;
+const TASK_URL = `traycer://open/${EPIC_ID}`;
+const TASK_LINK: TaskLink = { kind: "taskLink", epicId: EPIC_ID };
 const OTHER_URL = `traycer://open/${EPIC_ID}/${BOT_CHAT_ID}/${BOT_CHAT_ID}`;
 const LINK: ChatLink = {
   kind: "chatLink",
@@ -57,9 +62,27 @@ async function loadPage(launchUrl: string | undefined) {
 
 afterEach(() => {
   window.sessionStorage.clear();
+  window.localStorage.clear();
 });
 
 describe("MobileAppLinks, a place in the app", () => {
+  it("opens the named task from a cold launch", async () => {
+    const page = await loadPage(TASK_URL);
+
+    expect(page.opened).toEqual([TASK_LINK]);
+    expect(page.signInCodes).toEqual([]);
+  });
+
+  it("opens the named task from a fresh tap after warm restore", async () => {
+    const page = await loadPage(TASK_URL);
+    const restored = await loadPage(undefined);
+    expect(restored.opened).toEqual([TASK_LINK]);
+    restored.open(TASK_URL);
+
+    expect(page.opened).toEqual([TASK_LINK]);
+    expect(restored.opened).toEqual([TASK_LINK, TASK_LINK]);
+  });
+
   it("opens the chat of the link that started the app", async () => {
     const page = await loadPage(URL);
 

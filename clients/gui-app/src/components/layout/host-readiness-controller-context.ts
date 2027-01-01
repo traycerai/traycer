@@ -8,6 +8,7 @@ import type {
   HostEnsureFailure,
   MutationProgress,
 } from "@traycer-clients/shared/platform/runner-host";
+import type { HostRecoveryAction } from "@/components/host/host-provisioning-controller";
 import type { HostStatusSnapshot } from "@/lib/host/compatibility-state";
 import { dialableHostEndpointFor } from "@/lib/host/transport-key";
 import { admitsLocalPlane, type AuthStatus } from "@/stores/auth/auth-store";
@@ -15,24 +16,10 @@ import { admitsLocalPlane, type AuthStatus } from "@/stores/auth/auth-store";
 export type HostReadinessScope = "none" | "default-host" | "tab-host";
 
 /**
- * COMPATIBILITY IS NOT A READINESS KIND (D13).
- *
- * There used to be three more members here - `compatibility-checking`,
- * `compatibility-error`, `incompatible-host` - and a `readinessForCompatibility`
- * that projected the probe's verdict into this union, so a compat answer could
- * hold the whole window behind a full-screen card.
- *
- * The verdict now travels to the SELECTION AUTHORITY instead
- * (`compatibility-state.ts` reports it as evidence; the engine derives a
- * `dead: { reason: "incompatible" }` lease from it, ranked above a live
- * session). An incompatible host is therefore never usable, never a failover
- * candidate, and the window narrator - not this gate - says so.
- *
- * The consequence is deliberate and bounded: while the probe is in flight the
- * app mounts against a host that is dialable, and a later incompatible verdict
- * resolves through the engine (move off it, or ∅ with the modal's update-host
- * variant) rather than by blocking here. Blocking here is what put a second
- * narrator on screen for a fact the authority already owns.
+ * Allow mounting during the compatibility probe when otherwise ready.
+ * An incompatible verdict overrides even a live session. Selection excludes
+ * that host from failover and moves away if possible. The window narrator owns
+ * the update prompt so the gate must not block on this verdict.
  */
 export type SurfaceReadiness =
   | { readonly kind: "ready" }
@@ -47,13 +34,8 @@ export type SurfaceReadiness =
 /**
  * What the default-host surface is currently pointed at.
  *
- * Deliberately TRI-state. The predecessor was a boolean derived as
- * `targetEntry?.kind !== "remote"`, which answered `true` for an
- * `undefined` entry - so a target the app could not resolve at all inherited
- * every local-machine affordance: the bootstrap card with its respawn Retry,
- * the install-progress body, and the compat projection that turns a probe
- * failure into a full-screen `compatibility-error`. A switch aimed at a
- * remote host passes through exactly that unresolved window.
+ * Switching to a remote host can leave the target unresolved. Keep that
+ * third state distinct so a missing row cannot grant local controls.
  *
  * `unknown` therefore behaves like `remote` by DEFAULT: pass readiness
  * through, offer no host-management action for a machine this app cannot
@@ -116,6 +98,8 @@ export interface DefaultHostReadinessPresentation {
    */
   readonly ensureFailure: HostEnsureFailure | null;
   readonly provisioning: boolean;
+  /** The recovery a person pressed, until its attempt settles. */
+  readonly recoveryInFlight: HostRecoveryAction | null;
   readonly removed: boolean;
   readonly hostBusy: boolean;
   readonly canManageHost: boolean;
@@ -132,22 +116,11 @@ export interface DefaultHostReadinessPresentation {
    */
   readonly refreshDirectory: () => void;
   readonly openSettings: () => void;
-  // `requestRespawn`/`respawnPending` sat here too, owned once so two
-  // default-host slots in a split shared one respawn lock. Their last renderer
-  // was the host-boot body's slow-stage Retry, which the redesign deleted along with
-  // the wrappers - respawn is the desktop MENU command's job now (and the
-  // health monitor's), both of which the window narrator already narrates
-  // through the shared mutation lane.
   /**
    * The compat probe's last answer, kept for ONE consumer: the pre-filled
    * report's health line (`describeCompatHealth`).
    *
-   * It is diagnostics, not narration. The fields that drove narration -
-   * `errorMessage`, `retry`, `retrying` - went with the surfaces that read
-   * them (the status strip and the gate's two compat cards); leaving
-   * them here would be the retry wiring orphaned rather than deleted. What a
-   * user is TOLD about compatibility now comes from the lease's `incompatible`
-   * arm, via the window narrator and the surface chip.
+   * The lease supplies incompatibility to the window narrator and chip.
    */
   readonly compatibility: {
     readonly status: "checking" | "compatible" | "failed" | "incompatible";
@@ -155,17 +128,15 @@ export interface DefaultHostReadinessPresentation {
      * `compatible` held from an earlier probe whose latest refetch failed.
      * A report says so - "compatible (degraded)" - because triage needs to
      * know the verdict was held rather than freshly answered. It is no longer
-     * a user-facing state of its own (D11): a host that answered once and is
-     * being re-probed is still working, and the strip that narrated it is
-     * gone.
+     * a separate user-facing state because a failed refetch alone cannot
+     * invalidate a working session.
      */
     readonly degraded: boolean;
     /**
      * `failed` because the probe never reached the host, rather than because
      * the host rejected the handshake. Kept apart in the report for the reason
      * it was always kept apart: calling an unreachable host "incompatible" is
-     * what made an offline host (traycer#858) and a load-stalled host
-     * (traycer#860) both read as version problems.
+     * what makes offline and overloaded hosts look like version problems.
      */
     readonly unreachable: boolean;
     /**
@@ -189,8 +160,7 @@ export interface HostReadinessController {
    * Whether default-host readiness has reached `ready` at least once in this
    * window - the gate's latch, LIFTED here because two surfaces need it.
    *
-   * It lived as `useState` inside `DefaultHostReadyGate`, which was correct
-   * while the gate was its only reader. The window modal now has to know
+   * The window modal needs to know
    * whether the gate is drawing a card (see {@link gateDrawsOwnCard}), and
    * that answer depends on this latch: before it, the gate draws its card for a
    * gate-owned kind; after it, the gate steps aside entirely and the modal is
@@ -435,9 +405,7 @@ export function gateCardReadiness(args: {
   // reason for this shape. `GateDrawnReadiness` excludes `ready` and every
   // narrator-owned kind, so answering with the value means the gate's renderer
   // can only ever be handed a kind it is allowed to draw - a COMPILE error
-  // otherwise. That guarantee is why the type exists: it caught two full-screen
-  // renderers sitting compiled-but-unreachable back when reachability was a
-  // runtime predicate and nothing could see it. A boolean would have made the
+  // otherwise. A boolean would make the
   // caller re-narrow, which is one more place to get it wrong.
   if (args.readiness.kind === "ready") return null;
   if (windowNarratorOwns(args.readiness)) return null;
@@ -473,6 +441,7 @@ const EMPTY_DEFAULT_HOST_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -616,12 +585,9 @@ function defaultHostReadiness(args: {
   if (!args.poolBuild && !args.hasLocalHost && args.hasMobileNoHost) {
     return { kind: "mobile-no-host" };
   }
-  // The authority's verdict, where it has one, decides which of the two
-  // not-ready kinds this is. Without it the choice was made by a proxy -
-  // "is there an id" - which answers `loading-host` for a host that is
-  // definitively gone and `unavailable-host` for one that is merely still
-  // connecting. A dead lease is not loading, and a connecting one is not
-  // unavailable; the lease is the only layer that knows which.
+  // Prefer the selection authority’s lease. An id alone cannot distinguish
+  // a dead host from a connecting one. Fall back to the id only when the
+  // authority has no verdict.
   const lease = defaultHostLease(args);
   if (lease !== null) {
     return lease.status === "dead"
@@ -700,8 +666,7 @@ export function resolveSurfaceReadiness(args: {
  * A resolved local entry qualifies outright. An UNRESOLVED target qualifies
  * only under local-boot intent: a first-ever install has no directory row to
  * resolve until provisioning creates one, and refusing it there would replace
- * the install card (progress, bootstrap.log path - the traycer#862
- * diagnostics) with a bare "Starting local Traycer Host…" line for the whole
+ * the install card (progress and bootstrap.log path) with a bare line for the
  * first run. An unresolved REMOTE pick never qualifies, which is the
  * misattribution this whole tri-state exists to close.
  *
@@ -722,12 +687,8 @@ export function presentsLocalHostLifecycle(
  * The same question asked of the two raw inputs, for callers that are still
  * BUILDING the presentation and so have nothing to pass the predicate above.
  *
- * It exists so there is exactly one definition. The projection, the strip's
- * respawn gate and the presentation's own `canManageHost` all have to answer
- * "are these lifecycle affordances about this machine" identically; when
- * `canManageHost` carried its own inline `targetKind === "local"` it silently
- * disagreed with the other two for the whole unresolved-boot window, which is
- * precisely when the local host is being managed.
+ * Share this rule with canManageHost so the presentation and readiness
+ * projection agree even before the local host has a directory entry.
  */
 export function targetPresentsLocalHostLifecycle(
   targetKind: HostTargetKind,
@@ -756,10 +717,7 @@ export function projectDefaultHostReadiness(args: {
   if (args.presentation.provisioning) return { kind: "provisioning-host" };
   if (args.presentation.removed) return { kind: "removed-host" };
 
-  // A dialable host is READY here, full stop. The compat probe used to get the
-  // last word on this line (`readinessForCompatibility`), which is how a
-  // version disagreement - a fact about SELECTION - ended up gating a surface.
-  // It is the authority's input now; see the note on `SurfaceReadiness`.
+  // A dialable host passes here. Compatibility belongs to selection.
   //
   // `hostBusy` has never gated readiness either, and still does not: a busy
   // host is dialable, and busy is an action-level fact, not a closed surface.
@@ -797,9 +755,7 @@ export function projectDefaultHostReadiness(args: {
  * The kinds NOT listed stay with the gate deliberately, each for its own
  * reason: `mobile-no-host` is a shell with no host concept at all (not a
  * lease state); `restoring-request-context` is an auth fact;
- * `provisioning-error` and `removed-host` are local lifecycle terminals that
- * were re-homed with the machinery that owns them. (The `compatibility-*`
- * pair that used to be listed here is gone entirely - see `SurfaceReadiness`.)
+ * `provisioning-error` and `removed-host` belong to local lifecycle UI.
  * Adding a kind here without a matching modal variant would silently delete
  * its narration.
  */
@@ -818,10 +774,7 @@ export type WindowNarratedReadiness = Extract<
  * renderers accept only this, so a kind the narrator owns cannot be rendered
  * here even by accident, and the reverse holds too: move a kind INTO
  * `windowNarratorOwns` and every gate renderer still handling it becomes a
- * compile error naming itself. It used to be a runtime predicate, which is
- * exactly why two full-screen renderers (`unavailableFallback`,
- * `SlowHostFallback`) sat compiled-but-unreachable after the narrator took
- * their kinds - nothing could see it.
+ * compile error naming the renderer.
  */
 export type GateDrawnReadiness = Exclude<
   SurfaceReadiness,

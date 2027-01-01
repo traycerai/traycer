@@ -80,7 +80,6 @@ interface ChatComposerEditorSlotProps {
   readonly onDragOver: DragEventHandler<HTMLElement>;
   readonly onDrop: DragEventHandler<HTMLElement>;
   readonly onEditorReady: (() => void) | null;
-  /** Fired when the user focuses this composer. */
   readonly onFocus: () => void;
 }
 

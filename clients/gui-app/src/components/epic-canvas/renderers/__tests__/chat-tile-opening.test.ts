@@ -16,6 +16,7 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import {
   closeSentDraft,
+  stopOpening,
   initialChatHandoffKey,
   openSentDraft,
   registerInitialChatHandoff,
@@ -224,6 +225,7 @@ describe("queueOpeningFollowUp", () => {
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: CHAT.userId ?? "", username: "user-1" },
+      shareableTeams: [{ teamId: "team-1", slug: "acme", avatarUrl: null }],
     });
   });
 
@@ -538,6 +540,28 @@ describe("queueOpeningFollowUp", () => {
       deliveryPolicy: "after_safe_point",
       fallbackDeliveryPolicy: "after_turn",
     });
+  });
+
+  it("keeps earlier Focused steers but queues a press after Stop for the next turn", () => {
+    registerOpening(true, null);
+    expect(
+      queueOpeningFollowUp(CHAT, submit(doc("before"), undefined), true),
+    ).toBe(true);
+    stopOpening({
+      ...CHAT,
+      userId: "user-1",
+      messageId: "message-first",
+      clientActionId: "action-first",
+    });
+    expect(
+      queueOpeningFollowUp(CHAT, submit(doc("after"), undefined), true),
+    ).toBe(true);
+    expect(followUps().map((item) => [item.text, item.deliveryPolicy])).toEqual(
+      [
+        ["before", "after_safe_point"],
+        ["after", "after_turn"],
+      ],
+    );
   });
 
   it("queues a message sent to run after the turn, with the handoff's own settings", () => {

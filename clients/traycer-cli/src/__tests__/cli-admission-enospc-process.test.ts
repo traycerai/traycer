@@ -39,7 +39,7 @@ type CliRun = {
 };
 
 describe.skipIf(SKIP)(
-  "admission record rename ENOSPC (real process)",
+  "full disk during admission and command writes (real process)",
   { timeout: TIMEOUT },
   () => {
     let root: string;
@@ -61,6 +61,9 @@ describe.skipIf(SKIP)(
 
     function runCli(
       fault:
+        | "command"
+        | "lock-write"
+        | "lock-link"
         | "initial"
         | "initial-unlock"
         | "unlock-only"
@@ -71,8 +74,8 @@ describe.skipIf(SKIP)(
     ): Promise<CliRun> {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
-        HOME: home,
-        USERPROFILE: home,
+        HOME: home, // home-use HOME child disk-full CLI probe
+        USERPROFILE: home, // home-use USERPROFILE child disk-full CLI probe
         BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0",
         ADMISSION_ENOSPC_MARKER: marker,
         ADMISSION_ENOSPC_ARM: fault,
@@ -132,6 +135,41 @@ describe.skipIf(SKIP)(
       expect(existsSync(join(home, ".traycer"))).toBe(false);
       expect(readdirSync(bootstrap)).toEqual([]);
     }
+
+    it.each([
+      ["lock-write", "write"],
+      ["lock-link", "link"],
+    ] as const)(
+      "refuses before publishing the admission lock on %s",
+      async (arm, step) => {
+        const result = await runCli(arm, WRITE_COMMAND);
+        expect(result).toEqual({
+          code: 1,
+          stdout: "",
+          stderr:
+            "traycer: Traycer cannot save its startup record. Free disk space and try again. [code=E_DATA_MIGRATION_BLOCKED]\n",
+        });
+        expect(markerLines()).toEqual([step]);
+        expectNothingWritten();
+      },
+    );
+
+    it("refuses a full disk during the command without reporting or exposing paths", async () => {
+      await signIn();
+      const result = await runCli("command", [...WRITE_COMMAND, "--json"]);
+      expect(result.code, result.stderr).toBe(1);
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        type: "result",
+        status: "error",
+        error: {
+          code: "E_HOST_DISK_FULL",
+          message: "Not enough disk space. Free disk space and try again.",
+          details: null,
+        },
+      });
+      expect(result.stdout + result.stderr).not.toContain(home);
+      expect(markerLines()).toEqual(["command"]);
+    });
 
     it("refuses with the typed path-free envelope and sends nothing to Sentry", async () => {
       const result = await runCli("initial", [...WRITE_COMMAND, "--json"]);
@@ -218,16 +256,11 @@ describe.skipIf(SKIP)(
       expect.soft(lines).toEqual(["rename", "unlock"]);
     });
 
-    it("still reports an owned mutex unlink failure after admission succeeds", async () => {
+    it("refuses a full disk at entry when owned mutex unlink fails", async () => {
       const result = await runCli("unlock-only", [...WRITE_COMMAND, "--json"]);
       const lines = markerLines();
 
-      expect(lines[0]).toBe("unlock");
-      expect(lines[1]).toContain(
-        "capture Error: ENOSPC: no space left on device",
-      );
-      expect(lines[1]).toContain(join(bootstrap, "admission.lock"));
-      expect(lines).toHaveLength(2);
+      expect(lines).toEqual(["unlock"]);
       expect(result.code, result.stderr).toBe(1);
       const outputLines = result.stdout
         .split("\n")
@@ -236,7 +269,7 @@ describe.skipIf(SKIP)(
       expect(JSON.parse(outputLines[0] ?? "")).toMatchObject({
         type: "result",
         status: "error",
-        error: { code: "E_UNEXPECTED", details: null },
+        error: { code: "E_HOST_DISK_FULL", details: null },
       });
       expect(readdirSync(bootstrap)).toContain("admission.lock");
       expect(

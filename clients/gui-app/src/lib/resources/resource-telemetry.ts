@@ -13,10 +13,6 @@
  *     users.
  *   - `lib/perf/perf-telemetry.ts`: high-frequency, opt-in, local ndjson for
  *     when a single machine needs to be dissected.
- *
- * The desktop process metrics are best-effort: a browser build (or a bridge
- * failure) reports `null` for them rather than suppressing the sample, because
- * the JS heap is the primary signal and is available either way.
  */
 
 import {
@@ -233,10 +229,7 @@ export function createResourceTelemetrySampler(
   let lastPressureAtMs: number | null = null;
   let lastPressureTier: AnalyticsResourcePressureTier | null = null;
 
-  // Dropping the process-metrics read left this path fully synchronous, so
-  // there is no longer an await window a teardown could slip through. The
-  // `stopped` latch stays as the explicit guarantee: a sample must never emit
-  // for a renderer that is being torn down, whatever the path grows back into.
+  // Never emit a sample after teardown.
   let stopped = false;
 
   const sampleOnce = (): void => {

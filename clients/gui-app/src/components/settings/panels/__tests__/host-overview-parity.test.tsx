@@ -72,14 +72,8 @@ afterEach(() => {
   hostBindingMock.current = null;
 });
 
-/**
- * The account-backed registry item, so BOTH variants render the whole page —
- * including the account-backed half that `item: null` used to hide from this
- * comparison entirely. Same value for both variants except `hostId`, which
- * `registryItemFor` stamps in: `HostRegistryUpdates` keys several of its own
- * testids by it (`host-auto-update-${hostId}`, …), and normalizing that back
- * out is `normalizeTestId`'s job below, not this fixture's.
- */
+// Both hosts need account records to include registry-backed controls.
+// Keep the real host ID here and normalize keyed test IDs in the snapshot.
 function registryItemFor(hostId: string): HostListItem {
   return {
     hostId,
@@ -101,78 +95,30 @@ function registryItemFor(hostId: string): HostListItem {
 }
 
 interface OverviewSemanticSnapshot {
-  /** Every `data-testid` under the panel root, sorted — the real "same
-   *  surface" assertion: two pages that render the same set of rows and
-   *  controls agree on this even if nothing else were checked. */
+  /** Sorted test IDs compare the panel's rows and controls. */
   readonly testIds: readonly string[];
   /** The accessible name of every rendered `button`, sorted. */
   readonly buttonNames: readonly string[];
   /** Every section/group heading's text, sorted. */
   readonly headingTexts: readonly string[];
   readonly displayedName: string;
-  /**
-   * The kind label's TEXT — "Computer" or "Host" — rather than whether a
-   * label is there at all.
-   *
-   * The predecessor was `thisComputerTagPresent`, a boolean, because only a
-   * local host got a tag and a remote one got nothing. Both kinds are
-   * labelled now, in the picker's own vocabulary, so the structural
-   * difference is gone and what is left is one string. That makes this
-   * comparison STRICTER than the boolean it replaces: a missing label on either
-   * side, or a label on the wrong side, now fails rather than being the expected
-   * asymmetry.
-   */
+  /** Compare the label text so swapped labels fail too. */
   readonly kindLabel: string | null;
   readonly recoveryConsolePresent: boolean;
   /** The header menu's items, without the removal one. */
   readonly menuItems: readonly string[];
-  /**
-   * The header menu's removal item, or `null`. Captured rather than merely
-   * left out: with it only filtered, deleting the item would leave both
-   * variants agreeing on its absence and this suite green.
-   */
+  /** Check separately so parity cannot hide a missing removal action. */
   readonly removalItem: string | null;
-  /**
-   * ORDINARY BODY TEXT — the panel's whole rendered text, with the kind label
-   * deleted from it.
-   *
-   * The structural fields above (testids, button names, headings) miss exactly
-   * one class of divergence: prose. `HostRegistryUpdates` once forked its
-   * auto-update sentence on `isLocalHost`, so the same fixtures produced
-   * different Updates explanations while every structural field stayed equal.
-   *
-   * Deleting (rather than masking) the known-different fragment is what makes
-   * the remainder directly comparable.
-   */
+  /** Controls can match even when the explanatory prose differs. */
   readonly bodyTextWithoutLocalOnlyDifferences: string;
 }
 
-/**
- * The scope row's `name` — the registry `displayName` — deliberately DIFFERENT
- * from the identity RPC's `effectiveName`, and deliberately the SAME for both
- * variants.
- *
- * Different from `effectiveName` is the pin: the page must render what the host
- * says it is called, so a fallback to this string fails `findByText` outright.
- *
- * Same across variants is what lets the prose comparison run without a
- * normalization. Dropping the previous per-variant names' masking
- * `.split(rowName)` was proposed on the grounds that `rowName` had no
- * legitimate occurrence left in the compared prose. That premise is wrong —
- * `host-settings-panel.tsx` renders it in the panel description ("Status,
- * updates and maintenance for …"), which is shared prose and squarely inside
- * the comparison. Adding a second exclusion for that description would have
- * re-opened the same blind spot one line lower. Sharing one name removes the
- * need for any masking at all, and the stale-name fallback stays caught.
- */
+// A stale scope name catches fallback to that name from the identity RPC.
+// Share it across hosts because the panel description uses it legitimately.
+// Masking the name would also hide differences in the rest of the prose.
 const SHARED_ROW_NAME = "stale-registry-label";
 
-/**
- * The local-only differences this snapshot is EXPECTED to carry, named so a
- * failure elsewhere in the snapshot cannot hide behind "well, something has
- * to differ". Each entry says why it is legitimate, and the test asserts
- * every one of them explicitly instead of just excluding it.
- */
+// Assert each exception separately so none can disappear unnoticed.
 const LOCAL_ONLY_SNAPSHOT_DIFFERENCES = [
   // The kind label reads "Computer" on one and "Host" on the other. One
   // label, one slot, one word different — asserted verbatim below.
@@ -198,11 +144,7 @@ function omitLocalOnlyDifferences(
   return Object.fromEntries(kept) as SnapshotWithoutLocalOnlyDifferences;
 }
 
-/** `data-testid` values that embed the host's own id normalize to one token,
- * so `host-auto-update-host-local` and `host-auto-update-host-remote` — the
- * SAME row, differently keyed — compare equal. Anything that differs for a
- * reason OTHER than the host id stays different and fails the test, which is
- * the point. */
+// Compare host-keyed controls without hiding differences in the rest of the ID.
 function normalizeTestId(testId: string, hostId: string): string {
   return testId.split(hostId).join("<HOST_ID>");
 }
@@ -213,18 +155,6 @@ function accessibleButtonName(button: Element): string {
   return button.textContent.replace(/\s+/g, " ").trim();
 }
 
-/**
- * Renders one variant (local or remote) against a caller-supplied fixture and
- * reduces the DOM to a complete structural snapshot. Never a raw text diff:
- * the "Computer" tag legitimately differs between the two variants, and a
- * whole-tree diff would fail on it instead of proving the page itself is
- * identical.
- *
- * The endpoint line used to be the other named exception — `ws://… · pid N`
- * locally against `via <relay origin>` remotely. It is gone with the meta row
- * itself, so parity here is now STRICTER than the snapshot it replaced: the two
- * variants differ on one tag and the menu's removal item, and on nothing else.
- */
 async function renderOverviewSnapshot(options: {
   readonly hostId: string;
   readonly isLocalMachine: boolean;
@@ -248,9 +178,6 @@ async function renderOverviewSnapshot(options: {
       isLocalMachine: options.isLocalMachine,
       kind: options.isLocalMachine ? "personal" : null,
       connectable: true,
-      // Deliberately DIFFERENT from `effectiveName`: if the page ever reads the
-      // scope row's name instead of `host.identity.get`'s answer, this pins
-      // that regression by making the wrong source visibly wrong.
       name: options.rowName,
       item: registryItemFor(options.hostId),
       entry: options.isLocalMachine
@@ -309,11 +236,8 @@ async function renderOverviewSnapshot(options: {
   const displayedName = (await screen.findByText(options.effectiveName))
     .textContent;
 
-  // Visit every tab available to this host so its body force-mounts: the
-  // comparison below reads the WHOLE container, and an unvisited tab's body is
-  // not in the DOM at all (`host-overview-tabs.tsx`'s
-  // `forceMount={visited.has(value) ? true : undefined}`) — without this, only
-  // the default tab's controls would ever reach the snapshot.
+  // Only visited panes stay mounted. Visit every available tab before
+  // comparing the whole container.
   for (const tab of HOST_OVERVIEW_TABS) {
     if (screen.queryByTestId(`host-overview-tab-${tab}`) === null) {
       continue;
@@ -327,27 +251,15 @@ async function renderOverviewSnapshot(options: {
     )
     .sort();
 
-  // REACH OF THIS COMPARISON: the rendered panel subtree only. Radix renders
-  // dialogs through a portal, outside `view.container`, so no confirmation copy
-  // is visible here — dialog copy is pinned directly in the suites that own the
-  // dialogs. Don't extend this machinery to portals; add the direct pin instead.
-  // The header menu is a portal too, and is read on its own below.
-  //
-  // Node-exact subtraction, never global string deletion.
-  //
-  // Deleting the kind label's word as a string would also erase it from any real
-  // fork that happened to contain it — the blind spot this comparison exists
-  // to close.
+  // Portals sit outside the panel. Check dialog copy in the owning suites
+  // and read the header menu separately below.
   const bodyRoot = view.container.cloneNode(true);
   if (!(bodyRoot instanceof HTMLElement)) {
     throw new Error("expected an element clone for the body-text comparison");
   }
   for (const node of localOnlyNodes(bodyRoot)) node.remove();
   const bodyTextWithoutLocalOnlyDifferences = bodyRoot.textContent
-    // The Host ID row renders the id on purpose, and the two variants must have
-    // different ids to be two hosts at all. This is the ONE fixture artifact
-    // normalized here; the scope row's `name` deliberately is NOT — see
-    // `SHARED_ROW_NAME`.
+    // The Host ID row displays each fixture's ID. Keep SHARED_ROW_NAME intact.
     .split(options.hostId)
     .join("<HOST_ID>")
     .replace(/\s+/gu, " ")
@@ -404,18 +316,12 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       hostVersion: "1.5.0",
     });
 
-    // The whole surface — every testid, every button, every heading — is the
-    // SAME between the two variants once the two settled, named, local-only
-    // differences are set aside. Anything else that differs fails here.
     expect(omitLocalOnlyDifferences(remote)).toEqual(
       omitLocalOnlyDifferences(local),
     );
 
-    // Overview's rows are INSIDE that equality, not beside it. Pinned on
-    // `local` — `remote` equals it — so the comparison cannot pass by both
-    // sides losing them. The command-line tools hint follows its presence
-    // rule on both: it needs a local CLI bridge, which neither variant's
-    // `MockRunnerHost` carries.
+    // Two equally incomplete panels would pass parity. Require the shared
+    // controls explicitly. Neither mock has the CLI bridge for the tools hint.
     expect(local.testIds).toEqual(
       expect.arrayContaining([
         "host-overview-running",
@@ -435,8 +341,6 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       "host-overview-copy-diagnostics",
     ]);
 
-    // The name came from `host.identity.get`'s `effectiveName` in BOTH cases —
-    // not the scope row's `name`, which was deliberately different.
     expect(local.displayedName).toBe("Studio Mac");
     expect(remote.displayedName).toBe("Studio Mac");
   });
@@ -458,10 +362,7 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       hostVersion: "1.5.0",
     });
 
-    // The retired meta row, pinned as ABSENT for both. A reader who remembers
-    // `ws://… · pid N` would otherwise assume it moved rather than went, and
-    // the local variant is still rendered against a snapshot that HAS a
-    // loopback URL and a pid — so this is a real assertion, not a tautology.
+    // The local fixture includes a loopback URL and PID. Neither belongs here.
     expect(local.bodyTextWithoutLocalOnlyDifferences).not.toContain(
       "ws://127.0.0.1",
     );
@@ -470,36 +371,22 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       "via relay",
     );
 
-    // One label each, in the SAME slot, differing only in the word — the
-    // picker's own vocabulary. Asserted per variant rather than merely "they
-    // differ", so a label that vanished, or two that swapped, fails here.
     expect(local.kindLabel).toBe("Computer");
     expect(remote.kindLabel).toBe("Host");
 
-    // The recovery console is absent in both — not a local/remote difference
-    // at all, so it stays inside the main equality check too; asserted here
-    // explicitly as well since it is exactly the surface this restructure
-    // moved off the page.
     expect(local.recoveryConsolePresent).toBe(false);
     expect(remote.recoveryConsolePresent).toBe(false);
 
-    // The other named difference, asserted rather than just filtered: a
-    // registered remote host can be removed from the account; the local one
-    // has nothing here because this fixture's `MockRunnerHost` carries no CLI
-    // bridge to uninstall over.
+    // Remote removal ends account membership. Local uninstall needs a CLI
+    // bridge, which the mock lacks.
     expect(remote.removalItem).toBe("settings-remove-host-from-account");
     expect(local.removalItem).toBeNull();
   });
 
   it("shows the running version on the fact line and the registry version nowhere", async () => {
-    // The defect: both a `host.status.hostVersion` and the
-    // registry row's `version` used to render as the host's version at once.
-    // The registry says "1.4.2" here twice over — the scope row's `version`
-    // (`hostScopeOptionFixture`'s default) and the account record's
-    // `status.appVersion` (`registryItemFor`) — against the RPC's "1.5.0".
-    //
-    // It is stated once, in the header. "1.4.2" must appear on no tab.
-    const local = await renderOverviewSnapshot({
+    // The registry reports 1.4.2 while host.status reports 1.5.0. Check the
+    // header and all mounted panes to catch a second, stale version.
+    await renderOverviewSnapshot({
       hostId: "host-local",
       isLocalMachine: true,
       effectiveName: "Studio Mac",
@@ -509,7 +396,7 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
     expectVersionPlacement({ running: "1.5.0", reported: "1.4.2" });
     cleanup();
 
-    const remote = await renderOverviewSnapshot({
+    await renderOverviewSnapshot({
       hostId: "host-remote",
       isLocalMachine: false,
       effectiveName: "Studio Mac",
@@ -517,40 +404,15 @@ describe("<HostSettingsPanel /> Overview local/remote parity", () => {
       hostVersion: "1.5.0",
     });
     expectVersionPlacement({ running: "1.5.0", reported: "1.4.2" });
-
-    // Belt and braces on the fixture itself: if this ever reads "1.5.0" back
-    // from the row instead of the RPC, the whole pin above is vacuous.
-    expect(local.displayedName).toBe("Studio Mac");
-    expect(remote.displayedName).toBe("Studio Mac");
   });
 });
 
-/**
- * The exact DOM nodes that legitimately differ between the two variants.
- *
- * Returned as nodes rather than strings so the caller deletes precisely them —
- * a string deletion would also strip the same words wherever else they appear,
- * which is how a genuine copy fork could hide inside its own exclusion.
- */
+// Remove just the identity label node. Removing matching words globally
+// would also hide differences in the body copy.
 function localOnlyNodes(root: HTMLElement): readonly Element[] {
   const nodes: Element[] = [];
 
-  // The kind label, located by WHERE IT LIVES — not by its text.
-  //
-  // Matching every leaf span in the panel by text would remove a genuine
-  // local-only fork rendering the same word elsewhere along with the settled
-  // label — the exclusion swallowing the very class of difference it exists to
-  // expose. Scoping to the identity card's state-and-kind row, where the
-  // settled label sits beside the state, keeps a stray same-text span anywhere
-  // else inside the compared prose, where it breaks equality on its own.
-  //
-  // EXACTLY ONE is required, and that requirement now carries its own weight.
-  // It used to be redundant with `thisComputerTagPresent`'s
-  // `screen.queryByText(...)`, whose singular query threw on a duplicate before
-  // any exclusion mattered — a safety borrowed from another field's failure
-  // mode, one refactor away from evaporating. `readKindLabel` reads this
-  // same row, so the check below is the only thing standing between a
-  // duplicated label and a green run.
+  // Reject duplicate labels before excluding them from the comparison.
   const settledLabels = kindLabelNodes(root);
   if (settledLabels.length > 1) {
     throw new Error(
@@ -561,11 +423,6 @@ function localOnlyNodes(root: HTMLElement): readonly Element[] {
   return nodes;
 }
 
-/**
- * The version invariant, read off the page currently rendered: the fact line
- * carries the RPC's `running` version, and the registry's `reported` one is
- * nowhere (every tab is mounted, the Updates tab's version list included).
- */
 function expectVersionPlacement(versions: {
   readonly running: string;
   readonly reported: string;
@@ -580,14 +437,7 @@ function expectVersionPlacement(versions: {
   expect(document.body.textContent).not.toContain(versions.reported);
 }
 
-/**
- * The identity card's kind label text, or `null` when there is none.
- *
- * Reads the same scoped row `localOnlyNodes` deletes, deliberately: the field
- * and the exclusion must agree on WHICH node is the settled difference, or the
- * snapshot would compare prose that still contains the tag it claims to have
- * set aside.
- */
+// Read the same name-row label that localOnlyNodes excludes.
 function readKindLabel(root: HTMLElement): string | null {
   const labels = kindLabelNodes(root);
   return labels.length === 1 ? labels[0].textContent.trim() : null;

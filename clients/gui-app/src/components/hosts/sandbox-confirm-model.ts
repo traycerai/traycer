@@ -1,6 +1,5 @@
 import { toast } from "sonner";
 import {
-  HOST_FROZEN_WORD,
   hostSandboxStateWord,
   type HostSandboxState,
 } from "@traycer/protocol/host/host-status";
@@ -9,6 +8,7 @@ import type {
   SandboxSummary,
 } from "@traycer/protocol/host/sandbox-control";
 import type { SandboxDestroyBatchGuard } from "@/hooks/sandboxes/use-sandbox-destroy-mutation";
+import type { SandboxPatchOutcome } from "@/hooks/sandboxes/use-sandbox-patch-mutation";
 import type { SandboxVerbOutcome } from "@/hooks/sandboxes/use-sandbox-verb-mutation";
 import {
   SANDBOX_DESTROYING,
@@ -19,7 +19,9 @@ import {
   sandboxStateAwake,
   type SandboxRowStatus,
   type SandboxSessionReport,
+  sandboxFrozenWord,
 } from "@/lib/sandboxes/sandbox-row-lines";
+import { alreadyDestroyedLine } from "@/lib/sandboxes/sandbox-strings";
 
 /** The sentences and helpers of `sandbox-confirm-dialogs.tsx`, kept apart so
  * that file exports components only. */
@@ -61,7 +63,6 @@ function verbReached(
   }
 }
 
-/** Says where a lifecycle verb left the sandbox. */
 export function toastSandboxVerbOutcome(
   verb: SandboxLifecycleVerb,
   outcome: SandboxVerbOutcome,
@@ -194,10 +195,11 @@ export interface SandboxBatchTargetLine {
  */
 export function sandboxBatchTargetLine(
   current: SandboxSummary | null,
+  payerLost: boolean,
   guard: SandboxDestroyBatchGuard,
   report: SandboxSessionReport,
 ): SandboxBatchTargetLine {
-  const line = targetLineNow(current, report);
+  const line = targetLineNow(current, payerLost, report);
   // It is left as it is unless it still rests.
   return guard === "idle" ? { ...line, ends: 0 } : line;
 }
@@ -238,6 +240,7 @@ function resting(text: string): SandboxBatchTargetLine {
 
 function targetLineNow(
   current: SandboxSummary | null,
+  payerLost: boolean,
   report: SandboxSessionReport,
 ): SandboxBatchTargetLine {
   if (current === null) return LINE_OF_STATE.destroyed;
@@ -249,8 +252,9 @@ function targetLineNow(
       ends: report.count,
     };
   }
-  if (current.state === "suspended" && current.frozen)
-    return { dot: "warning", text: HOST_FROZEN_WORD, ends: 0 };
+  const frozenWord = sandboxFrozenWord(current, payerLost);
+  if (current.state === "suspended" && frozenWord !== null)
+    return { dot: "warning", text: frozenWord, ends: 0 };
   return LINE_OF_STATE[current.state];
 }
 
@@ -271,7 +275,16 @@ export function sandboxBatchEnds(
 
 const DESTROY_WORD = "destroy";
 
-/** Whether the word the batch asks for is typed. */
 export function sandboxDestroyWordTyped(typed: string): boolean {
   return typed.trim().toLowerCase() === DESTROY_WORD;
+}
+
+/** Says the row went before the patch landed. */
+export function toastSandboxPatchOutcome(
+  outcome: SandboxPatchOutcome,
+  name: string,
+): void {
+  if (outcome === "gone") {
+    toast.info(alreadyDestroyedLine(name));
+  }
 }

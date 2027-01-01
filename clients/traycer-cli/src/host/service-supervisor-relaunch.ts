@@ -9,25 +9,13 @@ import { RELAUNCH_BACKOFF_MS } from "./relaunch-schedule";
 // A service start issued while the service's own supervisor is alive.
 //
 // The supervisor relaunches its crashed child itself, on `RELAUNCH_BACKOFF_MS`.
-// A start in that window reads the service as not running (the child is dead)
-// and used to publish a host-start adoption proof and ask the service manager
-// to start the service. But the service IS running - its supervisor is - so the
-// manager starts nothing (`systemctl start` on an active unit, `/Run` on a
-// running task with IgnoreNew), and no process could ever consume that proof.
-// The supervisor's own relaunch then found a pending proof with somebody
-// else's nonce and refused to spawn, spending an attempt per refusal, until
-// the starter gave up. Measured on Linux with the desktop's local ensure as the
-// starter: one child crash, 113.9 s of downtime, and a relaunch budget spent so
-// the NEXT crash left the host down (the crash-relaunch race with `host ensure`).
-//
-// So a start that finds the service's supervisor alive leaves the relaunch to
-// it: no proof, no start. The supervisor owns this fact and already publishes
-// it - `supervisor.json` plus `supervisor-run.json` exist only while an
-// admitted supervisor runs, carry its pid and start identity, and are removed
-// on every exit, "budget exhausted" included - so the next start after an
-// exhausted relaunch takes the ordinary path. The supervisor itself keeps
-// treating a foreign proof as someone else's exact launch grant; nothing about
-// that changes.
+// systemctl start and Windows IgnoreNew can ignore another start while the
+// supervisor runs. No child would consume its proof, and the foreign nonce
+// would block the supervisor's own relaunch.
+// Leave relaunch to a live service supervisor. Verify both supervisor files
+// name the same pid and check its start identity. A crash may leave stale
+// records, and an exit owing a successor keeps `supervisor-run.json`.
+// Neither proves a supervisor is still running.
 
 /** The service's own supervisor, alive: the process that will relaunch the host. */
 export interface LiveServiceSupervisor {

@@ -1,3 +1,5 @@
+import { PASTED_PR_QUOTE_ATTRIBUTE } from "@/lib/composer/copied-pr-quotes";
+
 const HEADING_TAGS: ReadonlySet<string> = new Set([
   "H1",
   "H2",
@@ -7,7 +9,7 @@ const HEADING_TAGS: ReadonlySet<string> = new Set([
   "H6",
 ]);
 
-const STRIP_TAGS: ReadonlySet<string> = new Set(["BLOCKQUOTE"]);
+const STRIP_SELECTOR = `blockquote:not([${PASTED_PR_QUOTE_ATTRIBUTE}])`;
 
 export function sanitizeMarkdownHtml(html: string): HTMLElement | null {
   if (typeof window === "undefined" || typeof DOMParser === "undefined") {
@@ -16,7 +18,7 @@ export function sanitizeMarkdownHtml(html: string): HTMLElement | null {
   const parsed = new DOMParser().parseFromString(html, "text/html");
   const body = parsed.body;
   demoteHeadingsToBoldParagraphs(body);
-  unwrapTags(body, STRIP_TAGS);
+  unwrapElements(body, STRIP_SELECTOR);
   return body;
 }
 
@@ -35,16 +37,8 @@ function demoteHeadingsToBoldParagraphs(root: HTMLElement): void {
   });
 }
 
-function unwrapTags(root: HTMLElement, tags: ReadonlySet<string>): void {
-  tags.forEach((tag) => {
-    const matches = Array.from(root.querySelectorAll(tag.toLowerCase()));
-    matches.forEach((element) => {
-      const parent = element.parentNode;
-      if (parent === null) return;
-      while (element.firstChild !== null) {
-        parent.insertBefore(element.firstChild, element);
-      }
-      parent.removeChild(element);
-    });
-  });
+function unwrapElements(root: HTMLElement, selector: string): void {
+  for (const element of root.querySelectorAll(selector)) {
+    element.replaceWith(...element.childNodes);
+  }
 }

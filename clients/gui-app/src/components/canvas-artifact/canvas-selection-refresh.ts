@@ -1,5 +1,9 @@
 import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
-import type { CanvasBox, CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasElement,
+  CanvasPageActivity,
+} from "@/lib/sandbox/canvas-bridge";
 import type { CanvasSelection } from "./canvas-selection-store";
 
 export function selectionMatches(
@@ -46,6 +50,8 @@ export function sameCanvasBox(a: CanvasBox, b: CanvasBox): boolean {
  */
 export function measureOnLayout(
   bridge: SandboxBridgeHost,
+  /** What the page says that calls for another measurement. */
+  heard: readonly CanvasPageActivity["kind"][],
   measure: (isWanted: () => boolean) => Promise<void>,
 ): () => void {
   let active = true;
@@ -81,7 +87,7 @@ export function measureOnLayout(
   // A page scrolled or zoomed inside its own document, which no listener
   // here can hear.
   const stopPageLayout = bridge.onPageActivity((activity) => {
-    if (activity.kind === "layout") layoutChanged();
+    if (heard.includes(activity.kind)) layoutChanged();
   });
   return () => {
     active = false;

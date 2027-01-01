@@ -1,26 +1,37 @@
 /**
- * Shared plumbing for the native dev launchers (`dev-ios.ts`, `dev-android.ts`).
+ * Shared plumbing for the native dev launchers (`dev-ios.ts`,
+ * `dev-ios-device.ts`, `dev-android.ts`).
  *
- * Both loops do the same four things - resolve the slot, read that slot's
- * `run.json`, wait for the GUI App dev server, and hand Capacitor a
- * live-reload target - and differ only in how a device is named and what has
- * to happen before the WebView can reach loopback. Keeping the common part
- * here means the Android loop cannot drift away from the iOS one it mirrors.
+ * Every loop does the same four things - resolve the slot, read that slot's
+ * `run.json`, start the phone's own Vite server, and hand Capacitor a
+ * live-reload target - and they differ only in how a device is named and what
+ * has to happen before the WebView can reach the Mac. Keeping the common part
+ * here means the loops cannot drift apart.
  *
  * This module never starts a stack: `make dev-gui-app` (or `make dev-desktop`)
- * in the internal repository owns that, and the launchers only consume it.
+ * in the internal repository owns that, and the launchers only consume it. The
+ * stack's own `gui-app` server is the website's shell, not the phone's.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  DEV_AUTHN_BASE_URL_ENV,
+  DEV_CLOUD_UI_BASE_URL_ENV,
+  DEV_RELAY_BASE_URL_ENV,
+  DEV_SERVER_BASE_URL_ENV,
+} from "@traycer-clients/shared/platform/dev-backend-urls";
 import { sanitizeDevDesktopSlot } from "@traycer-clients/shared/platform/dev-desktop-slot";
 
 export interface DevRunUrls {
   readonly authnBaseUrl: string;
   readonly cloudUiBaseUrl: string;
-  readonly guiAppBaseUrl: URL;
+  readonly serverBaseUrl: string;
+  readonly relayBaseUrl: string;
+  /** Where the launcher serves the phone's own bundle. */
+  readonly mobileAppBaseUrl: URL;
 }
 
 export interface DevRun {
@@ -89,8 +100,8 @@ function portOf(rawUrl: string): number | null {
  * host reallocates it on every restart, and `run.json` records only the port
  * of the run that was current when the stack came up.
  *
- * CALL THIS AFTER `waitForGuiApp`, never before. `vite.config.ts` awaits
- * `pid.json` for up to 30s before its server starts listening, so a GUI App
+ * CALL THIS AFTER `startPhoneVite`, never before. `vite.config.ts` awaits
+ * `pid.json` for up to 30s before its server starts listening, so a server
  * that answers is proof the file exists - whereas at launcher startup it
  * routinely does not yet, and this would return `null` for a stack that is
  * merely still coming up.
@@ -130,23 +141,27 @@ export function readDevRun(slot: string): DevRun {
   const urls = metadata.urls;
   if (urls === null || typeof urls !== "object") {
     throw new Error(
-      `Dev run ${slot} does not publish a GUI App URL; restart make dev-gui-app`,
+      `Dev run ${slot} does not publish its URLs; restart make dev-gui-app`,
     );
   }
   const urlRecord = urls as Record<string, unknown>;
   const authnBaseUrl = urlRecord.authnBaseUrl;
   const cloudUiBaseUrl = urlRecord.cloudUiBaseUrl;
-  const guiAppBaseUrl = urlRecord.guiAppBaseUrl;
+  const serverBaseUrl = urlRecord.traycerServerBaseUrl;
+  const relayBaseUrl = urlRecord.relayBaseUrl;
+  const mobileAppBaseUrl = urlRecord.mobileAppBaseUrl;
   if (
     typeof authnBaseUrl !== "string" ||
     typeof cloudUiBaseUrl !== "string" ||
-    typeof guiAppBaseUrl !== "string"
+    typeof serverBaseUrl !== "string" ||
+    typeof relayBaseUrl !== "string" ||
+    typeof mobileAppBaseUrl !== "string"
   ) {
     throw new Error(
-      `Dev run ${slot} does not publish GUI App development URLs; restart make dev-gui-app`,
+      `Dev run ${slot} does not publish the phone's development URLs; restart make dev-gui-app`,
     );
   }
-  const url = new URL(guiAppBaseUrl);
+  const url = new URL(mobileAppBaseUrl);
   if (
     url.protocol !== "http:" ||
     url.hostname !== "127.0.0.1" ||
@@ -155,7 +170,7 @@ export function readDevRun(slot: string): DevRun {
     url.search.length > 0 ||
     url.hash.length > 0
   ) {
-    throw new Error(`Invalid GUI App URL in ${runMetadataPath}`);
+    throw new Error(`Invalid mobile app URL in ${runMetadataPath}`);
   }
 
   const ports = new Set<number>();
@@ -169,18 +184,65 @@ export function readDevRun(slot: string): DevRun {
       }
     }
   }
-  for (const rawUrl of [authnBaseUrl, cloudUiBaseUrl, guiAppBaseUrl]) {
+  for (const rawUrl of [
+    authnBaseUrl,
+    cloudUiBaseUrl,
+    serverBaseUrl,
+    relayBaseUrl,
+    mobileAppBaseUrl,
+  ]) {
     const port = portOf(rawUrl);
     if (port !== null) ports.add(port);
   }
 
   return {
-    urls: { authnBaseUrl, cloudUiBaseUrl, guiAppBaseUrl: url },
+    urls: {
+      authnBaseUrl,
+      cloudUiBaseUrl,
+      serverBaseUrl,
+      relayBaseUrl,
+      mobileAppBaseUrl: url,
+    },
     ports: [...ports].sort((left, right) => left - right),
   };
 }
 
-export async function waitForGuiApp(url: URL): Promise<void> {
+/** The environment `vite.config.ts` reads for a dev build of this run. */
+export function phoneViteEnv(
+  slot: string,
+  urls: DevRunUrls,
+): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    DEV_DESKTOP_SLOT: slot,
+    PORT: urls.mobileAppBaseUrl.port,
+    [DEV_AUTHN_BASE_URL_ENV]: urls.authnBaseUrl,
+    [DEV_CLOUD_UI_BASE_URL_ENV]: urls.cloudUiBaseUrl,
+    [DEV_SERVER_BASE_URL_ENV]: urls.serverBaseUrl,
+    [DEV_RELAY_BASE_URL_ENV]: urls.relayBaseUrl,
+  };
+}
+
+/** Bakes `dist/web`, which `cap run` copies into the native project. */
+export function buildWebAssets(env: NodeJS.ProcessEnv): void {
+  const build = spawnSync("bun", ["run", "build:web"], {
+    cwd: mobileRoot,
+    env,
+    stdio: "inherit",
+  });
+  if (build.error !== undefined) throw build.error;
+  if (build.status !== 0) {
+    throw new Error(`web build failed with exit ${build.status}`);
+  }
+}
+
+export function ensureWebAssets(env: NodeJS.ProcessEnv): void {
+  if (existsSync(join(mobileRoot, "dist", "web", "index.html"))) return;
+  console.log("[mobile] building initial local web assets for Capacitor");
+  buildWebAssets(env);
+}
+
+async function waitForServer(url: URL): Promise<void> {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
     const ready = await fetch(url, {
@@ -191,38 +253,55 @@ export async function waitForGuiApp(url: URL): Promise<void> {
     if (ready) return;
     await new Promise((resolveWait) => setTimeout(resolveWait, 200));
   }
-  throw new Error(`GUI App dev server did not become ready at ${url.origin}`);
-}
-
-export function ensureWebAssets(slot: string, urls: DevRunUrls): void {
-  if (existsSync(join(mobileRoot, "dist", "web", "index.html"))) return;
-  console.log("[gui-app] building initial local web assets for Capacitor");
-  const build = spawnSync("bun", ["run", "build:web"], {
-    cwd: mobileRoot,
-    env: {
-      ...process.env,
-      DEV_DESKTOP_SLOT: slot,
-      PORT: urls.guiAppBaseUrl.port,
-      TRAYCER_DEV_AUTHN_BASE_URL: urls.authnBaseUrl,
-      TRAYCER_DEV_CLOUD_UI_BASE_URL: urls.cloudUiBaseUrl,
-    },
-    stdio: "inherit",
-  });
-  if (build.error !== undefined) throw build.error;
-  if (build.status !== 0) {
-    throw new Error(`GUI App web build failed with exit ${build.status}`);
-  }
+  throw new Error(
+    `The phone's dev server did not become ready at ${url.origin}`,
+  );
 }
 
 /**
- * Hands the platform to Capacitor with live reload pointed at the shared Vite
- * server, and resolves with its exit code once it stops.
+ * Starts the phone's own Vite server and resolves once it answers. The app
+ * loads everything from it, so the launcher ends when it does, and stops it on
+ * the way out.
+ */
+export async function startPhoneVite(
+  env: NodeJS.ProcessEnv,
+  url: URL,
+): Promise<void> {
+  const vite = spawn("bun", ["x", "vite", "--config", "vite.config.ts"], {
+    cwd: mobileRoot,
+    env,
+    stdio: "inherit",
+  });
+  vite.once("error", (error: Error) => {
+    // `spawn` reports an unspawnable binary here, not by throwing: without a
+    // listener Node raises it as an uncaught exception and the lane dies with a
+    // stack trace instead of the one line that says what to install.
+    console.error(`[mobile] could not start vite: ${error.message}`);
+    process.exit(1);
+  });
+  vite.once("exit", (code) => {
+    process.exit(code ?? 1);
+  });
+  const stop = () => {
+    vite.kill("SIGINT");
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  process.once("exit", stop);
+  await waitForServer(url);
+}
+
+/**
+ * Hands the platform to Capacitor with live reload pointed at the phone's Vite
+ * server. Without a `target` Capacitor lists the devices and asks. A failed
+ * run ends the launcher with its exit code.
  */
 export async function runCapacitorLiveReload(
   platform: "ios" | "android",
-  target: string,
-  guiAppBaseUrl: URL,
-): Promise<number> {
+  target: string | null,
+  env: NodeJS.ProcessEnv,
+  mobileAppBaseUrl: URL,
+): Promise<void> {
   const capacitor = spawn(
     "bun",
     [
@@ -230,22 +309,21 @@ export async function runCapacitorLiveReload(
       "cap",
       "run",
       platform,
-      "--target",
-      target,
-      "--live-reload",
-      "--host",
-      guiAppBaseUrl.hostname,
-      "--port",
-      guiAppBaseUrl.port,
+      ...(target === null ? [] : ["--target", target]),
+      "--url",
+      mobileAppBaseUrl.origin,
     ],
-    {
-      cwd: mobileRoot,
-      env: process.env,
-      stdio: "inherit",
-    },
+    { cwd: mobileRoot, env, stdio: "inherit" },
   );
-  return new Promise<number>((resolveExit, rejectExit) => {
+  const exitCode = await new Promise<number>((resolveExit, rejectExit) => {
     capacitor.once("error", rejectExit);
     capacitor.once("exit", (code) => resolveExit(code ?? 1));
   });
+  if (exitCode !== 0) process.exit(exitCode);
+}
+
+/** Holds the launcher open until Ctrl-C: the app loads from its Vite server. */
+export async function keepServing(): Promise<never> {
+  console.log("[mobile] connected to this server; leave this running.");
+  return new Promise<never>(() => undefined);
 }

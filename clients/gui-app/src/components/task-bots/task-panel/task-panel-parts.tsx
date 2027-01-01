@@ -1,5 +1,5 @@
 import { EpicSessionPresentationContext } from "@/lib/registries/epic-session-registry";
-import { use, type ReactNode } from "react";
+import { use, useId, useState, type ReactNode } from "react";
 import { NeedsYouDot } from "@/components/layout/tabs/side-strip/task-list-row";
 import { SIDEBAR_REVEAL_HIGHLIGHT_CLASS } from "@/components/epic-canvas/sidebar/epic-sidebar-tree-shared";
 import { Button } from "@/components/ui/button";
@@ -8,6 +8,7 @@ import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
 import { useEpicShown } from "@/lib/epic-selectors";
 import { cn } from "@/lib/utils";
 import type { NeedsYouReason } from "@/stores/notifications/needs-you-items";
+import { ShowWorkersContext } from "./panel-worker-context";
 import { needsYouAsk } from "./task-thread-state";
 import { ListNamedByPanelHeaderContext } from "./task-rail-context";
 import type { RowDragSource } from "./use-task-panel-chat-drag";
@@ -107,26 +108,71 @@ export function PanelIconButton(props: {
   );
 }
 
-/** A thread row's needs-you dot, naming what it asks on hover. */
+/**
+ * Keep the row button mounted when the label changes. Ignore open requests
+ * without a label so a later update cannot show a tooltip after pointer exit.
+ */
+export function PanelRowTooltip(props: {
+  readonly label: ReactNode;
+  readonly describe: boolean;
+  readonly children: ReactNode;
+}): ReactNode {
+  const { label } = props;
+  const descriptionId = useId();
+  const [open, setOpen] = useState(false);
+  if (label === null && open) setOpen(false);
+  // Radix appends the open tooltip to the button's descriptions. Supply the
+  // same reason while closed so it is always announced exactly once.
+  const describe = props.describe && label !== null && !open;
+  return (
+    <>
+      <TooltipWrapper
+        aria-describedby={describe ? descriptionId : undefined}
+        label={<>{label}</>}
+        side="top"
+        sideOffset={undefined}
+        align="start"
+        open={label !== null && open}
+        onOpenChange={(next) => {
+          setOpen(next && label !== null);
+        }}
+      >
+        {props.children}
+      </TooltipWrapper>
+      {describe ? (
+        <span hidden id={descriptionId}>
+          {label}
+        </span>
+      ) : null}
+    </>
+  );
+}
+
+/** A row-wide button owns the reason when it covers the dot. */
 export function PanelNeedsYouDot(props: {
   readonly reason: NeedsYouReason;
 }): ReactNode {
+  const workers = use(ShowWorkersContext);
+  const label = `Needs you: ${needsYouAsk(props.reason)}`;
+  const dot = (
+    <span data-testid="thread-needs-you-glyph" className="flex shrink-0">
+      <NeedsYouDot />
+      {workers ? null : <span className="sr-only">Needs you</span>}
+    </span>
+  );
+  if (workers) return dot;
   return (
     <TooltipWrapper
-      label={`Needs you: ${needsYouAsk(props.reason)}`}
+      label={label}
       side="top"
       sideOffset={undefined}
       align={undefined}
     >
-      <span data-testid="thread-needs-you-glyph" className="flex shrink-0">
-        <NeedsYouDot />
-        <span className="sr-only">Needs you</span>
-      </span>
+      {dot}
     </TooltipWrapper>
   );
 }
 
-/** A two-line list row: lead, title over a quieter line, and a right column. */
 export function PanelRow(props: {
   readonly lead: ReactNode;
   readonly title: ReactNode;
@@ -245,7 +291,12 @@ export function OpeningList(props: {
   readonly children: ReactNode;
 }): ReactNode {
   const session = use(EpicSessionPresentationContext);
-  if (session?.kind !== "failed" || session.successorPending)
+  // A task that is still being looked for is on its way, as a successor is.
+  if (
+    session?.kind !== "failed" ||
+    session.successorPending ||
+    session.unserved === "looking"
+  )
     return props.children;
   return <PanelListFailure list={props.list} />;
 }

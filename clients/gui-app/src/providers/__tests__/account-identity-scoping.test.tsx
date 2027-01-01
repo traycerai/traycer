@@ -6,26 +6,8 @@ import { useSurfaceHostSelectionStore } from "@/stores/host/surface-host-selecti
 import { surfaceHostSelectionKey } from "@/lib/persist";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
 
-/**
- * The nine sibling bridges the invariant census found
- * alongside it.
- *
- * Persisted per-account state is scoped by the identity
- * `useAuthIdentityTransition` watches. That identity used to be the EMAIL,
- * which reads like an identity and is not one: two canonical accounts can
- * present the same address. For that pair `prior !== next` is false, so no
- * `userSwitched` fires, no store is retargeted or reset, and the incoming
- * account inherits the outgoing account's state - here, host pins, which are
- * account-scoped ids naming machines the new fleet has never contained.
- *
- * WHY THE EXISTING BRIDGE TESTS COULD NOT CATCH THIS: every one of them seeds
- * auth with `userId: email` (see the sibling files in this directory), so the
- * two values are the same string and no assertion can tell which one the code
- * read. The defect lives precisely in the gap between them, so an arm that
- * closes the gap is the only kind that can fail. This file therefore seeds
- * DIFFERENT userIds behind ONE email, which is the real-world shape and the
- * one no existing fixture produces.
- */
+// Distinct user IDs can share an email. Using the address for identity would
+// miss the account switch and expose the previous account's host pins.
 
 const SHARED_EMAIL = "shared@example.com";
 const ALICE_USER_ID = "user-alice";
@@ -94,9 +76,6 @@ describe("persisted account scoping keys on the canonical user id", () => {
       );
     });
 
-    // The switch that the email comparison cannot see: same address, different
-    // account. Keyed on email this fires no transition at all and the store
-    // stays pointed at the previous account's bucket.
     signIn(BOB_USER_ID, SHARED_EMAIL);
     await waitFor(() => {
       expect(useSurfaceHostSelectionStore.persist.getOptions().name).toBe(
@@ -109,13 +88,8 @@ describe("persisted account scoping keys on the canonical user id", () => {
   });
 
   it("does NOT adopt an email-keyed bucket: this store never shipped keyed on the email", async () => {
-    // Unlike the composer / worktree / canvas bridges (whose suites carry the
-    // adopt-and-retire arm), surface-host-selection was ADDED in this release
-    // and has no email-keyed predecessor on any install. A blob under the
-    // email key is therefore not this account's state - it is whatever some
-    // other writer left there - and adopting it would be a mechanism with no
-    // producer that hands one account's pins to whichever account signs in
-    // next under the same address.
+    // This store never wrote email keys. Adopting one could import another
+    // account's pins when the accounts share an address.
     const emailKey = surfaceHostSelectionKey(SHARED_EMAIL);
     const nextKey = surfaceHostSelectionKey(ALICE_USER_ID);
     persistPins(emailKey, "tab-1", "host-not-mine");

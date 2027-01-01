@@ -9,12 +9,8 @@ import { pathContainsDirectory as pathIsUnderRoot } from "@/lib/path/cross-platf
 import { displayTitle } from "@/lib/display-title";
 
 /**
- * Phase-1 (client-local) owner-scoped teardown snapshot.
- *
- * Synthesizes the `WorktreeBusyHolder` shape so `TeardownDisclosure` does
- * not know where the list came from. When the host-authoritative
- * `listHolders` minor lands (path-scoped with optional owner filter), only
- * this provider changes.
+ * Build `WorktreeBusyHolder` records from client state so `TeardownDisclosure`
+ * can consume them without knowing their source.
  *
  * Known gaps vs the inventory, acceptable at gesture time because they
  * are not a user-stoppable thing here, or cannot be proven from GUI state:
@@ -340,7 +336,6 @@ function shellBelongsToDroppedPaths(
   shell: OwnerTeardownShell,
   droppedRunDirectories: readonly string[],
 ): boolean {
-  if (droppedRunDirectories.length === 0) return false;
   const cwd = shell.cwd;
   if (cwd === null) return false;
   return droppedRunDirectories.some((root) => pathContainsDirectory(root, cwd));

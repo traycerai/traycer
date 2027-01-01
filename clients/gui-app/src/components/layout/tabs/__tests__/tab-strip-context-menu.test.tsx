@@ -23,7 +23,7 @@ import {
 } from "@/stores/layout/layout-store";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
 import { getDefaultBindings } from "@/lib/keybindings/actions";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -120,6 +120,22 @@ function renderWithQueryClient(ui: ReactElement) {
   return render(ui, { wrapper: QueryClientWrapper });
 }
 
+/** The web app's address the shell gives, for the "Copy link" case. */
+const copyLink = vi.hoisted(() => ({ webAppBaseUrl: null as string | null }));
+vi.mock("@/providers/use-runner-host", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/providers/use-runner-host")>();
+  return {
+    ...original,
+    useRunnerHostOrNull: () => {
+      const real = original.useRunnerHostOrNull();
+      return copyLink.webAppBaseUrl === null
+        ? real
+        : { webAppBaseUrl: copyLink.webAppBaseUrl };
+    },
+  };
+});
+
 const EPIC_TAB: Extract<HeaderTab, { kind: "epic" }> = {
   kind: "epic",
   id: "epic-orphan",
@@ -162,10 +178,8 @@ function createPausedEpicHandle(epicId: string, retained: boolean) {
 }
 
 /**
- * The resolved default every caller used to get implicitly. Named rather than
- * defaulted: the repo bans defaulted parameters in tests too, and a default
- * here hid WHICH pin state five cases were exercising - the state is the
- * subject of three of them.
+ * Name pin state explicitly because several cases test it directly and the
+ * repo bans default parameters in tests.
  */
 const CLOUD_UNPINNED_KNOWN: TaskPinnedState = {
   pinned: false,
@@ -228,12 +242,8 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
     // explaining the restriction stays reachable by keyboard.
     expect(item.getAttribute("aria-disabled")).toBe("true");
     expect(item.getAttribute("data-disabled")).toBeNull();
-    // Lane 9 item 5 split the collapsed "row" reason into `local-home` and
-    // `preserved-orphan`, and this row is the latter (a cloud-deleted epic
-    // with locally-preserved edits) - "needs a newer host" is the
-    // `local-home` sentence, and pinning it here was pinning the
-    // pre-split conflation. Updated to the surviving preserved-orphan
-    // sentence, "task deleted".
+    // Local edits survived cloud deletion, so the deletion explains why this
+    // preserved orphan cannot be pinned. A host upgrade would not help.
     expect(item.textContent).toContain("Pin — task deleted");
     expect(item.textContent).not.toMatch(/cloud|device/i);
     fireEvent.click(item);
@@ -464,13 +474,8 @@ describe("TabContextMenuContent preserved-orphan pin guard", () => {
 });
 
 /**
- * Lane 9 item 5: `epic.setPinned@1.1` lets a `@1.1` host pin a local-homed
- * epic, so `local-home` stops being permanent. The gate is a CONJUNCTION -
- * `localHomePinSupported && pinReadingKnown` - and `pinnedKnown: false` is
- * the regression item 5 introduced (a local-homed epic only a live session
- * knows about, which the app-wide host never resolved) and fixed in the same
- * commit; it is pinned here so a future edit that drops the conjunct is
- * caught rather than silently offering "Pin" for an unresolved reading.
+ * A local task needs `epic.setPinned@1.1` and a known pin reading. The live
+ * session can know a task that the app-wide host has yet to resolve.
  */
 describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
   afterEach(() => {
@@ -560,13 +565,8 @@ describe("TabContextMenuContent local-home pin gate (lane 9 item 5)", () => {
    * The gate asks the host the pin would be DISPATCHED to - the epic's own, from
    * the row's reading - and not the window's.
    *
-   * This is the pairing the hook's docstring claims, and it stopped holding the
-   * moment `useEpicSetPinned` began resolving a per-dispatch host: the gate kept
-   * asking the window. The result was not a type error and neither half's own
-   * tests could see it - the menu offered the item (the window negotiated
-   * `@1.1`) and the dispatch refused the click in silence (the epic's host had
-   * not). An item that looks available and does nothing is worse than one that
-   * says why it is not, which is what this now renders.
+   * Otherwise the window could offer Pin while the epic's host silently
+   * refuses the click.
    */
   it("asks the EPIC's host, not the window's, and stays unavailable when only the window negotiated", async () => {
     // The window's host would say yes; the epic's host says no.
@@ -709,6 +709,68 @@ describe("the Close Tab item", () => {
     expect(close.getAttribute("data-disabled")).not.toBeNull();
     fireEvent.click(close);
     expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("the Copy link item", () => {
+  afterEach(() => {
+    cleanup();
+    copyLink.webAppBaseUrl = null;
+    setWebApp(false);
+    vi.unstubAllEnvs();
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+    vi.unstubAllGlobals();
+  });
+
+  it.each([
+    ["desktop RC", false, "2.0.0-rc.1", "?release=rc"],
+    ["web RC", true, "2.0.0-rc.2", "?release=rc"],
+    ["stable", false, "2.0.0", ""],
+    ["staging", true, "2.0.1-staging.42.gabcdef0", ""],
+    ["unknown version", false, undefined, ""],
+  ] as const)(
+    "copies just the task and its release choice on %s",
+    async (_build, web, version, suffix) => {
+      setWebApp(web);
+      vi.stubEnv("VITE_APP_VERSION", version);
+      copyLink.webAppBaseUrl = "https://app.test/other?ignore=me#section";
+      const writeText = vi.fn(() => Promise.resolve());
+      vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+      renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
+
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        `https://app.test/task/${EPIC_TAB.epicId}${suffix}`,
+      );
+    },
+  );
+
+  it("is absent when the shell gives no web address", async () => {
+    renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
+
+    await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(screen.queryByRole("menuitem", { name: "Copy link" })).toBeNull();
+  });
+
+  it("is absent while the tab is converting an old phase", async () => {
+    copyLink.webAppBaseUrl = "https://app.test";
+    useEpicCanvasStore.setState({
+      tabsById: {
+        [EPIC_TAB.id]: {
+          tabId: EPIC_TAB.id,
+          epicId: EPIC_TAB.epicId,
+          name: EPIC_TAB.name,
+          surfaceMode: { kind: "phase-migration", phaseId: EPIC_TAB.epicId },
+        },
+      },
+    });
+    renderPinMenu(() => undefined, CLOUD_UNPINNED_KNOWN);
+
+    await screen.findByTestId(`tab-pin-history-${EPIC_TAB.id}`);
+    expect(screen.queryByRole("menuitem", { name: "Copy link" })).toBeNull();
   });
 });
 
@@ -1007,10 +1069,7 @@ describe("the Tabs Placement submenu", () => {
  * `epic.getTaskContexts` can now settle a chunk without resolving a
  * cloud-homed epic (a cloud leg past its deadline, a 5xx, an errored chunk),
  * which reports as an UNANSWERED reading (`pinnedKnown: false`) rather than
- * absence. Before `tabPinUnavailableReason` checked `pinReadingUnanswered`
- * for a cloud-homed row too, that row had NO entry at all under the old
- * behavior and the item spun forever; here it renders a real reading object,
- * so this is the settled-miss case in isolation.
+ * absence. A settled miss must not leave the item spinning.
  */
 describe("TabContextMenuContent cloud-homed pin reading unanswered (settled miss)", () => {
   const PROFILE = { userId: "user-1", userName: "U", email: "u@example.com" };

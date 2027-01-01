@@ -272,24 +272,8 @@ describe("the chat.subscribe@1.6 freeze", () => {
     );
   });
 
-  // Fields added to the live `chatSchema` AFTER `1.6` shipped.
-  //
-  // `routing` is the first: it arrived with `agent.configure@7.1`, and every
-  // released `chat.subscribe` line freezes the record without it.
-  //
-  // `opencodeLine` is the second: the OpenCode line a chat recorded when it
-  // first ran an opencode-family harness, with the same released-lines
-  // treatment.
-  //
-  // Appending to it is the whole point: this is the tripwire
-  // that makes a new chat-record field a deliberate decision about the released
-  // wire shape rather than something that happens to it. When the assertion
-  // below fires, add the new field name HERE - never to
-  // `CHAT_SCHEMA_V16_FIELDS`, which is what `1.6` shipped and is finished.
-  //
-  // Deliberately not a plain equality check against `chatSchema`: an equality
-  // that can only ever be "fixed" by deleting it teaches the next person to
-  // delete it, and then nothing watches this again.
+  // Add new chat fields here so the live schema can grow while
+  // `CHAT_SCHEMA_V16_FIELDS` stays frozen at the shipped 1.6 shape.
   const CHAT_SCHEMA_FIELDS_ADDED_AFTER_V16: readonly string[] = [
     "routing",
     "opencodeLine",
@@ -424,16 +408,9 @@ describe("chatSubscribeWindowedClientFrameSchema's frame kinds", () => {
 
 describe("the 1.6 server union does not admit windowed-only frame kinds", () => {
   it("rejects range, indexChanged, and skeletonChunk kinds", () => {
-    // `Set<string>`, not the inferred `Set<"actionAck" | ...>`, and the reason
-    // is worth keeping: with the narrow element type the compiler REFUSES
-    // `has("range")` outright, because it already knows `1.6` has no such
-    // variant. That is the guard holding at the type level - but a test that
-    // cannot be written is not a test, and the whole point here is to fail
-    // loudly at runtime if someone later widens the union.
-    // Read from `chatSubscribeV16.serverFrameSchema`, NOT from the exported
-    // live union. They are different objects now, and the contract binds the
-    // former - a cold review caught this reading the wrong one, where adding
-    // `skeletonChunk` to the frozen union would have left the test green.
+    // Use Set<string> so the compiler permits probes for excluded kinds. Read
+    // the frozen contract directly because the live union can change
+    // independently.
     const v16ServerKinds = new Set<string>(
       chatSubscribeV16.serverFrameSchema.options.map(
         (option) => option.shape.kind.value,
@@ -470,9 +447,6 @@ describe("the 1.6 server union does not admit windowed-only frame kinds", () => 
   });
 
   it("rejects skeletonChunk and indexChanged frames at parse time too", () => {
-    // The kind list above is a structural check; these are the runtime half.
-    // Only `range` had one, so a frozen union that gained `skeletonChunk`
-    // would have passed both.
     const skeletonChunkFrame = {
       kind: "skeletonChunk",
       hasBinaryPayload: false,
@@ -638,12 +612,8 @@ describe("chatReadAccumulatedFileChangeResponseSchema's stale/fresh arms", () =>
     expect(parsed).toEqual({ stale: true });
   });
 
-  // Checked against the actual schema rather than assumed, per the ticket:
-  // `stale: true` is a plain (non-strict) z.object with only `stale`
-  // declared, so zod's default unknown-key behavior applies - extra keys are
-  // SILENTLY STRIPPED, not rejected. Documented here as a guard against that
-  // stripping ever regressing into "extra keys pass through untouched",
-  // which would let a stale response carry contents by accident.
+  // The non-strict stale response schema strips unknown keys. Passing them
+  // through could leak contents on a stale response.
   it("strips (does not reject, and does not pass through) contents on a stale: true payload", () => {
     const parsed = chatReadAccumulatedFileChangeResponseSchema.parse({
       stale: true,

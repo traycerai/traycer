@@ -19,54 +19,15 @@ import { describe, expect, it } from "vitest";
  * `useHostScopedMutation` / `useHostScopedMutationForClient` call targeting
  * such a method have a same-method gate reachable from its call site?
  *
- * It is NOT the only convention in the tree, and enforcing it universally
- * produces false positives on demonstrably-correct code. Investigation for
- * this scan found, read in the actual source (not inferred):
+ * A negotiated version at or above the required floor also establishes that
+ * the method is present. {@link GATE_NAMES} recognizes both kinds of checks.
  *
- * - A version-floor gate (`useHostNegotiatedMethodVersion(s)` /
- *   `useHostMethodSchemaVersion`) instead of a presence gate -
- *   `lib/notifications/notification-feed-mode.ts` and
- *   `hooks/terminal/use-plain-terminal-authority.ts` both reason explicitly,
- *   in-comment, about exactly this degrade for `host.notifications.list` /
- *   `markAllRead` / `clearAll` and the `terminal.plain.*` family. Both hooks
- *   are treated as an equally valid gate below.
- * - A response-DATA-shape gate: `providers.clearProfileApiKey` /
- *   `setProfileApiKey` are hidden by `apiKey.supported` /
- *   `apiKey !== null` (`provider-profile-edit-dialog.tsx`) rather than a
- *   capability hook - the registry's own comment on
- *   `providersSetProfileApiKeyV10` documents this as deliberate ("a host
- *   that predates these also predates `ProviderProfile.apiKey`... the client
- *   draws no paste form to call them from").
- * - A sibling-method proxy gate: `worktree.setAutoCleanupPolicy` has no gate
- *   of its own: `worktree-auto-cleanup-chip.tsx` gates on the always-co-shipped
- *   `worktree.getAutoCleanupPolicy` instead.
- * - A call-and-catch degrade, typed into the mutation's own result instead of
- *   a pre-flight check: `epic.updateChatRunSettings` /
- *   `updateChatProfile` are documented fire-and-forget ("no `onError` toast...
- *   against an old host the call fails with `E_HOST_UNSUPPORTED`... callers
- *   treat as legacy behavior"); `providers.modelProviderAuth` /
- *   `awaitModelProviderAuth` / `cancelModelProviderAuth` /
- *   `ensurePack` carry the same pattern in their own doc comments.
- * - A call reachable only from INSIDE an already-gated mutation:
- *   `epic.listChatRecords` is dispatched as a post-write consistency read
- *   inside `useEpicArchiveChatMutation`'s own body - it never fires unless
- *   the archive write it follows (`epic.setChatArchived`, itself gated) already
- *   went through.
- * - A method the doc comment argues needs no gate at all:
- *   `epic.recordViewed`'s local-home arm "exists on every host this client
- *   negotiates with" per its own doc comment, unlike the cloud arm of its
- *   sibling `epic.setPinned`.
- *
- * These are named in {@link VERIFIED_ALTERNATE_GATE} with the mechanism found
- * for each - not a blanket exemption, a record of what was actually read.
- *
- * A second, smaller group has NO gate this investigation could find by any of
- * the above mechanisms, and time did not allow a full trace of every
- * consuming surface for a codebase this size. These are named in
- * {@link UNVERIFIED_NO_GATE_FOUND} and deliberately kept OUT of this test's
- * assertion rather than falsely certified - they are reported to the user as
- * open questions, not silently swept in as compliant. Widening this test to
- * cover them needs someone to either find their gate or confirm the gap.
+ * {@link VERIFIED_ALTERNATE_GATE} documents other protections, including
+ * response fields, sibling gates and handling unsupported calls. Methods in
+ * {@link UNVERIFIED_NO_GATE_FOUND} still need investigation. Excluding them
+ * does not establish that they have a gate.
+ * {@link FORMER_FLOOR_BASELINE_METHODS} covers methods once guaranteed
+ * by the handshake.
  */
 const SRC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
 const REGISTRY_PATH = path.join(
@@ -117,8 +78,7 @@ const DEFINITION_FILES = new Set(
 );
 
 /**
- * Verified via reading the actual source (see the module doc for what each
- * one found) - not a hand-waved "probably fine". Keyed by the exact method
+ * Each entry records the protection found in source. Keyed by the exact method
  * string; every call site targeting it is treated as satisfied.
  */
 const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
@@ -134,6 +94,8 @@ const VERIFIED_ALTERNATE_GATE: Readonly<Record<string, string>> = {
     "no control to hide: a post-write consistency read inside the already-gated useEpicArchiveChatMutation (use-epic-chat-mutations.ts)",
   "chat.continueHere":
     "target-choice gate plus call-and-catch: useChatMoveDestinations offers no host known to lack the method (use-chat-move-destinations.ts), and onError turns E_HOST_UNSUPPORTED into the dialog's refusal, which offers Clone (use-chat-continue-here.ts)",
+  "epic.setSpendLimit":
+    "this method's own gate, behind a store the scan does not follow: task-spend-limit-menu-item.tsx reads useHostSupportsMethod(hostId, 'epic.setSpendLimit') and draws the menu entry only when it is true; that entry is the only thing that opens TaskSpendLimitDialog (task-spend-limit-dialog-store.ts), the only caller",
   "epic.reparentChat":
     "version gate on the drop: a dragged thread is accepted only where readHostMethodSchemaVersion says the host has @1.1 (use-thread-drop.ts), and requiredHostMethodVersion asks the connection that carries the move for it again (use-epic-chat-mutations.ts)",
   "epic.closeMigrationLesson":
@@ -725,14 +687,9 @@ describe("optional-method mutation gate", () => {
   });
 
   /**
-   * `VERIFIED_ALTERNATE_GATE` and `UNVERIFIED_NO_GATE_FOUND` are read-and-verified
-   * escape hatches, not a dumping ground - each entry names one exact method
-   * and the evidence (or its absence) found for it. This guards against either
-   * list quietly absorbing an unrelated future call site: every entry must
-   * still name a method the registry actually marks optional, and every
-   * optional call site claimed by one of them must still exist in the tree
-   * (otherwise the entry is stale prose describing code that moved or was
-   * deleted, and should be re-verified or dropped).
+   * Exemptions apply to a method across all call sites. Each method must still
+   * be optional and have at least one caller. A new caller of an exempt method
+   * will also bypass the gate check.
    */
   it("every VERIFIED_ALTERNATE_GATE, UNVERIFIED_NO_GATE_FOUND and FORMER_FLOOR_BASELINE_METHODS entry names a real optional method with a live call site", () => {
     const { optionalMethods, result } = scanOnce();

@@ -50,15 +50,6 @@ import {
  *     `providers.awaitLogin`, so the pending long-poll is detached from the
  *     request coordinator's `join` slot instead of staying in flight for a
  *     newer attempt's identical question to attach to.
- *
- * Before this, an attempt that ended without success (`fail()`, or the
- * ambient quiet return) never released its holder, so a Retry minted a new
- * holder and Cancel released only that one; and a Cancel left the pending
- * `awaitLogin` in flight.
- *
- * The harness copies `use-provider-profile-login-flow-cancel-ownership`'s
- * mutation doubles, except that `awaitLogin`'s variables are the contract's
- * `{ request, signal }` rather than the bare wire request.
  */
 
 type StartLoginRequest = RequestOfMethod<
@@ -230,8 +221,6 @@ function queryClientWrapper(): (props: {
   };
 }
 
-/** `useProviderProfileLoginFlow`'s public input type, named directly rather
- *  than re-declared. */
 type FlowInput = Parameters<typeof useProviderProfileLoginFlow>[0];
 
 function LoginFlowHarness(props: {
@@ -371,7 +360,6 @@ function holderIdsSent(requests: readonly StartLoginRequest[]): string[] {
   return holderIds;
 }
 
-/** The holder ids carried by every `providers.cancelLogin` the flow sent. */
 function holderIdsReleased(
   cancelLoginImpl: Mock<CancelLoginImpl>,
 ): Array<string | null | undefined> {
@@ -420,7 +408,6 @@ function flowState(): string | null {
   return screen.getByTestId("flow-state").textContent;
 }
 
-/** The signal the flow handed to its `index`-th `awaitLogin` dispatch. */
 function awaitSignalOf(
   awaitLoginImpl: Mock<AwaitLoginImpl>,
   index: number,
@@ -454,7 +441,6 @@ describe("useProviderProfileLoginFlow - a failed attempt releases its own holder
     await answerStart(recorder.calls[0], startedAnswer(EXISTING_PROFILE_ID));
     expect(flowState()).toBe("waiting");
     expect(awaitLoginImpl).toHaveBeenCalledTimes(1);
-    // Nothing has ended the attempt yet, so nothing has released its holder.
     expect(cancelLoginImpl).not.toHaveBeenCalled();
 
     await act(async () => {
@@ -503,14 +489,10 @@ describe("useProviderProfileLoginFlow - a failed attempt releases its own holder
       await Promise.resolve();
     });
     await waitFor(() => expect(flowState()).toBe("failed"));
-    // `start()` refuses a press while `awaitLogin.isPending`, and that flag
-    // clears on TanStack Query's own schedule, so wait for the flow to report
-    // itself idle rather than for a fixed number of ticks.
     await waitFor(() => {
       expect(screen.getByTestId("flow-busy").textContent).toBe("false");
     });
 
-    // Retry: a new attempt under a new holder.
     await pressStart();
     await answerStart(recorder.calls[1], startedAnswer(EXISTING_PROFILE_ID));
     await waitFor(() => expect(flowState()).toBe("waiting"));
@@ -520,11 +502,9 @@ describe("useProviderProfileLoginFlow - a failed attempt releases its own holder
     await settle();
 
     const holderIds = holderIdsSent(recorder.requests);
-    // Guard against a vacuous pass: two attempts, two distinct holders.
     expect(holderIds).toHaveLength(2);
     expect(new Set(holderIds).size).toBe(2);
-    // Before the fix only the Retry's holder was released: the failed
-    // attempt's claim stayed on the host with no UI left to release it.
+    // Releasing only the retry would strand the failed attempt’s claim.
     expect(holderIdsReleased(cancelLoginImpl)).toEqual(
       expect.arrayContaining(holderIds),
     );
@@ -604,7 +584,6 @@ describe("useProviderProfileLoginFlow - the release also detaches the attempt's 
     expect(flowState()).toBe("waiting");
     expect(awaitLoginImpl).toHaveBeenCalledTimes(1);
 
-    // The signal belongs to the live attempt: not yet aborted.
     const signal = awaitSignalOf(awaitLoginImpl, 0);
     expect(signal.aborted).toBe(false);
 
@@ -685,7 +664,6 @@ describe("useProviderProfileLoginFlow - what an ending attempt does not release"
     await waitFor(() => expect(flowState()).toBe("failed"));
     await settle();
 
-    // Guard against a vacuous pass: the start really was sent without a holder.
     expect(holderIdsSent(recorder.requests)).toEqual([]);
     expect(cancelLoginImpl).not.toHaveBeenCalled();
     expect(signal.aborted).toBe(true);
@@ -721,7 +699,6 @@ describe("useProviderProfileLoginFlow - what an ending attempt does not release"
     await waitFor(() => expect(flowState()).toBe("identity"));
     await settle();
 
-    // Guard against a vacuous pass: the attempt did mint a holder to release.
     expect(holderIdsSent(recorder.requests)).toHaveLength(1);
     // The sign-in completed, so there is no claim to give up and no login to
     // stop waiting for.

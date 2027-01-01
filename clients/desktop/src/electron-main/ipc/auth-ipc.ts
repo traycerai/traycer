@@ -1,3 +1,14 @@
+import { duringHostPolicyWrite } from "../host/automatic-update-policy";
+import { listVolume } from "@traycer/protocol/common/list-volume";
+import {
+  BASE_COUNT,
+  BASE_TOTAL_BYTES,
+} from "@traycer/protocol/common/list-check";
+import { ListCheckReader } from "@traycer/protocol/common/list-check-reader";
+import {
+  isListRead,
+  ListReadActivity,
+} from "@traycer/protocol/common/list-read";
 import {
   createSandboxSetupBuildCalls,
   sandboxSetupApprovalSchema,
@@ -35,6 +46,10 @@ import {
   isSkillsRoute,
   skillsRequestViaHttp,
 } from "@traycer-clients/shared/host-client/skills-request";
+import {
+  isA2aReviewRoute,
+  a2aReviewRequestViaHttp,
+} from "@traycer-clients/shared/host-client/a2a-review-request";
 import { fetchEnvironmentTransport } from "@traycer-clients/shared/environment/environment-cloud";
 import {
   sandboxCancelWakeRequestSchema,
@@ -65,7 +80,8 @@ import {
   verifyStepUpChallengeViaHttp,
 } from "@traycer-clients/shared/auth/devices-sessions-fetcher";
 import { validateAuthTokenIdentityAccessOnly } from "@traycer-clients/shared/auth/auth-validation";
-import { registeredHostList } from "../host/registered-host-list";
+import type { DesktopHostListFetchResult } from "../../ipc-contracts/host-types";
+import { registeredHostList } from "@traycer-clients/shared/host-client/registered-host-list";
 import { verifyDesktopHostKey } from "../host/host-key-pins";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
 import {
@@ -134,6 +150,7 @@ import {
 import type { RunnerIpcBridge } from "./runner-ipc-bridge";
 import { processReleasedHosts } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { registerLocalAuthSessionRestore } from "./local-auth-session";
+import { registerSandboxListIpc } from "./sandbox-list-ipc";
 import { registerAuthTokenStoreIpc } from "./auth-token-store-ipc";
 import {
   registerAuthSessionIpc,
@@ -525,7 +542,6 @@ function registerHostTokensIpc(bridge: RunnerIpcBridge): void {
   }
 }
 
-/** The renderer's attachment request, checked field by field before it is sent. */
 function attachmentRequestOf(value: unknown): TaskEnvironmentAttachmentRequest {
   if (typeof value !== "object" || value === null) {
     throw new Error(
@@ -539,7 +555,6 @@ function attachmentRequestOf(value: unknown): TaskEnvironmentAttachmentRequest {
   return { taskId, environmentId };
 }
 
-/** The renderer's bot settings call, checked against the wire before it is sent. */
 function botConnectorSettingsRequestOf(
   value: unknown,
 ): BotConnectorSettingsRequest {
@@ -550,7 +565,6 @@ function botConnectorSettingsRequestOf(
   return parsed.data;
 }
 
-/** The renderer's task move call, checked against the wire before it is sent. */
 function taskMoveCallOf(value: unknown): TaskMoveCall {
   const parsed = taskMoveCallSchema.safeParse(value);
   if (!parsed.success) {
@@ -559,7 +573,6 @@ function taskMoveCallOf(value: unknown): TaskMoveCall {
   return parsed.data;
 }
 
-/** The renderer's mint request, checked field by field before it is sent. */
 function voiceSessionMintRequestOf(value: unknown): VoiceSessionMintRequest {
   if (typeof value !== "object" || value === null) {
     throw new Error("mintVoiceSession.request requires an object argument");
@@ -587,7 +600,6 @@ function isVoiceSelectionPolicy(value: unknown): value is VoiceSelectionPolicy {
   return value === "fallback" || value === "exact";
 }
 
-/** The renderer's voice indicator, checked field by field. */
 function voiceSessionIndicatorOf(value: unknown): VoiceSessionIndicator {
   if (typeof value !== "object" || value === null) {
     throw new Error("setVoiceSessionIndicator requires an object argument");
@@ -597,20 +609,6 @@ function voiceSessionIndicatorOf(value: unknown): VoiceSessionIndicator {
   return { muted };
 }
 
-/**
- * The identity the provisioning memo is scoped to. Only a fully signed-in
- * session names one: `signing-in` and `signed-out` both collapse to null, so a
- * sign-out clears the memo and a sign-in as the same user restores it.
- */
-
-/**
- * Auth IPC handlers: token *validation* against the authn service, plus the
- * credentials-file token store (tech plan §3). Credential persistence now lives
- * in the main-process `FileTokenStore` (single machine-local file + lock/WAL),
- * reached through the `authTokenStore*` channels; the renderer's `ITokenStore`
- * is an IPC client of it. Validation stays access-only here — a token *spend*
- * happens only inside `tokenStore.rotate`, under the file lock.
- */
 /**
  * The sandbox control plane, the team environment and the secret decisions:
  * the IPC the gui-app's sandbox, environment and bot surfaces call.
@@ -630,6 +628,7 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
     warn: (message) => log.warn(message),
   });
 
+  registerSandboxListIpc(bridge, config.serverBaseUrl, iapProxyToken);
   const sandboxSetupBuildCalls = createSandboxSetupBuildCalls(
     config.serverBaseUrl,
     iapProxyToken,
@@ -723,12 +722,13 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
 
   bridge.handleInvoke(
     RunnerHostInvoke.listSandboxes,
-    async (_event, bearerToken: unknown) => {
+    async (_event, bearerToken: unknown, read: unknown) => {
       assertString(bearerToken, "listSandboxes.bearerToken");
       return listSandboxesViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
+        isListRead(read) ? read : "desktop-window:user-action",
       );
     },
   );
@@ -813,6 +813,26 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
       if (typeof body !== "object" || body === null)
         throw new Error("skillsRequest.body requires an object argument");
       return skillsRequestViaHttp(
+        config.serverBaseUrl,
+        bearerToken,
+        await iapProxyToken(),
+        fetchEnvironmentTransport,
+        route,
+        body,
+      );
+    },
+  );
+
+  bridge.handleInvoke(
+    RunnerHostInvoke.a2aReviewRequest,
+    async (_event, bearerToken: unknown, route: unknown, body: unknown) => {
+      assertString(bearerToken, "a2aReviewRequest.bearerToken");
+      // The window names a route, never an address: anything else is refused here.
+      if (!isA2aReviewRoute(route))
+        throw new Error("a2aReviewRequest.route is not a review route");
+      if (typeof body !== "object" || body === null)
+        throw new Error("a2aReviewRequest.body requires an object argument");
+      return a2aReviewRequestViaHttp(
         config.serverBaseUrl,
         bearerToken,
         await iapProxyToken(),
@@ -1299,6 +1319,14 @@ function registerSandboxControlPlaneIpc(bridge: RunnerIpcBridge): void {
   );
 }
 
+/**
+ * Auth IPC handlers: token *validation* against the authn service, plus the
+ * credentials-file token store (tech plan §3). Credential persistence now lives
+ * in the main-process `FileTokenStore` (single machine-local file + lock/WAL),
+ * reached through the `authTokenStore*` channels; the renderer's `ITokenStore`
+ * is an IPC client of it. Validation stays access-only here — a token *spend*
+ * happens only inside `tokenStore.rotate`, under the file lock.
+ */
 export function registerAuthIpc(
   bridge: RunnerIpcBridge,
 ): RegisteredAuthSessionIpc {
@@ -1312,9 +1340,7 @@ export function registerAuthIpc(
    * holding it grants nothing - but it is still a secret sitting in main-process
    * memory with no remaining reason to be there, kept alive until some later
    * `step-up-required`, `revokeAllSessions`, or session change happens to clear
-   * it. `MockRunnerHost.activeRetainedStepUpToken` self-nulls for the same
-   * reason; a closure rather than a free function is what lets this one do it
-   * too, so the pair cannot drift.
+   * it.
    */
   const activeRetainedStepUpToken = (nowMs: number): string | null => {
     if (retainedStepUpCredential === null) {
@@ -1327,16 +1353,34 @@ export function registerAuthIpc(
     return retainedStepUpCredential.accessToken;
   };
 
+  // An `AbortSignal` cannot cross the context bridge, so the renderer names
+  // each validation and cancels it by that name.
+  const tokenValidations = new Map<string, AbortController>();
   bridge.handleInvoke(
     RunnerHostInvoke.validateAuthTokenIdentity,
-    async (_event, token: unknown) => {
+    async (_event, token: unknown, requestId: unknown) => {
       assertString(token, "validateAuthTokenIdentity");
+      assertString(requestId, "validateAuthTokenIdentity.requestId");
+      const cancellation = new AbortController();
+      tokenValidations.set(requestId, cancellation);
       // Access-only (§3): no refresh-on-401. A stale token comes back `rejected`
       // and the renderer routes the spend through the locked `tokenStore.rotate`.
-      return validateAuthTokenIdentityAccessOnly(
-        bridge.options.authnBaseUrl,
-        token,
-      );
+      try {
+        return await validateAuthTokenIdentityAccessOnly(
+          bridge.options.authnBaseUrl,
+          token,
+          cancellation.signal,
+        );
+      } finally {
+        tokenValidations.delete(requestId);
+      }
+    },
+  );
+  bridge.handleInvoke(
+    RunnerHostInvoke.cancelAuthTokenValidation,
+    (_event, requestId: unknown) => {
+      assertString(requestId, "cancelAuthTokenValidation.requestId");
+      tokenValidations.get(requestId)?.abort();
     },
   );
 
@@ -1358,6 +1402,7 @@ export function registerAuthIpc(
           const result = await fetchRegisteredHostsUnpinned(
             bridge.options.authnBaseUrl,
             token,
+            "desktop-verify:user-action",
           );
           if (result.kind !== "ok") return null;
           const matches = result.response.hosts.filter(
@@ -1375,56 +1420,100 @@ export function registerAuthIpc(
     },
   );
 
-  bridge.handleInvoke(
-    RunnerHostInvoke.listRegisteredHosts,
-    async (_event, bearerToken: unknown) => {
-      assertString(bearerToken, "listRegisteredHosts.bearerToken");
-      // Run in main so renderer-origin CORS does not block authn-v3's
-      // `GET /api/v3/hosts` (Remote Host Support §7).
-      const session = bridge.authSession.get();
-      if (!session.verified || session.token !== bearerToken)
+  // The renderer may read independently of the fleet poll. Its own accepted
+  // raw answer is the only base for that path, never the joined pinned rows.
+  const windowChecks = new ListCheckReader({
+    bytes: BASE_TOTAL_BYTES,
+    count: BASE_COUNT,
+  });
+  const activity = new ListReadActivity((counts) =>
+    log.info("[list reads]", counts),
+  );
+  let generation = 0;
+  let disposed = false;
+  const retireChecks = () => {
+    generation++;
+    windowChecks.clear();
+  };
+  bridge.disposeFns.push(() => {
+    disposed = true;
+    retireChecks();
+    activity.close();
+  });
+
+  const readWindowHosts = async (
+    bearerToken: string,
+    read: unknown,
+  ): Promise<DesktopHostListFetchResult> => {
+    // Run in main so renderer-origin CORS does not block authn-v3's
+    // `GET /api/v3/hosts` (Remote Host Support §7).
+    const session = bridge.authSession.get();
+    if (!session.verified || session.token !== bearerToken)
+      return { kind: "network-error" };
+    const joined = bridge.joinPendingVerificationFleetRead?.(session) ?? null;
+    if (joined !== null) {
+      const joinedOutcome = await joined;
+      if (bridge.authSession.get() !== session) {
         return { kind: "network-error" };
-      const joined = bridge.joinPendingVerificationFleetRead?.(session) ?? null;
-      if (joined !== null) {
-        const joinedOutcome = await joined;
-        if (bridge.authSession.get() !== session) {
-          return { kind: "network-error" };
-        }
-        if (joinedOutcome.kind === "result") {
-          if (joinedOutcome.result.kind !== "ok") {
-            return joinedOutcome.result;
-          }
-          const admittedHosts = joinedOutcome.result.response.hosts.filter(
-            (host) =>
-              isHostKeyRowAdmitted(
-                host.hostId,
-                host.publicKey,
-                host.pqPublicKey ?? null,
-              ),
-          );
-          const allStillAdmitted =
-            admittedHosts.length === joinedOutcome.result.response.hosts.length;
-          return {
-            kind: "ok",
-            response: {
-              ...joinedOutcome.result.response,
-              hosts: admittedHosts,
-            },
-            ...(joinedOutcome.adoptedInFleetRevision !== null &&
-            allStillAdmitted
-              ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
-              : {}),
-          };
-        }
       }
-      const result = await fetchRegisteredHostsUnpinned(
-        bridge.options.authnBaseUrl,
-        bearerToken,
-      );
-      if (bridge.authSession.get() !== session)
-        return { kind: "network-error" };
+      if (joinedOutcome.kind === "result") {
+        if (joinedOutcome.result.kind !== "ok") {
+          return read === "arrival"
+            ? { ...joinedOutcome.result, joined: true }
+            : joinedOutcome.result;
+        }
+        const admittedHosts = joinedOutcome.result.response.hosts.filter(
+          (host) =>
+            isHostKeyRowAdmitted(
+              host.hostId,
+              host.publicKey,
+              host.pqPublicKey ?? null,
+            ),
+        );
+        const allStillAdmitted =
+          admittedHosts.length === joinedOutcome.result.response.hosts.length;
+        return {
+          kind: "ok",
+          response: {
+            ...joinedOutcome.result.response,
+            hosts: admittedHosts,
+          },
+          ...(read === "arrival" ? { joined: true as const } : {}),
+          ...(joinedOutcome.adoptedInFleetRevision !== null && allStillAdmitted
+            ? { adoptedInFleetRevision: joinedOutcome.adoptedInFleetRevision }
+            : {}),
+        };
+      }
+    }
+    const label =
+      read === "arrival"
+        ? "registry-directory:ring"
+        : isListRead(read)
+          ? read
+          : "desktop-window:user-action";
+    const isCurrent = () => !disposed && bridge.authSession.get() === session;
+    const result = await fetchRegisteredHostsUnpinned(
+      bridge.options.authnBaseUrl,
+      bearerToken,
+      label,
+      session.profile
+        ? {
+            reader: windowChecks,
+            // A newer window can publish the shared base without answering
+            // this renderer's request. Its recovery still needs its own GET.
+            deliverSuperseded: true,
+            authority: ["bearer", session.profile.userId, generation],
+            current: isCurrent,
+            fallback: (reason) => {
+              activity.count(label, `fallback-${reason}`, 1);
+              listVolume.note("hosts", "fallbacks");
+            },
+          }
+        : undefined,
+    );
+    try {
+      if (!isCurrent()) return { kind: "network-error" };
       if (result.kind !== "ok") return result;
-      const isCurrent = (): boolean => bridge.authSession.get() === session;
       const admitted = await applyHostKeyPinsGuarded(
         result.response.hosts,
         isCurrent,
@@ -1432,6 +1521,8 @@ export function registerAuthIpc(
       if (!isCurrent()) return { kind: "network-error" };
       admitted.notify();
       if (!isCurrent()) return { kind: "network-error" };
+      result.candidate?.commit();
+      listVolume.note("hosts", "accepted");
       const hosts = admitted.hosts.filter((host) =>
         isHostKeyRowAdmitted(
           host.hostId,
@@ -1446,8 +1537,34 @@ export function registerAuthIpc(
           offered: result.response.hosts,
           changedStaticKeys: admitted.changedStaticKeys,
           userId: session.profile?.userId,
+          staging: config.environment === "staging",
         }),
       };
+    } finally {
+      result.candidate?.discard();
+    }
+  };
+
+  // Only speculative reads share the slot. Each ordinary window refresh
+  // still gets its own answer, including conditional-read recovery.
+  const arrivals = new WeakMap<object, Promise<DesktopHostListFetchResult>>();
+  bridge.handleInvoke(
+    RunnerHostInvoke.listRegisteredHosts,
+    async (_event, bearerToken: unknown, read: unknown) => {
+      assertString(bearerToken, "listRegisteredHosts.bearerToken");
+      if (read !== "arrival") return readWindowHosts(bearerToken, read);
+      const session = bridge.authSession.get();
+      if (!session.verified || session.token !== bearerToken)
+        return { kind: "network-error" };
+      const pending = arrivals.get(session);
+      if (pending) return { ...(await pending), joined: true as const };
+      const request = readWindowHosts(bearerToken, read);
+      arrivals.set(session, request);
+      try {
+        return await request;
+      } finally {
+        arrivals.delete(session);
+      }
     },
   );
 
@@ -1458,12 +1575,29 @@ export function registerAuthIpc(
       assertString(hostId, "updateHostVersionPolicy.hostId");
       // Run in main so renderer-origin CORS does not block authn-v3's
       // `PATCH /api/v3/hosts/:hostId` (Remote Host Support §13, T16).
-      return updateHostVersionPolicyViaHttp(
-        bridge.options.authnBaseUrl,
-        bearerToken,
-        hostId,
-        parseUpdateHostVersionPolicyInput(input),
-      );
+      const session = bridge.authSession.get();
+      return duringHostPolicyWrite(hostId, async () => {
+        const saved = await updateHostVersionPolicyViaHttp(
+          bridge.options.authnBaseUrl,
+          bearerToken,
+          hostId,
+          parseUpdateHostVersionPolicyInput(input),
+        );
+        // List rows omit desiredVersion. Only the confirmed save tells us
+        // whether the person still has a specific version on request.
+        if (
+          saved.kind === "ok" &&
+          saved.result.hostId === hostId &&
+          saved.result.updatePolicy === "manual" &&
+          saved.result.desiredVersion === null &&
+          session.verified &&
+          session.token === bearerToken &&
+          bridge.authSession.get() === session
+        ) {
+          await bridge.options.hostController.withdrawAutomaticApply?.(hostId);
+        }
+        return saved;
+      });
     },
   );
 
@@ -1543,9 +1677,7 @@ export function registerAuthIpc(
   registerSandboxControlPlaneIpc(bridge);
   registerHostTokensIpc(bridge);
 
-  // Fan the owned-watcher change events out to every window (source lands in §4;
-  // a live registration that never fires until then). Torn down on dispose,
-  // which also disposes the underlying mutation store.
+  // Dispose the watcher and its underlying store with the bridge.
   const unsubscribeTokenStore = bridge.authTokenStore.subscribe((change) => {
     bridge.fanOut(RunnerHostEvent.authTokenStoreChange, change);
   });
@@ -1683,6 +1815,7 @@ export function registerAuthIpc(
   );
 
   return registerAuthSessionIpc(bridge, () => {
+    retireChecks();
     retainedStepUpCredential = null;
   });
 }

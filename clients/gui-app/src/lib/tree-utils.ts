@@ -9,7 +9,6 @@ export interface FlatTreeRecordAdapter<TRecord, TData extends TreeNodeData> {
 
 /**
  * Convert flat records into the nested node format consumed by the tree.
- * This is the main ingestion seam for API-backed data.
  */
 export function buildTreeFromFlatRecords<TRecord, TData extends TreeNodeData>(
   records: readonly TRecord[],

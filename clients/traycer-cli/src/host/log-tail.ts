@@ -3,12 +3,10 @@ import { open } from "node:fs/promises";
 
 // `tail -f` over a file OTHER processes append to, behind `host logs --follow`.
 //
-// It was extracted to be shared with a foreground `host start` mirror; that
-// mirror was removed (writing log volume from the supervisor's own event loop
-// blocks on a TTY and can stop Ctrl-C reaching the host), so this is again a
-// single-caller module - but a considerably more correct one than the inline
-// version it replaced. A stat-based poll rather than
-// `fs.watch`: `fs.watch` does not reliably surface FSEvents truncation on
+// Keep TTY mirroring off the supervisor event loop. Blocking writes can
+// prevent Ctrl-C from reaching the host.
+//
+// Poll file stats. fs.watch can miss FSEvents truncation on
 // macOS and races on the read offset under concurrent appends, and the host
 // log is rotated (renamed aside, recreated) by `rotateHostLogIfOversized`
 // while a follower is attached.
@@ -25,10 +23,7 @@ export const LOG_TAIL_MAX_MISSING_RETRIES = 60;
 // threshold within a lifetime, and past it when that rotation cannot happen
 // (nothing truncates it; the supervisor rotates only at a start), so a follower
 // that allocated `size - offset` in one go would size a buffer off a file
-// another process controls. A supervisor that is mirroring for weeks, or one that
-// resumes after any gap, could allocate gigabytes. Reading a capped slice per
-// tick loses nothing: the offset advances by what was read and the next tick
-// (500ms later) takes the next slice.
+// another process controls. Advance by bytes read and resume next tick.
 const MAX_TICK_READ_BYTES = 1024 * 1024;
 
 // Trailing bytes remembered from what has already been consumed, re-verified
@@ -37,10 +32,7 @@ const MAX_TICK_READ_BYTES = 1024 * 1024;
 //
 // Inode comparison is not sufficient on its own: `unlink` followed by
 // `writeFileSync` routinely REUSES the just-freed inode, so a rotation can
-// present the identical `ino` and defeat identity entirely. That is not
-// theoretical - it is exactly how this was caught, passing locally and failing
-// in CI on a different allocator. If the bytes we already read are no longer
-// where we read them, the file underneath changed, whatever its inode says.
+// present the same inode. Changed bytes reveal replacement.
 const CONTINUITY_BYTES = 64;
 
 export interface LogTailOptions {
@@ -67,11 +59,7 @@ export interface LogTail {
  * was not asked for. `host logs` prints the existing tail itself first.
  */
 export function startLogTail(options: LogTailOptions): LogTail {
-  // Size AND identity together. Recording the size alone left `fileIdentity`
-  // null through the first poll, so a replacement that landed BEFORE that poll
-  // had no signal to compare against and resumed at the old offset - the same
-  // dropped-prefix bug this identity tracking exists to close, in the one
-  // window it did not cover.
+  // Capture identity with size to detect replacement before the first poll.
   const start = initialPosition(options.path);
   let offset = start.size;
   let stopped = false;
@@ -159,12 +147,8 @@ export function startLogTail(options: LogTailOptions): LogTail {
       try {
         const stats = await handle.stat();
         if (establishEofOnFirstRead && !sawFileMissing) {
-          // First readable observation after an unreadable start: adopt its
-          // end rather than replaying everything that was already there - and
-          // seed continuity from THIS handle while we have it. Leaving it null
-          // recreated the very gap the construction-time seed closes, one
-          // observation later: an in-place rewrite after this point had no
-          // signal and resumed at the adopted offset.
+          // Adopt EOF to skip history and seed from the same handle to detect
+          // later rewrites.
           offset = stats.size;
           establishEofOnFirstRead = false;
           fileIdentity = stats.ino > 0 ? stats.ino : null;
@@ -218,12 +202,8 @@ export function startLogTail(options: LogTailOptions): LogTail {
       } finally {
         await handle.close();
       }
-      // Reset only after the WHOLE cycle - open, stat, read, close - has
-      // succeeded. Resetting right after the stat meant a persistent later
-      // failure (an `EIO` read, a close that always throws) took the counter
-      // from zero to one on every poll, so `maxMissingRetries` was never
-      // reached, `onExhausted` never fired, and `host logs --follow` could sit
-      // forever emitting nothing.
+      // Reset after close so persistent read or close failures exhaust
+      // retries.
       missingRetries = 0;
     } catch (cause) {
       // A CONFIRMED disappearance is the one error that licenses a rewind on
@@ -231,19 +211,7 @@ export function startLogTail(options: LogTailOptions): LogTail {
       // (EACCES, a Windows scanner lock, a failed close) leaves the offset and
       // the recorded identity alone.
       if (isFileMissingError(cause)) sawFileMissing = true;
-      // ENOENT or transient. The supervisor recreates the log on the next
-      // start, so a short gap during rotation is expected rather than fatal.
-      //
-      // The offset is deliberately NOT rewound here. This catch cannot tell a
-      // deleted file from a one-poll Windows scanner lock, a momentary EACCES,
-      // or a failed close - and rewinding on those re-emits the whole log from
-      // byte zero on the next successful tick, which for the foreground mirror
-      // means flooding a terminal with history it started at EOF precisely to
-      // avoid. Replacement and truncation are already handled where they can
-      // be OBSERVED rather than guessed: the `stats.size < offset` check above
-      // rewinds as soon as a readable file turns out to be shorter than what
-      // has been consumed, which is exactly what a rotated-and-recreated log
-      // looks like.
+      // Allow rotation gaps. Rewinding on transient errors replays history.
       missingRetries += 1;
       if (missingRetries > options.maxMissingRetries) {
         stopped = true;
@@ -251,19 +219,8 @@ export function startLogTail(options: LogTailOptions): LogTail {
         return;
       }
     }
-    // Re-checked AFTER the awaits, not just at entry. `stop()` can land while
-    // this tick is inside open/stat/read/close, and emitting here would break
-    // `stop()`'s stated guarantee that nothing arrives afterwards - which
-    // `host logs --follow` relies on to stop writing once its signal cleanup
-    // has resolved, and which would otherwise let a poll race the foreground
-    // console's synchronous drain. The bytes are simply dropped; the offset
-    // has already advanced, and a stopped follower has no one left to tell.
-    // The offset is committed HERE, after the stop re-check, not at read time.
-    // Advancing it inside the await window meant a `stop()` landing mid-read
-    // left bytes that neither path would deliver: this tick discards its chunk,
-    // and `drainSync` sees an offset that has already passed them. Leaving the
-    // offset alone until delivery keeps them pending for the drain - which is
-    // the whole point of having a drain on the exit path.
+    // stop() may run during I/O. Recheck before advancing by the chunk size
+    // or emitting bytes so a stopped follower cannot write to a closed pipe.
     if (stopped) return;
     if (chunk !== null) {
       // Advanced BEFORE the sink runs, so the bytes are accounted for exactly
@@ -308,12 +265,8 @@ function initialPosition(path: string): {
   try {
     fd = openSync(path, "r");
     const stats = fstatSync(fd);
-    // Seed the continuity bytes HERE, from the same descriptor. Recording only
-    // size and inode left continuity null through the first poll, so a file
-    // rewritten IN PLACE before that poll - same inode, longer than the
-    // starting offset - had no signal at all and resumed at the old offset,
-    // dropping the replacement's prefix. That is the identical defect the
-    // continuity check exists to close, in the one window it did not cover.
+    // Seed from the same descriptor to detect in-place rewrites before the
+    // first poll, even if the file grows.
     const length = Math.min(stats.size, CONTINUITY_BYTES);
     let continuity: Buffer | null = null;
     if (length > 0) {

@@ -23,6 +23,7 @@ import {
   useChatDrawing,
 } from "@/components/chat/use-chat-drawing";
 import { assistantTurnPartSegments } from "@/stores/chats/assistant-turn-parts";
+import type { SavedChatTabScrollState } from "@/stores/chats/chat-tab-state-cache";
 import { outsideActivityView } from "@/stores/chats/outside-activity-view";
 import {
   useRenderedMessages,
@@ -61,6 +62,7 @@ import {
   priya,
   reply,
   turn,
+  words,
   type ContentBlock,
   type UserRow,
 } from "./courier-outside-folds-support";
@@ -412,10 +414,12 @@ function useView({
   window,
   input,
   focused,
+  saved,
 }: {
   window: TranscriptWindow | null;
   input: RenderedMessagesInput;
   focused: boolean;
+  saved?: SavedChatTabScrollState | null;
 }) {
   const messages = useRenderedMessages(input, DISPLAY);
   const workerChanges = useMemo<WorkerSkillChangesByTurn>(() => new Map(), []);
@@ -436,7 +440,7 @@ function useView({
         transcript: window,
         tailStart: 0,
         fetchStart: 0,
-        saved: null,
+        saved: saved ?? null,
         exchangePeers: NO_EXCHANGE_PEERS,
         workerChanges,
         omittedRowMemory: drawing.omittedRowMemory,
@@ -607,6 +611,107 @@ describe.each(["focused", "worker"])("%s chat", (mode) => {
     warm.unmount();
   });
 });
+
+function documentChange(
+  operation: "create" | "delete",
+  timestamp: number,
+): ContentBlock {
+  return contentBlockSchema.parse({
+    type: "artifact_operation",
+    blockId: operation,
+    status: "completed",
+    timestamp,
+    operation,
+    kind: "spec",
+    artifactId: "draft-doc",
+    title: "Draft",
+    beforeHash: null,
+    afterHash: null,
+  });
+}
+
+// A row that drew nothing is not loaded again, unless the outside message its
+// words answer turns up after it.
+it.each([
+  {
+    name: "words that name it",
+    blocks: [words("draft", at, "before")],
+    events: [],
+  },
+  {
+    // A document made and deleted again draws nothing, but the index cannot
+    // fold its turn.
+    name: "words in the turn it started",
+    blocks: [
+      documentChange("create", at),
+      documentChange("delete", at + 1),
+      words("draft", at + 2, null),
+    ],
+    events: [
+      event("turn.started", "turn", "before", at),
+      event("turn.completed", "turn", null, at + 3),
+    ],
+  },
+])(
+  "reloads a silent reply once its outside message loads: $name",
+  ({ blocks, events }) => {
+    const input: RenderedMessagesInput = {
+      ...renderedInput([
+        before,
+        turn("turn", at, blocks),
+        ownerRow("tail", at + 4),
+      ]),
+      events,
+    };
+    const { window } = indexed(input, emptyTranscriptWindow());
+    const holding = (...held: ReadonlyArray<readonly [number, string]>) => {
+      const loaded: TranscriptWindow = {
+        ...window,
+        passiveFollowBodyFences: new Map(),
+        spans: held.map(([fromOrdinal, id]) => ({
+          ...window.spans[0],
+          fromOrdinal,
+          rowIds: [id === "turn" ? "assistant:turn" : id],
+          messageIds: [id],
+        })),
+      };
+      const ids = new Set(held.map(([, id]) => id));
+      return {
+        window: loaded,
+        input: {
+          ...input,
+          messages: input.messages.filter(({ messageId }) =>
+            ids.has(messageId),
+          ),
+        },
+        focused: true,
+        saved: {
+          mode: "free-scrolling",
+          anchorMessageId: "tail",
+          anchorIndex: 2,
+          offset: 0,
+          readerAnchorFallbacks: [{ key: "assistant:turn", offset: 0 }],
+        } satisfies SavedChatTabScrollState,
+      };
+    };
+    const asked = "placeholderassistant:turn";
+    // Its message was loaded before the reply ever was.
+    const hook = renderHook(useView, {
+      initialProps: holding([0, "before"], [2, "tail"]),
+    });
+    hook.rerender(holding([1, "turn"], [2, "tail"]));
+    hook.rerender(holding([2, "tail"]));
+    expect(hook.result.current.list).not.toContain(asked);
+    // Never loaded together, the two do not take turns forever.
+    for (let reload = 0; reload < 3; reload += 1) {
+      hook.rerender(holding([0, "before"], [2, "tail"]));
+      expect(hook.result.current.list).toContain(asked);
+      hook.rerender(holding([1, "turn"], [2, "tail"]));
+    }
+    hook.rerender(holding([0, "before"], [2, "tail"]));
+    expect(hook.result.current.list).not.toContain(asked);
+  },
+);
 
 describe("message links in Focused", () => {
   function destination(

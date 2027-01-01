@@ -104,8 +104,7 @@ interface RowReading {
 /**
  * Every row of the open list, as the page lays it out now. Cells are found by
  * what they hold (the row's first icon, its title button, the `<small>` with
- * the state wording) and not by where the markup puts them, so the same
- * reading works on the grid of subgrid rows and on the older flex rows.
+ * the state wording), independently of their position in the markup.
  */
 function readRows(page: Page): Promise<ReadonlyArray<RowReading>> {
   return page.evaluate((selector) => {
@@ -236,7 +235,6 @@ for (const root of ROOTS) {
           const rows = await readRows(page);
           expect(rows.length).toBe(list === "working" ? 6 : 4);
 
-          // 1. Every row has the same height.
           expect(
             spread(rows.map((r) => r.row.height)),
             `row heights ${rows.map((r) => String(r.row.height)).join(", ")}`,
@@ -312,7 +310,6 @@ for (const root of ROOTS) {
           if (short === undefined)
             throw new Error("the short title is not drawn");
 
-          // 3. One line, however much is cut.
           for (const r of [long, short]) {
             expect(r.title.lines, `${r.title.text} lines`).toBe(1);
           }
@@ -1096,7 +1093,6 @@ test.describe("a row too narrow for the words alone", () => {
       parts.dotsLeft,
       "the dots come after the words",
     ).toBeGreaterThanOrEqual(parts.wordsRight - 0.5);
-    // Inside the tile, so they are seen.
     const tile = await page.locator(TILE).boundingBox();
     if (tile === null) throw new Error("no tile box");
     expect(parts.dotsRight).toBeLessThanOrEqual(tile.x + tile.width + 0.5);

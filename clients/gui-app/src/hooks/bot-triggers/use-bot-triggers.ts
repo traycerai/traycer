@@ -1545,7 +1545,6 @@ function newDraftService(
   );
 }
 
-/** Whether a trigger's draft says enough to be saved. */
 function readyToStore(
   triggers: readonly TriggerDraft[],
   service: BotTriggerServiceAdvertisement,

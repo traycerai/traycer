@@ -8,12 +8,8 @@ import {
 } from "@traycer/protocol/host/workspace/subscribe";
 
 /**
- * `workspace.subscribeFileList@1.0` contract fixtures + registry membership.
- *
- * Guards the two properties the rest of the feature is built on: the frames are
- * single-level by construction (no depth field can be smuggled in), and the
- * method stays OFF the released floor, so a host without it degrades per
- * method instead of failing the handshake.
+ * Listings cover one level with no depth field. Keep this optional method off
+ * the released floor so its absence cannot break the handshake.
  */
 
 const ENTRY_FIXTURE = {

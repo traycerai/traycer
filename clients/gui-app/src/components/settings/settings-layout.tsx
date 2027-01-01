@@ -10,18 +10,10 @@ export function SettingsLayout() {
 }
 
 /**
- * Signed out there is no settings shell, so `/settings` shows the sign-in
- * page - with one exception. The desktop's "Settings…" taken while a boot
- * surface was up lands here carrying the menu marker (see
- * `startup-navigation-intent.ts`). On a launch that settled signed out, that
- * request can only mean the one setting a signed-out desktop reaches, so it
- * goes to `/when-you-quit`.
- *
- * Only until this window's first admission. Sign-out does not navigate, so the
- * marker outlives an admitted session on the entry it was written to; read
- * after that, it would turn an ordinary sign-out into the card-only surface.
- * The tab controller hydrates only in an admitted shell, which makes it the
- * record of whether that has happened.
+ * The desktop Settings menu during boot opens /when-you-quit if signed
+ * out because that's the only available setting. The menu
+ * marker survives sign-out, so honor it only before the first admission.
+ * Tab hydration records that admission. Otherwise show the sign-in page.
  */
 function SignedOutSettings() {
   const menuIntent = useRouterState({

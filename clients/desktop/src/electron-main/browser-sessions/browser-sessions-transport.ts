@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import {
   acceptHostPqKeyForDial,
   admittedHostKeyIdentity,
@@ -88,7 +89,7 @@ export interface BrowserSessionsHostTransport {
  * The renderer passes an ID and nothing else. The directory row
  * carries the host's static Noise key, so accepting a renderer-supplied row
  * would let a compromised renderer point main's jar stream at a host it
- * controls - which is the whole ticket.
+ * controls.
  */
 export interface BrowserSessionsHostDirectory {
   resolve(hostId: string): Promise<HostDirectoryEntry | null>;
@@ -242,6 +243,7 @@ export function createBrowserSessionsHostDirectory(
     cachedRemote = next;
     listed = new Set(result.response.hosts.map((host) => host.hostId));
     readsAdopted += 1;
+    listVolume.note("hosts", "accepted");
     for (const listener of Array.from(listeners)) listener();
   };
 

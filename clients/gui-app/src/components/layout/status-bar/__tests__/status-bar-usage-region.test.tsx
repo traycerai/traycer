@@ -13,14 +13,9 @@ import type { RateLimitProviderId } from "@/lib/rate-limit-providers";
 import { useLayoutEditorStore } from "@/stores/layout/layout-editor-store";
 
 /**
- * Usage limits is ONE region, however many accounts it draws.
- *
- * Every provider segment used to register its own instance of `usageLimits`.
- * The editor stamps `data-selected` on every instance of a region by design
- * (L-23), so selecting the cluster drew the travelling ring around the first
- * account and a static white box around each of the others - where the
- * approved artifact draws one ring around the whole cluster. The registration
- * now lives once, on the cluster's row.
+ * Register usage limits once on the cluster. The editor marks every
+ * instance selected but anchors the ring on just one. In forced colors
+ * every selected instance gets a static outline.
  */
 
 const DISPLAY: StatusBarUsageDisplay = {
@@ -86,11 +81,8 @@ function renderCluster(): void {
 }
 
 /**
- * The editor's own registry, not the DOM. `data-layout-region` is the region's
- * NAME and is on the element at rest too since L-129, because a right-click
- * has to be able to resolve a region while the user is only using the app;
- * what these tests are about is the REGISTRATION, which is still the one thing
- * a session decides.
+ * Read registration from the editor. The DOM keeps data-layout-region
+ * outside editing too, so right-click can resolve a region.
  */
 function registered(): ReadonlyArray<Element> {
   const instances = [...useLayoutEditorStore.getState().instances.values()];
@@ -133,9 +125,6 @@ describe("the usage cluster as one region", () => {
   });
 
   it("selects as one region, so no instance wears the static outline (L-23)", () => {
-    // The outline `layout-editor.css` draws on the instances the travelling
-    // ring is NOT on is what the segments were wearing. One instance means
-    // one anchor and nothing else selected beside it.
     renderCluster();
     act(() => {
       useLayoutEditorStore.getState().beginSession({

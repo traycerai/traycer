@@ -34,8 +34,7 @@
  * registration object, and its own unregister closure only ever removes
  * that EXACT object (`registrations.get(key) === registration`), so a stale
  * cleanup from an earlier registration can never clobber a newer one that
- * has already replaced it - the same compare-before-clear discipline
- * the geometry scheduler needed for its own StrictMode replay.
+ * has already replaced it.
  *
  * A same-key re-registration unobserves the
  * DISPLACED element before observing the new one, at replacement time -
@@ -197,7 +196,6 @@ export function requestTileSurfaceGeometryPass(key: string): void {
   passSentinel.style.width = passSentinel.style.width === "1px" ? "0px" : "1px";
 }
 
-/** Registers the element `requestTileSurfaceGeometryPass` resizes. */
 export function registerTileSurfaceGeometryPassSentinel(
   element: HTMLElement,
 ): () => void {

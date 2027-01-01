@@ -1,3 +1,4 @@
+import { readTaskAddress } from "@traycer-clients/shared/task-address";
 import type {
   JsonValue,
   PerWindowSnapshot,
@@ -14,15 +15,8 @@ function closedTaskRoute(
   route: string | null | undefined,
   openTabIds: ReadonlySet<string>,
 ): boolean {
-  const match = route
-    ?.split(/[?#]/u, 1)[0]
-    .match(/^\/epics\/[^/]+\/([^/]+)\/?$/u);
-  if (!match) return false;
-  try {
-    return !openTabIds.has(decodeURIComponent(match[1]));
-  } catch {
-    return false;
-  }
+  const tabId = readTaskAddress(route?.split(/[?#]/u, 1)[0] ?? "")?.tabId;
+  return typeof tabId === "string" && !openTabIds.has(tabId);
 }
 
 export interface TaskTabStripFallback {

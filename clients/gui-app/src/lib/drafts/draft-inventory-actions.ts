@@ -3,6 +3,7 @@ import { collectAnnotationImageHashes } from "@/lib/browser-view/annotation/brow
 import { fileHashesFromContent } from "@/lib/composer/file-attachments";
 import { holdDraftFiles } from "@/lib/composer/landing-image-store";
 import { draftPlace, type DraftPlace } from "./draft-place";
+import { isWebApp } from "@/lib/mobile-app";
 import {
   afterPhoneDraftSave,
   pendingPhoneDraftWrite,
@@ -84,6 +85,7 @@ import {
   applyNewChatHostDelete,
   applyNewChatHostDocumentForOwner,
   findNewChatByDraftId,
+  putBackNewChatCopy,
   newChatDocumentWorkspace,
   recordNewChatAuthoredEdit,
   restoreNewChatFolders,
@@ -110,8 +112,7 @@ import {
  * `newChatHostByEpicId`). Those maps are written only by a MOUNTED composer or
  * modal, and this list exists precisely to act on rows whose surface is not
  * mounted - so the implicit route resolves nothing and the delete stops at the
- * local row while the host goes on listing it (C1, C2). It is the same
- * problem, and the same remedy, as `deleteLandingDraftThroughHost`.
+ * local row while the host goes on listing it.
  *
  * Deliberately React-free: navigation, clipboard, toasts and client resolution
  * live in `hooks/drafts/use-draft-inventory-actions.ts`, so the routing itself
@@ -227,9 +228,8 @@ export function openChatDraftRow(
         // The plain LIVE ref: `makeChatOpenTileRef`'s
         // published-copy branch needs `ownerUserId` / reachability from the
         // open-epic projector, which by construction does not exist for the
-        // closed epics this list names. Consequence accepted in the plan: an
-        // unreachable owner opens a live tile that reports its own
-        // reachability, not the published copy.
+        // closed epics this list names. An unreachable owner opens a live tile
+        // that reports its own reachability instead of a published copy.
         node: {
           id: row.chatId,
           instanceId: uuidv4(),
@@ -259,10 +259,11 @@ export function openNewChatDraftRow(
   row: {
     readonly epicId: string;
     readonly epicTitle: string | null;
+    /** `null` on the website: no computer has it, and the box finds its own. */
     readonly ownerHostId: string | null;
   },
 ): boolean {
-  if (row.ownerHostId === null) return false;
+  if (row.ownerHostId === null && !isWebApp()) return false;
   const tabId = useEpicCanvasStore
     .getState()
     .resolveTargetTabForEpic(row.epicId, row.epicTitle ?? undefined);
@@ -296,9 +297,7 @@ export function canDeleteLandingDraft(
  * locally, and a foreign row goes through the store's own `deleteDraft`: the
  * local mirror (and its tab) is gone at once, and the coordinator retracts
  * the cloud row through the placement host on the user's authority, retried
- * from the retirement receipt until that host answers. History used to keep
- * the mirror until the retract came back, which on a remote host is a visible
- * lag between the `Deleted` toast and the tab closing.
+ * from the retirement receipt until that host answers.
  */
 export function deleteLandingDraftRow(
   draft: LandingDraftTab,
@@ -449,6 +448,12 @@ function restoreLandingDraft(
     returnedSandbox: draft.returnedSandbox,
     // Undo restores the draft as it was, the machine it was opened for too.
     namedHostId: draft.namedHostId,
+    ...(draft.heldComputerId === undefined
+      ? {}
+      : { heldComputerId: draft.heldComputerId }),
+    ...(draft.computerChoice === undefined
+      ? {}
+      : { computerChoice: draft.computerChoice }),
     ...(draft.ruleHostId === undefined ? {} : { ruleHostId: draft.ruleHostId }),
     ...(draft.keptWorkspace === undefined
       ? {}
@@ -472,7 +477,13 @@ type OrdinaryDraftMirror = DraftState | NewConversationModalDraftPatch;
 export function capturePoolDraftMirrorDeletion(
   row: PoolDraftRow,
 ): (() => void) | null {
-  if (row.kind === "landing" || row.ownerHostId === POOL_HOST_ID) return null;
+  const { ownerHostId } = row;
+  if (
+    row.kind === "landing" ||
+    ownerHostId === null ||
+    ownerHostId === POOL_HOST_ID
+  )
+    return null;
   const read =
     row.kind === "chat"
       ? () => readComposerDraftSnapshot(row)
@@ -489,7 +500,7 @@ export function capturePoolDraftMirrorDeletion(
   }
   return () => {
     // The live mirror is responsible for its own tombstones and successors.
-    if (hasDraftMirrorSession(row.ownerHostId)) return;
+    if (hasDraftMirrorSession(ownerHostId)) return;
     const current = read();
     if (
       current?.draftId === row.id &&
@@ -861,7 +872,7 @@ function settleComposerDelete(
  * `clearDraft` notifies the coordinator before it removes the entry, but that
  * routed delete resolves its host through `newChatHostByEpicId`, which only a
  * MOUNTED modal writes - so for the rows this list is made of it reaches
- * nothing and the host goes on listing the draft (C2). Hence the
+ * nothing and the host goes on listing the draft. Hence the
  * explicit request here, skipped only when the routed one has genuinely been
  * sent: the epic is bound AND that host's session is up. Deferring to the
  * session there is not just tidiness - a bare request cannot be ordered
@@ -920,7 +931,9 @@ export function deleteNewChatDraftRow(
         if (
           useNewConversationModalStore.getState().draftPatchesByEpicId[
             row.epicId
-          ] !== cleared
+          ] !== cleared &&
+          // A copy that waited took the box meanwhile: it can wait again.
+          !putBackNewChatCopy(row.epicId)
         ) {
           return false;
         }
@@ -952,6 +965,7 @@ function restoreNewChatDraft(
   const store = useNewConversationModalStore.getState();
   store.setContent(epicId, content);
   if (patch.settings !== null) store.setSettings(epicId, patch.settings);
+  store.setAccountFollowsDefault(epicId, patch.accountFollowsDefault === true);
   restoreNewChatFolders(epicId, patch);
   if (patch.selection !== null) store.setSelection(epicId, patch.selection);
   store.setReturnedSandbox(epicId, patch.returnedSandbox ?? null);

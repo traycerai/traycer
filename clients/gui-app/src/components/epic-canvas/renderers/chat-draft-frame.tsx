@@ -8,10 +8,7 @@ import {
   NEW_THREAD_NOTE,
   newThreadTitle,
 } from "@/components/courier/new-thread-words";
-import {
-  OpeningBotContext,
-  useIsCourierChat,
-} from "@/components/courier/use-courier-chat";
+import { OpeningBotContext } from "@/components/courier/use-courier-chat";
 import {
   useChatTileOpening,
   type OpeningChat,
@@ -33,6 +30,8 @@ interface ChatDraftFrameProps {
   readonly sentTo: OpeningChat | null;
   /** Draws the message the thread starts from, when the draft has one. */
   readonly startMessage: ReactNode;
+  /** The line under the box, where the chat draws its own. */
+  readonly footer: ReactNode;
   /** The message box. */
   readonly children: ReactNode;
 }
@@ -64,11 +63,10 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
   const [dock, setDock] = useState<HTMLDivElement | null>(null);
   const [dockRows, setDockRows] = useState<HTMLDivElement | null>(null);
   const sentThreadStart = useMemo(() => sentThreadStartOf(draft), [draft]);
-  const drawnAsBot = useIsCourierChat(sentTo?.chatId ?? draft.chatId);
   // Once sent, the bot's working line stands on the box.
   const frame = composerFrame(
     false,
-    sentTo !== null && drawnAsBot ? "connected" : "normal",
+    sentTo !== null ? "connected" : "normal",
     null,
   );
   return (
@@ -122,6 +120,7 @@ function ChatDraftPane(props: ChatDraftFrameProps): ReactNode {
           </div>
         </div>
       </div>
+      {props.footer}
     </div>
   );
 }

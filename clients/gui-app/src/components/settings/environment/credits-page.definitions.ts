@@ -2,7 +2,6 @@ import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.defi
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
-/** The Credits page's search entry, from E8's page copy. */
 export const CREDITS = defineSettingsSection("credits", {
   page: {
     availableWhen: alwaysAvailable,

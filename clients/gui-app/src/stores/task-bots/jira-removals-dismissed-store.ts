@@ -9,6 +9,7 @@ import {
   persistKey,
   STORE_KEYS,
 } from "@/lib/persist";
+import { settingStorage } from "@/lib/persist/setting-storage";
 
 const PERSIST_KEY = persistKey(STORE_KEYS.jiraRemovalsDismissed);
 
@@ -28,7 +29,7 @@ const persistedSchema = lazySchema(() =>
 const useJiraRemovalsDismissedStore = create<JiraRemovalsDismissedState>()(
   persist((): JiraRemovalsDismissedState => ({ bots: [] }), {
     ...basePersistOptions(PERSIST_KEY),
-    storage: createJSONStorage(() => localStorage),
+    storage: createJSONStorage(() => settingStorage),
     merge: (persisted, current) => {
       const kept = persistedSchema.safeParse(persisted);
       return kept.success ? { ...current, ...kept.data } : current;

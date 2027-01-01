@@ -37,14 +37,9 @@ export const REPORT_IMAGE_READ_TIMEOUT_MS = 15_000;
 export const REPORT_LOG_TAIL_MAX_BYTES = 512_000;
 
 /**
- * The closed-world contract's full set of possible log attachments (ticket
- * 03, plan D3): `desktop.log`, `host.log` (`local-host.log` on the wire),
- * `browser-telemetry.jsonl`, `browser-trace.jsonl`. Was 2 before browser
- * diagnostics existed. `reportImagesExceedBudget` reserves every one of
- * these at its max cap regardless of which consent toggles are currently on
- * or whether a browser file exists on disk - the budget must hold even when
- * a retry flips a toggle back on, or a trace file absent at dialog-open
- * appears by submit time.
+ * Reserve full tails for `desktop.log`, `host.log` (`local-host.log` on the
+ * wire), `browser-telemetry.jsonl` and `browser-trace.jsonl`. Consent may
+ * change on retry and a missing trace can appear before submission.
  */
 export const MAX_REPORT_LOG_ATTACHMENTS = 4;
 
@@ -65,23 +60,15 @@ export const REPORT_OTHER_HOST_LOG_MAX_BYTES = 64 * 1024;
  * unbounded length.
  */
 export const REPORT_OTHER_HOST_LOG_MAX_RAW_CHARS = 128 * 1024;
-/** The longest version string a computer's entry may carry. */
 export const REPORT_OTHER_HOST_VERSION_MAX_CHARS = 64;
 
 /**
- * Total attachment budget (Critique G5): 3 images x 5 MiB (15 MiB) + 4 log
- * tails x ~512 KB (~2 MiB) + 16 other-computer tails x 64 KiB (1 MiB) =
- * ~18 MiB of real payload. 20 MiB total leaves ~2 MiB of headroom for Sentry
- * envelope framing/JSON overhead around that payload, comfortably under
- * Sentry's server-side envelope ceiling (Relay's
- * defaults: 200 MiB per envelope, per attachment and for all attachments).
- * This is enforced at attach time in the UI (never silently at flush, see
- * the ticket 08 guardrail) and re-enforced by Electron main's IPC parser.
- *
- * One attachment sits outside this budget by design: `report-text.txt`,
- * which Electron main's `support-report-size-guard.ts` adds at send time
- * when the report text is too long to ride inline in the feedback event. It
- * is capped at 4 MiB there, so the envelope stays under 24 MiB in all.
+ * Three 5 MiB images, four 512 KB logs and sixteen 64 KiB remote tails
+ * total about 18 MiB. Allow about 2 MiB for Sentry envelope overhead.
+ * Check at attach time and again in Electron main, never silently at flush.
+ * `support-report-size-guard.ts` can add `report-text.txt` at send time
+ * outside this budget, capped at 4 MiB. The combined 24 MiB budget stays
+ * below Relay's default 200 MiB envelope and attachment limits.
  */
 export const TOTAL_ATTACHMENT_BUDGET_BYTES = 20 * 1024 * 1024;
 
@@ -104,17 +91,9 @@ export function reportImageMediaTypeForMimeType(
 }
 
 /**
- * True when `imageBytesTotal` (the sum of every attached image's byte
- * length) would push the report's total attachment payload - images plus
- * every possible frozen log tail - over {@link TOTAL_ATTACHMENT_BUDGET_BYTES}.
- * `attachedLogCount` is the actual number of log attachments to reserve
- * budget for (pass {@link MAX_REPORT_LOG_ATTACHMENTS} for the closed-world
- * contract's full set); every reserved tail is counted at its max cap
- * regardless of whether the consent panel's log toggles are on or a browser
- * file exists on disk, since the budget must hold even when a retry flips a
- * toggle back on after this check ran. The other-computer tails are reserved
- * in full for the same reason: how many computers are connected is not known
- * when an image is attached.
+ * Pass the total image bytes and reserve local logs at their cap (use
+ * {@link MAX_REPORT_LOG_ATTACHMENTS} for all four). Reserve all remote
+ * tails too because the connected computers are unknown at attach time.
  */
 export function reportImagesExceedBudget(
   imageBytesTotal: number,
@@ -128,13 +107,7 @@ export function reportImagesExceedBudget(
   );
 }
 
-/**
- * Verifies the first 12 decoded bytes of an image payload against the
- * canonical magic byte sequence for its declared media type. Copied
- * verbatim from `matchesImageMagicBytes` in `traycer-host/src/harnesses/
- * runtime-image-attachments.ts` (internal repo) - see that file's matching
- * provenance comment. Keep the two in sync by hand.
- */
+/** The longest signature check needs the first 12 decoded bytes (WebP). */
 export function matchesReportImageMagicBytes(
   bytes: Uint8Array,
   mediaType: ReportAttachmentMediaType,
@@ -161,7 +134,6 @@ export function matchesReportImageMagicBytes(
         bytes[3] === 0x38
       );
     case "image/webp":
-      // 52 49 46 46 ?? ?? ?? ?? 57 45 42 50
       if (bytes.length < 12) return false;
       return (
         bytes[0] === 0x52 &&

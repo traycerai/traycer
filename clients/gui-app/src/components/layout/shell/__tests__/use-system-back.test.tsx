@@ -1,6 +1,6 @@
 /**
  * What an OS back request does, in the order Android users expect: an open
- * drawer closes, a covering modal dismisses, otherwise the app's own history
+ * layer above a drawer goes first, then the drawer, otherwise the app's history
  * steps back through the SAME `goBack` the edge swipe and the desktop arrows
  * call, and with nothing behind the app steps out of the way.
  *
@@ -16,6 +16,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
+import { domMax, LazyMotion } from "motion/react";
 import {
   RouterContextProvider,
   createMemoryHistory,
@@ -29,6 +30,10 @@ import type { AppRouter } from "@/router";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMobileNavStore } from "@/stores/layout/mobile-nav-store";
+import { TaskWindowFrame } from "@/components/epic-canvas/dialogs/task-window-frame";
+import { MobileNavDrawerSurface } from "@/components/layout/shell/mobile-nav-drawer-surface";
+import { TaskMoveSurfaceLayer } from "@/components/task-move/task-move-moving";
+import { DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import {
   Popover,
@@ -114,6 +119,25 @@ function mount(history: RouterHistory): FakeSystemBack {
   return systemBack;
 }
 
+function Drawer() {
+  const open = useMobileNavStore((state) => state.open);
+  const setOpen = useMobileNavStore((state) => state.setOpen);
+  return (
+    <LazyMotion features={domMax}>
+      <MobileNavDrawerSurface
+        open={open}
+        onOpenChange={setOpen}
+        widthClassName="w-3/4"
+        groundClassName="bg-popover"
+        label="Menu"
+        followsOpenDrag={false}
+      >
+        Menu
+      </MobileNavDrawerSurface>
+    </LazyMotion>
+  );
+}
+
 function stubGetClientRects(): () => void {
   const original = Object.getOwnPropertyDescriptor(
     HTMLElement.prototype,
@@ -176,6 +200,103 @@ describe("useSystemBack", () => {
     expect(useMobileNavStore.getState().open).toBe(false);
     expect(backSpy).not.toHaveBeenCalled();
   });
+
+  it.each(["move", "migration"])(
+    "closes the drawer before the task %s dialog behind it",
+    (kind) => {
+      const systemBack = mount(createMemoryHistory({ initialEntries: ["/"] }));
+      const onEscape = vi.fn();
+      const content = (
+        <>
+          <DialogTitle>Task progress</DialogTitle>
+          <DialogDescription>In progress</DialogDescription>
+        </>
+      );
+      const view = render(
+        <>
+          {kind === "move" ? (
+            <TaskMoveSurfaceLayer onHide={null}>{content}</TaskMoveSurfaceLayer>
+          ) : (
+            <TaskWindowFrame
+              tabId="task"
+              open
+              view="progress"
+              onEscape={onEscape}
+            >
+              {content}
+            </TaskWindowFrame>
+          )}
+          <Drawer />
+        </>,
+      );
+      act(() => useMobileNavStore.getState().setOpen(true));
+      expect(view.container.inert).toBe(true);
+
+      act(() => systemBack.press());
+
+      expect(useMobileNavStore.getState().open).toBe(false);
+      expect(view.container.inert).toBe(false);
+      expect(view.getByRole("dialog", { name: "Task progress" })).toBeTruthy();
+      expect(onEscape).not.toHaveBeenCalled();
+
+      act(() => systemBack.press());
+      expect(onEscape).toHaveBeenCalledTimes(kind === "migration" ? 1 : 0);
+      expect(systemBack.minimize).not.toHaveBeenCalled();
+    },
+  );
+
+  it("leaves the drawer open when the sheet above it refuses Escape", async () => {
+    const systemBack = mount(createMemoryHistory({ initialEntries: ["/"] }));
+    useMobileNavStore.setState({ open: true });
+    const refuse = vi.fn((event: KeyboardEvent) => event.preventDefault());
+    const view = render(
+      <Sheet defaultOpen>
+        <SheetContent onEscapeKeyDown={refuse}>
+          <SheetTitle>Required</SheetTitle>
+        </SheetContent>
+      </Sheet>,
+    );
+    await view.findByText("Required");
+
+    act(() => systemBack.press());
+
+    expect(refuse).toHaveBeenCalledTimes(1);
+    expect(view.queryByText("Required")).not.toBeNull();
+    expect(useMobileNavStore.getState().open).toBe(true);
+    expect(systemBack.minimize).not.toHaveBeenCalled();
+  });
+
+  it.each(["above", "behind"])(
+    "respects a non-modal picker %s the drawer",
+    async (position) => {
+      const systemBack = mount(createMemoryHistory({ initialEntries: ["/"] }));
+      const view = render(
+        <Popover defaultOpen modal={false}>
+          <PopoverTrigger>Open</PopoverTrigger>
+          <PopoverContent>Pick one</PopoverContent>
+        </Popover>,
+      );
+      const picker = await view.findByText("Pick one");
+      useMobileNavStore.setState({ open: true });
+      // The drawer makes the body portals already there inert when it opens.
+      if (position === "behind") {
+        picker
+          .closest("[data-radix-popper-content-wrapper]")
+          ?.setAttribute("inert", "");
+      }
+
+      act(() => systemBack.press());
+      if (position === "above") {
+        await waitFor(() => expect(view.queryByText("Pick one")).toBeNull());
+        expect(useMobileNavStore.getState().open).toBe(true);
+        act(() => systemBack.press());
+      } else {
+        expect(view.queryByText("Pick one")).not.toBeNull();
+      }
+      expect(useMobileNavStore.getState().open).toBe(false);
+      expect(systemBack.minimize).not.toHaveBeenCalled();
+    },
+  );
 
   it("asks the shell to step out of the way when nothing is behind", () => {
     const history = createMemoryHistory({ initialEntries: ["/"] });

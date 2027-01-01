@@ -65,6 +65,8 @@ import {
   TranscriptShownContext,
   type TranscriptShownListener,
 } from "@/components/chat/transcript-shown-context";
+import { useCourierActionPlacement } from "@/components/courier/use-courier-action-room";
+import { useCourierTouchLine } from "@/components/courier/use-courier-touch-line";
 import { CourierCardRunTime } from "@/components/courier/courier-bubble-stamp";
 import { CourierRowAuthor } from "@/components/courier/courier-row-author";
 import {
@@ -143,8 +145,6 @@ const CHAT_TIMELINE_MVCP_SIZE_ONLY: MaintainVisibleContentPositionConfig<Transcr
 const CHAT_TIMELINE_MVCP_WITH_DATA: MaintainVisibleContentPositionConfig<TranscriptListRow> =
   { data: true, size: true };
 
-/** Both arms are pinned by the prop-capture cases in `chat-timeline.test.tsx`,
- *  which observe what the list actually received rather than calling this. */
 function resolveChatTimelineMvcp(
   keySequenceChanged: boolean,
 ): MaintainVisibleContentPositionConfig<TranscriptListRow> {
@@ -153,15 +153,31 @@ function resolveChatTimelineMvcp(
     : CHAT_TIMELINE_MVCP_SIZE_ONLY;
 }
 
-// Spacer alignment: the old 40px header/footer were unsanctioned drift.
-// Consumers read the live measured size via `onListMetricsChange`, so they
-// adapt automatically; nothing here is a hardcoded assumption elsewhere.
+// Report the measured header size through `onListMetricsChange` for restores.
 const CHAT_TIMELINE_LIST_HEADER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />
 );
 const CHAT_TIMELINE_LIST_FOOTER = (
   <div aria-hidden="true" className="h-3 sm:h-4" />
 );
+
+function TimelineFoot(props: {
+  readonly classic: boolean;
+  readonly aboveDock: boolean;
+}): ReactNode {
+  if (!props.classic) return <CourierActionFoot aboveLine={props.aboveDock} />;
+  return props.aboveDock ? null : CHAT_TIMELINE_LIST_FOOTER;
+}
+
+/** Leave the full 1.25rem extension of Below buttons above the working
+ * line. Without the line the buttons can share the row's bottom padding. */
+function CourierActionFoot(props: { readonly aboveLine: boolean }): ReactNode {
+  const placement = useCourierActionPlacement();
+  const touch = useCourierTouchLine();
+  return !touch && placement === "below" ? (
+    <div aria-hidden className={props.aboveLine ? "h-5" : "h-3"} />
+  ) : null;
+}
 
 /** LegendList's own `initialScrollIndex` shape - a row index plus
  *  the exact pixel offset/anchoring edge to bootstrap-scroll to. */
@@ -210,6 +226,8 @@ export interface ChatTimelineOldHistory {
 }
 
 export interface ChatTimelineProps {
+  /** A chat tile reserves the line in its dock. Standalone transcripts keep their footer. */
+  readonly aboveDock?: boolean | undefined;
   readonly firstMessageHeader?: ReactNode;
   /**
    * An old chat's cut, or `null` for every other chat: each old row is drawn
@@ -248,7 +266,6 @@ export interface ChatTimelineProps {
     message: ChatMessageModel,
   ) => ChatMessageActions | null;
   readonly nextStepActions: NextStepActionHandler | null;
-  /** Imperative handle for a future controller (scrollToIndex, getState). */
   readonly listRef: RefObject<LegendListRef | null>;
   readonly onScroll?: () => void;
   readonly className?: string;
@@ -376,14 +393,13 @@ function useOpeningDrawDistance(openingTail: boolean | undefined) {
  * unchanged. Bottom-follow is a strict 1px edge, owned by
  * `useChatTimelineFollowLatch` (see that module) rather than LegendList's
  * own `maintainScrollAtEnd`, which this component never enables.
- * `maintainVisibleContentPosition` stays on unconditionally, but only on its
- * SIZE channel - it keeps an already-detached reader's view pixel-stable
- * against unrelated growth, which never pulls toward the tail. See the prop
- * itself for why the data channel is off. There is no app-owned scroll mode
- * here.
+ * Keep SIZE anchoring on to stabilize detached readers through layout
+ * changes. Enable DATA when the committed nonempty list changes length,
+ * row keys or row kinds.
  */
 export const ChatTimeline = memo(function ChatTimeline({
   rows: inputRows,
+  aboveDock,
   firstMessageHeader,
   rowIndex,
   onVisibleRowRangeChange,
@@ -438,16 +454,21 @@ export const ChatTimeline = memo(function ChatTimeline({
     stableRows.set(mount, next);
     return next;
   }, [inputRows, mount, rowIndex]);
-  // A bot's conversation adds no footer of its own: what is docked under the
-  // transcript stands apart from its last row by itself.
   const courierSkin = useCourierSkin();
-  // An old conversation opened in classic rows keeps its bottom spacing
-  // until the rows themselves change. A known bot opens as before.
+  // Detailed rows keep their usual spacing between messages. Only the
+  // last one meets the dock, with the same gap as a Focused bubble.
+  // Without a dock, keep the footer the transcript opened with until
+  // its old rows fold. Adding a footer changes the reader's starting row.
   const [openedClassic] = useState(!courierSkin);
-  const keepClassicFooter = useMemo(
-    () => !courierSkin || (openedClassic && oldHistory?.whole === true),
-    [courierSkin, openedClassic, oldHistory],
-  );
+  const { classic, lastAboveDock } = useMemo(() => {
+    const classic =
+      !courierSkin ||
+      ((aboveDock || openedClassic) && oldHistory?.whole === true);
+    return {
+      classic,
+      lastAboveDock: aboveDock && classic ? rows.at(-1)?.key : undefined,
+    };
+  }, [courierSkin, aboveDock, openedClassic, oldHistory, rows]);
   const readerView = useMemo(
     () => rowIndex && { focused: courierSkin, index: rowIndex },
     [courierSkin, rowIndex],
@@ -518,9 +539,6 @@ export const ChatTimeline = memo(function ChatTimeline({
     ],
   );
 
-  // See the hook's own doc comment. Bottom-follow is owned entirely here
-  // now - LegendList's own `maintainScrollAtEnd` is never passed at all
-  // below.
   const followLatch = useChatTimelineFollowLatch(
     listRef,
     initialScrollAtEnd,
@@ -656,10 +674,10 @@ export const ChatTimeline = memo(function ChatTimeline({
     () => (
       <>
         <BotServiceLines />
-        {keepClassicFooter ? CHAT_TIMELINE_LIST_FOOTER : null}
+        <TimelineFoot classic={classic} aboveDock={aboveDock === true} />
       </>
     ),
-    [keepClassicFooter],
+    [classic, aboveDock],
   );
 
   const sharedState = useMemo<ChatTimelineRowSharedState>(
@@ -723,6 +741,7 @@ export const ChatTimeline = memo(function ChatTimeline({
       const row = (
         <ChatTimelineRow
           rowKey={item.key}
+          aboveDock={lastAboveDock === item.key}
           message={item.model}
           part={item.part}
           activity={item.activity ?? null}
@@ -739,7 +758,7 @@ export const ChatTimeline = memo(function ChatTimeline({
         </>
       );
     },
-    [rowHeightMemory, setupRows],
+    [lastAboveDock, rowHeightMemory, setupRows],
   );
 
   // The fold's arrival is offered to its divider for one frame: a divider the
@@ -803,8 +822,8 @@ export const ChatTimeline = memo(function ChatTimeline({
     [oldHistory],
   );
   const extraData = useMemo(
-    () => ({ setupRows, oldHistory, courierSkin }),
-    [oldHistory, setupRows, courierSkin],
+    () => ({ setupRows, oldHistory, courierSkin, lastAboveDock }),
+    [oldHistory, setupRows, courierSkin, lastAboveDock],
   );
 
   const handleScroll = useCallback(() => {
@@ -891,21 +910,31 @@ export const ChatTimeline = memo(function ChatTimeline({
   //
   // Hold end writes during a void and while a new tail stands at estimates
   // that WebKit can revert or clamp. Follow insertions above the old end
-  // before paint, even when a newer reply arrived in the same snapshot.
-  // Otherwise the virtualizer can unmount the old last row for a frame.
+  // before paint, even when a newer reply arrived in the same snapshot or
+  // the window was voided again before this commit. Otherwise the virtualizer
+  // can unmount the old last row for a frame.
   // The first requested frame runs before this commit paints; the hold closes
   // in the second, after the replacement has rendered.
   const structuralSettleFrameRef = useRef<number | null>(null);
   const previousWindowInvalidatedRef = useRef(isTranscriptWindowInvalidated);
+  const shapedRowsRef = useRef<readonly TranscriptListRow[] | null>(null);
   useLayoutEffect(() => {
     if (!keySequenceChanged) return;
     if (structuralSettleFrameRef.current !== null) {
       cancelAnimationFrame(structuralSettleFrameRef.current);
     }
-    const holdForRekey =
+    // This effect also runs when only the void changes. Those rows were
+    // followed by the commit that brought them.
+    const bringsRows = shapedRowsRef.current !== rows;
+    shapedRowsRef.current = rows;
+    if (isTranscriptWindowInvalidated && retainedTail && bringsRows) {
+      followLatch.openRetainedTailPass();
+    } else if (
       isTranscriptWindowInvalidated ||
-      (previousWindowInvalidatedRef.current && !retainedTail);
-    if (holdForRekey) followLatch.openStructuralHold();
+      (previousWindowInvalidatedRef.current && !retainedTail)
+    ) {
+      followLatch.openStructuralHold();
+    }
     structuralCommitUnsettledRef.current = true;
     const readScrollHeight = (): number | null => {
       const node = listRef.current?.getScrollableNode();
@@ -973,16 +1002,9 @@ export const ChatTimeline = memo(function ChatTimeline({
     followLatch.followEndIfPermitted();
   }, [rows, contentInsetEndAdjustment, followLatch]);
 
-  // Registers this mounted timeline as a panel-resize
-  // participant so a divider drag's capture pass (see
-  // `lib/layout/panel-resizing-class.ts`) can hold ITS OWN rows out of view at
-  // their width right before the drag begins - see `ChatTimelineRow`'s own
-  // doc comment for the freeze mechanism. `useLayoutEffect`, not `useEffect`:
-  // registration must be live before the browser can paint a state where a
-  // drag could start. Cleared defensively on unmount (in addition to
-  // unregistering) even though the unmounted DOM is about to be discarded
-  // anyway - matches the explicit "cleared ... at end/unmount"
-  // contract.
+  // Register before paint so even an immediate divider drag can hold
+  // offscreen rows at their starting widths (see `ChatTimelineRow`).
+  // Clear held widths on unmount as well as at drag end.
   useLayoutEffect(() => {
     const capture = (): void => {
       const node = listRef.current?.getScrollableNode();
@@ -1026,19 +1048,11 @@ export const ChatTimeline = memo(function ChatTimeline({
             initialScrollAtEnd={initialScrollAtEnd || initialParkAtEnd}
             initialScrollIndex={initialScrollIndex ?? undefined}
             contentInsetEndAdjustment={contentInsetEndAdjustment}
-            // The library's own `maintainScrollAtEnd` is never passed - every
-            // one of its internal call sites (data/item/footer/layout) no-ops
-            // when this prop is falsy, so leaving it unset makes them
-            // categorically unreachable. Bottom-follow is reimplemented in
-            // `chat-timeline-follow-latch.ts` and driven imperatively from
-            // the callbacks below instead - see that module's doc comment for
-            // why the library's own cached threshold could not be trusted,
-            // render-gated or not.
-            //
-            // The explicit zero still narrows `isWithinMaintainScrollAtEndThreshold`
+            // The explicit zero narrows `isWithinMaintainScrollAtEndThreshold`
             // (used internally by the library's own content-inset compensation)
-            // to `distanceFromEnd <= 0` rather than its 10%-of-viewport default.
-            // The separate `isAtEnd` calculation owns the 1px edge tolerance.
+            // to `distanceFromEnd <= 0` rather than its 10%-of-viewport
+            // default. The separate `isAtEnd` calculation owns the 1px edge
+            // tolerance.
             maintainScrollAtEndThreshold={0}
             // SIZE is always on: it keeps a detached reader pixel-stable when
             // content above the viewport changes HEIGHT - a nested chain-open in
@@ -1162,6 +1176,7 @@ const SEEDED_ROW_SHARED_STATE: ChatTimelineRowSharedState = {
  * `OpeningChatTranscript`).
  */
 export function SeededChatTimeline(props: {
+  readonly aboveDock?: boolean | undefined;
   readonly firstMessageHeader?: ReactNode;
   readonly rows: ReadonlyArray<TranscriptListRow>;
   /** The message box's height, reserved under the last row as the list does. */
@@ -1246,6 +1261,9 @@ export function SeededChatTimeline(props: {
                     <div key={row.key} className={SEEDED_ITEM_CLASS}>
                       <ChatTimelineRow
                         rowKey={row.key}
+                        aboveDock={
+                          props.aboveDock === true && row === rows.at(-1)
+                        }
                         message={row.model}
                         part={row.part}
                         activity={row.activity ?? null}
@@ -1256,7 +1274,10 @@ export function SeededChatTimeline(props: {
               </div>
               <div>
                 <BotServiceLines />
-                {courierSkin ? null : CHAT_TIMELINE_LIST_FOOTER}
+                <TimelineFoot
+                  classic={!courierSkin}
+                  aboveDock={props.aboveDock === true}
+                />
               </div>
               <div style={{ height: contentInsetEndAdjustment }} />
             </div>
@@ -1348,21 +1369,19 @@ function useCommittedRowChange(
  * frames over 1.5x budget, 50-75ms long tasks); a count-only ResizeObserver
  * pass recorded substantial multi-row churn per pointermove (~22 entries in
  * a typical callback - not literally every mounted row on every event).
- * For the length of a panel-resize drag, `ChatTimeline`'s capture pass (wired
- * through `registerPanelResizeParticipant`) holds each row that was out of
- * view at drag START at the width it had; the rows on screen stay live and
- * re-render/remeasure normally. Layout containment keeps a held row's layout
- * its own, so with an unchanged width the engine reuses it at every pointer
- * move, LegendList's measured heights survive the drag untouched and one
- * reflow on release restores content at the final width.
+ * Layout containment lets `holdOffscreenRowWidths` preserve heights for
+ * rows offscreen at drag start while visible rows reflow. Release the
+ * held widths at drag end to reflow once at the final width.
  */
 const ChatTimelineRow = memo(function ChatTimelineRow({
   rowKey,
+  aboveDock,
   message,
   part,
   activity,
 }: {
   rowKey: string;
+  aboveDock: boolean;
   message: ChatMessageModel;
   part: TranscriptRowPart | null;
   activity: ActivityItem | null;
@@ -1434,12 +1453,9 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
         // (`chat-transcript-column.ts`).
         CHAT_TRANSCRIPT_COLUMN_CLASS,
         "rounded-lg [contain:layout_paint_style]",
-        // The gap BELOW a row, which a split turn's inner boundaries must not
-        // have: each part's own `py-1` meets its neighbour's for exactly the
-        // `gap-2` the turn has between items when it is drawn whole.
         chatTimelineRowBottomPaddingClassName(
           part,
-          message.closeToNext === true,
+          aboveDock || message.closeToNext === true,
           activity,
         ),
         readingWidth.className,
@@ -1464,9 +1480,8 @@ const ChatTimelineRow = memo(function ChatTimelineRow({
 /**
  * The gaps around a row of a bot's conversation. Under every row is the
  * `gap-2` a turn has between items when it is drawn whole, a split turn's
- * inner boundary included; a bubble's actions take no room: the capsule
- * stands beside it, which its row's paint clip reaches over (`index.css`). A
- * new run stands apart by
+ * inner boundary included. The row's paint clip reaches far enough to draw
+ * the bubble's actions outside that gap (`index.css`). A new run stands apart by
  * more, above the row that follows a run's end, so a run that grows leaves
  * every row already drawn as it was. A phone's runs stand closer.
  */

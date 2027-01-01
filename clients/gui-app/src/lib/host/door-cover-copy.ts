@@ -1,7 +1,3 @@
-import {
-  claimedComputerDetail,
-  claimedComputerTitle,
-} from "@/hooks/teams/claimed-computer-notice-model";
 import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
 import type { DoorStateCoverVariant } from "@/lib/host/window-narration";
 
@@ -57,8 +53,8 @@ const DOOR_COVER_COPY: Readonly<
 export function doorCoverCopy(variant: DoorStateCoverVariant): DoorCoverCopy {
   if (variant.kind === "host-claimed") {
     return {
-      title: claimedComputerTitle(variant.claimantName),
-      description: claimedComputerDetail(variant.teamName),
+      title: `${variant.claimantName} claimed this computer`,
+      description: `It no longer belongs to ${variant.teamName}.`,
     };
   }
   return DOOR_COVER_COPY[variant.kind];

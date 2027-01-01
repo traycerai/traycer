@@ -58,7 +58,6 @@ function statusSnapshot(): EpicStatusSnapshotFrame {
 function createBodyLane() {
   let statusCallbacks: EpicStatusStreamCallbacks | null = null;
   let bodyCallbacks: ArtifactStreamCallbacks | null = null;
-  /** How many `artifact.subscribe` opens this arm has made, ever. */
   let bodySubscribes = 0;
 
   const statusFactory: EpicStatusStreamClientFactory = (_epicId, cbs) => {
@@ -70,11 +69,8 @@ function createBodyLane() {
   });
   const artifactFactory: ArtifactStreamClientFactory = ({ callbacks: cbs }) => {
     bodySubscribes += 1;
-    // RE-CAPTURED on every open, not latched on the first. A reattach hands the
-    // arm a fresh subscription, and the previous callbacks belong to a
-    // generation the adapter now drops - so a driver holding the first set
-    // would drive frames into a void and read the resulting stale value as the
-    // system's answer.
+    // Capture each new subscription. The adapter ignores callbacks from
+    // earlier generations.
     bodyCallbacks = cbs;
     return {
       applyUpdate: () => undefined,
@@ -84,9 +80,7 @@ function createBodyLane() {
   };
 
   const laneSelection: EpicLaneSelectionSources = {
-    // The relay shape: support never resolves. The probe's own outcome is what
-    // installs the lanes, so this arm is reached the way a real remote
-    // connection reaches it, not by a manifest a test resolved by hand.
+    // Relay support stays unknown, so the probe must install the lanes.
     support: () => "unknown",
     subscribeSupport: () => () => {},
     unaries: absentLaneUnaries(),
@@ -152,24 +146,14 @@ function createBodyLane() {
     reportGivenUp: () => unavailable(true),
     reportRetrying: () => unavailable(false),
     cycleTransport(): void {
-      // The BODY lane's own socket, which is what the row using this is about:
-      // the retained handle across a drop. Deliberately not the control lane -
-      // that is a different stimulus with a different meaning, and it has its
-      // own member below.
+      // Exercise a reconnect that retains the body handle.
       liveBody().onConnectionStatus("reconnecting", null, null, null);
       liveBody().onConnectionStatus("open", null, null, null);
     },
     reopenAfterGivingUp(): void {
       if (statusCallbacks === null) throw new Error("no status client");
-      // THE CONTROL LANE, and it has to be this one. The body's subscription is
-      // terminal, so its callbacks are a detached generation the adapter drops
-      // on the floor - driving them would prove nothing while looking like it
-      // proved something. The control lane is the one still standing, which is
-      // also why the arm reads the reconnect edge off it.
-      //
-      // Two calls because the edge is a TRANSITION: only a move into `"open"`
-      // from a known not-open ends the world a terminal refusal was scoped to,
-      // and a first `"open"` is not a reconnect.
+      // The terminal body is detached. Drive the surviving control lane from
+      // a known non-open state because a first open is not a reconnect.
       const before = bodySubscribes;
       statusCallbacks.onConnectionStatus("reconnecting", null, null, null);
       statusCallbacks.onConnectionStatus("open", null, null, null);
@@ -197,10 +181,7 @@ describe("artifact body availability", () => {
   }
 
   it("a body the host is serving reads READY", () => {
-    // Row 1, and the regression row. On the lane arm this is what the
-    // artifact-keyed fan-out has to get right: before the fix, `ready` was
-    // reported and the derived map came out empty, so the tile read
-    // `unavailable` for a body the host had just called ready.
+    // A ready frame must reach the availability map under the artifact id.
     const arm = armUnderTest();
     arm.reportServing();
 

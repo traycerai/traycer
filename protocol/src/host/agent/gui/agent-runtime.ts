@@ -166,12 +166,7 @@ export type RuntimeTokenUsage = z.infer<typeof runtimeTokenUsageSchema>;
 /**
  * The permission mode a turn executes under, as the runtime seam carries it.
  *
- * Bound to the LIVE persisted enum rather than restated, and the difference is
- * not stylistic. This used to be a hand-written triple, and being a hand-written
- * triple is exactly how it fell behind: `auto` reached every persisted, wire and
- * catalog surface while THIS one - the seam every adapter actually reads the
- * mode from - could not express it, so the mode was unrepresentable at the one
- * place that has to act on it.
+ * Bind the persisted enum directly so adapters can express every mode.
  *
  * Binding by reference is safe here in a way it is not for the frozen copies
  * next to it: `runtimeAgentRunInputSchema` is bound to no RPC contract, appears
@@ -330,9 +325,7 @@ export const runtimeAgentRunInputSchema = lazySchema(() =>
     prompt: z.string(),
     contextPrelude: z.string().nullable().default(null),
     sessionId: z.string().nullable().default(null),
-    // Concrete model slug the run executes; resolved upstream (the renderer/
-    // caller always selects a real model - there is no "use the harness default"
-    // sentinel anymore).
+    // The caller resolves a concrete model slug upstream.
     model: z.string().min(1),
     reasoningEffort: runtimeReasoningEffortSchema.default(null),
     serviceTier: z.string().nullable().default(null),
@@ -357,7 +350,7 @@ export const runtimeAgentRunInputSchema = lazySchema(() =>
     // turn's adapter with (resolved to a config-dir env override by the host's
     // ProfileResolver). `null` = the ambient/host login. Distinct from
     // `accountContext`, which selects Traycer's own billing org, not a
-    // provider-CLI login. See the multi-profile decision log.
+    // provider-CLI login.
     profileId: z.string().nullable().default(null),
   }),
 );
@@ -591,15 +584,12 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       // Where a `traycer_send_message` call landed in the receiver's transcript.
       // Carried on COMPLETION for the same reason as `managedCommand`: the host
       // mints the receipt while serving the call, and the tool result is the only
-      // place it is observable. Optional rather than defaulted for the same reason
-      // too - an omission is "nothing to say", not "no receipt". See
-      // `agentMessageReceiptSchema`.
+      // place it is observable. Keep both receipt and delivery optional so
+      // a repeat completion can omit them without erasing earlier stamps.
       agentMessageReceipt: agentMessageReceiptSchema.nullable().optional(),
       // Where a cross-host send stands when the call completes - `queued`, read
       // off the call's queued result (`chat.subscribe@1.29`; see
-      // `agentMessageDeliverySchema`). Optional rather than defaulted, like the
-      // receipt beside it: an omission is "nothing to say", so a re-completion
-      // cannot erase a stamp the first completion carried. Not on the
+      // `agentMessageDeliverySchema`). Absent from the
       // hand-frozen `toolCallCompletedEventSchemaPreDelivery` below.
       agentMessageDelivery: agentMessageDeliverySchema.nullable().optional(),
       // The post a bot's send wrote, host-stamped like `artifact` below. See
@@ -618,8 +608,8 @@ export const toolCallCompletedEventSchemaPreSandboxSetupProposal = lazySchema(
       // shape the live broadcast did. Defaulted so an old emitter that never
       // sends this reproduces today's shipped (image-free) behavior.
       imageResults: z.array(imageGenerationResultSchema).default([]),
-      // Host-stamped artifact and MCP App results. Optional, like managedCommand:
-      // adapters omit them, and a re-completion must not erase an earlier stamp.
+      // Adapters omit host-stamped artifact and MCP App results. Keep these
+      // optional so a later completion without them preserves earlier stamps.
       // The frozen copies below keep each stamp off older stream lines.
       artifact: toolCallArtifactStampSchema.nullable().optional(),
       mcpApp: toolCallMcpAppStampSchema.nullable().optional(),
@@ -673,16 +663,16 @@ export const toolCallCompletedEventSchemaPreNextSteps = lazySchema(() =>
 export const toolCallCompletedEventSchemaPreSkillChange = lazySchema(() =>
   toolCallCompletedEventSchemaPreNextSteps.extend({
     // The next steps a send to the person offers, host-stamped on an accepted
-    // `traycer_reply` (`chat.subscribe@1.59`). Optional for the same reason
-    // as `quotedPersonMessage`.
+    // `traycer_reply` (`chat.subscribe@1.59`). Omission on a repeat
+    // completion preserves the steps already shown.
     nextSteps: toolCallNextStepsSchema.optional(),
   }),
 );
 export const toolCallCompletedEventSchemaPreTriggerProposal = lazySchema(() =>
   toolCallCompletedEventSchemaPreSkillChange.extend({
     // The skill change an agent made, host-stamped on a card the host writes
-    // itself (`chat.subscribe@1.61`). Optional for the same reason as
-    // `quotedPersonMessage`.
+    // itself (`chat.subscribe@1.61`). Omission on a repeat completion
+    // preserves the existing stamp.
     skillChange: toolCallSkillChangeSchema.optional(),
   }),
 );
@@ -714,8 +704,8 @@ export const toolCallCompletedEventSchemaV174 = lazySchema(() =>
     .extend({
       deferredTriggerProposal: deferredTriggerProposalStampSchema.optional(),
       // What the call did in a conversation outside Traycer, host-stamped
-      // (`chat.subscribe@1.74`). Optional for the same reason as
-      // `quotedPersonMessage`.
+      // (`chat.subscribe@1.74`). Omit unknown stamps so repeat
+      // completions can preserve earlier ones.
       connectorPost: connectorPostStampSchema.optional().catch(undefined),
       connectorLine: connectorLineSchema.optional().catch(undefined),
       answersEvent: answersEventSchema.optional().catch(undefined),
@@ -1324,7 +1314,7 @@ export type SubAgentCompletedEvent = z.infer<
 /**
  * `workflow.*` mirrors the `subagent.*` triple above for a Workflow tool run
  * (a `/code-review`-style finder fleet). Inner `agent()` calls have no
- * individually addressable identity on the wire (see the detection findings) -
+ * individually addressable identity on the wire -
  * these events carry only the aggregate the host can observe: name/intent at
  * spawn, one activity milestone + fleet counts + tokens per progress tick, and
  * a terminal outcome. The accumulator dual-writes them onto a `subagent` block
@@ -1379,8 +1369,8 @@ export type WorkflowCompletedEvent = z.infer<
 
 /**
  * Upserts a durable provider-generated notice (Codex model reroute / safety
- * verification / buffering, and future equivalents) - see the tech plan.
- * `chat.subscribe@1.3`-only, like `workflow.*` above. The accumulator writes
+ * verification / buffering, and future equivalents).
+ * Like `workflow.*`, it ships on `chat.subscribe@1.3`. The accumulator writes
  * this onto a compatibility-safe persisted `text` block (`text: fallbackText`
  * + `providerNotice` enrichment) rather than a new `ContentBlock.type`, so
  * older same-major readers still parse the chat - see
@@ -1439,11 +1429,7 @@ const providerNoticeUpsertEventSchemaPreReasonix = lazySchema(() =>
 // Wire-freeze copy bound to the `chat.subscribe@1.7`-`@1.9` blockDelta frames.
 // Those minors ship the full event shape of their day and hold back exactly
 // one thing here: the notice KIND enum, which grew the provider-fallback
-// attribution arms on `1.10`. Unnumbered deliberately - it said "the two" and
-// was stale at `fallback_settled`, then staler again when the move arms split
-// into `fallback_applied` / `fallback_returned` / `fallback_return_blocked`,
-// while the freeze below never had to move because it names a frozen SCHEMA
-// rather than a list of kinds. Freezing the schema is again
+// attribution arms on `1.10`. Freezing the schema is
 // only half of it - `chat-frame-projection.ts` is what stops the host EMITTING
 // a kind a negotiated line cannot decode, on live upserts, persisted snapshot
 // bodies, and the windowed tail/range bodies alike.
@@ -1740,7 +1726,7 @@ export const grokUserMessageAnchorResolvedSchema = lazySchema(() =>
 );
 
 // Wire-freeze copy for the released `chat.subscribe@1.0–1.6` blockDelta frames:
-// no released line shipped `grokPromptIndex` (it rides the unreleased `@1.9`),
+// `grokPromptIndex` first appears in the 1.7 blockDelta union,
 // so the frozen anchor union below carries the grok arm without it. A hand copy,
 // NOT `.omit()`, so a future grok field cannot leak onto the frozen wire.
 const grokUserMessageAnchorResolvedSchemaPrePromptIndex = lazySchema(() =>
@@ -1937,7 +1923,7 @@ export type UserMessageAnchorResolvedEvent = z.infer<
 >;
 
 // Wire-freeze copy for released `chat.subscribe@1.0–1.6` blockDelta frames.
-// Reasonix and Antigravity both first ride the unreleased 1.7 line; keeping
+// The host gates Reasonix at 1.7 and Antigravity at 1.9. Keeping
 // their discriminants out of this union prevents a newer host from sending an
 // anchor an installed older client cannot decode.
 const userMessageAnchorResolvedEventSchemaPreReasonix = lazySchema(() =>
@@ -2194,9 +2180,7 @@ export const AUTH_ERROR_CODE = "auth";
  * is fixed", and here reconnecting is precisely what cannot help - the provider
  * CLI prefers an env key/token over its own signed-in credential store, so the
  * sign-in the banner would offer to repair is not the credential being
- * rejected. Emitting the banner for this class is what made the original
- * incident so hard to read: every GUI turn failed 401 while the terminal
- * worked, and the only remedy on offer (sign in again) was inert.
+ * rejected.
  *
  * The renderer keys on this code to mount a deep link to the provider's
  * environment-variable settings, where the offending variable can be given an
@@ -2240,11 +2224,7 @@ export const PROVIDER_OUTDATED_HOST_OWNER_ERROR_CODE =
  * cannot distinguish them attaches the failed turn's recovery actions to the
  * "resume the queue to send them" notice, so "Retry" underneath that sentence
  * replays the failed prompt instead of resuming the queue.
- *
- * Beside {@link ENV_CREDENTIAL_AUTH_ERROR_CODE} for the same reason that one is
- * here: it is a stable code the host stamps and the renderer keys on, and a
- * second copy of the string in the client is a contract nobody would notice
- * drifting.
+ * Keep this code shared so the host stamp and renderer cannot drift.
  */
 export const QUEUE_PAUSED_AFTER_ERROR_CODE = "QUEUE_PAUSED_AFTER_ERROR";
 
@@ -2551,8 +2531,8 @@ export const runtimeEventSchemaPreMcpApp = lazySchema(() =>
 );
 
 // Wire-freeze copy of the current runtime-event union before browser-session
-// references. `chat.subscribe@1.10`-`@1.12` use this line; only the current
-// `@1.13` contract may expose the enrichment. Keep the option list explicit so
+// references. `chat.subscribe@1.10` through `1.12` use this line. Browser
+// references start at 1.13. Keep the option list explicit so
 // future event additions cannot silently widen a released contract.
 export const runtimeEventSchemaPreBrowser = lazySchema(() =>
   z.discriminatedUnion("type", [
@@ -2609,11 +2589,8 @@ export const runtimeEventSchemaPreBrowser = lazySchema(() =>
 // `image_resolution.updated` (which cannot exist on these lines at all), with
 // `tool_call.completed` swapped for its pre-image freeze
 // (`tool_call.progress` needs no freeze - it carries no image field).
-// Bound to `chat.subscribe@1.4`/`1.5`'s `blockDelta` frame (`1.6` takes
-// `runtimeEventSchemaPreSettlement`) - those
-// minors shipped after `inReplyTo` (so they keep the live sender-bearing
-// `steerSubmittedEventSchema`, unlike `runtimeEventSchemaPreInReplyTo`) but
-// before image support. Explicitly listed (not derived from the live union)
+// The 1.4 and 1.5 `blockDelta` frames support `inReplyTo` via the
+// sender-bearing `steerSubmittedEventSchemaPreReasonix`. List events by name
 // so the freeze can't silently absorb a future event, and to keep the
 // discriminated-union typing intact.
 export const runtimeEventSchemaPreImage = lazySchema(() =>

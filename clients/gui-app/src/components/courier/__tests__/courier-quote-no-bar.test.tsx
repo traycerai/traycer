@@ -86,7 +86,6 @@ describe("CourierQuoteStrip without the coloured left bar", () => {
       expect(strip.style.getPropertyValue("--qc")).toMatch(/^light-dark\(/);
 
       const author = strip.querySelector("b");
-      expect(author).not.toBeNull();
       if (author === null) throw new Error("expected author <b>");
       expect(classTokens(author)).toContain("text-[var(--qc)]");
       expect(classTokens(author)).not.toContain("text-foreground");
@@ -164,7 +163,6 @@ describe("CourierReplyBar without the coloured left bar", () => {
 
     const bar = screen.getByTestId("courier-reply-bar");
     const box = bar.querySelector("span");
-    expect(box).not.toBeNull();
     if (box === null) throw new Error("expected quote box <span>");
     expectNoLeftBorder(box);
     expect(classTokens(box)).toEqual(
@@ -226,7 +224,6 @@ describe("UserMessageBody plain markdown blockquote in courier skin", () => {
     const bubbleBox = container.querySelector<HTMLElement>(
       "[data-courier-bubble-box]",
     );
-    expect(bubbleBox).not.toBeNull();
     if (bubbleBox === null) throw new Error("expected courier bubble box");
 
     const tokens = classTokens(bubbleBox);

@@ -71,8 +71,7 @@ describe("ProviderNoticeSegment fallback details", () => {
       expect(chevron.getAttribute("aria-expanded")).toBe("true");
       expect(screen.getByText("via:")).toBeDefined();
       expect(screen.getByText("Claude Code → Codex")).toBeDefined();
-      // The chevron is the only button: no "Model routing" link, styled or
-      // otherwise, in the expanded details (clutter cuts, 2026-09-27).
+      // The chevron is the only button, even with the details open.
       expect(
         screen.queryByRole("button", { name: "Model routing" }),
       ).toBeNull();
@@ -115,8 +114,6 @@ describe("ProviderNoticeSegment fallback details", () => {
     "harness_message",
   ] as const)("still prints ' · message' inline for %s", (noticeKind) => {
     renderNotice(noticeKind, "Kept this chat where it is.");
-    // Control for the fallback_applied absence above: the same message text
-    // renders when the kind is not `fallback_applied`.
     expect(screen.getByRole("button").textContent).toBe(
       `${TITLE} · Kept this chat where it is.`,
     );

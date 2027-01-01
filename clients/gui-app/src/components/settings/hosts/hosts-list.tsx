@@ -75,69 +75,67 @@ export function HostsListPane(props: HostsListPaneProps): ReactNode {
       data-testid="hosts-list-pane"
       className="flex min-h-0 flex-1 flex-col gap-1.5 p-2"
     >
-      {presentation.searchVisible ? (
-        <div className="flex shrink-0 items-center gap-1.5">
-          <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
-            <Search
-              className="size-3.5 shrink-0 text-muted-foreground"
-              aria-hidden
-            />
-            <input
-              ref={searchRef}
-              type="text"
-              value={props.query}
-              onChange={(event) => props.onQueryChange(event.target.value)}
-              inputMode="search"
-              placeholder="Search hosts"
-              aria-label="Search hosts"
-              autoComplete="off"
-              data-testid="hosts-search-input"
-              className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground"
-            />
-            {props.query.length > 0 ? (
-              <button
-                type="button"
-                aria-label="Clear search"
-                data-testid="hosts-search-clear"
-                onClick={() => {
-                  searchRef.current?.focus();
-                  props.onQueryChange("");
-                }}
-                className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
-              >
-                <X className="size-3" aria-hidden />
-              </button>
-            ) : null}
-          </div>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" variant="outline" size="sm">
-                {props.ownOnly ? "With own settings" : "All"}
-                <ChevronDown aria-hidden />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-max">
-              <DropdownMenuRadioGroup
-                value={props.ownOnly ? "own" : "all"}
-                onValueChange={(v) => props.onOwnOnlyChange(v === "own")}
-              >
-                <DropdownMenuRadioItem value="all">
-                  All hosts{" "}
-                  <span className="ml-auto pl-3 text-muted-foreground">
-                    {presentation.totalHosts}
-                  </span>
-                </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="own">
-                  With own settings{" "}
-                  <span className="ml-auto pl-3 text-muted-foreground">
-                    {presentation.ownCount}
-                  </span>
-                </DropdownMenuRadioItem>
-              </DropdownMenuRadioGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-border/60 bg-foreground/5 px-2.5 text-ui-sm text-foreground focus-within:border-ring focus-within:ring-2 focus-within:ring-ring/40">
+          <Search
+            className="size-3.5 shrink-0 text-muted-foreground"
+            aria-hidden
+          />
+          <input
+            ref={searchRef}
+            type="text"
+            value={props.query}
+            onChange={(event) => props.onQueryChange(event.target.value)}
+            inputMode="search"
+            placeholder="Search hosts"
+            aria-label="Search hosts"
+            autoComplete="off"
+            data-testid="hosts-search-input"
+            className="min-w-0 flex-1 bg-transparent text-ui-sm text-foreground outline-none placeholder:text-muted-foreground"
+          />
+          {props.query.length > 0 ? (
+            <button
+              type="button"
+              aria-label="Clear search"
+              data-testid="hosts-search-clear"
+              onClick={() => {
+                searchRef.current?.focus();
+                props.onQueryChange("");
+              }}
+              className="inline-flex size-4 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+            >
+              <X className="size-3" aria-hidden />
+            </button>
+          ) : null}
         </div>
-      ) : null}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="outline" size="sm">
+              {props.ownOnly ? "With own settings" : "All"}
+              <ChevronDown aria-hidden />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-max">
+            <DropdownMenuRadioGroup
+              value={props.ownOnly ? "own" : "all"}
+              onValueChange={(v) => props.onOwnOnlyChange(v === "own")}
+            >
+              <DropdownMenuRadioItem value="all">
+                All hosts{" "}
+                <span className="ml-auto pl-3 text-muted-foreground">
+                  {presentation.totalHosts}
+                </span>
+              </DropdownMenuRadioItem>
+              <DropdownMenuRadioItem value="own">
+                With own settings{" "}
+                <span className="ml-auto pl-3 text-muted-foreground">
+                  {presentation.ownCount}
+                </span>
+              </DropdownMenuRadioItem>
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
 
       {presentation.segmentToggleVisible ? (
         <Tabs
@@ -248,7 +246,6 @@ function HostsVirtualList(props: HostsListPaneProps): ReactNode {
             >
               <HostsVirtualRowView
                 item={entry}
-                showOwn={presentation.searchVisible}
                 selectedHostId={props.selectedHostId}
                 onSelectHost={props.onSelectHost}
                 onExpandSuspended={props.onExpandSuspended}
@@ -274,7 +271,6 @@ function focusShowOfflineSandboxes(from: HTMLElement): void {
 
 function HostsVirtualRowView(props: {
   readonly item: HostsVirtualItem;
-  readonly showOwn: boolean;
   readonly selectedHostId: string | null;
   readonly onSelectHost: (host: HostListRowItem) => void;
   readonly onExpandSuspended: () => void;
@@ -301,7 +297,6 @@ function HostsVirtualRowView(props: {
         <HostRowButton
           host={item.host}
           selected={props.selectedHostId === item.host.hostId}
-          showOwn={props.showOwn}
           onSelect={() => props.onSelectHost(item.host)}
         />
       );
@@ -427,7 +422,6 @@ function canReplaceStatus(host: HostListRowItem): boolean {
 function HostRowButton(props: {
   readonly host: HostListRowItem;
   readonly selected: boolean;
-  readonly showOwn: boolean;
   readonly onSelect: () => void;
 }): ReactNode {
   const { host } = props;
@@ -436,7 +430,7 @@ function HostRowButton(props: {
       ? "Update available"
       : `Can update to ${host.latestAvailableVersion}`;
   const own = host.hasDifferences;
-  const replaceStatus = props.showOwn && own && canReplaceStatus(host);
+  const replaceStatus = own && canReplaceStatus(host);
   const statusText = host.statusWord ?? (host.isOnline ? "Online" : "Offline");
   return (
     <button
@@ -455,7 +449,7 @@ function HostRowButton(props: {
       <HostListRowIcon host={host} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex min-w-0 items-baseline gap-1.5">
-          {/* `.nm` truncates while duplicate `.hid` stays outside so short IDs never clip. */}
+          {/* Keep the short ID outside the truncated name. */}
           <span
             data-testid={`hosts-list-row-name-${host.hostId}`}
             className="min-w-0 truncate"

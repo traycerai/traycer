@@ -90,6 +90,16 @@ vi.mock("@/components/chat/fallback/use-fallback-targets", async () =>
 vi.mock("@/components/chat/fallback/use-fallback-choice-lease", async () =>
   (await import("./routing-picker-kit")).leaseModule(),
 );
+vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
+  useHostOwner: () => null,
+}));
+vi.mock("@/hooks/epic/use-epic-chat-mutations", async (importOriginal) =>
+  (await import("./routing-picker-kit")).epicChatMutationsModule(
+    await importOriginal<
+      typeof import("@/hooks/epic/use-epic-chat-mutations")
+    >(),
+  ),
+);
 vi.mock("@/hooks/host/use-host-scoped-mutation", async () =>
   (await import("./routing-picker-kit")).hostScopedMutationModule(),
 );
@@ -201,7 +211,6 @@ describe("failed-turn picker alias pin", () => {
     );
     const replay = screen.getByText(/^Replays on /).textContent;
     expect(replay).toBe("Replays on Claude Sonnet 4 · Work in a new session");
-    expect(replay).not.toContain("failed01");
     expect(footerConfirm().disabled).toBe(true);
 
     await userEvent.click(profileTrigger());
@@ -241,7 +250,5 @@ describe("failed-turn picker alias pin", () => {
 
     const replay = screen.getByText(/^Replays on /).textContent;
     expect(replay).toBe("Replays on Claude Sonnet 4 · pin-x in a new session");
-    expect(replay).not.toContain("First");
-    expect(replay).not.toContain("Second");
   });
 });

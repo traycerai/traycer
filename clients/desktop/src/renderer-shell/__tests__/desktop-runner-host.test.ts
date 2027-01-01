@@ -88,13 +88,6 @@ vi.mock("../secure-local-storage", () => {
   };
 });
 
-/**
- * Builds a fake preload bridge with the minimal behavior the
- * `DesktopRunnerHost` needs to exercise replay semantics. The fake
- * intentionally does NOT cache the current local-host snapshot, so the
- * renderer-side cache owned by `DesktopRunnerHost` is the sole path that
- * satisfies the "emit current value on subscribe" contract.
- */
 interface FakeBridgeHandle {
   readonly bridge: DesktopPreloadBridge;
   readonly ownershipClaims: ReadonlyArray<{
@@ -163,6 +156,7 @@ function buildFakeBridge(
     initialRoute: "/",
     sentryRendererDsn: "",
     validateAuthTokenIdentity: async () => ({ kind: "rejected" as const }),
+    cancelAuthTokenValidation: async () => undefined,
     listRegisteredHosts: async () => ({ kind: "network-error" as const }),
     updateHostVersionPolicy: async () => ({ kind: "network-error" as const }),
     updateSandboxVersionPolicy: async () => ({
@@ -203,6 +197,7 @@ function buildFakeBridge(
       Promise.resolve({ kind: "unauthorized" as const }),
     taskMove: () => Promise.resolve({ kind: "unavailable" as const }),
     skillsRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
+    a2aReviewRequest: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCost: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandbox: () => Promise.resolve({ kind: "unauthorized" as const }),
     getSandboxCosts: async () => ({
@@ -907,9 +902,6 @@ function buildFakeBridge(
       cancelAnnotation: async () => undefined,
       setAnnotationTargetChatLabel: async () => undefined,
       clearSite: async () => undefined,
-      // H10: the jar/CDP plane moved into main's own `browser-sessions`
-      // owner. This shell test has no live stream to open - the three
-      // methods below are called and simply no-op.
       openSessionsStream: async () => undefined,
       closeSessionsStream: async () => undefined,
       sendSessionsFrame: async () => undefined,
@@ -977,6 +969,7 @@ function buildFakeBridge(
     },
     sandboxArtifacts: {
       policySource: "traycer-sandbox:",
+      workerServing: null,
       artifactOrigin: ({ artifactId }) =>
         `traycer-sandbox://artifact-${artifactId}`,
       register: async () => undefined,
@@ -1004,6 +997,9 @@ function buildFakeBridge(
       },
       uninstallHost: async () => {
         throw new Error("uninstallHost not used in test");
+      },
+      checkTraycerRemoval: async () => {
+        throw new Error("checkTraycerRemoval not used in test");
       },
       uninstallTraycer: async () => {
         throw new Error("uninstallTraycer not used in test");
@@ -1373,6 +1369,54 @@ describe("DesktopRunnerHost sandbox setup build adapters", () => {
       "build-1",
       7,
     );
+  });
+});
+
+describe("DesktopRunnerHost list read attribution", () => {
+  it("forwards caller and reason to the preload for sandbox and registered-host lists", async () => {
+    const fake = buildFakeBridge(null);
+    const listSandboxes = vi.spyOn(fake.bridge, "listSandboxes");
+    const listRegisteredHosts = vi.spyOn(fake.bridge, "listRegisteredHosts");
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    await host.listSandboxes("bearer", "capacity-wake:timer");
+    await host.listRegisteredHosts("bearer", "desktop-window:user-action");
+
+    expect(listSandboxes).toHaveBeenCalledWith("bearer", "capacity-wake:timer");
+    expect(listRegisteredHosts).toHaveBeenCalledWith(
+      "bearer",
+      "desktop-window:user-action",
+    );
+  });
+});
+
+describe("DesktopRunnerHost.a2aReviewRequest", () => {
+  it("forwards the signed-in bearer, route and protocol-versioned body through preload", async () => {
+    const answer = {
+      kind: "answered" as const,
+      status: 200,
+      text: '{"reviews":[]}',
+    };
+    const a2aReviewRequest = vi.fn<DesktopPreloadBridge["a2aReviewRequest"]>(
+      async () => answer,
+    );
+    const host = new DesktopRunnerHost({
+      bridge: { ...buildFakeBridge(null).bridge, a2aReviewRequest },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const body = {
+      protocolVersion: 1,
+      environmentId: "env-acme",
+      reviewIds: ["review-1"],
+    };
+
+    await expect(host.a2aReviewRequest("bearer", "decide", body)).resolves.toBe(
+      answer,
+    );
+    expect(a2aReviewRequest).toHaveBeenCalledWith("bearer", "decide", body);
   });
 });
 
@@ -1754,7 +1798,6 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       b.push(snapshot);
     });
 
-    // Both subscribers saw the initial null replay.
     expect(a).toEqual([null]);
     expect(b).toEqual([null]);
 
@@ -1826,9 +1869,34 @@ describe("DesktopRunnerHost.onLocalHostChange", () => {
       signInUrl: "https://auth.example.invalid/sign-in",
     });
 
-    await expect(host.validateAuthTokenIdentity("jwt-1")).resolves.toEqual({
+    await expect(
+      host.validateAuthTokenIdentity("jwt-1", null),
+    ).resolves.toEqual({
       kind: "rejected",
     });
+  });
+
+  it("cancels its own identity validation in the bridge when aborted", async () => {
+    const fake = buildFakeBridge(null);
+    const validate = vi.fn<DesktopPreloadBridge["validateAuthTokenIdentity"]>(
+      async () => ({ kind: "network-error" }),
+    );
+    const cancel = vi.fn<DesktopPreloadBridge["cancelAuthTokenValidation"]>(
+      async () => undefined,
+    );
+    fake.bridge.validateAuthTokenIdentity = validate;
+    fake.bridge.cancelAuthTokenValidation = cancel;
+    const host = new DesktopRunnerHost({
+      bridge: fake.bridge,
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const disposal = new AbortController();
+
+    const validation = host.validateAuthTokenIdentity("jwt-1", disposal.signal);
+    disposal.abort();
+    await validation;
+
+    expect(cancel.mock.calls).toEqual([[validate.mock.calls[0][1]]]);
   });
 
   it("delegates user sessions and step-up auth calls to the bridge", async () => {
@@ -2146,6 +2214,24 @@ describe("DesktopRunnerHost pool address", () => {
   });
 });
 
+describe("DesktopRunnerHost web app address", () => {
+  it.each([
+    ["stamped empty", ""],
+    ["missing from an older preload bridge", undefined],
+    ["stamped", "https://app.example.invalid"],
+  ])("gives the address only when it is there: %s", (_case, stamped) => {
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: { ...fake.bridge, webAppBaseUrl: stamped },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+
+    expect(host.webAppBaseUrl).toBe(
+      stamped === undefined || stamped === "" ? null : stamped,
+    );
+  });
+});
+
 describe("DesktopRunnerHost.onSystemResumed", () => {
   it("fans out through one bridge subscription and releases it on dispose", () => {
     const fake = buildFakeBridge(null);
@@ -2406,6 +2492,26 @@ describe("DesktopRunnerHost.localHostCapability", () => {
     expect(host.hostTray).not.toBeNull();
     expect(host.workspaceFolders.canPickNatively).toBe(true);
     expect(host.hostLifecycle).not.toBeNull();
+  });
+
+  it("hands the bridge's removal check to the renderer without asking for a removal", async () => {
+    const fake = buildFakeBridge(null);
+    const host = new DesktopRunnerHost({
+      bridge: { ...fake.bridge, localHostCapability: "managed" },
+      signInUrl: "https://auth.example.invalid/sign-in",
+    });
+    const uninstallTraycer = vi.fn(async () => {
+      throw new Error("uninstallTraycer must not be called here");
+    });
+    fake.bridge.hostManagement.uninstallTraycer = uninstallTraycer;
+    fake.bridge.hostManagement.checkTraycerRemoval = async () => ({
+      kind: "stopped",
+    });
+
+    await expect(host.hostManagement?.checkTraycerRemoval?.()).resolves.toEqual(
+      { kind: "stopped" },
+    );
+    expect(uninstallTraycer).not.toHaveBeenCalled();
   });
 
   it("restartHostServiceIfHostIdle delegates to the bridge's OWN method, not the (same-shaped-input) restartHostIfIdle", async () => {

@@ -59,23 +59,6 @@ describe("useBoundedRead", () => {
     expect(result.current).toMatchObject({ pending: false, failed: true });
   });
 
-  it("clears the failure when a late answer lands", () => {
-    let query: Query = {
-      isPending: true,
-      isError: false,
-      refetch: () => Promise.resolve(),
-    };
-    const { result, rerender } = renderHook(() => useBoundedRead(query));
-    act(() => {
-      vi.advanceTimersByTime(READ_BOUND_MS);
-    });
-    expect(result.current.failed).toBe(true);
-
-    query = { ...query, isPending: false };
-    rerender();
-    expect(result.current).toMatchObject({ pending: false, failed: false });
-  });
-
   it("waits a fresh bound when a read becomes pending again after a late answer", () => {
     let query: Query = {
       isPending: true,

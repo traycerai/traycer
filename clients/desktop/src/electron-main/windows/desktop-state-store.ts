@@ -1,3 +1,4 @@
+import { updateTaskAddress } from "@traycer-clients/shared/task-address";
 import { landingDraftContentFingerprint } from "@traycer-clients/shared/landing-send-operations";
 import { appendTaskTabItems, reconcileTaskTabLayout } from "./task-tab-layout";
 import { savedJsonEquals } from "../app/json-file-store";
@@ -31,14 +32,15 @@ import type {
 import {
   parseJsonRecord,
   parseJsonValue,
-  parseLandingDrafts,
+  parseSavedLandingDrafts,
 } from "../../ipc-contracts/window-state-parsers";
 import { syncDirectory, writeFileDurably } from "../app/durable-file-write";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableError,
 } from "@traycer-clients/shared/platform/desktop-state-fault";
-import { environmentSubdir } from "../host/host-paths";
+import { devDesktopSlotForEnvironment } from "../host/dev-desktop-slot";
+import { environmentSubdir, getHostFsLayout } from "../host/host-paths";
 import { buildDraftInitialRoute } from "../ipc/ipc-parsers";
 import {
   clearClosedLandingSelection,
@@ -252,7 +254,14 @@ export function resolveDesktopStateFilePath(): string {
   // epic data under ~/.traycer/epics stays shared - only the window/tab state
   // is per-environment. production → ~/.traycer/desktop-windows.json;
   // dev/staging nest under their name.
-  const base = environmentSubdir(traycerDataRoot(), config.environment);
+  //
+  // Dev slots keep restorable windows in their own host directory so they
+  // restore only their own tabs.
+  const { environment } = config;
+  const base =
+    devDesktopSlotForEnvironment(environment, process.env) === null
+      ? environmentSubdir(traycerDataRoot(), environment)
+      : getHostFsLayout(environment).rootDir;
   return join(base, "desktop-windows.json");
 }
 
@@ -1961,7 +1970,6 @@ export class DesktopStateStore {
     return this.changes;
   }
 
-  /** No change waits to be written and no write is running. */
   isDrained(): boolean {
     return !this.dirty && this.inFlight === null;
   }
@@ -3428,7 +3436,6 @@ function accountSectionTasks(
   return Object.keys(windows).length > 0 ? { windows, lineage: {} } : undefined;
 }
 
-/** What a Clear leaves of each account's section: its task tabs, no drafts. */
 function sectionTasks(
   sections: Readonly<Record<string, AccountLandingSection>>,
 ): Record<string, AccountLandingSection> {
@@ -3907,7 +3914,7 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     return emptyPerWindowSnapshot();
   }
   const obj = value as Record<string, unknown>;
-  const landingDrafts = parseLandingDrafts(obj.landingDrafts);
+  const landingDrafts = parseSavedLandingDrafts(obj.landingDrafts);
   const activeLandingDraftId =
     typeof obj.activeLandingDraftId === "string"
       ? obj.activeLandingDraftId
@@ -3931,7 +3938,10 @@ function parsePerWindowSnapshot(value: unknown): PerWindowSnapshot {
     tabStripLayout: withoutRetiredLayoutFields(
       parseJsonValue(obj.tabStripLayout) ?? null,
     ),
-    activeRoute: typeof obj.activeRoute === "string" ? obj.activeRoute : null,
+    activeRoute:
+      typeof obj.activeRoute === "string"
+        ? updateTaskAddress(obj.activeRoute)
+        : null,
   };
 }
 

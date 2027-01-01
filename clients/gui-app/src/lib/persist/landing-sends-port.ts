@@ -1,5 +1,4 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
-import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { v4 as uuidv4 } from "uuid";
 import { create } from "zustand";
 import {
@@ -17,6 +16,7 @@ import type {
   ConfirmedLandingDraftSource,
   LandingDraftDeleteTarget,
   LandingDraftRetirementSnapshot,
+  LandingReturn,
   LandingSendsRequest,
   LandingSendsResponse,
   LandingSendsView,
@@ -31,7 +31,10 @@ import type {
   AuthoredDraftEdit,
   DraftTakeAddress,
 } from "@traycer-clients/shared/draft-take-operations";
+import { pendingSandboxSendMessageId } from "@traycer-clients/shared/sandboxes/pending-sandbox-send-ids";
 
+import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { endSentCanvas, noteSentCanvas } from "./sent-canvas";
 import {
   forgetStoredLandingDraftRetirement,
   readStoredLandingDraftRetirement,
@@ -127,6 +130,7 @@ export function desktopLandingDraftPresentation(
 }
 
 let bridge: LandingSendsBridge | null = null;
+let supportsReturns = false;
 let appliedDraftClear = 0;
 
 /** What main did with a refused send's draft, kept until a restorer settles it. */
@@ -155,6 +159,7 @@ const mainDraftHandBacks = new Map<string, KeptHandBack>();
  */
 export function installDesktopLandingSends(next: LandingSendsBridge): void {
   bridge = next;
+  supportsReturns = false;
   appliedDraftClear = 0;
   mainDraftHandBacks.clear();
   useLandingSendStamps.setState({
@@ -175,6 +180,7 @@ export function installDesktopLandingSends(next: LandingSendsBridge): void {
   });
   const initial = callLandingRetirement({ kind: "retirement-view" });
   if (initial.kind === "retirement-view") {
+    supportsReturns = initial.landingReturns === "landing-return-v1";
     hearRetirements(initial.snapshot);
     if (initial.deliveries !== undefined) {
       hearView(initial.deliveries, true);
@@ -429,23 +435,46 @@ export function hasSavedLandingRecovery(
 export type LandingDraftAdmission = "allowed" | "retired" | "unavailable";
 
 /** A snapshot or host row can arrive before the delivery's broadcast. */
-export function desktopLandingDraftAdmission(
+export function desktopLandingDraftAdmission(draftId: string) {
+  return readDesktopLandingAdmission(draftId, null);
+}
+export function readDesktopLandingAdmission(
   draftId: string,
+  returns: LandingReturn[] | null,
 ): LandingDraftAdmission {
   if (bridge === null) return "allowed";
-  const answer = callLandingRetirement({ kind: "check-draft", draftId });
+  const answer = callLandingRetirement({
+    kind: "check-draft",
+    draftId,
+    ...(returns && supportsReturns
+      ? { includeReturns: "landing-return-v1" }
+      : {}),
+  });
   if (answer.kind !== "draft-checked") return "unavailable";
+  if (returns && answer.returns) returns.push(...answer.returns);
   return answer.delivered ? "retired" : "allowed";
 }
 
 /** One main turn for a synchronous group of reads. Never carry this
  * answer across a wait, a store write, or into publication. A null batch
  * leaves the caller on its single-row path. */
-export function desktopAllowedDraftIds(
+export function desktopAllowedDraftIds(ids: string[]) {
+  return readDesktopAllowedDraftIds(ids, null);
+}
+export function readDesktopAllowedDraftIds(
   ids: string[],
+  returns: LandingReturn[] | null,
 ): ReadonlySet<string> | null {
   if (bridge === null || ids.length < 2) return null;
-  const reply = callLandingRetirement({ kind: "check-drafts", draftIds: ids });
+  const reply = callLandingRetirement({
+    kind: "check-drafts",
+    draftIds: ids,
+    ...(returns && supportsReturns
+      ? { includeReturns: "landing-return-v1" }
+      : {}),
+  });
+  if (returns && reply.kind === "drafts-checked" && reply.returns)
+    returns.push(...reply.returns);
   // A missing batch falls back to independent checks. A successful empty
   // set rejects every row, even if a later read would give another answer.
   return reply.kind === "drafts-checked" ? new Set(reply.allowedIds) : null;
@@ -576,12 +605,14 @@ export function trackDesktopChatDraftSend(
   submission: {
     readonly clientActionId: string;
     readonly content: JsonContent;
-    readonly browserAnnotations?: readonly unknown[] | undefined;
+    readonly browserAnnotations?:
+      | readonly BrowserAnnotationRecord[]
+      | undefined;
     readonly settings: unknown;
     readonly worktreeIntent: unknown;
     readonly deliveryPolicy?: string | undefined;
     readonly fallbackDeliveryPolicy?: string | undefined;
-    readonly accountContext?: unknown;
+    readonly accountContext: unknown;
     readonly retriesActionId?: string | undefined;
   },
 ): boolean {
@@ -591,11 +622,9 @@ export function trackDesktopChatDraftSend(
     browserAnnotations: submission.browserAnnotations ?? [],
     settings: submission.settings,
     worktreeIntent: submission.worktreeIntent ?? null,
-    accountContext:
-      submission.accountContext ??
-      useAccountContextStore.getState().accountContext,
+    accountContext: submission.accountContext,
   };
-  return trackChatDraft(scope, messageId, drafts, {
+  const tracked = trackChatDraft(scope, messageId, drafts, {
     clientActionId: submission.clientActionId,
     ...(submission.retriesActionId === undefined
       ? {}
@@ -613,6 +642,9 @@ export function trackDesktopChatDraftSend(
           }),
         }),
   });
+  if (tracked && scope !== null)
+    noteSentCanvas(messageId, fingerprintInput.browserAnnotations);
+  return tracked;
 }
 
 export function reserveDesktopSandboxDraft(
@@ -668,6 +700,7 @@ export function prepareDesktopSandboxDraftReturn(
     accountId,
     address: stampedAddress,
   });
+  endSentCanvas([pendingSandboxSendMessageId(sandboxSendId)], false);
   heard(answer);
   if (answer.kind !== "chat-draft-send-settled")
     return { outcome: "held", draftId: undefined };
@@ -776,10 +809,14 @@ export function returnDesktopDraftTake(
       queueEdit: evidence.queueEdit,
       clientActionId: evidence.clientActionId,
     });
+  const returned =
+    answer.kind === "chat-draft-send-settled"
+      ? (answer.returned ?? "unknown")
+      : "unknown";
+  // "saved": its text went on without the draft, and its comments with it.
+  endSentCanvas([messageId], returned === "saved");
   heard(answer);
-  return answer.kind === "chat-draft-send-settled"
-    ? (answer.returned ?? "unknown")
-    : "unknown";
+  return returned;
 }
 
 export function prepareDesktopChatImageRetry(
@@ -966,6 +1003,7 @@ export function observeDesktopChatDraftSends(
       messageIds,
     }),
   );
+  endSentCanvas(messageIds, true);
 }
 
 export function observeDesktopTakenDraftOnHost(

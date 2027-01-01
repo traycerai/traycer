@@ -44,10 +44,9 @@ import {
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 // Single grid shared by the header, every row, and the add row so the column
-// edges line up exactly (the previous header/rows used different padding). The
-// last track is fixed so the row delete button and the add button never shift
-// the Name/Value boundaries. Below `sm`, preview rows open an edit sheet and
-// the table header hides.
+// edges line up exactly. From `sm` up, a fixed action column keeps the
+// delete and add buttons from shifting the Name/Value boundaries. Below
+// `sm`, preview rows open an edit sheet and the table header hides.
 const GRID =
   "grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)_4.75rem]";
 const VALUE_FIELD_PLACEMENT =
@@ -228,28 +227,15 @@ function isEnvMode(value: string): value is EnvMode {
 }
 
 /**
- * Whether a SET value carries leading or trailing whitespace.
- *
- * Surfaced rather than stripped, and the distinction is load-bearing. This
- * value is handed to the spawned CLI byte for byte, and the providers each read
- * it their own way: most treat `"   "` as SET and resolve a directory literally
- * named three spaces under their own cwd, while a few (`claude-code`, `hermes`,
- * reasonix's `REASONIX_HOME`) strip it themselves and treat it as unset. The
- * host models each of those individually so a probe looks where the CLI looks.
- * Normalizing here would make this editor disagree with all of them at once and
- * hide the difference from the only person who can say which they meant - a
- * pasted path with a stray space and a deliberately padded value look identical
- * once trimmed. So: say what will happen, and put the fix one click away.
+ * Warn before trimming a set value. Spaces can be intentional, and
+ * providers interpret them differently. The host preserves spaces in
+ * CLAUDE_CONFIG_DIR but trims HERMES_HOME. Leave the choice to the user.
  */
 function hasEdgeWhitespace(value: string): boolean {
   return value !== value.trim();
 }
 
-/**
- * The one line below a row: a blocking error if there is one, otherwise the
- * whitespace notice. Shared by the edit row and the add row so the precedence
- * is stated once.
- */
+/** Edit and add rows both prioritize blocking errors over space warnings. */
 function EnvRowFooter(props: {
   readonly draft: Draft;
   readonly disabled: boolean;
@@ -870,8 +856,7 @@ function EnvOverrideAddRow(props: {
     (props.service === undefined
       ? draft.key.trim().length > 0
       : ENV_KEY_PATTERN.test(draft.key.trim()));
-  // Enter does what the check button does, while the button is enabled, and
-  // is spent on it: nothing around the row acts on the same press.
+  // Off phones, consume plain Enter when Add is enabled so it won't bubble.
   const addOnEnter = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (props.phone || !canAdd || !isPlainEnter(event)) return;
     event.preventDefault();
@@ -991,7 +976,6 @@ function EnvOverrideAddRow(props: {
   );
 }
 
-/** The saved value or the draft has a line break. */
 function lineBreakIn(entry: EnvOverrideValue, draft: Draft): boolean {
   return (
     (entry.value !== null && hasLineBreak(entry.value)) ||

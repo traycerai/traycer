@@ -18,6 +18,9 @@ import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ObjectArtifactTile } from "@/components/epic-canvas/renderers/object-artifact-tile";
+import { runnerHost } from "@/components/sandbox/__tests__/served-page-test-support";
+import { setWebApp } from "@/lib/mobile-app";
+import { RunnerHostContext } from "@/providers/runner-host-context";
 
 const EPIC_ID = "epic-1";
 const VIEW_TAB_ID = "tab-1";
@@ -37,6 +40,7 @@ const mocks = vi.hoisted(() => ({
   } | null,
   sandboxProps: [] as Array<{ readonly source: SandboxSource }>,
   mobile: false,
+  handheld: false,
   surfaceProps: [] as Array<{
     readonly artifactId: string;
     readonly viewOnly?: boolean;
@@ -67,10 +71,15 @@ vi.mock("@/lib/mobile-app", async (importOriginal) => ({
   isMobileApp: () => mocks.mobile,
 }));
 
+vi.mock("@/hooks/ui/use-coarse-pointer", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/hooks/ui/use-coarse-pointer")>()),
+  isPhoneOrTabletBrowser: () => mocks.handheld,
+}));
+
 // The surface itself is covered by its own tests. What the tile owns is
 // whether to mount it and what to tell it.
 vi.mock("@/components/canvas-artifact/canvas-artifact-surface", () => ({
-  CanvasArtifactSurface: (props: {
+  CanvasBoardsSurface: (props: {
     readonly artifactId: string;
     readonly viewOnly?: boolean;
   }) => {
@@ -167,6 +176,8 @@ vi.mock("@/hooks/use-epic-store", () => ({
   useEpicStore: <T,>(
     selector: (state: { artifacts: ArtifactsSlice }) => T,
   ): T => selector({ artifacts: mocks.artifacts }),
+  // The task is read through its own list, as these artifacts are.
+  useMaybeEpicStore: <T,>(_selector: unknown, fallback: T): T => fallback,
 }));
 
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
@@ -251,6 +262,8 @@ function tile(id: string): ReactNode {
 
 afterEach(() => {
   cleanup();
+  setWebApp(false);
+  mocks.handheld = false;
   mocks.artifacts = { byId: {}, allIds: [] };
   mocks.tabHostClient = null;
   mocks.sandboxProps = [];
@@ -505,6 +518,48 @@ describe("<ObjectArtifactTile />", () => {
       ).toBeTruthy();
     });
 
+    it.each([
+      { device: "a computer", handheld: false },
+      { device: "a phone or tablet", handheld: true },
+    ])(
+      "opens the canvas on the website on $device, view-only if handheld",
+      ({ handheld }) => {
+        setWebApp(true);
+        mocks.handheld = handheld;
+        setArtifacts([canvasArtifact()]);
+
+        render(
+          <RunnerHostContext.Provider value={runnerHost()}>
+            {tile("board")}
+          </RunnerHostContext.Provider>,
+        );
+
+        expect(screen.getByTestId("canvas-surface")).toBeTruthy();
+        expect(mocks.surfaceProps.at(-1)).toMatchObject({
+          artifactId: "board",
+          viewOnly: handheld,
+        });
+      },
+    );
+
+    it("sends a website with nowhere to serve boards from to the apps", () => {
+      setWebApp(true);
+      setArtifacts([canvasArtifact()]);
+
+      render(
+        <RunnerHostContext.Provider
+          value={Object.assign(runnerHost(), { sandboxArtifacts: null })}
+        >
+          {tile("board")}
+        </RunnerHostContext.Provider>,
+      );
+
+      expect(mocks.surfaceProps).toEqual([]);
+      expect(
+        screen.getByText("Open this canvas in the desktop or mobile app."),
+      ).toBeTruthy();
+    });
+
     it("opens the canvas view-only in the mobile app", () => {
       mocks.mobile = true;
       setArtifacts([canvasArtifact()]);
@@ -557,7 +612,7 @@ describe("<ObjectArtifactTile />", () => {
 
     mocks.bodyLeases = [];
     render(tile("logo"));
-    expect(mocks.bodyLeases).toEqual([null]);
+    expect(mocks.bodyLeases).toEqual([]);
   });
 
   it("shows the plain summary card, not the viewer, for a file artifact whose object has not been captured yet", () => {

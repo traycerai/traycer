@@ -15,6 +15,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { taskPanelLayout } from "@/components/task-bots/task-panel/__tests__/task-panel-virtual-layout";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { chatProjection } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
@@ -96,7 +97,6 @@ function putBots(count: number): void {
   });
 }
 
-/** `count` bots titled "Conductor 0000", "Conductor 0001", … as the task's chats. */
 function putConductorBots(count: number): void {
   const bots = Array.from({ length: count }, (_, index) =>
     chatProjection(conductorId(index), {
@@ -204,6 +204,44 @@ describe("TaskPanelBotsTab search over hundreds of matches", () => {
     putConductorBots(TOTAL);
     taskPanelLayout.setViewport(240);
   });
+
+  it.each([
+    { web: false, spacers: 1 },
+    { web: true, spacers: 0 },
+  ])(
+    "keeps room under the drawer's results for a browser keyboard unless the shell already does (website: $web)",
+    async ({ web, spacers }) => {
+      Object.defineProperty(document.documentElement, "clientHeight", {
+        value: 800,
+        configurable: true,
+      });
+      Object.defineProperty(window, "visualViewport", {
+        value: Object.assign(new EventTarget(), {
+          height: 500,
+          offsetTop: 0,
+          scale: 1,
+        }),
+        configurable: true,
+      });
+      setWebApp(web);
+      try {
+        const user = userEvent.setup();
+        panel.inDrawer = true;
+        const { container } = render(<SearchPanel />);
+        await enterQuery(user, "Conductor");
+        await screen.findByRole("region", { name: "Results" });
+
+        expect(
+          container.querySelectorAll('[style*="height: 300px"]'),
+        ).toHaveLength(spacers);
+      } finally {
+        panel.inDrawer = false;
+        setWebApp(false);
+        Reflect.deleteProperty(document.documentElement, "clientHeight");
+        Reflect.deleteProperty(window, "visualViewport");
+      }
+    },
+  );
 
   it("draws only the results in and near view, each saying its place in the whole group", async () => {
     const user = userEvent.setup();

@@ -3,8 +3,11 @@ import type { ConnectorBotKey } from "@traycer/protocol/environment/connector-bo
 import type { ChatService } from "@traycer/protocol/environment/connector-chat-services";
 import { useBotSetPlacesQuery } from "@/hooks/bot-connectors/use-bot-places";
 import { useTaskChatServicesQuery } from "@/hooks/bot-connectors/use-task-chat-services-query";
+import { taskPanelChatList } from "@/components/task-bots/chat-rows";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicAgentActivity } from "@/stores/agent-activity-store";
 import {
+  pruneGivenPlaces,
   setGivenPlaces,
   type GivenPlace,
 } from "@/stores/task-bots/listening-agents-store";
@@ -19,17 +22,33 @@ const NONE_IN_TURN: ReadonlySet<string> = new Set();
 export function BotPlaces(props: { readonly epicId: string }): ReactNode {
   const { epicId } = props;
   const { data, refetch } = useTaskChatServicesQuery(epicId);
+  const handle = useMaybeOpenEpicHandle();
   const { turn } = useEpicAgentActivity(epicId);
   const turnBefore = useRef(NONE_IN_TURN);
   useEffect(() => {
     // A bot's first place in a service is not in an answer from before its turn.
     const before = turnBefore.current;
+    if (data === undefined) {
+      turnBefore.current = new Set([...before, ...turn]);
+      return;
+    }
     turnBefore.current = turn;
-    const ended = data?.some(
-      ({ botChatId }) => before.has(botChatId) && !turn.has(botChatId),
-    );
-    if (ended === true) void refetch();
-  }, [data, refetch, turn]);
+    if (data === null) return;
+    for (const id of before) {
+      if (turn.has(id)) continue;
+      if (
+        data.some(({ botChatId }) => botChatId === id) ||
+        (handle?.epicId === epicId &&
+          taskPanelChatList(handle.store.getState(), id) === "bots")
+      ) {
+        void refetch();
+        break;
+      }
+    }
+  }, [data, epicId, handle, refetch, turn]);
+  useEffect(() => {
+    if (data) pruneGivenPlaces(epicId, data);
+  }, [data, epicId]);
   return data?.flatMap(({ botOwnerKey, botChatId, services }) =>
     services.map((service) => (
       <PlacesOfBot
@@ -59,6 +78,7 @@ function PlacesOfBot(props: {
     if (hears && data === undefined) return;
     const rows = hears && data ? [...data.places, ...data.threads] : [];
     setGivenPlaces(
+      taskId,
       botChatId,
       provider,
       rows.flatMap((place): GivenPlace[] =>
@@ -67,6 +87,6 @@ function PlacesOfBot(props: {
           : [{ provider, receiverChatId: place.receiverChatId, place }],
       ),
     );
-  }, [botChatId, data, hears, provider]);
+  }, [botChatId, data, hears, provider, taskId]);
   return null;
 }

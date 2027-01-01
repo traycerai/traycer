@@ -29,11 +29,9 @@ export interface BackgroundTranscriptWork extends BackgroundTranscriptSession {
   readonly loadRef: RefObject<BackgroundTranscriptLoad | null>;
 }
 
-/** What the list on screen tells the load behind it, and that load. */
 export interface BackgroundTranscript {
   /** It has drawn its rows, or has none to draw. */
   readonly onRowsDrawn: () => void;
-  /** The person moved it. */
   readonly onReaderScrolled: () => void;
   readonly work: BackgroundTranscriptWork;
 }

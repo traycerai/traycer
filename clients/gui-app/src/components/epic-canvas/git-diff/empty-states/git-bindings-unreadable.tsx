@@ -22,9 +22,7 @@ const GIT_BINDINGS_RETRY_TIMEOUT_MS = 10_000;
  * "can't reach <host>" and offers to re-dial or move off the pin, which are the
  * remedies for a machine that never answered and are the wrong ones here: the
  * host is right there, and the reason it gave is the only thing that can point
- * at a fix. Collapsing both into "can't reach" would repeat, one layer up, the
- * exact defect this panel's empty states were fixed for - naming a remedy the
- * user cannot act on and hiding the one fact that mattered.
+ * at a fix.
  *
  * There is deliberately no "Use active host" here. Switching machines is not
  * indicated by an answered failure, and the host picker in the header is

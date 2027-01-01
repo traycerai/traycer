@@ -260,9 +260,7 @@ describe("reasoning slider max treatment", () => {
       expect(track().className).not.toContain("reasoning-effort-max-glow");
     });
 
-    // The glow is now a fine 1px edge with no blur to reach past the track,
-    // so this padding is no longer glow clearance - it is the slider's own
-    // pointer target and focus-ring room around the slimmer pill.
+    // Padding keeps the pointer target and focus ring around the slim pill.
     it("keeps the slider's own padding independent of the footer's row padding", () => {
       mount({ value: "ultra", serviceTier: true });
 

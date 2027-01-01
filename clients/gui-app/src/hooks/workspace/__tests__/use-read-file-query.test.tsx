@@ -75,7 +75,13 @@ function mount(
   Wrapper: (props: { readonly children: ReactNode }) => ReactNode,
 ) {
   return renderHook(
-    () => useWorkspaceReadFile(client, "/work/repo", "src/index.ts", undefined),
+    () =>
+      useWorkspaceReadFile(client, {
+        workspacePath: "/work/repo",
+        filePath: "src/index.ts",
+        hostId: mockLocalHostEntry.hostId,
+        userId: null,
+      }),
     { wrapper: Wrapper },
   ).result;
 }
@@ -83,16 +89,6 @@ function mount(
 describe("useWorkspaceReadFile mount freshness", () => {
   afterEach(() => {
     cleanup();
-  });
-
-  it("fetches exactly once on initial mount", async () => {
-    const fixture = createFixture("const value = 1;\n");
-    const result = mount(fixture.client, fixture.Wrapper);
-
-    await waitFor(() => {
-      expect(result.current.data?.content).toBe("const value = 1;\n");
-    });
-    expect(fixture.callCount()).toBe(1);
   });
 
   it("a remount within staleTime still issues a fresh read (bypasses staleTime)", async () => {

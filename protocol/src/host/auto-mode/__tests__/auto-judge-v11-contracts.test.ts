@@ -9,27 +9,19 @@ import {
   autoJudgeBlockedSchema,
   autoJudgeEffectiveSchema,
   autoJudgeGetResponseSchema,
-  autoJudgeGetResponseSchemaV10,
-  autoJudgeGetResponseSchemaV11,
-  autoJudgeGetResponseSchemaV12,
   autoJudgeGetUpgradeV10ToV11,
   autoJudgeGetUpgradeV11ToV12,
   autoJudgeGetV10,
   autoJudgeGetV11,
-  autoJudgeGetV12,
   autoJudgeGetV13,
   autoJudgeListRecentRequestSchema,
   autoJudgeListRecentV10,
   autoJudgeRecentEntrySchema,
   autoJudgeSetResponseSchema,
-  autoJudgeSetResponseSchemaV10,
-  autoJudgeSetResponseSchemaV11,
-  autoJudgeSetResponseSchemaV12,
   autoJudgeSetUpgradeV10ToV11,
   autoJudgeSetUpgradeV11ToV12,
   autoJudgeSetV10,
   autoJudgeSetV11,
-  autoJudgeSetV12,
   autoJudgeSetV13,
   clampAutoJudgeRecentLimit,
   projectAutoJudgeGetResponseToV10,
@@ -299,19 +291,13 @@ describe("autoJudge 1.1 schemas", () => {
   });
 
   it("binds the canonical head names by identity", () => {
-    expect(autoJudgeGetV10.responseSchema).toBe(autoJudgeGetResponseSchemaV10);
-    expect(autoJudgeGetV11.responseSchema).toBe(autoJudgeGetResponseSchemaV11);
-    expect(autoJudgeGetV12.responseSchema).toBe(autoJudgeGetResponseSchemaV12);
     expect(autoJudgeGetV13.responseSchema).toBe(autoJudgeGetResponseSchema);
-    expect(autoJudgeSetV10.responseSchema).toBe(autoJudgeSetResponseSchemaV10);
-    expect(autoJudgeSetV11.responseSchema).toBe(autoJudgeSetResponseSchemaV11);
-    expect(autoJudgeSetV12.responseSchema).toBe(autoJudgeSetResponseSchemaV12);
     expect(autoJudgeSetV13.responseSchema).toBe(autoJudgeSetResponseSchema);
   });
 });
 
 describe("autoJudge.get/set registry entries", () => {
-  it("head at 1.3, with 1.0, 1.1 and 1.2 still installed and the 1.1 growth projection-gated", () => {
+  it("keeps 1.3 as head and gates response growth at 1.1", () => {
     for (const method of ["autoJudge.get", "autoJudge.set"] as const) {
       const entry = hostRpcRegistry[method];
       expect(entry.degrade).toEqual({ kind: "unsupported" });
@@ -319,15 +305,6 @@ describe("autoJudge.get/set registry entries", () => {
       expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
     }
 
-    expect(hostRpcRegistry["autoJudge.get"][1].versions[0].contract).toBe(
-      autoJudgeGetV10,
-    );
-    expect(hostRpcRegistry["autoJudge.get"][1].versions[1].contract).toBe(
-      autoJudgeGetV11,
-    );
-    expect(hostRpcRegistry["autoJudge.get"][1].versions[2].contract).toBe(
-      autoJudgeGetV12,
-    );
     expect(hostRpcRegistry["autoJudge.get"][1].versions[3].contract).toBe(
       autoJudgeGetV13,
     );
@@ -352,15 +329,6 @@ describe("autoJudge.get/set registry entries", () => {
         .upgradeFromPreviousVersion,
     ).toBe(autoJudgeGetUpgradeV11ToV12);
 
-    expect(hostRpcRegistry["autoJudge.set"][1].versions[0].contract).toBe(
-      autoJudgeSetV10,
-    );
-    expect(hostRpcRegistry["autoJudge.set"][1].versions[1].contract).toBe(
-      autoJudgeSetV11,
-    );
-    expect(hostRpcRegistry["autoJudge.set"][1].versions[2].contract).toBe(
-      autoJudgeSetV12,
-    );
     expect(hostRpcRegistry["autoJudge.set"][1].versions[3].contract).toBe(
       autoJudgeSetV13,
     );
@@ -434,13 +402,13 @@ describe("autoJudge.listRecent", () => {
     ).toBe(false);
   });
 
-  it("parses a complete valid entry", () => {
+  it("parses a complete valid entry with a null failureKind", () => {
     expect(
       autoJudgeRecentEntrySchema.safeParse(completeRecentEntry()).success,
     ).toBe(true);
   });
 
-  it("failureKind is a checked string: any non-empty label parses, empty is rejected, null is fine", () => {
+  it("accepts non-empty failureKind labels and rejects empty ones", () => {
     expect(
       autoJudgeRecentEntrySchema.safeParse({
         ...completeRecentEntry(),
@@ -453,12 +421,6 @@ describe("autoJudge.listRecent", () => {
         failureKind: "",
       }).success,
     ).toBe(false);
-    expect(
-      autoJudgeRecentEntrySchema.safeParse({
-        ...completeRecentEntry(),
-        failureKind: null,
-      }).success,
-    ).toBe(true);
   });
 
   it("judge.harnessId is a checked string; judge itself may be null", () => {

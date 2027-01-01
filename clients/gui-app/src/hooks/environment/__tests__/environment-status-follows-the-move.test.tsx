@@ -30,14 +30,8 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 
-/*
- * The move's own progress, through the surface a person is looking at: the
- * Local row's note reads `environment.status`, and that read is the ONLY
- * source of the move's `<n> of <m> items applied`. A move of a handful of
- * items takes a couple of seconds, so a read that only ticks every five
- * leaves the pre-move note standing through the whole move and the progress
- * line standing after it ended.
- */
+// The Local row gets move progress only from `environment.status`. A move
+// can finish between steady five-second reads, leaving a stale note.
 
 const HOST_ID = "old";
 const ACCEPTED_AT = Date.UTC(2026, 9, 20, 12);
@@ -47,12 +41,8 @@ const ACCEPTED_AT = Date.UTC(2026, 9, 20, 12);
  * A claim inside it is a claim about the move's pace, not the steady one.
  */
 const WITHIN_THE_MOVE_MS = 4_000;
-/**
- * The span a "nothing was re-read" claim is held open for. Well short of the
- * steady 5 s, so a slow machine has to fall more than two seconds behind
- * before a legitimate steady read could land inside it and read as the move
- * lane's work.
- */
+// The 2.5 s check leaves room for scheduling delays before the steady
+// 5 s read could be mistaken for a move-triggered read.
 const BEFORE_THE_STEADY_READ_MS = 2_500;
 
 const clientMock = vi.hoisted(
@@ -98,16 +88,8 @@ const AWAITING_CONSENT: EnvironmentStatusResponseV14 = environmentStatusFixture(
   },
 );
 
-/**
- * Accepted, uploading: `applied` of three items are in Personal.
- *
- * `consent` is `null` throughout, which is what a first move really reports:
- * the status serves the migration MARKER's consent, and the host writes that
- * marker only once the upload has finished
- * (`traycer-host/src/domain/environment/migration/migrator.ts`, step 5). A
- * fixture that sets it here would let a cadence keyed on the consent pass a
- * test the real feed fails.
- */
+// The first move writes the consent marker only after upload. Setting it
+// here would let polling keyed on consent pass despite missing real moves.
 function moving(applied: number): EnvironmentStatusResponseV14 {
   const keys = ["ANTHROPIC_AUTH_TOKEN", "DEPLOY_KEY", "github"];
   return environmentStatusFixture({
@@ -205,7 +187,6 @@ describe("the status read while this computer's move runs", () => {
       "Move Old laptop to Personal and your sandboxes get the settings you set up here",
     );
 
-    // The person presses Move to Personal: the host starts the upload.
     answer = moving(1);
     await acceptTheMove(queryClient);
     await holdFor(0);
@@ -241,12 +222,8 @@ describe("the status read while this computer's move runs", () => {
   });
 
   it("leaves a computer that stopped sharing on the steady cadence", async () => {
-    // `Stop sharing from this computer` KEEPS the migration marker, so the
-    // status still carries that marker's consent - the old `acceptedAt` and
-    // all - while first start runs again and rests at `awaiting_consent`
-    // waiting to be asked (`traycer-host/.../migration/marker.ts`, and
-    // `environment-move-after-stop.test.ts` asserts the pair). Nobody is
-    // being asked anything and nothing is uploading.
+    // Stopping sharing keeps the marker's old consent. First start waits
+    // at `awaiting_consent` again even though nothing is uploading.
     const stoppedSharing = environmentStatusFixture({
       principal: { kind: "personal" },
       planes: { records: "stopped", broker: "stopped", room: "stopped" },

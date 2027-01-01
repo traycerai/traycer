@@ -72,6 +72,7 @@ export function SurfaceHarness(props: {
                   <ChatSessionMessagesSurface
                     oldHistory={null}
                     teamChat={false}
+                    teammateChat={false}
                     workerSkillChanges={NO_WORKER_SKILL_CHANGES}
                     snapshotLoaded={props.snapshotLoaded}
                     messageInput

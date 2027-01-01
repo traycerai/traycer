@@ -1,3 +1,5 @@
+import { useTaskComputerMove } from "@/hooks/epic/use-task-computer-move";
+import { useMovingHost } from "@/stores/settings/move-activity";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import { useStore } from "zustand";
@@ -60,7 +62,10 @@ import type {
 import { TerminalLoadingSkeleton } from "./terminal-loading-skeleton";
 import { TerminalGridMeasureProbe } from "./terminal-grid-measure-probe";
 import { TerminalDeadTileBanner } from "./dead-tile-banner";
-import { TerminalConnectionOverlay } from "./terminal-connection-overlay";
+import {
+  TerminalConnectionOverlay,
+  TerminalInputLostNotice,
+} from "./terminal-connection-overlay";
 import { resolveTerminalOverlayState } from "./terminal-connection-overlay-state";
 import { Button } from "@/components/ui/button";
 import { MutedAgentSpinner } from "@/components/ui/agent-spinning-dots";
@@ -108,8 +113,12 @@ export function TerminalTile(props: TerminalTileProps) {
   const epicId = useEpicCanvasStore(
     (state) => state.tabsById[props.viewTabId]?.epicId ?? null,
   );
+  const moving = useMovingHost(hostId);
+  const taskMove = useTaskComputerMove();
   const reachability = useHostReachability(hostId);
   const sandboxEnd = useHostSandboxEnd(hostId);
+  const movingTile =
+    (moving !== null || taskMove?.hostId === hostId) && sandboxEnd === null;
   const sandboxStopped = sandboxEnd?.kind === "stopped";
   // A member destroyed it: the banner says so, and nothing is raised.
   const sandboxDestroyed = sandboxEnd?.kind === "destroyed";
@@ -117,10 +126,7 @@ export function TerminalTile(props: TerminalTileProps) {
   // unavailable until the computer is back, not closed. A stopped or
   // destroyed sandbox keeps its own end.
   const hostOffline = sandboxEnd === null && isListedHostOffline(reachability);
-  // Invariant 6: the pre-bootstrap wait is bounded and it says which host it
-  // is waiting on. This tile used to render a wordless skeleton for both
-  // `checking` and `host-starting` - indistinguishable from a
-  // terminal that was about to appear, and it never ended.
+  // Bound the wait before bootstrap and name the host.
   const hostLoad = useBoundedHostLoad({
     hostId,
     hostLabel: resolvedHostLabel(reachability),
@@ -210,7 +216,7 @@ export function TerminalTile(props: TerminalTileProps) {
   // lifecycle overlays so a reattachable remote session never becomes a
   // permanent dead tile because its presence lease changed.
   useEffect(() => {
-    if (reachability.status !== "unreachable") return;
+    if (movingTile || reachability.status !== "unreachable") return;
     // The BASIS gates the notification, not just the copy. This
     // verdict also arrives from a starting host that overran its budget, and
     // that is the UI's patience expiring, not proof the PTY died - the tile
@@ -238,6 +244,7 @@ export function TerminalTile(props: TerminalTileProps) {
       },
     });
   }, [
+    movingTile,
     reachability.status,
     reachability.hostLabel,
     reachability.basis,
@@ -251,6 +258,7 @@ export function TerminalTile(props: TerminalTileProps) {
     props.tileId,
     props.viewTabId,
   ]);
+  if (movingTile) return <TerminalStartingTile tileId={props.tileId} moving />;
   if (reachability.status === "unreachable") {
     return (
       <TerminalDeadTileBanner
@@ -269,9 +277,8 @@ export function TerminalTile(props: TerminalTileProps) {
   }
   // "host-starting" = the bound host is coming back: the local host hasn't
   // published yet (boot/ensure/wake), or the host's lease vouches for a
-  // restart it announced. Rendering the dead banner there showed
-  // "permanently closed" for terminals that were seconds from reconnecting -
-  // so this stays a non-destructive wait, but a wait WITH WORDS and an end.
+  // restart it announced. Show a bounded wait because the terminal
+  // may reconnect.
   // Past its budget the reachability hook itself falls to `unreachable`,
   // which the arm above answers; `timed-out` here covers the directory that
   // never resolved at all.
@@ -778,6 +785,7 @@ function HostTerminalTileLive(
 function TerminalStartingTile(props: {
   readonly tileId: string;
   readonly probe?: ReactNode;
+  readonly moving?: boolean;
 }) {
   return (
     <div
@@ -787,7 +795,7 @@ function TerminalStartingTile(props: {
       <div className="relative min-h-0 flex-1">
         {props.probe ?? null}
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-sm text-muted-foreground">
-          Starting terminal session…
+          {props.moving ? "Moving…" : "Starting terminal session…"}
         </div>
       </div>
     </div>
@@ -855,6 +863,7 @@ function TerminalLive(props: TerminalLiveProps) {
   const [term, setTerm] = useState<Terminal | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
   const hostId = useTabHostId();
+
   const hostClient = useTabHostClient();
   const sessionRow = useTerminalFindSessionRow({
     client: props.authoritativeTerminal === null ? hostClient : null,
@@ -1031,6 +1040,7 @@ function TerminalLive(props: TerminalLiveProps) {
           term={term}
           paneRef={paneRef}
         />
+        <TerminalInputLostNotice handle={handle} />
         {overlayState !== null ? (
           <TerminalConnectionOverlay
             state={overlayState}

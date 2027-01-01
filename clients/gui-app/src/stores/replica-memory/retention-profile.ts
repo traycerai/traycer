@@ -5,13 +5,9 @@ import { EPIC_REPLICAS_MAX_LIVE } from "./budget-limits";
  * elsewhere, plus the byte allowances for image prefetch and caching, chosen
  * once per shell.
  *
- * All four used to be bare module constants with no platform branch, so the
- * phone ran the desktop numbers: five hidden-but-mounted top-level surfaces
- * (each a full React tree, DOM, editors and chat tiles), five live epic
- * runtimes (each a dedicated worker), six warm chats, six lingering
- * terminals. A desktop renderer has a 4 GB ceiling for that; iOS kills the
- * WebContent process at 2 GB, and the 2026-09-03 field report reached it by
- * opening tasks one after another (lag by six, kill by eight).
+ * Keep phone retention below desktop levels. Mounted surfaces hold React
+ * trees and editors, and live epic runtimes each hold a worker. The desktop
+ * renderer has a 4 GB ceiling while iOS can kill WebContent at 2 GB.
  *
  * The retained-surface count is the heavier lever and is lowered furthest.
  * The live-epic cap stays ABOVE it on purpose: a surface past the retention
@@ -78,7 +74,7 @@ export interface RetentionProfile {
   readonly diffWorkerPoolIdleMs: number;
 }
 
-/** Electron desktop and the browser: the numbers the app has always run. */
+/** Electron desktop and a computer's browser. */
 export const DESKTOP_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxManagedDataBytes: 160 * 1024 * 1024,
   maxLiveEpics: EPIC_REPLICAS_MAX_LIVE,
@@ -92,7 +88,7 @@ export const DESKTOP_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   diffWorkerPoolIdleMs: 5 * 60_000,
 });
 
-/** The installed Capacitor app: a 2 GB process ceiling, one visible tab. */
+/** The installed Capacitor app and a phone's browser: little memory, one visible tab. */
 export const MOBILE_RETENTION_PROFILE: RetentionProfile = Object.freeze({
   maxManagedDataBytes: 96 * 1024 * 1024,
   maxLiveEpics: 3,
@@ -109,7 +105,7 @@ export const MOBILE_RETENTION_PROFILE: RetentionProfile = Object.freeze({
 /**
  * How long an epic must have had NO visible pane in ANY window before its tabs
  * are parked - every host subscription they cause released, the tabs themselves
- * left open (plan C, decision C6).
+ * left open.
  *
  * A TIME cap beside the four count caps above, and it belongs with them: the
  * counts bound how much stays resident while the user is elsewhere, this bounds
@@ -130,9 +126,9 @@ export const PARK_HIDDEN_EPIC_AFTER_MS = 5 * 60_000;
 let activeProfile: RetentionProfile = DESKTOP_RETENTION_PROFILE;
 
 /**
- * Selects the profile for this shell. Called by the Capacitor entry's
- * bootstrap next to `setMobileApp`; desktop and the browser never call it and
- * run the desktop profile. Tests may set and reset it.
+ * Selects the profile for this shell, before its first render. Called by the
+ * Capacitor entry and by the website's, which picks by the device; desktop
+ * never calls it and runs the desktop profile. Tests may set and reset it.
  */
 export function setRetentionProfile(profile: RetentionProfile): void {
   activeProfile = profile;

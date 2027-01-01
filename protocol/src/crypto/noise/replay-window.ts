@@ -10,7 +10,7 @@ import { NoiseReplayError } from "./errors";
  * acceptable iff its counter is newer than `highest`, or within the window and
  * not yet marked; anything older than the window is rejected.
  *
- * Discipline (security-gate bar #3): `check()` is a side-effect-free predicate
+ * `check()` is a side-effect-free predicate
  * run *before* AEAD decryption — cheap replay/DoS rejection. `commit()` mutates
  * the window and is called *only after* the frame authenticates. A forged frame
  * can therefore never advance the window and starve honest frames.

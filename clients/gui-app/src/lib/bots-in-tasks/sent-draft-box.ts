@@ -31,7 +31,15 @@ interface SentDraftBox {
   /** Whether the draft's saved `later` is this box's, not another window's. */
   readonly laterSaved: boolean;
   /** The later text the new chat's box already holds. */
-  readonly handedOver: JsonContent | null;
+  readonly handedOver: HandedOver | null;
+  /** The saved draft's revision that `taken` and `unseen` are from, once read. */
+  readonly revision: number | null;
+}
+
+interface HandedOver {
+  readonly text: JsonContent;
+  /** Whether that box was saved, `null` when it already is. */
+  readonly saving: Promise<boolean> | null;
 }
 
 // Outlives the tile: a tab moved to another pane remounts it mid-send.
@@ -52,6 +60,7 @@ export function takeSentText(
     unseen: EMPTY_BOX,
     laterSaved: false,
     handedOver: null,
+    revision: null,
   });
   restored.delete(draft.id);
   return box.later;
@@ -96,9 +105,14 @@ export function noteSavedText(saved: ChatDraft | undefined): void {
   if (box === undefined) return;
   if (saved.submission === null) {
     // The saved text is what is sent, so it is what a failed send gives back.
-    boxes.set(saved.id, { ...box, taken: saved.content });
+    boxes.set(saved.id, {
+      ...box,
+      taken: saved.content,
+      revision: saved.revision,
+    });
     return;
   }
+  boxes.set(saved.id, { ...box, revision: saved.revision });
   const held = box.laterSaved ? saved.content : openedText(saved);
   // The box showed all of it.
   if (textAfter(box.pressed, held) !== null) return;
@@ -106,7 +120,7 @@ export function noteSavedText(saved: ChatDraft | undefined): void {
     textAfter(held, box.pressed) ??
     textAfter(held, saved.submission.typed ?? box.pressed) ??
     held;
-  boxes.set(saved.id, { ...box, unseen });
+  boxes.set(saved.id, { ...box, unseen, revision: saved.revision });
 }
 
 /**
@@ -160,7 +174,11 @@ export function laterTextToSave(draftId: string): JsonContent | null {
   return laterText(draftId);
 }
 
-export function markHandedOver(draftId: string, text: JsonContent): void {
+export function markHandedOver(
+  draftId: string,
+  text: JsonContent,
+  saving: Promise<boolean> | null,
+): void {
   const box = boxes.get(draftId) ?? {
     pressed: EMPTY_BOX,
     taken: null,
@@ -168,12 +186,30 @@ export function markHandedOver(draftId: string, text: JsonContent): void {
     unseen: EMPTY_BOX,
     later: text,
     laterSaved: false,
+    revision: null,
   };
-  boxes.set(draftId, { ...box, handedOver: text });
+  boxes.set(draftId, { ...box, handedOver: { text, saving } });
 }
 
-export function handedOverText(draftId: string): JsonContent | null {
+export function handedOver(draftId: string): HandedOver | null {
   return boxes.get(draftId)?.handedOver ?? null;
+}
+
+/** The new chat's box was not saved: the draft still owes the text. */
+export function takeBackHandedOver(draftId: string): void {
+  const box = boxes.get(draftId);
+  if (box !== undefined) boxes.set(draftId, { ...box, handedOver: null });
+}
+
+/** A window that removed the draft already took its saved follow-up. */
+export function laterTextAfterRemoval(
+  delivered: ChatDraft,
+  local: JsonContent | null,
+): JsonContent | null {
+  return handedOver(delivered.id) !== null ||
+    jsonValuesEqual(local, delivered.later)
+    ? null
+    : local;
 }
 
 /** The box as it reads when the message did not go: the message, another window's edit, then what was typed since. */
@@ -199,8 +235,16 @@ function joined(first: JsonContent, then: JsonContent): JsonContent {
 }
 
 /** What the box of a draft that is not being sent holds when it opens. */
-export function openedText({ content, later }: ChatDraft): JsonContent {
+export function openedText({
+  content,
+  later,
+}: Pick<ChatDraft, "content" | "later">): JsonContent {
   return joined(content, later ?? EMPTY_BOX);
+}
+
+/** The saved draft's revision that the box of a send was made on. */
+export function sentRevision(draftId: string): number | null {
+  return boxes.get(draftId)?.revision ?? null;
 }
 
 /** Ends a failed send's box, and says what goes back in it. */
@@ -274,6 +318,7 @@ export function laterEdit(
           returned: latest.returned === null ? null : EMPTY_BOX,
           unseen: EMPTY_BOX,
           later: latest.later === box.later ? later : latest.later,
+          revision: saved.revision,
         });
     },
   };

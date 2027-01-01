@@ -136,7 +136,7 @@ Two orderings inside that table are load-bearing:
   request replaying as a brand-new update days later. Absent → `stale-expectation`;
   matching but terminal → `attempt-already-terminal`.
 - **Request authorization is a tuple.** Besides `attemptId + generation +
-sequence`, `AttemptClaimRequest` carries `targetVersion` and an explicit
+  sequence`, `AttemptClaimRequest` carries `targetVersion` and an explicit
   action: `start`, `resume-apply`, `activate`, `force`, or `defer`. A matching
   identity for a different target fails; `resume-apply`/`force` can only resume
   `waiting-for-work`, `activate` only `waiting-to-activate`, and `defer` is not

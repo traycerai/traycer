@@ -9,7 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useRef, type ReactElement, type ReactNode } from "react";
+import { useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Toaster } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -26,11 +26,6 @@ import { routingModel } from "./routing-model-fixture";
 import type { RoutingSaved, RoutingWriteResult } from "../routing-save-queue";
 import type { RoutingStore } from "../routing-store";
 import type { RoutingComputer } from "../use-routing-computer";
-
-/**
- * The page over a store whose writes each test answers itself. The picker and
- * the model lists are their own ticket's, so both are stood in for here.
- */
 
 interface PickerProps {
   readonly trigger: ReactElement;
@@ -139,7 +134,6 @@ function policyWith(change: Partial<FallbackPolicy>): FallbackPolicy {
 
 interface FakeStore {
   readonly store: RoutingStore;
-  /** Every policy sent, with the revision it was sent against. */
   readonly writes: {
     readonly policy: FallbackPolicy;
     readonly revision: number | null;
@@ -211,8 +205,9 @@ const ONLINE: RoutingComputer = {
 };
 
 function Providers(props: { readonly children: ReactNode }): ReactNode {
+  const [queryClient] = useState(() => new QueryClient());
   return (
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={queryClient}>
       <TooltipProvider>{props.children}</TooltipProvider>
       <Toaster />
     </QueryClientProvider>

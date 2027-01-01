@@ -1,12 +1,7 @@
 // Host lifecycle substrate — read-only evidence algebra, per-platform parsers,
 // durable-record codecs, and the journaled transition/activation primitives the
 // CLI and desktop actually consume.
-//
-// The autonomous decision layer (planner, actuators, the three world probes,
-// the transition/activation reconcilers) was built to full generality before
-// any consumer existed and reached zero production callers. It is archived in
-// the epic's `parked-decision-layer` artifact rather than carried here — see
-// that artifact before re-introducing any of it.
+// See `parked-decision-layer` before reintroducing the planner or reconcilers.
 
 export type { Evidence, DurableRecord } from "./evidence";
 export { observed, absent, indeterminate, assertNever } from "./evidence";
@@ -143,12 +138,14 @@ export {
 } from "./macos/types";
 export {
   parseLaunchctlPrintFields,
+  parseLaunchctlDisabledServices,
   isSmAppServiceLaunchAgentPath,
   classifyLabelOwnership,
   extractProgramArgumentsFromPrint,
   parseLaunchdRunState,
   parseLwcrEvidence,
   classifyLaunchctlPrintResult,
+  launchdJobRemovalState,
   isLaunchctlNotFoundOutput,
   isLaunchctlPermissionOutput,
 } from "./macos/launchctl-print";
@@ -178,8 +175,7 @@ export {
   classifyLingerState,
 } from "./linux/unit-file";
 
-// The mutation-result shape `activation/types` builds on. The rest of
-// `actuators/` is parked - see the header note.
+// Activation actuators use this result type.
 export type { MutationResult } from "./actuators/conditional-mutation";
 
 // ---- Journaled substrate transitions --------------------------------------

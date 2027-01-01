@@ -75,7 +75,11 @@ async function setup() {
     now: () => clock.now(),
     log: silentAuthorityLog,
   });
-  const bridge = mountSelectionAuthorityBridge({ client, kernel });
+  const bridge = mountSelectionAuthorityBridge({
+    client,
+    kernel,
+    hostVersionOf: () => null,
+  });
   onTestFinished(() => {
     bridge.dispose();
     kernel.dispose();

@@ -22,34 +22,29 @@ import {
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
+import { useOnboardingTourOpenStore } from "@/stores/onboarding/onboarding-tour-open-store";
 import { useAddHostDialogStore } from "@/stores/settings/add-host-dialog-store";
 import { useClipboardCopy } from "@/hooks/ui/use-clipboard-copy";
+import { isPhoneOrTabletBrowser } from "@/hooks/ui/use-coarse-pointer";
+import { downloadPageUrl } from "@/lib/auth/platform-base-url";
+import { ignoreError } from "@/lib/browser-view/ignore-error";
+import { useOpenLink } from "@/lib/links/open-link";
+import { isWebApp } from "@/lib/mobile-app";
 import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { toast } from "sonner";
 
-// The commands that actually stand a host up, and nothing else.
-//
-// What used to be here was fiction on every line. `curl -fsSL
-// traycer.ai/install | sh` pipes an HTML page into a shell — that path 308s to
-// docs.traycer.ai/install, a Mintlify document, not a script — and
-// `traycer.ai/install.ps1` is a 404, so the Windows tab printed a command that
-// could only ever fail. Neither installer has ever existed: the CLI ships
-// through npm and Homebrew (`clients/traycer-cli/README.md`).
-//
-// The step it then skipped is the one that does the work. `traycer login` ONLY
-// authenticates — `commands/login.ts` says so in as many words, and refuses to
-// provision a host as a side effect of signing in — so a person who ran the old
-// three steps to the letter finished with no host, and this dialog watched for
-// a machine that was never going to arrive.
+// `traycer login` can authorize a running host. Follow it with
+// `traycer host ensure` to install and start the host if needed.
 //
 // `host ensure` rather than `host install`: it resolves the archive packaged
 // beside the CLI before the registry, so the host matches the CLI just
 // installed, and it no-ops when the host is already installed, registered and
 // running instead of stopping a live host to re-swap it.
 //
-// This is the terminal path only. A machine someone installs the desktop app on
-// registers its own host at sign-in and never needs these instructions — and
-// the download page it would point at is on THAT screen, not this one.
+// A machine someone installs the desktop app on registers its own host at
+// sign-in and never needs these commands, so on the web the download stands
+// above them.
 const CLI_NPM_COMMAND = `npm install -g ${CLI_NPM_PACKAGE_NAME}`;
 const CLI_HOMEBREW_COMMAND = "brew install traycerai/traycer/traycer";
 const LOGIN_COMMAND = "traycer login";
@@ -63,15 +58,8 @@ const HOST_ENSURE_COMMAND = "traycer host ensure";
 const ENROLLED_DURING_OPEN_SLACK_MS = 2 * 60_000;
 
 /**
- * Adding a host, as something you WATCH happen.
- *
- * The dialog used to end on a static paragraph — "Waiting for a new host to
- * come online…" — that always rendered and was never true, because nothing was
- * watching. The wait is real now and needs no sentence to say so: the registry
- * already polls every ~15s and this dialog already knows which hosts existed
- * when it opened, so the moment the new machine registers, the whole body is
- * replaced by that host's identity and a button to set it up. The arrival IS
- * the indicator; a spinner beside it only restated the header.
+ * Watch the registry while open. Once a new registration is identified,
+ * show the machine in place of the setup instructions.
  */
 export function AddHostDialog(): ReactNode {
   const open = useAddHostDialogStore((s) => s.open);
@@ -83,11 +71,8 @@ export function AddHostDialog(): ReactNode {
         if (!next) closeDialog();
       }}
     >
-      {/* Both halves, or neither works: `DialogContent`'s base class caps at
-          `sm:max-w-sm`, so a lone `w-[…]` is dead weight — the panel painted at
-          24rem while its grid track stretched to whatever the widest command
-          needed, and every row rendered outside the box. Same pairing as the
-          other wide dialogs (chat-fork). */}
+      {/* Pair `w-[…]` with `sm:max-w-[…]` so `DialogContent`'s base
+          `sm:max-w-sm` does not cap the panel at 24rem. */}
       <DialogContent
         className="flex w-[min(92vw,30rem)] flex-col sm:max-w-[min(92vw,30rem)]"
         data-testid="add-host-dialog"
@@ -102,34 +87,16 @@ function AddHostDialogBody(): ReactNode {
   const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
   const knownHostIds = useAddHostDialogStore((s) => s.knownHostIds);
   const closeDialog = useAddHostDialogStore((s) => s.closeDialog);
+  // The tour covers Settings, where "Set up host" goes.
+  const tourOpen = useOnboardingTourOpenStore((s) => s.open);
 
-  // The arrival: a host that was NOT in the last COMPLETE picture of the
-  // account and has finished enrolling.
-  //
-  // Two rules, each carrying a false claim this dialog used to make:
-  //
-  // "Complete picture", not "open-time snapshot". The union is only whole
-  // when both source lists have answered cleanly, and the click that opened
-  // this dialog can land while one of them is failed or still in flight. A
-  // snapshot taken then is missing every host the absent list would have
-  // contributed, so a later successful retry made those PRE-EXISTING hosts
-  // look new, and the banner named one of them as the machine that just
-  // connected. The baseline therefore waits for the first clean read after
-  // opening (`null` until then — the watcher keeps watching, claiming
-  // nothing); the body remounts per open, so it resets with the dialog.
-  //
-  // `registered`, not `registered && connectable`. Requiring a dialable route
-  // strands a machine that registers before its relay leg is up: this dialog
-  // would spin on "Watching for a new host…" over a host that is already in
-  // the account. Registration is the enrollment claim; the route is a
-  // separate fact the banner copy states honestly either way.
-  //
-  // And a third rule the first two conspire to need: enrollment can BEAT the
-  // deferred baseline. Waiting for a clean read is what stops pre-existing
-  // hosts from being announced, but a fast machine can finish enrolling
-  // inside that same window and land in the baseline — swallowed forever by
-  // set membership. The registry's `createdAt` breaks the tie: a baseline
-  // host enrolled after this dialog opened is the arrival being watched for.
+  // Reset the baseline on each open. Use the known hosts if both lists
+  // succeeded, or wait for the first complete read so a retry includes
+  // hosts hidden by a failed list. Check arrivals against that baseline.
+  // - `openSnapshot` excludes hosts already visible when the dialog opened;
+  // - `registered` suffices without `connectable` (relay route may lag);
+  // - `createdAt` admits recent enrollments within the clock skew allowance
+  //   even if they beat a deferred baseline.
   const listsSettled = !scope.isLoading && !scope.listsFailed;
   const [baseline, setBaseline] = useState<readonly string[] | null>(() =>
     listsSettled ? knownHostIds : null,
@@ -231,18 +198,20 @@ function AddHostDialogBody(): ReactNode {
           >
             Close
           </Button>
-          <Button
-            type="button"
-            className="w-full sm:w-auto"
-            onClick={() => {
-              carryViewedHostIntoSettingsScope(arrived.hostId);
-              closeDialog();
-              navigateToSettingsSection("host");
-            }}
-            data-testid="add-host-manage-arrived"
-          >
-            Set up host
-          </Button>
+          {tourOpen ? null : (
+            <Button
+              type="button"
+              className="w-full sm:w-auto"
+              onClick={() => {
+                carryViewedHostIntoSettingsScope(arrived.hostId);
+                closeDialog();
+                navigateToSettingsSection("host");
+              }}
+              data-testid="add-host-manage-arrived"
+            >
+              Set up host
+            </Button>
+          )}
         </DialogFooter>
       </>
     );
@@ -253,12 +222,14 @@ function AddHostDialogBody(): ReactNode {
       <DialogHeader>
         <DialogTitle>Add host</DialogTitle>
         <DialogDescription className="text-pretty">
-          Run these commands on the computer you want to reach. This window
-          detects it when it connects.
+          {isWebApp()
+            ? "Install the desktop app on the computer you want to use and sign in with this account. This window shows it when it connects."
+            : "Run these commands on the computer you want to reach. This window detects it when it connects."}
         </DialogDescription>
       </DialogHeader>
 
       <div className="min-h-0 min-w-0 overflow-y-auto">
+        {isWebApp() ? <DesktopAppDownload /> : null}
         <ol className="flex min-w-0 flex-col" data-testid="add-host-steps">
           <Step index={1} title="Install the Traycer CLI">
             <Tabs defaultValue="npm" className="gap-1.5">
@@ -303,6 +274,37 @@ function AddHostDialogBody(): ReactNode {
   );
 }
 
+function DesktopAppDownload(): ReactNode {
+  const openLink = useOpenLink();
+  const url = downloadPageUrl(useRunnerHostOrNull()?.signInUrl);
+  // The hardware, not the window: a phone on its side and a tablet are wide,
+  // and neither runs the download. A touch laptop does.
+  const handheld = isPhoneOrTabletBrowser();
+  return (
+    <div className="mb-3 flex min-w-0 flex-col gap-4">
+      {handheld ? (
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <span className="text-ui-sm font-medium">On your computer, open</span>
+          <CommandBlock command={url} />
+        </div>
+      ) : (
+        <Button
+          type="button"
+          className="w-full"
+          onClick={(event) => {
+            void openLink(url, "app", event).catch(ignoreError);
+          }}
+        >
+          Download the desktop app
+        </Button>
+      )}
+      <h3 className="text-ui-sm font-medium text-muted-foreground">
+        Or use the terminal
+      </h3>
+    </div>
+  );
+}
+
 /**
  * One numbered step on a connected rail. The connector is drawn behind the
  * badge and stops at the last step (`group-last:hidden`), so the list reads as
@@ -341,10 +343,7 @@ function StepNote(props: { readonly children: ReactNode }): ReactNode {
 }
 
 function CommandBlock(props: { readonly command: string }): ReactNode {
-  // The hook, not a hand-rolled writeText + timeout: it withholds the success
-  // check when the write rejects (denied permission, insecure context) and
-  // clears its reset timer on unmount, both of which the inline version got
-  // wrong.
+  // Withholds success if `writeText` rejects and clears its timer on unmount.
   const clipboard = useClipboardCopy({
     resetMs: 1600,
     onSuccess: null,

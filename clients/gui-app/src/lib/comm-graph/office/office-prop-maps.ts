@@ -354,13 +354,8 @@ export const PLANT_MAP: SpriteMap = [
 ];
 
 /**
- * The cafeteria's coffee machine.
- *
- * Legible at 16px is the whole requirement, and a plain metal box is not: the
- * cup under the nozzle is what says "coffee" rather than "vending machine" or
- * "server rack". So the alcove is dark to set the cup off, the cup is bright
- * with a `woodDark` fill for what is in it, two pixels of steam rise between
- * the nozzle and the rim, and a `metalLight` drip tray closes the recess.
+ * At 16px the bright cup under the nozzle identifies the coffee machine.
+ * Keep the alcove dark for contrast.
  */
 export const COFFEE_MACHINE_MAP: SpriteMap = [
   "..OOOOOOOOOOOO..",
@@ -390,12 +385,8 @@ export const COFFEE_MACHINE_MAP: SpriteMap = [
 ];
 
 /**
- * The cafeteria's water cooler: a `sky` bottle over a metal column, the tap
- * recessed into the column's face, and one cup standing beside it on the floor.
- *
- * The cup is what makes the fixture read as a cooler rather than as a tall blue
- * cabinet at 1x, so it is part of the art rather than a second prop the layout
- * would have to find a tile for.
+ * The cup beside the base identifies the cooler at 1x. Embed it in the
+ * sprite so the layout needs no extra tile.
  */
 export const WATER_COOLER_MAP: SpriteMap = [
   "...OOOOOOOO.....",
@@ -425,10 +416,8 @@ export const WATER_COOLER_MAP: SpriteMap = [
 ];
 
 /**
- * A round cafeteria table seen from above, two tiles wide, with a cup set at
- * each of the two seats. The pedestal is drawn under the top rather than legs at
- * the corners: a round table's legs would read as noise at this size, and the
- * seats are floor tiles beside it rather than furniture of their own.
+ * Each cup marks an adjacent floor seat at the two-tile table. A pedestal
+ * avoids the visual clutter of corner legs.
  */
 export const CAFE_TABLE_MAP: SpriteMap = [
   "................................",
@@ -608,12 +597,7 @@ export const BOX_MAP: SpriteMap = [
   "OOOOOOOOOOOOOOOO",
 ];
 
-/**
- * The lobby counter, two tiles wide: a light top over a panelled wood front,
- * with a call bell standing on the right of the top. The bell is three pixels
- * and is the whole reason the counter reads as reception rather than as a
- * second desk seen from the front.
- */
+/** The bell distinguishes the two-tile reception counter from a desk. */
 const RECEPTION_FRONT = "OwwwwwwwWwwwwwwwWwwwwwwwWwwwwwwO";
 const RECEPTION_BAND = "OWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWO";
 
@@ -636,12 +620,7 @@ export const RECEPTION_MAP: SpriteMap = [
   "OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO",
 ];
 
-/**
- * The stairwell, seen from above like everything else on the floor: six treads
- * separated by a dark riser line, with a rail running down the right side. The
- * riser is what carries the read - a flight of flat treads with no line between
- * them is a ramp.
- */
+/** Dark risers distinguish the stairs from a ramp. */
 const STAIR_TREAD = "OlllllllllllllllllllllllllOmMmOO";
 const STAIR_RISER = "OLLLLLLLLLLLLLLLLLLLLLLLLLOmMmOO";
 const STAIR_EDGE = "OOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO";
@@ -949,11 +928,7 @@ export const BUBBLE_SLEEP_MAP: SpriteMap = [
   "......OO......",
 ];
 
-/**
- * A two-tile cafeteria sofa, seen from above like every other piece of
- * furniture here: the backrest is the darker band along the TOP edge, two
- * cushions fill the seat, and the wooden legs peek out at the bottom corners.
- */
+/** The two-tile sofa's dark backrest runs along its top edge. */
 export const SOFA_MAP: SpriteMap = [
   "..OOOOOOOOOOOOOOOOOOOOOOOOOOOO..",
   "..OXXXXXXXXXXXXXXXXXXXXXXXXXXO..",
@@ -1011,11 +986,7 @@ export const WATERING_CAN_MAP: SpriteMap = [
   "..OOO...",
 ];
 
-/**
- * The break room's ping-pong table, seen from above: a green bed with a white
- * net across the middle and a paddle resting at each end. The net is what
- * separates it from any other two-tile table at this size.
- */
+/** The white net distinguishes this from other two-tile tables. */
 export const PINGPONG_TABLE_MAP: SpriteMap = [
   "..OOOOOOOOOOOOOOOOOOOOOOOOOOOO..",
   "..OGGGGGGGGGGGGGGGGGGGGGGGGGGO..",
@@ -1193,7 +1164,7 @@ export const FLOOR_POD_WARM_B_MAP: SpriteMap = [
 
 /**
  * A planter box marking a pod's edge: a wooden trough under a clipped hedge.
- * Symmetric on both axes so one sprite serves every side of an area.
+ * One sprite serves both horizontal and vertical edges.
  */
 export const PLANTER_MAP: SpriteMap = [
   "................",
@@ -1630,20 +1601,9 @@ export const STAIRS_SIDE_MAP: SpriteMap = [
 ];
 
 /**
- * A CARREL, and the bottom four rows are why.
- *
- * It used to be a hollow metal frame - a tinted lintel, an outline, and twelve
- * rows of nothing - with the occupant drawn behind it showing straight
- * through. A row of those reads as people standing in glass boxes rather than
- * sitting at desks, and that is the reading in as many words:
- * "these transparent desks look weird".
- *
- * So the lower band is a DESK: one row of `woodLight` for the top edge over
- * three of `woodDark` for the front, closing the booth at the height a desk
- * closes one. The cubby is drawn above the character (`foot + 0.1` against the
- * scene's `foot`), so this band passes in FRONT of the occupant's legs and
- * leaves head and shoulders in the opening - which is the whole reading, and
- * the reason the eight rows above it stay empty.
+ * Draw the cubby at `foot + 0.1`, above the character at `foot`. The four
+ * desk rows cover the legs while the eight open rows above leave the head
+ * and shoulders visible.
  *
  * The lintel keeps its `Z`: it is the one part of a cubby tinted with its
  * occupant's colour, and it is how a dense quiet storey stays legible at a
@@ -2202,9 +2162,7 @@ export const BED_OCCUPIED_MAP: SpriteMap = [
 ];
 
 /**
- * A padded lounge chair. Deliberately symmetric top to bottom: the lounge
- * seats two rows facing each other across the table, and one chair that reads
- * from either side is one sprite rather than a pair that can disagree.
+ * Both facing rows in the lounge share one chair sprite.
  */
 export const LOUNGE_CHAIR_MAP: SpriteMap = [
   "................",
@@ -2287,9 +2245,6 @@ export const CROSS_SIGN_MAP: SpriteMap = [
 
 // ---- The civic rooms in the five other views -------------------------- //
 //
-// ONE SECTION, appended whole, so that K3's vehicle art lands under it rather
-// than interleaved through it.
-//
 // The isometric pieces follow `desk-iso`'s anchoring, not their own: a sprite
 // standing on a tile is drawn by `isoPropOrigin`, which lands its BOTTOM CENTRE
 // on the diamond's centre, so a piece meant to cover a tile is a 32-wide
@@ -2322,24 +2277,11 @@ export const GLASS_PARTITION_MAP: SpriteMap = [
 ];
 
 /**
- * THE MEDBAY LIGHT, FRAME 0 - THE LENS UNLIT - and frame 1 below.
- *
- * THE FRAME ORDER IS A CONTRACT, NOT A CHOICE: frame 0 is dark and frame 1 is
- * lit, in that order, and swapping them breaks the sign that drives them. K4's
- * pass holds frame 0 while the ward is empty, alternates 0/1 while a bed is
- * taken, and holds frame 1 - not frame 0 - under reduced motion, so a steady
- * beacon still reads as occupied. Two LIT frames would make "empty" and
- * "occupied, reduced motion" the same picture, which is the one distinction the
- * sign exists to draw.
- *
- * `d` is this art's "off": `MONITOR_OFF_MAP` is solid `d`, and it is the
- * unlit-display colour in both themes rather than a flat dark that would read
- * as a hole punched in a light-theme wall.
- *
- * Only the LENS differs between the frames - one silhouette, housing and base
- * included - so the alternation reads as a lamp blinking rather than a fixture
- * changing shape. 8 px and not a compositing anchor because a vehicle's lights
- * are part of the vehicle's own art (K3); this pair is the hall's sign alone.
+ * Keep medbay frame 0 dark for an empty ward. An occupied ward alternates
+ * frames 0 and 1, or holds lit frame 1 under reduced motion so occupancy
+ * stays visible. Use `d` for the unlit display in both themes to avoid
+ * a hole in light walls. Change only the lens so the housing stays still.
+ * This 8 px lamp belongs to the sign. Vehicles include their own lights.
  */
 export const SIREN_LIGHT_MAP: SpriteMap = [
   "..OOOO..",

@@ -1,3 +1,4 @@
+import { finishRemovingTraycer } from "@/lib/host/host-lifecycle-copy";
 import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
@@ -83,6 +84,16 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
       "move",
       "stop sharing",
     ],
+  },
+  sleepingProgramsRow: {
+    kind: "row",
+    group: null,
+    search: { contributesTo: "page" },
+    label: "While asleep",
+    description:
+      "Whether the sandbox can resume paused programs and when it will keep files only.",
+    availableWhen: alwaysAvailable,
+    keywords: ["asleep", "paused programs", "files only", "unsaved work"],
   },
   staysOnRow: {
     kind: "row",
@@ -459,8 +470,7 @@ export const HOST_OVERVIEW = defineSettingsSection("host", {
     group: "dangerZone",
     search: { contributesTo: "page" },
     label: "Traycer removed",
-    description:
-      "Background components were removed. Your agents, history and credentials are preserved on this computer. To finish, quit Traycer and drag it from Applications to the Trash.",
+    description: `Background components were removed. Your agents, history and credentials are preserved on this computer. ${finishRemovingTraycer()}`,
     availableWhen: alwaysAvailable,
     keywords: [],
   },
@@ -482,7 +492,6 @@ export const HOST_OVERVIEW_TABS = [
 
 export type HostOverviewTab = (typeof HOST_OVERVIEW_TABS)[number];
 
-/** The tab the page opens on. */
 export const DEFAULT_HOST_OVERVIEW_TAB: HostOverviewTab = "overview";
 
 export function isHostOverviewTab(
@@ -491,11 +500,6 @@ export function isHostOverviewTab(
   return HOST_OVERVIEW_TABS.some((tab) => tab === value);
 }
 
-/**
- * Tab names the page no longer has as separate tabs, and the tab that now
- * answers each. Status routes to Updates and Secrets to Diagnostics;
- * Installation, Costs, Sandbox and Access live on Overview.
- */
 const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
   new Map([
     ["installation", "overview"],
@@ -506,10 +510,7 @@ const RETIRED_HOST_OVERVIEW_TABS: ReadonlyMap<string, HostOverviewTab> =
     ["access", "overview"],
   ]);
 
-/**
- * The tab an open intent's `tab` selects: one of the page's tabs, a retired
- * name's replacement, or `null` for any other name, which moves nothing.
- */
+/** An unknown tab returns null so the current selection stays put. */
 export function hostOverviewTabForIntent(
   value: string | null,
 ): HostOverviewTab | null {

@@ -5,7 +5,7 @@ import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browse
 import { Toaster } from "@/components/ui/sonner";
 import type { TileRect } from "@/lib/browser-view/tiles/tile-rect-registry";
 import { registerTileRect } from "@/lib/browser-view/tiles/tile-rect-registry";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 
 // The toaster picks the least-overlapping of sonner's six fixed
 // anchors against live registered tile rects, and freezes that choice while
@@ -165,6 +165,8 @@ describe("<Toaster /> toast placement", () => {
     pendingDeregisters.forEach((deregister) => deregister());
     pendingDeregisters = [];
     setMobileApp(false);
+    setWebApp(false);
+    vi.unstubAllGlobals();
     cleanup();
   });
 
@@ -181,6 +183,57 @@ describe("<Toaster /> toast placement", () => {
     expect(lastSonnerToasterProps().mobileOffset).toBeUndefined();
   });
 
+  it("anchors the website at phone width as the installed mobile app", () => {
+    const real = window.matchMedia.bind(window);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      ...real(query),
+      matches: query.startsWith("(width <"),
+    }));
+    setWebApp(true);
+
+    render(<Toaster />);
+
+    const props = lastSonnerToasterProps();
+    expect(props.position).toBe("top-center");
+    const expectedOffset = {
+      top: "calc(var(--safe-area-inset-top) + 2.5rem + 1.5rem + var(--visible-top, 0px))",
+    };
+    expect(props.offset).toEqual(expectedOffset);
+    expect(props.mobileOffset).toEqual(expectedOffset);
+  });
+
+  // A tablet's keyboard covers the foot of the page without shrinking it.
+  it("keeps the wide website's toasts above the keyboard", () => {
+    setWebApp(true);
+
+    render(<Toaster />);
+
+    expect(lastSonnerToasterProps().position).toBe("bottom-right");
+    expect(lastSonnerToasterProps().offset).toEqual({
+      bottom:
+        "calc(1.5rem + max(var(--safe-area-inset-bottom), var(--keyboard-inset)))",
+    });
+  });
+
+  // A phone in landscape is wider than phone width, and its composer fills the
+  // bottom of the screen. A tablet has the height to spare.
+  it.each([
+    ["phone", { width: 844, height: 390 }, "top-center"],
+    ["tablet", { width: 1180, height: 820 }, "bottom-right"],
+  ])("anchors a %s's website in landscape", (_device, screen, position) => {
+    const real = window.matchMedia.bind(window);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      ...real(query),
+      matches: query.includes("pointer: coarse"),
+    }));
+    vi.stubGlobal("screen", screen);
+    setWebApp(true);
+
+    render(<Toaster />);
+
+    expect(lastSonnerToasterProps().position).toBe(position);
+  });
+
   it("anchors top-center below the header in the installed mobile app", () => {
     setMobileApp(true);
 
@@ -189,7 +242,7 @@ describe("<Toaster /> toast placement", () => {
     const props = lastSonnerToasterProps();
     expect(props.position).toBe("top-center");
     const expectedOffset = {
-      top: "calc(var(--safe-area-inset-top) + 2.5rem + 1.5rem)",
+      top: "calc(var(--safe-area-inset-top) + 2.5rem + 1.5rem + var(--visible-top, 0px))",
     };
     expect(props.offset).toEqual(expectedOffset);
     expect(props.mobileOffset).toEqual(expectedOffset);
@@ -266,6 +319,34 @@ describe("<Toaster /> toast placement", () => {
     // invariant 10 only reduces future overlap - it never moves a toaster
     // out from under an already-showing toast.
     expect(lastSonnerToasterProps().position).toBe("bottom-right");
+  });
+
+  it("reconsiders a tile change when the last visible toast closes", async () => {
+    const { rerender } = render(<Toaster />);
+    await primeMeasurement(rerender);
+    stubToasterList.visible = true;
+    await act(async () => {
+      rerender(<Toaster />);
+      await flush();
+    });
+    await act(async () => {
+      registerTile("covers-default", BOTTOM_RIGHT_RECT);
+      await flush();
+    });
+    expect(lastSonnerToasterProps().position).toBe("bottom-right");
+
+    stubToasterList.visible = false;
+    await act(async () => {
+      rerender(<Toaster />);
+      await flush();
+    });
+    stubToasterList.visible = true;
+    await act(async () => {
+      rerender(<Toaster />);
+      await flush();
+    });
+
+    expect(lastSonnerToasterProps().position).not.toBe("bottom-right");
   });
 });
 

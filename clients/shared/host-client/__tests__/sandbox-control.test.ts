@@ -1376,6 +1376,95 @@ describe("destroySandboxViaHttp", () => {
 
 describe("patchSandboxViaHttp", () => {
   it.each([
+    [undefined, "network-error"],
+    [720, "network-error"],
+    [1440, "ok"],
+  ] as const)(
+    "checks program retention against the returned value %s",
+    async (minutes, kind) => {
+      const request = {
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+        keepProgramsMinutes: 1440,
+      };
+      const sent = stubFetch(async () =>
+        jsonResponse(200, {
+          sandbox: { ...SUMMARY, keepProgramsMinutes: minutes },
+        }),
+      );
+      const result = await patchSandboxViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        request,
+      );
+      expect(result.kind).toBe(kind);
+      expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toEqual(request);
+    },
+  );
+
+  it.each([
+    [204, "ok"],
+    [200, "network-error"],
+    [409, "refused"],
+  ] as const)("checks renewal acknowledgement %s", async (status, kind) => {
+    const request = {
+      renewRestingMinutes: 0,
+      displayName: null,
+      idleMinutes: null,
+      destroyAfterRestingMinutes: null,
+    };
+    const sent = stubFetch(async () =>
+      status === 204
+        ? new Response(null, { status })
+        : jsonResponse(status, { code: "sandbox_transition_conflict" }),
+    );
+    expect(
+      (await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request)).kind,
+    ).toBe(kind);
+    expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toEqual(request);
+  });
+  const team = { type: "TEAM", teamId: "acme" } as const;
+  const personal = { type: "PERSONAL" } as const;
+  it.each([
+    [team, {}, "network-error"],
+    [personal, {}, "network-error"],
+    [team, { payerTeamId: "other" }, "network-error"],
+    [team, { id: "sbx_other", payerTeamId: "acme" }, "network-error"],
+    [team, { payerTeamId: "acme" }, "ok"],
+    [personal, { payerTeamId: null }, "ok"],
+    [personal, { payerTeamId: "acme" }, "network-error"],
+  ] as const)(
+    "checks the requested payer %j against the returned row %j",
+    async (accountContext, payer, kind) => {
+      const request = {
+        displayName: null,
+        idleMinutes: null,
+        destroyAfterRestingMinutes: null,
+        accountContext,
+      };
+      const fetchMock = stubFetch(async () =>
+        jsonResponse(200, {
+          sandbox: { ...SUMMARY, state: "suspended", ...payer },
+        }),
+      );
+      const result = await patchSandboxViaHttp(
+        BASE,
+        BEARER,
+        null,
+        "sbx_1",
+        request,
+      );
+      expect(result.kind).toBe(kind);
+      expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual(
+        request,
+      );
+    },
+  );
+
+  it.each([
     [204, "ok"],
     [200, "network-error"],
     [409, "refused"],
@@ -1398,24 +1487,27 @@ describe("patchSandboxViaHttp", () => {
       request,
     );
   });
-  it("PATCHes the sandbox with the request as its body", async () => {
-    const fetchMock = stubFetch(async () => jsonResponse(200, {}));
-    const request = {
-      displayName: null,
-      idleMinutes: 45,
-      destroyAfterRestingMinutes: 0,
-    };
-    expect(
-      await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request),
-    ).toEqual({
-      kind: "ok",
-      settled: true,
-    });
-    const [url, init] = fetchMock.mock.calls[0];
-    expect(String(url)).toBe(`${BASE}/api/sandboxes/sbx_1`);
-    expect(init?.method).toBe("PATCH");
-    expect(JSON.parse(String(init?.body))).toEqual(request);
-  });
+  it.each([{}, { sandbox: { ...SUMMARY, payerTeamId: "other" } }])(
+    "PATCHes settings without requiring a payer confirmation from %j",
+    async (body) => {
+      const fetchMock = stubFetch(async () => jsonResponse(200, body));
+      const request = {
+        displayName: null,
+        idleMinutes: 45,
+        destroyAfterRestingMinutes: 0,
+      };
+      expect(
+        await patchSandboxViaHttp(BASE, BEARER, null, "sbx_1", request),
+      ).toEqual({
+        kind: "ok",
+        settled: true,
+      });
+      const [url, init] = fetchMock.mock.calls[0];
+      expect(String(url)).toBe(`${BASE}/api/sandboxes/sbx_1`);
+      expect(init?.method).toBe("PATCH");
+      expect(JSON.parse(String(init?.body))).toEqual(request);
+    },
+  );
 
   it("refuses an id that is not one plain path segment before any request", async () => {
     const fetchMock = stubFetch(async () => jsonResponse(200, {}));
@@ -1718,6 +1810,42 @@ describe("the other sandbox routes parse or fail the same way", () => {
     });
   });
 
+  it("reads the list when one row has a newer program state and another has a bad period", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, {
+        sandboxes: [
+          { ...SUMMARY, programState: "restoring", keepProgramsMinutes: 1440 },
+          {
+            ...SUMMARY,
+            id: "sbx_2",
+            programState: "pending",
+            keepProgramsMinutes: 719,
+          },
+        ],
+      }),
+    );
+    const result = await listSandboxesViaHttp(BASE, BEARER, null);
+    expect(result.kind).toBe("ok");
+    if (result.kind === "ok") {
+      expect(result.response.sandboxes).toMatchObject([
+        { id: SUMMARY.id, keepProgramsMinutes: 1440, programState: undefined },
+        {
+          id: "sbx_2",
+          keepProgramsMinutes: undefined,
+          programState: "pending",
+        },
+      ]);
+    }
+  });
+
+  it("keeps the catalogue available without an unreadable program maximum", async () => {
+    stubFetch(async () =>
+      jsonResponse(200, { providers: [], keepProgramsMaxMinutes: "unknown" }),
+    );
+    const result = await fetchSandboxCatalogueViaHttp(BASE, BEARER, null, null);
+    expect(result).toEqual({ kind: "ok", catalogue: { providers: [] } });
+  });
+
   it("list: parses rows and defaults the three newer fields", async () => {
     stubFetch(async () =>
       jsonResponse(200, { sandboxes: [OLDER_SUMMARY_BODY] }),
@@ -1865,6 +1993,43 @@ describe("the other sandbox routes parse or fail the same way", () => {
       expect(send).not.toHaveBeenCalled();
     });
   });
+
+  it.each([undefined, 720, 1440])(
+    "checks a created sandbox's program period without replaying Create (%s)",
+    async (minutes) => {
+      const identity = { sandboxId: SUMMARY.id, hostId: SUMMARY.hostId };
+      const sent = stubFetch(async () =>
+        jsonResponse(202, {
+          ...identity,
+          sandbox: { ...SUMMARY, keepProgramsMinutes: minutes },
+        }),
+      );
+      const result = await createSandboxViaHttp(BASE, BEARER, null, {
+        os: "linux",
+        cpus: 2,
+        memoryMb: 4096,
+        diskMb: null,
+        region: null,
+        displayName: "build-box",
+        idleMinutes: null,
+        burst: false,
+        createdByHostId: null,
+        createdByAgentId: null,
+        environmentId: null,
+        destroyAfterRestingMinutes: null,
+        createdByTaskId: null,
+        clientRequestId: "program-retention",
+        keepProgramsMinutes: 1440,
+      });
+      expect(sent).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(String(sent.mock.calls[0][1]?.body))).toMatchObject({
+        keepProgramsMinutes: 1440,
+      });
+      expect(result).toMatchObject({ kind: "ok", accepted: identity });
+      if (result.kind === "ok")
+        expect(result.accepted.sandbox.keepProgramsMinutes).toBe(minutes);
+    },
+  );
 
   it("create: sends the body as JSON and reads a typed shape refusal", async () => {
     const fetchMock = stubFetch(async () =>
@@ -4042,7 +4207,12 @@ describe("the IAP proxy credential", () => {
       jsonResponse(200, { sandboxes: [] }),
     );
 
-    await listSandboxesViaHttp(BASE, BEARER, PROXY_TOKEN);
+    await listSandboxesViaHttp(
+      BASE,
+      BEARER,
+      PROXY_TOKEN,
+      "sandbox-page:user-action",
+    );
 
     const headers = fetchMock.mock.calls[0][1]?.headers as Record<
       string,
@@ -4051,6 +4221,7 @@ describe("the IAP proxy credential", () => {
     expect(headers).toEqual({
       "Proxy-Authorization": `Bearer ${PROXY_TOKEN}`,
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "sandbox-page:user-action",
       Accept: "application/json",
     });
     expect(Object.keys(headers)[0]).toBe("Proxy-Authorization");
@@ -4087,6 +4258,7 @@ describe("the IAP proxy credential", () => {
 
     expect(fetchMock.mock.calls[0][1]?.headers).toEqual({
       Authorization: `Bearer ${BEARER}`,
+      "x-traycer-list-read": "shared-client:user-action",
       Accept: "application/json",
     });
   });

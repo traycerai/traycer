@@ -241,11 +241,9 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", async (importOriginal) => {
 /**
  * `useEpicPinLocalHomeSupported` reads `useHostClient()`, which throws
  * outside a `<HostRuntimeProvider>` - absent everywhere in this file.
- * Defaults to `false` (reset every test): every legacy pin case in this file
- * predates lane 9 item 5 and pins the pre-`@1.1` reading (`local-home`
- * permanently unavailable). The `unverified` carve-out cases flip
- * this to `true` for the duration of one test to exercise the negotiated
- * `@1.1` local-home pin path through the tab strip's two dispatch edges.
+ * Reset to `false` (local-home pinning unavailable) before each test. The
+ * `unverified` cases each set this to `true` to exercise the
+ * negotiated `@1.1` local-home pin path through both tab-strip dispatch edges.
  */
 const pinLocalHomeSupportedTestState = vi.hoisted(
   (): { supported: boolean } => ({ supported: false }),
@@ -478,11 +476,8 @@ function registerEpicHeader(
 /**
  * Same lightweight handle as {@link registerEpicHeader}, with the store's
  * projected state carrying the preserved-orphan pause reason
- * `isPreservedOrphanEpic` reads (`preserved-orphan-epic.ts`). Composed over
- * `buildHeaderEpicHandle` rather than threading a new parameter through it -
- * every other call site in this file wants the plain handle, and the pause
- * reason is a fact about ONE test's fixture, not a fourth argument every
- * caller would have to pass `undefined`/`null` for.
+ * `isPreservedOrphanEpic` reads. Compose over `buildHeaderEpicHandle` so other
+ * fixtures need no pause reason.
  */
 function registerPreservedOrphanEpicHeader(
   tab: EpicTab,
@@ -778,7 +773,7 @@ function buildRouter(initialPath: string) {
   });
   const epicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId",
+    path: "/task/$epicId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -789,7 +784,7 @@ function buildRouter(initialPath: string) {
   });
   const epicTabRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     validateSearch: (
       search: Record<string, unknown>,
     ): { focusedAt: number | undefined } => ({
@@ -858,10 +853,8 @@ interface RevealGeometryShim {
  * NODE to the scroller's own child, because inside a split group the selected
  * node is one HALF of the member - so the shim gives the scroller's child the
  * member box and gives anything nested below it the member's leading half.
- * Handing every ancestor the same rect made the walk unobservable: replacing
- * it with `const member = selected` produced the same numbers in all four
- * cases, and the split group L-146 was written against would have scrolled by
- * the half's overflow and left the other half cut.
+ * Identical ancestor boxes would hide a scroll that reveals only the selected
+ * half and clips the other.
  *
  * `memberBox` is read per measurement so one test can move the selection from
  * a member that fits to one that does not.
@@ -959,7 +952,7 @@ const ACTIVE_TAB_CASES: ReadonlyArray<ActiveTabCase> = [
     pane: "task",
     open: () => {
       seedTwoEpicTabs();
-      return { path: "/epics/e-a/e-a", testId: "tab-epic-e-a" };
+      return { path: "/task/e-a/e-a", testId: "tab-epic-e-a" };
     },
   },
   {
@@ -968,7 +961,7 @@ const ACTIVE_TAB_CASES: ReadonlyArray<ActiveTabCase> = [
     open: () => {
       seedTwoEpicTabs();
       const draftId = useLandingDraftStore.getState().createDraft(null);
-      return { path: "/epics/e-a/e-a", testId: `tab-draft-${draftId}` };
+      return { path: "/task/e-a/e-a", testId: `tab-draft-${draftId}` };
     },
   },
   {
@@ -1011,14 +1004,14 @@ const ACTIVE_SPLIT_CASES: ReadonlyArray<ActiveSplitCase> = [
     pane: "task",
     left: { kind: "tab", ref: { kind: "epic", id: EPIC_A.id } },
     right: { kind: "tab", ref: { kind: "epic", id: EPIC_B.id } },
-    path: "/epics/e-a/e-a",
+    path: "/task/e-a/e-a",
   },
   {
     pair: "a task and an empty slot",
     pane: "task",
     left: { kind: "tab", ref: { kind: "epic", id: EPIC_A.id } },
     right: { kind: "empty" },
-    path: "/epics/e-a/e-a",
+    path: "/task/e-a/e-a",
   },
   {
     pair: "History and a task",
@@ -1091,7 +1084,7 @@ describe("<TabStrip />", () => {
   it("renders one tab per open epic", async () => {
     openEpicFixture(EPIC_A);
     openEpicFixture(EPIC_B);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     expect(await screen.findByTestId("tab-epic-e-a")).toBeDefined();
@@ -1273,12 +1266,8 @@ describe("<TabStrip />", () => {
   /**
    * The strip may not cut the layout editor's own tab in half (L-87, L-138).
    *
-   * The scroller is `overflow-x-auto` and nothing reveals a newly opened tab,
-   * so with enough tabs open the editor's tab was appended past the right edge
-   * and clipped there - which is the single cause of all three things the
-   * owner's third live pass reported as a broken tab: a label cut to "Sample",
-   * an amber outline covering only the left and the top (the right cap of the
-   * silhouette was past the edge), and a mark ending on a razor edge.
+   * With `overflow-x-auto`, a crowded strip can clip the editor tab beyond
+   * the right edge unless the strip scrolls to reveal the selected member.
    *
    * jsdom has no layout, so the two boxes and the scroll position are shimmed.
    * What is NOT shimmed is the decision: the component reads those boxes and
@@ -1355,11 +1344,8 @@ describe("<TabStrip />", () => {
   /**
    * The reveal is the SELECTION's, not the editing indicator's (L-146).
    *
-   * The L-138 version above keyed on the session tab's own marker, so an
-   * ORDINARY tab activated behind the strip's right edge stayed there - worst
-   * for the keyboard paths, where there is no pointer to say where the tab
-   * went and the only evidence of the switch is the tab that should have
-   * appeared.
+   * Keyboard activation gives no pointer cue when the selected tab is
+   * offscreen. Reveal ordinary tabs too.
    */
   it("reveals an ordinary tab when it becomes the active one", async () => {
     const { beta } = seedTwoEpicTabs();
@@ -1368,7 +1354,7 @@ describe("<TabStrip />", () => {
     let selected: RevealBox = { left: 0, right: 180 };
     const geometry = installRevealGeometry(() => selected);
     try {
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
       await screen.findByTestId("tab-epic-e-b");
       expect(geometry.scrolled()).toBe(0);
@@ -1396,7 +1382,7 @@ describe("<TabStrip />", () => {
     let selected: RevealBox = { left: 0, right: 180 };
     const geometry = installRevealGeometry(() => selected);
     try {
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
       await screen.findByTestId("tab-epic-e-b");
 
@@ -1552,7 +1538,7 @@ describe("<TabStrip />", () => {
         ownTaskLabel("Ant", "#12ab34"),
       ]);
     }
-    render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
+    render(<RouterProvider router={buildRouter("/task/e-a/e-a")} />);
     const active = await screen.findByTestId("tab-epic-e-a");
     const inactive = screen.getByTestId("tab-epic-e-b");
 
@@ -1574,7 +1560,7 @@ describe("<TabStrip />", () => {
       ownTaskLabel("Bee", "#ff0000"),
       ownTaskLabel("Ant", "#12ab34"),
     ]);
-    render(<RouterProvider router={buildRouter("/epics/e-a/e-a")} />);
+    render(<RouterProvider router={buildRouter("/task/e-a/e-a")} />);
     const focused = await screen.findByTestId("tab-epic-e-a");
 
     expect(
@@ -1587,7 +1573,7 @@ describe("<TabStrip />", () => {
   describe("the task tray join (top strip)", () => {
     it("joins the active tab's chrome box to the tray, and draws no chrome box at all on the inactive one", async () => {
       seedTwoEpicTabs();
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       const activeTab = await screen.findByTestId("tab-epic-e-a");
@@ -1650,7 +1636,7 @@ describe("<TabStrip />", () => {
     it("joins the active draft tab and the bridge to the surface pane, and to the canvas pane while its terminal panel renders full", async () => {
       seedTwoEpicTabs();
       const draftId = useLandingDraftStore.getState().createDraft(null);
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       const testId = `tab-draft-${draftId}`;
@@ -1709,7 +1695,7 @@ describe("<TabStrip />", () => {
 
     it("keeps the active tab joined while another tab is dragged", async () => {
       const { beta } = seedTwoEpicTabs();
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       const activeTab = await screen.findByTestId("tab-epic-e-a");
@@ -1768,7 +1754,7 @@ describe("<TabStrip />", () => {
 
     it("joins an active tab that has its own color, and draws the join outline in that color", async () => {
       const { alpha } = seedTwoEpicTabs();
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       const { container } = render(<RouterProvider router={router} />);
 
       const activeTab = await screen.findByTestId("tab-epic-e-a");
@@ -1862,7 +1848,7 @@ describe("<TabStrip />", () => {
   it("shows the pair highlight on the approach half during a merge", async () => {
     openEpicFixture(EPIC_A);
     openEpicFixture(EPIC_B);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
     await screen.findByTestId("tab-epic-e-a");
 
@@ -1906,7 +1892,7 @@ describe("<TabStrip />", () => {
   it("shows insertion feedback across the full hovered top tab", async () => {
     openEpicFixture(EPIC_A);
     openEpicFixture(EPIC_B);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
     await screen.findByTestId("tab-epic-e-a");
 
@@ -1941,7 +1927,7 @@ describe("<TabStrip />", () => {
   it("mirrors the merge highlight when approached from the right", async () => {
     openEpicFixture(EPIC_A);
     openEpicFixture(EPIC_B);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
     await screen.findByTestId("tab-epic-e-a");
 
@@ -1985,7 +1971,7 @@ describe("<TabStrip />", () => {
       epicFixture(index),
     );
     for (const epic of epics) openEpicFixture(epic);
-    const router = buildRouter(`/epics/${epics[0].id}/${epics[0].id}`);
+    const router = buildRouter(`/task/${epics[0].id}/${epics[0].id}`);
     render(<RouterProvider router={router} />);
 
     expect(await screen.findByTestId(`tab-epic-${epics[5].id}`)).toBeDefined();
@@ -2004,7 +1990,7 @@ describe("<TabStrip />", () => {
     const pendingPartner = getHeaderTabs().find(
       (tab) => tab.id === PARTNER_TAB_ID,
     );
-    const router = buildRouter(`/epics/${PHASE_ID}/${PHASE_TAB_ID}`);
+    const router = buildRouter(`/task/${PHASE_ID}/${PHASE_TAB_ID}`);
     render(<RouterProvider router={router} />);
 
     const closeButton = await screen.findByTestId(
@@ -2036,7 +2022,7 @@ describe("<TabStrip />", () => {
 
   it("caps header tab frames while preserving the shrink floor", async () => {
     openEpicFixture(EPIC_A);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     const tab = await screen.findByTestId("tab-epic-e-a");
@@ -2064,7 +2050,7 @@ describe("<TabStrip />", () => {
       kind: "ref",
       ref: { kind: "epic", id: EPIC_B.id },
     });
-    const router = buildRouter("/epics/e-b/e-b");
+    const router = buildRouter("/task/e-b/e-b");
     render(<RouterProvider router={router} />);
 
     const inactiveTab = await screen.findByTestId("tab-epic-e-a");
@@ -2095,9 +2081,8 @@ describe("<TabStrip />", () => {
 
   it("separates a split group from the next strip item like any other tab", async () => {
     // A split group is one strip item, so the separator rule ("hairline unless
-    // this item or the next one is active") has to apply to it too. It didn't:
-    // the rule was restated inside the plain-tab branch only, so a group drew
-    // no trailing hairline and the group-to-tab boundary read as a blank gap.
+    // this item or the next one is active") applies between this group and
+    // the plain tab after it. Adjacent split groups always keep the line.
     const tabD = epicFixture(4);
     const tabE = epicFixture(5);
     for (const epic of [EPIC_A, EPIC_B, EPIC_C, tabD, tabE]) {
@@ -2131,7 +2116,7 @@ describe("<TabStrip />", () => {
       stripOrder: [refA, refB, refC, refD, refE],
       systemTabs: { history: null, settings: null },
     });
-    const router = buildRouter(`/epics/${tabE.id}/${tabE.id}`);
+    const router = buildRouter(`/task/${tabE.id}/${tabE.id}`);
     render(<RouterProvider router={router} />);
 
     const group = await screen.findByTestId("split-tab-group-split-a");
@@ -2188,7 +2173,7 @@ describe("<TabStrip />", () => {
       stripOrder: [refA, refB, refC, refD],
       systemTabs: { history: null, settings: null },
     });
-    const router = buildRouter(`/epics/${EPIC_A.id}/${EPIC_A.id}`);
+    const router = buildRouter(`/task/${EPIC_A.id}/${EPIC_A.id}`);
     render(<RouterProvider router={router} />);
 
     const firstGroup = await screen.findByTestId("split-tab-group-split-a");
@@ -2204,7 +2189,7 @@ describe("<TabStrip />", () => {
 
   it("keeps split arrangement commands flat in the main tab context menu", async () => {
     seedSplitHeaderTabs();
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2219,7 +2204,7 @@ describe("<TabStrip />", () => {
 
   it("shows leading quick split actions without shrinking the merged titles", async () => {
     seedSplitHeaderTabs();
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     // Purely cosmetic geometry (frame width, member padding) is not asserted
@@ -2313,7 +2298,7 @@ describe("<TabStrip />", () => {
   it("keeps the new-tab button after the tabs while preserving overflow", async () => {
     openEpicFixture(EPIC_A);
     openEpicFixture(EPIC_B);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
     await screen.findByTestId("tab-epic-e-a");
 
@@ -2342,7 +2327,7 @@ describe("<TabStrip />", () => {
 
   it("opens a new task from the trailing button, a draft marked as one", async () => {
     openEpicFixture(EPIC_A);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.click(await screen.findByTestId("tab-new"));
@@ -2361,7 +2346,7 @@ describe("<TabStrip />", () => {
     (window as { runnerHost?: unknown }).runnerHost = {};
     try {
       openEpicFixture(EPIC_A);
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       const newTaskButton = await screen.findByRole("button", {
@@ -2382,7 +2367,7 @@ describe("<TabStrip />", () => {
   it("hides the reserved New task shortcut in a browser tab and shows it once rebound to a free chord", async () => {
     try {
       openEpicFixture(EPIC_A);
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       const newTaskButton = await screen.findByRole("button", {
@@ -2405,11 +2390,9 @@ describe("<TabStrip />", () => {
   /**
    * Route activation, against the STRIP's reveal (L-146).
    *
-   * The item's own `scrollIntoView` callback ref is gone: it had no drag gate,
-   * it revealed one half of a split group rather than the strip member, and it
-   * scrolled every scrollable ancestor. This is the case it covered that the
-   * cases above do not - a real router navigation rather than a store write -
-   * kept, and now asserted on the amount the strip scrolls its own scroller.
+   * Use real navigation to check that the strip scrolls its own scroller. An
+   * item-level `scrollIntoView` can bypass the drag gate, reveal half a group
+   * and scroll ancestors.
    */
   it("scrolls the active header tab into view after any route activation", async () => {
     openEpicFixture(EPIC_A);
@@ -2421,14 +2404,14 @@ describe("<TabStrip />", () => {
     let selected: RevealBox = { left: 0, right: 180 };
     const geometry = installRevealGeometry(() => selected);
     try {
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
       await screen.findByTestId("tab-epic-e-a");
       expect(geometry.scrolled()).toBe(0);
 
       selected = { left: 300, right: 500 };
       await router.navigate({
-        to: "/epics/$epicId/$tabId",
+        to: "/task/$epicId/$tabId",
         params: { epicId: "e-c", tabId: "e-c" },
         search: {
           focusedAt: undefined,
@@ -2454,7 +2437,7 @@ describe("<TabStrip />", () => {
 
   it("scopes the epic title hover card trigger to the title text", async () => {
     openEpicFixture(EPIC_A);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     const tab = await screen.findByTestId("tab-epic-e-a");
@@ -2478,7 +2461,7 @@ describe("<TabStrip />", () => {
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
     useEpicCanvasStore.getState().markEpicTitlePending(EPIC_A.id, EPIC_A.name);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     expect(
@@ -2516,7 +2499,7 @@ describe("<TabStrip />", () => {
       message: "Terminal failed",
       detail: null,
     });
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     const indicator = await screen.findByTestId(
@@ -2533,7 +2516,7 @@ describe("<TabStrip />", () => {
   it("shows a task activity spinner while any chat is active in the epic", async () => {
     openEpicFixture(EPIC_A);
     registerActiveEpicHeader(EPIC_A, "owner", ["chat-active"]);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     expect(
@@ -2566,7 +2549,7 @@ describe("<TabStrip />", () => {
         },
       ],
     });
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     const backgroundIcon = await screen.findByTestId(
@@ -2611,7 +2594,7 @@ describe("<TabStrip />", () => {
       turnInProgress: true,
       backgroundItems: [],
     });
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     expect(
@@ -2625,7 +2608,7 @@ describe("<TabStrip />", () => {
   it("ignores stale active awareness for a deleted chat", async () => {
     openEpicFixture(EPIC_A);
     registerStaleActiveEpicHeader(EPIC_A, "owner", ["chat-deleted"]);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     expect(await screen.findByTestId(`tab-epic-${EPIC_A.id}`)).toBeDefined();
@@ -2649,7 +2632,7 @@ describe("<TabStrip />", () => {
     handle.store.setState({
       pendingInterviews: [{ blockId: "question-1", requestedAt: 1 }],
     });
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     expect(
@@ -2684,7 +2667,7 @@ describe("<TabStrip />", () => {
         },
       ],
     });
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     expect(
@@ -2698,7 +2681,7 @@ describe("<TabStrip />", () => {
   it("hides the header epic edit-title menu item when the task grants no role", async () => {
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2710,7 +2693,7 @@ describe("<TabStrip />", () => {
     openEpicFixture(EPIC_A);
     // A stored viewer seat is retired and decodes to no role at all.
     registerEpicHeader(EPIC_A, null);
-    const viewerRouter = buildRouter("/epics/e-a/e-a");
+    const viewerRouter = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={viewerRouter} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2727,7 +2710,7 @@ describe("<TabStrip />", () => {
     });
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2768,7 +2751,7 @@ describe("<TabStrip />", () => {
     });
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2783,7 +2766,7 @@ describe("<TabStrip />", () => {
     // (wired through `onTaskPinMenuOpen`) is supposed to re-ask for it.
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2806,7 +2789,7 @@ describe("<TabStrip />", () => {
     });
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2826,7 +2809,7 @@ describe("<TabStrip />", () => {
     });
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2848,7 +2831,7 @@ describe("<TabStrip />", () => {
     });
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2863,7 +2846,7 @@ describe("<TabStrip />", () => {
     // what a retry would return.
     openEpicFixture(EPIC_A);
     registerPreservedOrphanEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2873,11 +2856,9 @@ describe("<TabStrip />", () => {
   });
 
   it("refuses the cloud-only pin action on a local-home epic tab", async () => {
-    // `home: "local"` reaches the tab strip through
-    // `epic.getTaskContexts@1.2`'s `localHomedTaskIds`. Before that key
-    // existed the strip saw only `pinned: false`, which is indistinguishable
-    // from "in the cloud and not pinned" - so the item rendered enabled, fired
-    // the cloud mutation, and the toast claimed the epic had been pinned.
+    // The strip can learn local ownership from epic.getTaskContexts
+    // (localHomedTaskIds) or a live session. An unpinned cloud epic also
+    // has `pinned: false`, so that flag alone cannot gate the mutation.
     pinTestState.pinnedByEpicId.set(EPIC_A.id, {
       pinned: false,
       home: "local",
@@ -2886,7 +2867,7 @@ describe("<TabStrip />", () => {
     });
     openEpicFixture(EPIC_A);
     registerEpicHeader(EPIC_A, "owner");
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(<RouterProvider router={router} />);
 
     fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2909,7 +2890,7 @@ describe("<TabStrip />", () => {
   });
 
   /**
-   * `06641bf75` - the `unverified` local-home carve-out's tab-strip half.
+   * The `unverified` local-home exception in the tab strip.
    * The desktop-History/mobile-tray half
    * is `use-epic-set-pinned-mutation.test.tsx`'s "refuses at dispatch"
    * case; this pins the tab strip's own two entry points into the SAME
@@ -2935,7 +2916,7 @@ describe("<TabStrip />", () => {
       });
       openEpicFixture(EPIC_A);
       registerEpicHeader(EPIC_A, "owner");
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -2985,7 +2966,7 @@ describe("<TabStrip />", () => {
       });
       openEpicFixture(EPIC_A);
       registerEpicHeader(EPIC_A, "owner");
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -3018,7 +2999,7 @@ describe("<TabStrip />", () => {
         "epic.setPinned": { major: 1, minor: 1 },
       });
       openEpicFixture(EPIC_A);
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
       await screen.findByTestId("tab-epic-e-a");
       const dispatch = stripTabInputs.get(EPIC_A.id)?.onSetTaskPinned;
@@ -3067,7 +3048,7 @@ describe("<TabStrip />", () => {
       });
       openEpicFixture(EPIC_A);
       registerEpicHeader(EPIC_A, "owner");
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -3088,7 +3069,7 @@ describe("<TabStrip />", () => {
       });
       openEpicFixture(EPIC_A);
       registerEpicHeader(EPIC_A, "owner");
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -3114,7 +3095,7 @@ describe("<TabStrip />", () => {
       });
       openEpicFixture(EPIC_A);
       registerEpicHeader(EPIC_A, "owner");
-      const router = buildRouter("/epics/e-a/e-a");
+      const router = buildRouter("/task/e-a/e-a");
       render(<RouterProvider router={router} />);
 
       fireEvent.contextMenu(await screen.findByTestId("tab-epic-e-a"));
@@ -3154,7 +3135,7 @@ describe("<TabStrip />", () => {
   it("delays leader digit badges on header tabs", async () => {
     openEpicFixture(EPIC_A);
     openEpicFixture(EPIC_B);
-    const router = buildRouter("/epics/e-a/e-a");
+    const router = buildRouter("/task/e-a/e-a");
     render(
       <KeybindingProvider router={router}>
         <RouterProvider router={router} />
@@ -3188,7 +3169,7 @@ describe("<TabStrip />", () => {
   it("does not re-render a tab that a route change leaves alone", async () => {
     // The last tab is neither end of the switch, nor a neighbour of one.
     [1, 2, 3, 4].forEach((index) => openEpicFixture(epicFixture(index)));
-    const router = buildRouter("/epics/e-1/e-1");
+    const router = buildRouter("/task/e-1/e-1");
     // The router emits `onResolved` from a layout effect, which `act` runs as
     // it closes: so `act` awaits the load, and the event is awaited after it.
     const nextResolved = (): Promise<void> =>
@@ -3214,7 +3195,7 @@ describe("<TabStrip />", () => {
     await act(() => router.load());
     await switched;
 
-    expect(router.state.location.pathname).toBe("/epics/e-2/e-2");
+    expect(router.state.location.pathname).toBe("/task/e-2/e-2");
     expect(stripTabRenders).toContain("e-2");
     expect(stripTabRenders).not.toContain("e-4");
   });
@@ -3258,7 +3239,7 @@ describe("<TabStrip />", () => {
 
     async function renderAnsweredStrip(): Promise<void> {
       [1, 2, 3, 4].forEach((index) => openEpicFixture(epicFixture(index)));
-      const router = buildRouter("/epics/e-1/e-1");
+      const router = buildRouter("/task/e-1/e-1");
       render(<RouterProvider router={router} />);
       await act(() => router.load());
       await settle();
@@ -3337,7 +3318,7 @@ describe("<TabStrip />", () => {
         .openTabOrder.map((id) => ({ kind: "epic", id })),
     }));
     const before = canvasTabIds(epicTabId);
-    const router = buildRouter(`/epics/epic-current/${epicTabId}`);
+    const router = buildRouter(`/task/epic-current/${epicTabId}`);
 
     render(
       <KeybindingProvider router={router}>
@@ -3371,7 +3352,7 @@ describe("<TabStrip />", () => {
         .openTabOrder.map((id) => ({ kind: "epic", id })),
     }));
     const before = canvasTabIds(epicTabId);
-    const router = buildRouter(`/epics/epic-current/${epicTabId}`);
+    const router = buildRouter(`/task/epic-current/${epicTabId}`);
 
     render(
       <KeybindingProvider router={router}>
@@ -3393,10 +3374,9 @@ describe("<TabStrip />", () => {
     });
     await flushNav();
 
-    // Cmd-T now opens a blank tab in the active group (`tab.new`); `epic.new`
-    // moved to Cmd-N. So Cmd-T no longer spawns a landing draft, and the
-    // following Cmd-W closes that blank - leaving the previous epic canvas tab
-    // and its real tabs untouched.
+    // Cmd-T opens a blank tab in the active group (`tab.new`), while Cmd-N
+    // invokes `epic.new`; the following Cmd-W closes that blank, leaving the
+    // previous epic canvas tab and its real tabs untouched.
     expect(useLandingDraftStore.getState().drafts).toHaveLength(0);
     expect(screen.queryByTestId(`tab-epic-${epicTabId}`)).not.toBeNull();
     expect(canvasTabIds(epicTabId)).toEqual(before);
@@ -3406,7 +3386,7 @@ describe("<TabStrip />", () => {
     Array.from({ length: 11 }, (_, index) => epicFixture(index + 1)).forEach(
       (fixture) => openEpicFixture(fixture),
     );
-    const router = buildRouter("/epics/e-1/e-1");
+    const router = buildRouter("/task/e-1/e-1");
     render(
       <KeybindingProvider router={router}>
         <RouterProvider router={router} />
@@ -3463,9 +3443,9 @@ describe("<TabStrip />", () => {
     useTabsStore.getState().openSystemTab({
       kind: "settings",
       name: "Settings",
-      lastPath: "/epics/e-a/tab-a",
+      lastPath: "/task/e-a/tab-a",
     });
-    const router = buildRouter("/epics/e-a/tab-a");
+    const router = buildRouter("/task/e-a/tab-a");
     render(<RouterProvider router={router} />);
     await screen.findByTestId("tab-settings-settings");
 
@@ -3486,7 +3466,7 @@ describe("<TabStrip />", () => {
     });
     const draftId = useLandingDraftStore.getState().createDraft(null);
 
-    const router = buildRouter(`/epics/epic-current/${epicTabId}`);
+    const router = buildRouter(`/task/epic-current/${epicTabId}`);
     render(<RouterProvider router={router} />);
     await screen.findByTestId(`tab-epic-${epicTabId}`);
 
@@ -3495,7 +3475,7 @@ describe("<TabStrip />", () => {
     expect(router.state.location.pathname).toBe("/epics");
 
     await router.navigate({
-      to: "/epics/$epicId/$tabId",
+      to: "/task/$epicId/$tabId",
       params: { epicId: "epic-current", tabId: epicTabId },
       search: {
         focusedAt: undefined,
@@ -3523,7 +3503,7 @@ describe("<TabStrip />", () => {
     useTabsStore.setState({
       activeItemId: `tab:epic:${secondTabId}`,
     });
-    const router = buildRouter(`/epics/epic-shared/${secondTabId}`);
+    const router = buildRouter(`/task/epic-shared/${secondTabId}`);
     render(<RouterProvider router={router} />);
 
     const first = await screen.findByTestId(`tab-epic-${firstTabId}`);
@@ -3545,7 +3525,7 @@ describe("<TabStrip />", () => {
     if (secondTabId === null || thirdTabId === null) {
       throw new Error("Expected duplicate tabs");
     }
-    const router = buildRouter(`/epics/epic-shared/${thirdTabId}`);
+    const router = buildRouter(`/task/epic-shared/${thirdTabId}`);
     render(<RouterProvider router={router} />);
     await screen.findByTestId(`tab-epic-${thirdTabId}`);
 
@@ -3610,7 +3590,7 @@ describe("<TabStrip />", () => {
       ],
     });
 
-    const router = buildRouter(`/epics/epic-shared/${firstTabId}`);
+    const router = buildRouter(`/task/epic-shared/${firstTabId}`);
     render(<RouterProvider router={router} />);
 
     expect(await screen.findByTestId(`tab-epic-${firstTabId}`)).toBeDefined();

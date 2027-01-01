@@ -169,7 +169,6 @@ it("cleared by Main's clear fence: settled quietly, with no restoration notice a
   await main.flush();
   const { act } = await import("@testing-library/react");
   await mountHandoffDriver(renderer, showing(address));
-  // The person clears their data after the send took the draft.
   await main.service.clear({ requestId: "clear-after-take" });
   await main.flush();
 
@@ -209,7 +208,6 @@ it("held while the send ledger is unreadable: stays pending and unstated, then r
 
   const held = renderer.session.handle.store.getState();
   expect(held.failedSendRestoration).toMatchObject({ clientActionId });
-  // Only the rejection itself is reported: nothing says it was restored.
   expect(held.errorNotices.map(({ code }) => code)).toEqual([
     "WORKTREE_CREATE_FAILED",
   ]);

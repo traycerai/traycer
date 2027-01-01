@@ -217,6 +217,19 @@ describe("the Detailed view eye", () => {
 
     // paneBox.right (360) - rail.left (330) + 6 = 36px
     expect(wrapper.style.right).toBe("36px");
+    expect(pane.style.getPropertyValue("--courier-eye-bottom")).toBe("");
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "beside" });
+    });
+    expect(pane.style.getPropertyValue("--courier-eye-bottom")).toBe("30px");
+    act(() => {
+      useLayoutStore
+        .getState()
+        .setRegionValues("messageButtons", { position: "below" });
+    });
+    expect(pane.style.getPropertyValue("--courier-eye-bottom")).toBe("");
   });
 
   it("moves left of the minimap rail when minimapSide flips from left to right with no resize", () => {

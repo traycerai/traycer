@@ -2,9 +2,7 @@
  * The landing surface's own behaviour, rendered live over a recording
  * composer: the mount key a bound draft rotates through, where focus goes when
  * the surface or a modal over it comes and goes, and the wallpaper layer's
- * lifetime. The page that used to wrap it was removed with the start page, so
- * these run on the surface itself, bound to the active draft as the tab host
- * binds it.
+ * lifetime.
  */
 import {
   surfaceMocks,
@@ -36,7 +34,7 @@ import { registerComposerFocus } from "@/lib/composer/composer-focus-registry";
 import { resetTerminalFocusRegistryForTests } from "@/lib/terminals/terminal-focus-registry";
 import { PrimaryFocusCoordinatorProvider } from "@/lib/focus/primary-focus-coordinator-provider";
 import { resetPrimaryFocusCoordinatorForTests } from "@/lib/focus/primary-focus-coordinator";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { useLandingPanelStore } from "@/stores/home/landing-panel-store";
 import { useTabsStore } from "@/stores/tabs/store";
 import { LandingTerminalHost } from "@/components/home/terminal-panel/landing-terminal-host";
@@ -127,6 +125,8 @@ afterEach(() => {
   useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useWorkspaceFoldersStore.setState({ byHost: {} });
   setMobileApp(false);
+  setWebApp(false);
+  vi.unstubAllGlobals();
   useAuthStore.setState({
     status: "signed-out",
     profile: null,
@@ -194,7 +194,6 @@ describe("the surface's composer, as the draft is bound and unbound", () => {
     expect(nullKeys).toHaveLength(1);
     expect(nullKeys[0]).not.toBe(pendingKey);
 
-    // One remount for the rotation (not zero, not two).
     expect(mounts().length - mountsBeforeClear).toBe(1);
 
     // Flush passive effects: still no late second remint.
@@ -260,6 +259,23 @@ describe("the surface's composer, as the draft is bound and unbound", () => {
     expect(lateNullKeys).toHaveLength(1);
   });
 });
+
+/** The installed app, or the website as a phone's browser shows it. */
+const TOUCH_SHELLS = ["mobile app", "website on a touch screen"] as const;
+
+function useShell(shell: (typeof TOUCH_SHELLS)[number]): void {
+  if (shell === "mobile app") {
+    setMobileApp(true);
+    return;
+  }
+  setWebApp(true);
+  const real = window.matchMedia.bind(window);
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query === "(pointer: coarse)"
+      ? { ...real(query), matches: true }
+      : real(query),
+  );
+}
 
 describe("where focus goes as the surface comes and goes", () => {
   function seedFocusedLandingTerminal(maximized: boolean): void {
@@ -370,22 +386,25 @@ describe("where focus goes as the surface comes and goes", () => {
     inactiveComposer.remove();
   });
 
-  // The installed mobile app's rule: only a gesture may raise the software
-  // keyboard. The surface reaches both endpoints through their focus
+  // The rule of the installed mobile app and of a phone's browser: only a
+  // gesture may raise the software keyboard. The surface reaches both endpoints through their focus
   // registries, so neither endpoint's own guard is on this path: the guard has
   // to be here, and these cases are what hold it.
-  it("takes no focus on the mobile app when the landing surface becomes focused", async () => {
-    setMobileApp(true);
-    useLandingDraftStore.getState().createDraftWithId("draft-a", null);
-    useLandingDraftStore.getState().setActiveDraft("draft-a");
-    renderLandingFocusHarness(noPaneFocusIntent);
+  it.each(TOUCH_SHELLS)(
+    "takes no focus on the %s when the landing surface becomes focused",
+    async (shell) => {
+      useShell(shell);
+      useLandingDraftStore.getState().createDraftWithId("draft-a", null);
+      useLandingDraftStore.getState().setActiveDraft("draft-a");
+      renderLandingFocusHarness(noPaneFocusIntent);
 
-    // The composer IS registered and active: without that this would pass on a
-    // surface that simply had no endpoint to focus.
-    const submit = await screen.findByTestId("landing-submit");
-    expect(document.activeElement).not.toBe(submit);
-    expect(document.body.contains(submit)).toBe(true);
-  });
+      // The composer IS registered and active: without that this would pass on a
+      // surface that simply had no endpoint to focus.
+      const submit = await screen.findByTestId("landing-submit");
+      expect(document.activeElement).not.toBe(submit);
+      expect(document.body.contains(submit)).toBe(true);
+    },
+  );
 
   it("leaves a maximized landing terminal unfocused on the mobile app", async () => {
     setMobileApp(true);
@@ -518,23 +537,26 @@ describe("where focus goes as the surface comes and goes", () => {
     );
   });
 
-  it("places no focus on the mobile app when a surface that mounted under a trigger-less dialog sees it close", async () => {
-    setMobileApp(true);
-    const { show } = renderLandingScene({
-      surface: false,
-      terminalHost: false,
-      dialogOpen: true,
-    });
-    await screen.findByRole("dialog", { name: "Trigger-less dialog" });
-    const scene = { surface: true, terminalHost: false, dialogOpen: true };
-    show(scene);
-    await screen.findByTestId("landing-submit");
+  it.each(TOUCH_SHELLS)(
+    "places no focus on the %s when a surface that mounted under a trigger-less dialog sees it close",
+    async (shell) => {
+      useShell(shell);
+      const { show } = renderLandingScene({
+        surface: false,
+        terminalHost: false,
+        dialogOpen: true,
+      });
+      await screen.findByRole("dialog", { name: "Trigger-less dialog" });
+      const scene = { surface: true, terminalHost: false, dialogOpen: true };
+      show(scene);
+      await screen.findByTestId("landing-submit");
 
-    await closeDialogOver(show, scene);
+      await closeDialogOver(show, scene);
 
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(document.activeElement).toBe(document.body);
-  });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(document.activeElement).toBe(document.body);
+    },
+  );
 });
 
 describe("the wallpaper layer", () => {

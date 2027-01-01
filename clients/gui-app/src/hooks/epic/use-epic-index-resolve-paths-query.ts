@@ -59,7 +59,6 @@ function pathsFitOneAsk(paths: readonly string[]): boolean {
   return paths.length > 0 && paths.length <= EPIC_INDEX_MAX_PATHS_PER_REQUEST;
 }
 
-/** An ask is on its way, or waits for the index to be confirmed. */
 function answerMayCome(
   query: { readonly isFetching: boolean; readonly isError: boolean },
   confirmation: string | null,
@@ -67,7 +66,6 @@ function answerMayCome(
   return query.isFetching || (confirmation === null && !query.isError);
 }
 
-/** One result page's logical paths, scoped to the task's confirmed index. */
 export function useEpicIndexResolvePaths({
   session,
   displaySession,

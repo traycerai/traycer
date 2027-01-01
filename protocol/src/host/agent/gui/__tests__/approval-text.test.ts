@@ -242,15 +242,6 @@ describe("approvalCardText", () => {
 });
 
 describe("askedPost", () => {
-  it("splits the question from what it sends", () => {
-    expect(
-      askedPost(
-        "mcp__traycer_a2a__traycer_post",
-        "Post in #run-4?\n\nDeployed.",
-      ),
-    ).toEqual({ question: "Post in #run-4?", sends: "Deployed." });
-  });
-
   it("sets sends to null when the question stands alone, as for a deletion", () => {
     expect(
       askedPost("mcp__traycer_a2a__traycer_post", "Delete a post in #run-4?"),

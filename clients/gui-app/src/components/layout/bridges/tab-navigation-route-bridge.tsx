@@ -5,9 +5,16 @@ import {
   routersWithoutAuthAdmission,
   runWhenRouterSettled,
 } from "@/lib/router-settled";
+import { isWebApp } from "@/lib/mobile-app";
+import { readDraftIdFromPath } from "@/lib/routes";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
+import {
+  isOpenLandingDraft,
+  subscribeDraftEndedElsewhere,
+  useLandingDraftStore,
+} from "@/stores/home/landing-draft-store";
 import {
   consumeDesktopRestoredRoute,
   desktopLandingRoutePending,
@@ -30,11 +37,8 @@ export interface TabNavigationHistoryEvent {
   readonly location: {
     readonly pathname: string;
     readonly state: unknown;
-    // `HistoryLocation.search` is the raw query string, never a parsed
-    // object. Declaring the wider union invited a lossy re-serializer that
-    // dropped every non-string param (`focusedAt` and friends), while the
-    // hydration writer below persisted `searchStr` intact - so the stored
-    // route depended on which writer ran last.
+    // Persist the raw query like the hydration writer. Rebuilding it from
+    // string values alone loses numeric parameters such as `focusedAt`.
     readonly search: string;
   };
   readonly action: {
@@ -54,7 +58,7 @@ export interface TabNavigationHistoryEvent {
  * there - the desktop's "Settings…" command is the only one a user can make -
  * is therefore never observed, and the restored-route replay below
  * used to overwrite it: measured, an explicit `/settings/host` replaced by
- * `/epics/<id>/<tab>` on every warm launch, so the command appeared to do
+ * `/task/<id>/<tab>` on every warm launch, so the command appeared to do
  * nothing.
  *
  * The fix is NOT earlier mounting. That navigation DECLARES itself in history
@@ -92,6 +96,22 @@ export function TabNavigationRouteBridge(): null {
       tabNavigationController.synchronizeInitialLocation();
   }, [pendingDraftRoute, router]);
 
+  // Another browser tab ended the draft this address names. The strip has moved
+  // to its next tab by then, and nothing here navigated.
+  useEffect(() => {
+    if (!isWebApp()) return;
+    return subscribeDraftEndedElsewhere(() => {
+      const draftId = readDraftIdFromPath(router.state.location.pathname);
+      const isOpen = useLandingDraftStore
+        .getState()
+        .drafts.some(
+          (draft) => draft.id === draftId && isOpenLandingDraft(draft),
+        );
+      if (draftId !== null && !isOpen)
+        tabNavigationController.synchronizeInitialLocation();
+    });
+  }, [router]);
+
   useEffect(() => {
     hydrationReadyRef.current = hydrationReady;
   }, [hydrationReady]);
@@ -125,13 +145,9 @@ export function TabNavigationRouteBridge(): null {
       if (countsAsStartupNavigation(input, rewroteInPlace)) {
         noteDesktopStartupNavigation();
       }
-      // ONLY a DECLARED escape-hatch navigation counts as user intent here.
-      // This used to latch on any pre-hydration commit, which was safe only
-      // while this bridge mounted too late to see startup traffic: a cold
-      // launch REPLACES to `/` on its own, because every protected route runs
-      // `requireSignedIn` while stored tokens are still validating. Latching on
-      // that would veto the restore below and strand the window on the landing
-      // page instead of the tab it was showing at shutdown.
+      // Only latch explicit startup intent. Treating requireSignedIn's
+      // redirect to `/` during token validation as a user command would
+      // veto tab restoration.
       if (
         !hydrationReadyRef.current &&
         isStartupNavigationIntent(input.location.state)

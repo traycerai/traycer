@@ -26,7 +26,6 @@ import {
 
 interface ControlledEpicStore {
   readonly handle: OpenedStoreForTest;
-  /** The host serves the task to an editor. */
   readonly serveToEditor: () => void;
   /**
    * The status lane states a new role at a new security epoch, as the host
@@ -157,7 +156,6 @@ describe("useCloseRealTabsWhenNotEditable", () => {
     act(() => {
       store.changePermission("owner");
     });
-    // The premise of the re-arm: the task really is editable again.
     await waitFor(() => {
       expect(store.handle.store.getState().permissionRole).toBe("owner");
     });

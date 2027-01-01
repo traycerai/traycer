@@ -1,17 +1,16 @@
 import { useCheckingPosts } from "./use-checking-posts";
 import { parseHttpUrl } from "@/lib/browser-view/browser-tab-display";
-import { markdownToPlainText } from "@/lib/markdown/markdown-to-plain-text";
 import { useCourierChatScope } from "./courier-chat-scope";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 import { Fragment, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, ArrowUpRight } from "lucide-react";
-import type { ConnectorPostStamp } from "@traycer/protocol/persistence/epic/outside-conversation";
 import { connectorProviderLabel } from "@traycer/protocol/environment/connector-provider-labels";
 import { ExternalProviderMark } from "@/components/task-bots/external-provider-mark";
 import {
   ConnectorPostMark,
   FailedPostActions,
 } from "@/components/chat/segments/connector-post-mark";
+import { postPreview } from "@/components/chat/segments/connector-post-words";
 import {
   externalSenderName,
   externalSenderOwnName,
@@ -163,12 +162,6 @@ function avatarColor(writer: string): string {
   for (const letter of writer)
     hash = (hash * 31 + letter.charCodeAt(0)) % colors.length;
   return colors[hash];
-}
-
-function postPreview(post: ConnectorPostStamp): string {
-  const text = post.text ?? "";
-  // Text with no words of its own, such as an image alone, shows as written.
-  return markdownToPlainText(text).trim() || post.files.join(", ") || text;
 }
 
 // People outside write plain text, so their words stay as written.

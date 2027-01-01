@@ -1,11 +1,8 @@
 /**
  * When the office is allowed to spend a frame.
  *
- * The floor's rAF loop lives in the canvas component, where jsdom's missing 2d
- * context means not one line of it ever runs under test. Every DECISION the
- * loop makes is therefore here instead: the loop is reduced to wiring, and the
- * three rules that actually save the battery are ordinary functions with an
- * ordinary suite.
+ * Keep these decisions independent of the canvas animation loop so the
+ * rules can be tested without a 2D context.
  *
  * The rules, in the order the loop applies them:
  *

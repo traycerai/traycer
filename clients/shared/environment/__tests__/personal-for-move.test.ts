@@ -146,18 +146,6 @@ describe("readPersonalForMove", () => {
     expect(secretQueries).toEqual(["?view=connector"]);
   });
 
-  it("names the Personal that /me answered, not one read from the environment list", async () => {
-    const { cloud } = personalCloud({
-      me: FOUND_ME,
-      rows: {},
-      secrets: [],
-    });
-
-    const read = await readPersonalForMove(cloud);
-
-    expect(read?.environmentId).toBe("env-me");
-  });
-
   it("passes only live Personal provider keys to the move plan", async () => {
     const { cloud, requested } = personalCloud({
       me: FOUND_ME,

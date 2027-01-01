@@ -81,7 +81,6 @@ export function knownRevision(
   return revisionReads(queries).known.get(environmentId) ?? null;
 }
 
-/** The revision check answered `revision`. */
 export function noteCheckedRevision(
   queries: QueryClient,
   environmentId: string,

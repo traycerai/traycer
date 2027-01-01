@@ -18,16 +18,6 @@ export interface ReactiveHostReadiness {
 const SNAPSHOT_SEPARATOR = "\u0000";
 
 /**
- * ONE SUBSCRIPTION, and it is a fact about HOSTS (redesign P4.2).
- *
- * This hook used to carry a second arm - `client.onChange`, the active slot's
- * change event - which is what told it to look again while a privileged
- * binding existed. P4.2 deleted the slot, and the deletion was a deletion
- * rather than a migration precisely because the arm below was already wired
- * and already carrying the same wake (P4.1 measured that: the probe neutering
- * `bind()`'s emitters was CAUGHT before the registry landed and SURVIVED
- * after).
- *
  * A host's directory row landing (or its lease moving) is a fact about that
  * HOST, not about which host is effective, so the registry reports it whether
  * or not anything re-points. The COARSE signal is the right one here precisely

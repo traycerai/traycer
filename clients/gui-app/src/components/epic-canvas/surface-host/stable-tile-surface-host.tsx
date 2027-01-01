@@ -11,12 +11,6 @@ import { useFirstChatHidden } from "../first-chat-pending";
  * its rect/environment, never its React parent or DOM parent, which is why
  * the host must be above EpicSurface.
  *
- * `renderRecordBody` is the seam the design calls a "synthetic ready
- * slot/body seam": nothing in production supplies a real one yet (the host
- * routes chats through it), so `TopLevelTabHost` passes a no-op and only
- * the permanent jsdom lifecycle suite - and a future dev-desktop
- * synthetic-body check - ever supply a real renderer.
- *
  * Layer contract (the permanent surface plane and geometry):
  * the plane is `pointer-events:none` at the root
  * auto/zero stacking layer; each record is `pointer-events:auto`,
@@ -68,6 +62,8 @@ import {
   type RefObject,
 } from "react";
 import { isMobileApp } from "@/lib/mobile-app";
+import { getNativeKeyboardState } from "@/lib/native-keyboard";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { cn } from "@/lib/utils";
 import { useMessageBoxOnlyGuard } from "@/components/epic-tabs/task-create-pending";
 import { HostedTileBodyBoundary } from "@/components/epic-canvas/surface-host/hosted-tile-body-boundary";
@@ -319,6 +315,8 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
   const visible = presented;
   const hiding = useRecordHiding(instanceId, !visible, elementRef);
 
+  useReadOnlyFocus(elementRef, environment, composing);
+
   useLayoutEffect(() => {
     if (slotElement === null) return undefined;
     const element = elementRef.current;
@@ -441,6 +439,78 @@ const TileSurfaceRecord = memo(function TileSurfaceRecord(props: {
     </div>
   );
 });
+
+// Chromium drops focus to the body when the surface becomes inert.
+// Remember the focused element for this freeze until another focus choice.
+function useReadOnlyFocus(
+  ref: RefObject<HTMLElement | null>,
+  environment: TileSurfaceEnvironment,
+  composing: boolean,
+): void {
+  const heldFocus = useRef<HTMLElement | null>(null);
+  const active =
+    hasLiveTileEnvironment(environment) &&
+    isTileSurfacePresented(environment) &&
+    environment.presentation.topLevelFocused &&
+    environment.canvasActivity.canvasPaneActive;
+  const readOnly = environment?.presentation.readOnly === true;
+  useLayoutEffect(
+    () => () => {
+      heldFocus.current = null;
+    },
+    [environment?.placement.viewTabId, environment?.placement.paneId],
+  );
+  useLayoutEffect(() => {
+    const saved = heldFocus.current;
+    heldFocus.current = null;
+    if (!active) return;
+    if (!readOnly) {
+      if (saved) restoreRecordFocus(ref.current, saved);
+      return;
+    }
+    const target = document.activeElement;
+    if (composing || !(target instanceof HTMLElement)) return;
+    if (!ref.current?.contains(target) || !target.closest("[inert]")) return;
+    if (
+      isMobileApp() &&
+      !getNativeKeyboardState().open &&
+      target.matches("input, textarea, [contenteditable]")
+    )
+      return;
+    const account = useAuthStore.getState().contextMetadata?.userId;
+    if (!account) return;
+    heldFocus.current = target;
+    const cancel = () => {
+      heldFocus.current = null;
+    };
+    const controller = new AbortController();
+    const options = { capture: true, signal: controller.signal };
+    for (const event of ["pointerdown", "click", "focus"])
+      document.addEventListener(event, cancel, options);
+    window.addEventListener("popstate", cancel, options);
+    window.addEventListener("blur", cancel, { signal: controller.signal });
+    const unsubscribe = useAuthStore.subscribe((state) => {
+      if (state.contextMetadata?.userId !== account) cancel();
+    });
+    return () => {
+      unsubscribe();
+      controller.abort();
+    };
+  }, [active, composing, readOnly, ref]);
+}
+
+function restoreRecordFocus(
+  record: HTMLElement | null,
+  saved: HTMLElement,
+): void {
+  if (document.activeElement !== document.body || !saved.isConnected) return;
+  if (
+    !record?.contains(saved) ||
+    saved.closest('[inert], [aria-hidden="true"]')
+  )
+    return;
+  saved.focus({ preventScroll: true });
+}
 
 function pointerClassName(
   environment: TileSurfaceEnvironment,

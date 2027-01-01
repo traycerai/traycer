@@ -3,14 +3,10 @@ import { Extension, type MarkdownToken } from "@tiptap/core";
 const LONE_BREAK_HTML = /^<br\s*\/?>$/i;
 
 /**
- * Reads a line that holds only `<br>` (an HTML block) as that literal text,
- * the way the host's converter stores it.
- *
- * Read as HTML it became a paragraph holding one hard break, which artifact
- * Markdown cannot write back: the line vanished from the export, and a quote
- * holding it was lost by the second pass. An inline `<br>` is parsed before
- * any handler sees it and stays a hard break; any other HTML block returns
- * nothing here and takes the default path.
+ * Preserve a standalone `<br>` as literal text like the host. A paragraph
+ * containing only a hard break cannot round-trip through artifact Markdown
+ * and can lose its surrounding quote. Inline breaks stay hard breaks and
+ * other HTML blocks follow default parsing.
  */
 export const BlockBreakAsText = Extension.create({
   name: "blockBreakAsText",

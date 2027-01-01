@@ -613,10 +613,9 @@ vi.mock("@/hooks/epic/use-epic-set-pinned-mutation", () => ({
 }));
 
 /**
- * `useEpicPinLocalHomeSupported` reads `useHostClient()`, which throws
- * outside a `<HostRuntimeProvider>` - absent in this file. Fixed at `false`:
- * every existing case here predates lane 9 item 5 and pins the pre-`@1.1`
- * reading (`local-home` permanently unavailable).
+ * The History row hook reaches `useHostClient()` through the host lookup.
+ * This fixture has no HostRuntimeProvider, so model a host without local
+ * pin support.
  */
 vi.mock("@/hooks/epic/use-epic-pin-local-home-support", () => ({
   useHistoryRowLocalHomePinSupported: () => false,
@@ -805,6 +804,22 @@ async function openRowMenu(): Promise<void> {
   await screen.findByRole("menu");
 }
 
+/** The web app's address the shell gives, for the "Copy link" case. */
+const copyLink = vi.hoisted(() => ({ webAppBaseUrl: null as string | null }));
+vi.mock("@/providers/use-runner-host", async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import("@/providers/use-runner-host")>();
+  return {
+    ...original,
+    useRunnerHostOrNull: () => {
+      const real = original.useRunnerHostOrNull();
+      return copyLink.webAppBaseUrl === null
+        ? real
+        : { webAppBaseUrl: copyLink.webAppBaseUrl };
+    },
+  };
+});
+
 function renderPanel(variant: EpicsListPanelVariant, initialEntry: string) {
   return renderPanelWithOpenItem(variant, initialEntry, null);
 }
@@ -834,12 +849,12 @@ function renderPanelWithOpenItem(
   });
   const oldEpicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId",
+    path: "/task/$epicId",
     component: () => <div data-testid="old-epic-route" />,
   });
   const tabEpicRoute = createRoute({
     getParentRoute: () => rootRoute,
-    path: "/epics/$epicId/$tabId",
+    path: "/task/$epicId/$tabId",
     component: () => <div data-testid="epic-tab-route" />,
   });
   const router = createRouter({
@@ -1001,9 +1016,13 @@ describe("<EpicsListPanel />", () => {
     const onOpenItem = vi.fn();
     const router = renderPanelWithOpenItem("picker", "/", onOpenItem);
 
-    fireEvent.click(
-      await screen.findByRole("link", { name: "Open task Open from landing" }),
-    );
+    const link = await screen.findByRole("link", {
+      name: "Open task Open from landing",
+    });
+    expect(
+      screen.queryByRole("checkbox", { name: "Select Open from landing" }),
+    ).toBeNull();
+    fireEvent.click(link);
 
     expect(onOpenItem).toHaveBeenCalledWith(testState.items[0]);
     expect(router.state.location.pathname).toBe("/");
@@ -1265,7 +1284,7 @@ describe("<EpicsListPanel />", () => {
       expect(deletingLink.getAttribute("aria-disabled")).toBe("true");
       expect(deletingLink.getAttribute("tabindex")).toBe("0");
       // The neighbour is the control: the same page does render a destination.
-      expect(liveLink.getAttribute("href")).toContain("/epics/epic-two/");
+      expect(liveLink.getAttribute("href")).toContain("/task/epic-two/");
       expect(liveLink.hasAttribute("aria-disabled")).toBe(false);
       // The list is one Tab stop, which the first row holds.
       expect(liveLink.getAttribute("tabindex")).toBe("-1");
@@ -1279,7 +1298,7 @@ describe("<EpicsListPanel />", () => {
           screen
             .getByRole("link", { name: "Open task Open from landing" })
             .getAttribute("href"),
-        ).toContain("/epics/epic-from-history/");
+        ).toContain("/task/epic-from-history/");
       });
       const settledLink = screen.getByRole("link", {
         name: "Open task Open from landing",
@@ -1510,7 +1529,7 @@ describe("<EpicsListPanel />", () => {
         .resolveTabIdForEpic("epic-from-history");
       expect(tabId).not.toBeNull();
       expect(router.state.location.pathname).toBe(
-        `/epics/epic-from-history/${tabId}`,
+        `/task/epic-from-history/${tabId}`,
       );
     });
     expect(screen.queryByTestId("old-epic-route")).toBeNull();
@@ -1542,7 +1561,7 @@ describe("<EpicsListPanel />", () => {
         .resolveTabIdForEpic("epic-from-history");
       expect(tabId).not.toBeNull();
       expect(router.state.location.pathname).toBe(
-        `/epics/epic-from-history/${tabId}`,
+        `/task/epic-from-history/${tabId}`,
       );
     });
   });
@@ -1559,8 +1578,7 @@ describe("<EpicsListPanel />", () => {
 
     const unavailable = await screen.findByTestId("epics-list-unavailable");
     expect(unavailable).not.toBeNull();
-    // RED before the fix: "No tasks yet" rendered under the notice, a claim
-    // about an account whose tasks may all live on other devices.
+    // Suppress "No tasks yet" when the user's tasks may live on other devices.
     expect(screen.queryByTestId("epics-list-empty")).toBeNull();
     expect(unavailable.getAttribute("data-remedy")).toBe("retry");
 
@@ -1814,9 +1832,6 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("never tells the user which rows came from the cloud or the device", async () => {
-    // The worst-case statement that used to render every line of the
-    // completeness notice: an unavailable cloud page, partial facets,
-    // a truncated local page and an order that is only a loaded union.
     testState.items = [
       historyItem({ id: "history-local", epicId: "local", title: "Local" }),
     ];
@@ -1905,10 +1920,8 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("disables pinning for a preserved orphan, whose cloud task no longer exists", async () => {
-    // `preservation: "orphaned-local-edits"` is a CLOUD-homed row - so
-    // `isLocalHome` is false and the cloud-only gate let it through. The
-    // server has already deleted the task, so the optimistic flip fired
-    // `epic.setPinned` at nothing.
+    // Preserved orphans are cloud-homed (`isLocalHome: false`), but their
+    // cloud task is already deleted so `epic.setPinned` has no target.
     testState.items = [
       historyItem({
         title: "Orphaned epic",
@@ -2368,7 +2381,7 @@ describe("<EpicsListPanel />", () => {
         .resolveTabIdForEpic("epic-from-history");
       expect(tabId).not.toBeNull();
       expect(router.state.location.pathname).toBe(
-        `/epics/epic-from-history/${tabId}`,
+        `/task/epic-from-history/${tabId}`,
       );
     });
   });
@@ -3227,6 +3240,27 @@ describe("<EpicsListPanel />", () => {
     expect(row.querySelector("time")?.getAttribute("datetime")).toBe(shown);
   });
 
+  it("copies the task's web address from a row's menu", async () => {
+    copyLink.webAppBaseUrl = "https://app.test";
+    const writeText = vi.fn(() => Promise.resolve());
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    try {
+      renderPanel("page", "/");
+
+      fireEvent.contextMenu(await screen.findByTestId("epics-list-row-card"));
+      fireEvent.click(
+        await screen.findByRole("menuitem", { name: "Copy link" }),
+      );
+
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(
+        "https://app.test/task/epic-from-history",
+      );
+    } finally {
+      copyLink.webAppBaseUrl = null;
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("offers both context-menu actions for an epic row", async () => {
     enableDesktopBridge();
     renderPanel("page", "/");
@@ -3506,13 +3540,10 @@ describe("<EpicsListPanel />", () => {
         .getAllByRole("checkbox")
         .every((checkbox) => checkbox.getAttribute("aria-checked") === "true"),
     ).toBe(true);
-    // All selected: the button flips to "Deselect all".
     expect(screen.queryByRole("button", { name: "Select all" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Deselect all" }));
 
-    // Back to nothing selected, still in selection mode (delete control stays),
-    // and the button reverts to "Select all".
     expect(
       screen
         .getAllByTestId("epics-list-row-select")
@@ -3744,13 +3775,13 @@ describe("<EpicsListPanel />", () => {
     });
     const epicRoute = createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: () => <div data-testid="epic" />,
     });
     const router = createRouter({
       routeTree: rootRoute.addChildren([landingRoute, epicRoute]),
       history: createMemoryHistory({
-        initialEntries: ["/epics/epic-1/tab-1"],
+        initialEntries: ["/task/epic-1/tab-1"],
       }),
     });
     try {
@@ -4075,13 +4106,13 @@ describe("<EpicsListPanel />", () => {
     });
     const epicRoute = createRoute({
       getParentRoute: () => rootRoute,
-      path: "/epics/$epicId/$tabId",
+      path: "/task/$epicId/$tabId",
       component: () => <div data-testid="epic" />,
     });
     const router = createRouter({
       routeTree: rootRoute.addChildren([landingRoute, epicRoute]),
       history: createMemoryHistory({
-        initialEntries: ["/epics/epic-1/tab-1"],
+        initialEntries: ["/task/epic-1/tab-1"],
       }),
     });
     try {
@@ -5257,16 +5288,13 @@ describe("<EpicsListPanel />", () => {
     screen.getByText(/3 commits not on the default branch/i);
   });
 
-  it("names never-pushed local-only commits and leaves the row unchecked by default", async () => {
+  it("marks a branch without an upstream as unverified and leaves the row unchecked", async () => {
     testState.worktreeCandidates = [
       {
-        worktreePath: "/wt/never-pushed",
+        worktreePath: "/wt/no-upstream",
         repoLabel: "owner/repo",
-        branch: "feat/never-pushed",
+        branch: "feat/no-upstream",
         uncommittedCount: 0,
-        // No upstream (ahead null) and not contained in the default branch:
-        // must stay unchecked and carry the honest local-only hint, not the
-        // generic "unverified" note.
         branchStatus: { ahead: null, behind: null, mergedIntoDefault: false },
         ownerEpicIds: ["epic-from-history"],
         provenRemovable: false,
@@ -5279,7 +5307,7 @@ describe("<EpicsListPanel />", () => {
       "delete-tasks-worktree-checkbox",
     );
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    screen.getByText(/local-only commits not on the default branch/i);
+    screen.getByText("Branch status unverified — unpushed work not proven");
   });
 
   it("includes a dirty worktree once its warning row is checked", async () => {
@@ -5491,10 +5519,7 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("walks preserved-orphan rows in the same arrow sequence as ordinary ones", async () => {
-    // The preserved section is a second `<ul>` ABOVE the results, so a
-    // traversal scoped to the ordinary list skipped every preserved row on the
-    // way down and answered nothing to an arrow pressed ON one - the rows were
-    // visible, reachable by mouse, and dead to the keyboard.
+    // Preserved rows render in a separate `<ul>` above ordinary results.
     testState.items = [
       historyItem({
         id: "history-orphan",
@@ -5531,9 +5556,6 @@ describe("<EpicsListPanel />", () => {
   });
 
   it("enters a page whose ONLY rows are preserved orphans", async () => {
-    // The worst arm of the same defect: with no ordinary rows the traversal
-    // found zero targets, declined the key, and left the results unreachable
-    // from the search box entirely.
     testState.items = [
       historyItem({
         id: "history-orphan",

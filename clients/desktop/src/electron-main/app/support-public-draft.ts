@@ -14,11 +14,9 @@ import type {
 import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 
 /**
- * Pure field composition + title derivation behind `support:buildPublicDraft`
- * (ticket 09 / T6, extended by ticket 07's type-to-template routing). Kept
- * separate from `support.ts` so this - the actual public-text mechanism - is
- * testable without mocking Electron/Sentry: the service class only resolves
- * frozen evidence and hands this module plain data.
+ * Keep `support:buildPublicDraft` composition and title derivation separate
+ * from `support.ts` so tests need no Electron or Sentry mocks. The service
+ * resolves frozen evidence and passes plain data.
  */
 
 const COMPONENT_DESKTOP_APP = "Desktop app";
@@ -58,7 +56,7 @@ const FREQUENCY_LABELS: Readonly<Record<SupportReportFrequency, string>> = {
 export interface BuildPublicDraftInput {
   readonly type: SupportReportType;
   // The single "What were you trying to do?" question - the only user
-  // narrative captured (title/steps/expected/actual were killed in ticket 07).
+  // narrative captured.
   readonly intent: string;
   readonly frequency: SupportReportFrequency | null;
   readonly appVersion: string;
@@ -69,7 +67,7 @@ export interface BuildPublicDraftInput {
   // every placeholder field falls back to the report-id-free copy.
   readonly reportId: string | null;
   readonly privateDiagnostics: SupportPrivateDiagnostics | undefined;
-  // Count only (ticket 08 / T5) - the images themselves never reach the
+  // Count only. The images themselves never reach the
   // public draft; this just drives the "N screenshot(s) attached to the
   // private report" line below.
   readonly imageCount: number;
@@ -215,10 +213,10 @@ function composeEnvironmentSummary(input: {
   return scrubSupportText(parts.join(" · "));
 }
 
-// The richer publish body (tech-plan T4): the user's narrative, a sanitized
+// The publish body includes the user's narrative, a sanitized
 // environment summary, frequency (if given), the support report id, and
-// (ticket 08) whether screenshots were attached - folded into whichever
-// template field carries the narrative (what-happened for bug, problem for
+// whether screenshots were attached. Fold these into the narrative
+// template field (what-happened for bug, problem for
 // idea, details for other), since GitHub issue forms take one text box per
 // field, not a separate box per line here.
 //
@@ -324,13 +322,9 @@ function resolveTitle(
 }
 
 /**
- * "Chat error"-style bare category titles must be impossible (tech-plan T6):
- * whenever an error envelope exists, the result always leads with the
- * failing operation and/or a stable symptom (an error code, or a short
- * scrubbed slice of the message) ahead of the user's own intent text - never
- * category-only. With no cause at all (manual reports have no error envelope
- * to derive from), the user's own words (the intent question) are the title;
- * that is the honest signal there, not a defect this guardrail covers.
+ * Avoid bare category titles like "Chat error". Lead with the operation or
+ * symptom (error code or scrubbed message) when available. Otherwise use
+ * the user’s intent, falling back to the generic title for empty input.
  */
 function deriveTitle(
   intent: string,

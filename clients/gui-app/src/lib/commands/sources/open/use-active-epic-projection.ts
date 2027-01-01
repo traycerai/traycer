@@ -108,11 +108,8 @@ export function useActiveEpicArtifactsAwaitIndex(
  * handle was acquired against - for the opener sub-pages to stamp into the
  * tiles they open and to address the epic's own host-scoped reads.
  *
- * NOT the app-wide addressable host, which is what these sub-pages read
- * before PR #1243: during an A→B re-point the A-backed Epic keeps its
- * projection rendered while the addressable host already answers B, so an
- * artifact opened from the palette became a B-bound tile over A's record -
- * bound for life (the same defect `useEpicArtifactRecords` carried). The
+ * When switching from A to B, the app can address B while still showing
+ * A's projection. Bind tiles to the handle so they stay on A. The
  * handle→host binding is write-once per handle; the handle above is
  * registry-subscribed, so a re-point that swaps it re-answers.
  */

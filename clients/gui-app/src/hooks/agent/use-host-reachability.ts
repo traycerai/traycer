@@ -48,9 +48,7 @@ export type HostReachabilityStatus =
  * a PERSISTED claim that a session ended. A boot that overruns its budget must
  * be allowed to change what the tile SHOWS without also writing "Terminal
  * permanently closed" into the notification feed for a PTY that is still
- * running. Bounded loading owes the reader a terminal presentation; it does
- * not owe them a death event, and manufacturing one would re-create the
- * 2026-07-14 incident with a timer instead of an empty directory.
+ * running.
  */
 export type HostReachabilityBasis = "directory" | "starting-deadline";
 
@@ -67,9 +65,6 @@ export type HostReachabilityBasis = "directory" | "starting-deadline";
  * the reader is sitting at. A REMOTE one is somebody's closed laptop - the
  * reader did not close anything, and telling them a terminal closed is a claim
  * about a machine this client cannot observe.
- *
- * The distinction is routine: every agent on every other machine the user owns is now in the tree, and most of
- * those machines are asleep most of the time.
  *
  * The directory's own `HostKind` is reused rather than narrowed to the two
  * values the one consumer branches on. Narrowing would mean mapping `mock`
@@ -134,8 +129,7 @@ export interface HostReachability {
  * means the shell proved the process is alive and only a probe went
  * unanswered, and the entry keeps its real `websocketUrl` throughout, so
  * everything downstream of "reachable" (per-request dials, durable streams)
- * keeps working. Reading it as unreachable is what locked every chat on a
- * healthy machine read-only for two hours on 2026-08-11.
+ * keeps working.
  *
  * The server pool is not in the directory and has no lease, so neither can
  * speak for it, and nothing else can prove it dead: its session dials
@@ -238,18 +232,8 @@ export function useHostReachability(hostId: string): HostReachability {
     };
   }, [listedVerdict, restartExpected]);
 
-  // S2. `host-starting` was the one arm with no way out: the directory
-  // cannot distinguish "this machine's host is three seconds from publishing"
-  // from "it is never going to", and it answered the optimistic one FOREVER.
-  // A chat bound to a host that never came back therefore sat behind
-  // "Waiting for the host to start…" with its Clone offer withheld - the
-  // affordance that would have let the user carry on was gated on the very
-  // state that never ended.
-  //
-  // So the wait is bounded and the verdict falls to `unreachable`, which every
-  // consumer already handles with its own affordances (Clone for chats, Close
-  // for terminals, the informational banners elsewhere). Clone becomes
-  // available AT the deadline rather than never.
+  // The directory cannot tell a slow startup from one that will never
+  // finish. Bound the wait so users can clone a chat or close a terminal.
   //
   // `basis` carries how we got here, and it is load-bearing rather than
   // decorative: the presentation falls, but a deadline is not proof of death,
@@ -330,16 +314,12 @@ export function resolvedHostLabel(
  * stay "reachable" after the session died, until some unrelated directory
  * emit happened by.
  *
- * The subscription used to be a 1s poll, because the session cache was a
- * pull-only module map with nothing to subscribe to. It pushes now
- * (redesign P4.1): `subscribeRemoteSessionReadiness` fires on ready
- * boundaries, closes, supersession and linger expiry - every transition that
- * can change this answer - so the timer is gone and the answer is if
- * anything fresher, since a ready boundary no longer waits out a tick.
+ * Readiness notifications cover ready transitions, closes, supersession
+ * and linger expiry.
  *
  * Exported for every surface whose render reads session readiness: any
  * component that calls `hasReadyRemoteSession` (directly or through a
- * host-selection predicate without subscribing here has the
+ * host-selection predicate) without subscribing here has the
  * same frozen-answer bug this hook was written for.
  */
 export function useRemoteSessionPollReadiness(hostId: string): boolean {

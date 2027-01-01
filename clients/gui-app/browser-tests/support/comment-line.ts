@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
+import type { CountingWindow } from "./place-answers.ts";
+
 // The first line of a comment's box: what the comment is on, and, while that
 // cannot be seen, why, with which way it is.
 
@@ -102,6 +104,11 @@ export interface PaintedBox {
   readonly y: number;
   /** The notice its line shows, "" for none, or `NO_BOX`. */
   readonly notice: string;
+  /**
+   * How many messages the recorders of `place-answers.ts` had counted when it
+   * was read: an answer with a `receipt` no higher had arrived by then.
+   */
+  readonly received: number;
 }
 
 interface FrameWindow extends Window {
@@ -126,13 +133,15 @@ export async function recordBox(
         const box = document.querySelector(
           '[data-slot="anchored-draft-popover"]',
         );
+        const received = (window as CountingWindow).__receipts ?? 0;
         if (box === null)
-          return { x: Number.NaN, y: Number.NaN, notice: noBox };
+          return { x: Number.NaN, y: Number.NaN, notice: noBox, received };
         const { x, y } = box.getBoundingClientRect();
         const spans = box.querySelectorAll(":scope > button span");
         return {
           x,
           y,
+          received,
           notice: Array.from(spans)
             .filter(
               (span) =>

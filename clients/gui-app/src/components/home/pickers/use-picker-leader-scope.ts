@@ -11,6 +11,7 @@ import {
   profileDropdownMinimumRows,
   type ProfileRowAdmission,
 } from "@/components/providers/provider-profile-model";
+import { providerPackBlocksExecution } from "@/components/providers/provider-pack-readiness";
 import { guiHarnessIdToProviderId } from "@/lib/provider-ordering";
 import {
   LEADER_SCOPE_MODEL_PICKER,
@@ -37,17 +38,15 @@ interface PickerLeaderScopeInput {
   readonly reasoning: ReasoningFooterConfig | null;
   readonly reasoningActionable: boolean;
   readonly serviceTier: ServiceTierFooterConfig | null;
-  /** The provider the profile dropdown is scoped to - always the locked
-   *  provider while a fork lock is active (the rail can't browse away from it). */
+  /** The provider the profile dropdown is scoped to. */
   readonly activeProviderId: ProviderId;
   /** Ordered profiles the dropdown renders, mirroring what it displays - fewer
    *  than `profileDropdownMinimumRows` means no dropdown, hence no ⌘⇧-digit
    *  action. */
   readonly activeProviderProfiles: ReadonlyArray<ProviderProfile>;
   /** Same admission override the dropdown renders rows with (`profile-
-   *  dropdown.tsx`'s `admissionByProfileId`). A disabled row must
-   *  refuse the digit dispatch the same way it refuses a click; without this
-   *  the shortcut bypasses the exact admission gate the row itself enforces. */
+   *  dropdown.tsx`'s `admissionByProfileId`). A disabled row has no digit, as
+   *  it takes no click. */
   readonly activeProviderProfileAdmission: ReadonlyMap<
     string | null,
     ProfileRowAdmission
@@ -77,6 +76,7 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
   const eligibleProfileCount = eligibleProfilesForShortcut(
     input.activeProviderProfiles,
     input.profileEnablementPending,
+    input.activeProviderProfileAdmission,
   ).length;
   const stateRef = useRef(input);
   useLayoutEffect(() => {
@@ -107,13 +107,13 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
             const index = digit === 0 ? 9 : digit - 1;
             if (index < 0 || index >= list.length) return false;
             const target = list[index];
-            // Mirror the rail button's disabled state: a provider with no
-            // settled availability verdict yet can't be selected by click, so
-            // the ⌘-digit shortcut must not select it either. Its digit badge is
-            // hidden in that state, so dispatching here would be a silent no-op
-            // the picker resolves away. A provider merely revalidating a known
-            // verdict stays selectable, like its rail button.
-            if (harnessAvailabilityUnsettled(target.harness)) return false;
+            // Retrying a failed pack is a click action, never a digit shortcut.
+            if (
+              harnessAvailabilityUnsettled(target.harness) ||
+              (target.preparing !== null &&
+                providerPackBlocksExecution(target.preparing))
+            )
+              return false;
             stateRef.current.onEntryChange(target.harness.id);
             return true;
           },
@@ -161,6 +161,7 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
             eligibleProfilesForShortcut(
               stateRef.current.activeProviderProfiles,
               stateRef.current.profileEnablementPending,
+              stateRef.current.activeProviderProfileAdmission,
             ).length >=
               profileDropdownMinimumRows(
                 guiHarnessIdToProviderId(stateRef.current.activeProviderId),
@@ -170,26 +171,12 @@ export function usePickerLeaderScope(input: PickerLeaderScopeInput): void {
             const profiles = eligibleProfilesForShortcut(
               stateRef.current.activeProviderProfiles,
               stateRef.current.profileEnablementPending,
+              stateRef.current.activeProviderProfileAdmission,
             );
-            // Beyond digit 9, profiles stay click-only - mirrors the provider
-            // rail's own overflow behavior above.
             const index = digit === 0 ? 9 : digit - 1;
             if (index < 0 || index >= profiles.length) return false;
-            const profile = profiles[index];
-            const commitId = profileCommitId(profile);
-            // An admission-disabled row refuses a click (`profile-
-            // dropdown.tsx`'s `disabled={rowDisabled}`); the digit shortcut
-            // must refuse the same way, or it bypasses the exact gate the
-            // row enforces.
-            if (
-              stateRef.current.activeProviderProfileAdmission?.get(commitId)
-                ?.disabled === true
-            ) {
-              return false;
-            }
-            // Routes through the SAME commit path the dropdown's row clicks
-            // use (`handleProfileChange`), which already carries the
-            // locked-fork guard - no second commit path to keep in sync.
+            const commitId = profileCommitId(profiles[index]);
+            // Commit through the same path as a dropdown click.
             stateRef.current.onProfileChange(
               stateRef.current.activeProviderId,
               commitId,

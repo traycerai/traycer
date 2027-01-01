@@ -47,6 +47,7 @@ import { useAppearancePageStore } from "@/stores/settings/appearance-page-store"
 import { useSettingsSearchStore } from "@/stores/settings/settings-search-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { searchSettings } from "@/lib/settings-search/settings-search";
+import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 
 const navigateMock = vi.hoisted(() => vi.fn());
 const openLayoutEditorMock = vi.hoisted(() => vi.fn());
@@ -110,7 +111,6 @@ afterEach(() => {
   useAppearancePageStore.getState().reset();
 });
 
-/** One region's effective value, which is what a row draws and writes. */
 function shownValue(regionId: HideableRegionId): string {
   const snapshot = useLayoutStore.getState();
   return effectiveLayoutValues(snapshot.basePreset, snapshot.overrides)[
@@ -118,7 +118,6 @@ function shownValue(regionId: HideableRegionId): string {
   ].shown;
 }
 
-/** Every row of every list on the page, by the id it carries. */
 function rowIds(): ReadonlyArray<string> {
   return [
     ...document.querySelectorAll("[data-sortable-id], [data-region-section]"),
@@ -141,6 +140,15 @@ function row(id: string): HTMLElement {
 
 function surface(id: string): HTMLElement {
   return screen.getByTestId(`layout-surface-${id}`);
+}
+
+function describedText(control: HTMLElement): string {
+  const id = control.getAttribute("aria-describedby");
+  if (id === null) throw new Error("expected an accessible description");
+  const description = document.getElementById(id);
+  if (description === null) throw new Error(`missing description: ${id}`);
+  expect(description.hidden).toBe(true);
+  return description.textContent;
 }
 
 /**
@@ -224,13 +232,9 @@ async function goToSurfaceTab(user: UserEvent, id: string): Promise<void> {
 }
 
 /**
- * The full-width host of the one layout form (L-03).
- *
- * What is pinned here is the SHAPE the owner asked for: one tab per surface,
- * the region as a row inside it, and each shared group control drawn exactly
- * once. The rows' own behaviour is covered where the components live
- * (`components/layout-editor/inspector`); what this page owns is which of
- * them appear, on which tab, and how many times.
+ * The full-width form has one tab per surface, one row per region and
+ * one instance of each shared group control. Row behaviour is covered in
+ * `components/layout-editor/inspector`.
  */
 describe("Settings - Layout", () => {
   it("shows every region as a row inside its own surface's tab", async () => {
@@ -285,11 +289,8 @@ describe("Settings - Layout", () => {
     });
 
     /**
-     * The Composer card's dock list. The claim is the one this test is
-     * about: every member in `DEFAULT_ARRANGEMENT.dock`, reorderable, in the
-     * stored order, with no row of a different kind mixed in - the page reads
-     * the arrangement, so a member that had to be spelled out per region
-     * somewhere would show up here as a missing or a stray row.
+     * Compare sortable rows with `DEFAULT_ARRANGEMENT.dock` so a hard-coded
+     * list can't silently miss a new member or duplicate one.
      */
     it("gives the Composer's dock list every stored member, in the stored order", async () => {
       const user = userEvent.setup();
@@ -341,9 +342,9 @@ describe("Settings - Layout", () => {
         await goToSurfaceTab(user, group.id);
         for (const region of LAYOUT_REGION_LIST.filter(
           (entry) => entry.surface === group.id,
-          // Model has no Hide at all (G6): the picker always draws, so it has
-          // no state control to be duplicated. Covered on its own below.
-        ).filter((entry) => entry.id !== "model")) {
+        ).filter(
+          (entry) => entry.id !== "model" && entry.id !== "messageButtons",
+        )) {
           // The two readings are sections with a Show switch in the header;
           // every other region keeps its one display control.
           const section =
@@ -363,6 +364,27 @@ describe("Settings - Layout", () => {
           ).toHaveLength(section ? 1 : 0);
         }
       }
+    });
+
+    it("offers only the three message button positions, in order, with a picture for each", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+      await goToSurfaceTab(user, "chat");
+      const buttons = within(row("messageButtons"));
+      await user.click(buttons.getByRole("button"));
+
+      const group = buttons.getByRole("radiogroup", { name: "Position" });
+      const choices = buttons.getAllByRole("radio");
+      expect(
+        choices.map((choice) => choice.getAttribute("aria-label")),
+      ).toEqual(["Above", "Beside", "Below"]);
+      expect(
+        group.querySelectorAll('[data-layout-depiction="chat"]'),
+      ).toHaveLength(3);
+      await user.click(choices[1]);
+      expect(useLayoutStore.getState().overrides.messageButtons).toEqual({
+        position: "beside",
+      });
     });
 
     it("draws no display control for Model, whose picker always shows (G6)", async () => {
@@ -399,7 +421,7 @@ describe("Settings - Layout", () => {
         ).length;
         // The fixed Message queue is said by the list it sits under.
         queued += panel.queryAllByText(
-          "Drag to reorder, here or on the canvas. The message queue stays next to the message box.",
+          "Drag to reorder, here or on the canvas. The message queue keeps its own place.",
         ).length;
         // The pinned-right note belongs to the Toolbar-right LIST, so it is
         // part of that list header's one line rather than a footnote under
@@ -683,8 +705,6 @@ describe("Settings - Layout", () => {
       await goToSurfaceTab(user, "sidebar");
 
       const sidebar = surface("sidebar");
-      // The word the deleted plinth printed. Its absence is the complaint
-      // L-118 was filed about, and it is not a class-name assertion.
       expect(within(sidebar).queryByText("Specimen")).toBeNull();
       // Below the surface's own Side row, the first button in the card is the
       // first panel's own grab, so the list that changes the rail comes next.
@@ -798,9 +818,7 @@ describe("Settings - Layout", () => {
     it("sits after the presets block on its own tab, toned danger, and inoperable on an untouched layout", () => {
       renderPanel();
 
-      // Reset Everything merged into the Presets tab: the floor is no
-      // longer the last card on a single scrolling page, it is the last thing
-      // in the tab that opens by default.
+      // Reset Everything belongs last in the default Presets tab.
       const presets = screen.getByTestId("layout-presets-group");
       const card = screen.getByTestId("layout-reset-group");
       expect(
@@ -1060,6 +1078,35 @@ describe("Settings - Layout", () => {
       expect(useLayoutStore.getState().arrangement.sidebarSide).toBe("left");
     });
 
+    it("keeps the three compact Sidebar controls accessibly described", async () => {
+      const user = userEvent.setup();
+      renderPanel();
+      await goToSurfaceTab(user, "sidebar");
+      const sidebar = surface("sidebar");
+
+      expect(
+        describedText(
+          within(sidebar).getByRole("switch", { name: "Show workers in Bots" }),
+        ),
+      ).toContain("Lists workers under the bot or thread that started them.");
+      expect(
+        describedText(
+          within(sidebar).getByRole("button", { name: "Bots ordering" }),
+        ),
+      ).toContain("Sorts each task's Bots list.");
+
+      const readings = within(sidebar).getByRole("switch", {
+        name: "Readings on agent rows",
+      });
+      expect(describedText(readings)).toContain(
+        "Shows the metrics chosen under Usage and resources > Resource monitor.",
+      );
+      const chooseMetrics = within(sidebar).getByRole("button", {
+        name: "Choose metrics",
+      });
+      expect(chooseMetrics.hasAttribute("aria-expanded")).toBe(false);
+    });
+
     it("keeps Side tab view usable on the phone with Tracy off", async () => {
       setMobileApp(true);
       setPhoneLayoutOnly(true);
@@ -1111,6 +1158,7 @@ describe("Settings - Layout", () => {
       expect(
         screen.queryByRole("radiogroup", { name: "Reading width" }),
       ).toBeNull();
+      expect(rowIds()).not.toContain("messageButtons");
       // The phone's minimap is a bottom drawer that ignores the region, so
       // there is no row to show it by (and no Side to pick): nothing at all.
       expect(
@@ -1128,6 +1176,7 @@ describe("Settings - Layout", () => {
           runnerHost: null,
           featureSettings: null,
           mobileApp: false,
+          webApp: false,
           phoneLayout: false,
           soundtrackOffered: false,
           soundtrackRecordingOffered: false,
@@ -1505,11 +1554,8 @@ describe("Settings - Layout", () => {
   });
 
   describe("a landing marks its row, and the marks retire (H2)", () => {
-    // The retired CDP driver read `data-settings-anchor-flash` beside the
-    // row's place in the pane. The place needs layout and stays a browser
-    // claim (`browser-tests/layout-settings.spec.ts`); the
-    // mark, its retirement and the composition of the two landing doors with
-    // the pane's tabs are decided here.
+    // Row position needs layout and is covered in
+    // `browser-tests/layout-settings.spec.ts`.
     const ANCHOR = APPEARANCE.definitions.sidebarSide.anchor;
 
     beforeEach(() => {
@@ -1551,7 +1597,6 @@ describe("Settings - Layout", () => {
     });
 
     describe("two landings asked before either has landed", () => {
-      /** Searches for Tab overflow, and leaves its result to be pressed. */
       function searchResult(): HTMLElement {
         return screen.getByRole("option", { name: /^Tab overflow/ });
       }
@@ -1569,7 +1614,11 @@ describe("Settings - Layout", () => {
         render(
           host(
             <>
-              <SettingsSearch query="tab overflow" onQueryChange={vi.fn()} />
+              <SettingsSearch
+                query="tab overflow"
+                onQueryChange={vi.fn()}
+                environmentPick={PERSONAL_PICK}
+              />
               <Page />
             </>,
           ),

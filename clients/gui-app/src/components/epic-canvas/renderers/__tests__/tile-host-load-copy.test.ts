@@ -116,13 +116,13 @@ describe("tileHostLoadMessage", () => {
     },
   );
 
-  it("hostLabel null renders 'the host' on every dead reason too", () => {
+  it("starts every unnamed dead host message with 'The host'", () => {
     for (const dead of DEAD_REASONS) {
       const message = tileHostLoadMessage(
         { kind: "dead", dead, hostLabel: null },
         NOUN,
       );
-      expect(message).toContain("the host");
+      expect(message).toMatch(/^The host /);
       expect(message).not.toContain('""');
     }
   });

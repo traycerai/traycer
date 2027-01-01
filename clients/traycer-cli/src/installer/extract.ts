@@ -157,11 +157,26 @@ async function extractTarArchive(
     if (!HOST_PROGRAM_NAMES.has(basename(String(path)))) return file;
     const hash = createHash("sha256");
     programHashes.set(resolve(String(path)), hash);
-    const write: (data: Uint8Array) => Promise<unknown> = file.write;
+    // tar retries the unwritten tail of a short writev with individual writes.
+    // Hash only the bytes each call completed, in file order.
+    const write = file.write.bind(file);
+    const writev = file.writev.bind(file);
     return Object.assign(file, {
-      write: (data: Uint8Array) => {
-        hash.update(data);
-        return write.call(file, data);
+      write: async (data: Uint8Array) => {
+        const result = await write(data);
+        hash.update(data.subarray(0, result.bytesWritten));
+        return result;
+      },
+      writev: async (parts: readonly Uint8Array[]) => {
+        const result = await writev(parts);
+        let remaining = result.bytesWritten;
+        for (const part of parts) {
+          if (remaining === 0) break;
+          const written = Math.min(remaining, part.length);
+          hash.update(part.subarray(0, written));
+          remaining -= written;
+        }
+        return result;
       },
     });
   };

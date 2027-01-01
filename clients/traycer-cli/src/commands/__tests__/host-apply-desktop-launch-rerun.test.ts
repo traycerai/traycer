@@ -1,3 +1,4 @@
+import { stubHome } from "../../../../../scripts/test-home";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,11 +14,6 @@ const fixture = vi.hoisted(() => ({
   commands: [] as string[],
   handoffs: 0,
 }));
-
-vi.mock("node:os", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:os")>();
-  return { ...actual, homedir: () => fixture.home || actual.tmpdir() };
-});
 
 vi.mock("../../internal/host-rpc", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../internal/host-rpc")>()),
@@ -125,6 +121,8 @@ function context(): CommandContext {
 
 beforeEach(async () => {
   fixture.home = await mkdtemp(join(tmpdir(), "host-apply-launch-rerun-"));
+  stubHome(fixture.home, vi);
+  expect(hostHomeDir(ENVIRONMENT)).toBe(join(fixture.home, ".traycer", "host"));
   fixture.claimed = [];
   fixture.commands = [];
   fixture.handoffs = 0;
@@ -136,6 +134,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   Object.defineProperty(process, "platform", { value: realPlatform });
+  vi.unstubAllEnvs();
   await rm(fixture.home, { recursive: true, force: true });
   fixture.home = "";
 });

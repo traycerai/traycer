@@ -128,7 +128,12 @@ export function TriggerProposalProvider(props: {
       chatId: bot.botChatId,
       hostId,
     });
-    const next = { ...request, address, intent, bot };
+    const next = {
+      ...request,
+      address,
+      intent,
+      bot: props.threadBot?.key ?? bot,
+    };
     setConfirmed((previous) => {
       const remaining = new Map(previous);
       remaining.delete(request.blockId);

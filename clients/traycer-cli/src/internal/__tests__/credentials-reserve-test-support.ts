@@ -284,7 +284,6 @@ async function listActiveWriterArtifactPaths(
 }
 
 function describeRemainingBlockers(
-  directory: string,
   artifactPaths: readonly string[],
   inFlight: readonly TrackedReserveOperation[],
 ): string[] {
@@ -293,7 +292,7 @@ function describeRemainingBlockers(
     ...inFlight.map(
       (op) => `in-flight credentials operation on ${op.credentialsPath}`,
     ),
-  ].filter((item) => item.length > 0 || directory.length > 0);
+  ];
 }
 
 /**
@@ -313,11 +312,7 @@ export async function waitForCredentialsDirectorySettled(
     await nextRealImmediate();
     const artifactPaths = await listActiveWriterArtifactPaths(directory);
     const inFlight = inFlightOperationsForDirectory(directory);
-    const blockers = describeRemainingBlockers(
-      directory,
-      artifactPaths,
-      inFlight,
-    );
+    const blockers = describeRemainingBlockers(artifactPaths, inFlight);
     if (blockers.length === 0) return;
 
     const remainingMs = deadline - tracker.realNowMs();
@@ -336,7 +331,6 @@ export async function waitForCredentialsDirectorySettled(
         const latestArtifacts = await listActiveWriterArtifactPaths(directory);
         const latestInFlight = inFlightOperationsForDirectory(directory);
         const latestBlockers = describeRemainingBlockers(
-          directory,
           latestArtifacts,
           latestInFlight,
         );

@@ -93,7 +93,7 @@ function moveSettingsTo(
  *
  * The Settings and History modals are portalled dialogs over the whole app, so
  * a surface that takes the app over - the layout editor - has to put them away
- * rather than open behind them (L-91).
+ * rather than open behind them.
  *
  * The `active` guard is the load-bearing half: `close()` walks the router's
  * history back when the entry it would pop is an overlay entry, and with no
@@ -123,11 +123,8 @@ export function navigateToSettingsAnchor(
  * Move the Settings surface to Appearance's Layout tab AND say where on
  * it to land: a region's row, or an area.
  *
- * The companion to {@link navigateToSettingsAnchor}, for the places no anchor
- * names. Two of its callers are the layout editor's: its width-gate redirect,
- * which below 1100px sends the user to the region they asked for instead of
- * opening a canvas (A.5), and its exit, which returns a session opened from
- * this page to the area it was opened from.
+ * Use this for places that {@link navigateToSettingsAnchor} cannot
+ * address.
  */
 export function navigateToLayoutRegion(regionId: RegionId): boolean {
   return navigateToLayoutPlace({ kind: "region", regionId });
@@ -135,8 +132,7 @@ export function navigateToLayoutRegion(regionId: RegionId): boolean {
 
 /**
  * One list row inside a region's own section, by its `data-sortable-id`: the
- * controller a reason names when that is not the region itself (a provider
- * in Usage limits' Profiles list, U5).
+ * controller a reason names when that is not the region itself.
  */
 export function navigateToLayoutRegionRow(
   regionId: RegionId,

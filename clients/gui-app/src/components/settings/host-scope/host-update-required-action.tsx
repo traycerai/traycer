@@ -4,6 +4,7 @@ import type { SelectionIncompatibility } from "@traycer-clients/shared/host-sele
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { HostEnsureFailureMessage } from "@/components/host/host-ensure-failure-message";
+import { HostUpdateStatusText } from "@/components/host/host-update-status-text";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import {
   useOlderHostUpdate,
@@ -14,6 +15,7 @@ import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id"
 import { getClientAppVersion } from "@/lib/app-version";
 import { hostUpdateActionApplies } from "@/lib/host/window-narration";
 import {
+  HOST_REPAIR_NOTICE,
   HOST_UPDATE_PENDING_LABEL,
   HOST_UPDATE_SKEW_COPY,
 } from "@/lib/host/version-skew-copy";
@@ -59,14 +61,7 @@ function UpdateControls(props: HostUpdateActionProps): ReactNode {
       data-host-update-group=""
       className="flex w-full flex-col items-start gap-2"
     >
-      {update.remotePending ? (
-        <div role="status">
-          <p className="text-ui-sm text-muted-foreground">
-            {HOST_UPDATE_PENDING_LABEL}
-          </p>
-          <HostUpdateCheckInLine />
-        </div>
-      ) : (
+      {update.remotePending || update.repairNotice ? null : (
         <div data-host-update-group="" className="flex flex-wrap gap-2">
           <Button
             type="button"
@@ -93,25 +88,54 @@ function UpdateControls(props: HostUpdateActionProps): ReactNode {
           )}
         </div>
       )}
-      {update.remoteRequested && !update.remotePending ? (
-        <p className="text-ui-sm text-muted-foreground" role="status">
-          {update.remoteRequired
-            ? "Update required. The host will update after it checks in and its running work finishes."
-            : "Update requested. The host checks for it at its next check-in and waits for running work to finish before updating."}
+      <HostUpdateStatusText>
+        <RemoteUpdateNotice update={update} />
+        {localStatus ? (
+          <p className="text-ui-sm text-muted-foreground" role="status">
+            {localStatus}
+          </p>
+        ) : null}
+        {update.failure === null ? null : (
+          <div role="alert">
+            <HostEnsureFailureMessage
+              message={update.failure.message}
+              code={update.failure.code}
+            />
+          </div>
+        )}
+      </HostUpdateStatusText>
+    </div>
+  );
+}
+
+function RemoteUpdateNotice({
+  update,
+}: {
+  readonly update: OlderHostUpdate;
+}): ReactNode {
+  if (!update.remotePending && !update.repairNotice) {
+    if (!update.remoteRequested) return null;
+    return (
+      <p className="text-ui-sm text-muted-foreground" role="status">
+        {update.remoteRequired
+          ? "Update required. The host will update after it checks in and its running work finishes."
+          : HOST_REPAIR_NOTICE["check-in"]}
+      </p>
+    );
+  }
+  return (
+    <div role="status">
+      {update.remotePending ? (
+        <p className="text-ui-sm text-muted-foreground">
+          {HOST_UPDATE_PENDING_LABEL}
         </p>
       ) : null}
-      {localStatus ? (
-        <p className="text-ui-sm text-muted-foreground" role="status">
-          {localStatus}
+      {update.repairNotice ? (
+        <p className="text-ui-sm text-muted-foreground">
+          {HOST_REPAIR_NOTICE[update.repairNotice]}
         </p>
-      ) : null}
-      {update.failure === null ? null : (
-        <div role="alert">
-          <HostEnsureFailureMessage
-            message={update.failure.message}
-            code={update.failure.code}
-          />
-        </div>
+      ) : (
+        <HostUpdateCheckInLine />
       )}
     </div>
   );

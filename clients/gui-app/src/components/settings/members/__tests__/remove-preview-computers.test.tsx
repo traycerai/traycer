@@ -169,7 +169,6 @@ async function openRemove(
   return screen.findByTestId("members-remove-preview-table");
 }
 
-/** Each row as [label, what it says]. */
 function rows(table: HTMLElement): readonly (readonly string[])[] {
   return Array.from(table.querySelectorAll("tr"), (row) =>
     Array.from(row.children, (cell) => cell.textContent),
@@ -369,7 +368,6 @@ describe("the computers in a removal's preview", () => {
     expect(claim.textContent).toContain(
       "This computer will become yours. The team will lose access to it.",
     );
-    // Asked first: nothing is claimed by opening the question.
     expect(release).not.toHaveBeenCalled();
     await user.click(
       within(claim).getByRole("button", { name: "Claim this computer" }),
@@ -395,7 +393,6 @@ describe("the computers in a removal's preview", () => {
     expect(claims()).toEqual([false]);
     expect(release.mock.calls).toEqual([["host-studio", "env-a"]]);
     expect(within(table).getByText("Laptop")).toBeTruthy();
-    // The removal is still being asked about: a claim removes nobody.
     expect(onRemove).not.toHaveBeenCalled();
     await user.click(screen.getByTestId("members-remove-confirm"));
     expect(onRemove.mock.calls).toEqual([[{ userId: "u-priya" }]]);

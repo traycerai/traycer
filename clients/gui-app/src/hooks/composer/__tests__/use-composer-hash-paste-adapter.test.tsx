@@ -294,14 +294,9 @@ describe("useComposerHashPasteAdapter - format fallback", () => {
 
 describe("useComposerHashPasteAdapter - F1: a completed hash survives while a batch sibling is still slow", () => {
   it("holds a fast file's stored bytes rooted through a real GC sweep while its slow sibling's image write is still in flight", async () => {
-    // Pre-fix (e1bdceff5): `holdPendingIngestImageHash` was not called, so
-    // once the fast file's `LandingImageWrite.put` resolved its hash sat referenced by
-    // NOTHING - not the document (the batch waits for every sibling before
-    // inserting any of them), not the budget ledger (accounting, not a root),
-    // and the session cache is a root that THIS SWEEP releases the moment it
-    // finds no live root, opening the door for the very next sweep to delete
-    // the durable bytes. Two reconciles inside one slow batch is exactly what
-    // the module doc describes, and is what this test drives.
+    // Until batch insertion, the pending-ingest hold must root the fast
+    // hash. Budget accounting cannot root it. One sweep can release the
+    // session cache and the next can delete the durable bytes.
     const inserted: ImageAttachmentAttrs[][] = [];
     render(<PasteHarness inserted={inserted} />);
 
@@ -360,8 +355,6 @@ describe("useComposerHashPasteAdapter - F1: a completed hash survives while a ba
 
     // Positive control fired: the sweep actually deleted an unrooted hash.
     expect(await getImageBytes(orphanHash)).toBeUndefined();
-    // The fix: the fast file's hash is still rooted (by the pending-ingest
-    // hold), so it survived the same two sweeps that just reaped the orphan.
     expect(await getImageBytes(fastHash)).toBeDefined();
 
     releaseSlow();
@@ -371,15 +364,8 @@ describe("useComposerHashPasteAdapter - F1: a completed hash survives while a ba
 
 describe("useComposerHashPasteAdapter - F5(c): a late completion after abort must discard, never insert or root", () => {
   it("a slow file's real store write completing AFTER the surface aborted is discarded - not inserted, not rooted", async () => {
-    // Pre-fix (e1bdceff5): the per-file conversion had no abort-responsive
-    // wrapper around `LandingImageWrite.put` - only a `signal.throwIfAborted()` that runs
-    // once the promise settles. So a paste abandoned mid-flight (the surface
-    // unmounted, or the user navigated away) would just keep waiting for the
-    // real, uncancellable write; once it finally resolved - however late -
-    // the old code would call `holdPendingIngestImageHash` and return the
-    // attrs as if the abort had never happened. `withAbortableDeadline`
-    // rejects the MOMENT the signal aborts, so the per-file job has already
-    // thrown and released everything well before the real write catches up.
+    // The durable write cannot be cancelled. withAbortableDeadline must
+    // reject on abort and release the job before that write finishes.
     const inserted: ImageAttachmentAttrs[][] = [];
     const { unmount } = render(<PasteHarness inserted={inserted} />);
 
@@ -483,9 +469,7 @@ describe("useComposerHashPasteAdapter - T4: abort between the file read completi
     // way to interpose exactly there: it runs the abort in the same
     // synchronous stretch that resolved `withAbortableDeadline`'s wrapper,
     // strictly before that wrapper's pending `await` continuation gets its
-    // own turn on the microtask queue. Without the guard, this test's
-    // `LandingImageWrite.put` assertion fails (it is called once) - confirmed by
-    // temporarily removing the guard and re-running this exact test.
+    // own turn on the microtask queue.
     const rejections: unknown[] = [];
     const onRejection = (reason: unknown): void => {
       rejections.push(reason);

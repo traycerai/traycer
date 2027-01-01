@@ -1,3 +1,4 @@
+import { getEpicSessionController } from "@/lib/registries/epic-session-controller";
 import {
   afterEach,
   beforeEach,
@@ -501,6 +502,31 @@ describe("EpicTabExistenceReconciler fail-closed paths", () => {
       ).toBe(true);
     });
     expect(getTaskContexts).not.toHaveBeenCalled();
+    expect(collectOpenEpicIds()).toContain(OPEN_EPIC_ID);
+    queryClient.clear();
+  });
+
+  it("keeps a confirmed-absent tab while its page says why it is not open", async () => {
+    recordNegotiatedHostMethods(localSnapshot.hostId, [
+      "host.status",
+      "epic.getTaskContexts",
+    ]);
+    vi.spyOn(getEpicSessionController(), "readPresentation").mockReturnValue({
+      kind: "failed",
+      targetHostId: null,
+      originalHostId: null,
+      unserved: "no-access",
+    });
+    const getTaskContexts = vi.fn(
+      (_params: GetTaskContextsRequest): GetTaskContextsResponse => ({
+        tasks: { [OPEN_EPIC_ID]: { status: "confirmed-absent" } },
+      }),
+    );
+
+    const { queryClient } = mountReconciler({ getTaskContexts });
+
+    await waitFor(() => expect(getTaskContexts).toHaveBeenCalled());
+    await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     expect(collectOpenEpicIds()).toContain(OPEN_EPIC_ID);
     queryClient.clear();
   });
@@ -1365,9 +1391,6 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         return { tasks };
       },
     );
-    // States its completeness explicitly: a page that carries no `completeness`
-    // marker is not proof it was untruncated, and an unproven page may not
-    // close any tab. Completeness is not what this case is about.
     const listTasks = vi.fn((_params: ListTasksRequest): ListTasksResponse =>
       completeListTasksResponse([cloudHomedListTasksRow(LOCAL_HOME_EPIC_ID)]),
     );
@@ -1403,9 +1426,6 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
         return { tasks };
       },
     );
-    // States its completeness explicitly: a page that carries no `completeness`
-    // marker is not proof it was untruncated, and an unproven page may not
-    // close any tab. Completeness is not what this case is about.
     const listTasks = vi.fn((_params: ListTasksRequest): ListTasksResponse =>
       // The preserved marker is the only protection in this fixture: the
       // row is cloud-homed (no `home`), has no cloud task-context answer,

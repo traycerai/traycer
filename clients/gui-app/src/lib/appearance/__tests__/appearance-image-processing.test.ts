@@ -64,9 +64,7 @@ describe("ditherRows (real pixel math)", () => {
   });
 
   it("applies a genuinely spatial (not flat) threshold across one 8x8 Bayer tile", () => {
-    // A flat input must still break into more than one tone: that is the
-    // ordered part of ordered dithering, and a broken threshold table would
-    // paint the whole tile one color.
+    // A collapsed threshold table would paint a flat input one color.
     const pixels = fakeImageData(8, 8, 64);
     ditherRows(pixels, 4, RAMP);
     expect(tonesIn(pixels).size).toBeGreaterThan(1);

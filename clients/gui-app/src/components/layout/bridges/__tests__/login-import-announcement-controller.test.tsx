@@ -66,6 +66,7 @@ const READINESS_STUB_PRESENTATION: DefaultHostReadinessPresentation = {
   provisioningError: null,
   ensureFailure: null,
   provisioning: false,
+  recoveryInFlight: null,
   removed: false,
   hostBusy: false,
   canManageHost: false,
@@ -165,10 +166,7 @@ describe("<LoginImportAnnouncementController />", () => {
     cleanup();
     resetStores();
     setSystemTabModalApi(null);
-    // "the primary action..." test spies on the real
-    // useBrowserFocusStore.getState().requestImportLogins with
-    // mockImplementation; nothing here auto-restores it, so a leaked spy
-    // would silently swallow that store's real action in every later test.
+    // Resetting store state leaves the requestImportLogins spy in place.
     vi.restoreAllMocks();
     navigateToSettingsSectionMock.mockReset();
   });
@@ -343,7 +341,6 @@ describe("<LoginImportAnnouncementController />", () => {
         version: 1,
       }),
     );
-    // This window's in-memory copy still starts out empty.
     expect(useFeatureAnnouncementsStore.getState().consumed).toEqual({});
 
     render(<LoginImportAnnouncementController />);

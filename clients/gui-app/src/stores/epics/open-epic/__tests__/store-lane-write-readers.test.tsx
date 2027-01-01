@@ -1,4 +1,9 @@
-import type { EpicIndexReadResponse } from "@traycer/protocol/host/epic/index-read";
+import {
+  EPIC_INDEX_READ_PREPARATION_WAIT_MS,
+  type EpicIndexReadRequest,
+  type EpicIndexReadResponse,
+  type EpicIndexReadResult,
+} from "@traycer/protocol/host/epic/index-read";
 /**
  * A rename, status change or move made through the store, drawn by the
  * readers of a state@2 index session: each reader family reads the store's
@@ -8,6 +13,17 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeWorkerPort } from "@traycer-clients/shared/replica-runtime/worker/bridge-endpoint";
+import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
+import { artifactPageRowSightings } from "@/stores/epics/artifact-index/artifact-page-cache";
+import { EPIC_INDEX_MAX_IDS } from "@traycer/protocol/host/epic/index-shapes";
+import { pageTreeLevels } from "@/stores/epics/artifact-index/artifact-page-layout";
+import { drawnIndexArtifact } from "@/stores/epics/artifact-index/index-write-overlay";
+import { openProjectedSidebarNodeInTabWhenAvailable } from "@/components/epic-canvas/sidebar/open-projected-sidebar-node";
+import type { EpicNodeRef } from "@/stores/epics/canvas/types";
+import {
+  readWriteCommandIntent,
+  type EpicWriteCommandIntent,
+} from "../runtime/epic-write-command";
 import {
   ROOT_LEVEL,
   SORT_BY_NAME,
@@ -26,6 +42,7 @@ import { EpicSessionContext } from "@/lib/registries/epic-session-registry";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
 import {
   artifactIndexTreeRowAt,
+  layoutArtifactIndexTree,
   type ArtifactIndexTreeLayout,
   TASK_ROOT,
 } from "@/stores/epics/artifact-index/artifact-index-tree";
@@ -44,6 +61,7 @@ const EPIC_ID = "epic-lane-write-readers";
 interface Rig {
   readonly handle: OpenEpicStoreHandle;
   readonly records: LaneRecords;
+  readonly commands: Map<string, EpicWriteCommandIntent>;
   readonly wrapper: (props: { readonly children: ReactNode }) => ReactNode;
 }
 
@@ -67,16 +85,21 @@ function openRig(
     { ...folder, artifact: { ...folder.artifact, layout: "folder" } },
   ]);
   const call = vi.fn<RuntimeWorkerPort["call"]>();
-  let issued = 0;
-  call.mockImplementation(() => {
-    issued += 1;
-    return Promise.resolve({ outcome: "enqueued", commandId: `c${issued}` });
+  const commands = new Map<string, EpicWriteCommandIntent>();
+  call.mockImplementation((method, payload) => {
+    if (method !== "command/enqueue" || !("intent" in payload))
+      throw new Error("Expected a queued write");
+    const intent = readWriteCommandIntent(payload.intent);
+    if (intent === null) throw new Error("Expected a readable write");
+    const commandId = `c${commands.size + 1}`;
+    commands.set(commandId, intent);
+    return Promise.resolve({ outcome: "enqueued", commandId });
   });
   const handle = createOpenEpicStore({
     ...(readArtifactPage === undefined ? {} : { readArtifactPage }),
     epicId: EPIC_ID,
     userId: null,
-    hostId: "test-host",
+    hostId: readArtifactPage === undefined ? "test-host" : POOL_HOST_ID,
     onWakeTransport: () => undefined,
     runtime: {
       port: { call },
@@ -107,6 +130,7 @@ function openRig(
   const rig: Rig = {
     handle,
     records,
+    commands,
     wrapper: ({ children }) =>
       createElement(
         EpicSessionContext.Provider,
@@ -252,6 +276,459 @@ describe("the readers of a lane write made through the store", () => {
     await replacement.reply(expected(1, "After reconnect"));
     await newPaint;
     expect(pages.store.getState().cache.revision?.published).toBe(1);
+  });
+
+  it("keeps the newest own title through busy publications and releases only on the covering page", async () => {
+    interface Read {
+      readonly request: EpicIndexReadRequest;
+      readonly answer: PromiseWithResolvers<EpicIndexReadResponse>;
+    }
+    const arrivals = Array.from({ length: 5 }, () =>
+      Promise.withResolvers<Read>(),
+    );
+    let count = 0;
+    const rig = openRig((request) => {
+      const answer = Promise.withResolvers<EpicIndexReadResponse>();
+      arrivals[count].resolve({ request, answer });
+      count += 1;
+      return answer.promise;
+    });
+    const pages = rig.handle.artifactPages;
+    if (pages === undefined) throw new Error("Expected paged records");
+    const authorityEpoch = rig.records.authority();
+    const titleAt = (): string => {
+      const raw = artifactPageRowSightings(
+        pages.store.getState().cache,
+        "t1",
+      ).at(0);
+      if (raw === undefined) throw new Error("Expected a loaded row");
+      return drawnIndexArtifact(
+        raw.artifact,
+        rig.handle.store.getState().indexWrites,
+      ).title;
+    };
+    const reply = async (
+      read: Read,
+      published: number,
+      edits: number,
+      title: string,
+    ) => {
+      const accepted = Promise.withResolvers<void>();
+      const unsubscribe = pages.store.subscribe(({ cache }) => {
+        if (
+          cache.revision?.published === published &&
+          cache.revision.edits === edits
+        )
+          accepted.resolve();
+      });
+      read.answer.resolve({
+        authorityEpoch,
+        revision: { published, edits },
+        windows: read.request.windows.map(({ position }) => ({
+          total: 1,
+          folderCount: 0,
+          points: [],
+          rows: [
+            {
+              row: "artifact",
+              artifact:
+                position.kind === "root"
+                  ? entryOf("t1", { kind: "ticket", title }).artifact
+                  : entryOf("inside", {
+                      parentId: "q",
+                      title: `child at ${published}:${edits}`,
+                    }).artifact,
+              childCount: 0,
+            },
+          ],
+        })),
+        ids: [],
+        ancestors: [],
+        reveal: null,
+      });
+      try {
+        await accepted.promise;
+      } finally {
+        unsubscribe();
+      }
+    };
+    const announce = (published: number, edits: number) =>
+      rig.handle.projection.apply(
+        {
+          artifactIndexNotice: {
+            cycle: 1,
+            frame: {
+              kind: "artifactsChanged",
+              authorityEpoch,
+              hasBinaryPayload: false,
+              revision: { published, edits },
+              deletedIds: [],
+              deletionsOverflowed: false,
+            },
+          },
+        },
+        published * 10 + edits,
+      );
+    const receipt = (id: string, committedSeq: number) => {
+      const intent = rig.commands.get(id);
+      if (intent === undefined) throw new Error("Expected a stamped rename");
+      rig.handle.store
+        .getState()
+        .noteArtifactWriteReceipt(id, intent, authorityEpoch, committedSeq);
+    };
+    pages.setDemand({
+      windows: [
+        { ...ROOT_LEVEL, offset: 0, limit: 1 },
+        {
+          ...ROOT_LEVEL,
+          position: { kind: "artifact", artifactId: "q" },
+          offset: 0,
+          limit: 1,
+        },
+      ],
+      ids: [],
+    });
+    await reply(await arrivals[0].promise, 1, 0, "base");
+    await write(rig, "t1", { kind: "rename-artifact", title: "mine" });
+    receipt("c1", 4);
+    expect(titleAt()).toBe("mine");
+
+    announce(2, 0);
+    await reply(await arrivals[1].promise, 2, 0, "older peer");
+    expect(titleAt()).toBe("mine");
+
+    announce(2, 1);
+    const edited = await arrivals[2].promise;
+    expect(edited.request.windows).toHaveLength(2);
+    await reply(edited, 2, 1, "latest edit before the write");
+    for (const id of ["t1", "inside"]) {
+      expect(
+        artifactPageRowSightings(pages.store.getState().cache, id).map(
+          ({ revision }) => revision,
+        ),
+      ).toEqual([{ published: 2, edits: 1 }]);
+    }
+    expect(titleAt()).toBe("mine");
+
+    await write(rig, "t1", { kind: "rename-artifact", title: "mine again" });
+    receipt("c2", 6);
+    announce(4, 1);
+    await reply(await arrivals[3].promise, 4, 1, "mine");
+    expect(titleAt()).toBe("mine again");
+    expect([
+      ...rig.handle.store.getState().indexWrites.awaitingPublication.keys(),
+    ]).toEqual(["c2"]);
+
+    announce(6, 1);
+    const covering = await arrivals[4].promise;
+    expect(titleAt()).toBe("mine again");
+    await reply(covering, 6, 1, "later peer");
+    expect(titleAt()).toBe("later peer");
+    expect(
+      rig.handle.store.getState().indexWrites.awaitingPublication.size,
+    ).toBe(0);
+  });
+
+  it("uses the covering window while an open pin is still waiting for its batch", async () => {
+    interface Read {
+      readonly request: EpicIndexReadRequest;
+      readonly answer: PromiseWithResolvers<EpicIndexReadResponse>;
+    }
+    const calls = Array.from({ length: 3 }, () =>
+      Promise.withResolvers<Read>(),
+    );
+    let count = 0;
+    const rig = openRig((request) => {
+      const answer = Promise.withResolvers<EpicIndexReadResponse>();
+      calls[count].resolve({ request, answer });
+      count += 1;
+      return answer.promise;
+    });
+    const pages = rig.handle.artifactPages;
+    if (pages === undefined) throw new Error("Expected paged records");
+    const authorityEpoch = rig.records.authority();
+    const readAt = async (turn: number, published: number, title: string) => {
+      const { request, answer } = await calls[turn].promise;
+      const oldCount = pages.store.getState().cache.received;
+      const accepted = Promise.withResolvers<void>();
+      const stop = pages.store.subscribe(({ cache }) => {
+        if (cache.received > oldCount) accepted.resolve();
+      });
+      const artifact = entryOf("t1", { kind: "ticket", title }).artifact;
+      answer.resolve({
+        authorityEpoch,
+        revision: { published, edits: 0 },
+        windows: request.windows.map(() => ({
+          total: 1,
+          folderCount: 0,
+          points: [],
+          rows: [{ row: "artifact", artifact, childCount: 0 }],
+        })),
+        ids: request.ids.map((artifactId) =>
+          artifactId === "t1"
+            ? {
+                artifactId,
+                result: "live",
+                row: { artifact, parent: null, childCount: 0, refs: null },
+              }
+            : { artifactId, result: "unknown" },
+        ),
+        ancestors: [],
+        reveal: null,
+      });
+      try {
+        await accepted.promise;
+      } finally {
+        stop();
+      }
+      return request;
+    };
+    const windows = [{ ...ROOT_LEVEL, offset: 0, limit: 1 }];
+    pages.setDemand({ windows, ids: ["t1"] });
+    await readAt(0, 3, "base");
+    await write(rig, "t1", { kind: "rename-artifact", title: "mine" });
+    const intent = rig.commands.get("c1");
+    if (intent === undefined) throw new Error("Expected a stamped rename");
+    rig.handle.store
+      .getState()
+      .noteArtifactWriteReceipt("c1", intent, authorityEpoch, 5);
+
+    pages.setDemand({
+      windows,
+      ids: [
+        ...Array.from({ length: EPIC_INDEX_MAX_IDS }, (_, i) => `other-${i}`),
+        "t1",
+      ],
+    });
+    pages.refresh();
+    expect((await readAt(1, 6, "newer peer")).ids).not.toContain("t1");
+    const cache = pages.store.getState().cache;
+    const writes = rig.handle.store.getState().indexWrites;
+    const entry = cache.ids.get("t1");
+    if (entry?.kind !== "answer" || entry.answer.result !== "live")
+      throw new Error("Expected the older live pin");
+    expect(drawnIndexArtifact(entry.answer.row.artifact, writes).title).toBe(
+      "mine",
+    );
+    const { levels } = pageTreeLevels(cache, SORT_BY_NAME);
+    const tree = layoutArtifactIndexTree(
+      levels,
+      { sort: SORT_BY_NAME, expanded: new Set(), writes },
+      TASK_ROOT,
+    );
+    const row = artifactIndexTreeRowAt(tree, 0);
+    expect(row).toMatchObject({
+      kind: "artifact",
+      row: { artifact: { title: "newer peer" } },
+    });
+
+    expect((await readAt(2, 6, "newer peer")).ids).toEqual(["t1"]);
+    expect(
+      rig.handle.store.getState().indexWrites.awaitingPublication.size,
+    ).toBe(0);
+  });
+
+  it("keeps the own title through preparation and the lane pause until the whole list takes over", async () => {
+    const base = entryOf("t1", { kind: "ticket", title: "base" }).artifact;
+    const preparing = Promise.withResolvers<EpicIndexReadResult>();
+    const preparingStarted = Promise.withResolvers<void>();
+    let count = 0;
+    const rig = openRig((request) => {
+      count += 1;
+      if (count > 1) {
+        preparingStarted.resolve();
+        return preparing.promise;
+      }
+      return Promise.resolve({
+        authorityEpoch: request.authorityEpoch,
+        revision: { published: 1, edits: 0 },
+        windows: [
+          {
+            rows: [{ row: "artifact", artifact: base, childCount: 0 }],
+            total: 1,
+            folderCount: 0,
+            points: [],
+          },
+        ],
+        ids: [],
+        ancestors: [],
+        reveal: null,
+      });
+    });
+    const pages = rig.handle.artifactPages;
+    if (pages === undefined) throw new Error("Expected paged records");
+    const accepted = Promise.withResolvers<void>();
+    const stop = pages.store.subscribe(({ cache }) => {
+      if (cache.revision?.published === 1) accepted.resolve();
+    });
+    pages.setDemand({
+      windows: [{ ...ROOT_LEVEL, offset: 0, limit: 1 }],
+      ids: [],
+    });
+    await accepted.promise;
+    stop();
+
+    const authorityEpoch = rig.records.authority();
+    await write(rig, "t1", { kind: "rename-artifact", title: "mine" });
+    const intent = rig.commands.get("c1");
+    if (intent === undefined) throw new Error("Expected a stamped rename");
+    rig.handle.store
+      .getState()
+      .noteArtifactWriteReceipt("c1", intent, authorityEpoch, 4);
+    const titles: (string | undefined)[] = [];
+    const paint = () => {
+      const state = rig.handle.store.getState();
+      if (state.artifactRecordDisplayMode?.pair === "state1") {
+        titles.push(
+          Object.hasOwn(state.artifacts.byId, "t1")
+            ? state.artifacts.byId.t1.title
+            : undefined,
+        );
+      } else {
+        const raw = artifactPageRowSightings(
+          pages.store.getState().cache,
+          "t1",
+        ).at(0);
+        titles.push(
+          raw === undefined
+            ? undefined
+            : drawnIndexArtifact(raw.artifact, state.indexWrites).title,
+        );
+      }
+    };
+    const stopState = rig.handle.store.subscribe(paint);
+    const stopPages = pages.store.subscribe(paint);
+    const didPrepare = Promise.withResolvers<void>();
+    const stopPrepared = pages.store.subscribe((state) => {
+      if (state.landingReadExhausted) didPrepare.resolve();
+    });
+    vi.useFakeTimers();
+    try {
+      pages.refresh();
+      await preparingStarted.promise;
+      await vi.advanceTimersByTimeAsync(EPIC_INDEX_READ_PREPARATION_WAIT_MS);
+      preparing.resolve({ kind: "preparing" });
+      await didPrepare.promise;
+      expect(
+        rig.handle.store.getState().indexWrites.awaitingPublication.has("c1"),
+      ).toBe(true);
+      rig.handle.projection.apply({ artifactRecordMode: null }, 2);
+      expect(
+        rig.handle.store.getState().indexWrites.awaitingPublication.has("c1"),
+      ).toBe(true);
+      rig.handle.projection.apply(
+        {
+          artifactRecordMode: {
+            pair: "state1",
+            authorityEpoch,
+            replicaGeneration: 1,
+            cycle: 2,
+          },
+          artifacts: {
+            byId: {
+              t1: {
+                id: "t1",
+                kind: "ticket",
+                title: "mine",
+                parentId: null,
+                status: 0,
+                folderName: "t1",
+                artifactRoomId: null,
+                createdAt: base.createdAt,
+                updatedAt: base.updatedAt,
+                createdManually: true,
+              },
+            },
+            allIds: ["t1"],
+          },
+        },
+        3,
+      );
+      expect(
+        rig.handle.store.getState().indexWrites.awaitingPublication.size,
+      ).toBe(0);
+      expect(pages.store.getState().scope).toBeNull();
+      expect([...new Set(titles)]).toEqual(["mine"]);
+    } finally {
+      stopPrepared();
+      stopPages();
+      stopState();
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits for an accepted answer to a durable create through a paused publication", async () => {
+    const reads = Array.from({ length: 2 }, () =>
+      Promise.withResolvers<PromiseWithResolvers<EpicIndexReadResponse>>(),
+    );
+    let count = 0;
+    const rig = openRig(() => {
+      const answer = Promise.withResolvers<EpicIndexReadResponse>();
+      reads[count].resolve(answer);
+      count += 1;
+      return answer.promise;
+    });
+    const pages = rig.handle.artifactPages;
+    if (pages === undefined) throw new Error("Expected paged records");
+    const authorityEpoch = rig.records.authority();
+    const base = { authorityEpoch, windows: [], ancestors: [], reveal: null };
+    const opened: EpicNodeRef[] = [];
+    const unavailable = vi.fn();
+    const shown = Promise.withResolvers<void>();
+    vi.useFakeTimers();
+    const cancel = openProjectedSidebarNodeInTabWhenAvailable({
+      epicHandle: rig.handle,
+      nodeId: "new-spec",
+      publication: { authorityEpoch, committedSeq: 8 },
+      fallbackHostId: POOL_HOST_ID,
+      openNode: (node) => opened.push(node),
+      onBeforeOpen: null,
+      onOpened: () => shown.resolve(),
+      onUnavailable: unavailable,
+      onCleanup: null,
+    });
+    try {
+      pages.setDemand({ windows: [], ids: ["new-spec"] });
+      const first = await reads[0].promise;
+      const slow = Promise.withResolvers<void>();
+      const stop = pages.store.subscribe(({ cache }) => {
+        if (cache.revision?.published === 6) slow.resolve();
+      });
+      first.resolve({
+        ...base,
+        revision: { published: 6, edits: 2 },
+        ids: [{ artifactId: "new-spec", result: "unknown" }],
+      });
+      await slow.promise;
+      stop();
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(opened).toEqual([]);
+      expect(unavailable).not.toHaveBeenCalled();
+      pages.refresh();
+      const second = await reads[1].promise;
+      second.resolve({
+        ...base,
+        revision: { published: 8, edits: 2 },
+        ids: [
+          {
+            artifactId: "new-spec",
+            result: "live",
+            row: {
+              artifact: entryOf("new-spec", { title: "New spec" }).artifact,
+              parent: null,
+              childCount: 0,
+              refs: null,
+            },
+          },
+        ],
+      });
+      await shown.promise;
+      expect(opened.map(({ id }) => id)).toEqual(["new-spec"]);
+      expect(unavailable).not.toHaveBeenCalled();
+    } finally {
+      cancel();
+      vi.useRealTimers();
+    }
   });
 
   it("draws a status change in the live status", async () => {

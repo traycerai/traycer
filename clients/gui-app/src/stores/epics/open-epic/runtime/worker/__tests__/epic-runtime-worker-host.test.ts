@@ -71,10 +71,8 @@ describe("startEpicRuntimeWorkerHost", () => {
 
   it("refuses the PREVIOUS protocol version, naming both numbers", () => {
     // The real skew, not a synthetic one: a stale worker chunk surviving an HMR
-    // reload speaks the version before this one. That case was UNGUARDED until
-    // this round - the constant did not move when 2c replaced the event
-    // vocabulary, so both sides read `1`, the handshake matched, and the stale
-    // worker answered `ready` and then ignored every stream frame it was sent.
+    // reload can speak the previous version and silently ignore new frames if
+    // the handshake succeeds.
     const { pair, main, host } = createFixture();
 
     main.emit(bootstrap(RUNTIME_BRIDGE_PROTOCOL_VERSION - 1), []);
@@ -84,8 +82,6 @@ describe("startEpicRuntimeWorkerHost", () => {
     expect(fatal).toHaveLength(1);
     expect(events.filter((event) => event.kind === "ready")).toHaveLength(0);
     // Both numbers, so a reader of the log knows which side is stale.
-    // The filter already narrows to the fatal arm, so re-testing `kind` was a
-    // literal-vs-literal comparison that could not fail.
     const message = fatal[0].message;
     expect(message).toContain(String(RUNTIME_BRIDGE_PROTOCOL_VERSION - 1));
     expect(message).toContain(String(RUNTIME_BRIDGE_PROTOCOL_VERSION));

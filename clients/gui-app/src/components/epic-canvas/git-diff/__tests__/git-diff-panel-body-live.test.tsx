@@ -86,11 +86,8 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => ({
   useIsMobileViewport: () => testState.mobile,
 }));
 
-// The panel re-provides its own `StreamRuntimeContext` for the host its pin
-// resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
-// to the ambient binding this suite supplies - the client every OTHER
-// assertion here is about. One arm below flips this to a pinned binding to
-// prove the provider sits above the subscription.
+// A following panel uses the ambient stream. Switching to a pinned binding
+// checks that the panel provides the resolved host above the subscription.
 const pinnedStreamBindingRef = vi.hoisted(() => ({
   value: null as StreamRuntimeBinding | null,
 }));
@@ -221,10 +218,7 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
 
 /**
  * The task-default boundary `useSurfaceHostPin` reads before `effective`
- * (the same node-host-ids seam `use-surface-host-pin.test.tsx` mocks). Empty
- * by default so every pre-existing test in this file keeps resolving through
- * `effective` exactly as before; the task-default regressions below drive
- * this directly.
+ * is empty by default to exercise that fallback.
  */
 const nodeHostIdsState = vi.hoisted<{ current: ReadonlySet<string> }>(() => ({
   current: new Set(),
@@ -1178,10 +1172,8 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     expect(screen.getByTestId("git-roots-unavailable")).toBeDefined();
     expect(screen.queryByText("Add a folder to see changes")).toBeNull();
     expect(screen.queryByTestId("diff-loading-skeleton")).toBeNull();
-    // The picker SURVIVES the degrade. It used to be asserted absent here,
-    // which codified the dead end: every degraded state is reached by a host
-    // or workspace choice, and hiding the switcher removed the only control
-    // that could make a different one.
+    // Keep the picker available so users can change host or workspace
+    // when the current choice fails.
     expect(screen.getByTestId("git-diff-repo-switcher-trigger")).toBeDefined();
     expect(screen.queryByText("No changes")).toBeNull();
   });
@@ -1207,10 +1199,6 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     // default-pick settles to null and the panel must surface an explicit state.
     expect(screen.getByTestId("git-roots-unavailable")).toBeDefined();
     expect(screen.queryByTestId("diff-loading-skeleton")).toBeNull();
-    // The picker SURVIVES the degrade. It used to be asserted absent here,
-    // which codified the dead end: every degraded state is reached by a host
-    // or workspace choice, and hiding the switcher removed the only control
-    // that could make a different one.
     expect(screen.getByTestId("git-diff-repo-switcher-trigger")).toBeDefined();
   });
 
@@ -1336,19 +1324,22 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
     expect(screen.queryByText("Add a folder to see changes")).toBeNull();
   });
 
-  it("keeps the dead empty state when every non-git row is a resolved fact", () => {
-    testState.rows = [
-      row({
-        isGitRepo: false,
-        repoIdentifier: null,
-        branch: null,
-        isGitResolvePending: false,
-      }),
-    ];
-    renderPanel(rootSelected);
+  it("asks for a folder when the task has none", () => {
+    testState.rows = [];
+    renderPanel(null);
 
     expect(screen.getByText("Add a folder to see changes")).toBeDefined();
-    expect(screen.queryByTestId("diff-loading-skeleton")).toBeNull();
+  });
+
+  it("explains why the attached folder has no Git changes", () => {
+    testState.rows = [
+      row({ isGitRepo: false, repoIdentifier: null, branch: null }),
+    ];
+    renderPanel(null);
+
+    expect(
+      screen.getByText("No Git repository in this task's folders"),
+    ).toBeDefined();
   });
 
   it("renders an unverified row as a muted checking badge in the switcher", () => {
@@ -1632,9 +1623,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
 
     renderPanel(rootSelected);
 
-    // The pin is deposed, so the surface resolves to the effective host and the
-    // requester it asks for is host-2, never the dead host-1 - there is no
-    // separate dead-state screen to fall back to (it was deleted).
+    // A deposed pin must switch the requester to the effective host.
     await waitFor(() => {
       expect(pinTestState.lastClientHostId).toBe("host-2");
     });
@@ -1654,11 +1643,7 @@ describe("<GitDiffPanelBodyLive /> workspace switcher integration", () => {
   });
 
   /**
-   * The gap the arm above does NOT cover, and could not: it hands the store a
-   * lease already reading `dead`, so it proves the panel re-points when the
-   * authority has reached a verdict. It proves nothing about a host that goes
-   * offline and never earns one.
-   *
+   * A host can go offline without ever earning a `dead` lease verdict.
    * That is the reported failure. Deposition needs
    * `CONFIRMED_DEATH_REFUSAL_STREAK` transport-confirmed refusals; the panel
    * dials once and host-scoped queries disable every automatic recovery route,

@@ -10,6 +10,12 @@ import * as stdio from "../runner/std-write";
 import * as transport from "../sentry-transport";
 import { hostHomeDir } from "../store/paths";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 const DSN = "https://public@sentry.invalid/1";
 const originalArgv = process.argv;
 const originalStderrIsTTY = Object.getOwnPropertyDescriptor(

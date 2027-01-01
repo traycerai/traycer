@@ -94,9 +94,7 @@ interface HoverState {
  *  - The thread payload comes from the state lane's records when the lane has
  *    spoken about this artifact, and otherwise from the cached
  *    `epic.listCommentThreads` query - no extra RPC traffic either way. The
- *    lane arm also closes the cold-cache hole in the poll arm: the cached read
- *    is deliberately `enabled: false`, so before the lane it rendered nothing
- *    at all until some other surface had populated that exact cache key. With
+ *    cached query is disabled (`enabled: false`). With
  *    neither source holding the thread we still render nothing rather than
  *    blocking on a fetch; the click fallback works regardless, because the
  *    parent invokes the sidebar swap which lazily fetches.

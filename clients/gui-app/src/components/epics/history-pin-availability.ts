@@ -24,7 +24,6 @@ import type { HistoryItem } from "@/components/home/data/home-page.data";
  * came from stays out of the sentence.
  */
 
-/** The reason a history row cannot dispatch the cloud-only pin mutation. */
 export type HistoryPinUnavailableReason =
   | "phase"
   | "local-home"
@@ -32,10 +31,6 @@ export type HistoryPinUnavailableReason =
   | "unverified-session";
 
 /**
- * The pin mutation targets a cloud task. Keep its admission rule independent
- * of the desktop/mobile row implementations so each responsive surface, plus
- * other task affordances, makes the same decision.
- *
  * `cloudAuthorized` is `authorizesCloudCapability(status)` and
  * `localHomePinSupported` is `useEpicPinLocalHomeSupported()` - both required
  * arguments rather than store/registry reads, so this stays a pure function
@@ -81,14 +76,6 @@ export function historyPinUnavailableReason(
 ): HistoryPinUnavailableReason | null {
   if (item.taskType === "phase") return "phase";
   if (item.isPreservedOrphan === true) return "preserved-orphan";
-  // A local-homed row RETURNS from here either way and never reaches the
-  // session check below. That is the carve-out, not an ordering accident: on
-  // `@1.1` the host's pin resolver admits this epic on its local
-  // `epicHomeVerdict` and returns before building any cloud header, so the
-  // write spends no cloud capability and a withdrawn verdict is not a reason
-  // to refuse it. Requiring one would deny an offline or free-tier user a
-  // write their own machine can serve - which is the whole population this
-  // lane exists for.
   if (item.isLocalHome === true || item.home === "local") {
     return localHomePinSupported ? null : "local-home";
   }
@@ -104,10 +91,6 @@ export function historyPinControlLabel(input: {
   if (input.unavailableReason === "preserved-orphan") {
     return `Pinning ${input.displayTitle} is unavailable; the task was deleted and only its unsynced edits remain`;
   }
-  // The remedy is a HOST UPDATE, not sign-in or sync: `local-home` means the
-  // serving host has not negotiated `epic.setPinned@1.1` (see
-  // `historyPinUnavailableReason`), and copy that sent the user to the cloud
-  // named a fix that changes nothing.
   if (input.unavailableReason === "local-home") {
     return `Pinning ${input.displayTitle} needs a newer Traycer host`;
   }

@@ -1,13 +1,11 @@
 /**
- * R6F3: `buildTextOnlyPromptHandoff`'s appended note differs truthfully by
+ * `buildTextOnlyPromptHandoff`'s appended note differs truthfully by
  * `DroppedImageCause` - "we could not find your picture" and "your picture
  * did not fit" are different facts, and a reader deciding whether to resend
  * needs the right one.
  *
- * The note now rides in a closed start-page draft rather than a stash entry,
- * so every assertion reads the installed draft's content. The image node is
- * dropped before any resolver would ever run, so this needs no image-decoding
- * stub.
+ * Read the note from the closed start-page draft. Images are removed before
+ * resolution, so the tests need no decoding stub.
  */
 import { beforeEach, describe, expect, it } from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -112,8 +110,6 @@ describe("R6F3: DroppedImageCause produces a distinct, truthful note per cause",
       });
       notes.set(cause, installedText(draftId));
     }
-    // Every note is different text - no two causes are described the same
-    // way.
     expect(new Set(notes.values()).size).toBe(CAUSES.length);
   });
 
@@ -222,8 +218,6 @@ describe("R6F3: DroppedImageCause produces a distinct, truthful note per cause",
       });
       const text = installedText(draftId);
       expect(text).toContain("A browser annotation was not saved with it.");
-      // The image sentence still carries its own cause; the annotation one
-      // must not inherit it.
       expect(text).toContain(DROPPED_IMAGE_CLAUSE_FRAGMENT[cause]);
       expect(text).not.toContain(
         `A browser annotation was not saved with it: ${DROPPED_IMAGE_CLAUSE_FRAGMENT[cause]}`,

@@ -2,17 +2,10 @@ import { alwaysAvailable } from "@/lib/settings/settings-availability";
 import { defineSettingsSection } from "@/lib/settings-search/settings-definitions";
 
 /**
- * One row per checklist card. The cards are bespoke buttons rather than
- * `SettingsRow`s, but their copy is still searchable copy, so it is written
- * here once and the panel renders from it.
- *
- * Provider and secret name pages that already have their own entries, so they
- * contribute to this page rather than competing with Providers and Secrets.
- * Start a task and the download card have no other home, so each owns an
- * entry. Credits contributes too: Account ▸ Credits is the page that owns
- * those words once E4's section is on the index. So does the move, whose own
- * words belong to the sheet it opens rather than to a page. The lesson does
- * too: it shows only for a person with a migrated task.
+ * One definition per checklist card so bespoke buttons share searchable copy
+ * with the panel. Providers, Secrets and Credits already have search entries.
+ * They contribute here alongside Move (opens a sheet) and the lesson (shown
+ * only for migrated tasks).
  */
 export const GETTING_STARTED = defineSettingsSection("getting-started", {
   page: {
@@ -81,7 +74,7 @@ export const GETTING_STARTED = defineSettingsSection("getting-started", {
     group: null,
     search: { contributesTo: "page" },
     label: "Add credits",
-    description: "Credits pay for your sandboxes.",
+    description: "Credits pay for model use and sandboxes.",
     availableWhen: alwaysAvailable,
     keywords: ["credits", "billing", "sandbox"],
   },

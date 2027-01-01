@@ -6,6 +6,11 @@ import {
   nextFrames,
   recordTileCrashes,
 } from "./support/fixtures.ts";
+import {
+  chooseQueueSize,
+  openQueue,
+  QUEUE_CHIP,
+} from "./support/message-queue.ts";
 
 /**
  * A new task's first message is drawn in its chat tile from the press, from
@@ -21,6 +26,12 @@ test.use({
   colorScheme: "light",
   deviceScaleFactor: 1,
   viewport: { width: 1280, height: 800 },
+});
+
+// These cases read the queue's rows, so it is its full row here rather than
+// the default chip, whose list starts closed.
+test.beforeEach(async ({ page }) => {
+  await chooseQueueSize(page, "full");
 });
 
 let tileCrashes: readonly string[] = [];
@@ -260,7 +271,7 @@ test("the opening holds still from the press through the first snapshot", async 
   expect(frames.slice(focused).every((frame) => frame.focusInBox)).toBe(true);
 });
 
-test("a message typed before the task opens is drawn as a second row and clears the box", async ({
+test("a message typed before the task opens is a queue row, not a second bubble, and clears the box", async ({
   page,
 }) => {
   await openAtPress(page, "");
@@ -269,14 +280,11 @@ test("a message typed before the task opens is drawn as a second row and clears 
   await page.keyboard.type(FOLLOW_UP);
   await page.keyboard.press("Enter");
 
-  const bubbles = page.locator("[data-user-message-display]");
-  await expect(bubbles).toHaveCount(2);
-  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+  await expectFollowUpQueued(page);
   await expect(box).toHaveText("");
-  // The live chat draws the same two rows.
+  // The live chat draws the same.
   await openTask(page);
-  await expect(bubbles).toHaveCount(2);
-  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+  await expectFollowUpQueued(page);
 });
 
 test("the box keeps its node, text and caret when the task's session arrives after the chat is drawn", async ({
@@ -445,7 +453,7 @@ test("a chat first drawn with the task's session already there holds still throu
   expectHeldStill(framesFromRecord(await framesOf(page)));
 });
 
-test("a message queued before the task opens keeps the rail's active mark on its turn as the chat takes over", async ({
+test("a message queued before the task opens leaves the rail's active mark on the first turn as the chat takes over", async ({
   page,
 }) => {
   await recordFrames(page);
@@ -454,19 +462,19 @@ test("a message queued before the task opens keeps the rail's active mark on its
   await box.click();
   await page.keyboard.type(FOLLOW_UP);
   await page.keyboard.press("Enter");
-  await expect(page.locator("[data-user-message-display]")).toHaveCount(2);
+  await expectFollowUpQueued(page);
   await nextFrames(page, 5);
+  const queued = (await framesOf(page)).length;
   await openTask(page);
   await deliverFirstSnapshot(page);
   await nextFrames(page, 10);
 
   const all = await framesOf(page);
-  const queued = all.findIndex((frame) => frame.bubble.count === 2);
-  expect(queued).toBeGreaterThanOrEqual(0);
   const frames = all.slice(queued);
+  expect(frames.length).toBeGreaterThan(0);
   const settled = frames[frames.length - 1];
   frames.forEach((frame, index) => {
-    expect(frame.bubble.count, `bubbles in frame ${String(index)}`).toBe(2);
+    expect(frame.bubble.count, `bubbles in frame ${String(index)}`).toBe(1);
     expect(
       frame.activeMark.count,
       `active mark in frame ${String(index)}`,
@@ -493,6 +501,14 @@ const BUBBLE = "[data-user-message-display]";
 
 const SKELETON =
   ':is([data-testid="tile-canvas"], [data-testid="epic-sidebar-column"]) :is([aria-busy="true"], [data-slot="skeleton"])';
+
+/** The first message is the one bubble and the follow-up the one queue row. */
+async function expectFollowUpQueued(page: Page): Promise<void> {
+  await expect(page.locator(BUBBLE)).toHaveCount(1);
+  const row = page.locator(QUEUE_ROW);
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText(FOLLOW_UP);
+}
 
 /** The chat, its one message, its box and the sidebar, painted, no skeleton. */
 async function expectChatHeld(page: Page): Promise<void> {
@@ -523,7 +539,6 @@ async function sendFirst(page: Page, query: string): Promise<void> {
     .not.toBeNull();
 }
 
-/** Answers the create and grants the tab's claim. */
 async function answerAndGrant(page: Page): Promise<void> {
   const task = await page.evaluate(() =>
     window.__newTaskRealScreen?.reserved(),
@@ -546,7 +561,6 @@ async function answerAndGrant(page: Page): Promise<void> {
     .toContain("stream:chat.subscribe");
 }
 
-/** Sends the first message, answers the create and grants the tab's claim. */
 async function sendAndGrant(page: Page, query: string): Promise<void> {
   await sendFirst(page, query);
   await answerAndGrant(page);
@@ -577,9 +591,8 @@ test("a message typed once the chat is open, before the task's snapshot, stays v
   const bubbles = page.locator(BUBBLE);
   const working = page.getByTestId("courier-working-status");
   const expectBothShown = async (): Promise<void> => {
-    await expect(bubbles).toHaveCount(2);
-    await expect(bubbles.nth(0)).toContainText(FIRST_MESSAGE);
-    await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+    await expectFollowUpQueued(page);
+    await expect(bubbles).toContainText(FIRST_MESSAGE);
     await expect(working).toBeVisible();
   };
   await expectBothShown();
@@ -675,7 +688,6 @@ interface BotFrame {
   readonly bubbles: readonly string[];
 }
 
-/** Samples the Bots heading, its rows and the bubbles in every frame. */
 async function recordBotFrames(page: Page): Promise<void> {
   await page.evaluate(
     ([section, bubble]) => {
@@ -821,7 +833,7 @@ test("a chat open with the first message in it keeps one bot row and a Bots coun
   expect(await sentMessages(page)).toEqual([]);
 });
 
-test("a message queued before the create is answered stays second behind a first message the chat stores late, and goes out once", async ({
+test("a message queued before the create is answered stays a queue row beside a first message the chat stores late, and goes out once", async ({
   page,
 }) => {
   await sendFirst(page, "ack=held&pending=1&started=1&holdBot=1");
@@ -831,10 +843,8 @@ test("a message queued before the create is answered stays second behind a first
   await box.click();
   await page.keyboard.type(FOLLOW_UP);
   await page.keyboard.press("Enter");
-  const bubbles = page.locator(BUBBLE);
-  await expect(bubbles).toHaveCount(2);
-  await expect(bubbles.nth(0)).toContainText(FIRST_MESSAGE);
-  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+  await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+  await expectFollowUpQueued(page);
   await recordBotFrames(page);
 
   await answerAndGrant(page);
@@ -853,13 +863,13 @@ test("a message queued before the create is answered stays second behind a first
   (await takeBotFrames(page)).forEach((frame, index) => {
     expect(frame.bubbles, `bubbles in frame ${String(index)}`).toEqual([
       expect.stringContaining(FIRST_MESSAGE),
-      expect.stringContaining(FOLLOW_UP),
     ]);
   });
+  await expectFollowUpQueued(page);
   expect(await sentMessages(page)).toEqual([`chat.send ${FOLLOW_UP}`]);
 });
 
-test("Stop pressed in a chat that is idle before the task's snapshot and bot record sends nothing, and both messages go out in order after the record", async ({
+test("Stop pressed in a chat that is idle suppresses the fallback send before the task and bot record arrive", async ({
   page,
 }) => {
   await sendAndGrant(page, "ack=held&pending=1&holdBot=1");
@@ -870,32 +880,29 @@ test("Stop pressed in a chat that is idle before the task's snapshot and bot rec
   await box.click();
   await page.keyboard.type(FOLLOW_UP);
   await page.keyboard.press("Enter");
-  const bubbles = page.locator(BUBBLE);
-  await expect(bubbles).toHaveCount(2);
-  await expect(bubbles.nth(0)).toContainText(FIRST_MESSAGE);
-  await expect(bubbles.nth(1)).toContainText(FOLLOW_UP);
+  await expect(page.locator(BUBBLE)).toContainText(FIRST_MESSAGE);
+  await expectFollowUpQueued(page);
 
-  const stops = async (): Promise<number> =>
-    (await chatTransport(page)).filter((line) => line === "chat.stop").length;
   const stop = page.getByTestId("chat-stop-button").filter({ visible: true });
-  await expect(stop).toHaveCount(1);
   const { x, y } = await centreOf(stop);
   await page.mouse.click(x, y);
-  await nextFrames(page, 5);
-  expect(await stops()).toBe(0);
-  expect(await sentMessages(page)).toEqual([]);
-
+  await expect
+    .poll(() => sentMessages(page))
+    .toEqual([`chat.send ${FOLLOW_UP}`]);
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
   await nextFrames(page, 5);
   await page.evaluate(() => window.__newTaskChat?.deliverBotRecord());
-  await expect
-    .poll(() => sentMessages(page))
-    .toEqual([`chat.send ${FIRST_MESSAGE}`, `chat.send ${FOLLOW_UP}`]);
-  expect(await stops()).toBe(0);
-  await expect(bubbles).toHaveCount(2);
+  await expect(page.getByTestId("task-panel-bot-row")).toContainText(
+    "Inspect project",
+  );
+  expect(await chatTransport(page)).toEqual([
+    "stream:chat.subscribe",
+    "chat.snapshot",
+    `chat.send ${FOLLOW_UP}`,
+  ]);
 });
 
-const QUEUE_PANEL = '[data-layout-cue="Message queue · Always here"]';
+const QUEUE_PANEL = '[data-testid="queued-message-rows"]';
 const QUEUE_ROW = '[data-testid="queued-message-row"]';
 
 interface QueueFrame {
@@ -907,8 +914,8 @@ interface QueueFrame {
   readonly panelInert: boolean;
 }
 
-/** Samples the bubbles, the Message queue panel and the box in every frame. */
-async function recordQueueFrames(page: Page): Promise<void> {
+/** Samples the bubbles, what `queue` names and the box in every frame. */
+async function recordQueueFrames(page: Page, queue: string): Promise<void> {
   await page.evaluate(
     ([bubble, panel, row]) => {
       const frames: QueueFrame[] = [];
@@ -969,7 +976,7 @@ async function recordQueueFrames(page: Page): Promise<void> {
       };
       requestAnimationFrame(tick);
     },
-    [BUBBLE, QUEUE_PANEL, QUEUE_ROW],
+    [BUBBLE, queue, QUEUE_ROW],
   );
 }
 
@@ -993,7 +1000,6 @@ async function queueFrames(page: Page): Promise<readonly QueueFrame[]> {
   );
 }
 
-/** Types the follow-up in the box and presses Enter. */
 async function sendFollowUp(page: Page): Promise<void> {
   const box = page
     .locator("[data-chat-composer] [contenteditable=true]")
@@ -1003,107 +1009,165 @@ async function sendFollowUp(page: Page): Promise<void> {
   await page.keyboard.press("Enter");
 }
 
-test("in Detailed view a message typed before the task opens is a row in the Message queue panel in every frame from Enter until it is sent, and a bubble once the chat stores it", async ({
-  page,
-}) => {
-  await sendFirst(page, "ack=held&pending=1&started=1&view=detailed");
-  await expect(
-    page
-      .getByTestId("courier-floating-eye")
-      .getByTestId("courier-detailed-view-toggle"),
-  ).toHaveAttribute("aria-pressed", "true");
-  await recordQueueFrames(page);
-  await sendFollowUp(page);
-  await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
-  await answerAndGrant(page);
-  await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
-  await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
-  await expect
-    .poll(() => sentMessages(page))
-    .toEqual([`chat.send ${FOLLOW_UP}`]);
-  // The host's echo has not come: the row stays, drawn as before.
-  const sent = await queueFrameMark(page);
-  await page.evaluate(() => window.__newTaskChat?.deliverFollowUpQueued());
-  await expect(page.locator(`${QUEUE_PANEL}[inert]`)).toHaveCount(0);
-  await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
-  await expect
-    .poll(async () => (await latestQueueFrame(page))?.panelInert)
-    .toBe(false);
-  const queued = await queueFrameMark(page);
-  await page.evaluate(() => window.__newTaskChat?.deliverFollowUpStarted());
-  await expect(page.locator(BUBBLE)).toHaveCount(2);
-  await expect(page.locator(QUEUE_ROW)).toHaveCount(0);
-  await expect
-    .poll(async () => {
-      const frame = await latestQueueFrame(page);
-      return [frame?.bubbles.length, frame?.panel.count];
-    })
-    .toEqual([2, 0]);
+for (const view of ["Focused", "Detailed"] as const) {
+  test(`in ${view} view a message typed before the task opens is a row in the Message queue panel in every frame from Enter until it is sent, and a bubble once the chat stores it`, async ({
+    page,
+  }) => {
+    await sendFirst(
+      page,
+      `ack=held&pending=1&started=1${view === "Detailed" ? "&view=detailed" : ""}`,
+    );
+    await expect(
+      page
+        .getByTestId("courier-floating-eye")
+        .getByTestId("courier-detailed-view-toggle"),
+    ).toHaveAttribute("aria-pressed", String(view === "Detailed"));
+    await recordQueueFrames(page, QUEUE_PANEL);
+    await sendFollowUp(page);
+    await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
+    await answerAndGrant(page);
+    await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+    await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+    await expect
+      .poll(() => sentMessages(page))
+      .toEqual([`chat.send ${FOLLOW_UP}`]);
+    // The host's echo has not come: the row stays, drawn as before.
+    const sent = await queueFrameMark(page);
+    await page.evaluate(() => window.__newTaskChat?.deliverFollowUpQueued());
+    await expect(page.locator(`${QUEUE_PANEL}[inert]`)).toHaveCount(0);
+    await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
+    await expect
+      .poll(async () => (await latestQueueFrame(page))?.panelInert)
+      .toBe(false);
+    const queued = await queueFrameMark(page);
+    await page.evaluate(() => window.__newTaskChat?.deliverFollowUpStarted());
+    await expect(page.locator(BUBBLE)).toHaveCount(2);
+    await expect(page.locator(QUEUE_ROW)).toHaveCount(0);
+    await expect
+      .poll(async () => {
+        const frame = await latestQueueFrame(page);
+        return [frame?.bubbles.length, frame?.panel.count];
+      })
+      .toEqual([2, 0]);
 
-  const all = await queueFrames(page);
-  const entered = await page.evaluate(
-    () => Reflect.get(window, "__queueEnterFrame") as number,
-  );
-  expect(entered).toBeGreaterThan(0);
-  const waiting = all.slice(entered, queued);
-  expect(waiting.length).toBeGreaterThan(0);
-  const settled = waiting[waiting.length - 1];
-  waiting.forEach((frame, index) => {
-    const where = `frame ${String(index)} after Enter`;
-    expect(frame.bubbles, `bubbles in ${where}`).toEqual([
+    const all = await queueFrames(page);
+    const entered = await page.evaluate(
+      () => Reflect.get(window, "__queueEnterFrame") as number,
+    );
+    expect(entered).toBeGreaterThan(0);
+    const waiting = all.slice(entered, queued);
+    expect(waiting.length).toBeGreaterThan(0);
+    const settled = waiting[waiting.length - 1];
+    waiting.forEach((frame, index) => {
+      const where = `frame ${String(index)} after Enter`;
+      expect(frame.bubbles, `bubbles in ${where}`).toEqual([
+        expect.stringContaining(FIRST_MESSAGE),
+      ]);
+      expect(frame.panel.count, `panel in ${where}`).toBe(1);
+      expect(frame.rows, `rows in ${where}`).toEqual([
+        expect.stringContaining(FOLLOW_UP),
+      ]);
+      expect(
+        drift(frame.panel.rect, settled.panel.rect),
+        `panel moved in ${where}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+      expect(
+        drift(frame.box.rect, settled.box.rect),
+        `box moved in ${where}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    });
+    // The panel takes no input until the host's own row replaces it, from the
+    // frame the host lists it, with nothing moved.
+    expect(all.slice(entered, sent).every((frame) => frame.panelInert)).toBe(
+      true,
+    );
+    expect(all.slice(sent, queued).some((frame) => !frame.panelInert)).toBe(
+      true,
+    );
+    // Stored, it is the second bubble and the panel is gone.
+    const last = all[all.length - 1];
+    expect(last.bubbles).toEqual([
       expect.stringContaining(FIRST_MESSAGE),
-    ]);
-    expect(frame.panel.count, `panel in ${where}`).toBe(1);
-    expect(frame.rows, `rows in ${where}`).toEqual([
       expect.stringContaining(FOLLOW_UP),
     ]);
-    expect(
-      drift(frame.panel.rect, settled.panel.rect),
-      `panel moved in ${where}`,
-    ).toBeLessThanOrEqual(RECT_EPSILON_PX);
-    expect(
-      drift(frame.box.rect, settled.box.rect),
-      `box moved in ${where}`,
-    ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    expect(last.panel.count).toBe(0);
   });
-  // The panel takes no input until the host's own row replaces it, from the
-  // frame the host lists it, with nothing moved.
-  expect(all.slice(entered, sent).every((frame) => frame.panelInert)).toBe(
-    true,
-  );
-  expect(all.slice(sent, queued).some((frame) => !frame.panelInert)).toBe(true);
-  // Stored, it is the second bubble and the panel is gone.
-  const last = all[all.length - 1];
-  expect(last.bubbles).toEqual([
-    expect.stringContaining(FIRST_MESSAGE),
-    expect.stringContaining(FOLLOW_UP),
-  ]);
-  expect(last.panel.count).toBe(0);
-});
+}
 
-test("in a bot's Focused view a message typed before the task opens is still a second bubble, with no Message queue panel", async ({
+for (const view of ["Focused", "Detailed"] as const) {
+  test(`in ${view} view a message typed before the task opens is counted on the Message queue's chip in every frame until it is sent, and nothing moves`, async ({
+    page,
+  }) => {
+    await chooseQueueSize(page, "chip");
+    await sendFirst(
+      page,
+      `ack=held&pending=1&started=1${view === "Detailed" ? "&view=detailed" : ""}`,
+    );
+    await recordQueueFrames(page, QUEUE_CHIP);
+    await sendFollowUp(page);
+    await expect(page.locator(QUEUE_CHIP)).toHaveAccessibleName(
+      "Message queue. 1 message.",
+    );
+    await answerAndGrant(page);
+    await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
+    await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
+    await expect
+      .poll(() => sentMessages(page))
+      .toEqual([`chat.send ${FOLLOW_UP}`]);
+    await page.evaluate(() => window.__newTaskChat?.deliverFollowUpQueued());
+    await nextFrames(page, 5);
+    const queued = await queueFrameMark(page);
+    await page.evaluate(() => window.__newTaskChat?.deliverFollowUpStarted());
+    await expect(page.locator(QUEUE_CHIP)).toHaveCount(0);
+
+    const entered = await page.evaluate(
+      () => Reflect.get(window, "__queueEnterFrame") as number,
+    );
+    const waiting = (await queueFrames(page)).slice(entered, queued);
+    expect(waiting.length).toBeGreaterThan(0);
+    const settled = waiting[waiting.length - 1];
+    waiting.forEach((frame, index) => {
+      const where = `frame ${String(index)} after Enter`;
+      expect(frame.panel.count, `chip in ${where}`).toBe(1);
+      expect(frame.rows, `rows in ${where}`).toEqual([]);
+      expect(
+        drift(frame.panel.rect, settled.panel.rect),
+        `chip moved in ${where}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+      expect(
+        drift(frame.box.rect, settled.box.rect),
+        `box moved in ${where}`,
+      ).toBeLessThanOrEqual(RECT_EPSILON_PX);
+    });
+  });
+}
+
+test("the queue's chip opens nothing until the task is created, and a queue opened from it then stays open once the chat is live", async ({
   page,
 }) => {
+  await chooseQueueSize(page, "chip");
   await sendFirst(page, "ack=held&pending=1&started=1");
-  await recordQueueFrames(page);
   await sendFollowUp(page);
-  await expect(page.locator(BUBBLE)).toHaveCount(2);
-  await expect(page.locator(BUBBLE).nth(1)).toContainText(FOLLOW_UP);
+  // Until the task's create is answered, only the message box takes input.
+  const chip = page.locator(QUEUE_CHIP);
+  const centre = await centreOf(chip);
+  await page.mouse.click(centre.x, centre.y);
+  await nextFrames(page, 5);
+  await expect(chip).toHaveAttribute("aria-pressed", "false");
+  await expect(page.locator(QUEUE_ROW)).toHaveCount(0);
   await answerAndGrant(page);
+  await openQueue(page);
+  await expect(page.locator(QUEUE_ROW)).toContainText(FOLLOW_UP);
+
   await page.evaluate(() => window.__newTaskChat?.deliverChatSnapshot());
   await page.evaluate(() => window.__newTaskRealScreen?.deliverSnapshot());
-  await expect
-    .poll(() => sentMessages(page))
-    .toEqual([`chat.send ${FOLLOW_UP}`]);
   await page.evaluate(() => window.__newTaskChat?.deliverFollowUpQueued());
-  await page.evaluate(() => window.__newTaskChat?.deliverFollowUpStarted());
-  await expect(page.locator(BUBBLE)).toHaveCount(2);
-
-  const all = await queueFrames(page);
-  const entered = all.findIndex((frame) => frame.bubbles.length === 2);
-  expect(entered).toBeGreaterThanOrEqual(0);
-  all.slice(entered).forEach((frame, index) => {
-    expect(frame.bubbles, `bubbles in frame ${String(index)}`).toHaveLength(2);
-    expect(frame.panel.count, `panel in frame ${String(index)}`).toBe(0);
-  });
+  await expect(
+    page.getByRole("button", { name: "Delete queued message" }),
+  ).toBeEnabled();
+  await expect(page.locator(QUEUE_ROW)).toHaveCount(1);
+  await expect(page.locator(QUEUE_CHIP)).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
 });

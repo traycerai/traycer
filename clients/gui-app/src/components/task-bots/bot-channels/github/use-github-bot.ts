@@ -68,7 +68,6 @@ export interface GithubInEnvironment {
   /** The environment as its own settings read it. Null while it isn't listed. */
   readonly source: ConfigurationSource | null;
   readonly services: ConnectorServicesResult;
-  /** Asks again. */
   readonly retry: () => void;
 }
 
@@ -207,7 +206,6 @@ export function useGithubConnector(
   return person?.displayName ?? null;
 }
 
-/** The GitHub accounts the bot can answer in. */
 export function githubMenuAccounts(
   service: MentionService,
 ): readonly GithubMenuAccount[] {
@@ -217,12 +215,10 @@ export function githubMenuAccounts(
   }));
 }
 
-/** The kind the server lists repositories by. */
 export function githubScopeKind(service: MentionService | null): string {
   return service?.where?.optionsKind ?? "repo";
 }
 
-/** The bot's name in each account that knows it. */
 export function githubBotNames(
   service: MentionService,
 ): readonly GithubBotName[] {

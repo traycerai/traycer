@@ -88,8 +88,7 @@ vi.mock("@/components/epic-canvas/canvas/tab-group-view", () => ({
   ),
 }));
 
-// `TileCanvas` is imported only after every `vi.mock` above is registered,
-// matching `tile-canvas-empty-epic.test.tsx`'s ordering requirement.
+// Register the mocks before importing `TileCanvas`.
 import { TileCanvas } from "@/components/epic-canvas/canvas/tile-canvas";
 
 const EPIC_ID = "epic-remeasure";
@@ -130,12 +129,6 @@ function stubRect(
   element.getBoundingClientRect = () => fakeRect(rect);
 }
 
-/**
- * Seeds a canvas for `TAB_ID` whose root is a horizontal group of two
- * panes: `p-chat` holds a chat tile (`chat-1`), `p-diff` holds a git-diff
- * tile (`diff-1`) - the DOM shape a chat pane sitting beside a git-diff
- * pane starts from, before the edge drop this test performs.
- */
 function seedSplitCanvas(): void {
   const diffTile = {
     ...makeGitFileDiffTile({
@@ -229,7 +222,6 @@ describe("TileCanvas re-measures hosted geometry on a position-only placement ch
     registerTileSurfaceGeometryHost(host);
 
     const anchor = document.createElement("div");
-    // The chat pane fills the left half before the drop.
     stubRect(anchor, { left: 0, top: 0, width: 500, height: 600 });
     registerTileSurfaceGeometrySlot(CHAT_INSTANCE_ID, anchor, (rect) =>
       rects.push(rect),
@@ -293,8 +285,8 @@ describe("TileCanvas re-measures hosted geometry on a position-only placement ch
       PANE_DIFF,
     );
 
-    // The tree change alone (no RO callback ever fired) delivered exactly
-    // one rect update, at the post-drop position.
+    // Without a ResizeObserver callback, the drop must deliver exactly
+    // one rect at the new position.
     expect(rects).toEqual([{ left: 500, top: 0, width: 500, height: 600 }]);
 
     // Direct sanity check on the coordinator itself: an explicit remeasure

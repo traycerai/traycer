@@ -26,6 +26,11 @@ const NO_TASK_IDS: readonly string[] = [];
 export interface ListedTask {
   /** The computer's row for the task; `null` until it has answered with one. */
   readonly row: TaskListGroupInput | null;
+  /**
+   * Whether the task is kept only on that computer, by its answer; until it
+   * has answered, by the task list.
+   */
+  readonly keptLocally: boolean;
   /** Its read is on its way, or refreshing an answer it already gave. */
   readonly reading: boolean;
   /** Its latest read failed. */
@@ -34,17 +39,12 @@ export interface ListedTask {
   readonly hostId: string | null;
 }
 
-/**
- * `taskId` as one computer reads it (`ListedTask`). The task list's rows,
- * which another computer's listing may have supplied, never stand for it:
- * the read, the check that the computer can change a kind, and the write all
- * name the same computer.
- */
+/** Check kind changes on the same computer that reads and writes the task. */
 export function useListedTask(taskId: string): ListedTask {
   const sessionHostId = useTaskSessionHostId(taskId);
   const client = useHostClientForHostId(sessionHostId);
   const { hostId } = useReactiveHostReadiness(client);
-  const viewerId = useTaskListing().viewerId;
+  const { viewerId, listed } = useTaskListing();
   const taskIds = useMemo(
     () => (hostId === null ? NO_TASK_IDS : [taskId]),
     [hostId, taskId],
@@ -61,10 +61,11 @@ export function useListedTask(taskId: string): ListedTask {
   const row = answer === null ? null : groupInputFromTask(answer);
   // A computer that said nothing about home is not taken for keeping it
   // only on itself; it refuses the change of kind if it does.
-  const local =
-    read.homeAnsweredTaskIds.has(taskId) && read.localHomedTaskIds.has(taskId);
+  const homeAnswered = read.homeAnsweredTaskIds.has(taskId);
+  const local = homeAnswered && read.localHomedTaskIds.has(taskId);
   return {
     row: row === null ? null : { ...row, homeLocal: local },
+    keptLocally: homeAnswered ? local : listed.get(taskId)?.homeLocal === true,
     reading: read.pendingTaskIds.has(taskId) || read.isFetching,
     failed: read.error !== null,
     hostId,

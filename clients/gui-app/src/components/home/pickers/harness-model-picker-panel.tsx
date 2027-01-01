@@ -34,6 +34,7 @@ import type {
   ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import {
+  isTraycerAccountRow,
   profileDropdownShown,
   profileSignInWithheld,
   resolvedProfileRow,
@@ -397,6 +398,17 @@ export function HarnessModelPickerPanelBody(
     removedProfiles: activeRemovedProfiles,
     activeProfileId,
   });
+  const listsPayers = activeProviderProfiles.some(isTraycerAccountRow);
+  const addProfile = (): void => {
+    onClosePicker();
+    // The sign-in can outlast a Clear or an account switch.
+    const lifetime = captureAccountWriteLifetime();
+    openAddProfile(resolvedActiveProviderId, createProfileHostId, (profileId) =>
+      applyAccountWrite(lifetime, () =>
+        onProfileChange(resolvedActiveProviderId, profileId),
+      ),
+    );
+  };
   const browsedProfileRow = resolvedProfileRow(
     activeProviderProfiles,
     activeRemovedProfiles,
@@ -467,23 +479,7 @@ export function HarnessModelPickerPanelBody(
                       onSelectProfile={(profileId) =>
                         onProfileChange(resolvedActiveProviderId, profileId)
                       }
-                      onCreateProfile={() => {
-                        onClosePicker();
-                        // The sign-in can outlast a Clear or an account switch.
-                        const lifetime = captureAccountWriteLifetime();
-                        openAddProfile(
-                          resolvedActiveProviderId,
-                          createProfileHostId,
-                          (profileId) => {
-                            applyAccountWrite(lifetime, () =>
-                              onProfileChange(
-                                resolvedActiveProviderId,
-                                profileId,
-                              ),
-                            );
-                          },
-                        );
-                      }}
+                      onCreateProfile={listsPayers ? null : addProfile}
                       createProfileDisabled={createProfileDisabled}
                       createProfileDisabledReason={createProfileDisabledReason}
                       shortcutHintForIndex={pickerProfileShortcutHintForIndex}
@@ -494,7 +490,6 @@ export function HarnessModelPickerPanelBody(
                       admissionByProfileId={profileAdmission}
                       openHandle={profileDropdown}
                     />
-                    {/* The Personal sign-in hint. */}
                     <TerminalAccountFirstMention
                       named={activeProviderProfiles.some(
                         (profile) => profile.kind === "ambient",
@@ -545,7 +540,7 @@ export function HarnessModelPickerPanelBody(
                   activeProvider={activeProvider}
                   activeProviderState={activeProviderState}
                   localSignInShown={localSignIn !== null}
-                  managedProfile={activeProfileId !== null}
+                  managedProfile={activeProfileId !== null && !listsPayers}
                   onHover={onHoverRow}
                   onActive={onActiveRow}
                   onSelect={onSelectRow}

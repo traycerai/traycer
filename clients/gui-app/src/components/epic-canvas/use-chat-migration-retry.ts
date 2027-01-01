@@ -31,7 +31,6 @@ import {
 
 const RETRY_CHAT_MIGRATION_METHOD = "epic.retryChatMigration";
 
-/** The chat migration's Try again, as a control offers it. */
 export interface ChatMigrationRetry {
   /** The status lane's host serves Try again. */
   readonly available: boolean;
@@ -40,7 +39,6 @@ export interface ChatMigrationRetry {
   readonly onRetry: () => void;
 }
 
-/** Try again for the surrounding task, offered where its host serves it. */
 export function useChatMigrationRetry(): ChatMigrationRetry {
   const pending = useChatMigrationRetryPending();
   const onRetry = useRetryChatMigration();

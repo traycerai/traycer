@@ -1,9 +1,5 @@
-/**
- * The command palette commits the composer's harness and model through the
- * controls `useComposerToolbarStore` registers. Those controls are held to the
- * same team-sandbox rule as the picker: a blocked harness is a no-op, an
- * unblocked one commits. The gate is mocked as a per-test predicate.
- */
+// Exercise the registered palette controls for available harnesses and
+// for provider changes alongside a signed-out Terminal login.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -25,9 +21,7 @@ const providerList = vi.hoisted(() => ({
   providers: null as ReadonlyArray<ProviderCliState> | null,
 }));
 
-// The store reads the provider rows for the model providers a person hid
-// from the pickers. Nothing here turns that on, so the rows stay absent and
-// the catalog these cases assert on is the whole one.
+// Supply provider rows only for the signed-out login cases.
 vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   useProvidersListForClient: () =>
     providerList.providers === null
@@ -95,6 +89,15 @@ vi.mock("@/hooks/harnesses/use-gui-harness-catalog", () => ({
     data: { models: [modelOption(harnessId, `${harnessId}-m`)] },
   }),
 }));
+
+// Who owns the computer is a signed-in read these cases have no use for.
+vi.mock(
+  import("@/hooks/sandboxes/use-on-team-sandbox"),
+  async (importOriginal) => ({
+    ...(await importOriginal()),
+    useHostOwner: () => null,
+  }),
+);
 
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";

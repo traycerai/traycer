@@ -86,8 +86,6 @@ describe("useHeldNotificationFeedMode", () => {
     });
     expect(hold.result.current).toEqual({ mode: "local", settling: false });
 
-    // Non-vacuity: once B's handshake lands, B's own answer is published, and
-    // B's later rebuild beat is then held like A's was.
     hold.rerender({
       negotiated: "cloud",
       hostId: "host-b",

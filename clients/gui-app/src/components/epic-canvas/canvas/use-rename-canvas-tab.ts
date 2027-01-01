@@ -144,11 +144,6 @@ function artifactTitleLanded(
  * rejected title across restarts while the live selectors had already rolled
  * back.
  *
- * The overlay replaced a `renameArtifact` doc write here. That write assumed
- * every renameable node lives in the epic Y.Doc, which stopped being true when
- * chats moved off YJS - it resolved the id through the doc maps and returned
- * false when they all missed, which is precisely a registry-backed row.
- *
  * Plain terminals never reach this handler: they are host sessions (not
  * Y.Doc artifacts) whose titles live on the host, so `TabItem` routes their
  * rename through `useTerminalRenameFor` against the tab's bound host - the
@@ -207,8 +202,8 @@ export function useRenameCanvasTabCommit(
   // argument to the returned callback, and no caller reads `isPending`.
   const { mutateAsync: renameArtifact } = useEpicRenameArtifact(null, true);
 
-  // ASYNC because the replica moved: the doc write's verdict and the
-  // rename-stamp check are both round trips now.
+  // The host returns the write verdict. Checking a chat rename stamp
+  // requires a separate round trip to the worker.
   return useCallback(
     async (
       tab: EpicCanvasTileRef,
@@ -293,10 +288,8 @@ export function useRenameCanvasTabCommit(
       ) {
         return false;
       }
-      // The optimistic overlay, NOT the doc write this used to do. The doc
-      // write covered artifacts and doc-backed chats and silently no-opped for
-      // every registry-backed row, which post chats-off-YJS is most chats - so a tab rename of one of those had no local feedback
-      // at all and merely looked slow.
+      // When the projection matches, show the rename through its overlay.
+      // That also works for registry-backed chats without a doc row.
       // AWAITED: the overlay stamp is minted by the worker's queue now, so the
       // id comes back over the bridge. Everything below reads `requestId`, so
       // it has to be the value rather than the promise - a `Promise<string>`

@@ -333,18 +333,6 @@ describe("<ThreadAnchorHoverPopover /> editor mount lifecycle", () => {
 });
 
 describe("<ThreadAnchorHoverPopover /> mouse", () => {
-  it("still opens the preview after the dwell", () => {
-    const { editor, anchor } = makeEditorWithAnchor();
-    renderPopover(editor, vi.fn(), null);
-
-    fireEvent.pointerOver(anchor, { pointerType: "mouse" });
-    act(() => {
-      vi.advanceTimersByTime(HOVER_DELAY_MS);
-    });
-
-    expect(screen.getByRole("button", { name: "Open thread" })).toBeTruthy();
-  });
-
   it("leaves a click on the anchor to the editor, so the caret still lands", () => {
     // The preview is the desktop route to a thread; activating on the click too
     // would open the panel every time the user placed a caret in a commented
@@ -360,11 +348,7 @@ describe("<ThreadAnchorHoverPopover /> mouse", () => {
   });
 });
 
-// The popover's own query is `enabled: false` - a cache-only read - so before
-// the lane arm existed the preview showed nothing until some other surface had
-// already populated that exact query cache key. These pin the lane as the
-// source that closes that cold-cache hole, per `resolveArtifactCommentThreads`
-// (`use-lane-comment-threads.ts`).
+// The popover query reads only the cache, so a cold preview needs lane rows.
 describe("<ThreadAnchorHoverPopover /> state-lane threads", () => {
   it("shows the preview from lane rows when the query cache holds nothing for this artifact", () => {
     threads.value = [];

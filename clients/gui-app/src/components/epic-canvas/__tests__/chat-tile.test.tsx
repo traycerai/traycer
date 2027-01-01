@@ -1,3 +1,8 @@
+import { extractPlainTextFromComposerJSONContent } from "@/lib/composer/tiptap-json-content";
+import {
+  keepUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
 import {
   CHAT_ADDRESS,
   CHAT_ARTIFACT,
@@ -12,6 +17,7 @@ import {
   NEXT_CONVERSATION_TAB_ID,
   PENDING_DRAFT_CONTENT,
   PERSONAL_SANDBOX_ENVIRONMENT,
+  queuedBeforeFirstTurn,
   QUEUED_CONTENT,
   QUEUED_SETTINGS,
   READ_ON_ITS_HOST,
@@ -87,6 +93,10 @@ import {
   poolSkeletonChunk,
   poolWindowedSnapshot,
   prepareShortChat,
+  openHydratedChat,
+  harnessCatalogRow,
+  harnessCatalogTestState,
+  modelCatalogRow,
   publishChatStarter,
   publishCollaboratorQueryError,
   publishPoolDirectoryChange,
@@ -152,6 +162,7 @@ import * as backgroundTranscriptModule from "@/hooks/chats/use-background-transc
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
+import userEvent from "@testing-library/user-event";
 import { createReferenceHostClient } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
@@ -185,6 +196,7 @@ import {
   CHAT_EXPECTATION_MISMATCH_CODE,
   CHAT_EXPECTATION_UNCONFIRMED_CODE,
   CHAT_SUBSCRIBE_OPEN_EXPECTATION_MINOR,
+  type BackgroundItem,
   type ChatAccessVerdict,
   type ChatPendingInterviewState,
   type ChatQueuedItem,
@@ -228,6 +240,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { shallow } from "zustand/shallow";
 import {
   advanceLegendListFrames,
   advanceLegendListTime,
@@ -363,7 +376,15 @@ import { getFocusedComposerControls } from "@/lib/commands/composer-controls-reg
 import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import { CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { botSend, opening } from "./chat-tile-courier-reactions-fixtures";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  installPayers,
+  atlas,
+  birch,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   recordNegotiatedStreamMethodVersions,
   resetNegotiatedStreamVersions,
@@ -422,9 +443,535 @@ import {
   docOfDeviceFiles,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import * as servingWitness from "@/lib/chats/chat-serving-witness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
+  beforeEach(drawQueueAsRows);
+
+  describe("the account shown for sends outside the message box", () => {
+    it.each(["loading", "missing"] as const)(
+      "checks the shown payer before Send now when accounts are %s",
+      async (account) => {
+        const { askBeforeEndingTurn } = useSettingsStore.getState();
+        onTestFinished(() => {
+          useSettingsStore.setState({ askBeforeEndingTurn });
+        });
+        useSettingsStore.setState({ askBeforeEndingTurn: false });
+        const settings = traycerSettings(account);
+        const waiting = {
+          ...queuedBeforeFirstTurn,
+          settings,
+          accountContext: birch,
+        };
+        await openHydratedChat({
+          settings,
+          queueItems: [waiting],
+          messages: [hostUserMessage()],
+        });
+        await waitForChatTileLoaded();
+        act(() =>
+          chatHarness.callbacks().onTurnStateChanged({
+            kind: "turnStateChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            runStatus: "running",
+            activeTurn: { ...runningActiveTurn(), ...settings },
+          }),
+        );
+        const edits = () =>
+          chatHarness.sent.filter(
+            (frame) =>
+              frame.kind === "queueSteerNow" ||
+              frame.kind === "queueSettingsUpdate",
+          );
+        const press = () =>
+          fireEvent.click(getButtonByAriaLabel("Steer queued message now"));
+        const before = toastTexts().length;
+        press();
+        expect(edits()).toEqual([]);
+        expect(toastTexts().slice(before)).toEqual([
+          account === "loading"
+            ? "Loading accounts"
+            : "Choose another account to continue.",
+        ]);
+        if (account === "missing") return;
+        act(() => composerProvidersTestState.publish([]));
+        fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
+        const payer = await screen.findByRole("button", {
+          name: "Paid by: Atlas",
+        });
+        fireEvent.keyDown(payer, { key: "Escape" });
+        press();
+        expect(edits()).toMatchObject([
+          {
+            kind: "queueSteerNow",
+            queueItemId: waiting.queueItemId,
+            newSettings: { profileId: "traycer:team:team-a" },
+          },
+        ]);
+      },
+    );
+
+    it.each(["Next step", "Implement", "Send edit"])(
+      "%s waits for the account and sends its name and stamp",
+      async (action) => {
+        const press = await openAction(action, "loading");
+        await refused(press, "Loading accounts");
+        act(() => composerProvidersTestState.publish([]));
+        await press();
+        expect(messages()).toMatchObject([
+          {
+            kind: action === "Send edit" ? "editUserMessage" : "send",
+            settings: {
+              harnessId: "traycer",
+              profileId: "traycer:team:team-a",
+            },
+            accountContext: atlas,
+          },
+        ]);
+      },
+    );
+    it.each(["Next step", "Implement", "Send edit"])(
+      "%s refuses an unavailable payer",
+      async (action) => {
+        const press = await openAction(action, "missing");
+        await refused(press, "Choose another account to continue.");
+      },
+    );
+    it.each(["Next step", "Implement", "Send edit"])(
+      "%s uses the Settings stamp alone on 10.25",
+      async (action) => {
+        const press = await openAction(action, "older");
+        await press();
+        expect(messages()).toMatchObject([
+          {
+            kind: action === "Send edit" ? "editUserMessage" : "send",
+            settings: { harnessId: "traycer", profileId: null },
+            accountContext: birch,
+          },
+        ]);
+      },
+    );
+
+    function messages() {
+      return chatHarness.sent.filter(
+        (f) => f.kind === "send" || f.kind === "editUserMessage",
+      );
+    }
+    async function refused(press: () => Promise<void>, reason: string) {
+      const before = toastTexts().length;
+      await press();
+      expect(messages()).toEqual([]);
+      expect(toastTexts().slice(before)).toEqual([reason]);
+    }
+
+    it.each(["words", "model", "refusal", "Claude", "switching rows"])(
+      "saves the settings shown in the paused editor (%s)",
+      async (scenario) => {
+        dockChat.forced = true;
+        const chat = {
+          ...traycerSettings("ready"),
+          profileId: "traycer:team:team-b",
+        };
+        const claude = scenario === "Claude";
+        const own: ChatRunSettings = {
+          ...chat,
+          harnessId: claude ? "claude" : "traycer",
+          model: claude ? "claude-live" : "row-model",
+          profileId: claude ? "work" : "traycer:team:team-a",
+        };
+        composerProvidersTestState.providers = [
+          signedOutTerminalProvider("claude-code", ["work"]),
+        ];
+        harnessCatalogTestState.harnesses =
+          harnessCatalogTestState.harnesses.map((row) =>
+            row.id === "traycer"
+              ? {
+                  ...row,
+                  models: [
+                    ...row.models,
+                    modelCatalogRow("traycer", "row-model"),
+                    modelCatalogRow("traycer", "chosen-model"),
+                  ],
+                }
+              : row,
+          );
+        const row = {
+          ...queuedBeforeFirstTurn,
+          status: "paused" as const,
+          settings: own,
+          accountContext: atlas,
+        };
+        const switching = scenario === "switching rows";
+        const first = {
+          ...row,
+          queueItemId: "other-row",
+          messageId: "other-message",
+          settings: chat,
+          accountContext: birch,
+        };
+        const queueItems = switching ? [first, row] : [row];
+        const rowIndex = queueItems.indexOf(row);
+        await openHydratedChat({
+          settings: chat,
+          queueItems,
+          messages: [hostUserMessage()],
+        });
+        await waitForChatTileLoaded();
+        const edits = () =>
+          chatHarness.sent.filter((frame) => frame.kind.startsWith("queue"));
+        const rows = () => screen.getAllByTestId("queued-message-row");
+        const label = () => within(rows()[rowIndex]).getByText("Paid by Atlas");
+        const editRow = (index: number) =>
+          fireEvent.click(
+            within(rows()[index]).getByRole("button", {
+              name: "Edit queued message",
+            }),
+          );
+        if (!claude) expect(label()).toBeTruthy();
+        async function pickModel() {
+          const focused = getFocusedComposerControls();
+          if (!focused) throw new Error("no composer");
+          act(() => focused.controls.selectModel("traycer", "chosen-model"));
+          await inspect("chosen-model", "Birch", false);
+        }
+        if (switching) {
+          editRow(0);
+          await pickModel();
+          fireEvent.click(
+            screen.getByRole("button", {
+              name: "Cancel queued message editing",
+            }),
+          );
+        }
+        editRow(rowIndex);
+        async function inspect(model: string, payer: string, choose: boolean) {
+          fireEvent.click(
+            screen.getByRole("button", { name: new RegExp("^" + model) }),
+          );
+          const button = await screen.findByRole("button", {
+            name: claude ? /profile: work/i : "Paid by: " + payer,
+          });
+          if (choose) fireEvent.keyDown(button, { key: "Enter" });
+          else fireEvent.keyDown(button, { key: "Escape" });
+        }
+        await inspect(own.model, "Birch", scenario === "refusal");
+        expect(edits()).toEqual([]);
+        if (scenario === "model") {
+          await pickModel();
+          act(() =>
+            emitChatSnapshotWithMessages({
+              callbacks: chatHarness.callbacks(),
+              access: "owner",
+              queueItems: [row],
+              messages: [hostUserMessage()],
+              settings: { ...chat, profileId: "traycer:personal" },
+              activeTurn: null,
+            }),
+          );
+          await inspect("chosen-model", "Personal", false);
+        }
+        if (scenario === "refusal") {
+          const answer = Promise.withResolvers<{ updated: boolean }>();
+          const requested = Promise.withResolvers<void>();
+          workspaceRpcTestState.answerProfileWrite = () => {
+            requested.resolve();
+            return answer.promise;
+          };
+          onTestFinished(() => {
+            workspaceRpcTestState.answerProfileWrite = null;
+          });
+
+          fireEvent.click(
+            await screen.findByRole("menuitem", { name: "Personal" }),
+          );
+          await requested.promise;
+          await act(async () => {
+            answer.resolve({ updated: false });
+            await answer.promise;
+          });
+          expect(toastTexts()).toContain("Couldn't change the account.");
+          expect(
+            screen.getByRole("button", { name: /^row-model.*Birch/ }),
+          ).toBeTruthy();
+          fireEvent.keyDown(
+            screen.getByRole("button", { name: "Paid by: Birch" }),
+            { key: "Escape" },
+          );
+        }
+        pasteComputerDraft(" revised");
+        if (!claude) expect(label()).toBeTruthy();
+        expect(edits()).toEqual([]);
+        fireEvent.click(screen.getByRole("button", { name: /^(Send|Save)$/ }));
+        const changed = scenario === "model";
+        const payer = changed ? "traycer:personal" : chat.profileId;
+        expect(edits()).toMatchObject([
+          { kind: "queueEdit", queueItemId: row.queueItemId },
+          {
+            kind: "queueSettingsUpdate",
+            queueItemId: row.queueItemId,
+            settings: {
+              model: changed ? "chosen-model" : own.model,
+              profileId: claude ? own.profileId : payer,
+            },
+            ...(!claude
+              ? { accountContext: changed ? { type: "PERSONAL" } : birch }
+              : {}),
+          },
+        ]);
+        const [edit] = edits();
+        if (edit.kind !== "queueEdit") throw new Error("missing edit");
+        expect(extractPlainTextFromComposerJSONContent(edit.content)).toContain(
+          "revised",
+        );
+      },
+    );
+
+    it.each(["answered", "pending"])(
+      "continues held speech with the tile payer when accounts are %s",
+      async (state) => {
+        const settings = traycerSettings("ready");
+        await openHydratedChat({
+          settings,
+          queueItems: [],
+          messages: [hostUserMessage()],
+        });
+        await waitForChatTileLoaded();
+        const handle = __getChatSessionRegistryForTests().peek(
+          EPIC_ID,
+          CHAT_ARTIFACT.id,
+          HOST_ID,
+        );
+        if (!handle) throw new Error("no chat");
+        onTestFinished(() => {
+          useUnsentMessageStore.setState(
+            useUnsentMessageStore.getInitialState(),
+          );
+        });
+        fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
+        fireEvent.keyDown(
+          await screen.findByRole("button", { name: "Paid by: Atlas" }),
+          { key: "Escape" },
+        );
+        act(() => {
+          chatHarness
+            .callbacks()
+            .onConnectionStatus("reconnecting", null, null, "held");
+          handle.store.getState().keepSpokenMessage(
+            {
+              content: sendable(QUEUED_CONTENT),
+              sender: { type: "user", userId: "owner-1" },
+              settings: { ...settings, profileId: "traycer:team:team-a" },
+              attachments: [],
+              deliveryPolicy: "auto",
+              restore: null,
+              spoken: true,
+            },
+            "resume",
+          );
+        });
+        expect(messages()).toEqual([]);
+        act(() => {
+          useComposerHarnessMemoryStore
+            .getState()
+            .recordExplicitProfilePick("traycer", "traycer:team:team-b");
+          if (state === "pending") {
+            composerProvidersTestState.traycerProfileScope = undefined;
+            composerProvidersTestState.publish([]);
+          }
+        });
+        act(() =>
+          chatHarness
+            .callbacks()
+            .onConnectionStatus("open", null, null, "continued"),
+        );
+        if (state === "pending") {
+          expect(messages()).toEqual([]);
+          expect(
+            screen.getByRole("button", { name: "Retry unsent message" }),
+          ).toBeTruthy();
+        } else
+          expect(messages()).toMatchObject([
+            {
+              kind: "send",
+              settings: { profileId: "traycer:team:team-b" },
+              accountContext: birch,
+            },
+          ]);
+      },
+    );
+
+    async function pickBirchAndHoldWrite() {
+      const requested = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<{ updated: boolean }>();
+      workspaceRpcTestState.answerProfileWrite = () => {
+        requested.resolve();
+        return answer.promise;
+      };
+      onTestFinished(() => {
+        workspaceRpcTestState.answerProfileWrite = null;
+      });
+      fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
+      fireEvent.keyDown(
+        await screen.findByRole("button", { name: "Paid by: Atlas" }),
+        { key: "Enter" },
+      );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Birch" }));
+      await requested.promise;
+      return async () => {
+        await act(async () => {
+          answer.resolve({ updated: true });
+          await answer.promise;
+        });
+        expect(__chainCountForTests()).toBe(0);
+      };
+    }
+
+    it.each(["Next step", "Implement"])(
+      "%s waits for the picker to finish changing the account before sending",
+      async (action) => {
+        const press = await openAction(action, "named");
+        const accept = await pickBirchAndHoldWrite();
+        try {
+          await refused(
+            press,
+            "The account is changing. Try again in a moment.",
+          );
+        } finally {
+          await accept();
+        }
+        await press();
+        expect(messages()).toMatchObject([
+          {
+            kind: "send",
+            settings: {
+              harnessId: "traycer",
+              profileId: "traycer:team:team-b",
+            },
+            accountContext: birch,
+          },
+        ]);
+      },
+    );
+
+    it("holds Send again while an account pick is on its way to the computer", async () => {
+      const settings = {
+        ...traycerSettings("ready"),
+        profileId: "traycer:team:team-a",
+      };
+      onTestFinished(() => {
+        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+      });
+      keepUnsentMessage({
+        messageId: "unsent",
+        userId: "owner-1",
+        hostId: HOST_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        content: QUEUED_CONTENT,
+        restoreContent: QUEUED_CONTENT,
+        browserAnnotations: [],
+        sender: { type: "user", userId: "owner-1" },
+        settings,
+        accountContext: atlas,
+        sentFromHostId: null,
+        deliveryPolicy: "auto",
+        worktreeIntent: null,
+        sentAt: 1,
+        reason: null,
+      });
+      await openHydratedChat({
+        settings,
+        queueItems: [],
+        messages: [hostUserMessage()],
+      });
+      await waitForChatTileLoaded();
+      const accept = await pickBirchAndHoldWrite();
+      try {
+        const before = toastTexts().length;
+        fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+        expect(toastTexts().slice(before)).toEqual([
+          "The account is changing. Try again in a moment.",
+        ]);
+        expect(messages()).toEqual([]);
+      } finally {
+        await accept();
+      }
+    });
+
+    function traycerSettings(
+      account: "loading" | "missing" | "older" | "ready",
+    ) {
+      prepareShortChat();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      installPayers(HOST_ID, birch);
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+      if (account === "older")
+        recordNegotiatedHostManifest(HOST_ID, {
+          "providers.list": { major: 10, minor: 25 },
+        });
+      else
+        composerProvidersTestState.traycerProfileScope = "personal-and-seats";
+      if (account === "loading" || account === "older")
+        composerProvidersTestState.providers = null;
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        {
+          ...harnessCatalogRow({
+            id: "traycer",
+            supportedPermissionModes: ["supervised"],
+          }),
+          models: [modelCatalogRow("traycer", "traycer-live")],
+        },
+      ];
+      const settings: ChatRunSettings = {
+        ...SESSION_SETTINGS,
+        harnessId: "traycer",
+        model: "traycer-live",
+        permissionMode: "supervised",
+        profileId: account === "missing" ? "traycer:team:missing" : null,
+      };
+      return settings;
+    }
+    async function openAction(
+      action: string,
+      account: "loading" | "missing" | "older" | "named",
+    ) {
+      const settings =
+        account === "named"
+          ? { ...traycerSettings("ready"), profileId: "traycer:team:team-a" }
+          : traycerSettings(account);
+      const messages = [hostUserMessage()];
+      if (action !== "Send edit")
+        messages.push(
+          action === "Implement"
+            ? planAssistantMessage()
+            : nextStepsAssistantMessage(),
+        );
+      await openHydratedChat({ settings, queueItems: [], messages });
+      await waitForChatTileLoaded();
+      if (action === "Send edit") {
+        fireEvent.click(getButtonByAriaLabel("Edit message"));
+        pasteInlineEditText(" updated");
+      }
+      function button() {
+        if (action === "Send edit") return getButtonByAriaLabel(action);
+        if (action === "Implement")
+          return screen.getByRole("button", { name: action });
+        return getButtonContainingText("/implementation-validation all");
+      }
+      const user = userEvent.setup({
+        advanceTimers: (delay) => {
+          vi.advanceTimersByTime(delay);
+        },
+      });
+      return () => user.click(button());
+    }
+  });
 
   let pendingTabShellMounts = 0;
 
@@ -1300,11 +1847,8 @@ describe("<ChatTile />", () => {
   });
 
   it("opens chat.subscribe for a record-less chat that is still cloud-known (ticket 49)", async () => {
-    // The post-migration steady state of a HEALTHY chat: publication proven,
-    // so `ChatDocEntrySweep` deleted the doc entry and creation
-    // never re-projects one. The record gate used to refuse this
-    // shape forever, which is why every swept chat opened as the locked
-    // published copy on its own connected host.
+    // After publication, ChatDocEntrySweep can remove the document entry
+    // while the chat remains known to the cloud.
     harness.teardown();
     chatHarness.teardown();
     harness.install(null, "editor");
@@ -4631,8 +5175,6 @@ describe("<ChatTile />", () => {
         .some((candidate) => candidate.servingHostId === POOL_HOST_ID),
     ).toBe(true);
 
-    // An opaque refusal received while invalidated cannot shadow a fresh
-    // snapshot, even on the same connection with its revision reset to zero.
     const reset = poolWindowedSnapshot({
       epoch: 2,
       indexRevision: null,
@@ -9446,10 +9988,6 @@ describe("<ChatTile />", () => {
     expect(screen.queryByTestId("subagent-chat-view")).toBeNull();
   });
 
-  // The composer render-count proof lives in `chat-tile-composer-rerender.test.tsx`
-  // (it instruments composer renders directly). Behaviour coverage for the
-  // stop/running transitions is exercised by the other tests above.
-
   describe("a hidden chat tile whose turn is streaming still acts on the live session", () => {
     interface HiddenStreamingTile {
       readonly setPaneVisible: (paneVisible: boolean) => void;
@@ -9507,6 +10045,83 @@ describe("<ChatTile />", () => {
       });
       return tile;
     }
+
+    it("is not drawn for what its host sends while the turn runs", async () => {
+      prepareShortChat();
+      advanceElapsedTimeWithListClock();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      registerInitialChatHandoff({
+        hostId: HOST_ID,
+        userId: "owner-1",
+        epicId: EPIC_ID,
+        chatId: "another-chat",
+        content: INITIAL_HANDOFF_CONTENT,
+        settings: INITIAL_HANDOFF_SETTINGS,
+        worktreeIntent: null,
+        placement: null,
+        opensNewTask: false,
+        messageId: "msg-another",
+        clientActionId: "cai-another",
+        createdAt: 1,
+      });
+      const tile = await mountHiddenStreamingTile();
+      emitStreamingSnapshot({
+        messages: [hostUserMessage(), streamingAssistantMessage()],
+        pendingInterviews: [],
+        queueItems: [],
+      });
+      await screen.findByText("Weighing the options.", { exact: false });
+      await settleLegendList();
+      const list = vi.spyOn(chatMessagesModule, "ChatMessages");
+      onTestFinished(() => list.mockRestore());
+      tile.setPaneVisible(false);
+      await settleLegendList();
+      const hidden = list.mock.lastCall?.[0];
+      const body = vi.spyOn(
+        backgroundTranscriptModule,
+        "useBackgroundTranscript",
+      );
+      onTestFinished(() => body.mockRestore());
+
+      // A piece of the reply, while another chat of the task waits to start.
+      deliverBlockEvent({
+        type: "reasoning.delta",
+        blockId: "think-live",
+        timestamp: 4,
+        delta: " Comparing costs.",
+      });
+      await advanceLegendListTime(HIDDEN_FLUSH_INTERVAL_MS);
+      expect(body).not.toHaveBeenCalled();
+      // The turn again, with a command that now runs beside it.
+      const command: BackgroundItem = {
+        taskId: "task-1",
+        title: "bun run dev",
+        blockId: "command-1",
+        parentTaskId: null,
+        kind: "command",
+        scheduledFor: null,
+        individualStopUnavailable: null,
+      };
+      act(() => {
+        chatHarness.callbacks().onTurnStateChanged({
+          kind: "turnStateChanged",
+          hasBinaryPayload: false,
+          epicId: EPIC_ID,
+          chatId: CHAT_ARTIFACT.id,
+          runStatus: "running",
+          activeTurn: runningActiveTurn(),
+          backgroundItems: [command],
+        });
+      });
+      await settleLegendList();
+      // The tile acts on that command while hidden. The app, which is compiled,
+      // draws its list again only for a prop that changed.
+      expect(shallow(list.mock.lastCall?.[0], hidden)).toBe(true);
+
+      tile.setPaneVisible(true);
+      await screen.findByText("Comparing costs.", { exact: false });
+      expect(list.mock.lastCall?.[0].backgroundItems).toEqual([command]);
+    });
 
     it("catches up a frozen streaming transcript on reveal, holds paint through layout, and skips the hold when current", async () => {
       prepareShortChat();

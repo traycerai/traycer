@@ -52,7 +52,6 @@ import {
   postFindUnitId,
 } from "@/components/chat/segments/connector-post-words";
 import { genericToolImageCaption } from "@/components/chat/segments/image-result-presentation";
-import { canvasAnnotationCardText } from "@traycer/protocol/host/agent/gui/annotation-card-text";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ThreadStartMessage } from "@traycer/protocol/host/epic/thread-starts";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
@@ -88,6 +87,11 @@ import {
   assistantTurnPartKey,
 } from "@/stores/chats/assistant-turn-parts";
 import { parseTraycerNextStepsMarkdown } from "@/markdown/traycer-next-steps";
+import { attachedCommentText } from "@/lib/composer/attached-comments";
+import {
+  sentPrQuotes,
+  type AttachedPrQuote,
+} from "@/lib/composer/attached-pr-quotes";
 import { drawnComposerText } from "@/components/chat/composer/content-renderer/drawn-composer-text";
 import { COURIER_QUOTE_BLOCKS_SHOWN } from "@/components/courier/courier-reply-quote";
 import { segmentStepLabel } from "@/lib/chat/todo-status-tones";
@@ -150,6 +154,7 @@ import {
   questionAnswerWords,
   settledFieldValue,
 } from "@/components/chat/segments/request-question-values";
+import { drawnAnswerText } from "@/components/chat/segments/answer-mention-doc";
 import { skillsLineNames } from "@/components/chat/segments/skills-line-find";
 import type { AgentSkillChange } from "@/components/chat/segments/skill-change-standing";
 import { workerSkillChanges } from "@/components/chat/segments/worker-skills";
@@ -389,6 +394,11 @@ export function chatFindOmittedFilesUnitId(messageId: string): string {
 /** The notes a person made on a page or canvas, above their message. */
 export function chatFindAnnotationsUnitId(messageId: string): string {
   return `message:${messageId}:annotations`;
+}
+
+/** The quotes from pull requests a person attached, above their message. */
+export function chatFindPrQuotesUnitId(messageId: string): string {
+  return `message:${messageId}:pr-quotes`;
 }
 
 /** The next steps a bot's message to the person offers, under it. */
@@ -959,7 +969,7 @@ function questionCardTexts(
               option.label,
               option.description ?? "",
             ]),
-            typed ?? "",
+            drawnAnswerText(typed ?? ""),
             field.pick?.text ?? "",
           ].join("\n"),
         },
@@ -1148,13 +1158,11 @@ function personMessageSearchUnits(
       ),
     ];
   }
+  const { quotes, text } = sentPrQuotes(
+    replyQuote?.rest ?? message.structuredContent,
+  );
   return compactUnits([
     sender,
-    chatFindUnit({
-      unitId: chatFindAnnotationsUnitId(message.id),
-      text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
-      owningChain: [],
-    }),
     replyQuote === null
       ? null
       : chatFindUnit({
@@ -1164,12 +1172,30 @@ function personMessageSearchUnits(
           owningChain: [],
         }),
     chatFindUnit({
+      unitId: chatFindAnnotationsUnitId(message.id),
+      text: (message.browserAnnotations ?? []).map(annotationText).join("\n"),
+      // Several comments fold into one card.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindAnnotationsUnitId(message.id),
+        ),
+      ],
+    }),
+    chatFindUnit({
+      unitId: chatFindPrQuotesUnitId(message.id),
+      text: quotes.map(prQuoteText).join("\n"),
+      // Several quotes fold into one card.
+      owningChain: [
+        deriveInterviewCollapsibleKey(
+          rendering.tileInstanceId,
+          chatFindPrQuotesUnitId(message.id),
+        ),
+      ],
+    }),
+    chatFindUnit({
       unitId: chatFindMessageContentUnitId(message.id),
-      text: personMessageText(
-        message,
-        replyQuote?.rest ?? message.structuredContent,
-        rendering,
-      ),
+      text: personMessageText(message, text, rendering),
       // A long message is folded past its first lines.
       owningChain: [
         deriveInterviewCollapsibleKey(
@@ -1209,11 +1235,22 @@ function messageSenderText(
   return who === null ? words : `${who} ${words}`;
 }
 
-/** A note's card: what the person wrote, and on a canvas what it points at. */
+/** An attached comment's card, whose fixed words find leaves out. */
 function annotationText(record: BrowserAnnotationRecord): string {
-  if ("tabId" in record) return searchableLine(record.comment);
-  const { title, label } = canvasAnnotationCardText(record);
-  return [title, label].map(searchableLine).join("\n");
+  const { text, detail } = attachedCommentText(record);
+  return [text, detail]
+    .filter((line) => line !== null)
+    .map(searchableLine)
+    .join("\n");
+}
+
+/** A quote's card, line by line as it draws them. */
+function prQuoteText({ slug, text, origin }: AttachedPrQuote): string {
+  return normalizeSearchableText(
+    [text, [slug, origin].filter((part) => part !== null).join(" · ")].join(
+      "\n",
+    ),
+  );
 }
 
 function personMessageText(
@@ -2008,7 +2045,7 @@ function planSegmentSearchText(
 }
 
 // One status-aware label per item. The status / priority words are NOT rendered,
-// so they must not be indexed (they were phantom matches before).
+// so they must not be indexed.
 function todoSegmentSearchText(
   segment: Extract<MessageSegment, { kind: "todo" }>,
 ): ReadonlyArray<string> {

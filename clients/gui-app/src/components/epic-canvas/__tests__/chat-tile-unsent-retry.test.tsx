@@ -21,8 +21,11 @@ import {
   SHELL_UNDER_A,
   toastTitles,
 } from "./chat-tile-queue-edit-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 const MESSAGE_ID = "unsent-1";
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetQueueEditTileTest();

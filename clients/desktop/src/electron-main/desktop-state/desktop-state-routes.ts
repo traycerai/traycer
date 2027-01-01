@@ -61,7 +61,6 @@ const DRAFT_ROUTES: readonly DesktopStateRoute[] = [
   ),
 ];
 
-/** The keys of the unsent-draft records. */
 export const DRAFT_ROUTE_KEYS: readonly string[] = DRAFT_ROUTES.map(
   (route) => route.key,
 );
@@ -78,6 +77,11 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
   // The theme library's record is the library itself (`theme-library-store.ts`).
   deviceObject("traycer-gui-app:theme-library", "theme-library"),
   device("traycer-gui-app:keybindings", "keybindings", null),
+  device(
+    "traycer-gui-app:account-settings-sync",
+    "account-settings-sync",
+    null,
+  ),
   device("traycer-gui-app:side-tab-strip", "side-tab-strip", null),
   device("traycer-gui-app:layout-editor-dock", "layout-editor-dock", null),
   device("traycer-gui-app:watch-host", "watch-host", null),
@@ -138,14 +142,15 @@ export const DESKTOP_STATE_ROUTES: readonly DesktopStateRoute[] = [
     "bot-rules-list-hidden",
     null,
   ),
-  device("traycer-gui-app:claim-notices-told", "claim-notices-told", {
-    kind: "seen",
-    cap: SEEN_CAP,
-  }),
   device("traycer-gui-app:task-moves-told", "task-moves-told", {
     kind: "seen",
     cap: SEEN_CAP,
   }),
+  device(
+    "traycer-gui-app:failed-repositories-told",
+    "failed-repositories-told",
+    { kind: "seen", cap: SEEN_CAP },
+  ),
   device(
     "traycer-gui-app:composer-mirror-line-seen",
     "composer-mirror-line-seen",

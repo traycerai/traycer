@@ -240,10 +240,8 @@ async function assertExplicitHttpInvitationFlow(
   await userEvent.click(
     screen.getByTestId("environment-invitation-review-env-beta"),
   );
-  expect(
-    screen.getByRole("heading", { name: "You're invited to Beta" }),
-  ).toBeTruthy();
-  expect(screen.getByTestId("invite-accept-grant")).toBeTruthy();
+  screen.getByRole("heading", { name: "You're invited to Beta" });
+  screen.getByTestId("invite-accept-grant");
   expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
   expect(onAccepted).not.toHaveBeenCalled();
 
@@ -358,9 +356,7 @@ describe("invitation HTTP auth lifecycle", () => {
     const view = render(<InvitationFlow onAccepted={onAccepted} />, {
       wrapper,
     });
-    expect(
-      await screen.findByTestId("environment-invitation-env-beta"),
-    ).toBeTruthy();
+    await screen.findByTestId("environment-invitation-env-beta");
 
     viewerUserId.current = "user-other";
     view.rerender(<InvitationFlow onAccepted={onAccepted} />);
@@ -438,13 +434,11 @@ describe("invitation HTTP auth lifecycle", () => {
     render(<InvitationFlow onAccepted={vi.fn()} />, {
       wrapper: harness.Wrapper,
     });
-    expect(await screen.findByTestId("invitations-error")).toBeTruthy();
+    await screen.findByTestId("invitations-error");
 
     refreshBearer("token-a2");
 
-    expect(
-      await screen.findByTestId("environment-invitation-env-beta"),
-    ).toBeTruthy();
+    await screen.findByTestId("environment-invitation-env-beta");
     expect(bearers).toEqual(["Bearer token-a", "Bearer token-a2"]);
   });
 });
@@ -476,10 +470,8 @@ describe("InviteAcceptDialog", () => {
     const onAccepted = vi.fn();
     const accept = renderDialog("accepted", onAccepted);
 
-    expect(
-      screen.getByRole("heading", { name: "You're invited to Beta" }),
-    ).toBeTruthy();
-    expect(screen.getByTestId("invite-accept-grant")).toBeTruthy();
+    screen.getByRole("heading", { name: "You're invited to Beta" });
+    screen.getByTestId("invite-accept-grant");
     expect(accept).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByTestId("invite-accept"));
@@ -652,9 +644,7 @@ describe("InviteAcceptDialog", () => {
     await userEvent.click(
       screen.getByTestId("environment-invitation-review-env-beta"),
     );
-    expect(
-      screen.getByRole("heading", { name: "You're invited to Beta" }),
-    ).toBeTruthy();
+    screen.getByRole("heading", { name: "You're invited to Beta" });
 
     await userEvent.click(screen.getByTestId("invite-accept"));
     await waitFor(() => {
@@ -678,8 +668,6 @@ describe("InviteAcceptDialog", () => {
     await userEvent.click(
       screen.getByTestId("environment-invitation-review-env-beta"),
     );
-    expect(
-      screen.getByRole("heading", { name: "You're invited to Beta" }),
-    ).toBeTruthy();
+    screen.getByRole("heading", { name: "You're invited to Beta" });
   });
 });

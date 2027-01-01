@@ -8,7 +8,7 @@ import {
 } from "./courier-bubble-line.ts";
 import { fixture, nextFrames } from "./fixtures.ts";
 
-// Off a phone, a bubble's actions stand beside its right edge without changing
+// On desktop, a bubble’s actions stand above or beside it without changing
 // row height or covering its content (fixture
 // `src/__tests__/browser/courier-bubble-line-room.tsx`: the real list under the
 // bubble view's skin, bubbles ending in each kind of content and followed by
@@ -370,7 +370,7 @@ export const ROW_HEIGHTS: Record<
 /** The fixture's running turn: its row's message id is `message-20`. */
 export const RUNNING_ROW_INDEX = 20;
 
-async function openAt(page: Page, query: string): Promise<void> {
+export async function openLineRoom(page: Page, query: string): Promise<void> {
   // June messages have a month and day, with no year, on this date.
   await page.clock.setFixedTime(new Date("2026-07-01T12:00:00Z"));
   await page.goto(`${fixture("courier-bubble-line-room")}${query}`);
@@ -382,12 +382,12 @@ async function openAt(page: Page, query: string): Promise<void> {
 }
 
 export async function openFixture(page: Page): Promise<void> {
-  await openAt(page, "");
+  await openLineRoom(page, "");
 }
 
 /** The same conversation with a teammate writing in it: a group chat. */
 export async function openGroupFixture(page: Page): Promise<void> {
-  await openAt(page, "?group=1");
+  await openLineRoom(page, "?group=1");
 }
 
 /** Every row's height, read down the whole list a screen at a time. */

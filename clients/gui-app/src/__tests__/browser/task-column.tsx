@@ -27,6 +27,7 @@ import type { MockHandlerMap } from "@traycer-clients/shared/host-client/mock/mo
 import { useHostBinding, type HostRpcRegistry } from "@/lib/host";
 import type { EarlyMetaEpic } from "@traycer/protocol/host/epic/snapshot-meta";
 import type { WorktreeHostEntryV16 } from "@traycer/protocol/host/worktree-schemas";
+import { taskContextsAt14 } from "@/lib/history-composition/test-support/history-wire-fixtures";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
 import { AUTHENTICATED_USER_FIXTURE_ID } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { installHostConnectionRegistrySource } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -36,6 +37,9 @@ import {
   LIST_CLOUD_TASKS_REQUEST,
   cloudEpicTasksQueryKey,
 } from "@/lib/cloud-epic-tasks-query";
+import { settingsEnvironmentListKey } from "@/hooks/environment/use-environment-list-query";
+import type { TaskMoveRead } from "@/hooks/task-move/use-task-move-calls";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import { EpicViewTabContext } from "@/components/epic-canvas/view-tab-context";
 import { BrowserSessionsProvider } from "@/components/epic-canvas/renderers/browser-sessions-provider";
@@ -189,12 +193,45 @@ if (PAGE_PARAMS.get("dir") === "rtl") {
 const TASK_TITLE = PAGE_PARAMS.get("title") ?? "Task";
 /** `side=right` puts the column at the window's right edge, after the main area. */
 const COLUMN_SIDE = PAGE_PARAMS.get("side") === "right" ? "right" : "left";
+const moveRole = PAGE_PARAMS.get("moveHereLayout");
+const MOVE_TEAM_ID = "fixture-team-destination";
+const MOVE_TEAM_NAME =
+  "International Research and Development Collaboration Group";
 useAuthStore.setState({
   status: "signed-in",
   contextMetadata: { userId: OWNER_ID, username: OWNER_ID },
 });
 
 const queryClient = createPageQueryClient();
+if (moveRole !== null) {
+  // Keep the rail's minimum width below the narrowest panel under test.
+  for (const id of RAIL_REGION_IDS) {
+    useLayoutStore.getState().setRegionValues(id, {
+      shown: id === "railSharing" || id === "railBots" ? "shown" : "hidden",
+    });
+  }
+  queryClient.setQueryData(settingsEnvironmentListKey(OWNER_ID, []), {
+    environments: [
+      {
+        environmentId: "fixture-team-destination-environment",
+        ownerKind: "organization",
+        ownerId: MOVE_TEAM_ID,
+        roomId: "fixture-team-destination-room",
+        label: MOVE_TEAM_NAME,
+        effectiveRole: "admin",
+        kind: "team",
+        hostCount: 1,
+        providerHandle: "destination",
+      },
+    ],
+  });
+  const noMove: TaskMoveRead = {
+    kind: "move",
+    move: null,
+    startsAllowed: true,
+  };
+  queryClient.setQueryData(taskMoveQueryKeys.move(OWNER_ID, EPIC_ID), noMove);
+}
 const runnerHost = createFixtureRunnerHost();
 // The host serves the legacy terminal list: its rows rename through
 // `terminal.rename`.
@@ -209,9 +246,56 @@ recordNegotiatedHostManifest(HOST_ID, {
   ...(PAGE_PARAMS.get("dashboard") === "1"
     ? { "host.factory.metrics": { major: 1, minor: 0 } }
     : {}),
+  "epic.getTaskContexts": { major: 1, minor: 4 },
   "worktree.listAllForHost": { major: 1, minor: 7 },
 });
 const TERMINAL_HANDLERS: MockHandlerMap<HostRpcRegistry> = {
+  "epic.listCollaborators": () => ({
+    collaborators:
+      moveRole !== null
+        ? [
+            {
+              role: "owner",
+              accessType: "direct",
+              environmentId: null,
+              grantedAt: NOW,
+              grantedBy: OWNER_ID,
+              user: { userId: OWNER_ID, profile: null },
+            },
+            {
+              role: moveRole === "owner" ? "owner" : "editor",
+              accessType: "organization",
+              environmentId: null,
+              grantedAt: NOW,
+              grantedBy: OWNER_ID,
+              user: null,
+              team: {
+                teamId: MOVE_TEAM_ID,
+                teamName: MOVE_TEAM_NAME,
+                teamMembers: [{ userId: OWNER_ID, profile: null }],
+                teamMembersAvailable: true,
+              },
+            },
+          ]
+        : [],
+    collaboratorsAvailable: true,
+  }),
+  "epic.getTaskContexts": ({ taskIds }) =>
+    taskContextsAt14(
+      taskIds,
+      taskIds.map((taskId) =>
+        taskId === EPIC_ID
+          ? {
+              kind: "local-home-found",
+              taskId,
+              title: TASK_TITLE,
+              userId: OWNER_ID,
+              recentAt: NOW,
+              pinned: false,
+            }
+          : { kind: "confirmed-absent", taskId },
+      ),
+    ),
   "worktree.listAllForHost": () => ({
     worktrees: Array.from({ length: taskWorktreeCount }, (_unused, index) =>
       taskWorktree(index),
@@ -305,7 +389,7 @@ function makeMeta(): EarlyMetaEpic {
       createdBy: "u",
       version: "1",
     },
-    permissionRole: "editor",
+    permissionRole: moveRole !== null ? "owner" : "editor",
     repos: [],
     workspaces: [],
     repoMapping: [],
@@ -510,7 +594,7 @@ if (showStrip || PAGE_PARAMS.has("drawer")) {
 }
 
 const FIXTURE_KEYBINDING_ROUTER: KeybindingRouter = {
-  getPathname: () => `/epics/${EPIC_ID}/${VIEW_TAB_ID}`,
+  getPathname: () => `/task/${EPIC_ID}/${VIEW_TAB_ID}`,
   navigateHome: () => undefined,
   navigateSettings: () => undefined,
   navigateToEpic: () => undefined,

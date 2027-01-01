@@ -116,17 +116,6 @@ describe("shouldPreserveClosedWindowSnapshot", () => {
   });
 });
 
-/**
- * `openDraftInNewWindow` (`RunnerHostInvoke.windowsRequestOpenDraftInNewWindow`)
- * coverage. Harness style copied verbatim from `runner-ipc.test.ts`'s Epic
- * open-in-new-window suite (`FakeWindowRegistry`, `buildWindow`, `sender`,
- * `FakeHost`/`FakeHostController` doubles, the `electron` module mock) - that
- * is the established pattern for driving `RunnerIpcBridge.install()` handlers
- * without a real Electron runtime, and the draft move is structurally the
- * same handler shape (source snapshot read, `windowRegistry.create` with a
- * `beforeLoad` seed, source patch, rollback-on-throw).
- */
-
 type InvokeHandler = (
   event: unknown,
   ...args: unknown[]
@@ -346,10 +335,7 @@ function buildWindow(): CapturingWindow {
   };
 }
 
-/** Mirrors `runner-ipc.test.ts`'s `FakeWindowRegistry`, including the
- * `createFailure` knob the destination-throw test needs: `create()` always
- * runs `beforeLoad` (matching the real registry seeding the destination
- * BEFORE the window finishes loading) and only rejects afterward. */
+/** Seed the destination via beforeLoad before simulating load failure. */
 class FakeWindowRegistry implements IpcWindowRegistry {
   private readonly recordsByWindowId = new Map<string, IpcWindowRecord>();
   private readonly windowIdByWebContentsId = new Map<number, string>();
@@ -362,9 +348,7 @@ class FakeWindowRegistry implements IpcWindowRegistry {
   createFailure: Error | null = null;
   quitting = false;
   /**
-   * Runs inside `create`, after `beforeLoad` - the stand-in for whatever the
-   * SOURCE window does while the destination is still loading, which the real
-   * `create` awaits.
+   * Simulate source changes after beforeLoad while create is still pending.
    */
   duringCreate: (() => void) | null = null;
   duringForceClose: (() => void) | null = null;
@@ -1368,6 +1352,32 @@ describe("account-bound epic tab moves", () => {
       expect(
         windows.perWindowState.get("created-1").canvasByTabId[moved.id],
       ).toEqual({ layout: "split" });
+    } finally {
+      await closeDraftWindows(windows);
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("clears the source window's saved address when a move takes the tab an old address names", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "traycer-epic-move-old-"));
+    const windows = await registerDraftWindows(directory, true, true);
+    const moved = { id: "tab-a", epicId: "epic-a", name: "Alpha" };
+    try {
+      await loadDraftPicks(windows, 101);
+      await admittedWindowUpdate(windows, 101, {
+        epicTabs: [moved],
+        activeTabId: moved.id,
+        activeRoute: "/epics/epic-a/tab-a?focusArtifactId=artifact-1",
+      });
+      await draftWindowInvoke(
+        RunnerHostInvoke.windowsRequestOpenEpicInNewWindow,
+        101,
+        moved.epicId,
+        moved.name,
+        moved.id,
+      );
+      expect(windows.perWindowState.get("window-a").epicTabs).toEqual([]);
+      expect(windows.perWindowState.get("window-a").activeRoute).toBeNull();
     } finally {
       await closeDraftWindows(windows);
       await rm(directory, { recursive: true, force: true });
@@ -2650,16 +2660,11 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     ).toEqual(expect.any(String));
     expect(registry.mostRecentlyFocusedId()).toBe("created-1");
 
-    // Source: the moved draft is pruned and the active pointer (which named
-    // it) is nulled; the other draft is untouched.
     expect(perWindowState.get("window-a")).toMatchObject({
       landingDrafts: [draftB],
       activeLandingDraftId: null,
     });
 
-    // Destination: seeded exactly per the epic-move sibling shape, minus
-    // ownership - epicTabs/canvasByTabId/activeTabId are the empty defaults,
-    // and the moved draft is the sole landing draft, active.
     expect(perWindowState.get("created-1")).toMatchObject({
       revision: 1,
       epicTabs: [],
@@ -3596,7 +3601,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         activeTabId: "account-b-tab",
         landingDrafts: [accountBDraft],
         activeLandingDraftId: null,
-        activeRoute: "/epics/account-b-epic/account-b-tab",
+        activeRoute: "/task/account-b-epic/account-b-tab",
         tabStripLayout: accountBLayout,
       });
 
@@ -3646,7 +3651,7 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
         landingDrafts: [{ id: draftId, content: accountBDraft.content }],
         activeTabId: "account-b-tab",
         activeLandingDraftId: null,
-        activeRoute: "/epics/account-b-epic/account-b-tab",
+        activeRoute: "/task/account-b-epic/account-b-tab",
         tabStripLayout: accountBLayout,
       });
       expect(JSON.stringify(projection)).not.toContain(`tab:draft:${draftId}`);
@@ -5220,7 +5225,6 @@ describe("openDraftInNewWindow (windowsRequestOpenDraftInNewWindow)", () => {
     ).resolves.toEqual({ result: "not-found", windowId: "" });
 
     expect(registry.createCount).toBe(0);
-    // Source is untouched - a refused move never mutates anything.
     expect(perWindowState.get("window-a")).toMatchObject({
       landingDrafts: [{ id: "draft-a" }],
       activeLandingDraftId: "draft-a",
@@ -6315,7 +6319,7 @@ describe("account-aware per-window reset", () => {
           },
         ],
       },
-      activeRoute: `/epics/epic-${name}/tab-${name}`,
+      activeRoute: `/task/epic-${name}/tab-${name}`,
       landingDraftEdits: [
         {
           kind: "create" as const,
@@ -6460,7 +6464,7 @@ describe("account-aware per-window reset", () => {
       activeTabId: "tab-a",
       canvasByTabId: { "tab-a": { layout: "split" } },
       tabStripLayout: neutralLayout,
-      activeRoute: "/epics/epic-a/tab-a",
+      activeRoute: "/task/epic-a/tab-a",
     };
     const emptied = {
       epicTabs: [],

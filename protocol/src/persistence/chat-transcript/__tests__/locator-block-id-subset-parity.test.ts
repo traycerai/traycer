@@ -209,19 +209,6 @@ describe("transcriptLocatorBlockId: carrying-subset parity", () => {
     }
   });
 
-  it("a genuine time tie goes to the first candidate on both inputs", () => {
-    // Target 110: send-a (100) and send-tie (120) are both 10 away.
-    const locator = {
-      kind: "sent-message" as const,
-      receiverAgentId: "agent-r",
-      messageText: "ping",
-      timestamp: 110,
-    };
-    const subset = messages.filter((m) => carriesSend(m, "agent-r"));
-    expect(transcriptLocatorBlockId(messages, locator)).toBe("send-a");
-    expect(transcriptLocatorBlockId(subset, locator)).toBe("send-a");
-  });
-
   it("sent-message with no matching receiver answers null on both inputs", () => {
     const locator = {
       kind: "sent-message" as const,

@@ -26,14 +26,20 @@ describe("regionValuesHidden", () => {
 });
 
 describe("HideableRegionId (checked indirectly, since it is a compile-time type)", () => {
-  it("access, model and toolActivity are the only regions whose default value bag has no shown leaf", () => {
+  it("only regions without a visibility control omit the shown leaf", () => {
     const regionIds = Object.keys(
       PRESET_VALUES.default,
     ) as ReadonlyArray<RegionId>;
     const unhideable = regionIds.filter(
       (id) => !("shown" in PRESET_VALUES.default[id]),
     );
-    expect(unhideable.sort()).toEqual(["access", "model", "toolActivity"]);
+    expect(unhideable.sort()).toEqual([
+      "access",
+      "messageButtons",
+      "messageQueue",
+      "model",
+      "toolActivity",
+    ]);
   });
 });
 
@@ -52,27 +58,31 @@ describe("what each preset ships", () => {
     ).toEqual({});
   });
 
+  it.each(["default", "compact", "detailed"] as const)(
+    "puts message buttons above the message in %s",
+    (preset) => {
+      expect(effectiveLayoutValues(preset, {}).messageButtons.position).toBe(
+        "above",
+      );
+    },
+  );
+
   it("ships Slider on Default and Compact, and List on Detailed", () => {
     expect(PRESET_VALUES.default.model.reasoningControl).toBe("slider");
     expect(PRESET_VALUES.compact.model.reasoningControl).toBe("slider");
     expect(PRESET_VALUES.detailed.model.reasoningControl).toBe("list");
   });
 
-  // Chat display settings: Tool activity, Thinking and
-  // Timestamps per preset.
   it("ships toolActivity, thinking and timestamps per preset", () => {
-    // Default: toolActivity chip, thinking shown+chip, timestamps shown.
     expect(PRESET_VALUES.default.toolActivity).toEqual({ size: "chip" });
     expect(PRESET_VALUES.default.thinking).toEqual({
       shown: "shown",
       size: "chip",
     });
     expect(PRESET_VALUES.default.timestamps).toEqual({ shown: "shown" });
-    // Compact: thinking hidden, timestamps still shown, toolActivity still chip.
     expect(PRESET_VALUES.compact.toolActivity).toEqual({ size: "chip" });
     expect(PRESET_VALUES.compact.thinking.shown).toBe("hidden");
     expect(PRESET_VALUES.compact.timestamps.shown).toBe("shown");
-    // Detailed: toolActivity and thinking both full, thinking shown.
     expect(PRESET_VALUES.detailed.toolActivity).toEqual({ size: "full" });
     expect(PRESET_VALUES.detailed.thinking).toEqual({
       shown: "shown",

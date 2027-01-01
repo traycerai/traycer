@@ -83,6 +83,19 @@ describe("ArtifactFindExtension", () => {
     expect(current?.textContent).toBe("alpha");
   });
 
+  it("keeps document positions and original text when lowercase expands a letter", () => {
+    const { doc } = makeEditor("<p>İxİx</p>").state;
+
+    expect(calculateArtifactFindMatches(doc, "x", false)).toEqual([
+      { from: 2, to: 3, text: "x" },
+      { from: 4, to: 5, text: "x" },
+    ]);
+    expect(calculateArtifactFindMatches(doc, "İx", false)).toEqual([
+      { from: 1, to: 3, text: "İx" },
+      { from: 3, to: 5, text: "İx" },
+    ]);
+  });
+
   it("honors matchCase", () => {
     const editor = makeEditor("<p>Hello hello HELLO</p>");
 

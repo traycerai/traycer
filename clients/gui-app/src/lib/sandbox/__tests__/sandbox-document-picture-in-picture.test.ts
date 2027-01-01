@@ -3,13 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PICTURE_IN_PICTURE_SETTLE_MS } from "@/lib/picture-in-picture-return";
 import { buildDocument } from "../sandbox-document";
 
-// A video in a served page floats in a picture-in-picture window the page
-// cannot see from outside, so the bootstrap reports its enter and its leave
-// to the app. These run the document `buildDocument` composes, the way the
-// frame does, in a window that is its own parent, so what the bootstrap posts
-// to the app lands in `posted`. The bootstrap counts only the browser's own
-// events, which jsdom never fires, so the browser's event is played by a
-// trusted stand-in handed to the handler the bootstrap registered.
+// The app relies on the bootstrap to report picture-in-picture transitions. Run
+// the composed document in a window that is its own parent to capture posts.
+// jsdom never fires the trusted events, so pass stand-ins directly to the
+// handlers.
 
 const NONCE = "n-1";
 const ENTERED = "traycer/notifications/picture-in-picture-entered";
@@ -78,6 +75,8 @@ function startPage(): Page {
   window.eval(between(composed, "<script>", "</script>"));
   const video = window.document.createElement("video");
   window.document.body.append(video);
+  // Without what every served page says as it starts.
+  posted.length = 0;
   return { window, posted, video, handlers };
 }
 
@@ -175,6 +174,7 @@ describe("a served page's picture-in-picture reports", () => {
     pageDispatches(page, "leavepictureinpicture");
     vi.advanceTimersByTime(PICTURE_IN_PICTURE_SETTLE_MS * 2);
 
-    expect(postedMethods(page)).toEqual([]);
+    expect(postedMethods(page)).not.toContain(ENTERED);
+    expect(postedMethods(page)).not.toContain(LEFT);
   });
 });

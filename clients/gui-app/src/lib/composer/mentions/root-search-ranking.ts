@@ -3,21 +3,14 @@ import { resortByNameTier, searchFuzzyMatches } from "../fuzzy-ranking";
 import type { MentionMenuEntry, MentionProviderId } from "./providers";
 
 /**
- * One root-search row with the provider that produced it plus the two facts
- * the ranking needs that the rendered row does not carry. The provider id is
- * ranking metadata only - it never changes what the row does when picked.
+ * Provider ID affects ranking only. Picking still uses the entry’s action.
  */
 export interface RootSearchCandidate {
   readonly entry: MentionMenuEntry;
   readonly providerId: MentionProviderId | "hosts";
   /**
-   * The row's full path when it names one (files, folders): the text the
-   * ranking judges beside the name, in place of the rendered `detail` /
-   * `description`. Those two are BOTH the dirname on a path row, so ranking
-   * on them counted a dirname hit twice and never saw the whole path - every
-   * file inside a folder outranked the folder itself, and a query spanning a
-   * path boundary (`lib/comp`) matched nothing the ranker could see. `null`
-   * for rows that are not paths, which rank on their rendered fields.
+   * Use the full path for cross-directory matches without counting the dirname
+   * twice through detail and description. Null selects the rendered fields.
    */
   readonly path: string | null;
   /**
@@ -49,13 +42,9 @@ const PROVIDER_SCORE_BOOSTS: Readonly<
   folders: 1,
   worktree: 1,
   git: 1,
-  // Entity-provider tier: a PR/issue title is a deliberate human name, like a
-  // task or artifact title, not an incidental path substring.
   "pull-requests": 0.9,
   issues: 0.9,
   epic: 0.9,
-  // A bot's or thread's name is the same deliberate chat title a Workers row
-  // ranks on.
   bots: 0.9,
   members: 0.9,
   threads: 0.9,
@@ -130,33 +119,14 @@ export interface RankedRootSearch {
 }
 
 /**
- * Which of a row's two name fields the tiering should judge it on.
- *
- * `resortByNameTier` tiers one string per row - prefix hit, substring hit,
- * neither - and for most rows `label` is the only name there is. A PR or issue
- * row has two: `label` is the TITLE, and its identity (`#4917`) lives in
- * `labelPrefix` because the two truncate differently. Tiering on `label` alone
- * therefore put the row a query names EXACTLY in the bottom tier, below any
- * unrelated row whose title merely contains those characters - so `#4917` +
- * Enter could insert something else entirely.
- *
- * Returns whichever field earns the better tier for this query, which is the
- * per-row minimum rather than a preference for one field. Concatenating the
- * two instead would fix the reference case and break the title case: `#4917
- * Stop the busy-loop` no longer STARTS with `stop`, so typing a title would
- * fall from the prefix tier to the substring one.
+ * For GitHub rows take the best tier across title, number and qualified
+ * reference. Joining them would demote title prefixes to substring matches.
+ * Ignoring either reference could put an exact match below an unrelated title
+ * and make Enter insert the wrong row.
  */
 function tierTextFor(candidate: RootSearchCandidate, query: string): string {
   const { labelPrefix, label, description } = candidate.entry;
   if (labelPrefix === null) return label;
-  // `description` is the row's canonical reference (`acme/widgets#123`), and it
-  // is the ONLY field carrying the repository-qualified form: `labelPrefix` is
-  // just `#123`. Tiering without it put a qualified query's exact row in the
-  // bottom tier again - the same defect as the bare-number case, one reference
-  // shape along.
-  //
-  // Only the best tier is used, so a field that does not match cannot demote a
-  // field that does; which string is returned is immaterial beyond its tier.
   const lowerQuery = query.toLowerCase();
   let best = label;
   let bestTier = tierOf(label, lowerQuery);
@@ -231,16 +201,25 @@ export function rankRootSearchEntries(
     (document) => tierTextFor(document.candidate, trimmedQuery),
   );
   const matchedIndices = new Set(matches.map((match) => match.refIndex));
-  const matched = keepServerOrder([
-    ...matches.map((match) => match.item.candidate),
-    ...candidates.filter(
-      (candidate, index) =>
-        candidate.serverRank !== null && !matchedIndices.has(index),
-    ),
-  ]);
+  const words = trimmedQuery.toLowerCase().split(/\s+/);
+  // The fuzzy pass can miss a bot whose name holds the query's words far apart
+  // or in another order. Its name still matches, so it is ranked and counted.
+  const isMatch = (candidate: RootSearchCandidate, index: number): boolean =>
+    matchedIndices.has(index) ||
+    candidate.serverRank !== null ||
+    isBotNamed(candidate, words);
+  const matched = botsAbovePaths(
+    keepServerOrder([
+      ...matches.map((match) => match.item.candidate),
+      ...candidates.filter(
+        (candidate, index) =>
+          !matchedIndices.has(index) && isMatch(candidate, index),
+      ),
+    ]),
+    words,
+  );
   const unmatched = candidates.filter(
-    (candidate, index) =>
-      candidate.serverRank === null && !matchedIndices.has(index),
+    (candidate, index) => !isMatch(candidate, index),
   );
   return {
     candidates,
@@ -250,6 +229,45 @@ export function rankRootSearchEntries(
     ],
     matchedCount: matched.length,
   };
+}
+
+function isBotNamed(
+  { providerId, entry }: RootSearchCandidate,
+  words: ReadonlyArray<string>,
+): boolean {
+  return providerId === "bots" && labelHoldsWords(entry.label, words);
+}
+
+/** Whether `label` contains every one of `words` (lower case), in any order. */
+export function labelHoldsWords(
+  label: string,
+  words: ReadonlyArray<string>,
+): boolean {
+  const lowerLabel = label.toLowerCase();
+  return words.every((word) => lowerLabel.includes(word));
+}
+
+/**
+ * `matched` with every bot whose name contains each word of the query moved
+ * above the first file or folder, keeping all other order. Paths arrive after
+ * the bots and can match by the hundred, so a bot ranked among them would move
+ * under the highlight or out of view. A bot matched only fuzzily stays where it
+ * ranked, so a typed file name still finds its file first.
+ */
+function botsAbovePaths(
+  matched: ReadonlyArray<RootSearchCandidate>,
+  words: ReadonlyArray<string>,
+): ReadonlyArray<RootSearchCandidate> {
+  const firstPath = matched.findIndex(
+    ({ providerId }) => providerId === "files" || providerId === "folders",
+  );
+  if (firstPath === -1) return matched;
+  const below = matched.slice(firstPath);
+  return [
+    ...matched.slice(0, firstPath),
+    ...below.filter((candidate) => isBotNamed(candidate, words)),
+    ...below.filter((candidate) => !isBotNamed(candidate, words)),
+  ];
 }
 
 /**

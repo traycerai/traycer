@@ -254,7 +254,7 @@ afterEach(() => {
 async function runWithPolls(
   ctx: CommandContext,
   ticks: number,
-): Promise<PromiseSettledResult<unknown>> {
+): Promise<PromiseSettledResult<LinkPhoneResult>> {
   const settled = Promise.allSettled([runLinkPhoneFlow(ctx, { showQr: true })]);
   for (let i = 0; i < ticks; i++) {
     await vi.advanceTimersByTimeAsync(POLL_MS);
@@ -383,18 +383,14 @@ describe("runLinkPhoneFlow", () => {
       "ABCDE-FGHJK",
       true,
     );
-    expect(result.status).toBe("fulfilled");
-    expect(result.status === "fulfilled" ? result.value : null).toMatchObject({
+    if (result.status === "rejected") throw new Error("expected approval");
+    expect(result.value).toMatchObject({
       decision: "approved",
       claimant: { userAgent: CLAIMED.response.claimant.userAgent },
     });
     // Nothing else about the phone rides along: the service vouches for no
     // address and reports no location, so neither is a field here.
-    const claimant =
-      result.status === "fulfilled" && typeof result.value === "object"
-        ? Object.keys((result.value as LinkPhoneResult).claimant)
-        : [];
-    expect(claimant).toEqual(["userAgent"]);
+    expect(Object.keys(result.value.claimant)).toEqual(["userAgent"]);
   });
 
   it("rejects on a bare newline - the confirm gate needs a deliberate yes", async () => {
@@ -606,7 +602,7 @@ describe("runLinkPhoneFlow", () => {
     }
   });
 
-  it("does not ask readline to repaint when stderr is not a terminal", async () => {
+  it("expires an unanswered prompt without repainting when stderr is not a terminal", async () => {
     const restoreStderr = setTty(process.stderr, false);
     try {
       statusMock.mockResolvedValue({
@@ -633,8 +629,18 @@ describe("runLinkPhoneFlow", () => {
       // The window is still stated, once, in the prompt itself.
       expect(answer.lastPrompt).toContain("Approve within 1:28");
       expect(answer.redraws).toEqual([]);
-      answer.release?.();
-      await settled;
+      await vi.advanceTimersByTimeAsync(90_000);
+      const outcome = await Promise.race([settled, Promise.resolve(null)]);
+      if (outcome === null)
+        throw new Error("Approval still pending after expiry");
+      expectCliError(
+        outcome[0],
+        CLI_ERROR_CODES.AUTH_REJECTED,
+        1,
+        "Run `traycer link-phone` again",
+      );
+      expect(respondMock).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
     } finally {
       restoreStderr();
     }

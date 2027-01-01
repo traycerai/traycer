@@ -17,11 +17,9 @@ describe("EpicWindowVisibility", () => {
     visibility.report("window-a", ["epic-2", "epic-1"]);
     expect(changes.length).toBe(1);
 
-    // Exact same set again - no emission.
     visibility.report("window-a", ["epic-1", "epic-2"]);
     expect(changes.length).toBe(1);
 
-    // A genuinely different set replaces the row and emits.
     visibility.report("window-a", ["epic-3"]);
     expect(changes.length).toBe(2);
     expect(visibility.snapshot()).toEqual([
@@ -58,18 +56,15 @@ describe("EpicWindowVisibility", () => {
     visibility.report("window-b", ["epic-2"]);
     expect(changes.length).toBe(2);
 
-    // Retaining exactly the current windows changes nothing - no emission.
     visibility.retainWindows(new Set(["window-a", "window-b"]));
     expect(changes.length).toBe(2);
 
-    // Dropping window-b's row.
     visibility.retainWindows(new Set(["window-a"]));
     expect(changes.length).toBe(3);
     expect(visibility.snapshot()).toEqual([
       { windowId: "window-a", epicIds: ["epic-1"] },
     ]);
 
-    // Retaining a set with no matching rows left to drop - no-op, no emission.
     visibility.retainWindows(new Set(["window-a"]));
     expect(changes.length).toBe(3);
   });

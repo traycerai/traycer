@@ -1,16 +1,13 @@
+import { isDiskFullError } from "@traycer/protocol/config/disk-full";
 import { UpdateHostHomeUnusableError } from "@traycer-clients/shared/host-update/host-home-unusable";
 import {
   HOST_DISK_FULL_CODE,
   HOST_STORE_FORMAT_FLOOR_CODE,
 } from "@traycer/protocol/config/host-update-attempt";
 
-// Machine-readable error codes the runner emits in NDJSON `error` events
-// and on the human stderr line. The codebase should always raise CliError
-// with one of these so downstream consumers (Desktop, CI, scripts) can
-// switch on `code` rather than parsing free-form messages.
-//
-// Keep this list authoritative: add new codes here as new failure modes
-// surface in CLI commands. Don't reuse codes for unrelated meanings.
+// Keep codes stable and distinct so clients can branch without parsing prose.
+// NDJSON result events with error status carry error.code and error.details.
+// Human output includes the code on non-TTY stderr.
 export const CLI_ERROR_CODES = {
   // --- Generic ---
   UNEXPECTED: "E_UNEXPECTED",
@@ -58,12 +55,8 @@ export const CLI_ERROR_CODES = {
 
   // --- Host refusals of the caller's own environment (mirror the host's
   // typed wire codes 1:1) ---
-  // Each is the host answering, with a typed code, that something about the
-  // machine or the workspace the person set up stops the request: a bound
-  // folder deleted from disk, an agent with no workspace chosen, a full disk
-  // on the host machine. The message names the remedy. None is a CLI defect,
-  // and before these codes each one fell through to UNEXPECTED and was
-  // captured.
+  // These typed refusals describe machine or workspace issues. The message
+  // names the remedy.
   WORKTREE_MISSING: "E_WORKTREE_MISSING",
   // The host refused a `worktree delete` because an agent session or the
   // background work it owns still holds the worktree (the typed
@@ -205,11 +198,7 @@ export const CLI_ERROR_CODES = {
   HOST_RESTART_TARGET_CHANGED: "E_HOST_RESTART_TARGET_CHANGED",
 
   // --- Port-conflict repair (`host free-port`, `host free-port-and-restart`)
-  // All three replace what used to be an `exitCode: 0` result carrying a
-  // `killError` string (audit finding CLI-011). A port-conflict repair that
-  // did not free the port is a failed repair, and the restart variant used to
-  // restart the host anyway - so Doctor and Desktop reported success over an
-  // unresolved conflict, and the user was told to look elsewhere.
+  // If a requested port repair cannot confirm release, fail before restart.
   //
   // The confirmed owner could not be signalled at all: EPERM (another user's
   // process), or ESRCH (it exited between the identity check and the signal).
@@ -247,11 +236,8 @@ export const CLI_ERROR_CODES = {
   /**
    * The update WORKED and the bookkeeping did not: the host verified healthy at
    * the new version, and the record's completion write was then refused.
-   *
-   * Deliberately not `..._HEALTH_CHECK_FAILED`, which is what this used to
-   * report. No health check failed - the verify loop passed, which is the only
-   * way to reach it - and a client routing this to a failure card tells the
-   * operator their update failed while their host runs the new version.
+   * This code also covers a failed recheck or completion error after a
+   * healthy poll. Report inconclusive completion, not a failed health check.
    */
   HOST_UPDATE_RECORD_NOT_CONCLUDED: "E_HOST_UPDATE_RECORD_NOT_CONCLUDED",
   /**
@@ -273,7 +259,8 @@ export const CLI_ERROR_CODES = {
   HOST_UPDATE_CONCURRENT_LEGACY_UPDATER:
     "E_HOST_UPDATE_CONCURRENT_LEGACY_UPDATER",
   // The selected host version declares a `requiredCliVersion` this CLI does
-  // not meet (or one it cannot parse). Distinct from HOST_INCOMPATIBLE, which
+  // not meet (or one it cannot parse), or a `minimumEpoch` the Traycer app on
+  // this computer does not meet. Distinct from HOST_INCOMPATIBLE, which
   // is a RUNNING host answering a handshake: this fires before anything is
   // downloaded, and the remedy is to update Traycer rather than the host.
   HOST_CLIENT_FLOOR_UNMET: "E_HOST_CLIENT_FLOOR_UNMET",
@@ -383,8 +370,7 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_BUSY,
     CLI_ERROR_CODES.HOST_FORCE_INSIDE_HOST_TREE,
     CLI_ERROR_CODES.HOST_UPDATE_ATTEMPT_ACTIVE,
-    // A second home on one machine: a state the person chose, refused with
-    // its own sentence, not a broken service.
+    // A service bound to another home is an expected refusal.
     CLI_ERROR_CODES.SERVICE_RUNS_ANOTHER_HOME,
     CLI_ERROR_CODES.HOST_NOT_SERVICE_RUN,
     CLI_ERROR_CODES.HOST_RUN_UNCONFIRMED,
@@ -397,43 +383,23 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
     CLI_ERROR_CODES.HOST_UNSUPPORTED,
     CLI_ERROR_CODES.HOST_UPDATE_NOT_NEWER,
     CLI_ERROR_CODES.HOST_DISK_FULL,
-    // A host that no service runs: the update installed, and the restart it
-    // needs is the person's to make. The message names it.
+    // The update installed, but the user must restart an unmanaged host.
     CLI_ERROR_CODES.HOST_UPDATE_RESTART_REQUIRED,
-    // Beside its host twin for the same reason: refusing a backwards move
-    // the caller asked for is a typed outcome the command answers for, and
-    // the person resolves it by re-running with `--allow-downgrade`.
+    // A downgrade needs an explicit --target plus --allow-downgrade.
     CLI_ERROR_CODES.CLI_UPGRADE_NOT_NEWER,
     CLI_ERROR_CODES.CLI_UPGRADE_BOOT_TASK_UNSUPPORTED,
-    // The rest of `cli upgrade`'s refusals that report a state of the
-    // INSTALL or of the caller's request, each with a remedy the person
-    // carries out. What stays captured is every arm where the feed or the
-    // installer is the thing that failed: DOWNLOAD_FAILED (the transfer) and
-    // REPLACE_FAILED (publication over the live binary).
-    //
-    // The rolling feed serves exactly one build, so `--target` naming any
-    // other version is an assertion that was simply wrong - the feed is
-    // healthy and still publishing.
+    // The rolling feed serves one build. A different target is a request
+    // error. Keep capturing download and replacement failures.
     CLI_ERROR_CODES.CLI_UPGRADE_TARGET_UNAVAILABLE,
-    // No recorded install to upgrade. An environment state, and the message
-    // already names `cli re-anchor` as the way out.
+    // A missing install record calls for cli re-anchor.
     CLI_ERROR_CODES.CLI_UPGRADE_NO_MANIFEST,
-    // A package manager owns this binary, so self-upgrade is refused by
-    // design and the message names that manager's own upgrade command.
-    // Nothing is broken; the ownership contract is being honoured.
+    // Use the owning package manager's upgrade command.
     CLI_ERROR_CODES.CLI_UPGRADE_PACKAGE_MANAGER_OWNED,
-    // Another updater already owns the work - the legacy-updater twin of
-    // HOST_UPDATE_ATTEMPT_ACTIVE above. Contention is a schedule, not a
-    // fault.
+    // A legacy update marker signaled contention.
     CLI_ERROR_CODES.HOST_UPDATE_CONCURRENT_LEGACY_UPDATER,
-    // NOT here, and deliberately: HOST_UPDATE_RECORD_NOT_CONCLUDED. The run
-    // did deliver the update, so classifying it expected looks right from the
-    // message - but one code carries BOTH refusal kinds that arm reports
-    // (`update-run.ts`), and `durability-unverified` is the medium itself
-    // being broken: a symlinked record path, a roundtrip mismatch. That is a
-    // machine fault and has to reach Sentry. Quieting the `rejected` half
-    // needs the two kinds to carry two codes, which is a change to that arm
-    // rather than to this set.
+    // Keep HOST_UPDATE_RECORD_NOT_CONCLUDED reportable. It covers rejected
+    // writes (such as a symlinked path) and unverified durability (such as
+    // a mismatch when reading the record back).
     CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
     CLI_ERROR_CODES.HOST_STORE_FORMAT_FLOOR,
     CLI_ERROR_CODES.AGENT_NOT_FOUND,
@@ -471,16 +437,20 @@ export const EXPECTED_CLI_ERROR_CODES: ReadonlySet<CliErrorCode> =
   ]);
 
 export interface CliErrorInit {
+  readonly verification?: {
+    readonly diagnosis: string;
+    readonly rpcStep: string;
+    readonly observations: number;
+    readonly longestGapMs: number;
+  };
   readonly code: CliErrorCode;
   readonly message: string;
   readonly details: Record<string, unknown> | null;
   readonly exitCode: number;
 }
 
-// A CLI-layer error carrying a stable machine-readable code, a human
-// message, optional structured details (surfaced as `details` on the
-// NDJSON error event), and the process exit code to use.
 export class CliError extends Error {
+  readonly verification: CliErrorInit["verification"];
   readonly code: CliErrorCode;
   readonly details: Record<string, unknown> | null;
   readonly exitCode: number;
@@ -490,11 +460,23 @@ export class CliError extends Error {
     this.name = "CliError";
     this.code = init.code;
     this.details = init.details;
+    this.verification = init.verification;
     this.exitCode = init.exitCode;
   }
 }
 
-export function cliError(init: CliErrorInit): CliError {
+// Construct typed failures in the same frame that Sentry already sees for
+// an ordinary CLI error, without inserting another factory on the stack.
+export function cliError<Args extends unknown[], E extends CliError>(
+  ErrorType: new (...args: Args) => E,
+  ...args: Args
+): E;
+export function cliError(init: CliErrorInit): CliError;
+export function cliError<Args extends unknown[]>(
+  init: CliErrorInit | (new (...args: Args) => CliError),
+  ...args: Args
+): CliError {
+  if (typeof init === "function") return new init(...args);
   return new CliError(init);
 }
 
@@ -512,20 +494,27 @@ export class CommandCancelled extends Error {
   }
 }
 
-// Narrow an unknown thrown value to a NodeJS.ErrnoException. Centralised
-// here so the dozen platform/store/installer files that need to branch on
-// `err.code` don't each define their own copy.
 export function isErrnoException(
   value: unknown,
 ): value is NodeJS.ErrnoException {
   return value instanceof Error && "code" in value;
 }
 
-// Coerce an unknown thrown value into a CliError so the runner has a
-// uniform shape to emit. Preserves a CliError as-is; wraps Errors with
-// their message and a generic UNEXPECTED code; falls back to String().
+export function diskFullCliError(error: unknown): CliError | null {
+  if (!isDiskFullError(error)) return null;
+  return new CliError({
+    code: CLI_ERROR_CODES.HOST_DISK_FULL,
+    message: "Not enough disk space. Free disk space and try again.",
+    details: null,
+    exitCode: 1,
+  });
+}
+
+// Map an unusable host home separately before the generic Error fallback.
 export function toCliError(err: unknown): CliError {
   if (err instanceof CliError) return err;
+  const full = diskFullCliError(err);
+  if (full !== null) return full;
   if (err instanceof UpdateHostHomeUnusableError) {
     return new CliError({
       code: CLI_ERROR_CODES.HOST_HOME_UNUSABLE,

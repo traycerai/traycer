@@ -29,15 +29,17 @@ import {
 } from "../../spawn-edge";
 import { serviceLabelFor } from "../../label";
 
+await vi.hoisted(async () => {
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  usePrivateHome();
+});
+
 // R4 §43: the same step budget (§42), now proven through the REAL
 // `installService`, under `runWithLeaseAtServiceSpawnEdge` with a fake lease.
 // A budget failure must cancel the lease and never touch the task (0
 // /Create, /Run, /Delete); an in-budget pass launches exactly as it does
 // today.
-//
-// RED-FIRST against the pre-R4 worktree: there is no budget at all yet, so
-// the "slow confirm-read" case creates and runs instead of refusing, and the
-// imported budget constant/message are `undefined`.
 
 const TEST_HOME = mkdtempSync(
   join(tmpdir(), "traycer-windows-install-budget-"),

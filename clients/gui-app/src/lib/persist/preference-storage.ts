@@ -2,6 +2,7 @@ import { parseMirroredDraftRow } from "@traycer-clients/shared/landing-send-oper
 import { chatDraftAddressFromKey } from "@traycer-clients/shared/chat-draft-address";
 import { persistedComposerDraftId } from "@traycer-clients/shared/legacy-composer-draft-id";
 import { appLogger } from "@/lib/logger";
+import { writeSetting } from "@/lib/persist/setting-storage";
 import {
   DESKTOP_STATE_FAULT_LOG_EVERY,
   loggableDesktopStateIpcError,
@@ -531,8 +532,8 @@ export interface PreferenceClearTime {
  *
  * On the desktop it reads the window's snapshot of the main process's files
  * and sends every change there; a key the snapshot leaves in Local Storage
- * (a scan failed this launch) reads and writes Local Storage as before, for
- * the window's life. On the web and the phone every key is Local Storage.
+ * (a failed scan) stays there until a clear or window closure. Web and
+ * phone use Local Storage.
  */
 export interface PreferenceStorage {
   getItem(key: string): string | null;
@@ -659,7 +660,6 @@ const DEVICE_KEYS: ReadonlySet<string> = new Set(DEVICE_PREFERENCE_KEYS);
  */
 const DRAFT_KEYS: ReadonlySet<string> = new Set(DRAFT_RECORD_KEYS);
 
-/** An optimistic draft write can identify the exact payload before admission. */
 export function isRoutedPreferenceKey(key: string): boolean {
   return DEVICE_KEYS.has(key);
 }
@@ -673,14 +673,14 @@ function requireRouted(key: string): void {
 const localStorageBackend: PreferenceBackend = {
   getItem: (key) => window.localStorage.getItem(key),
   setItem: (key, value) => {
-    window.localStorage.setItem(key, value);
+    writeSetting(key, value);
   },
   getRecord: (key) => {
     const raw = window.localStorage.getItem(key);
     return raw === null ? null : (parsePreferenceJson(raw) ?? null);
   },
   setRecord: (key, value) => {
-    window.localStorage.setItem(key, JSON.stringify(value));
+    writeSetting(key, JSON.stringify(value));
   },
   removeItem: (key) => {
     window.localStorage.removeItem(key);
@@ -751,9 +751,11 @@ function sendLocalEdit(
   if (outcome.kind === "refused") {
     return { outcome: "refused", refusal: outcome.reason };
   }
-  if (outcome.kind === "applied") {
-    window.localStorage.setItem(key, JSON.stringify(outcome.record));
-  }
+  if (
+    outcome.kind === "applied" &&
+    !writeSetting(key, JSON.stringify(outcome.record))
+  )
+    return NOT_APPLIED;
   return { outcome: outcome.kind };
 }
 
@@ -1072,15 +1074,18 @@ export interface AccountPreferenceStorage {
   getItem(name: string): string | null;
   setItem(name: string, value: string): void;
   removeItem(name: string): void;
-  /** Set or delete pins in `state.selections`, without rewriting the others. */
-  setPins(pins: AccountPreferencePins): void;
+  /**
+   * Set or delete pins in `state.selections`, without rewriting the others.
+   * False when Local Storage did not take them: they are still to be written.
+   */
+  setPins(pins: AccountPreferencePins): boolean;
 }
 
 interface AccountPreferenceBackend {
   readonly getItem: (name: AccountName) => string | null;
   readonly setItem: (name: AccountName, value: string) => void;
   readonly removeItem: (name: AccountName) => void;
-  readonly setPins: (name: AccountName, pins: AccountPreferencePins) => void;
+  readonly setPins: (name: AccountName, pins: AccountPreferencePins) => boolean;
   readonly bind: (target: AccountPreferenceTarget | null) => void;
   /** The account the stores are bound to now, installed or not. */
   readonly boundTarget: () => AccountPreferenceTarget | null;
@@ -1126,14 +1131,20 @@ const localStorageAccountBackend: AccountPreferenceBackend = {
   getItem: (name) => window.localStorage.getItem(name.name),
   // Local Storage holds what the store applied: that is the outcome.
   setItem: (name, value) => {
-    window.localStorage.setItem(name.name, value);
-    currentOutcome?.({ outcome: "applied" });
+    const saved = writeSetting(name.name, value);
+    currentOutcome?.(saved ? { outcome: "applied" } : NOT_APPLIED);
   },
   removeItem: (name) => {
     window.localStorage.removeItem(name.name);
   },
   setPins: (name, pins) => {
-    editLocalStorageRecord(name.name, (record) => withPins(record, pins));
+    let changes = false;
+    const saved = editLocalStorageRecord(name.name, (record) => {
+      const next = withPins(record, pins);
+      changes = next !== null;
+      return next;
+    });
+    return saved || !changes;
   },
   bind: (target) => {
     const changed =
@@ -1227,8 +1238,8 @@ export const accountPreferenceStorage: AccountPreferenceStorage = {
   },
   setPins: (pins) => {
     const parsed = parseAccountName(pins.name);
-    if (accountWritesHeld) return;
-    accountBackend.setPins(parsed, pins);
+    if (accountWritesHeld) return true;
+    return accountBackend.setPins(parsed, pins);
   },
 };
 
@@ -2368,8 +2379,7 @@ class DesktopPreferences implements PreferenceBackend {
     if (record.revision <= this.snapshotRevision) return;
     const key = id.key;
     if (id.accountId !== null || !DEVICE_KEYS.has(key)) return;
-    // Served from Local Storage for this window's life: a failed scan froze
-    // the import, so the main process takes no such key over this launch.
+    // A failed scan keeps the key local until a clear or window closure.
     if (this.localKeys.has(key)) return;
     const copy = this.copyOf(key);
     if (copy.inFlight.size > 0) {
@@ -3335,6 +3345,7 @@ function desktopAccountBackend(
     },
     setPins: (name, pins) => {
       preferences.setAccountPins(name, pins);
+      return true;
     },
     bind: (target) => {
       preferences.bindAccount(target);
@@ -3475,8 +3486,7 @@ function editLocalStorageRecord(
   const current = raw === null ? null : (parsePreferenceJson(raw) ?? null);
   const next = edit(current);
   if (next === null) return false;
-  window.localStorage.setItem(key, JSON.stringify(next));
-  return true;
+  return writeSetting(key, JSON.stringify(next));
 }
 
 /**

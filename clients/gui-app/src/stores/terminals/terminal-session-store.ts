@@ -114,9 +114,9 @@ export type TerminalDataWriter = (write: TerminalWrite) => void;
 export interface PendingTerminalAction {
   readonly clientActionId: string;
   /**
-   * The exact client frame originally sent for this action (T13 terminal
-   * action protocol). Kept so a reconnect can replay it verbatim - the
-   * client's own bounded buffer is the only place this data survives; the
+   * The exact client frame originally sent for this action. Kept so a
+   * reconnect can replay it verbatim - the client's own bounded buffer is the
+   * only place this data survives; the
    * host's per-session idempotency window dedupes a replay that already
    * landed instead of re-applying it.
    */
@@ -158,11 +158,8 @@ export interface TerminalSessionState {
   readonly pendingActions: Readonly<Record<string, PendingTerminalAction>>;
   readonly lastOutputPreview: string | null;
   /**
-   * Wall-clock time (`Date.now()`) the pending-action ring last evicted an
-   * unacked action to make room (T13's honest overflow signal - see
-   * {@link AppendPendingActionResult}). `null` until the first eviction.
-   * Tiles watch this to surface an "input may have been lost" notice rather
-   * than silently swallowing it.
+   * When typed input was last lost: refused, or missing from a replay. The
+   * notice stays pending until a tile can show it and the user dismisses it.
    */
   readonly lastInputLostAt: number | null;
   readonly title: string | null;
@@ -227,15 +224,21 @@ export interface TerminalSessionStoreHandle {
 
 /**
  * Result of appending to the pending-action ring: the updated map, plus
- * whether an unacked action was evicted to make room (T13's overflow
- * policy - drop-oldest + an honest "input lost" signal).
- * An evicted action never got an `actionAck` and never will - it fell out of
- * the buffer that would have replayed it on reconnect, so the caller must
- * surface this rather than dropping it silently.
+ * whether unacked typed input was evicted to make room (overflow
+ * drops the oldest). It was already sent, so it is lost only if the
+ * session is rebuilt before the host answers: a replay cannot include it.
  */
 interface AppendPendingActionResult {
   readonly pendingActions: Readonly<Record<string, PendingTerminalAction>>;
-  readonly evicted: boolean;
+  readonly evictedTypedInput: boolean;
+}
+
+/**
+ * Focus and mouse reports reach `writeInput` like keys do, but xterm makes
+ * them itself when a program asks for them.
+ */
+function isTypedInput(data: string): boolean {
+  return data !== "\x1b[I" && data !== "\x1b[O" && !data.startsWith("\x1b[<");
 }
 
 function appendPendingAction(
@@ -247,19 +250,24 @@ function appendPendingAction(
   if (keys.length < MAX_PENDING_ACTIONS) {
     return {
       pendingActions: { ...pendingActions, [next.clientActionId]: next },
-      evicted: false,
+      evictedTypedInput: false,
     };
   }
+  const evictedCount = keys.length - MAX_PENDING_ACTIONS + 1;
+  const evictedTypedInput = keys.slice(0, evictedCount).some((key) => {
+    const { frame } = pendingActions[key];
+    return frame.kind === "write" && isTypedInput(frame.data);
+  });
   const trimmed = Object.fromEntries(
     keys
-      .slice(keys.length - MAX_PENDING_ACTIONS + 1)
+      .slice(evictedCount)
       .map((key): [string, PendingTerminalAction] => [
         key,
         pendingActions[key],
       ]),
   );
   trimmed[next.clientActionId] = next;
-  return { pendingActions: trimmed, evicted: true };
+  return { pendingActions: trimmed, evictedTypedInput };
 }
 
 function removePendingAction(
@@ -385,12 +393,7 @@ function currentCwdFromSession(
 /**
  * Every frame this store accepts, made inert once `generation` is retired.
  *
- * The check itself is the shared {@link guardHandler} - the same one the chat
- * twin's twenty-seven handlers go through - so the rule that a superseded
- * socket's frames never reach the live store is written once rather than once
- * per plane. What stays here is the enumeration of THIS plane's frames, which
- * is the part a bulk mapper cannot do without inventing a type-level construct
- * nobody can read at the call site.
+ * The shared {@link guardHandler} blocks frames from superseded sockets.
  */
 function bindStreamCallbacks(
   callbacks: TerminalStreamCallbacks,
@@ -420,6 +423,8 @@ export function createTerminalSessionStore(
   let viewer: TerminalSubscribeViewer = options.viewer;
   let subscriberViewer: TerminalSubscribeViewer = options.viewer;
   let streamHeld = false;
+  // Typed input left the pending-action ring with no answer yet.
+  let evictedTypedInputUnanswered = false;
   // The store can mask a replacement's initial connecting status. Drains
   // still require this subscriber's own open, including a synchronous replay.
   let streamOpen = false;
@@ -509,7 +514,10 @@ export function createTerminalSessionStore(
     const dispatchClientFrame = (frame: TerminalSubscribeClientFrame): void => {
       const client = streamClient;
       if (client === null) return;
-      if (get().connectionStatus !== "open") {
+      if (
+        get().connectionStatus !== "open" &&
+        !(streamHeld && frame.kind === "write")
+      ) {
         return;
       }
       client.sendAction(frame);
@@ -518,7 +526,7 @@ export function createTerminalSessionStore(
     const flushAck = (): void => {
       clearAckFlushTimer();
       // A held subscriber still owns these bytes. Keep its credit until it
-      // continues; dispatchClientFrame cannot send while the status is down.
+      // continues. Only writes can be queued during a hold.
       if (get().connectionStatus !== "open" || streamClient === null) return;
       if (unackedLocalBytes === 0) return;
       const bytes = unackedLocalBytes;
@@ -578,29 +586,18 @@ export function createTerminalSessionStore(
       dispatchClientFrame(frame);
     };
 
-    /**
-     * Appends to the pending-action ring and, on eviction, stamps
-     * `lastInputLostAt` in the SAME `set()` call (T13's honest overflow
-     * signal) so a tile watching either field never observes them out of
-     * sync.
-     */
     const recordPendingAction = (next: PendingTerminalAction): void => {
-      set((current) => {
-        const { pendingActions, evicted } = appendPendingAction(
-          current.pendingActions,
-          next,
-        );
-        return {
-          pendingActions,
-          lastInputLostAt: evicted ? Date.now() : current.lastInputLostAt,
-        };
-      });
+      const { pendingActions, evictedTypedInput } = appendPendingAction(
+        get().pendingActions,
+        next,
+      );
+      if (evictedTypedInput) evictedTypedInputUnanswered = true;
+      set({ pendingActions });
     };
 
     /**
-     * Replays every still-unacked `write` action after a reconnect (T13
-     * terminal action protocol: in-flight keystrokes
-     * replay exactly-once-effect on reattach). The host's per-session
+     * Replays unacknowledged writes after reconnect only when the retained
+     * input is complete. The host's per-session
      * idempotency window dedupes by `clientActionId`, so a write the old
      * subscriber already applied (only its `actionAck` was lost) just gets
      * re-acked, not re-typed into the PTY.
@@ -612,6 +609,13 @@ export function createTerminalSessionStore(
      * race a more-correct one.
      */
     const replayPendingActionsAfterReconnect = (): void => {
+      if (evictedTypedInputUnanswered) {
+        // What is left follows the lost keys: replayed, it could run the end
+        // of a command without its start.
+        evictedTypedInputUnanswered = false;
+        set({ pendingActions: {}, lastInputLostAt: Date.now() });
+        return;
+      }
       const pendingActions = get().pendingActions;
       const staleResizeIds = Object.values(pendingActions)
         .filter((pending) => pending.frame.kind === "resize")
@@ -745,6 +749,10 @@ export function createTerminalSessionStore(
       },
       onActionAck: (frame) => {
         if (disposed || frame.sessionId !== options.sessionId) return;
+        // The host answers in order, so everything older arrived too.
+        if (Object.hasOwn(get().pendingActions, frame.clientActionId)) {
+          evictedTypedInputUnanswered = false;
+        }
         set((state) => ({
           pendingActions: removePendingAction(
             state.pendingActions,
@@ -945,7 +953,7 @@ export function createTerminalSessionStore(
       const client = streamClient;
       if (client === null || viewer === subscriberViewer) return;
       // Straight to the client, not through `dispatchClientFrame`: that drops
-      // a frame while the stream is not open, and the client must still learn
+      // viewer frames while the stream is not open, and the client must learn
       // the intent so its next subscribe declares it.
       sendViewerIntent(client);
     };
@@ -981,8 +989,18 @@ export function createTerminalSessionStore(
       writeInput: (data) => {
         if (disposed || streamClient === null) return null;
         const state = get();
-        if (isTerminalOrDead(state.status)) return null;
-        if (state.connectionStatus !== "open") {
+        if (state.connectionStatus === "connecting") return null;
+        // No answer comes during a hold, so another key would push out the
+        // start of the line, and a rebuild would replay only its end.
+        const heldQueueFull =
+          streamHeld &&
+          Object.keys(state.pendingActions).length >= MAX_PENDING_ACTIONS;
+        if (
+          isTerminalOrDead(state.status) ||
+          (state.connectionStatus !== "open" && !streamHeld) ||
+          heldQueueFull
+        ) {
+          if (isTypedInput(data)) set({ lastInputLostAt: Date.now() });
           return null;
         }
         const clientActionId = uuidv4();
@@ -1038,18 +1056,8 @@ export function createTerminalSessionStore(
           cols,
           rows,
         };
-        set((current) => {
-          const { pendingActions, evicted } = appendPendingAction(
-            current.pendingActions,
-            { clientActionId, frame },
-          );
-          return {
-            requestedCols: cols,
-            requestedRows: rows,
-            pendingActions,
-            lastInputLostAt: evicted ? Date.now() : current.lastInputLostAt,
-          };
-        });
+        set({ requestedCols: cols, requestedRows: rows });
+        recordPendingAction({ clientActionId, frame });
         dispatchClientFrame(frame);
         return clientActionId;
       },

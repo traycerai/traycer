@@ -7,7 +7,9 @@ import {
   type NoGitWorktreesAction,
 } from "./no-git-worktrees-action";
 
-export function NoGitWorktrees(): ReactNode {
+export function NoGitWorktrees(props: {
+  readonly hasFolders: boolean;
+}): ReactNode {
   const action = use(NoGitWorktreesActionContext);
   return (
     <div
@@ -15,7 +17,9 @@ export function NoGitWorktrees(): ReactNode {
       data-testid="git-diff-no-folders"
     >
       <p className="text-ui-xs text-muted-foreground">
-        Add a folder to see changes
+        {props.hasFolders
+          ? "No Git repository in this task's folders"
+          : "Add a folder to see changes"}
       </p>
       {action === null ? null : <AddFolderButton action={action} />}
     </div>

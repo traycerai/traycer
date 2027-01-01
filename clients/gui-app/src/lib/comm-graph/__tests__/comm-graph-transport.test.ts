@@ -64,11 +64,8 @@ function trackFor(
 }
 
 /**
- * The three base rows are a second apart, which is longer than one playback
- * step - so each gap trims to `BASE_STEP_MS` and the three land at 0, 0.5 and
- * 1, exactly where the old wall-clock axis put them. Kept that way on purpose:
- * the cases below that are NOT about trimming should not have to change because
- * the axis did.
+ * One-second gaps cap at BASE_STEP_MS, keeping the fixture's normalized
+ * positions at 0, 0.5 and 1 for tests unrelated to trimming.
  */
 const TRACK = trackFor(EVENTS);
 
@@ -82,9 +79,6 @@ describe("commGraphTransportTrack", () => {
   });
 
   it("TRIMS an idle gap to one step, whatever the wall clock says", () => {
-    // THE FEEDBACK, as arithmetic. Three rows in a burst, an hour of nothing,
-    // then three more. On a wall-clock axis the idle is 99.9% of the span and
-    // both bursts render as a smear at either end.
     const burstThenIdle = [
       event({ id: 1, timestamp: 0 }),
       event({ id: 2, timestamp: 100 }),
@@ -98,11 +92,7 @@ describe("commGraphTransportTrack", () => {
     // The hour costs one step; the four 100ms gaps cost 100ms each.
     expect(track.totalMs).toBe(BASE_STEP_MS + 400);
 
-    // THE IDLE STOPS SCALING, which is the property - not "the idle is small".
-    // It still takes 64% of this track, because six rows either side of an
-    // hour genuinely IS mostly a wait; what it no longer does is grow. Make
-    // the hour a week and the track does not move by a millisecond, where the
-    // wall-clock axis would have handed the wait everything there was.
+    // The idle can still dominate the track, but extending it costs nothing.
     const week = [...burstThenIdle];
     for (let i = 3; i < week.length; i += 1) {
       week[i] = event({
@@ -243,10 +233,7 @@ describe("commGraphPlayheadFraction", () => {
   });
 
   it("puts the playhead where a trimmed gap actually left the row", () => {
-    // The defect this signature change closes: the middle row is an hour after
-    // the first and a tenth of a second before the last, so a timestamp-based
-    // playhead would sit at 0.99993 - the right-hand edge - while the graph
-    // showed the SECOND of three rows.
+    // A timestamp-based playhead would put the middle row at the far right.
     const spread = [
       event({ id: 1, timestamp: 0 }),
       event({ id: 2, timestamp: 3_600_000 }),
@@ -282,9 +269,6 @@ describe("commGraphEventAtFraction", () => {
   });
 
   it("reaches every row of a burst that used to share one pixel", () => {
-    // The other half of trimming: a click has to be able to LAND on each of
-    // these. On the wall-clock axis all three burst rows sat within 0.006% of
-    // the track and no pointer could separate them.
     const burstThenIdle = [
       event({ id: 1, timestamp: 0 }),
       event({ id: 2, timestamp: 100 }),
@@ -396,8 +380,6 @@ describe("commGraphPlaybackPace", () => {
   });
 
   it("buys ROWS rather than a shorter tick past the renderer's floor", () => {
-    // The point of the three new rungs: 16x has to actually be four times 4x,
-    // and a 44ms timer would not have delivered that.
     const fast = commGraphPlaybackPace(16);
     expect(fast.rowsPerTick).toBeGreaterThan(1);
     expect(fast.tickMs).toBeGreaterThan(BASE_STEP_MS / 16);
@@ -418,9 +400,7 @@ describe("commGraphPlaybackPace", () => {
   });
 
   it("never schedules a tick shorter than the floor it documents", () => {
-    // AGAINST THE FLOOR ITSELF, not a round number under it. `> 50` was true
-    // of the 87.5ms tick that rounding produced at 16x and at 32x, so it read
-    // as pinning this and pinned only that the arithmetic had not collapsed.
+    // A loose bound like 50 ms would miss rounded ticks of 87.5 ms.
     for (const speed of [8, 16, 32, 64, 1_000]) {
       expect(commGraphPlaybackPace(speed).tickMs).toBeGreaterThanOrEqual(
         MIN_TICK_MS,

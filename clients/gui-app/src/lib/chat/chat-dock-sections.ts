@@ -20,8 +20,13 @@ export type ChatDockSection =
   | "todo"
   | "goal";
 
-/** Pull requests always have a compact control beside Files changed. */
-export type ChatDockPanel = ChatDockSection | "pullRequests";
+/**
+ * Every list a chip of the dock opens. Two are not in the dock's order: Pull
+ * requests always have a compact control beside Files changed, and the Message
+ * queue has a fixed place, ahead of the other chips or, as a full row, directly
+ * on the composer.
+ */
+export type ChatDockPanel = ChatDockSection | "pullRequests" | "queue";
 
 /**
  * The dock's own name for one of the dock regions.
@@ -32,8 +37,8 @@ export type ChatDockPanel = ChatDockSection | "pullRequests";
  * the arrangement holds can be read as a list of sections.
  *
  * Todo and Sandboxes are dock members with the same Full row / Chip / Hidden
- * semantics as the other three (L-139/L-142). The Message queue is not a member at all (G1-G2):
- * it is never a pill, so it has no section and no region.
+ * semantics as the other three (L-139/L-142). The Message queue is not in this
+ * order, so it has no entry here (`ChatDockPanel`).
  */
 const SECTION_BY_REGION: Readonly<Record<DockRegionId, ChatDockSection>> = {
   changedFiles: "filesChanged",
@@ -64,4 +69,5 @@ export const CHAT_DOCK_SECTION_NAME: Readonly<Record<ChatDockPanel, string>> = {
   sandboxes: "Sandboxes",
   todo: "Todo",
   goal: "Goal",
+  queue: "Message queue",
 };

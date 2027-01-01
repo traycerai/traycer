@@ -347,7 +347,7 @@ export function SidebarTaskHistory(props: SidebarTaskHistoryProps): ReactNode {
     hostId,
   } = history;
   const onScreen = useOnScreen() && props.shown;
-  useOnScreenHistoryRefresh({ onScreen, ticks: true, history });
+  useOnScreenHistoryRefresh({ onScreen, ticks: true, filtersOpen, history });
   const narrowed = hasActiveHistoryFilters(search);
   // Activity reorders the default list alone: a narrowed or re-sorted one
   // keeps the order the person asked for.
@@ -842,10 +842,6 @@ function TaskHistoryRow(props: {
                     they do not fit beside it. Its negative margin cancels the gap
                     after it, so it takes no room. */}
             <span aria-hidden className="-ms-3 h-[1lh] w-0" />
-            {/* A tap on this row opens the task, so the status dot's
-                    sentence has no hover to live in. The two-word label is the
-                    visible half; the dot keeps the full sentence as its
-                    accessible name. */}
             <DrawerRowProvenanceLabel item={item} />
             {/* The shared `updatedLabel` ("about 1 month ago") spends
                     ~100px on a secondary detail and is why titles truncated

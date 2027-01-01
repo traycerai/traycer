@@ -1,13 +1,8 @@
 /**
  * The cross-plane facts every plane reads and only the control plane writes.
  *
- * In the closure these were six `let`s that anything could touch: the artifact
- * room tier read `transportStatus` and `currentRole`, the overlay's dead sweep
- * read `hasFreshRootSnapshotForOpenCycle`, and the stream callbacks wrote all
- * of them. The coupling is genuine and is not removed by relocation - a body
- * write really does depend on the transport, the role AND this cycle's
- * snapshot - so it is made explicit instead: one writer, a read-only view for
- * everyone else.
+ * Body writes depend on transport status, write permission and a fresh root
+ * snapshot for this cycle. Other planes get a read-only view.
  */
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import type { EpicCloudSyncStatus } from "@traycer/protocol/host/epic/subscribe";
@@ -18,12 +13,9 @@ import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transp
  *
  * The lane adapters in `clients/shared` need the same predicate for the control
  * event's `canWrite`, and `clients/shared` cannot import gui-app - so the
- * canonical one moved down to `@traycer-clients/shared/epic/permission-role`
- * and this is the renderer's name for it. Two copies of a permission predicate
- * is the duplication class this layer's whole redesign is a reaction to, and it
- * is the one that fails silently: a copy that drifts OPEN queues writes against
- * an epic the user has lost access to, and nothing notices until the host
- * refuses them.
+ * canonical predicate lives in `@traycer-clients/shared/epic/permission-role`.
+ * A copy that drifts open could queue unauthorized writes until the host
+ * rejects them.
  *
  * The shared version is written as an inclusion test over the writable roles
  * rather than as an exclusion of the roles that may not write, so a role added

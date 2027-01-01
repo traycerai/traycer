@@ -54,7 +54,6 @@ const QUERY = new URLSearchParams(window.location.search);
 const LONG_TITLE =
   "MIGRATE THE BILLING SERVICE TO THE NEW LEDGER SCHEMA AND BACKFILL EVERY HISTORICAL INVOICE BEFORE MONTH-END CLOSE MMMMMM";
 
-/** A worker with no activity is a failed one. */
 function worker(
   id: string,
   title: string,
@@ -183,8 +182,6 @@ __setHostAgentActivityStateForTests(
   null,
 );
 
-// The app's default text size unless the page is given another, written to
-// the root element as the app's text-size setting does.
 const ROOT = Number(QUERY.get("root") ?? "15");
 document.documentElement.style.fontSize = `${String(ROOT)}px`;
 const LIST = QUERY.get("list") === "failed" ? "failed" : "working";

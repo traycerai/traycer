@@ -34,7 +34,6 @@ const harness = vi.hoisted(() => ({
    * signal's state at that moment.
    */
   mints: [] as Array<{
-    readonly hostId: string;
     readonly signIn: string;
     readonly signal: AbortSignal;
     readonly answer: (outcome: HostTokenMintOutcome) => void;
@@ -86,13 +85,12 @@ vi.mock(
       ...actual,
       mintHostTokenViaHttp: (
         _authnBaseUrl: string,
-        hostId: string,
+        _hostId: string,
         signIn: string,
         signal: AbortSignal,
       ): Promise<HostTokenMintOutcome> =>
         new Promise<HostTokenMintOutcome>((resolve) => {
           const request = {
-            hostId,
             signIn,
             signal,
             abortedWhenAnswered: null as boolean | null,
@@ -152,7 +150,6 @@ afterEach(async () => {
   }
 });
 
-/** The host-only token an answer hands the caller, or null for a failure. */
 function tokenOf(answer: CliHostBearer): string | null {
   return answer.kind === "ok" ? answer.bearer.getBearerToken() : null;
 }
@@ -185,7 +182,6 @@ async function twoHandles(): Promise<{
   return { first, second };
 }
 
-/** The first handle's ask starts the one request; the second handle's ask then joins it. */
 async function secondJoinsFirst(
   first: CliSignInHandle,
   firstExit: AbortSignal | null,
@@ -202,7 +198,6 @@ async function secondJoinsFirst(
   return { askedByFirst, askedBySecond };
 }
 
-/** Answers the `index`th request authn was sent with a bought token. */
 function answerWithToken(index: number): void {
   const request = harness.mints[index];
   if (request === undefined) throw new Error("no such request was sent");
@@ -294,7 +289,7 @@ describe("two handles of one person asking fresh for one host process's token", 
 
 const SIGN_IN_NEXT = "sign-in-joined-askers-next";
 
-/** Handles of the person, each a separate token session; the host process is observed unless `observed` says it is not. */
+/** Each handle has its own token session for the same person. */
 async function handlesOf(
   count: number,
   observed: boolean,
@@ -333,7 +328,6 @@ async function storedSignInMovesOn(reader: CliSignInHandle): Promise<void> {
   await reader.revalidator.adoptStoredSignIn();
 }
 
-/** Settles once authn has been sent `count` requests. */
 async function untilSent(count: number): Promise<void> {
   while (harness.mints.length < count) await flush();
 }
@@ -355,7 +349,6 @@ async function expectNoWaiterLeft(handle: CliSignInHandle): Promise<void> {
 }
 
 describe("asks of one person for one host on different sign-ins", () => {
-  /** The first handle asks on the sign-in the file holds; the stored sign-in moves on; the second handle asks on the new one. */
   async function oneEachOnItsOwnSignIn(): Promise<{
     readonly firstExit: AbortController;
     readonly secondExit: AbortController;
@@ -483,7 +476,7 @@ describe("a request whose starter's exit ended while another handle's ask joined
       await starterEndsJoinerLives(true);
     try {
       expect(tokenOf(answeredToJoiner)).toBe("host-token-bought-1");
-      // Ordered before the purchase, the refusal ends no command.
+      // The refused request started before the purchase but answered later.
       expect(refusalsEndingCommand).toEqual([]);
       await expectNoWaiterLeft(handles[3]);
     } finally {
@@ -538,7 +531,7 @@ describe("a request whose starter's exit ended while another handle's ask joined
 
       harness.mints[0]?.answer({ kind: "not-a-member" });
       await askedEarlier;
-      // Ordered before the starter's kept purchase, the refusal ends no command.
+      // The starter kept the purchase before the older request answered.
       expect(refusalsEndingCommand).toEqual([]);
       await expectNoWaiterLeft(handles[3]);
     } finally {

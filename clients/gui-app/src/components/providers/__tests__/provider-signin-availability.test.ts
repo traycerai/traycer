@@ -11,6 +11,7 @@ import {
   shouldAutoOpenLoginUrl,
   type ProviderHostBlock,
 } from "@/components/providers/provider-signin-availability";
+import { setWebApp } from "@/lib/mobile-app";
 import {
   MACOS_13_SENTENCE,
   settledMacosBlock,
@@ -61,14 +62,6 @@ function providerState(overrides: Partial<ProviderCliState>): ProviderCliState {
   };
 }
 
-/**
- * The tooltip used to be one hardcoded sentence - "Sign in requires a local
- * host with browser sign-in available" - shown for every reason the button was
- * disabled. On a local host, which is most of them, that sentence is false, and
- * it is the same misdirection class `providerCliNotFoundMessage` exists to
- * kill: the user reads a precondition they already satisfy and has nowhere to
- * go.
- */
 describe("providerSignInUnavailableHint", () => {
   it("is null when sign-in actually works", () => {
     expect(
@@ -132,14 +125,8 @@ describe("providerSignInUnavailableHint", () => {
   );
 
   it("treats an empty-but-non-null oauthArgs as sign-in capable, not as no sign-in", () => {
-    // The ACP-authenticate shape (antigravity): no `terminalLogin`, and a
-    // headless sign-in that needs no login subcommand because the host spawns
-    // the server and drives ACP `authenticate`. This used to read `null ||
-    // length === 0` and answered the "does not support browser sign-in"
-    // sentence, which disabled the button for the one provider whose argv is
-    // legitimately empty. Distinct from the terminal-login rows below, which
-    // are answered by the earlier branch whichever way their argv points -
-    // this one has no `terminalLogin`, so it reaches the argv check.
+    // Antigravity has no terminalLogin. Its empty argv is valid because
+    // the host starts the server and drives ACP authenticate directly.
     expect(
       providerSignInUnavailableHint(
         providerState({
@@ -219,9 +206,6 @@ describe("providerSignInUnavailableHint", () => {
   });
 
   it("reports a blocking managed pack rather than a false host precondition", () => {
-    // The case the old sentence got most wrong: a local host, a provider that
-    // does support sign-in, and a pack that has not arrived. The user was told
-    // to find a local host while sitting at one.
     const hint = providerSignInUnavailableHint(
       providerState({
         candidates: [],
@@ -531,6 +515,16 @@ describe("shouldAutoOpenLoginUrl", () => {
     selfOpensBrowser,
   });
 
+  it("never auto-opens on the website, where only a click may open a tab", () => {
+    setWebApp(true);
+    try {
+      expect(shouldAutoOpenLoginUrl(false, capability(null))).toBe(false);
+      expect(shouldAutoOpenLoginUrl(true, capability(null))).toBe(false);
+    } finally {
+      setWebApp(false);
+    }
+  });
+
   it("auto-opens on a remote host even when the child opens its own browser", () => {
     // The host's browser is on a machine the user cannot see, so whatever the
     // child does there is invisible. This branch never reads the marker.
@@ -539,12 +533,8 @@ describe("shouldAutoOpenLoginUrl", () => {
   });
 
   it("does not auto-open on a local host when the child opens its own browser", () => {
-    // THE regression pin. Before the marker this read `userCode !== null`, and
-    // Kimi - which runs a device-code flow AND opens the browser itself -
-    // therefore got a second consent tab the moment the host keyed it
-    // device-auth. Written against a provider that is BOTH, because a provider
-    // that is only self-opening passed the old predicate too and so cannot
-    // tell the two implementations apart.
+    // Kimi both supports remote login and opens a browser. Inferring
+    // browser ownership from device codes would open a second tab.
     const kimiShaped: ProviderCliState["loginCapability"] = {
       ...capability({}),
       remoteSafe: {},
@@ -562,14 +552,8 @@ describe("shouldAutoOpenLoginUrl", () => {
   it("auto-opens when there is no capability to read", () => {
     // The fail-safe direction: a duplicate tab is a nuisance, no tab at all is
     // a dead end, so an unknown answer opens.
-    //
-    // The genuinely ABSENT key is not expressible here - the field is required
-    // on the live type - and it is not this test's job: the marker rides
-    // `providers.list@9.2`, so an older host's payload is parsed through its
-    // own frozen schema and then filled by the 9.1 -> 9.2 bridge. That fill is
-    // pinned in the protocol suite
-    // (`provider-login-remote-safe-marker.test.ts`), and the predicate's
-    // `?? null` is the belt to that braces.
+    // The live type requires the marker. The protocol suite covers filling
+    // older hosts' missing keys in the 9.1 -> 9.2 bridge.
     expect(shouldAutoOpenLoginUrl(true, null)).toBe(true);
     expect(shouldAutoOpenLoginUrl(true, undefined)).toBe(true);
   });

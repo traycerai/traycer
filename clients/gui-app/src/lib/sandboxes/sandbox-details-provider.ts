@@ -1,3 +1,4 @@
+import { withListTrigger } from "@/lib/list-reads";
 import { SANDBOX_CAPACITY_WAIT_CANCELLED } from "@traycer/protocol/host/sandbox-control";
 import { sandboxCapacityWait } from "@traycer-clients/shared/host-client/sandbox-control";
 import { sandboxCostQueryOptions } from "@/hooks/sandboxes/use-sandbox-cost-query";
@@ -10,6 +11,7 @@ import type {
   SandboxSummary,
   UserSandboxCost,
 } from "@traycer/protocol/host/sandbox-control";
+import { sandboxPayerLost } from "@/lib/sandboxes/sandbox-payer";
 import {
   HOST_FROZEN_WORD,
   sandboxRowStateWord,
@@ -39,6 +41,7 @@ import {
   sandboxShapeLine,
   sandboxSupportReferenceLine,
   sandboxWakeCancelled,
+  sandboxFrozenWord,
 } from "@/lib/sandboxes/sandbox-row-lines";
 import {
   KEPT_UNTIL_YOU_DESTROY_IT,
@@ -112,6 +115,8 @@ export interface SandboxDetailsInput {
    * started by them. Otherwise an unnamed creator is left unsaid.
    */
   readonly personal: boolean;
+  /** The viewer is no longer in the team that pays for it. */
+  readonly payerLost: boolean;
   readonly now: number;
 }
 
@@ -267,9 +272,10 @@ function statusRows(input: SandboxDetailsInput): SandboxDetailsRow[] {
   if (destroyedOn !== null) {
     rows.push({ label: "Destroyed on", value: destroyedOn });
   }
-  if (summary.frozen && summary.frozenAt !== null) {
+  const frozenWord = sandboxFrozenWord(summary, input.payerLost);
+  if (frozenWord !== null && summary.frozenAt !== null) {
     rows.push({
-      label: HOST_FROZEN_WORD,
+      label: frozenWord,
       value: `since ${formatSandboxDate(summary.frozenAt, true)}; destroyed on ${formatSandboxDate(frozenDestroyAt(summary.frozenAt), true)}`,
     });
   }
@@ -624,11 +630,14 @@ function historyEvents(input: SandboxDetailsInput): SandboxDetailsEvent[] {
   const current = currentOperationEvent(input);
   if (current !== null) events.push(current);
   if (summary.frozenAt !== null) {
-    events.push({ at: summary.frozenAt, label: HOST_FROZEN_WORD, value: "" });
+    events.push({
+      at: summary.frozenAt,
+      label: sandboxFrozenWord(summary, input.payerLost) ?? HOST_FROZEN_WORD,
+      value: "",
+    });
   }
   if (summary.keptBy !== null) {
-    // The summary carries no keep time, and `lastTransitionAt` moves on
-    // every later transition.
+    // Later transitions overwrite lastTransitionAt, so it cannot date Kept.
     events.push({
       at: null,
       label: "Kept",
@@ -692,11 +701,11 @@ function exportStatusEntries(
  * earlier account's entry, never stands in for the control plane's word.
  * `null` when the refetch failed or no query answered.
  */
-async function freshAnswers<T>(
+async function freshAnswers(
   context: DetailsProviderContext,
   family: readonly unknown[],
   userId: string | null,
-): Promise<T[] | null> {
+): Promise<SandboxListResponse[] | null> {
   const startedAt = Date.now();
   // The family's per-account keys end with the account service and the user.
   const filters = {
@@ -705,41 +714,64 @@ async function freshAnswers<T>(
       query.queryKey.length === family.length + 2 &&
       query.queryKey.at(-1) === userId,
   };
+  const { queryClient } = context;
+  const cache = queryClient.getQueryCache();
+  const queries = cache.findAll(filters);
   try {
-    await context.queryClient.refetchQueries(filters, { throwOnError: true });
+    const answers = await Promise.all(
+      queries.map(async (query) => {
+        // The old entry and this load can share a millisecond. Require an
+        // update from the refetch or its own replacement before reading it.
+        const updates = query.state.dataUpdateCount;
+        await withListTrigger(queryClient, "sandbox-query:user-action", () =>
+          queryClient.refetchQueries(
+            { queryKey: query.queryKey, exact: true },
+            { throwOnError: true },
+          ),
+        );
+        if (
+          cache.get(query.queryHash) !== query ||
+          query.state.dataUpdateCount <= updates ||
+          query.state.dataUpdatedAt < startedAt
+        )
+          return null;
+        return queryClient.getQueryData<SandboxListResponse | null>(
+          query.queryKey,
+        );
+      }),
+    );
+    const fresh = answers.filter(
+      (answer) => answer !== null && answer !== undefined,
+    );
+    return fresh.length === 0 ? null : fresh;
   } catch {
     return null;
   }
-  const answers = context.queryClient
-    .getQueryCache()
-    .findAll(filters)
-    .flatMap((query) => {
-      const data = context.queryClient.getQueryData<T | null>(query.queryKey);
-      return query.state.dataUpdatedAt < startedAt ||
-        data === undefined ||
-        data === null
-        ? []
-        : [data];
-    });
-  return answers.length === 0 ? null : answers;
 }
 
 /** Why the sandbox needs attention, or `null` when nothing does. */
-function sandboxReason(summary: SandboxSummary): string | null {
+function sandboxReason(
+  summary: SandboxSummary,
+  payerLost: boolean,
+): string | null {
   if (summary.state === "failed") {
     return sandboxFailedToStart(summary.failureCode);
   }
-  if (summary.frozen) return HOST_FROZEN_WORD;
+  const frozenWord = sandboxFrozenWord(summary, payerLost);
+  if (frozenWord !== null) return frozenWord;
   if (summary.guestConfigured === false) return "Settings didn't apply";
   return null;
 }
 
-function detailsStatus(summary: SandboxSummary): DetailsStatus {
+function detailsStatus(
+  summary: SandboxSummary,
+  payerLost: boolean,
+): DetailsStatus {
   const state =
     sandboxCapacityWait(summary) === null
       ? sandboxRowStateWord(summary)
       : WAITING_FOR_CAPACITY;
-  const reason = sandboxReason(summary);
+  const reason = sandboxReason(summary, payerLost);
   return {
     summary: [state, sandboxShapeLine(summary), sandboxRegionLabel(summary)]
       .filter((part): part is string => part !== null)
@@ -766,8 +798,7 @@ function detailsStatus(summary: SandboxSummary): DetailsStatus {
 function detailsHistory(entry: SandboxDetailsEntry): DetailsHistory {
   return {
     readerScope: "full",
-    // The drawer's history is timed; Kept, which carries no time, stays in
-    // the Status rows.
+    // Untimed Kept events stay in Status and skip the drawer history.
     entries: entry.history.flatMap((event) =>
       event.at === null
         ? []
@@ -817,11 +848,7 @@ export async function sandboxDetailsProvider(
 ): Promise<DetailsEntry> {
   const viewerUserId = useAuthStore.getState().contextMetadata?.userId ?? null;
   const [lists, cost] = await Promise.all([
-    freshAnswers<SandboxListResponse>(
-      context,
-      sandboxQueryKeys.listAll(),
-      viewerUserId,
-    ),
+    freshAnswers(context, sandboxQueryKeys.listAll(), viewerUserId),
     readSandboxLedger(context, viewerUserId, subject.key),
   ]);
   if (
@@ -836,6 +863,8 @@ export async function sandboxDetailsProvider(
   if (summary === undefined) {
     throw new Error("This sandbox is no longer listed: it was destroyed.");
   }
+  const { status: signedIn, shareableTeams } = useAuthStore.getState();
+  const payerLost = sandboxPayerLost(summary, signedIn, shareableTeams);
   const entry = sandboxDetailsEntry({
     summary,
     cost,
@@ -844,9 +873,10 @@ export async function sandboxDetailsProvider(
     // The configuration is not known here: an unnamed creator is left
     // unsaid rather than called "you".
     personal: false,
+    payerLost,
     now: Date.now(),
   });
-  const status = detailsStatus(summary);
+  const status = detailsStatus(summary, payerLost);
   const history = detailsHistory(entry);
   return {
     subject,

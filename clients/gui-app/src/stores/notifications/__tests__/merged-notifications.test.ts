@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV116,
+  HostNotificationsCloudFeedRowV117,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   appLocalFeedId,
@@ -1044,15 +1044,9 @@ describe("merged notifications feed", () => {
   });
 
   it("projects a role change as collaboration on both lanes, not as their task", () => {
-    // The row the member is told their own role moved by, which mirrors the
-    // task-sharing role change — a `global`, Collaboration row. Both lanes say
-    // task, so each has to read the kind for the filter to keep the row under
-    // Collaboration; the cloud lane is asserted beside the host one because it
-    // is the lane that carries the row between hosts. Its title comes with it:
-    // a cloud row prefers the epic and chat titles its producer snapshotted
-    // over the composed copy, and this is the first kind the center carries
-    // that belongs to no epic, so those titles have to be absent for the
-    // member to read what happened.
+    // Both lanes must identify this global Collaboration row by kind. The
+    // cloud lane carries it between hosts and prefers snapshot titles, so
+    // leave those absent to show the role change itself.
     const entry = {
       id: "role-1",
       updatedAt: 10,
@@ -1418,7 +1412,7 @@ describe("merged notifications feed", () => {
   describe("a team's waiting review count cloud rows", () => {
     const pendingRow = (
       payload: Record<string, unknown>,
-    ): HostNotificationsCloudFeedRowV116 => ({
+    ): HostNotificationsCloudFeedRowV117 => ({
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1565,7 +1559,7 @@ describe("merged notifications feed", () => {
     });
 
     it("strips markdown from personReply preview on cloud rows", () => {
-      const feedRow: HostNotificationsCloudFeedRowV116 = {
+      const feedRow: HostNotificationsCloudFeedRowV117 = {
         entryId: "cloud-reply-md-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "agent.stopped:chat-1",
@@ -1582,7 +1576,7 @@ describe("merged notifications feed", () => {
   describe("bot.told and connector.approved rows", () => {
     function botToldEntry(
       blockId: string | undefined,
-    ): HostNotificationsCloudFeedRowV116["entry"] {
+    ): HostNotificationsCloudFeedRowV117["entry"] {
       return {
         id: "told-1",
         updatedAt: 320,

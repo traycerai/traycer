@@ -38,6 +38,7 @@ import {
   SHELL_UNDER_A,
   toastTitles,
 } from "./chat-tile-queue-edit-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // Host access verdicts on `chat.subscribe@1.63` drive the tile's composer and
 // report/retry actions, while task-level set-aside still keeps the live tile
@@ -80,6 +81,8 @@ const DONE: ChatMigrationResult = {
   setAsideChatIds: [],
   counts: { labelled: 0, unchecked: 0, setAside: 0, waiting: 0 },
 };
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetNegotiatedManifests();

@@ -101,9 +101,7 @@ export function readHostOlderThanDataRefusalVersion(
 /**
  * The (host, epic) key the registry, its subscriptions and the recorder share.
  *
- * Written as an ESCAPE, never as the raw byte: a literal NUL in this file made
- * git classify the whole module as binary, so its diff rendered as "Binary
- * files differ" instead of a line of its source.
+ * Escape the NUL so Git treats this file as text.
  */
 export function hostOlderThanDataRefusalKey(
   hostId: string,
@@ -193,12 +191,9 @@ export function clearHostOlderThanDataRefusal(
  * never learned the version cannot report the upgrade either, and the
  * landed-snapshot invalidation still covers that host.
  *
- * PURE, deliberately. This is a `useSyncExternalStore` snapshot read for every
- * sidebar row, and an eviction here notified every other row's listener from
- * inside a render ("Cannot update a component while rendering a different
- * component"). A stale entry costs a few bytes; the recorder's effect is where
- * the registry is written, and it replaces the entry the moment the host
- * answers again.
+ * Keep this useSyncExternalStore snapshot pure. Eviction would notify
+ * subscribers during render. Ignore a stale build until a new verdict
+ * replaces or clears the entry.
  */
 export function hostRefusesEpicStore(input: {
   readonly hostId: string;

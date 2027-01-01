@@ -26,16 +26,9 @@ import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-st
  * re-reads because a NEW requester was minted - and nothing mints one unless
  * `effectiveHostId` actually changes identity in the store.
  *
- * Every other suite in this area hand-supplies that wake by writing straight
- * into `useSelectionAuthorityStore` (e.g. `applyKernelSnapshot` in
- * `host-switch-keeps-app-mounted.test.tsx` /
- * `host-compatibility-provider.test.tsx`), so none of them can verify the
- * PRODUCER of that wake. This suite drives the real producer end to end: the
- * mock's `selectionIdentity` port (`InMemoryAuthorityIdentitySource`) into the
- * real `createInProcessSelectionAuthority` engine - the SAME engine desktop
- * runs, with `RotatingSelectionAuthorityClient` rotating the client on
- * `reattachRequired` - through the real `mountSelectionAuthorityBridge` and
- * into the store `useEffectiveHostId()` reads.
+ * Drive the mock identity source through the real selection engine,
+ * rotating client and bridge. Writing directly to the store would skip
+ * the producer of the wake that useEffectiveHostId observes.
  *
  * SCOPE LIMIT, not a defect to fix: this proves movement off a NON-NULL
  * effective host (host A). A transition starting from ∅ (`effectiveHostId`
@@ -66,8 +59,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => {
 /**
  * The runtime hydrates the signed-in user before it publishes a binding; an
  * unanswered `/api/v3/user` leaves the whole chain on its loading fallback,
- * which would make every assertion below vacuous. Copied verbatim in spirit
- * from `local-boot-intent.test.tsx`.
+ * which would make the assertions vacuous.
  */
 function installAuthFetch(): () => void {
   const originalFetch: unknown = (globalThis as { fetch?: unknown }).fetch;
@@ -146,14 +138,8 @@ function messengerFactory(): MessengerFactory<HostRpcRegistry> {
 /**
  * Records the requester `useHostClient()` returns on every commit.
  *
- * Deliberately NOT claiming to fire only when the identity changed - `props`
- * is a fresh object each render, so this effect runs on every commit and the
- * log holds duplicates. That costs nothing here because the ASSERTION is on
- * object identity (`not.toBe`), which is the fact under test: `useHostClient()`
- * memoizes on `[spine, effectiveHostId]`, so a different object in this log
- * means that memo re-created rather than continuing to serve the old
- * requester. Filtering the log would make the effect's dependency list carry
- * the claim instead of the assertion, which is the weaker place for it.
+ * Fresh props cause duplicate entries. Compare requester identity directly
+ * so the effect's dependencies cannot filter the changes under test.
  */
 function ClientIdentityProbe(props: {
   readonly onClient: (client: HostClient<HostRpcRegistry>) => void;
@@ -239,9 +225,7 @@ describe("an identity transition moves the selection store", () => {
       </RunnerHostProvider>,
     );
 
-    // 1. Settle on a NON-NULL effective host (host A). A store that never
-    // reached one would make every assertion below vacuous, so fail loudly
-    // here rather than let a later assertion misreport why it failed.
+    // Establish a non-null starting host before testing the transition.
     await waitFor(() => {
       expect(useSelectionAuthorityStore.getState().effectiveHostId).toBe(
         LOCAL_HOST_ID,
@@ -253,24 +237,17 @@ describe("an identity transition moves the selection store", () => {
     const requesterBeforeTransition = clients[clients.length - 1];
     expect(requesterBeforeTransition.getActiveHostId()).toBe(LOCAL_HOST_ID);
 
-    // 2 & 3. Drive the REAL producer: advance the mock's identity source, the
-    // same port `createInProcessSelectionAuthority` mounted this engine
-    // against. This runs the engine's `applyIdentity` -> `runIdentityTransition`
-    // synchronously, which is why the advance is wrapped in `act`.
+    // Wrap the identity change in act because the engine applies it inline.
     act(() => {
       runnerHost.selectionIdentity.set("user-b");
     });
 
-    // 4(a). The store LEFT host A.
     await waitFor(() => {
       expect(useSelectionAuthorityStore.getState().effectiveHostId).not.toBe(
         LOCAL_HOST_ID,
       );
     });
 
-    // 4(b). The probe recorded a NEW requester identity after the transition -
-    // the proof that `useHostClient()`'s memo actually re-created rather than
-    // continuing to serve the pre-transition requester.
     await waitFor(() => {
       expect(clients[clients.length - 1]).not.toBe(requesterBeforeTransition);
     });

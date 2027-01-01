@@ -122,7 +122,6 @@ export class FakePrestartClient implements IHostStreamClient<HostStreamRpcRegist
 
   constructor(readonly instanceId: string) {}
 
-  /** The sessions opened and not yet closed. */
   get live(): FakePrestartSession[] {
     return this.sessions.filter((session) => !session.closed);
   }

@@ -477,8 +477,6 @@ describe("a comment and an element edit on one board", () => {
   });
 });
 
-/** Each pending comment in the order pressed: its state, or why it failed. */
-
 describe("an element edit on an element a comment gave its id", () => {
   const change = {
     kind: "set-attribute",

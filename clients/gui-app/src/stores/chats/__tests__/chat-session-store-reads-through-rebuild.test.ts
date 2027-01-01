@@ -173,13 +173,10 @@ describe("a range read in flight while the index is rebuilt", () => {
       const span = spans.find(({ rowIds }) =>
         rowIds.includes(answer.range.rowIds[0]),
       );
-      expect(span).toBeDefined();
-      expect(span?.rowIds).toEqual(
+      if (span === undefined) throw new Error("expected delivered span");
+      expect(span.rowIds).toEqual(
         skeleton
-          .slice(
-            span?.fromOrdinal,
-            (span?.fromOrdinal ?? 0) + (span?.rowIds.length ?? 0),
-          )
+          .slice(span.fromOrdinal, span.fromOrdinal + span.rowIds.length)
           .map((entry) => entry?.rowId),
       );
       expect(seatedOldTurn(harness, SAVED_ROW - 1)).toEqual(oldTurnOf(host));

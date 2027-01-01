@@ -21,6 +21,7 @@ import {
   renderWaitingRowInBotChat,
   saveEdit,
 } from "./chat-tile-queue-edit-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // A chat that carries a reason while the task's chats are updated takes no
 // person's message from any surface still holding one.
@@ -33,6 +34,8 @@ const PERSON_WRITES: ReadonlyArray<ChatSubscribeClientFrame["kind"]> = [
   "queueEdit",
   "queueSteerNow",
 ];
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(resetMigrationReadOnlyTile);
 afterEach(cleanUpQueueEditTileTest);
@@ -124,24 +127,19 @@ describe("a bot's chat, a message of the person's waiting for its turn", () => {
     },
   );
 
-  it("draws a waiting message of a bot's chat as a sent message that offers Copy and no Edit, no Steer and no Cancel", async () => {
+  it("lists a waiting message of a bot's chat as a queue row with Edit, Steer and Delete", async () => {
     hostState.turnRunning = true;
     await renderWaitingRowInBotChat();
 
-    expect(screen.queryByTestId("queued-message-rows")).toBeNull();
+    const row = screen.getByTestId("queued-message-row");
+    expect(row.textContent).toContain("edited queue item");
     for (const name of [
       "Edit queued message",
       "Steer queued message now",
       "Delete queued message",
     ]) {
-      expect(screen.queryByRole("button", { name })).toBeNull();
+      within(row).getByRole("button", { name });
     }
-    const row = screen
-      .getByText("edited queue item")
-      .closest("[data-message-id]");
-    if (!(row instanceof HTMLElement)) throw new Error("expected the row");
-    within(row).getByRole("button", { name: "Copy text" });
-    expect(within(row).queryByRole("button", { name: "More" })).toBeNull();
     expect(personWritesSent()).toEqual([]);
   });
 });

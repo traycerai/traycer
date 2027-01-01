@@ -10,6 +10,7 @@ import {
 } from "@traycer/protocol/comments/canvas-comment-places";
 
 import type { SandboxArtifactBridge } from "@traycer-clients/shared/platform/sandbox-artifacts";
+import { isWebApp } from "@/lib/mobile-app";
 import { artifactMountsShareSite } from "@/lib/sandbox/artifact-serving/artifact-address";
 
 export {
@@ -36,14 +37,21 @@ const LIVE_BOARD_BYTES_PER_SLOT = 40 * 1024;
  * A phone or tablet ends that process when it grows too large, and the app
  * reloads: an iPhone 13 did so on a pinch over 24 live mockups. A phone shows
  * two or three boards at a time, so 8 covers the screen and a ring around it;
- * a tablet shows more and keeps 12.
+ * a tablet shows more and keeps 12. In the web app that holds even where the
+ * boards share one site: the device is still a phone.
  */
 export function liveBoardSlotBudget(
   bridge: Pick<SandboxArtifactBridge, "artifactOrigin"> | null,
   artifactId: string,
   device: CanvasDevice,
 ): number {
-  if (bridge !== null && artifactMountsShareSite(bridge, artifactId)) return 48;
+  const handheldBrowser = isWebApp() && device !== "computer";
+  if (
+    bridge !== null &&
+    !handheldBrowser &&
+    artifactMountsShareSite(bridge, artifactId)
+  )
+    return 48;
   if (device === "phone") return 8;
   return device === "tablet" ? 12 : 24;
 }
@@ -128,7 +136,6 @@ export function canvasPageItems(
     notes: Object.entries(snapshot.notes).filter(([, note]) => onPage(note)),
   };
 }
-/** The pages a canvas has, and the boards drawn on any of them. */
 export interface CanvasDrawnItems {
   readonly pages: readonly string[];
   readonly boards: readonly string[];
@@ -154,7 +161,6 @@ export function fullscreenBoardSequence(
 ): readonly string[] {
   return snapshot.order.filter((path) => Object.hasOwn(snapshot.boards, path));
 }
-/** The board one step before or after `path` in the reading order. */
 export function adjacentFullscreenBoard(
   snapshot: CanvasLayoutSnapshot,
   path: string,
@@ -172,6 +178,7 @@ export function selectLiveBoards({
   viewport,
   fullscreenBoard,
   playingBoard,
+  revealingBoard,
   recentBoards,
   slotBudget,
 }: {
@@ -181,11 +188,16 @@ export function selectLiveBoards({
   readonly viewport: CanvasBoardFrame;
   readonly fullscreenBoard: string | null;
   readonly playingBoard: string | null;
+  readonly revealingBoard: string | null;
   readonly recentBoards: readonly string[];
   readonly slotBudget: number;
-}): ReadonlySet<string> {
-  const live = new Set<string>();
-  if (slotBudget <= 0) return live;
+}): {
+  readonly desired: ReadonlySet<string>;
+  readonly visible: ReadonlySet<string>;
+} {
+  const desired = new Set<string>();
+  const visible = new Set<string>();
+  if (slotBudget <= 0) return { desired, visible };
   const available = (path: string): boolean =>
     Object.hasOwn(boards, path) &&
     (byteLengths === null || Object.hasOwn(byteLengths, path));
@@ -197,16 +209,26 @@ export function selectLiveBoards({
         path,
         order,
         visible:
-          frame.x < viewport.x + viewport.w &&
-          frame.x + frame.w > viewport.x &&
-          frame.y < viewport.y + viewport.h &&
-          frame.y + frame.h > viewport.y,
+          // A play link gets its turn during the glide, even before the camera settles.
+          (path === playingBoard && path === revealingBoard) ||
+          (frame.x < viewport.x + viewport.w &&
+            frame.x + frame.w > viewport.x &&
+            frame.y < viewport.y + viewport.h &&
+            frame.y + frame.h > viewport.y),
         distance:
           (frame.x + frame.w / 2 - viewport.x - viewport.w / 2) ** 2 +
           (frame.y + frame.h / 2 - viewport.y - viewport.h / 2) ** 2,
       };
     })
     .sort((a, b) => a.distance - b.distance || a.order - b.order);
+  // Until the first stage measurement only the page is known.
+  if (fullscreenBoard !== null) visible.add(fullscreenBoard);
+  else {
+    for (const board of nearest) {
+      if (board.visible || viewport.w === 0 || viewport.h === 0)
+        visible.add(board.path);
+    }
+  }
   const candidates = new Set([
     ...(fullscreenBoard === null ? [] : [fullscreenBoard]),
     ...(playingBoard === null ? [] : [playingBoard]),
@@ -220,11 +242,11 @@ export function selectLiveBoards({
     const weight =
       1 + Math.floor((byteLengths?.[path] ?? 0) / LIVE_BOARD_BYTES_PER_SLOT);
     // Even an unusually large board must be viewable when it has priority.
-    if (live.size > 0 && used + weight > slotBudget) continue;
-    live.add(path);
+    if (desired.size > 0 && used + weight > slotBudget) continue;
+    desired.add(path);
     used += weight;
   }
-  return live;
+  return { desired, visible };
 }
 export interface CursorThrottle<T> {
   readonly push: (value: T) => void;
@@ -263,6 +285,16 @@ export function createCursorThrottle<T>(
     },
   };
 }
+
+/**
+ * Radix returns focus to the trigger on a timer after the menu unmounts.
+ * A press in between can already have given the keyboard to a playing board
+ * or another control. Let the trigger take it back only if it is free.
+ */
+export function preserveFocusOnCanvasMenuClose(event: Event): void {
+  if (document.activeElement !== document.body) event.preventDefault();
+}
+
 export function isCanvasTextInput(
   target: EventTarget | null,
   surface: HTMLElement,
@@ -335,7 +367,6 @@ export function shownNoteColor(note: CanvasNote): string {
     ? "var(--foreground)"
     : "var(--card)";
 }
-/** The one line a Text shows, a line break in it as a space. */
 export function titleLine(text: string | undefined): string {
   return (text ?? "").replace(/\s*\n\s*/g, " ");
 }

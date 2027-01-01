@@ -155,7 +155,7 @@ interface Task {
   readonly cloud: Server;
   readonly held: Served;
   readonly handle: OpenEpicStoreHandle;
-  /** Rejects when the session holding the queued rename ends. */
+  /** Resolves to the session error when the queued rename's session ends. */
   readonly queued: Promise<unknown>;
 }
 
@@ -181,7 +181,9 @@ async function queueRenameInStatusWindow(): Promise<Task> {
     queryClient,
     computer: mockLocalHostEntry,
     computerHandlers: {},
-    poolHandlers: { "epic.renameArtifact": () => ({ updated: true }) },
+    poolHandlers: {
+      "epic.renameArtifact": () => ({ updated: true, committedSeq: null }),
+    },
   });
   const resolve = (hostId: string): HostClient<HostRpcRegistry> | null =>
     clients.spine.createRequesterForHostId(hostId);

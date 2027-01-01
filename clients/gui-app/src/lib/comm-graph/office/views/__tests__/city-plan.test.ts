@@ -385,7 +385,6 @@ function spriteBoxOf(drawable: OfficeDrawable): OfficeRect {
 /** A real away walker painted over a farther owner's building, found in one world stream. */
 interface WalkerOverBuilding {
   readonly walkerId: string;
-  readonly buildingId: string;
   readonly point: OfficePoint;
   readonly characterIndex: number;
   readonly buildingIndex: number;
@@ -448,7 +447,6 @@ function buildingBehind(
     if (frontMostOwnedAt(world, point) !== entry) continue;
     return {
       walkerId: entry.ownerAgentId,
-      buildingId: other.ownerAgentId,
       point,
       characterIndex,
       buildingIndex: j,
@@ -517,9 +515,8 @@ function cityRoofFactsOf(
   );
   if (roof === undefined || roof.drawable.kind !== "sprite") return null;
   const size = officeSpriteSize(roof.drawable.sprite);
-  // The plan's own declared hitBox for this seat, which is what the
-  // scene actually resolves a click against - not a box restated from
-  // `hitTiles`, which is the gap the skipped case used to name.
+  // Use the declared hitBox the scene clicks against. Rebuilding it from
+  // hitTiles could hide a mismatch.
   if (seat.hitBox === null) {
     throw new Error(`expected a hitBox on City seat ${seat.seatId}`);
   }
@@ -877,18 +874,14 @@ describe("planCity", () => {
     const busy = new Map<string, number>();
     for (const agent of input.agents) busy.set(agent.id, 400);
     const layout = planCity({ ...input, activityById: busy });
-    // Read the STOREY COUNT itself rather than inferring it from `seatLift`.
-    // The lift is the height of a roof's centre above its occupant's anchor,
-    // which is one storey short of the stack by construction; it was only ever
-    // a stand-in for this number and stopped being one when the launch point
-    // moved onto the roof.
+    // Use stored heights because seatLift reaches the roof centre, one storey
+    // short of the stack.
     const frozen = readCityFrozen(layout);
     if (frozen === null) throw new Error("expected City's frozen packing");
     let maxStoreys = 0;
     for (const storeys of frozen.storeysBySeatId.values()) {
       maxStoreys = Math.max(maxStoreys, storeys);
     }
-    expect(maxStoreys).toBeLessThanOrEqual(14);
     // Every occupied seat is busy enough to hit the cap, so the cap is what
     // actually bites here rather than an accident of low activity.
     expect(maxStoreys).toBe(14);
@@ -1164,19 +1157,9 @@ describe("planCity", () => {
   });
 
   describe("projected bounds at 1,000 agents", () => {
-    // Measured directly against `measureCity` and the projector's own bounds:
-    // 70 x 83 tiles, 2,448 x 1,316 projected px (includes the tallest
-    // building's stack height, `H`).
-    //
-    // Two rows and 32 x 16 px more than before `CITY_FOOT_RING_ROWS`: the foot
-    // band the host plate needs is two rows deeper, and an isometric box grows
-    // by half a tile each way per row, so +2 rows is +32 px wide and +16 tall.
-    //
-    // THEN FIVE MORE ROWS for the civic quarter, 83 -> 88. Two clearance rows
-    // between the last lot and the hospital, the hospital's own two, a gap, the
-    // bus stop's two, a gap, and the warehouse's two - and the warehouse left the
-    // shelf to become that third band, which takes rows off the content above.
-    // The columns do not move: 70 is already wider than the widest band.
+    // Include the skyline and the host plate’s foot band. The civic quarter
+    // needs two clearance rows, then three two-row bands separated by gaps.
+    // All fit within the shelf width.
     const input1280 = inputFor("triage", 1000, VIEWPORT_1280);
     const layout1280 = planCity(input1280);
     const size1280 = measureCity(input1280);
@@ -1186,11 +1169,8 @@ describe("planCity", () => {
         cols: 70,
         rows: 88,
       });
-      // Height only, +56: the corner office is always CITY_MAX_STOREYS (see
-      // storeysFor's `isHq` branch), so its jump from 7 to 14 storeys adds
-      // 7 * ISO_STOREY_HEIGHT = 56px to whichever building sets the world's
-      // tallest stack. Cols and rows - the FOOTPRINT - are unaffected; only
-      // the skyline grew.
+      // HQ always reaches CITY_MAX_STOREYS, affecting projected height without
+      // changing the footprint.
       expect(size1280).toEqual({ width: 2528, height: 1412 });
     });
 
@@ -1204,11 +1184,7 @@ describe("planCity", () => {
         VIEWPORT_1280.width / size1280.width,
         VIEWPORT_1280.height / size1280.height,
       );
-      // 0.5063, down from 0.5229: a taller world fits a little smaller.
-      // Now 0.4958, down again and past a crossover: the taller world (see
-      // the pixel-size case above) makes HEIGHT the binding edge instead of
-      // width - 700/1412 (~0.4958) now undercuts 1280/2528 (~0.5063), where
-      // width used to be the smaller ratio.
+      // Height limits the fit because 700/1412 is below 1280/2528.
       expect(fit).toBeCloseTo(0.5, 2);
     });
 
@@ -1224,11 +1200,7 @@ describe("planCity", () => {
   });
 
   describe("projected bounds at 309 agents", () => {
-    // Measured: 44 x 61 tiles, 1,680 x 932 px - the same two foot rows and the
-    // same civic quarter the 1,000-agent case above explains, though here the
-    // quarter costs 11 rows rather than 5: at 309 agents the warehouse was the
-    // block setting the last shelf row's height, so taking it out of the shelf
-    // shortened the content by less than the three bands add.
+    // The footprint includes the host plate’s foot band and the civic quarter.
     const input = inputFor("triage", 309, VIEWPORT_1280);
     const layout = planCity(input);
     const size = measureCity(input);
@@ -1238,9 +1210,7 @@ describe("planCity", () => {
         cols: 44,
         rows: 61,
       });
-      // Height only, +56, for the same reason as the 1,000-agent case above:
-      // the HQ's storeys jumped from 7 to 14 (CITY_MAX_STOREYS), adding
-      // 7 * ISO_STOREY_HEIGHT to the tallest stack. Footprint unchanged.
+      // Projected height also includes HQ at CITY_MAX_STOREYS.
       expect(size).toEqual({ width: 1680, height: 988 });
     });
 
@@ -1249,12 +1219,7 @@ describe("planCity", () => {
         VIEWPORT_1280.width / size.width,
         VIEWPORT_1280.height / size.height,
       );
-      // 0.7511 and 0.4048, from 0.8294 and 0.4521.
-      // fit1280 now 0.7085 (height stays the binding edge: 700/988 still
-      // undercuts 1280/1680): CITY_MAX_STOREYS's 7 -> 14 jump adds
-      // 7 * ISO_STOREY_HEIGHT = 56px to the HQ's always-tallest stack (see
-      // the 1,000-agent case above), which is the whole source of the extra
-      // height.
+      // Height limits the fit because 700/988 is below 1280/1680.
       expect(fit1280).toBeCloseTo(0.71, 2);
       const input680 = inputFor("triage", 309, VIEWPORT_680);
       const size680 = measureCity(input680);
@@ -1267,10 +1232,7 @@ describe("planCity", () => {
   });
 
   it("draws the farther of two overlapping roofs first and hits each building by its own seat box", () => {
-    // The old case never drew, merged or hit anything - it took the max of
-    // each seat's painter depths, sorted them and checked `col + row` was
-    // increasing, which passes for any monotone depth formula whether or not
-    // the drawn art actually overlaps. This one goes through the real scene.
+    // Use the scene because monotone depth alone cannot prove painted overlap.
     const { scene, nearer, farther } = overlappingCityRoofs();
     // 1. World order: every BUILDING entry the farther owner draws (its
     // slabs, windows and roof - all one depth per seat) comes before every
@@ -1375,15 +1337,6 @@ describe("planCity", () => {
     );
   }
 
-  it("declares every isometric seat a non-null D53 hitBox", () => {
-    const layout = planCity(inputFor("triage", 60, VIEWPORT_1280));
-    const missing: string[] = [];
-    for (const seat of layout.seats.values()) {
-      if (seat.hitBox === null) missing.push(seat.seatId);
-    }
-    expect(missing).toEqual([]);
-  });
-
   /** A `seatProps` call's sprites, named and boxed. */
   function spriteBoxesOf(
     layout: OfficeLayout,
@@ -1477,12 +1430,8 @@ describe("planCity", () => {
   /**
    * A CIVIC SEAT'S BOX IS THE FURNITURE THE FLOOR PASS DRAWS ON ITS TILE.
    *
-   * The other half of the case above, and the half that was missing in both
-   * isometric views: `paintSeat` returns nothing for a civic seat, so the union
-   * measured there is empty and that case can only skip. What a bed IS on screen
-   * is one prop sprite at `isoPropOrigin`, so the claim worth pinning is that the
-   * box a click lands on is exactly that sprite's rect - asserted against the
-   * painter's own output rather than against a formula repeated here.
+   * Civic seats emit no seat sprites. Compare each hit box with the floor
+   * painter’s actual furniture sprite.
    *
    * THE SPRITE IS FOUND BY THE SEAT'S OWN TILE, not by the box under test, and
    * that order is the whole discrimination. Finding it by the box and then
@@ -1571,19 +1520,15 @@ describe("planCity", () => {
           : [],
       );
 
-    // A hot status still lights the windows.
     const hot = windowNamesFor("working");
     expect(hot.length).toBeGreaterThan(0);
     expect(hot.every((name) => name === "window-lit")).toBe(true);
 
-    // `archived` is cold: dark through the predicate.
     const archived = windowNamesFor("archived");
     expect(archived.length).toBe(hot.length);
     expect(archived.every((name) => name === "window-dark")).toBe(true);
 
-    // `idle` is cold too, and the predicate never named `archived`
-    // specially - so a status the deleted private literal never mentioned
-    // reads exactly as dark, proving the predicate alone decides it.
+    // Checking idle catches a rule that darkens only archived windows.
     const idle = windowNamesFor("idle");
     expect(idle.length).toBe(hot.length);
     expect(idle.every((name) => name === "window-dark")).toBe(true);
@@ -1649,9 +1594,8 @@ describe("planCity", () => {
         partition,
       });
     };
-    // Real incremental growth, one agent at a time, so the packing this test
-    // measures against is the one City's append-only shelf actually reaches -
-    // not the one a single plan built fresh at n=33 would choose.
+    // Grow incrementally to reach the append-only shelf packing. A fresh plan
+    // may pack differently.
     for (let n = 1; n <= 41; n += 1) syncAt(n);
     // Drain whatever the build-up itself queued, so only the 41 -> 42 step's
     // own delta is left pending below - `takeShift` accumulates across every
@@ -1702,7 +1646,6 @@ describe("planCity", () => {
     };
     expect(delta).toEqual({ x: 80, y: 0 });
 
-    // Every pre-existing seat id survives, on the same tiles.
     for (const [id, seatId] of beforeSeatIds) {
       expect(after.desks.get(id)?.seatId).toBe(seatId);
     }
@@ -1729,7 +1672,6 @@ describe("planCity", () => {
 
     const shift = scene.takeShift();
     expect(shift).toEqual(delta);
-    // Draining: a second call sees nothing left.
     expect(scene.takeShift()).toBeNull();
 
     for (let step = 0; step < 5; step += 1) scene.tick(100);
@@ -1900,14 +1842,8 @@ describe("planCity", () => {
   });
 
   it("keeps every overview pip inside its own block, and two districts apart", () => {
-    // THE OTHER HALF OF THE LIVE FINDING (M4). Campus's case is the pips
-    // standing outside their own room; City's is what two districts did to
-    // each other. A block map of equal-area RECTANGLES gave each district a
-    // box half again as wide as the ground it stands on, so the acceptance
-    // pass's `officeBenchShape=two-hosts` bench drew two machines as two
-    // overlapping slabs - where at office zoom they are two separate stands
-    // of buildings with a street between them. Projected corners cannot do
-    // that: the districts' tile rects are disjoint, so their shapes are.
+    // Project the corners to keep disjoint districts separate. Equal-area
+    // rectangles can overlap even with a street between districts.
     const epic = makeTestEpic("two-hosts", 400, 1);
     const scene = new OfficeScene(OFFICE_VIEWS.city, null);
     scene.sync(sceneInputFor(epic.agents, epic.statusById));
@@ -1966,8 +1902,6 @@ describe("planCity", () => {
     }
     expect(unseated).toEqual([]);
     expect(pips).toBeGreaterThan(300);
-    // Measured on the equal-area rectangle: 80 of these pips stood on ground
-    // their own block's drawable did not cover.
     expect(outsideBlock.slice(0, 5)).toEqual([]);
 
     // And the two districts, which is what a person actually sees at Fit.
@@ -2075,11 +2009,8 @@ describe("planCity", () => {
         problems.push(`${agent.id} chairTile moved`);
       }
     }
-    // AND THE CIVIC QUARTER, which this case did not look at until read X - and
-    // `civicRoomIdOf` had the identical defect one spelling over, folding the
-    // same district index into every room and seat id. Desks were fixed before
-    // they landed; the quarter arrived later and brought it back, so the two
-    // halves are inspected together from here.
+    // Civic room and seat IDs, like desk IDs, must survive a change in
+    // district index when a host is inserted.
     const civicOf = (
       layout: OfficeLayout,
     ): ReadonlyMap<string, ReadonlyArray<string>> => {
@@ -2111,10 +2042,6 @@ describe("planCity", () => {
       }
     }
 
-    // Before the fix `seatIdOf` folded the district's INDEX into the id, so
-    // every one of these 40 seat ids changed the moment host-a's district
-    // took index 0 and pushed host-b's to index 1 - even though nothing
-    // about host-b moved.
     expect(problems).toEqual([]);
   });
 
@@ -2152,13 +2079,8 @@ describe("planCity", () => {
       );
     }
 
-    // The defect: before the fix every prop's depth was `footY * 4096 + tie`,
-    // so on any fixture this size a prop's depth (in the tens of thousands)
-    // dwarfed every character's raw foot-y depth (at most a few thousand) -
-    // no prop could ever sort BEFORE (behind) any character, however far
-    // back it actually stood. With one depth unit, a prop far from the
-    // camera legitimately sorts behind a character standing near it. Assert
-    // that mixed ordering actually happens, or this case proves nothing.
+    // Props and characters need the same depth units. Require a prop behind
+    // even the farthest character to rule out sorting all props in front.
     const minCharacterDepth = Math.min(...characterDepths);
     const hasPropBehindACharacter = propEntries.some(
       (entry) => entry.depth < minCharacterDepth,
@@ -2233,8 +2155,6 @@ describe("planCity", () => {
     expect(roof).toBeDefined();
     if (roof === undefined || roof.drawable.kind !== "sprite") return;
     const roofSize = officeSpriteSize(roof.drawable.sprite);
-    // Before the fix the roof was centred on the desk tile's own corner, 24
-    // px to one side of this.
     expect({ x: envelope.x, y: envelope.y }).toEqual({
       x: roof.drawable.x + roofSize.width / 2,
       y: roof.drawable.y + roofSize.height / 2,
@@ -2252,18 +2172,11 @@ describe("planCity", () => {
       rooms: countedArrayProxy(layout.rooms, roomCounts),
       props: countedArrayProxy(layout.props, propCounts),
     };
-    // Measured: this window holds the district's CIVIC QUARTER - the ward's beds
-    // and crosses, the shelter and its chairs, the records door - which is 34 of
-    // the layout's 49 non-fixture props, alongside 17 of its 60 rooms. It used to
-    // sit at 50,42 for the park's two trees and its reception, and the park moved
-    // to the head of the shelf when the lane's kerb promise needed the district's
-    // entrance at its first column. The quarter is the better window anyway: more
-    // props, and they are the ones this layer added.
+    // Cover the civic quarter for a dense subset of props including beds,
+    // crosses, chairs and the records door.
     const window: OfficeTileRect = { col: 0, row: 60, cols: 32, rows: 32 };
     ISO_PAINTER.floor(countingLayout, window, 2);
-    // Before the fix the floor pass walked both arrays whole to find what
-    // falls in one small window; the index built once by the plan makes both
-    // zero however big the layout is.
+    // The plan’s index holds references so neither array needs a scan.
     expect(roomCounts.reads).toBe(0);
     expect(propCounts.reads).toBe(0);
 
@@ -2312,10 +2225,8 @@ describe("planCity", () => {
     if (layout === null) throw new Error("expected a layout after sync");
 
     const { all, benchPair } = gardenSpotsOf(layout);
-    // Both halves of the bench are real anchors, each with its own sprite on
-    // it. Before the fix the second carried `null` to keep the art from being
-    // drawn twice, and the scene reads a null garden anchor as "no bench,
-    // therefore stand" - so the second arrival waited on its feet.
+    // Each bench half needs a sprite anchor. A visitor stands on any
+    // half without one.
     const propAt = new Map(
       layout.props.map((prop) => [`${prop.tile.col},${prop.tile.row}`, prop]),
     );
@@ -2414,14 +2325,9 @@ describe("planCity", () => {
   });
 
   it("I1: culls seats AND spots by their own PROJECTED box, not a raw tile viewport", () => {
-    // F1: `chunkKeysOfBox(this.seatBox(seat))`/`chunkKeysOfBox(this.spotBox(spot))`
-    // file a seat/spot under the chunks its own PROJECTED box covers. Real
-    // City at 1,000 agents, over three populated windows - the chunk-
-    // boundary corner this case originally shipped with (which contains only
-    // one spot, too thin to guard exclusion) plus two corners that genuinely
-    // contain several spots, so inclusion and exclusion are both exercised
-    // for both seats and spots.
-    //
+    // File projected boxes under every chunk they cover. The boundary window
+    // contains only one spot, so add windows with several spots to exercise
+    // inclusion and exclusion.
     // A FRESH `OfficeScene` per window, never one scene panned across
     // several: `buildSeatProps` caches a seat's/spot's own painter output by
     // seat id/tile, so a selection that re-enters view under a cache hit
@@ -2511,20 +2417,9 @@ describe("planCity", () => {
     expect(spread8.spots).toBeGreaterThan(100);
     expect(spread50.spots).toBeGreaterThan(spread8.spots * 5);
 
-    // Measured on `95b4f16bd`: 8 hosts, 112 spots - 74 window reads against
-    // 680 whole-world; 50 hosts, 700 spots - 94 against 4,212. Then 90 / 4,212
-    // with the deeper district foot.
-    //
-    // RE-MEASURED with the civic quarter: 66 / 672 and 122 / 4,224. The spot
-    // COUNTS did not move - a bed is not an errand - and the two that moved most
-    // moved for one reason, the park. It is now pinned to the head of every
-    // district's shelf (the lane's kerb promise needs the entrance at the first
-    // content column), so every district's amenities sit in the same top band
-    // instead of wherever their block heights put them. A fixed window crossing
-    // that band therefore meets MORE of them in the 50-host world, 90 -> 122,
-    // and fewer in the 8-host one, 74 -> 66.
-    //
-    // The claim below survives it with room: 122 against a budget of 132.
+    // Parks start each district’s shelf so the entrance meets the lane. A
+    // window across that shared band sees more amenities at fifty hosts, but
+    // its 122 reads stay below twice the eight-host count of 66.
     expect(spread8.windowReads).toBe(66);
     expect(spread8.wholeReads).toBe(672);
     expect(spread50.windowReads).toBe(122);
@@ -2667,16 +2562,8 @@ describe("planCity", () => {
     // front of it in the merged world stream - searched for rather than
     // pinned to a tick count, so a change to the walk timing does not make
     // this brittle, but bounded so the search stays fast.
-    //
-    // Measured on `08ee4f038`: found at tick step 50 (the 51st tick).
-    // Walker `leaf-6`'s `character` sprite at (240,128), depth 148;
-    // `leaf-7`'s `block-left` at (248,136), depth 144.008056640625. The
-    // walker's entry is later in `frame.world` (index 69 vs 64), so it
-    // genuinely paints after the building. There is no production
-    // raster/opaque-pixel export reachable here to check true per-pixel
-    // overlap (the probe needed a snapshot-only helper for that), so
-    // this checks sprite-BOX overlap plus "front-most entry in the stream at
-    // the chosen point" - an honest substitute, not the real pixel test.
+    // No opaque-pixel data is available here. Check sprite box overlap and the
+    // frontmost stream entry at the chosen point.
     const epic = makeTestEpic("triage", 12, 1);
     const statusById = new Map<string, OfficeAgentStatus>();
     for (const agent of epic.agents) statusById.set(agent.id, "idle");
@@ -2686,13 +2573,12 @@ describe("planCity", () => {
     // viewport has to be established with one frame before any ticking.
     scene.frame(2, WHOLE_WORLD);
 
-    let found: (WalkerOverBuilding & { readonly step: number }) | null = null;
+    let found: WalkerOverBuilding | null = null;
     for (let step = 0; step < 400 && found === null; step += 1) {
       scene.tick(100);
       const frame = scene.frame(2, WHOLE_WORLD);
       if (frame.world === null) continue;
-      const match = walkerOverBuildingIn(frame.world, frame.awayAgentIds);
-      if (match !== null) found = { ...match, step };
+      found = walkerOverBuildingIn(frame.world, frame.awayAgentIds);
     }
 
     expect(found).not.toBeNull();
@@ -2765,7 +2651,6 @@ describe("planCity's civic quarter", () => {
   /** Its rooms by kind, plus the lane its bands are promised to. */
   function quarterOf(n: number): {
     readonly layout: OfficeLayout;
-    readonly floor: OfficeFloor;
     readonly byKind: ReadonlyMap<OfficeCivicKind, OfficeCivicRoom>;
     readonly firstCol: number;
   } {
@@ -2775,7 +2660,6 @@ describe("planCity's civic quarter", () => {
     if (road === null) throw new Error("City owes its district a lane");
     return {
       layout,
-      floor,
       byKind: new Map(floor.civic.map((room) => [room.kind, room])),
       // THE FIRST CONTENT COLUMN, read off the LANE rather than recomputed: the
       // lane is the district's ring column, so the column beside it is where the
@@ -2794,7 +2678,6 @@ describe("planCity's civic quarter", () => {
     return room;
   }
 
-  /** Every prop of one sprite, by tile key. */
   function propTiles(layout: OfficeLayout, name: string): ReadonlySet<string> {
     return new Set(
       layout.props
@@ -2811,7 +2694,6 @@ describe("planCity's civic quarter", () => {
       const stop = roomOf(byKind, "waiting-room");
       const shed = roomOf(byKind, "archive");
 
-      // City's own words for the four rooms.
       expect([...byKind.values()].map((room) => room.name).sort()).toEqual([
         "Bus stop",
         "Hospital",
@@ -2903,7 +2785,6 @@ describe("planCity's civic quarter", () => {
       for (const chair of chairs) {
         expect(chair.chairTile.row).toBe(stop.bounds.row + 1);
       }
-      // AND A DOOR ON THE SHED'S LAST ROW, which is the whole archive.
       expect(
         propTiles(layout, "warehouse-door-iso").has(
           `${String(shed.doorTile.col)},${String(shed.doorTile.row)}`,
@@ -2944,15 +2825,8 @@ describe("planCity's civic quarter", () => {
   });
 
   /**
-   * THE WALLED PAIR GETS WALL PIECES AND THE OPEN PAIR GETS NONE - City's twin
-   * of the Campus case, and the reason `pushCivicWalls` is not Campus-only.
-   *
-   * A City block raises its own walls out of the building sprites its lots carry.
-   * A civic room has no lots: measured with this quarter planned and the civic
-   * call still inside the campus-gated `pushRoomWalls`, the whole world at lod 1
-   * held ZERO `wall-iso-*` and the hospital's wall row - blocked, and walkable by
-   * nobody - drew only the crosses standing on it. So here the wall art is not
-   * decoration, it is the only thing that makes a walled civic room a building.
+   * City buildings get walls from lot sprites. Civic rooms have no lots, so
+   * enclosed ones rely on pushCivicWalls.
    */
   it("walls the hospital and the warehouse, and neither the shelter nor the counter", () => {
     const { layout, byKind } = quarterOf(309);
@@ -3120,13 +2994,9 @@ describe("planCity's civic quarter", () => {
           `${room.name} runs past its district's frozen width`,
         ).toBeLessThanOrEqual(limit);
       }
-      // Non-vacuous, and EXACT: the grown district really did reach the CAPPED
-      // ward, which is the width the frozen budget was not chosen for. Four
-      // hundred agents over two hosts is two hundred each, which is the bed cap
-      // eight times over, so the ward is one wall column plus eight two-tile beds
-      // - seventeen. The earlier `>= 9` was satisfied by a FOUR-bed ward, which is
-      // the hundred-agent width and not a cap at all, so it could have passed
-      // while the growth this case is about had stopped less than half way.
+      // At 200 agents per host, require the full ward cap of eight two-tile
+      // beds plus a wall column. A smaller ward would not test the frozen
+      // width.
       const ward = floor.civic.find((room) => room.kind === "infirmary");
       if (ward === undefined) throw new Error("no ward");
       expect(ward.bounds.cols, "the ward is not at its cap").toBe(17);

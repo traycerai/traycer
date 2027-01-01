@@ -123,6 +123,8 @@ export interface DesktopTouchGesturesPort {
 
 /** A first finger as it reached this computer, however late the page hears of it. */
 interface TouchContact {
+  /** Only a single finger sent to the same embedded page can finish a tap. */
+  tapFrame: string | undefined;
   readonly start: DesktopTouchInput;
   readonly startMs: number;
   readonly startX: number;
@@ -2120,6 +2122,7 @@ export class DesktopTouchGestures {
     if (input.type === "touchStart" && pt !== undefined) {
       if (hold !== null) this.cancelLongPressHold();
       this.contact = {
+        tapFrame: undefined,
         start: input,
         startMs: atMs,
         startX: pt.x,
@@ -2148,6 +2151,55 @@ export class DesktopTouchGestures {
     }
     contact.endMs ??= atMs;
     if (hold !== null) this.cancelLongPressHold();
+  }
+
+  /** Called only for steps going to Chromium, before a lift can open a window. */
+  takeFrameTap(
+    input: DesktopTouchInput,
+    plan: DesktopTouchPlan,
+  ): (() => boolean) | undefined {
+    const contact = this.contacts.get(input);
+    if (
+      contact === undefined ||
+      contact !== this.contact ||
+      plan.isPlain ||
+      plan.sessionId === undefined
+    )
+      return undefined;
+    if (
+      input.type === "touchStart" &&
+      plan.previousContactCount === 0 &&
+      plan.nextContactCount === 1
+    ) {
+      contact.tapFrame = plan.sessionId;
+      return undefined;
+    }
+    const first = contact.start.touchPoints[0];
+    if (
+      input.type === "touchMove" &&
+      input.touchPoints.length === 1 &&
+      input.touchPoints[0]?.id === first?.id
+    )
+      return undefined;
+    const frame = contact.tapFrame;
+    contact.tapFrame = undefined;
+    const { recipient } = plan;
+    if (
+      recipient.kind === "oopif" &&
+      input.type === "touchEnd" &&
+      frame === plan.sessionId &&
+      plan.previousContactCount === 1 &&
+      plan.nextContactCount === 0 &&
+      first !== undefined &&
+      plan.numbers.has(first.id) &&
+      endedEarly(contact) &&
+      contact.travel * plan.pageScale <= LONG_PRESS_SLOP_DIP
+    ) {
+      // Hand-back and navigation retire the contact. The frame can also
+      // disappear independently, even after its lift has answered.
+      return () => this.contact === contact && recipient.session.isLive();
+    }
+    return undefined;
   }
 
   /** Whether the page has lost the finger of `input` to a menu. */
@@ -3358,7 +3410,6 @@ export class DesktopTouchGestures {
     });
   }
 
-  /** What the document of an embed told. */
   private embedTold(document: TouchedDocument, report: TouchReport): void {
     const { landing } = this;
     switch (report.type) {

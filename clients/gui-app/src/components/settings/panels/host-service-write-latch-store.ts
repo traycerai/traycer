@@ -290,10 +290,6 @@ export const useHostServiceWriteLatchStore = create<HostServiceWriteLatchState>(
 );
 
 /**
- * The slot's frame-driven transitions, as one total function so the three
- * outcomes are readable side by side rather than as nested conditions in a
- * setter.
- *
  * Returning the SAME reference for "no change" is what keeps an unchanged
  * `host.status` poll from publishing a store update on every tick.
  */
@@ -307,8 +303,6 @@ function nextDispatchSlot(
   // would clear the slot in the exact gap it exists to cover.
   if (frame === null) return slot;
   if (frame.attemptId === slot.attemptId) {
-    // Terminal: this dispatch's attempt is over. Nothing left to own, and
-    // nothing left to open a dialog about.
     if (frame.terminal) return null;
     return slot.seen ? slot : { ...slot, seen: true };
   }

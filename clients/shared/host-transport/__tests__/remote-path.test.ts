@@ -7,8 +7,6 @@ import {
 import { createIdentityRelay } from "../remote-path";
 
 /**
- * Non-MVP-gating harness for the future remote/relay path.
- *
  * These tests do not exercise a real relay server. They pin the invariant
  * that the committed versioned RPC envelope survives a hop through an
  * identity relay without shape change - the only contract guarantee the

@@ -37,6 +37,7 @@ export function CompactWorkspaceSwitcher(props: CompactWorkspaceSwitcherProps) {
         />
       </PopoverTrigger>
       <PopoverContent
+        layout="bare"
         side={placement?.side}
         align={placement?.align ?? "start"}
         className={props.contentClassName}

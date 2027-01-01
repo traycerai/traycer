@@ -1,8 +1,9 @@
+import { PRESTART_SETTINGS } from "@/lib/epics/__tests__/new-chat-prestart-fixtures";
 import { writeHeldHashKeys } from "@/lib/composer/landing-image-store";
 import { installDraftStorageLock } from "@/lib/persist/test-support/draft-storage-lock";
 import { withDraftTestRequestMethods } from "@/lib/drafts/__tests__/draft-test-request-methods";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { annotationRecord } from "@/lib/persist/__tests__/chat-draft-send-recovery.fixture";
 import { persistKey } from "@/lib/persist/keys";
 import { installFaultyIndexedDb } from "@/lib/persist/test-support/faulty-indexed-db";
@@ -129,9 +130,8 @@ function currentWritePress(): WritePress {
   };
 }
 
-// Passthrough by default; the finding-2 tests below gate a single call so a
-// surface can bind WHILE the upload is still in flight - the exact race the
-// `stillUnmounted` re-check exists for.
+// Race tests gate one upload so a surface can bind before the mount guard runs
+// again. Other calls pass through.
 const draftBlobTransportMocks = vi.hoisted(() => ({
   putDraftBlobsForWrite:
     vi.fn<
@@ -209,8 +209,8 @@ function emptyLog(): HostLog {
 }
 
 /**
- * The bare host client the actions reach for when the owner host has no mirror
- * session here - the whole point of the explicit routing (C1).
+ * Actions route directly to this client when the owner host has no mirror
+ * session here.
  */
 function fakeClient(log: HostLog) {
   return withDraftTestRequestMethods({
@@ -361,7 +361,7 @@ afterEach(() => {
   forgetDraftComputers();
 });
 
-describe("deleteComposerDraftRow routes the host tombstone itself (critique C1)", () => {
+describe("deleteComposerDraftRow routes the host tombstone itself", () => {
   it("sends the checked delete on the owner host client when no session is mounted, and settles the fence", async () => {
     const log = emptyLog();
     const draftId = await publishChatDraft(log);
@@ -926,7 +926,7 @@ describe("deleteComposerDraftRow when draft storage refuses the delete", () => {
   );
 });
 
-describe("deleteNewChatDraftRow reaches the host with the modal unmounted (critique C2)", () => {
+describe("deleteNewChatDraftRow reaches the host with the modal unmounted", () => {
   it.each(["mounted", "unmounted", "unmounted with immediate Undo"])(
     "withholds the delete when recovery supersedes removal (%s)",
     async (mode) => {
@@ -1243,6 +1243,8 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
     const log = emptyLog();
     const store = useNewConversationModalStore.getState();
     store.setContent(EPIC_ID, typed("later"));
+    store.setSettings(EPIC_ID, PRESTART_SETTINGS);
+    store.setAccountFollowsDefault(EPIC_ID, true);
     store.addResolvedFolders(
       EPIC_ID,
       { folders: [], folderInfoByPath: {}, primaryPath: null },
@@ -1276,6 +1278,8 @@ describe("deleteNewChatDraftRow reaches the host with the modal unmounted (criti
       useNewConversationModalStore.getState().draftPatchesByEpicId[EPIC_ID];
     expect(after?.content).toEqual(typed("later"));
     expect(after?.workspace).toEqual(before.workspace);
+    expect(after?.settings).toEqual(PRESTART_SETTINGS);
+    expect(after?.accountFollowsDefault).toBe(true);
 
     // No modal is mounted for this epic, so nothing routes the restore: the
     // replacement row is written on the owner host's client here, and the
@@ -1730,7 +1734,7 @@ describe("openChatDraftRow navigates to the chat's epic, not just its canvas", (
   });
 });
 
-describe("openNewChatDraftRow requires the row's owner host (review finding 3)", () => {
+describe("opening a new-chat draft with or without a named computer", () => {
   function makeNavigate() {
     const calls: NavigateOptions[] = [];
     const navigate = ((options: NavigateOptions) => {
@@ -1774,6 +1778,23 @@ describe("openNewChatDraftRow requires the row's owner host (review finding 3)",
     expect(useNewConversationModalOpenStore.getState().request).toBeNull();
   });
 
+  it("opens a row with no owner host on the website, naming no computer", () => {
+    setWebApp(true);
+    onTestFinished(() => setWebApp(false));
+
+    const opened = openNewChatDraftRow(makeNavigate().navigate, {
+      epicId: EPIC_ID,
+      epicTitle: "Parser work",
+      ownerHostId: null,
+    });
+
+    expect(opened).toBe(true);
+    expect(useNewConversationModalOpenStore.getState().request).toMatchObject({
+      epicId: EPIC_ID,
+      hostId: null,
+    });
+  });
+
   it("opens the draft unnamed, whichever host keeps its copy, so the draft's own host or the rule answers", () => {
     const nav = makeNavigate();
 
@@ -1792,7 +1813,7 @@ describe("openNewChatDraftRow requires the row's owner host (review finding 3)",
   });
 });
 
-describe("Undo does not overwrite work typed after the delete (review finding 1)", () => {
+describe("Undo does not overwrite work typed after the delete", () => {
   it.each(["composer", "modal"])(
     "refuses a stale %s delete after Clear before its storage event",
     async (surface) => {
@@ -2073,7 +2094,7 @@ describe("Undo does not overwrite work typed after the delete (review finding 1)
   });
 });
 
-describe("Restoring a deleted draft re-checks the mount guard after the blob-upload await (review finding 2)", () => {
+describe("Restoring a deleted draft re-checks the mount guard after the blob-upload await", () => {
   it("chat: a session that binds mid-upload wins - the direct restore never also publishes", async () => {
     const log = emptyLog();
     const draftId = await publishChatDraft(log);

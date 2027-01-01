@@ -210,11 +210,11 @@ describe("main owns retirement: desktop local restore", () => {
     const validate = pair.host.validateAuthTokenIdentity.bind(pair.host);
     const checked = Promise.withResolvers<void>();
     let bChecks = 0;
-    pair.host.validateAuthTokenIdentity = async (token) => {
+    pair.host.validateAuthTokenIdentity = async (token, signal) => {
       if (token !== "account-b-token") return { kind: "network-error" };
       bChecks += 1;
       await checked.promise;
-      return validate(token);
+      return validate(token, signal);
     };
     try {
       const b = shared.signedInSnapshot("account-b-token", shared.PROFILE_B);

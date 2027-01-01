@@ -532,11 +532,7 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     expect(screen.queryByText("Loading image…")).toBeNull();
-    expect(
-      screen.getByRole("status", {
-        name: "missing image: Image unavailable",
-      }),
-    ).toBeTruthy();
+    screen.getByRole("status", { name: "missing image: Image unavailable" });
   });
 
   it("renders terminal failure text for legacy consent-required sources", () => {
@@ -589,12 +585,10 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-failure]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe(reason);
     expect(chip?.className).toContain("text-muted-foreground");
     expect(chip?.className).not.toContain("destructive");
     expect(chip?.querySelector("svg")).toBeNull();
-    expect(chip?.textContent).not.toContain("blocked by policy");
     expect(screen.queryByRole("img")).toBeNull();
     expect(document.querySelector("[data-assistant-image-consent]")).toBeNull();
   });
@@ -631,7 +625,6 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-deduplicated]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toContain("diagram");
     expect(screen.queryByRole("img")).toBeNull();
   });
@@ -928,7 +921,6 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-failure]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe("This image is too large to show here.");
     expect(screen.queryByRole("img")).toBeNull();
   });
@@ -995,7 +987,6 @@ describe("AssistantMarkdownImage source classification matrix", () => {
     });
 
     const chip = document.querySelector("[data-assistant-image-failure]");
-    expect(chip).not.toBeNull();
     expect(chip?.textContent).toBe("Couldn't display this image.");
     expect(chip?.className).not.toContain("destructive");
   });

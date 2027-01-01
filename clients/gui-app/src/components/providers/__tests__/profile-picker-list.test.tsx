@@ -294,13 +294,13 @@ describe("the model picker's profile list", () => {
       checkedProfileId: "main",
       onSignInProfile: null,
     });
+    await user.type(search, "studio");
     const row = within(section(menu, "Disabled")).getByRole("menuitem", {
       name: /^Archived/,
     });
     expect(row.getAttribute("aria-disabled")).toBe("true");
-    act(() => {
-      row.focus();
-    });
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row);
     expect((await screen.findByRole("tooltip")).textContent).toBe(
       PROFILE_DISABLED_HINT,
     );
@@ -309,7 +309,7 @@ describe("the model picker's profile list", () => {
     expect(select).not.toHaveBeenCalled();
     expect(screen.getByRole("menu")).toBe(menu);
     // Enter from search picks the first row that may be picked: none here.
-    await user.type(search, "studio");
+    await user.click(search);
     await user.keyboard("{Enter}");
     expect(select).not.toHaveBeenCalled();
   });

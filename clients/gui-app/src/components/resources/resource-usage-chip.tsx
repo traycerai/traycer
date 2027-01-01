@@ -40,6 +40,7 @@ function ResourceChipFrame(props: {
       align={undefined}
     >
       <span
+        role="img"
         data-slot={props.slot}
         aria-label={props.description}
         className={cn(

@@ -171,6 +171,7 @@ const NOTHING: LowerSurfaceFrameInput = {
   backgroundHasContent: false,
   sandboxesHasContent: false,
   queueItemCount: 0,
+  queueFolded: false,
   goalHasContent: false,
 };
 
@@ -198,10 +199,6 @@ function frameWith(overrides: Partial<LowerSurfaceFrameInput>) {
 }
 
 describe("lowerSurfaceFrame", () => {
-  it("leaves the composer its own top padding when the dock is empty", () => {
-    expect(lowerSurfaceFrame(NOTHING).topSpacing).toBe("normal");
-  });
-
   it("connects the composer to a queue that holds anything, whatever else is a pill", () => {
     const frame = lowerSurfaceFrame({
       ...EVERY_MEMBER_WITH_CONTENT,

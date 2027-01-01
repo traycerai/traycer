@@ -1,3 +1,4 @@
+import { listVolume } from "@traycer/protocol/common/list-volume";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
 import type { HostListFetchResult } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -20,13 +21,10 @@ import {
 import { hostListResultForOwner } from "./browser-sessions-stream-fixture";
 
 /**
- * Main resolves a host id itself (H10 ruling 1).
- *
- * The renderer passes an ID and nothing else, because a directory row carries
- * the host's static Noise key: a renderer-supplied row would let a compromised
- * renderer aim main's jar stream at a host it controls, which is the whole
- * ticket. These pin that the resolution happens here, off main's own local-host
- * snapshot and main's own bearer.
+ * The renderer supplies only the host ID. Main uses its local snapshot
+ * and fetches remote rows with its own bearer. A remote row supplies the
+ * static Noise key, so a renderer-supplied row could redirect the cookie
+ * jar stream to a host the renderer controls.
  */
 
 vi.mock("../../app/logger", () => ({
@@ -99,11 +97,14 @@ describe("main resolves the browser.sessions host itself", () => {
       }
     });
 
+    const notes = vi.spyOn(listVolume, "note");
     const entry = await directory.resolve("host-1");
 
     expect(entry?.kind).toBe("local");
     expect(entry?.owner).toBeNull();
     await ownerPublished;
+    expect(notes.mock.calls).toEqual([["hosts", "accepted"]]);
+    notes.mockRestore();
     expect(entry?.owner).toBeNull();
     expect(directory.peek("host-1")?.owner).toEqual(owner);
     expect(entry?.websocketUrl).toBe("ws://127.0.0.1:1111");

@@ -11,6 +11,7 @@ import {
   type UserConfig,
 } from "vite";
 import { asciiOnlyOutput } from "../gui-app/vite/ascii-only-output";
+import { PDFJS_ASSET_DIR } from "../gui-app/src/components/epic-canvas/pdf-preview/pdf-asset-dir";
 import { launchCover } from "../gui-app/vite/launch-cover";
 import { pdfjsAssets } from "../gui-app/vite/pdfjs-assets";
 import { sandboxAssets } from "../gui-app/vite/sandbox-assets";
@@ -93,6 +94,7 @@ export default defineConfig((): UserConfig => {
   // comes in two halves.
   const firstPages = [
     "src/components/epic-tabs/epic-surface.tsx",
+    "src/components/epic-canvas/surface-host/hosted-chat-surfaces.tsx",
     "src/components/home/landing-draft-surface.tsx",
     "src/providers/draft-surface-provider.tsx",
   ].map((page) => normalizePath(resolve(guiAppRoot, page)));
@@ -220,7 +222,7 @@ export default defineConfig((): UserConfig => {
       }),
       react(),
       tailwindcss(),
-      pdfjsAssets(),
+      pdfjsAssets(PDFJS_ASSET_DIR),
       sandboxAssets(),
       unicodeLicense(),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
@@ -232,9 +234,10 @@ export default defineConfig((): UserConfig => {
       reactCompilerPlugin({
         compilerOptions: {},
         cacheDir: process.env.TRAYCER_REACT_COMPILER_CACHE_DIR,
-        keyFiles: [__filename, resolve(__dirname, "..", "..", "bun.lock")],
+        keyFiles: [__filename],
       }).then((plugin) => ({ ...plugin, enforce: "post" as const })),
       sentryVitePlugin({
+        telemetry: false,
         org: process.env.SENTRY_ORG,
         project: process.env.SENTRY_PROJECT,
         authToken: process.env.SENTRY_AUTH_TOKEN,

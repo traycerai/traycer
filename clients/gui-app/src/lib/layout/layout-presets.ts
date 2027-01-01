@@ -29,11 +29,7 @@ export const PRESET_LABELS: Readonly<Record<LayoutPresetId, string>> = {
 };
 
 /**
- * Every region exactly as the app ships it, which is also the Default preset.
- *
- * One constant rather than two, so "Default is the defaults" cannot drift into
- * a copy that lags - and so analytics can say "differs from the SHIPPED
- * Default" (L-46) by reading the same object the preset reads.
+ * Share Default with analytics so comparisons use the exact shipped values.
  */
 export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   tracyTab: { shown: "shown" },
@@ -44,17 +40,15 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
     density: "auto",
     readingStyle: "bar",
   },
-  // CPU and process count, not memory: on a fresh install the host's memory
-  // figure is the one a reader cannot act on, and it cost the scarcest row in
-  // the app a third chip.
+  // Omit the less actionable host memory reading to save a chip.
   resourceMonitor: {
     shown: "shown",
     cpu: true,
     memory: false,
     processes: true,
     ramShare: false,
-    // Off: per-row readings are clutter for most people; the status bar's
-    // total still reads, and Detailed turns them on.
+    // Avoid per-row clutter while keeping the status bar total visible.
+    // Detailed enables the rows.
     agentRows: false,
     density: "auto",
   },
@@ -70,8 +64,10 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   toolActivity: { size: "chip" },
   thinking: { shown: "shown", size: "chip" },
   timestamps: { shown: "shown" },
+  messageButtons: { position: "above" },
   // Every composer element that can fold ships as its chip, which keeps every
   // verb the full row has. Detailed spells them out.
+  messageQueue: { size: "chip" },
   runningAgents: { shown: "shown", size: "chip" },
   changedFiles: { shown: "shown", size: "chip" },
   background: { shown: "shown", size: "chip" },
@@ -95,27 +91,17 @@ export const SHIPPED_DEFAULT_VALUES: LayoutValues = {
   railArtifacts: { shown: "shown" },
   railGitDiff: { shown: "shown" },
   railPullRequests: { shown: "auto" },
-  // Off for a new install: most people never open it, and every panel on the
-  // rail costs the others attention. An install from before that default
-  // carries it as shown (`layout-store.ts`).
+  // Keep the rail focused for new installs. Migration in layout-persisted.ts
+  // preserves the earlier File Tree default unless the user overrode it.
   railFileTree: { shown: "hidden" },
   railSharing: { shown: "shown" },
   railComments: { shown: "auto" },
 };
 
 /**
- * The least chrome that still says everything: every reading present, none of
- * it spelled out.
- *
- * The usage reading keeps its percentage and drops the three things that make
- * it long (the mode word, the bar, the countdown). The composer keeps
- * Default's chips and hides the Microphone, whose job has a full route
- * elsewhere: the dictation chord starts voice input.
- *
- * Attach and Call stay shown: paste and drag-drop both need the file already in
- * hand, so hiding Attach would remove the only way to attach a file from disk,
- * and nothing but Call starts a call. Density shortens a reading; it does not
- * cost a gesture.
+ * Keep only the usage percentage. The dictation chord can replace Microphone.
+ * Keep Attach for files on disk because paste and drop require the file in
+ * hand. Call has no other trigger.
  */
 const COMPACT_VALUES: LayoutValues = {
   ...SHIPPED_DEFAULT_VALUES,
@@ -187,7 +173,6 @@ const DETAILED_VALUES: LayoutValues = {
     pinBreakdown: true,
     pinnedFields: CONTEXT_USAGE_ROW_KEYS,
   },
-  // Every thinking level spelled out by name, which is what the list does.
   model: {
     style: "bars-text",
     ultracodeStyle: "icon-text",
@@ -196,6 +181,7 @@ const DETAILED_VALUES: LayoutValues = {
   },
   toolActivity: { size: "full" },
   thinking: { shown: "shown", size: "full" },
+  messageQueue: { size: "full" },
   runningAgents: { shown: "shown", size: "full" },
   changedFiles: { shown: "shown", size: "full" },
   background: { shown: "shown", size: "full" },
@@ -226,6 +212,8 @@ export function effectiveLayoutValues(
     toolActivity: { ...base.toolActivity, ...overrides.toolActivity },
     thinking: { ...base.thinking, ...overrides.thinking },
     timestamps: { ...base.timestamps, ...overrides.timestamps },
+    messageButtons: { ...base.messageButtons, ...overrides.messageButtons },
+    messageQueue: { ...base.messageQueue, ...overrides.messageQueue },
     runningAgents: { ...base.runningAgents, ...overrides.runningAgents },
     changedFiles: { ...base.changedFiles, ...overrides.changedFiles },
     background: { ...base.background, ...overrides.background },

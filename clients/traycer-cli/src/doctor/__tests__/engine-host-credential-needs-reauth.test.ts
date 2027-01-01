@@ -1,3 +1,4 @@
+import { useHome } from "../../../../../scripts/test-home";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,16 +15,9 @@ vi.mock("../systemd-health", async (importOriginal) => ({
   probeLinuxSystemdHealth: async () => [],
 }));
 
-// The state this probe exists for is the one where every OTHER probe reads
-// healthy. The host is installed, the service is running, the port answers -
-// and the host's own delegated credential was refused by the cloud in a way
-// refreshing cannot repair, so it burned the credential and fell back to
-// whatever bearer a connected client carries. The user sees sign-in-flavoured
-// failures on work the host does for them, and neither reloading nor signing
-// in again changes what the host spends. Before this, `traycer host doctor`
-// said clean.
-//
-// The marker is the only durable trace, and it is on disk the whole time.
+// The fixture mocks an installed host with a stopped service and no PID.
+// The on-disk marker records a rejected delegated credential even when
+// a connected client can supply a fallback bearer.
 
 // `store/paths` binds its home root from `os.homedir()` at module load.
 const osHome = vi.hoisted(() => ({ current: "" }));
@@ -32,30 +26,19 @@ vi.mock("node:os", async (importOriginal) => {
   return { ...actual, homedir: () => osHome.current || actual.tmpdir() };
 });
 
-const ORIGINAL_HOME = process.env.HOME;
-const ORIGINAL_USERPROFILE = process.env.USERPROFILE;
+let restoreHome: (() => void) | undefined;
 
 let workHome: string;
 
 beforeEach(() => {
   workHome = mkdtempSync(join(tmpdir(), "traycer-doctor-credential-test-"));
   osHome.current = workHome;
-  process.env.HOME = workHome;
-  process.env.USERPROFILE = workHome;
+  restoreHome = useHome(workHome);
   vi.resetModules();
 });
 
 afterEach(() => {
-  if (ORIGINAL_HOME === undefined) {
-    delete process.env.HOME;
-  } else {
-    process.env.HOME = ORIGINAL_HOME;
-  }
-  if (ORIGINAL_USERPROFILE === undefined) {
-    delete process.env.USERPROFILE;
-  } else {
-    process.env.USERPROFILE = ORIGINAL_USERPROFILE;
-  }
+  restoreHome?.();
   rmSync(workHome, { recursive: true, force: true });
   vi.restoreAllMocks();
   vi.doUnmock("../../manifest/host-install");
@@ -111,16 +94,9 @@ function hostAuthDir(): string {
 }
 
 /**
- * The host's IDENTITY subtree - the OTHER credential lineage, which this probe
- * deliberately does not read.
- *
- * `host-enroll`'s registration-time device-bound credential lives at
- * `identity/device-credentials.json`
- * (`traycer-host/src/coordination/on-box-credentials.ts:38-50`) and serves the
- * coordination control plane. The delegated `host-delegate` credential this
- * probe reports on lives under `auth/`. The fixture builds BOTH so a probe
- * that confused the two - which a round of this ticket did, on a filename
- * match - cannot pass here.
+ * host-enroll stores the device-bound coordination credential under
+ * identity/device-credentials.json. The delegated host-delegate credential
+ * lives under auth/credentials.json. Create both to catch path confusion.
  */
 function hostIdentityDir(): string {
   return join(workHome, ".traycer", "host", "identity");
@@ -131,11 +107,6 @@ function hostIdentityDir(): string {
  * `auth/credentials.json` beside the `jwks.json` that always shares that
  * directory, and the unrelated device-bound credential of the other lineage
  * under `identity/`.
- *
- * Written as a LAYOUT rather than as one file because the near-miss was a
- * layout confusion, and a fixture that creates only the file the code expects
- * can never catch that class - it has to create what the HOST creates,
- * decoys included.
  */
 function writeRealBoxCredentialLayout(): void {
   mkdirSync(hostAuthDir(), { recursive: true });
@@ -266,9 +237,7 @@ describe("runDoctor host credential needs-reauth", () => {
     expect(issue?.message).toContain("2026-08-21T15:12:00.000Z");
     // `traycer login` hands a RUNNING host a fresh credential, so it is the
     // terminal command - and the only recovery on a machine without Desktop.
-    // The message names the running-host condition and the Desktop route,
-    // asserted rather than left to the prose: it once ruled out signing in
-    // again without saying what does work, a dead end no test noticed.
+    // Show both the running-host condition and the Desktop alternative.
     expect(issue?.fixAction).toBeNull();
     expect(issue?.terminalCommand).toBe("traycer login");
     expect(issue?.message).toContain(
@@ -309,25 +278,9 @@ describe("runDoctor host credential needs-reauth", () => {
   });
 
   it("reads the DELEGATED credential, not the device-bound one of the other lineage", async () => {
-    // Q21 was filed as a defect here and WITHDRAWN: the host has two credential
-    // lineages by design, and the report compared this path for one against the
-    // host's path for the other. `auth/credentials.json` is correct
-    // (`traycer-host/src/auth/host-credential-store.ts:28-29`).
-    //
-    // The pin stays because the path was unpinned when that happened, and the
-    // near-miss is the argument for pinning it: a fixture asserting only the
-    // file the code expects could not have told the two lineages apart. This
-    // one builds both, so a probe re-pointed at `identity/` - the change the
-    // withdrawn report asked for - fails here instead of shipping.
-    //
-    // Worth knowing for the next reader of the box: `auth/` holding ONLY
-    // `jwks.json` is not evidence of a wrong path. It means no connected owner
-    // client has ever provisioned a delegated credential, which is the expected
-    // state for an unprovisioned host - and mistaking that absence for a defect
-    // is the other half of the same error.
-    // Falsification (the ablation, run): point `HOST_CREDENTIAL_SUBDIR` /
-    // `HOST_CREDENTIAL_FILENAME` at `identity` / `device-credentials.json` and
-    // this reddens, while every other pin in this file stays green.
+    // Only auth/credentials.json counts toward credentialFilePresent.
+    // An unprovisioned host may have just jwks.json under auth/ even
+    // with device credentials under identity/.
     stageHealthyHostMocks();
     writeRealBoxCredentialLayout();
     writeNeedsReauthMarker({
@@ -346,11 +299,8 @@ describe("runDoctor host credential needs-reauth", () => {
   });
 
   it("control: with the OTHER lineage's credential only, this one reads absent", async () => {
-    // What stops the pin above from passing on a probe that simply answered
-    // `true`. The device-bound credential is present under `identity/` and the
-    // delegated one is not, which is a real state - a host enrolled but never
-    // visited by a connected owner client - and the probe must report the
-    // delegated credential absent rather than borrowing the other lineage's.
+    // An enrolled host can lack a delegated credential. This case catches
+    // a probe that always reports one present.
     stageHealthyHostMocks();
     mkdirSync(hostIdentityDir(), { recursive: true });
     writeFileSync(
@@ -386,12 +336,7 @@ describe("runDoctor host credential needs-reauth", () => {
   });
 
   it("still reports a present-but-malformed marker, with unknown diagnostics", async () => {
-    // PRESENT IS THE VERDICT. Tolerating a truncated or hand-edited marker
-    // means "do not crash", not "report clean" - the file existing is what
-    // says this host burned a credential, and its contents are only ever
-    // diagnostics. Reading a malformed marker as ABSENT inverted the contract
-    // and hid exactly the fault this probe exists to surface, on the machines
-    // most likely to have something wrong with them.
+    // Presence determines the verdict. Contents supply diagnostics only.
     stageHealthyHostMocks();
     mkdirSync(hostAuthDir(), { recursive: true });
     writeFileSync(join(hostAuthDir(), "needs-reauth.json"), "{not json");
@@ -430,19 +375,9 @@ describe("runDoctor host credential needs-reauth", () => {
 });
 
 /**
- * The THIRD answer, and why two were not enough.
- *
- * `readFile(markerPath)` failing for any reason other than ENOENT was read as
- * "the marker is there and we cannot read it" - i.e. as a burn. That inference
- * silently assumes the marker's PARENT was inspectable. On a host whose auth
- * directory is unsearchable (damaged ownership, an ACL, a stray file standing
- * where the directory belongs), every read inside it fails the same way
- * WHETHER OR NOT the file exists - so doctor asserted a burned credential over
- * a directory that may well be empty, and pointed the reader at re-provisioning
- * the host, which does nothing about a filesystem permission.
- *
- * "Only ENOENT is clean" was right about the MARKER. It was wrong to assume the
- * marker's parent is always probeable.
+ * A failed read under an inaccessible auth directory says nothing about
+ * marker presence. Report the filesystem problem separately. Only with
+ * an inspectable parent can a present but unreadable marker prove a burn.
  */
 describe("runDoctor when the host auth directory cannot be inspected", () => {
   it("does NOT claim the credential was burned when the directory is unprobeable", async () => {
@@ -479,16 +414,9 @@ describe("runDoctor when the host auth directory cannot be inspected", () => {
     expect(issue?.details).toMatchObject({ authDirPath: hostAuthDir() });
   });
 
-  // NOTE ON WHAT IS NOT TESTED HERE, and why. The reviewer's literal case is an
-  // EACCES directory, and there is no honest way to reach that errno in this
-  // suite: chmod is ignored by root and by several CI filesystems (so the test
-  // would pass vacuously exactly where it would otherwise run), and injecting
-  // it means mocking `node:fs/promises` for a suite whose engine touches the
-  // filesystem for a dozen unrelated probes. The fixture above reaches the SAME
-  // branch through ENOTDIR, and that branch is errno-agnostic by construction -
-  // `isFileNotFoundError(err) ? "absent" : "unprobeable"` - so EACCES and
-  // ENOTDIR cannot diverge without the classifier itself changing, which these
-  // cases would catch.
+  // The preceding test uses ENOTDIR to reach the same branch as EACCES
+  // without mocking file access for unrelated probes. Root and some CI
+  // filesystems can bypass chmod restrictions.
 
   it("still reports the burn when the directory is fine and only the MARKER is unreadable", async () => {
     // The behaviour the fix must not cost: a probeable directory holding a
@@ -516,9 +444,6 @@ describe("runDoctor when the host auth directory cannot be inspected", () => {
   });
 
   it("stays clean when the auth directory simply does not exist", async () => {
-    // A host that has never held a credential has no auth directory at all.
-    // That must read as clean, not as "cannot inspect" - the overwhelmingly
-    // common case must never become noise.
     stageHealthyHostMocks();
 
     const result = await runProductionDoctor();

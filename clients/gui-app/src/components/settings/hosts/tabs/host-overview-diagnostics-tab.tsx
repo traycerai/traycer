@@ -24,7 +24,6 @@ import { PERSONAL_CONFIGURATION_ID } from "@/lib/settings-environment-pages";
 import { cn } from "@/lib/utils";
 import { useSettingsDensity } from "@/providers/settings-density-context";
 
-/** Secrets, a sandbox's own record, then the logs every host has. */
 export function HostOverviewDiagnosticsTab(props: {
   readonly scope: HostScope;
   readonly hostName: string;

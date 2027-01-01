@@ -313,11 +313,8 @@ describe("which slot the dragged member claims", () => {
   });
 
   /**
-   * The case the centre rule could not perform at all (L-143): a member wider
-   * than the one standing first in its cluster, pulled to the cluster's own
-   * leading edge. The clamp is the whole budget the pointer has, so if the
-   * claim is not inside it the move does not exist - which is what the driver
-   * measured on the real composer.
+   * A wide member can reach the leading slot only if its claim threshold
+   * falls within the clamp.
    */
   it("lets a wide member claim the leading slot from inside its own clamp", () => {
     const bounds = clampBoundsOf(
@@ -346,14 +343,9 @@ describe("which slot the dragged member claims", () => {
   });
 
   /**
-   * No flicker under a stationary pointer.
-   *
-   * The claim reads the RESTING slots and the offset and nothing else, so it
-   * is a pure function of where the pointer is: the live reflow a claim starts
-   * moves the siblings' transforms, never these numbers, and a sweep across
-   * the cluster therefore walks the slots in one direction and never doubles
-   * back. Monotonicity is the property that says so, and it is asserted on the
-   * uneven pair, where the two boundaries are furthest apart.
+   * Use resting slots so sibling reflow cannot change the claim under a
+   * stationary pointer. Check that a sweep across uneven slots never
+   * doubles back.
    */
   it("walks the slots monotonically as the pointer sweeps", () => {
     const claims: number[] = [];
@@ -374,10 +366,8 @@ describe("the reflow the siblings run", () => {
   it("moves every member between the two slots, and nobody else", () => {
     const shift = dragShiftOf(rowSlots, 0);
 
-    // The first row claiming the second: only the second steps up.
     expect(siblingOffsetOf(0, 1, 1, shift)).toBe(-24);
     expect(siblingOffsetOf(0, 1, 2, shift)).toBe(0);
-    // Claiming the third: both step up.
     expect(siblingOffsetOf(0, 2, 1, shift)).toBe(-24);
     expect(siblingOffsetOf(0, 2, 2, shift)).toBe(-24);
     // The dragged member is driven by the pointer, never by this.

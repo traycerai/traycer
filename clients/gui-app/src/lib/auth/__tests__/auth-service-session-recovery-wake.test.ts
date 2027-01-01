@@ -25,10 +25,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
  * `scheduleSessionRecovery` again (which would see the timer already armed
  * and no-op).
  *
- * This file exercises exactly that seam with `vi.useFakeTimers()`, reusing
- * the timer-driving idiom from `auth-service-lifecycle.fixture.ts` (repeated
- * `vi.advanceTimersByTimeAsync(...)` steps mirroring the auth boundary's own
- * per-attempt retry backoff, never a `vi.waitFor` poll on a spy count).
+ * Advance fake timers through the auth retry backoff instead of polling.
  */
 
 // The identity route `validateAuthTokenIdentity*` calls FIRST (see
@@ -195,7 +192,7 @@ describe("AuthService session recovery - wake mid-probe", () => {
     expect(callsWhenHung).toBeGreaterThan(0);
 
     // The wake signal lands while that probe is in flight.
-    // `nudgeSessionRecoveryOnWake` sees `sessionRecoveryInFlight === true`
+    // `retrySessionRecovery` sees `sessionRecoveryInFlight === true`
     // and only records `sessionRecoveryRerunRequested = true` here - the
     // seam this test drives is `IRunnerHost.onSystemResumed`, the
     // deterministic test double `installWakeRefreshListeners` wires
@@ -204,11 +201,8 @@ describe("AuthService session recovery - wake mid-probe", () => {
     // debounce to drive through fake timers.
     host.emitSystemResumed({ backgroundedForMs: null, screenLocked: false });
 
-    // Resolve the in-flight probe as a failure - the recovery tick's failure
-    // tail runs `scheduleSessionRecovery("recovery:validate-network")` on its
-    // way out (arming the NEXT tick at the already-backed-off ~8s delay)
-    // BEFORE its own promise settles, and only then does `.finally()` see
-    // `sessionRecoveryRerunRequested` and act on the wake.
+    // Failure schedules the next tick before the promise settles. Only
+    // then can finally act on the wake recorded during this probe.
     deferred.resolve(new Response(null, { status: 500 }));
     // The retry loop the boundary runs on a failed attempt continues from
     // here (2 more attempts, real settled responses this time).
@@ -217,22 +211,8 @@ describe("AuthService session recovery - wake mid-probe", () => {
 
     const callsAfterProbeSettled = validationCalls;
 
-    // THE ASSERTION THAT DISTINGUISHES THE FIX FROM THE BUG:
-    //
-    // Pre-fix, the failure tail's `scheduleSessionRecovery` call (made while
-    // the probe was still settling) already armed the NEXT tick at the
-    // backed-off ~8s delay, and the `.finally()` tail called plain
-    // `scheduleSessionRecovery` again - which no-ops because
-    // `sessionRecoveryTimer !== null`. So pre-fix, no new probe would fire
-    // until the full ~8s elapsed, and it would fire at the STALE backed-off
-    // delay, not the floor.
-    //
-    // Post-fix, `replaceScheduledSessionRecovery` cancels that ~8s timer and
-    // re-arms from `SESSION_RECOVERY_INITIAL_DELAY_MS` (1s). So a new probe
-    // must appear at exactly 1s past this point - far short of the ~8s a
-    // reverted fix would need, and this is the exact delta that would make
-    // this assertion fail against the pre-fix `scheduleSessionRecovery`-only
-    // tail.
+    // Replace the backed-off timer (~8s) with the 1s floor. Scheduling
+    // again without cancellation would leave the longer wait in place.
     await vi.advanceTimersByTimeAsync(999);
     expect(validationCalls).toBe(callsAfterProbeSettled);
 

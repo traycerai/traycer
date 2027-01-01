@@ -31,20 +31,12 @@ export interface A2aReviewDecideVariables {
 }
 
 /**
- * Approves or rejects up to 100 held messages of one environment with one
- * optional comment. Each message is decided on its own and answered on its
- * own; a refusal (`status: "refused"`) is an answer, not an error.
- *
- * Whatever the answer, the queue is read again afterwards on the host that
- * was asked: a call that failed may still have decided some messages. A
- * refusal is the exception: it latches for the opening as it arrives, before
- * anything is read again, and nothing is read again for it.
- *
- * OPTIONAL capability: the caller gates the decision on
- * `useHostSupportsMethod(hostId, "a2aReview.decide")`.
- *
- * The decide method is FIFO, so a call can wait in the transport behind
- * another: `signal` gates its dispatch there, not only before it is queued.
+ * Optional capability: the caller checks useHostMethodSupport(hostId,
+ * "a2aReview.decide") first. Up to 100 messages share an environment and
+ * optional comment. Each gets its own decision, so even a failed call can
+ * partly succeed. Invalidate the original host's queue on settlement unless the
+ * response is a refusal, which latches immediately for this opening.
+ * FIFO calls can wait in transport, so check the signal at dispatch.
  */
 export function useA2aReviewDecideMutation(
   client: HostClient<HostRpcRegistry> | null,

@@ -58,24 +58,30 @@ export function ProviderProfileCard({
       </label>
 
       <div className="flex flex-col gap-2.5">
-        <div className="text-ui-sm font-medium text-foreground">
-          Accent color
+        <div className="flex items-center justify-between gap-3 text-ui-sm font-medium text-foreground">
+          <span className="shrink-0">Accent color</span>
+          {duplicateColorProfile === undefined ? null : (
+            <DuplicateColorNote
+              text={`Already used by ${profileDisplayLabel(duplicateColorProfile)}`}
+            />
+          )}
         </div>
         <AccentColorSwatchGrid
           selectedColor={selectedColor}
           disabled={disabled}
           onSelectColor={onSelectColor}
         />
-        {duplicateColorProfile !== undefined ? (
-          <div className="flex items-start gap-2 rounded-lg bg-warning/10 px-3 py-2.5 text-ui-xs text-warning-foreground">
-            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span>
-              {profileDisplayLabel(duplicateColorProfile)} already uses this
-              color. You can keep it, but matching colors may be harder to scan.
-            </span>
-          </div>
-        ) : null}
       </div>
     </div>
+  );
+}
+
+/** On the heading's own line, so picking a used color moves nothing. */
+function DuplicateColorNote(props: { readonly text: string }): ReactNode {
+  return (
+    <span className="flex min-w-0 items-center gap-1.5 text-ui-xs font-normal text-warning-foreground">
+      <AlertTriangle className="size-3.5 shrink-0" />
+      <span className="truncate">{props.text}</span>
+    </span>
   );
 }

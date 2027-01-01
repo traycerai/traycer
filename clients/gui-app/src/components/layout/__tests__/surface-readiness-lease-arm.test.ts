@@ -3,20 +3,10 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { resolveSurfaceReadiness } from "@/components/layout/host-readiness-controller-context";
 
-/**
- * The DEFAULT-HOST arm's lease input (ruling D).
- *
- * `resolveSurfaceReadiness` had no direct coverage at all before this file,
- * which is how the arm below kept its proxy for as long as it did: with the
- * default host present but not dialable, the choice between "still loading" and
- * "cannot be reached" was made by asking *is there an id* — a question that
- * knows nothing about the host. A definitively dead host answered
- * `loading-host` whenever no id had resolved, and a host that was merely
- * connecting answered `unavailable-host` whenever one had.
- *
- * The authority knows which. So where it has a verdict, it decides; where it
- * does not, the old proxy still answers, because the alternative is closing a
- * window on absence of evidence.
+/*
+ * For an undialable default host, use the active host's lease verdict
+ * when available. Otherwise fall back to whether an active id exists
+ * so a missing id alone cannot close the window.
  *
  * SCOPE, stated because the omission is deliberate: only the `default-host`
  * arm reads leases. A tab is bound to its host for life and asks a
@@ -68,11 +58,7 @@ const dead = (hostId: string): HostLeaseSnapshot => ({
 });
 
 describe("resolveSurfaceReadiness — the default-host arm reads the lease", () => {
-  /**
-   * The first of the two corrections. Before, a null active id meant
-   * `loading-host` unconditionally — so a host the authority had already
-   * declared dead rendered as a window still starting up, indefinitely.
-   */
+  // Without an active id, no lease can be attributed to this window.
   it("calls a dead host unavailable even with no active id resolved", () => {
     expect(
       resolve({
@@ -82,8 +68,6 @@ describe("resolveSurfaceReadiness — the default-host arm reads the lease", () 
       }),
     ).toEqual({ kind: "loading-host" });
 
-    // With the id present, the lease and the proxy agree — which is why the
-    // case above is the one that measures the change.
     expect(
       resolve({
         activeHostId: "host-a",
@@ -94,7 +78,7 @@ describe("resolveSurfaceReadiness — the default-host arm reads the lease", () 
   });
 
   /**
-   * The second correction, and the one a user feels. A host the authority is
+   * A host the authority is
    * SERVING — or deliberately restarting — is not "unavailable" merely because
    * its directory row is not dialable this instant.
    */

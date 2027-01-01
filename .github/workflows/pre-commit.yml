@@ -42,8 +42,7 @@ env:
 
 jobs:
   # The hygiene hooks read the whole tree on every run, so they need no history,
-  # no dependencies and no Nx. `workspace-checks` is skipped here because its
-  # checks are their own jobs below.
+  # no dependencies and no Nx. The local checks run in their own jobs below.
   static:
     permissions:
       contents: read
@@ -59,7 +58,7 @@ jobs:
       || github.event.pull_request.user.type == 'Bot'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Authenticate the private tools mirror for the outage check
         if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
         uses: ./.github/actions/staging-ci-tools-reader
@@ -101,7 +100,7 @@ jobs:
       - name: Run pinned pre-commit hooks
         id: ci_acquisition_1
         env:
-          SKIP: workspace-checks,local-definition-ratchet
+          SKIP: workspace-checks,format-staged,local-definition-ratchet
         run: |
           pre-commit run --all-files --show-diff-on-failure
           echo "executed=true" >> "$GITHUB_OUTPUT"
@@ -144,7 +143,7 @@ jobs:
       || github.event.pull_request.user.type == 'Bot'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Authenticate the private tools mirror for the outage check
         if: github.event_name == 'workflow_dispatch' && github.repository == 'traycerai/traycer' && github.ref == 'refs/heads/main' && inputs.blackhole_github
         uses: ./.github/actions/staging-ci-tools-reader
@@ -165,7 +164,7 @@ jobs:
         with:
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
           cold: ${{ inputs.cold }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       - uses: ./.github/actions/bootstrap-ci-tools
         id: ci_tool_2
@@ -180,7 +179,7 @@ jobs:
           bun run --cwd clients/desktop install-electron
           echo "executed=true" >> "$GITHUB_OUTPUT"
       - name: Check formatting
-        run: bun run format:check
+        run: scripts/pre_commit_workspace_checks.sh --format
       - name: Check that git calls name the shared output buffer
         run: >-
           bun x vitest run --config scripts/vitest.config.ts
@@ -267,7 +266,7 @@ jobs:
       # (this job, the local hook, a bare `bun run lint`) inherits it - so no
       # per-runner env is set here.
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # nx affected needs history to diff against the base
       # A push run is compared with the last push this workflow PASSED on, not
@@ -313,7 +312,7 @@ jobs:
         with:
           mirror-base-url: ${{ inputs.mirror_base_url || vars.CI_TOOLS_MIRROR_BASE_URL }}
           cold: ${{ inputs.cold }}
-          bun-version: "1.4.4"
+          bun-version: "1.5.0"
           tools: bun electron
       - uses: ./.github/actions/bootstrap-ci-tools
         id: ci_tool_2
@@ -330,12 +329,13 @@ jobs:
       - name: Restore the Nx cache
         id: nx-cache
         if: ${{ !inputs.cold }}
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.cache }}
           key: ${{ runner.os }}-nx-${{ matrix.lane }}-${{ matrix.lane == 'lint' && hashFiles('bun.lock', 'eslint/**', 'clients/gui-app/eslint.config.mjs', 'clients/gui-app/components.json', 'clients/gui-app/scripts/lint-files.mjs', 'clients/gui-app/src/**/*.css') || hashFiles('bun.lock') }}-${{ github.sha }}
           restore-keys: |
             ${{ runner.os }}-nx-${{ matrix.lane }}-${{ matrix.lane == 'lint' && hashFiles('bun.lock', 'eslint/**', 'clients/gui-app/eslint.config.mjs', 'clients/gui-app/components.json', 'clients/gui-app/scripts/lint-files.mjs', 'clients/gui-app/src/**/*.css') || hashFiles('bun.lock') }}-
+            ${{ matrix.lane == 'build' && format('{0}-nx-build-', runner.os) || '' }}
       - name: Install dependencies
         id: ci_acquisition_1
         run: |
@@ -358,6 +358,11 @@ jobs:
         run: |
           touch "$RUNNER_TEMP/build-start"
           scripts/pre_commit_workspace_checks.sh
+      # The release refuses a website build over this; here it is seen on the
+      # merge. It reads the output the step above built, when it built one.
+      - name: Check that nothing private or half-built is in the website's files
+        if: matrix.lane == 'build' && hashFiles('clients/web/dist/index.html') != ''
+        run: node scripts/check-web-build.mjs clients/web/dist
       # The build prunes the compiled modules it did not use, so the cache holds
       # one build's worth. A run that built no renderer used none and keeps all.
       - name: Keep only the compiled modules this build used
@@ -374,7 +379,7 @@ jobs:
       # the re-run of the failed job, would turn the commit green.
       - name: Save the Nx cache
         if: ${{ !inputs.cold && (github.event_name == 'push') }}
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ matrix.cache }}
           key: ${{ steps.nx-cache.outputs.cache-primary-key }}

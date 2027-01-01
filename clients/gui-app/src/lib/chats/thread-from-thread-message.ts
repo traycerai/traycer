@@ -25,7 +25,12 @@ export function startThreadFromThreadMessage(input: {
   readonly text: string;
   readonly worktreeBinding: WorktreeBinding | null;
 }): void {
-  const side = sideConversationOf(input.taskId, input.chatId, input.hostId);
+  const side = sideConversationOf(
+    input.taskId,
+    input.chatId,
+    input.hostId,
+    sourceOwnerUserId(input.taskId, input.chatId),
+  );
   if (side.kind === "refused") {
     toast.error(side.message);
     return;

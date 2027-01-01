@@ -1,13 +1,3 @@
-/**
- * Schema + version-negotiation tests for the lifecycle protocol minors:
- * `terminal.subscribe@1.6` viewer intent, `terminal.subscribe@1.7` viewer
- * frame, `terminal.subscribe@1.8` viewers set, `WORKTREE_BUSY` holders,
- * `worktree.delete@1.1` stopOwners, `worktree.deleteByPath@1.1`, and the
- * submit-time workspace intent on `agent.tui.promptSubmitted@1.1`.
- *
- * Chat send already carries `worktreeIntent` (same rebind-mutation shape);
- * that field is reused, not reminted.
- */
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
@@ -271,7 +261,6 @@ describe("terminal.subscribe@1.7 viewer frame", () => {
       minor: 7,
     });
     expect(line.versions[7].contract).toBe(terminalSubscribeV17);
-    // The line below it is still the 1.6 contract, untouched.
     expect(line.versions[6].contract).toBe(terminalSubscribeV16);
   });
 
@@ -310,7 +299,6 @@ describe("terminal.subscribe@1.7 viewer frame", () => {
       terminalSubscribeV16.clientFrameSchema.safeParse(viewerFrame("cache"))
         .success,
     ).toBe(false);
-    // The frames 1.6 already carried are unchanged.
     expect(
       terminalSubscribeV16.clientFrameSchema.safeParse({
         kind: "resize",

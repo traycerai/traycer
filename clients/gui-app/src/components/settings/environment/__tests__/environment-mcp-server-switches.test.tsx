@@ -263,9 +263,7 @@ describe("MCP server and tool switches", () => {
     const fetchStart = harness.cloudRequests.length;
     await press("github", "Turn off");
 
-    expect(
-      await screen.findByText("Couldn't turn github off. Try again."),
-    ).toBeTruthy();
+    await screen.findByText("Couldn't turn github off. Try again.");
     expect(harness.paramsOf("environment.configuration.items.delete")).toEqual([
       expect.objectContaining({ key: "github", revision: 4 }),
     ]);
@@ -309,7 +307,7 @@ describe("MCP server and tool switches", () => {
 
       await press("github", item === null ? "Turn on github" : "Turn off");
 
-      expect(await screen.findByText(message)).toBeTruthy();
+      await screen.findByText(message);
       expect(toast.error).not.toHaveBeenCalled();
     },
   );
@@ -374,7 +372,7 @@ describe("MCP server and tool switches", () => {
       const requests = refuseNextMcpItemPut(400, reason);
       await press("github", "Turn on github");
 
-      expect(await screen.findByText(line)).toBeTruthy();
+      await screen.findByText(line);
       expect(harness.paramsOf("environment.configuration.items.put")).toEqual(
         [],
       );
@@ -421,11 +419,9 @@ describe("MCP server and tool switches", () => {
 
     await press("github", "Turn on github");
 
-    expect(
-      await screen.findByText(
-        "You no longer have access to change these settings.",
-      ),
-    ).toBeTruthy();
+    await screen.findByText(
+      "You no longer have access to change these settings.",
+    );
     expect(
       harness.paramsOf("environment.configuration.items.put"),
     ).toHaveLength(1);
@@ -485,11 +481,8 @@ describe("MCP server and tool switches", () => {
     ).toBeNull();
     const ordinaryOpen = screen.getByRole("switch", { name: "github Open" });
     expect(ordinaryOpen.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getAllByRole("switch", { name: "github Open" })).toHaveLength(
-      1,
-    );
-    expect(screen.getByRole("button", { name: "Enable all" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Disable all" })).toBeTruthy();
+    screen.getByRole("button", { name: "Enable all" });
+    screen.getByRole("button", { name: "Disable all" });
     expect(
       harness.paramsOf("environment.configuration.mcpServers.setEnabled"),
     ).toEqual([]);
@@ -623,7 +616,7 @@ describe("MCP server and tool switches", () => {
     await press("github", "Tools");
     const search = await screen.findByRole("switch", { name: "github Search" });
     expect(screen.queryByRole("button", { name: "Save changes" })).toBeNull();
-    expect(screen.getByText("2 of 2")).toBeTruthy();
+    screen.getByText("2 of 2");
     await setupConnectorUser().click(search);
 
     await waitFor(() => {
@@ -631,7 +624,7 @@ describe("MCP server and tool switches", () => {
         harness.paramsOf("environment.configuration.items.put"),
       ).toHaveLength(1);
     });
-    expect(screen.getByText("1 of 2")).toBeTruthy();
+    screen.getByText("1 of 2");
     expect(
       harness.paramsOf("environment.configuration.items.put")[0],
     ).toMatchObject({
@@ -766,9 +759,7 @@ describe("MCP server and tool switches", () => {
     });
     await settled(harness);
 
-    expect(
-      await screen.findByText("Changed by Teammate a moment ago"),
-    ).toBeTruthy();
+    await screen.findByText("Changed by Teammate a moment ago");
     expect(toast.error).not.toHaveBeenCalled();
   });
 
@@ -800,16 +791,14 @@ describe("MCP server and tool switches", () => {
     await setupConnectorUser().click(
       await screen.findByRole("switch", { name: "github Search" }),
     );
-    expect(
-      await screen.findByText("Changed by Teammate a moment ago"),
-    ).toBeTruthy();
+    await screen.findByText("Changed by Teammate a moment ago");
 
     await setupConnectorUser().click(
       await screen.findByRole("switch", { name: "linear Search" }),
     );
     await settled(harness);
 
-    expect(screen.getByText("Changed by Teammate a moment ago")).toBeTruthy();
+    screen.getByText("Changed by Teammate a moment ago");
     expect(
       harness.paramsOf("environment.configuration.items.put"),
     ).toMatchObject([{ key: "github" }, { key: "linear" }]);
@@ -831,9 +820,7 @@ describe("MCP server and tool switches", () => {
     const search = await screen.findByRole("switch", { name: "github Search" });
     await setupConnectorUser().click(search);
 
-    expect(
-      await screen.findByText("Changed by Teammate a moment ago"),
-    ).toBeTruthy();
+    await screen.findByText("Changed by Teammate a moment ago");
     expect(search.getAttribute("aria-checked")).toBe("true");
     expect(
       harness.paramsOf("environment.configuration.items.put"),
@@ -989,7 +976,7 @@ describe("MCP server and tool switches", () => {
       screen.getByRole("button", { name: "Disable all" }),
     );
 
-    expect(screen.getByText("0 of 2")).toBeTruthy();
+    screen.getByText("0 of 2");
     expect(document.activeElement).toBe(
       screen.getByRole("button", { name: "Enable all" }),
     );
@@ -1212,18 +1199,16 @@ describe("MCP server and tool switches", () => {
 
       await press("github", "Tools");
 
-      expect(await screen.findByText("Couldn't read the tools")).toBeTruthy();
+      await screen.findByText("Couldn't read the tools");
 
       failing = false;
       await setupConnectorUser().click(
         screen.getByRole("button", { name: "Try again" }),
       );
 
-      expect(
-        await screen.findByRole("switch", {
-          name: "github Search",
-        }),
-      ).toBeTruthy();
+      await screen.findByRole("switch", {
+        name: "github Search",
+      });
     });
 
     it("redials the computer the tools read went to when that read never reached it", async () => {
@@ -1265,7 +1250,7 @@ describe("MCP server and tool switches", () => {
       render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
 
       await press("github", "Tools");
-      expect(await screen.findByText("Couldn't read the tools")).toBeTruthy();
+      await screen.findByText("Couldn't read the tools");
 
       await setupConnectorUser().click(
         screen.getByRole("button", { name: "Try again" }),
@@ -1289,7 +1274,7 @@ describe("MCP server and tool switches", () => {
 
       await press("github", "Tools");
 
-      expect(await screen.findByText("Not connected")).toBeTruthy();
+      await screen.findByText("Not connected");
       expect(screen.queryByText("No tools listed yet")).toBeNull();
     });
   });

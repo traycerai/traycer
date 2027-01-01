@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { lexMarkdownBlocks } from "@tailmark/core";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TraycerMarkdown } from "@/markdown/traycer-markdown";
 
 /**
@@ -82,7 +82,6 @@ describe("markdown raw-HTML container blocks", () => {
     // disclosure hides it when closed instead of rendering it alongside.
     expect(details?.querySelector("p")?.textContent).toBe("Some body text.");
     expect(details?.contains(screen.getByText("first"))).toBe(true);
-    // Content after the container stays outside it.
     expect(details?.contains(screen.getByText("After the disclosure."))).toBe(
       false,
     );
@@ -151,5 +150,24 @@ describe("markdown raw-HTML container blocks", () => {
     );
 
     expect(raws).toEqual(["<div>inline body</div>", "Next paragraph."]);
+  });
+});
+
+describe("code drawn through the raw-HTML step", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("copies the blank line a fence starts with", () => {
+    const writeText = vi.fn<(text: string) => Promise<void>>(() =>
+      Promise.resolve(),
+    );
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    renderMarkdown("```text\n\nalpha\n```");
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy code" }));
+
+    expect(writeText).toHaveBeenCalledWith("\nalpha\n");
   });
 });

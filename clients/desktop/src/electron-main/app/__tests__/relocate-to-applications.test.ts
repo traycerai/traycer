@@ -178,8 +178,7 @@ describe("maybePromptRelocateToApplications", () => {
 // `before-quit` - all BEFORE `moveToApplicationsFolder` itself returns. A
 // listener on `before-quit` (`wireAppLifecycle`'s quit transaction) must be
 // able to tell this apart from an ordinary user quit, so main needs a flag
-// it can read while that call is still running. Not on head at all -
-// `relocate-to-applications.ts` exports no such thing.
+// it can read while that call is still running.
 describe("isRelocationRelaunchPending is true only while the native relaunch is in flight", () => {
   it("reads true during moveToApplicationsFolder's synchronous before-quit", async () => {
     const observed: boolean[] = [];

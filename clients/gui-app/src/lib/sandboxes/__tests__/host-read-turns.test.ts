@@ -1,4 +1,3 @@
-/** How many hosts are read at once, and when each is asked again. */
 import { REMOTE_SESSION_LINGER_MS } from "@traycer/protocol/host-transport/remote/config";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -10,7 +9,6 @@ import {
   type HostReadTurns,
 } from "@/lib/sandboxes/host-read-turns";
 
-/** What one host was told, and when. */
 interface Host {
   readonly starts: number[];
   readonly ends: { readonly at: number; readonly gaveUp: boolean }[];

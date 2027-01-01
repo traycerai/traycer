@@ -1,4 +1,4 @@
-import { useMemo, useReducer } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
 import { useTaskMoveFreeze } from "@/hooks/task-move/use-task-move-progress";
 import {
   useEpicBatchUpdateRoles,
@@ -38,6 +38,7 @@ import {
 } from "@/lib/epic-collaborator-roles";
 import type { PermissionRole } from "@traycer/protocol/host/epic/unary-schemas";
 import { useEpicPermissionRole } from "@/lib/epic-selectors";
+import { owningTeamIdOf } from "@/lib/sandboxes/task-sandbox-scope";
 import { useTaskMoveAvailable } from "@/hooks/task-move/use-task-move-calls";
 import { useTaskMoveTeams } from "@/hooks/task-move/use-task-move-teams";
 import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
@@ -48,16 +49,26 @@ import {
 } from "@/lib/epic-invites";
 import { toast } from "sonner";
 import { reportableErrorToast } from "@/lib/reportable-error-toast";
+import { inviteProblemsMessage } from "./invite-problems";
 import {
   authorizesCloudCapability,
+  signedInUserId,
   useAuthStore,
 } from "@/stores/auth/auth-store";
+import { useMainPanelCollapsed } from "@/stores/epics/left-panel-store";
+import { usePaneVisible } from "@/components/epic-tabs/pane-visibility-context";
 
 const EMPTY_DIRECT_USERS: ReadonlyArray<EpicCollaboratorView> = [];
 const EMPTY_TEAMS: ReadonlyArray<EpicTeamCollaboratorView> = [];
 /** Inviting a collaborator again sets their role, so nobody is turned away. */
 const NO_INVITED_EMAILS: ReadonlyArray<string> = [];
 const NO_INVITE_KEYS: ReadonlySet<string> = new Set();
+
+/** The missed-invite notices raised by a panel that is on screen. */
+interface InviteNotices {
+  readonly epicId: string;
+  readonly shown: Array<string | number>;
+}
 
 /**
  * The cloud verdict AS OF NOW, read imperatively at gesture time.
@@ -121,15 +132,14 @@ export interface SharingPanelController {
 
 export function useEpicSharingPanelController(
   epicId: string,
+  sidebarTabId: string | null,
 ): SharingPanelController {
   const currentRole = useEpicPermissionRole();
   // Every affordance below is a CLOUD grant operation - `epic.grantAccess`,
   // `epic.batchUpdateRoles`, `epic.revokeCollaborator`, `epic.sendInvites` all
   // act on the account, not on this device. The role says what this user is
   // entitled to do; the verdict says whether this session may act on that
-  // entitlement at all, and the panel needs BOTH. Role alone kept the whole
-  // panel live under `unverified`, which is the widened admission reaching a
-  // surface that was only ever gated on the first question.
+  // entitlement at all, and the panel needs both.
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
@@ -142,12 +152,7 @@ export function useEpicSharingPanelController(
   const moving = useTaskMoveFreeze(epicId) !== null;
   const shareableTeams = useEpicShareableTeams();
 
-  // The Epic SESSION's client, and the mutations below moved with it: the
-  // list must agree with the host the grant/revoke/role writes land on, and
-  // both now name the host projecting this panel's Epic. This used to be the
-  // app-wide client, with a note that rebinding "would have to move the
-  // mutation hooks" - it did, and they are moved
-  // (`use-epic-collaborator-mutations.ts`, `use-epic-send-queued-invites`).
+  // Read collaborators through the same Epic session host as grant writes.
   const collaboratorsHostClient = useEpicSessionHostClient();
   const collaboratorsQuery = useEpicCollaboratorsQuery(epicId, {
     client: collaboratorsHostClient,
@@ -214,11 +219,30 @@ export function useEpicSharingPanelController(
       batchUpdateRoles.isPending ||
       revokeCollaborator.isPending,
   });
+  // A missed-invite notice names the people one account tried to invite to one
+  // task, so it is shown only to that account while this task's panel is on
+  // screen. A collapsed sidebar and a hidden task pane both stay mounted.
+  const viewerUserId = useAuthStore(signedInUserId);
+  const paneVisible = usePaneVisible();
+  const sidebarCollapsed = useMainPanelCollapsed(sidebarTabId ?? "");
+  const onScreen = paneVisible && (sidebarTabId === null || !sidebarCollapsed);
+  const inviteNotices = useRef<InviteNotices | null>(null);
+  useEffect(() => {
+    if (!onScreen || viewerUserId === null) return;
+    const notices: InviteNotices = { epicId, shown: [] };
+    inviteNotices.current = notices;
+    return () => {
+      inviteNotices.current = null;
+      notices.shown.forEach((id) => toast.dismiss(id));
+    };
+  }, [epicId, onScreen, viewerUserId]);
+
   const handleSendInvites = async (
     queuedInvites: ReadonlyArray<QueuedInvite>,
   ): Promise<ReadonlySet<string>> => {
     if (!readCloudAuthorizedNow()) return NO_INVITE_KEYS;
 
+    const senderUserId = signedInUserId(useAuthStore.getState());
     let result;
     try {
       result = await sendInvites.mutateAsync({
@@ -227,6 +251,10 @@ export function useEpicSharingPanelController(
         existingByInviteKey: buildExistingInviteIndex(directUsers),
       });
     } catch {
+      return NO_INVITE_KEYS;
+    }
+    // The answer belongs to the account that sent the invites.
+    if (signedInUserId(useAuthStore.getState()) !== senderUserId) {
       return NO_INVITE_KEYS;
     }
 
@@ -242,16 +270,21 @@ export function useEpicSharingPanelController(
       toast.success(`Role updated for ${formatInviteLabel(invite)}`);
     });
 
-    if (result.failedInvites.length > 0) {
-      reportableErrorToast(
-        `Couldn't invite ${result.failedInvites.map(formatInviteLabel).join(", ")}`,
-        undefined,
-        {
-          title: "Could not invite collaborators",
-          message: null,
-          code: null,
-          source: "Task sharing",
-        },
+    const problems = inviteProblemsMessage(result);
+    const notices = inviteNotices.current;
+    if (problems !== null && notices?.epicId === epicId) {
+      notices.shown.push(
+        reportableErrorToast(
+          problems,
+          // An address has no space to break at, and a phone's notice is narrow.
+          { classNames: { title: "wrap-anywhere" } },
+          {
+            title: "Could not invite collaborators",
+            message: null,
+            code: null,
+            source: "Task sharing",
+          },
+        ),
       );
     }
     return result.succeededInviteKeys;
@@ -564,9 +597,8 @@ function useTaskMoveEntry(
 } {
   const openOverview = useTaskMoveDialogStore((state) => state.openOverview);
   const teams = useTaskMoveTeams(isOwner);
-  const ownerTeam = collaborators?.ownerTeam ?? null;
   const owningTeamId =
-    ownerTeam !== null && ownerTeam.role === "owner" ? ownerTeam.teamId : null;
+    collaborators === undefined ? null : owningTeamIdOf(collaborators);
   const mayMove =
     isOwner && (owningTeamId === null ? true : teams.adminOf.has(owningTeamId));
   const candidates = mayMove
@@ -592,9 +624,8 @@ function useTaskMoveEntry(
 }
 
 /**
- * The "Teams" section's rows. The team that OWNS the task (`ownerTeamId`) is
- * not among them: it is the Owner row of "People with access", and offering
- * to share the task with its owner would be a control that cannot apply.
+ * The environment team already has a row in "People with access". A team
+ * that owns the task without an environment row stays in "Teams".
  */
 function buildTeamRows(
   teams: ReadonlyArray<EpicTeamCollaboratorView>,
@@ -665,15 +696,7 @@ interface SharingCapabilities {
   readonly canInvitePeople: boolean;
 }
 
-/**
- * Both capability answers, derived from BOTH questions at once.
- *
- * Kept together and out of the hook body because they are one decision made
- * twice, not two: each is `role && verdict`, and a later affordance that
- * consulted only the role is exactly the widened-admission defect this panel
- * was gated for. Reading them from one helper makes the pairing the obvious
- * thing to copy.
- */
+/** Both owner and invite permissions require cloud authorization. */
 function buildSharingCapabilities(input: {
   readonly currentRole: PermissionRole | null;
   readonly cloudAuthorized: boolean;

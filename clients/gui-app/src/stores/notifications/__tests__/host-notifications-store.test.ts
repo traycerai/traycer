@@ -11,7 +11,7 @@ import {
 } from "@traycer/protocol/host/registry";
 import {
   hostNotificationsSubscribeClientFrameSchema,
-  type HostNotificationCloudEntryV216,
+  type HostNotificationCloudEntryV217,
   type HostNotificationsCopyDeltaFrameV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -69,7 +69,7 @@ function entry(
   id: string,
   updatedAt: number,
   readAt: number | null,
-): HostNotificationCloudEntryV216 {
+): HostNotificationCloudEntryV217 {
   return {
     id,
     updatedAt,
@@ -123,7 +123,7 @@ function attentionCursor(
 }
 
 function defaultSummaryFor(
-  entries: ReadonlyArray<HostNotificationCloudEntryV216>,
+  entries: ReadonlyArray<HostNotificationCloudEntryV217>,
 ): HostNotificationsSummaryV110 {
   return {
     unreadCount: entries.filter((item) => item.readAt === null).length,
@@ -136,7 +136,7 @@ function defaultSummaryFor(
 }
 
 function applySimpleSnapshot(input: {
-  readonly entries: ReadonlyArray<HostNotificationCloudEntryV216>;
+  readonly entries: ReadonlyArray<HostNotificationCloudEntryV217>;
   readonly summary: HostNotificationsSummaryV110;
   readonly recentCursor: HostNotificationsChronologicalCursor | null;
   readonly attentionNext: HostNotificationsAttentionCursor | null;
@@ -177,7 +177,6 @@ class MockStreamSession implements IStreamSession {
     this.statusChangeHandler = handler;
   }
 
-  /** Never negotiates: this fake exercises no version-dependent path. */
   getNegotiatedSchemaVersion(): SchemaVersion | null {
     return this.negotiatedVersion;
   }
@@ -397,7 +396,6 @@ describe("host notifications store", () => {
       const revision =
         useHostNotificationsStore.getState().liveLifecycleRevision;
 
-      // Successful first page with remaining cursor still marks loaded-once.
       useHostNotificationsStore
         .getState()
         .mergeUnreadRecentPage(
@@ -416,7 +414,6 @@ describe("host notifications store", () => {
         chronologicalCursor(90, "page-1"),
       );
 
-      // applySnapshot clears the flag for a fresh Unread-only session.
       applySimpleSnapshot({
         entries: [entry("fresh", 200, null)],
         summary: { unreadCount: 1, attentionCount: 0 },
@@ -434,7 +431,6 @@ describe("host notifications store", () => {
       const nextRevision =
         useHostNotificationsStore.getState().liveLifecycleRevision;
 
-      // Successful terminal page (null nextCursor) also marks loaded-once.
       useHostNotificationsStore
         .getState()
         .mergeUnreadRecentPage([entry("last", 50, null)], null, {
@@ -772,7 +768,6 @@ describe("host notifications store", () => {
     expect(state.recentCursor).not.toEqual(
       chronologicalCursor(50, "stale-page"),
     );
-    // markReadLocally is epoch-guarded: stale epoch is a no-op.
     useHostNotificationsStore
       .getState()
       .markReadLocally(["fresh"], 250, staleEpoch);
@@ -1405,8 +1400,7 @@ describe("host notifications store", () => {
     expect(after.unreadRecentStatus).toBe("idle");
   });
 
-  // These three reproduce the exact ABA collision from the read-only
-  // repro: a page-request token is captured, `reset()` fires, and a fresh
+  // A page request captures a token, reset() runs, and a fresh
   // snapshot lands whose epoch/revision would equal the captured token again
   // if the counters were zeroed by reset. Because both counters are
   // monotonic across the store's entire lifetime (never reset to 0), the
@@ -1962,7 +1956,7 @@ describe("host notifications store", () => {
 
   it("uses channelEmission as the only host-source display path", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV216>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV217>> = [];
     const liveEntry = entry("live", 200, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {
@@ -2005,12 +1999,12 @@ describe("host notifications store", () => {
 
   it("uses the latest feed copy for renderer channel emissions", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV216>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV217>> = [];
     const staleEmissionEntry = entry("live", 200, null);
     if (staleEmissionEntry.kind !== "agent.stopped") {
       throw new Error("Expected an agent-stopped notification fixture");
     }
-    const richFeedEntry: HostNotificationCloudEntryV216 = {
+    const richFeedEntry: HostNotificationCloudEntryV217 = {
       ...staleEmissionEntry,
       updatedAt: 201,
       payload: {
@@ -2056,7 +2050,7 @@ describe("host notifications store", () => {
 
   it("ignores non-renderer channelEmission frames for in-app display", () => {
     const client = new MockWsStreamClient();
-    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV216>> = [];
+    const displayed: Array<ReadonlyArray<HostNotificationCloudEntryV217>> = [];
     const liveEntry = entry("webhook-live", 240, null);
 
     const close = openHostNotificationsStream(reconnectEngine, client, null, {

@@ -156,8 +156,7 @@ describe("useCachedWorktreeEnrichment (cache-backed overlay)", () => {
     const fresh = { ...enrichedEntry("/wt/a", "feat-a"), resolvedAt: 20 };
     const stale = { ...fresh, prNumber: 7, resolvedAt: 10 };
     seedEnriched(qc, fresh);
-    // Created later, so the old insertion-order fold incorrectly overwrote the
-    // fresher per-path row with this older multi-path response.
+    // A later cache insertion must not overwrite a fresher per-path result.
     qc.setQueryData<WorktreeListAllForHostResponseV16>(
       hostQueryKeys.method<HostRpcRegistry, "worktree.listAllForHost">(
         HOST_ID,
@@ -236,7 +235,6 @@ describe("useWorktreeActivityEnrichment (window-independent overlay)", () => {
   it("keeps a path enriched after it leaves the reported window (anti-oscillation)", () => {
     vi.useFakeTimers();
     const qc = new QueryClient();
-    // Two paths already enriched in the cache (as if fetched moments ago).
     seedEnriched(qc, enrichedEntry("/wt/a", "feat-a"));
     seedEnriched(qc, enrichedEntry("/wt/b", "feat-b"));
 
@@ -249,9 +247,8 @@ describe("useWorktreeActivityEnrichment (window-independent overlay)", () => {
     expect(result.current.enrichedByPath.has("/wt/a")).toBe(true);
     expect(result.current.enrichedByPath.has("/wt/b")).toBe(true);
 
-    // The window slides so only /wt/a is on screen; /wt/b leaves it. In the old
-    // derived-from-window design this dropped /wt/b from the overlay, reverting it
-    // to pending and re-entering under a filter (the 66↔70 flip). Now it persists.
+    // Keep enriched rows in the overlay when they scroll off screen, or
+    // they can re-enter a filter as pending.
     act(() => {
       result.current.reportVisiblePaths(["/wt/a"]);
       vi.advanceTimersByTime(WORKTREE_DEBOUNCE_SETTLE_MS);
@@ -389,7 +386,6 @@ describe("useWorktreeActivityEnrichment (live fetch → cache → overlay)", () 
       { wrapper: fixture.Wrapper },
     );
 
-    // Report both paths on screen → they fetch and land in the overlay.
     act(() => {
       result.current.reportVisiblePaths(["/wt/a", "/wt/b"]);
     });
@@ -414,12 +410,8 @@ describe("useWorktreeActivityEnrichment (live fetch → cache → overlay)", () 
     // Guards the "second open never enriches" bug. With a WARM base list the
     // panel body and list mount in the same commit, so the list's first
     // visible-paths report fires INSIDE StrictMode's setup→cleanup→setup mount
-    // cycle. The hook's unmount cleanup cleared the debounce timer but left the
-    // timer id in the ref, permanently wedging the old "skip if a timer is
-    // pending" debounce: requestedPaths never committed, no enrichment query
-    // was ever created, and every un-cached row spun at "Checking…" forever.
-    // The debounce now clears-and-re-arms on every report, so the wedge state
-    // is unreachable by construction.
+    // cycle. Clear the timer ref during cleanup and rearm on each report
+    // so the second setup can still schedule enrichment.
     //
     // HARNESS LIMITATION: this vitest/jsdom setup does not run StrictMode's
     // double-invoked effect cycle (verified empirically - a mount effect under
@@ -710,9 +702,8 @@ describe("useWorktreeActivityEnrichment (live fetch → cache → overlay)", () 
   });
 
   it("marks an on-screen row unavailable once its first probe has failed", async () => {
-    // The row sat on "Checking" after its probe was rejected: the error landed
-    // in the query cache only, and the compiled memo behind `erroredPaths` was
-    // keyed on inputs a failed first probe does not touch.
+    // A failed first probe has no cached data. Once retries run out,
+    // erroredPaths must still update so the row stops saying "Checking".
     vi.useFakeTimers();
     const fixture = createFixture(
       new Map(),
@@ -1239,7 +1230,6 @@ describe("useWorktreeActivityEnrichment (live fetch → cache → overlay)", () 
         entriesByPath,
         (path) => {
           requests.push(path);
-          // Every request after the initial sweep fails - the host went away.
           if (requests.length > 1) throw new Error("host unreachable");
         },
         null,

@@ -34,11 +34,10 @@ export function staleField<T>(value: T): CapturedField<T> {
  * Last-known session state for support-report capture. Every field mirrors
  * something a user is actively doing (route, host, epic/tab/artifact,
  * harness/model, provider) so a report opened after a crash can still say
- * what the user was doing right before it - the highest-value capture case,
- * per the redesign.
+ * what the user was doing right before it.
  */
 export interface SupportContextSnapshot {
-  /** Route template, e.g. `/epics/$epicId/$tabId` - never a full URL/path. */
+  /** Route template, e.g. `/task/$epicId/$tabId` - never a full URL/path. */
   readonly routeTemplate: CapturedField<string>;
   /** The app-wide effective host - NOT the host a chat tab is bound to. */
   readonly hostId: CapturedField<string>;
@@ -122,14 +121,9 @@ interface SupportContextRegistryState {
 }
 
 /**
- * Module-level store: deliberately NOT React context. A root crash
- * unmounts the authenticated runtime subtree that writes this registry, but
- * `ReportIssueDialogHost` stays mounted above the root error boundary (see
- * `traycer-app.tsx`) and must still be able to read the last-known session
- * state for the report it opens. A React context living inside the crashed
- * subtree would be torn down with it; a module-scoped Zustand store (same
- * shape as `desktop-dialog-store.ts`) lives independent of the React tree and
- * survives exactly that unmount.
+ * Keep this store outside React. A root crash unmounts the subtree that
+ * writes it, but ReportIssueDialogHost above the root error boundary in
+ * traycer-app.tsx still needs the last session state to open a report.
  */
 export const useSupportContextRegistry = create<SupportContextRegistryState>(
   (set) => ({
@@ -147,10 +141,6 @@ export const useSupportContextRegistry = create<SupportContextRegistryState>(
   }),
 );
 
-/**
- * Plain (non-hook) reader for use outside React - at report-open time, and
- * after a root crash has unmounted every component that could call a hook.
- */
 export function getSupportContextSnapshot(): SupportContextSnapshot {
   return useSupportContextRegistry.getState().snapshot;
 }

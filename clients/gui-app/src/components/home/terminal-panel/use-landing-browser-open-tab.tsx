@@ -164,33 +164,12 @@ export function useLandingBrowserOpenTab(args: {
 }): LandingBrowserOpenTab {
   const { hostId, browserSessions, onOpened } = args;
   const sessions = hostId === null ? null : (browserSessions[hostId] ?? null);
-  /**
-   * The devices with an open in flight, so `open()` is idempotent per tick.
-   *
-   * A SET, not one cell holding the device in flight. The panel's target host
-   * can change while an open is unanswered, so two devices are routinely in
-   * flight at once - and one cell cannot describe two. It failed in both
-   * directions: B's dispatch overwrote A's entry, and then whichever settled
-   * first cleared the other's latch, letting a second request on the still
-   * pending device through both guards and open a duplicate tab.
-   */
+  // Opens on different devices can overlap after a target change. Clear
+  // only the settling device's latch to prevent duplicate opens elsewhere.
   const pendingHostsRef = useRef<Set<string | null>>(new Set());
-  /**
-   * Every device's stream state as of the LAST RENDER, for the mutation to
-   * read when it actually runs. A `mutationFn` closes over the render `mutate`
-   * was called in, and the shared scope below can hold this open behind a
-   * popup's for as long as the device takes to answer that one - long enough
-   * for the popup to take the device's last slot. Counting from the dispatching
-   * render then sends a ninth open the device refuses, instead of this side's
-   * cap refusing it first. The popup opener reads its inventory through a ref
-   * for the same reason.
-   *
-   * All devices and not the target's alone, because the panel's target can
-   * move while the open waits: a ref holding only the current target's state
-   * would answer a queued open on the previous device with either the wrong
-   * device's inventory or a snapshot from its own dispatch - which is the
-   * stale count this ref exists to avoid.
-   */
+  // The shared mutation scope can delay an open behind a popup that fills
+  // the last slot. Read the latest inventory at execution for the dispatched
+  // host, even if the panel has since moved to a different device.
   const sessionsRef = useRef(browserSessions);
   useEffect(() => {
     sessionsRef.current = browserSessions;
@@ -298,14 +277,8 @@ export function useLandingBrowserOpenTab(args: {
   const mutate = openMutation.mutate;
   const open = useCallback(
     (request: LandingBrowserOpenRequest) => {
-      // `isOpening` is RENDERED state: `useIsMutatingOf` publishes through the
-      // query cache's subscription, so two `open()` calls in one tick both read
-      // the value from the render they were dispatched in - `false` - and both
-      // reach the mutation. Only a ref moves within the tick.
-      //
-      // It also only ever describes THIS device: the key it counts is
-      // `openTab(hostId)`. So the ref below has to be per device too, or the
-      // two guards disagree about which device they are talking about.
+      // Two calls in one tick see the same rendered isOpening value.
+      // The per-device ref records the first call synchronously.
       if (isOpening) return;
       if (pendingHostsRef.current.has(hostId)) return;
       // Budget before dispatch: once accepted, this device's stream is held
@@ -335,19 +308,9 @@ export function landingBrowserCapMessage(): string {
 /** Where a popup the page raised should land relative to the reader. */
 export type LandingBrowserLinkDisposition = "foreground" | "background";
 
-/**
- * How many unanswered popup asks the panel holds FOR ONE DEVICE.
- *
- * {@link LANDING_BROWSER_TAB_CAP}, because that is the ceiling on what could
- * ever land there: a device holds eight panel tabs, so a ninth queued open is
- * one the cap re-check would refuse anyway. Overflow is dropped rather than
- * queued behind asks that cannot succeed - a page emitting popups faster than a
- * device can answer them is not a reader making eight requests.
- *
- * Per device, because the number describes a device's tab ceiling. A single
- * pool would let one noisy page spend another device's slots, and every ask it
- * dropped would be a popup that device had room for.
- */
+// Limit outstanding popups to one device's tab capacity. Drop excess
+// requests instead of growing the queue beyond what can land. Separate
+// limits keep a noisy page from consuming another device's slots.
 const MAX_PENDING_LINK_OPENS_PER_HOST = LANDING_BROWSER_TAB_CAP;
 
 export interface LandingBrowserLinkRequest {
@@ -403,20 +366,9 @@ export interface LandingBrowserOpenLink {
    */
   readonly openers: ReactNode;
   /**
-   * Devices with an accepted, unanswered open - BOTH openers, queued asks
-   * included.
-   *
-   * Read straight off `landing-browser-open-reservations`, and deliberately not
-   * derived from this hook's queue or from the mutation cache. Those two were
-   * consulted side by side once, and the gap between them was the defect: the
-   * cache sees an ask only when its mutation is RUNNING, and a popup reaches it
-   * one commit after `open()` queues it, so a pane hidden inside that commit
-   * released a device whose popup was still coming. A hold is taken in the same
-   * synchronous step that admits the ask, so there is no such commit - and the
-   * set that bounds admission is then the same one the panel mounts from,
-   * rather than a second list that has to be argued equal to it.
-   *
-   * Surfaced here because the panel mounts from it; the openers do not read it.
+   * Mount streams from both openers' synchronous reservations. A queued
+   * popup needs its stream before the mutation starts, even if the pane
+   * becomes hidden in the intervening commit.
    */
   readonly pendingHostIds: ReadonlyArray<string>;
 }
@@ -450,11 +402,8 @@ export function useLandingBrowserOpenLink(args: {
   // before either was dispatched - losing a popup silently, which is worse than
   // opening it late.
   const [queues, setQueues] = useState<LandingBrowserLinkQueues>({});
-  // Mirrored SYNCHRONOUSLY, unlike `queues` itself. The per-device cap below
-  // used to be enforced inside the state updater, which is the same
-  // read-a-snapshot shape as the budget check was: two asks in one batch both
-  // saw the pre-batch queue. This ref is written in `open()` itself, so the
-  // second ask of a batch sees the first.
+  // Update the ref during open so a second popup in the same batch counts
+  // the first against the device's queue limit.
   const queuesRef = useRef<LandingBrowserLinkQueues>({});
   const pendingHostIds = useLandingBrowserOpenReservations();
   const press = useWritePress();

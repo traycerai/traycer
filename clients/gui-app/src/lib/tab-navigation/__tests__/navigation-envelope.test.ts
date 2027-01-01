@@ -2,8 +2,8 @@
  * TabNavigationController envelope lifecycle.
  *
  * Drives the controller directly via `activateTabIntent` /
- * `tabNavigationController.observeLocation` — no production edits, no
- * full AppShell. Fakes only the navigate promise boundary.
+ * `tabNavigationController.observeLocation` without the full AppShell.
+ * Control navigation settlement and stub the modal API for wide windows.
  */
 import {
   clearModalApi,
@@ -21,6 +21,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
   type Mock,
 } from "vitest";
@@ -41,6 +42,7 @@ import {
   openEpicFromListIntent,
   settingsTabIntent,
 } from "@/lib/tab-navigation/intents";
+import { setWebApp } from "@/lib/mobile-app";
 import { epicPathname } from "@/lib/routes";
 import {
   __resetTabSyncCoordinatorForTesting,
@@ -397,7 +399,6 @@ describe("TabNavigationController envelope lifecycle", () => {
     expect(nav.lastEnvelope().intentKind).toBe("repair-replace");
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
 
-    // Authoritative final A commit acks.
     commitInternal({
       navigate: nav.asNavigate,
       pathname: a.pathname,
@@ -526,7 +527,6 @@ describe("TabNavigationController envelope lifecycle", () => {
     const envelope = nav.envelopeAt(0);
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
 
-    // Commit carries the token but lands on B's path → external focus B.
     commitInternal({
       navigate: nav.asNavigate,
       pathname: b.pathname,
@@ -942,7 +942,6 @@ describe("TabNavigationController envelope lifecycle", () => {
 
     activateTabIntent(nav.asNavigate, epicIntent("epic-a", a.tabId), undefined);
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
-    // B must be superseded even though it was already acknowledged.
 
     // Same-key re-delivery of the superseded acknowledged entry must repair
     // back to A — not process B as external and steal focus.
@@ -1049,8 +1048,6 @@ describe("TabNavigationController envelope lifecycle", () => {
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
   });
 
-  // Repair must rebuild the exact latest authoritative route,
-  // not the stale committing pathname (Settings subsections).
   it("stale Settings general commit repairs to exact /settings/providers when providers is authoritative", () => {
     setWindowWidth(PHONE_WIDTH);
     const nav = makeDeferredNavigate();
@@ -1128,11 +1125,9 @@ describe("TabNavigationController envelope lifecycle", () => {
       }),
       undefined,
     );
-    // The freshly resolved epic is now selected (not the prior tab).
     expect(focusedRefKey()).not.toBe(tabRefKey(prior.ref));
 
     await nav.reject(0);
-    // The rejection restores the true pre-command selection: the prior tab.
     expect(focusedRefKey()).toBe(tabRefKey(prior.ref));
   });
 
@@ -1196,9 +1191,6 @@ describe("TabNavigationController envelope lifecycle", () => {
     expect(repairCall.to).toBe("/settings/providers");
   });
 
-  // An envelope-free external PUSH must supersede a
-  // still-PENDING internal token, so a late internal commit repairs to the
-  // external authority instead of acknowledging - URL and layout must agree.
   it("external PUSH supersedes a pending internal token; late internal commit repairs (no URL/layout divergence)", () => {
     const a = openEpic("epic-a", "A");
     const b = openEpic("epic-b", "B");
@@ -1245,8 +1237,6 @@ describe("TabNavigationController envelope lifecycle", () => {
     expect(getTabNavigationDiagnostics().repairCount).toBe(repairBefore + 1);
     const repairCall = nav.calls[nav.calls.length - 1];
     expect(nav.lastEnvelope().intentKind).toBe("repair-replace");
-    // Repair targets A (URL will resolve to A's route), so the URL agrees with
-    // the layout instead of leaving URL=B / layout=A.
     expect(nav.lastEnvelope().targetRefKey).toBe(tabRefKey(a.ref));
     expect(repairCall.replace).toBe(true);
     expect(repairCall.params).toEqual({ epicId: "epic-a", tabId: a.tabId });
@@ -1349,7 +1339,6 @@ describe("TabNavigationController envelope lifecycle", () => {
     const firstRepairCallIndex = nav.calls.length - 1;
     expect(nav.lastEnvelope().intentKind).toBe("repair-replace");
 
-    // The repair navigation itself is REJECTED (e.g. the router aborted it).
     await nav.reject(firstRepairCallIndex);
     expect(focusedRefKey()).toBe(tabRefKey(a.ref));
 
@@ -1626,6 +1615,48 @@ describe("empty focus / startup preservation", () => {
     tabNavigationController.synchronizeInitialLocation();
     expect(activeSplitFocusedSide()).toBe("right");
   });
+
+  it.each([
+    { shell: "website", web: true },
+    { shell: "desktop app", web: false },
+  ])(
+    "opened at / with a tab in front, the $shell replaces the address: $web",
+    ({ web }) => {
+      setWebApp(web);
+      onTestFinished(() => {
+        setWebApp(false);
+      });
+      const a = openEpic("epic-a", "A");
+      seedCommittedLayout({
+        version: 2,
+        items: [{ kind: "tab", id: tabItemId(a.ref), ref: a.ref }],
+        activeItemId: tabItemId(a.ref),
+        systemTabs: { history: null, settings: null },
+      });
+      const nav = makeDeferredNavigate();
+      tabNavigationController.setNavigator(nav.asNavigate);
+      tabNavigationController.setLocationReader(() => ({
+        pathname: "/",
+        state: locationState(null, "key-bare", 0),
+        search: undefined,
+      }));
+      tabNavigationController.setHydrationReady(true, nav.asNavigate, false);
+
+      tabNavigationController.synchronizeInitialLocation();
+
+      if (web) {
+        expect(nav.calls).toMatchObject([
+          {
+            to: "/task/$epicId/$tabId",
+            replace: true,
+            params: { epicId: "epic-a", tabId: a.tabId },
+          },
+        ]);
+      } else {
+        expect(nav.calls).toEqual([]);
+      }
+    },
+  );
 
   it("external route to a different restored ref focuses that ref", () => {
     const a = openEpic("epic-a", "A");
@@ -2033,13 +2064,9 @@ describe("activateTabIntent / navigateToTabIntent seam", () => {
 // A new desktop window opened via `deps.bridge.requestNew(tab.route)` for
 // a History/Settings tab boots with a truly EMPTY layout (`resetStores()`
 // below matches that exactly) and an initial router location equal to the
-// source tab's route. That is architecturally identical to any other cold
-// external navigation this controller already resolves -
-// `resolveExternalSystem` (reached through the same `observeLocation`
-// classification `TabNavigationRouteBridge` uses at boot) materializes
-// the system tab and focuses it. These tests prove that path exists and
-// stays wired for history/settings specifically - "copy" new-window
-// semantics need no new production code, only this coverage.
+// source tab's route. The route bridge passes it to observeLocation.
+// resolveExternalSystem shows a modal where applicable. Here it opens
+// and focuses the requested tab.
 describe("T10 Area 3: external boot into a system-tab route (new-window copy)", () => {
   beforeEach(async () => {
     resetStores();
@@ -2068,7 +2095,6 @@ describe("T10 Area 3: external boot into a system-tab route (new-window copy)", 
 
     expect(useTabsStore.getState().systemTabs.history).not.toBeNull();
     expect(focusedRefKey()).toBe("history:history");
-    // No draft/epic source store was touched by this boot resolution.
     expect(useLandingDraftStore.getState().drafts).toEqual([]);
     expect(useEpicCanvasStore.getState().openTabOrder).toEqual([]);
   });

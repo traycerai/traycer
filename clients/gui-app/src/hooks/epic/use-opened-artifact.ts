@@ -84,7 +84,6 @@ export function useArtifactRenameRefused(
   );
 }
 
-/** What the index says of the artifact an editor is open on. */
 function useOpeningRow(
   session: ArtifactIndexSession | null,
   nodeId: string,

@@ -32,7 +32,7 @@ import {
   PaneFocusProbeContext,
   PaneSurfaceActivityContext,
 } from "@/components/epic-tabs/pane-visibility-context";
-import { setMobileApp } from "@/lib/mobile-app";
+import { setMobileApp, setWebApp } from "@/lib/mobile-app";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { interviewDraftKey } from "@/lib/persist";
 import {
@@ -657,17 +657,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
     ).toBeTruthy();
   });
 
-  // The unanswerable pair: no options AND no free text. The schema tolerates it
-  // deliberately (rejecting would drop the whole content block, not one bad
-  // question), and `content-blocks.ts` promises the renderer leaves Skip as the
-  // only exit. Before this gate the card rendered no input and still offered an
-  // ENABLED Submit, which sent `values: []` down a channel that requires a
-  // listed option - the card contradicting its own contract.
-  //
-  // FALSIFICATION: drop `!hasUnanswerableQuestion` from `canSubmit` and the
-  // button arm reddens; drop the `hasUnanswerableQuestion` guard from
-  // `submitDrafts` and the Enter arm reddens. They are separate paths -
-  // `proceed()` checks `isBusy` alone - so one gate does not cover both.
+  // Rejecting an unanswerable question would drop the entire block. Leave
+  // Skip as the only exit. The keyboard bypasses the disabled button, so
+  // canSubmit and submitDrafts must each guard this case.
   it("refuses Submit for a question with no answer channel, by button and by Enter", () => {
     const onSubmit = vi.fn(() => "action-1");
     renderCardFor({
@@ -684,10 +676,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     });
     expect(submit.disabled).toBe(true);
 
-    // The keyboard path is the one that does NOT consult the button's disabled
-    // state: `proceed()` checks `isBusy` alone, so it reaches `submitDrafts`
-    // whatever the button looks like. Cmd+Enter on the card is how this suite
-    // drives it.
     fireEvent.click(submit);
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
     expect(onSubmit).not.toHaveBeenCalled();
@@ -719,8 +707,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.click(submit);
     expect(onSubmit).toHaveBeenCalledTimes(1);
 
-    // The keyboard path reaches the same place, so the control covers both
-    // gates the arm above ablates.
     onSubmit.mockClear();
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
     expect(onSubmit).toHaveBeenCalledTimes(1);
@@ -812,7 +798,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       ]?.["interview-1"],
     ).toBeDefined();
 
-    // Simulate in-flight/accepted action: parent drives isBusy true.
     view.rerender(
       <TooltipProvider>
         {cardElement({
@@ -928,10 +913,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
     }
   });
 
-  // A free-text question renders its field the moment the card mounts. Taking
-  // focus there is a gift on desktop and an ambush on a phone, where it raises
-  // the software keyboard over the question the user has not read yet: a phone
-  // keyboard must be summoned by a tap.
+  // On the mobile app, wait for a tap before starting text entry so
+  // the software keyboard does not cover the unread question.
   it("focuses a free-text answer field on mount off the mobile app", () => {
     vi.useFakeTimers();
     try {
@@ -960,6 +943,49 @@ describe("PendingInterviewCard keyboard navigation", () => {
     }
   });
 
+  it.each([
+    { web: true, takesFocus: false },
+    { web: false, takesFocus: true },
+  ])(
+    "with a finger, leaves the answer field to a tap on the website only (web: $web)",
+    ({ web, takesFocus }) => {
+      const real = window.matchMedia.bind(window);
+      vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+        Object.defineProperty(real(query), "matches", {
+          configurable: true,
+          value: query === "(pointer: coarse)",
+        }),
+      );
+      setWebApp(web);
+      vi.useFakeTimers();
+      try {
+        render(
+          <TooltipProvider>
+            {cardElement({
+              chatId: "chat-1",
+              blockId: "interview-1",
+              questions: [singleSelect("free", "Describe it", [])],
+              isBusy: false,
+              onSubmit: vi.fn(),
+              onSkip: null,
+            })}
+          </TooltipProvider>,
+        );
+        act(() => {
+          vi.runAllTimers();
+        });
+
+        expect(
+          document.activeElement === screen.getByLabelText("Interview answer"),
+        ).toBe(takesFocus);
+      } finally {
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+        setWebApp(false);
+      }
+    },
+  );
+
   it("leaves a free-text answer field unfocused on the mobile app", () => {
     vi.useFakeTimers();
     try {
@@ -983,7 +1009,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       const field =
         screen.getByLabelText<HTMLTextAreaElement>("Interview answer");
       expect(document.activeElement).not.toBe(field);
-      // Tapping it is still the ordinary way in.
       act(() => {
         field.focus();
       });
@@ -1085,12 +1110,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
       () => null,
     );
 
-    // Falsification: render `OtherRow` unconditionally again and this finds
-    // the button - a field the user can type into whose text the ACP
-    // permission answer has no room to carry, so it is dropped in silence.
+    // ACP permission answers cannot carry free text.
     expect(screen.queryByRole("button", { name: "Something else" })).toBeNull();
-    // The listed options are still offered: withdrawing free text must not
-    // withdraw the answer channel that DOES work.
     expect(screen.getByRole("button", { name: "1. Alpha" })).not.toBeNull();
     expect(screen.getByRole("button", { name: "2. Beta" })).not.toBeNull();
   });
@@ -1159,17 +1180,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
         screen.getByRole("button", { name: "1. Alpha", pressed: true }),
       ).toBeTruthy();
 
-      // `options.length + 1` is the typed-answer row's digit, and it is not
-      // rendered. Ungated, this reached `toggleOther()`, which in single-select
-      // does `selected: new Set()` - clearing the visible choice AND setting
-      // `otherSelected` behind a row that does not exist.
-      //
-      // FALSIFICATION takes BOTH gates, because they are deliberately
-      // redundant: remove `&& questionAllowsCustomAnswer(question)` from
-      // `selectByDigit` AND the `questionAllowsCustomAnswer` early return in
-      // `toggleOther`. Then Alpha comes back unpressed and the submitted
-      // values are empty. Dropping either one alone leaves the other holding
-      // the line and this stays green - measured, not assumed.
+      // The digit after the last option selects Other. Both selectByDigit
+      // and toggleOther guard it. Losing both would clear Alpha and select
+      // an invisible row.
       fireEvent.keyDown(card(), { key: "3" });
       expect(
         screen.getByRole("button", { name: "1. Alpha", pressed: true }),
@@ -1229,10 +1242,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     // The draft is per block in localStorage and outlives the
     // `interview.requested` that raised the question, so a re-raise carrying
     // `allowsCustomAnswer: false` inherits whatever the user had typed.
-    //
-    // FALSIFICATION: restore `otherSelected: stored.otherSelected` in
-    // `draftFromStoredAnswer` and this reddens - the values carry the text
-    // through a channel that cannot deliver it.
     const onSubmit = vi.fn();
     useInterviewDraftStore
       .getState()
@@ -1285,10 +1294,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       // renders none, so yielding would leave focus nowhere and the card's own
       // key handler - which owns Escape/Skip and the pager - would never see a
       // keystroke until the user clicked.
-      //
-      // FALSIFICATION: drop `&& questionAllowsCustomAnswer(question)` from
-      // `freeTextQuestion` and this reddens while the CONTROL below stays
-      // green.
       expect(document.activeElement).toBe(screen.getByTestId("interview-card"));
     } finally {
       vi.useRealTimers();
@@ -1593,22 +1598,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
   });
 
   it("does not answer with a DIFFERENT option when the options are reordered before the timer fires", () => {
-    // The sibling defect of the arm below, and the one that made holding only
-    // `submitDrafts` in a ref insufficient. `readCanonicalState` maps the
-    // stored row onto option INDICES for the questions IT was given, so a
-    // stale reader and a current submitter disagree about what index 0 means:
-    // pick `Alpha` from `[Alpha, Beta]`, receive `[Beta, Alpha]` during the
-    // highlight window, and the answer sent is `Beta` - a choice the user
-    // never made, from a card that showed them making another one.
-    //
-    // With both read from the current render, restoration repairs the index by
-    // LABEL (`draftFromStoredAnswer`), so the canonical answer is Alpha at its
-    // new index - which no longer matches the option this timer was armed on,
-    // and the supersession guard correctly declines to auto-advance. The user
-    // keeps their visible choice and submits it themselves.
-    //
-    // FALSIFICATION: read `readCanonicalState` from the arming closure instead
-    // of the ref and this reddens with `values: ["Beta"]`.
+    // A stale reader maps Alpha to index 0, which a current submitter reads
+    // as Beta. Both must use the latest render so restoration by label moves
+    // Alpha to its new index and invalidates the pending auto-advance.
     vi.useFakeTimers();
     try {
       const onSubmit = vi.fn(() => "action-1");
@@ -1668,16 +1660,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
   });
 
   it("advances instead of submitting when a later question arrives before the timer fires", () => {
-    // `isLast` is a claim about the question COUNT, and a repeated
-    // `interview.requested` can change it. Armed as the last page of a
-    // one-question interview and fired after a second arrived, the captured
-    // `isLast` submits without ever showing the user the new question - and
-    // `answersFromDrafts` maps the CURRENT list, so what it sends is the
-    // second question answered with nothing.
-    //
-    // FALSIFICATION: use the arming render's `isLast` instead of re-deriving
-    // from the ref's `total` and this reddens - `onSubmit` fires and the card
-    // never reaches the second question.
+    // Recompute isLast when the timer fires. A repeated interview.requested
+    // can append a question that a stale timer would submit unanswered.
     vi.useFakeTimers();
     try {
       const onSubmit = vi.fn(() => "action-1");
@@ -1721,19 +1705,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
   });
 
   it("does not submit when the free-text channel is withdrawn before the timer fires", () => {
-    // The questions-side sibling of the busy-flip arm above, and the reason
-    // `latestIsBusyRef` alone was not enough: the timer's `submitDrafts` also
-    // captured its render's QUESTIONS, through `hasUnanswerableQuestion`.
-    //
-    // A repeated `interview.requested` for this block rewrites questions IN
-    // PLACE - the card is keyed by chat and block, so it re-renders rather than
-    // remounting - and here it withdraws free text from a question that has no
-    // options. That pair is unanswerable, the live render disables Submit, and
-    // the already-armed timer must not push the answer through behind it.
-    //
-    // FALSIFICATION: call the captured `submitDrafts` instead of the ref's and
-    // this reddens; the busy-flip arm above stays green either way, which is
-    // why it needed its own arm.
+    // A repeated request for the same block can change questions in place.
+    // Even if busy never changes, the timer needs the current submitDrafts
+    // to catch a question that lost its only answer channel.
     vi.useFakeTimers();
     try {
       const onSubmit = vi.fn(() => "action-1");
@@ -1752,7 +1726,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         </TooltipProvider>,
       );
 
-      // Land on the last page and arm the advance timer with a real choice.
       fireEvent.click(screen.getByRole("button", { name: "Next" }));
       fireEvent.click(screen.getByRole("button", { name: "1. Alpha" }));
 
@@ -1773,9 +1746,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       });
 
       expect(onSubmit).not.toHaveBeenCalled();
-      // And the card agrees with the timer: the same guard drives the button,
-      // so a green assertion above cannot be the card having submitted and
-      // moved on.
       expect(
         screen.getByRole<HTMLButtonElement>("button", { name: "Submit" })
           .disabled,
@@ -1828,8 +1798,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         vi.advanceTimersByTime(ADVANCE_MS);
       });
 
-      // The stale timer must not submit or drag both views back to the last
-      // page B just left.
       expect(onSubmit).not.toHaveBeenCalled();
       expect(cardA.getByText("First question?")).toBeTruthy();
       expect(cardB.getByText("First question?")).toBeTruthy();
@@ -1907,8 +1875,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
         vi.advanceTimersByTime(ADVANCE_MS);
       });
 
-      // The stale timer must not replay its +1 advance and rewind the views
-      // from the page B reached.
       expect(onSubmit).not.toHaveBeenCalled();
       expect(cardA.getByText("Third question?")).toBeTruthy();
       expect(cardB.getByText("Third question?")).toBeTruthy();
@@ -2036,7 +2002,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
     renderCard(questions, vi.fn(), null);
 
-    // Other wins: the option must not also read as selected.
     expect(
       screen.getByRole<HTMLTextAreaElement>("textbox", {
         name: "Type your answer",
@@ -2109,7 +2074,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       );
 
       fireEvent.keyDown(card(), { key: "1" });
-      // Correct the mis-press before the auto-advance fires.
       fireEvent.keyDown(card(), { key: "2" });
       act(() => {
         vi.advanceTimersByTime(ADVANCE_MS);
@@ -2135,8 +2099,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       null,
     );
 
-    // Cmd+Enter on a non-last question advances; on the last it submits the
-    // whole interview, leaving the skipped questions empty.
     fireEvent.keyDown(card(), { key: "Enter", metaKey: true });
     expect(screen.getByText("Second question?")).toBeTruthy();
     expect(onSubmit).not.toHaveBeenCalled();
@@ -2168,7 +2130,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     fireEvent.keyDown(skipButton, { key: "Enter" });
 
     expect(onSubmit).not.toHaveBeenCalled();
-    // Still on the first question - the card-level Enter handler deferred.
     expect(screen.getByText("First question?")).toBeTruthy();
   });
 
@@ -2187,7 +2148,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     expect(
       screen.getByRole("button", { name: "3. Gamma", pressed: true }),
     ).toBeTruthy();
-    // Still on the same question - no auto-advance for multi-select.
     expect(screen.getByText("Pick some")).toBeTruthy();
 
     fireEvent.keyDown(card(), { key: "1" });
@@ -2203,7 +2163,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
       null,
     );
 
-    // Unselected: a pickable typed-answer row, no textarea yet.
     expect(screen.getByRole("button", { name: "Something else" })).toBeTruthy();
     expect(
       screen.queryByRole("textbox", { name: "Type your answer" }),
@@ -2211,7 +2170,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
 
     fireEvent.keyDown(card(), { key: "3" });
 
-    // Selected: the row is replaced in place by the multi-line text field.
     expect(screen.queryByRole("button", { name: "Something else" })).toBeNull();
     const textarea = screen.getByRole("textbox", { name: "Type your answer" });
     expect(textarea.tagName).toBe("TEXTAREA");
@@ -2575,11 +2533,9 @@ describe("PendingInterviewCard keyboard navigation", () => {
       null,
     );
 
-    // ArrowRight advances without answering...
     fireEvent.keyDown(card(), { key: "ArrowRight" });
     expect(screen.getByText("Second question?")).toBeTruthy();
 
-    // ...and ArrowLeft goes back.
     fireEvent.keyDown(card(), { key: "ArrowLeft" });
     expect(screen.getByText("First question?")).toBeTruthy();
   });
@@ -2687,7 +2643,6 @@ describe("PendingInterviewCard keyboard navigation", () => {
     expect(document.activeElement).not.toBe(
       screen.getByTestId("interview-card"),
     );
-    // A surface that becomes focused elsewhere must not be handed this card.
     expect(focusRegisteredActiveComposer()).toBe(false);
   });
 
@@ -2836,9 +2791,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
     return screen.getByRole("button", { name: "Beta details" });
   }
 
-  // Drives the exact sequence Radix's own trigger sees from a finger, so the
-  // assertion fails against the pre-fix trigger and passes only because
-  // `onClick` now toggles the disclosure independently of the tooltip.
+  // Replay the finger gestures so the click must reveal details without
+  // relying on the tooltip's hover or focus handlers.
   function tapWithFinger(element: HTMLElement) {
     fireEvent.pointerMove(element, { pointerType: "touch" });
     fireEvent.pointerDown(element, { pointerType: "touch" });
@@ -2849,8 +2803,7 @@ describe("PendingInterviewCard keyboard navigation", () => {
   // Radix Tooltip is hover/focus-only by construction: the trigger's
   // `onPointerMove` returns early for `pointerType === "touch"`, and the
   // tap's own `pointerdown` sets the flag that suppresses the focus
-  // fallback. Before the fix the `?` had no `onClick`, so a finger could
-  // never reach these strings at all.
+  // fallback. A tap needs its own click handler.
   it("reveals an option's description on a touch tap and collapses it on the next", () => {
     const detailsButton = renderDetailsCard();
     expect(screen.queryByText(BETA_DESCRIPTION)).toBeNull();
@@ -2862,11 +2815,8 @@ describe("PendingInterviewCard keyboard navigation", () => {
     expect(screen.queryByText(BETA_DESCRIPTION)).toBeNull();
   });
 
-  // The `?` sits at `z-20` over the row's own `absolute inset-0` toggle
-  // button. Tapping it must disclose the details WITHOUT also selecting the
-  // option underneath - and the row's own label must still select normally,
-  // so the disclosure is additive rather than a replacement for the row's
-  // existing tap target.
+  // The details button overlays the row toggle. Keep their tap targets
+  // separate so disclosure cannot change the answer.
   it("does not select the option when tapping its details button, but does when tapping the row", () => {
     const detailsButton = renderDetailsCard();
 

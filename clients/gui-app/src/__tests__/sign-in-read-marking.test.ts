@@ -36,10 +36,6 @@ const EXEMPTIONS: ReadonlyMap<string, string> = new Map([
     "Each disabled door-state observer repeats its failed read after checking the live sign-in.",
   ],
   [
-    "hooks/teams/use-claimed-computer-notice.ts\nauthQueryKeys.claimedComputers(auth, userId, environmentId)",
-    "The notice is refreshed with the registered-host list and does not hold a failed answer.",
-  ],
-  [
     "hooks/auth/use-user-sessions-query.ts\nauthQueryKeys.userSessions(auth, userId)",
     "The 30-second poll owns repair; fetchUserSessions rotates the bearer itself and must not restart its query.",
   ],

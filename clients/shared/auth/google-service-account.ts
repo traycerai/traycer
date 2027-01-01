@@ -40,9 +40,8 @@ export interface GoogleTokenOptions {
 }
 
 /**
- * A cached provider: one acquisition at a time, reused until five minutes
- * before its expiry. A failed acquisition answers `null` and is not cached, so
- * the next call tries again.
+ * Shares one acquisition and reuses the token until five minutes before
+ * its cache expiry. Failures return `null` and pause retries for five seconds.
  */
 export function createCachedGoogleToken(
   options: GoogleTokenOptions,

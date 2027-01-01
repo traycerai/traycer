@@ -1,6 +1,11 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
-import { fixture, nextFrames } from "./support/fixtures.ts";
+import {
+  boxOf,
+  expectFixtureMessageButtonsPosition,
+  fixture,
+  nextFrames,
+} from "./support/fixtures.ts";
 
 declare global {
   interface Window {
@@ -20,7 +25,6 @@ declare global {
 const BOT_BUBBLE = "[data-courier-bubble]";
 const MASCOT = '[data-testid^="bot-mascot-"]';
 const AVATAR = '[data-testid="person-avatar"]';
-const AUTHOR = "[data-courier-author]";
 const STRIP = '[data-testid="courier-bubble-quote"]';
 /** The column a person's message stands in, whoever wrote it. */
 const PERSON_COLUMN = "[data-user-message-display]";
@@ -35,8 +39,11 @@ const LAYOUTS = [
   { name: "phone 390", width: 390, height: 1400, touch: true },
 ] as const;
 
-async function openFixture(page: Page, solo: boolean): Promise<void> {
-  await page.goto(`${fixture("courier-group-chat")}${solo ? "?solo=1" : ""}`);
+async function openFixture(
+  page: Page,
+  query: "" | "?solo=1" | "?messageButtons=beside",
+): Promise<void> {
+  await page.goto(`${fixture("courier-group-chat")}${query}`);
   await expect(page.getByText(LAST_ACTIONS)).toBeVisible();
   await expect(page.locator(STRIP)).toHaveCount(1);
   await nextFrames(page, 4);
@@ -50,7 +57,6 @@ async function lefts(page: Page, selector: string): Promise<number[]> {
     );
 }
 
-/** A bubble's buttons: its edges, not the line's, say which way they run. */
 /** A bot row of a group chat. */
 const BOT_COLUMN = '[data-courier-author="bot"]';
 const ACTIONS = '[data-testid="courier-bubble-actions"]';
@@ -89,7 +95,7 @@ for (const layout of LAYOUTS) {
     test("the bot's and the teammate's bubbles share one left edge, a face column in from the viewer's column", async ({
       page,
     }) => {
-      await openFixture(page, false);
+      await openFixture(page, "");
 
       const columnLeft = (
         await lefts(
@@ -115,88 +121,105 @@ for (const layout of LAYOUTS) {
     test("draws the mascot once per bot run, an avatar for each teammate run, and the quote names the teammate", async ({
       page,
     }) => {
-      await openFixture(page, false);
+      await openFixture(page, "");
 
       await expect(page.locator(MASCOT)).toHaveCount(4);
       await expect(page.locator(AVATAR)).toHaveCount(2);
       await expect(page.locator(STRIP)).toContainText("Dana Okafor");
     });
 
-    test("offers Edit on the viewer's message but not the teammate's", async ({
-      page,
-    }) => {
-      if (!layout.touch) {
-        await page.setViewportSize({ width: 1440, height: layout.height });
-      }
-      await openFixture(page, false);
+    for (const position of layout.touch ? ["touch"] : ["above", "beside"]) {
+      test(`offers Edit on the viewer's message but not the teammate's (${position})`, async ({
+        page,
+      }) => {
+        if (position === "beside") {
+          await page.setViewportSize({ width: 1440, height: layout.height });
+          await openFixture(page, "?messageButtons=beside");
+          await expectFixtureMessageButtonsPosition(page, "beside");
+        } else await openFixture(page, "");
 
-      const teammate = page.locator(
-        `${SCROLLER} [data-message-id="message-7"]`,
-      );
-      const viewer = page.locator(`${SCROLLER} [data-message-id="message-8"]`);
-      await openActions(teammate, layout.touch);
-      const teammateActions = actionsOf(teammate, layout.touch);
-      const actionRole = layout.touch ? "menuitem" : "button";
-      if (layout.touch) {
-        const boxes = await Promise.all([
-          teammate.locator(PERSON_BUBBLE).boundingBox(),
-          teammateActions.boundingBox(),
-        ]);
-        const bubbleBox = boxes[0];
-        const menuBox = boxes[1];
-        if (bubbleBox === null || menuBox === null)
-          throw new Error("expected teammate bubble and menu boxes");
-        expect(Math.abs(menuBox.x - bubbleBox.x)).toBeLessThanOrEqual(2);
-      }
-      for (const name of [
-        "Reply",
-        "Create thread",
-        "Message details",
-        "Copy text",
-      ]) {
+        const teammate = page.locator(
+          `${SCROLLER} [data-message-id="message-7"]`,
+        );
+        const viewer = page.locator(
+          `${SCROLLER} [data-message-id="message-8"]`,
+        );
+        await openActions(teammate, layout.touch);
+        const teammateActions = actionsOf(teammate, layout.touch);
+        const actionRole = layout.touch ? "menuitem" : "button";
+        if (layout.touch) {
+          const boxes = await Promise.all([
+            teammate.locator(PERSON_BUBBLE).boundingBox(),
+            teammateActions.boundingBox(),
+          ]);
+          const bubbleBox = boxes[0];
+          const menuBox = boxes[1];
+          if (bubbleBox === null || menuBox === null)
+            throw new Error("expected teammate bubble and menu boxes");
+          expect(Math.abs(menuBox.x - bubbleBox.x)).toBeLessThanOrEqual(2);
+        }
+        for (const name of [
+          "Reply",
+          "Create thread",
+          "Message details",
+          "Copy text",
+        ]) {
+          await expect(
+            teammateActions.getByRole(actionRole, { name }),
+          ).toBeVisible();
+        }
         await expect(
-          teammateActions.getByRole(actionRole, { name }),
+          teammateActions.getByRole(actionRole, { name: "Edit" }),
+        ).toHaveCount(0);
+        await openActions(viewer, layout.touch);
+        const viewerActions = actionsOf(viewer, layout.touch);
+        if (position === "beside") {
+          const line = viewer.getByTestId("courier-bubble-line");
+          await expect(line).toHaveCSS("opacity", "1");
+          const bubble = await boxOf(viewer.locator(PERSON_BUBBLE));
+          expect((await boxOf(line)).x - bubble.x - bubble.width).toBeCloseTo(
+            6,
+            0,
+          );
+        }
+        if (layout.touch) {
+          const boxes = await Promise.all([
+            viewer.locator(PERSON_BUBBLE).boundingBox(),
+            viewerActions.boundingBox(),
+          ]);
+          const bubbleBox = boxes[0];
+          const menuBox = boxes[1];
+          if (bubbleBox === null || menuBox === null)
+            throw new Error("expected viewer bubble and menu boxes");
+          expect(
+            Math.abs(
+              menuBox.x + menuBox.width - (bubbleBox.x + bubbleBox.width),
+            ),
+          ).toBeLessThanOrEqual(2);
+        }
+        await expect(
+          viewerActions.getByRole(actionRole, { name: "Edit" }),
         ).toBeVisible();
-      }
-      await expect(
-        teammateActions.getByRole(actionRole, { name: "Edit" }),
-      ).toHaveCount(0);
-      await openActions(viewer, layout.touch);
-      const viewerActions = actionsOf(viewer, layout.touch);
-      if (layout.touch) {
-        const boxes = await Promise.all([
-          viewer.locator(PERSON_BUBBLE).boundingBox(),
-          viewerActions.boundingBox(),
-        ]);
-        const bubbleBox = boxes[0];
-        const menuBox = boxes[1];
-        if (bubbleBox === null || menuBox === null)
-          throw new Error("expected viewer bubble and menu boxes");
-        expect(
-          Math.abs(menuBox.x + menuBox.width - (bubbleBox.x + bubbleBox.width)),
-        ).toBeLessThanOrEqual(2);
-      }
-      await expect(
-        viewerActions.getByRole(actionRole, { name: "Edit" }),
-      ).toBeVisible();
 
-      // The viewer's earlier message has the teammate's below it.
-      const earlier = page.locator(`${SCROLLER} [data-message-id="message-5"]`);
-      await openActions(earlier, layout.touch);
-      await expect(
-        actionsOf(earlier, layout.touch).getByRole(actionRole, {
-          name: "Reply",
-        }),
-      ).toBeVisible();
-      await expect(
-        actionsOf(earlier, layout.touch).getByRole(actionRole, {
-          name: "Edit",
-        }),
-      ).toHaveCount(0);
-    });
-
+        // The viewer's earlier message has the teammate's below it.
+        const earlier = page.locator(
+          `${SCROLLER} [data-message-id="message-5"]`,
+        );
+        await openActions(earlier, layout.touch);
+        await expect(
+          actionsOf(earlier, layout.touch).getByRole(actionRole, {
+            name: "Reply",
+          }),
+        ).toBeVisible();
+        await expect(
+          actionsOf(earlier, layout.touch).getByRole(actionRole, {
+            name: "Edit",
+          }),
+        ).toHaveCount(0);
+      });
+    }
     test("fits the width", async ({ page }) => {
-      await openFixture(page, false);
+      await openFixture(page, "");
 
       const overflow = await page
         .locator('[data-testid="chat-messages-scroll"]')
@@ -204,13 +227,15 @@ for (const layout of LAYOUTS) {
       expect(overflow).toBeLessThanOrEqual(0);
     });
 
-    test("a chat only the viewer writes in draws no faces, and the quote says You", async ({
+    test("a team's chat only the viewer has written in draws the bot's mascot and no other face, and the quote says You", async ({
       page,
     }) => {
-      await openFixture(page, true);
+      await openFixture(page, "?solo=1");
 
-      await expect(page.locator(AUTHOR)).toHaveCount(0);
-      await expect(page.locator(MASCOT)).toHaveCount(0);
+      await expect(page.locator(MASCOT).first()).toBeVisible();
+      await expect(page.locator('[data-courier-author="person"]')).toHaveCount(
+        0,
+      );
       await expect(page.locator(AVATAR)).toHaveCount(0);
       await expect(page.locator(STRIP)).toContainText("You");
       await expect(page.locator(STRIP)).not.toContainText("Dana Okafor");
@@ -224,7 +249,7 @@ test.describe("desktop author clearance", () => {
   test("the Ship it pill clears the teammate's author name", async ({
     page,
   }) => {
-    await openFixture(page, false);
+    await openFixture(page, "");
     const row = page.locator(`${SCROLLER} [data-message-id="message-7"]`);
     const bubble = row.locator(PERSON_BUBBLE);
     const pill = row.locator('[data-testid="courier-bubble-line"]');
@@ -305,15 +330,13 @@ for (const layout of LAYOUTS) {
       );
       expect(id).not.toBe("");
       if (who === "teammate") {
-        // The bot's rows now sit beside the face column: the appended row
-        // itself is below what is drawn, so it is not what shows the change.
         await expect(page.locator(BOT_COLUMN).first()).toBeAttached();
       }
       await nextFrames(page, 60);
       return (await paragraphTop(page, "Paragraph 12")) - before;
     }
 
-    test("keeps the paragraph being read in place when a teammate's first message makes the chat a group chat", async ({
+    test("keeps the paragraph being read in place when a teammate's message comes as the chat turns out to be a team's", async ({
       page,
     }) => {
       expect(
@@ -422,7 +445,7 @@ for (const layout of WRAP_LAYOUTS) {
         );
     }
 
-    test("keeps the paragraph at the reading line in place when a teammate's first message re-wraps the bot's text", async ({
+    test("keeps the paragraph at the reading line in place when the chat turns out to be a team's and re-wraps the bot's text", async ({
       page,
     }) => {
       await readFromMiddle(page);
@@ -436,7 +459,7 @@ for (const layout of WRAP_LAYOUTS) {
       await nextFrames(page, 60);
 
       // On a phone the text re-wraps in the narrower column. With a mouse the
-      // bubble's width is the column less the room for its actions, and the
+      // bubble ends 3rem before the edge of its column, and the
       // face column's 32px moves no paragraph this far down the message over a
       // line, so the height may stay: the reading line must hold either way.
       const heightAfter = await longMessageHeight(page);
@@ -501,7 +524,6 @@ for (const layout of WRAP_LAYOUTS) {
     }) => {
       await openWrapped(page);
 
-      await expect(page.locator(AUTHOR)).toHaveCount(0);
       const botRow = page.locator(LONG_ROW);
       const column = await botRow
         .locator("[data-courier-bubble-group]")

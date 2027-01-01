@@ -21,7 +21,7 @@ import {
   useIsUnwrittenBot,
 } from "@/components/courier/use-courier-chat";
 import { useMotionEnabled } from "@/lib/animation/use-motion-enabled";
-import { useArrangementValue } from "@/lib/layout-overrides";
+import { useArrangementValue, useRegionValues } from "@/lib/layout-overrides";
 import { cn } from "@/lib/utils";
 import {
   setCourierDetailedView,
@@ -52,7 +52,7 @@ const FLOATING_EYE_EDGE_PX = 4;
 
 /**
  * The eye's lower edge from the top of the conversation, set on the pane: the
- * actions of a tall message hold just below it (`courier-bubble-actions.tsx`).
+ * actions of a tall message hold just below it (`courier-side-capsule.ts`).
  */
 const EYE_BOTTOM = "--courier-eye-bottom";
 
@@ -111,6 +111,7 @@ export function CourierFloatingEye(props: {
   const findOpen = useTileFindBarOpen();
   // A move of the minimap to the other side moves its rail with no resize.
   const minimapSide = useArrangementValue("minimapSide");
+  const beside = useRegionValues("messageButtons").position === "beside";
   const [spot, setSpot] = useState<FloatingEyeSpot>({
     top: FLOATING_EYE_GAP_PX,
     right: FLOATING_EYE_EDGE_PX,
@@ -130,7 +131,8 @@ export function CourierFloatingEye(props: {
           railOnRight: minimapSide === "right",
         });
         setSpot(next);
-        pane.style.setProperty(EYE_BOTTOM, `${next.bottomInConversation}px`);
+        if (beside)
+          pane.style.setProperty(EYE_BOTTOM, `${next.bottomInConversation}px`);
       };
       reposition();
       let frame = 0;
@@ -178,10 +180,10 @@ export function CourierFloatingEye(props: {
         cancelAnimationFrame(frame);
         observer.disconnect();
         drawn.disconnect();
-        pane.style.removeProperty(EYE_BOTTOM);
+        if (beside) pane.style.removeProperty(EYE_BOTTOM);
       };
     },
-    [findOpen, dock, minimapSide],
+    [findOpen, dock, minimapSide, beside],
   );
   if (scope === null || props.hidden || !shown) return null;
   return (

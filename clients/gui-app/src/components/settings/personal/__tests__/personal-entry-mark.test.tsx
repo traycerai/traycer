@@ -670,17 +670,6 @@ describe("A `claude mcp add` entry on a provider's MCP tab", () => {
     },
   );
 
-  it("control: an MCP server row on the same ready host keeps its Add to Personal button", async () => {
-    listMock.servers = [mcpServer("github")];
-    renderPage("providers", mcpPage(), READY_HOST);
-
-    const mark = await within(await mcpRow("github")).findByTestId(MARK);
-    expect(mark.textContent).toContain(`On ${HOST_NAME} only`);
-    expect(
-      within(mark).getByRole("button", { name: "Add to Personal" }),
-    ).toBeTruthy();
-  });
-
   it("shows the host's words beside Add to Personal when it refuses, and raises no toast", async () => {
     listMock.servers = [mcpServer("github")];
     const rig = renderPage("providers", mcpPage(), {

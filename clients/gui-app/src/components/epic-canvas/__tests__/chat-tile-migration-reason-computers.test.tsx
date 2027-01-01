@@ -29,10 +29,13 @@ import {
   emitHostVerdict,
   waitForOpenConversation,
 } from "./chat-tile-migration-reason-harness";
+import { drawQueueAsRows } from "./queue-rows-test-support";
 
 // Host access-verdict transitions on the chat's stream: team/unchecked -> agent,
 // and an older host stream (< 1.63) refusing writes + teardown commits until it
 // reconnects on 1.63 with an `allowed` verdict.
+
+beforeEach(drawQueueAsRows);
 
 beforeEach(() => {
   resetNegotiatedManifests();

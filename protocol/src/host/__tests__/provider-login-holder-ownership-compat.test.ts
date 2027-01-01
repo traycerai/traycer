@@ -11,9 +11,6 @@ import {
 } from "@traycer/protocol/host/registry";
 
 /**
- * Compatibility coverage for the two new minors
- * (epics/368a3163-5475-4713-ad06-634f47cc913a/artifacts/v1-4-1-cherry-pick-list/login-cancel-ownership):
- *
  *   - `providers.startLogin@1.4` adds `holderId: string | null`
  *   - `providers.cancelLogin@1.2` adds `holderId: string | null`
  *
@@ -69,8 +66,6 @@ describe("providers.startLogin@1.4 — holderId compatibility", () => {
       createProfile: null,
       holderId: null,
     });
-    // The upgraded shape must itself satisfy the live v1.4 request schema -
-    // not merely resemble it.
     expect(() =>
       providersStartLoginRequestSchemaV14.parse(upgraded),
     ).not.toThrow();
@@ -111,8 +106,6 @@ describe("providers.cancelLogin@1.2 — holderId compatibility", () => {
   });
 
   it("upgrading a v1.1-shaped request from an older peer fills holderId with null, ending the scope's child exactly as released", () => {
-    // What a v1.1 client actually sends - no `holderId` key - decoded
-    // through the frozen v1.1 request shape.
     const oldRequest = providersCancelLoginRequestSchemaV11.parse({
       providerId: "codex",
       profileId: "profile-1",

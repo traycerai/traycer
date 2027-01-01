@@ -131,21 +131,21 @@ function wheelBlocksNavigation(event: WheelEvent): boolean {
   );
 }
 
-function flicked(sequence: NavigationSequence): boolean {
+function flicked(sequence: NavigationSequence, liftedAt: number): boolean {
   if (sequence.travel < DESKTOP_HISTORY_GESTURE.flickMinPx) return false;
-  const last = sequence.recent.at(-1);
-  if (last === undefined) return false;
-  const windowStart = last.at - DESKTOP_HISTORY_GESTURE.flickWindowMs / 1000;
+  const windowStart = liftedAt - DESKTOP_HISTORY_GESTURE.flickWindowMs / 1000;
   let inward = 0;
-  let first = last.at;
+  let first = liftedAt;
+  let samples = 0;
   for (const sample of sequence.recent) {
     if (sample.at < windowStart) continue;
+    samples += 1;
     inward += sample.inward;
     first = Math.min(first, sample.at);
   }
-  const elapsedMs = (last.at - first) * 1000;
+  const elapsedMs = (liftedAt - first) * 1000;
   // One tick has no velocity.
-  if (elapsedMs < 8) return false;
+  if (samples < 2 || elapsedMs < 8) return false;
   return inward / elapsedMs >= DESKTOP_HISTORY_GESTURE.flickPxPerMs;
 }
 
@@ -307,13 +307,13 @@ export function installDesktopHistoryGesture(
     }
   };
   // The fingers left the trackpad: the one moment the pull is decided.
-  const lift = (mayCommit: boolean): void => {
+  const lift = (mayCommit: boolean, liftedAt: number): void => {
     if (sequence === null || sequence.stage === "draining") return;
     if (sequence.stage === "navigation") {
       settle(
         mayCommit &&
           (sequence.travel >= DESKTOP_HISTORY_GESTURE.commitPx ||
-            flicked(sequence)) &&
+            flicked(sequence, liftedAt)) &&
           !desktopHistoryLayerBlocksNavigation() &&
           sequence.origin === options.currentEntry() &&
           sequence.destination === options.destination(sequence.direction),
@@ -335,10 +335,10 @@ export function installDesktopHistoryGesture(
         advance(event);
         return;
       case "ended":
-        lift(true);
+        lift(true, event.timestamp);
         return;
       case "cancelled":
-        lift(false);
+        lift(false, event.timestamp);
         return;
       case "momentum-began":
         // The drain now ends with the momentum, not with silence.

@@ -1,12 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const boot = vi.hoisted(() => ({
-  native: false,
-  platform: "web",
   request: vi.fn(),
   onRender: null as (() => void) | null,
   hostOptions: [] as unknown[],
   setSharingEnvironment: vi.fn(),
+  setStagingBuild: vi.fn(),
 }));
 const sentrySdk = vi.hoisted(() => {
   const workerIntegration = { name: "WebWorker" };
@@ -31,8 +30,8 @@ vi.mock("@capacitor/app", () => ({ App: {} }));
 vi.mock("@capacitor/core", () => ({
   registerPlugin: () => ({}),
   Capacitor: {
-    isNativePlatform: () => boot.native,
-    getPlatform: () => boot.platform,
+    isNativePlatform: () => true,
+    getPlatform: () => "ios",
     isPluginAvailable: () => false,
   },
   CapacitorHttp: { request: boot.request },
@@ -73,7 +72,6 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
   vi.doMock("@traycer-clients/gui-app", () => ({
     APP_FONT_WAIT_LIMIT_MS: 0,
     waitForAppFonts: () => Promise.resolve(),
-    DESKTOP_RETENTION_PROFILE: {},
     MOBILE_RETENTION_PROFILE: {},
     TraycerApp: () => null,
     hostRpcRegistry: {},
@@ -84,6 +82,7 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
     setMobileAppPlatform: vi.fn(),
     setNativeCompositionEnd: vi.fn(),
     setPhoneLayoutOnly: vi.fn(),
+    setPhoneStagingBuild: boot.setStagingBuild,
     setRetentionProfile: vi.fn(),
   }));
   return lineage;
@@ -92,7 +91,6 @@ async function mockGuiAppWithRealWindowLineage(): Promise<{
 vi.mock("@traycer-clients/gui-app", () => ({
   APP_FONT_WAIT_LIMIT_MS: 0,
   waitForAppFonts: () => Promise.resolve(),
-  DESKTOP_RETENTION_PROFILE: {},
   MOBILE_RETENTION_PROFILE: {},
   TraycerApp: () => null,
   hostRpcRegistry: {},
@@ -102,6 +100,7 @@ vi.mock("@traycer-clients/gui-app", () => ({
   setMobileAppPlatform: vi.fn(),
   setNativeCompositionEnd: vi.fn(),
   setPhoneLayoutOnly: vi.fn(),
+  setPhoneStagingBuild: vi.fn(),
   setRetentionProfile: vi.fn(),
 }));
 vi.mock("@traycer-clients/shared/host-client/remote-fetcher", () => ({
@@ -114,7 +113,7 @@ vi.mock("@traycer-clients/shared/auth/push-token-fetcher", () => ({
 vi.mock("../src/web/native-keyboard-bridge", () => ({
   startNativeKeyboardBridge: vi.fn(),
 }));
-vi.mock("../src/web/dev-host-discovery", () => ({
+vi.mock("@traycer-clients/shared/host-client/dev-host-discovery", () => ({
   buildDevHostDiscovery: vi.fn(),
   buildDevHostFetcher: vi.fn(),
   createDevHostRegistryMemory: () => ({}),
@@ -178,22 +177,22 @@ vi.mock("../src/window-background", () => ({
   startWindowBackgroundSync: vi.fn(),
 }));
 vi.mock("../src/push-registration", () => ({
-  MobilePushRegistration: class {},
-  pushRegistrationTarget: () => null,
+  MobilePushRegistration: class {
+    start(): void {}
+  },
+  pushRegistrationTarget: () => ({ platform: "ios", environment: "sandbox" }),
 }));
-vi.mock("../src/web/index.css", () => ({}));
 vi.mock("../src/web/index.native.css", () => ({}));
 
 afterEach(() => {
   vi.resetModules();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  boot.native = false;
-  boot.platform = "web";
   boot.onRender = null;
   boot.request.mockReset();
   boot.hostOptions = [];
   boot.setSharingEnvironment.mockReset();
+  boot.setStagingBuild.mockReset();
   window.sessionStorage.removeItem(WINDOW_LINEAGE_KEY);
   window.name = "";
   document.head.replaceChildren();
@@ -210,15 +209,13 @@ function renderSignal(): { readonly rendered: Promise<void> } {
 }
 
 describe("mobile entry fetch installation", () => {
-  it("wraps fetch during native bootstrap and leaves the web entry untouched", async () => {
+  it("wraps fetch before the app's first request", async () => {
     const originalFetch = globalThis.fetch;
     const root = document.createElement("div");
     root.id = "root";
     document.body.append(root);
 
     try {
-      boot.native = true;
-      boot.platform = "ios";
       boot.request.mockResolvedValue({
         status: 307,
         headers: { location: "https://elsewhere.example.invalid/" },
@@ -247,6 +244,21 @@ describe("mobile entry fetch installation", () => {
       expect(sentrySdk.addIntegration).toHaveBeenCalledWith(
         sentrySdk.workerIntegration,
       );
+      const { listVolume } =
+        await import("@traycer/protocol/common/list-volume");
+      const visibility = vi.spyOn(document, "visibilityState", "get");
+      try {
+        visibility.mockReturnValue("visible");
+        expect(listVolume.header("phone-fleet:timer", true)).toContain(
+          ";active;",
+        );
+        visibility.mockReturnValue("hidden");
+        expect(listVolume.header("phone-fleet:timer", true)).toContain(
+          ";idle;",
+        );
+      } finally {
+        visibility.mockRestore();
+      }
       const installedFetch = window.fetch;
       expect(installedFetch).not.toBe(nativePlatformFetch);
       const response = await installedFetch("https://authn.example.invalid/", {
@@ -293,23 +305,7 @@ describe("mobile entry fetch installation", () => {
         secondOpenLineageId,
       );
       await secondNativeRender.rendered;
-
-      vi.resetModules();
-      boot.native = false;
-      boot.platform = "web";
-      const webPlatformFetch = vi.fn<typeof fetch>(
-        async () => new Response("web"),
-      );
-      globalThis.fetch = webPlatformFetch;
-      window.fetch = webPlatformFetch;
-      const webRender = renderSignal();
-
-      await mockGuiAppWithRealWindowLineage();
-      const integrationCalls = sentrySdk.addIntegration.mock.calls.length;
-      await import("../src/web/main");
-      expect(sentrySdk.addIntegration.mock.calls.length).toBe(integrationCalls);
-      expect(window.fetch).toBe(webPlatformFetch);
-      await webRender.rendered;
+      expect(boot.setStagingBuild.mock.calls).toEqual([[false], [false]]);
     } finally {
       globalThis.fetch = originalFetch;
       window.fetch = originalFetch;
@@ -342,6 +338,7 @@ describe("a staging entry's runner host", () => {
     expect(boot.setSharingEnvironment).toHaveBeenCalledExactlyOnceWith(
       "staging",
     );
+    expect(boot.setStagingBuild).toHaveBeenCalledExactlyOnceWith(true);
     expect(boot.hostOptions).toHaveLength(1);
     const options = boot.hostOptions[0];
     if (typeof options !== "object" || options === null) {
@@ -354,6 +351,9 @@ describe("a staging entry's runner host", () => {
       throw new Error("the host was not given an IAP key reader");
     }
     expect(await options.iapKey()).toBe("fixture-key-json");
-    expect(keyFetch).toHaveBeenCalledWith("/keys/iap-service-account.json");
+    expect(keyFetch).toHaveBeenCalledWith(
+      "/keys/iap-service-account.json",
+      undefined,
+    );
   });
 });

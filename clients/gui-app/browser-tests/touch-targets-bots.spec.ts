@@ -20,8 +20,6 @@ import { waitForFiniteAnimations } from "./support/layout-editor/waits.ts";
 // Hit areas and sizes are the claims, so a real browser, with touch on for
 // the phone readings (`pointer: coarse`, and below md for the layout).
 
-const SHOTS_DIR = process.env.MOBILE_S1_SHOTS_DIR;
-const SIDE = process.env.MOBILE_S1_SIDE ?? "after";
 const MIN_TOUCH_PX = 43.5;
 const HIT_PROBE_PX = 20;
 
@@ -246,14 +244,6 @@ for (const width of [360, 390] as const) {
         await nextFrames(page, 4);
         const target = surface.target(page);
         await expect(target).toBeVisible();
-        if (
-          SHOTS_DIR !== undefined &&
-          surface.name === "a bot row's actions menu"
-        ) {
-          await page.screenshot({
-            path: `${SHOTS_DIR}/fix16-${SIDE}-${String(width)}.png`,
-          });
-        }
 
         if (surface.kind === "hit") {
           const hits = await hitsAt(target, HIT_PROBE_PX);

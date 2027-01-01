@@ -8,7 +8,13 @@ import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messen
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
 import { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SandboxServedPages } from "@/lib/sandbox/bridge-host";
-import type { CanvasElement } from "@/lib/sandbox/canvas-bridge";
+import type {
+  CanvasBox,
+  CanvasElement,
+  CanvasElementBox,
+} from "@/lib/sandbox/canvas-bridge";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   CanvasFrameRegistry,
   type CanvasCommentView,
@@ -49,28 +55,36 @@ export function artboardEditModule() {
     useCanvasEditComputerNeeded: () => false,
     useArtboardEdit: () => {
       const [inFlight, setInFlight] = useState(0);
+      const mutateAsync = (variables: CanvasEditVariables) => {
+        setInFlight((count) => count + 1);
+        return new Promise<EpicEditArtboardResponse>((resolve, reject) => {
+          pendingSaves.push({
+            variables,
+            settle: (response) => {
+              setInFlight((count) => count - 1);
+              resolve(response);
+            },
+            fail: (error) => {
+              setInFlight((count) => count - 1);
+              reject(error);
+            },
+          });
+        });
+      };
       return {
         computerNeeded: false,
         mayBeSaved: (error: unknown) =>
           error instanceof HostRpcError &&
           hostWriteFailureOutcome(error, "host-1") === "unknown",
         isPending: inFlight > 0,
-        mutateAsync: (variables: CanvasEditVariables) => {
-          setInFlight((count) => count + 1);
-          return new Promise<EpicEditArtboardResponse>((resolve, reject) => {
-            pendingSaves.push({
-              variables,
-              settle: (response) => {
-                setInFlight((count) => count - 1);
-                resolve(response);
-              },
-              fail: (error) => {
-                setInFlight((count) => count - 1);
-                reject(error);
-              },
-            });
-          });
-        },
+        mutateAsync,
+        mutateAsyncWhile: (
+          variables: CanvasEditVariables,
+          maySend: () => boolean,
+        ) =>
+          maySend()
+            ? mutateAsync(variables)
+            : Promise.reject(new Error("the edit may not be sent")),
       };
     },
   };
@@ -198,6 +212,11 @@ export function canvasCommentView(
   };
 }
 
+/** What a page answers of an element it has at `box`, with it all there to see. */
+export function placeInView(box: CanvasBox): CanvasElementBox {
+  return { ...box, isCutOff: false };
+}
+
 export function textSelection(
   range: { readonly start: number; readonly end: number } | null,
   elementOverrides: Partial<CanvasElement>,
@@ -243,7 +262,10 @@ export function quotedSelection(
 
 const bridges: SandboxBridgeHost[] = [];
 
-function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
+function createRealBridge(
+  pages: SandboxServedPages | null,
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
   const host = new SandboxBridgeHost({
     document: {
       kind: "served",
@@ -260,7 +282,7 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
       platform: "desktop",
     },
     hostVersion: "9.9.9",
-    post: () => undefined,
+    post,
     events: {
       onStatus: () => undefined,
       onSize: () => undefined,
@@ -278,14 +300,31 @@ function createRealBridge(pages: SandboxServedPages | null): SandboxBridgeHost {
 
 /** A real single-document bridge for tests that replace one method with `vi.spyOn`. */
 export function realBridge(): SandboxBridgeHost {
-  return createRealBridge(null);
+  return createRealBridge(null, () => undefined);
+}
+
+/** A real single-document bridge that keeps what it posts to its page. */
+export function recordingBridge(): {
+  readonly bridge: SandboxBridgeHost;
+  readonly posted: readonly unknown[];
+} {
+  const posted: unknown[] = [];
+  const bridge = createRealBridge(null, (message) => posted.push(message));
+  return { bridge, posted };
+}
+
+/** A real single-document bridge whose posts go to `post`. */
+export function bridgePosting(
+  post: (message: unknown) => void,
+): SandboxBridgeHost {
+  return createRealBridge(null, post);
 }
 
 /** A real multi-page bridge for tests that exercise served-document changes. */
 export function realBridgeWithPages(
   pages: SandboxServedPages,
 ): SandboxBridgeHost {
-  return createRealBridge(pages);
+  return createRealBridge(pages, () => undefined);
 }
 
 export function disposeBridges(): void {
@@ -300,4 +339,42 @@ export function registryServing(
   const registry = new CanvasFrameRegistry();
   registry.update(BOARD_PATH, { bridge, sha256, page: null });
   return registry;
+}
+
+/**
+ * What can end the right to a write nobody asked for, of the person signed in
+ * as "viewer".
+ */
+export const LOSSES_OF_THE_RIGHT_TO_WRITE = [
+  {
+    loss: "the session can no longer be verified",
+    lose: (_task: OpenEpicStoreHandle): void => becomeUnverified(),
+  },
+  {
+    loss: "the role on the task is taken away",
+    lose: (task: OpenEpicStoreHandle): void =>
+      task.store.setState({
+        permissionRole: null,
+        confirmedPermissionRole: null,
+      }),
+  },
+  {
+    loss: "another account signs in",
+    lose: (_task: OpenEpicStoreHandle): void =>
+      useAuthStore
+        .getState()
+        .setSignedIn(
+          { userId: "other", userName: "Other", email: "other@example.test" },
+          { userId: "other", username: "other" },
+          [],
+        ),
+  },
+];
+
+/** The same person stays signed in, with nobody to vouch for the session. */
+export function becomeUnverified(): void {
+  const { profile, contextMetadata } = useAuthStore.getState();
+  if (profile === null || contextMetadata === null)
+    throw new Error("nobody is signed in");
+  useAuthStore.getState().setUnverifiedSession(profile, contextMetadata);
 }

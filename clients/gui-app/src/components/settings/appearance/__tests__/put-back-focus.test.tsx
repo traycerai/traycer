@@ -47,7 +47,6 @@ function arrange(patch: Partial<LayoutArrangement>): void {
     .setArrangement({ ...DEFAULT_ARRANGEMENT, ...patch });
 }
 
-/** Presses the button from the keyboard, and it is gone. */
 async function putBack(name: string): Promise<void> {
   const button = screen.getByRole("button", { name });
   act(() => {

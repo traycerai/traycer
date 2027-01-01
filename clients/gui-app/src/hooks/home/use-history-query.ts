@@ -30,9 +30,11 @@ import type { TaskListEnvironmentOption } from "@/components/layout/tabs/side-st
 import {
   useCloudEpicTasksQuery,
   type CloudEpicTasksFirstPageQuery,
+  type CloudEpicTasksQueryResult,
 } from "@/hooks/epics/use-cloud-epic-tasks-query";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { useOptionalHostClient, type HostRpcRegistry } from "@/lib/host";
 import { readProcessHostRpcTierPlan } from "@traycer-clients/shared/host-client/host-rpc-routing";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
@@ -143,7 +145,7 @@ export interface UseHistoryQueryResult {
    * The read a list on screen makes of itself; see `refetchOnScreen` in
    * `useCloudEpicTasksQuery`.
    */
-  readonly refetchOnScreen: (minAgeMs: number) => Promise<unknown>;
+  readonly refetchOnScreen: CloudEpicTasksQueryResult["refetchOnScreen"];
   fetchNextPage: () => void;
   fetchAllItems: (
     signal: AbortSignal,
@@ -217,6 +219,14 @@ function useHistoryCreatedSortAvailable(
     : negotiatedListTasksSortsByCreated(listTasksVersion);
 }
 
+/**
+ * With no computer there are no worktrees to match a pull request number with.
+ * The list still answers the search by title.
+ */
+function needsComputer(error: Error | null): boolean {
+  return error instanceof HostRpcError && error.code === "E_COMPUTER_NEEDED";
+}
+
 function resolveHistoryQueryError(input: {
   readonly filterUnsupported: UnsupportedHistoryFilterReason | null;
   readonly firstPageError: Error | null;
@@ -227,7 +237,9 @@ function resolveHistoryQueryError(input: {
   if (input.filterUnsupported !== null) return null;
   return (
     input.firstPageError ??
-    (input.isPullRequestNumberQuery ? input.activityError : null) ??
+    (input.isPullRequestNumberQuery && !needsComputer(input.activityError)
+      ? input.activityError
+      : null) ??
     input.contextsError
   );
 }

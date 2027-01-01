@@ -95,10 +95,10 @@ function ChatGreetingIntro(props: {
 }
 
 /**
- * The greeting's bubble, which in a chat more than one person writes in sits
- * beside the bot's mascot, as the bot's first run of bubbles does. It has no
- * actions, but keeps the width cap the bot's bubbles keep, so it is never
- * wider than they are.
+ * The greeting's bubble, which in a team environment's chat sits beside the
+ * bot's mascot, as the bot's first run of bubbles does. It has no actions, but
+ * keeps the width cap the bot's bubbles keep, so it is never wider than they
+ * are.
  */
 function ChatGreetingBubble(props: {
   readonly script: IntroScript;
