@@ -2154,7 +2154,10 @@ export class DesktopTouchGestures {
   }
 
   /** Called only for steps going to Chromium, before a lift can open a window. */
-  isFrameTap(input: DesktopTouchInput, plan: DesktopTouchPlan): boolean {
+  takeFrameTap(
+    input: DesktopTouchInput,
+    plan: DesktopTouchPlan,
+  ): (() => boolean) | undefined {
     const contact = this.contacts.get(input);
     if (
       contact === undefined ||
@@ -2162,14 +2165,14 @@ export class DesktopTouchGestures {
       plan.isPlain ||
       plan.sessionId === undefined
     )
-      return false;
+      return undefined;
     if (
       input.type === "touchStart" &&
       plan.previousContactCount === 0 &&
       plan.nextContactCount === 1
     ) {
       contact.tapFrame = plan.sessionId;
-      return false;
+      return undefined;
     }
     const first = contact.start.touchPoints[0];
     if (
@@ -2177,10 +2180,12 @@ export class DesktopTouchGestures {
       input.touchPoints.length === 1 &&
       input.touchPoints[0]?.id === first?.id
     )
-      return false;
+      return undefined;
     const frame = contact.tapFrame;
     contact.tapFrame = undefined;
-    return (
+    const { recipient } = plan;
+    if (
+      recipient.kind === "oopif" &&
       input.type === "touchEnd" &&
       frame === plan.sessionId &&
       plan.previousContactCount === 1 &&
@@ -2189,7 +2194,12 @@ export class DesktopTouchGestures {
       plan.numbers.has(first.id) &&
       endedEarly(contact) &&
       contact.travel * plan.pageScale <= LONG_PRESS_SLOP_DIP
-    );
+    ) {
+      // Hand-back and navigation retire the contact. The frame can also
+      // disappear independently, even after its lift has answered.
+      return () => this.contact === contact && recipient.session.isLive();
+    }
+    return undefined;
   }
 
   /** Whether the page has lost the finger of `input` to a menu. */

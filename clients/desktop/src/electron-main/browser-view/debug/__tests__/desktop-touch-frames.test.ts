@@ -1243,6 +1243,39 @@ describe("DesktopTouchFrames", () => {
     command.method === "Input.dispatchTouchEvent" &&
     command.params["type"] === "touchEnd";
 
+  it.each(["detach", "other", "key", "cancel"])(
+    "keeps the pending lift tied to its own document and contact (%s)",
+    async (kind) => {
+      const harness = new TouchSceneHarness(twoOopifScenes());
+      const release = await harness.ready();
+      vi.useFakeTimers();
+      const gesture = trackBrowserViewPopupGesture(harness.webContents, () =>
+        Date.now(),
+      );
+      const down = touchCommand("touchStart", [{ id: 1, x: 100, y: 260 }]);
+      harness.session.touchArrived(down, true);
+      await harness.session.dispatch(ROOT_TARGET, down);
+      const answer = harness.holdAnswer(isLift);
+      const up = touchCommand("touchEnd", []);
+      harness.session.touchArrived(up, true);
+      const result = harness.session.dispatch(ROOT_TARGET, up);
+      await answer.reached;
+      if (kind === "key")
+        harness.webContents.emit("input-event", {}, { type: "rawKeyDown" });
+      if (kind === "cancel") await harness.session.resetTouchViewport();
+      else harness.detachFrame(kind === "other" ? "oopif-b" : "oopif-a");
+      await vi.advanceTimersByTimeAsync(100);
+      const first = gesture.consume();
+      const second = gesture.consume();
+      answer.release();
+      await result;
+      release();
+      gesture.dispose();
+      expect(second).toBe(false);
+      expect(first).toBe(kind === "other" || kind === "key");
+    },
+  );
+
   it("stays busy until 350 ms after the page answers the lift, however late that is", async () => {
     const harness = new TouchSceneHarness(twoOopifScenes());
     const release = await harness.ready();

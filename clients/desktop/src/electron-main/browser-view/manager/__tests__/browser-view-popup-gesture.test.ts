@@ -84,6 +84,39 @@ describe("trackBrowserViewPopupGesture", () => {
     }
   });
 
+  it("renews an unspent long press only on its matching release", () => {
+    let now = 0;
+    const opener = new FakeOpener();
+    const gesture = trackBrowserViewPopupGesture(opener, () => now);
+    const mouse = (type: string, button: string) =>
+      opener.emit("before-mouse-event", {}, { type, button });
+    mouse("mouseDown", "left");
+    now += 1500;
+    mouse("mouseUp", "right");
+    mouse("mouseUp", "left");
+    expect(gesture.consume()).toBe(true);
+    mouse("mouseUp", "left");
+    expect(gesture.consume()).toBe(false);
+    mouse("mouseDown", "right");
+    now += 1500;
+    mouse("mouseUp", "left");
+    expect(gesture.consume()).toBe(false);
+  });
+
+  it("allows touchend to open before gestureTap, once", () => {
+    const opener = new FakeOpener();
+    const gesture = trackBrowserViewPopupGesture(opener, () => 1000);
+    opener.gesture("touchStart");
+    opener.gesture("touchEnd");
+    expect(gesture.consume()).toBe(true);
+    opener.gesture("gestureTap");
+    expect(gesture.consume()).toBe(false);
+    opener.gesture("touchStart");
+    opener.gesture("gestureScrollBegin");
+    opener.gesture("touchEnd");
+    expect(gesture.consume()).toBe(false);
+  });
+
   it("does not carry an unused press to another page", () => {
     const opener = new FakeOpener();
     const gesture = trackBrowserViewPopupGesture(opener, () => 1_000);

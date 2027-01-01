@@ -6101,6 +6101,15 @@ describe("BrowserViewViewport phone density", () => {
         isRemoteDebuggingOn,
         send,
       });
+      const popups = new BrowserViewPopups({
+        createPopupWindowOptions: () => ({}),
+        createPopupWindow: () => {
+          throw new Error("popup windows are not created in this test");
+        },
+        registerPopupWebContents: () => undefined,
+        send,
+        reportConnectorRefusal: () => undefined,
+      });
       new BrowserViewEntryFactory({
         entries,
         throttling: new BrowserViewGuestThrottling(),
@@ -6111,15 +6120,7 @@ describe("BrowserViewViewport phone density", () => {
           drawHolds: new BrowserViewDrawHolds(send),
         }),
         find: new BrowserViewFind({ entries, send }),
-        popups: new BrowserViewPopups({
-          createPopupWindowOptions: () => ({}),
-          createPopupWindow: () => {
-            throw new Error("popup windows are not created in this test");
-          },
-          registerPopupWebContents: () => undefined,
-          send,
-          reportConnectorRefusal: () => undefined,
-        }),
+        popups,
         chords: new BrowserViewChords({
           getWindow: () => null,
           hostPlatform: "darwin",
@@ -6167,6 +6168,9 @@ describe("BrowserViewViewport phone density", () => {
         webContents.emit(
           "before-mouse-event",
           {
+            get defaultPrevented() {
+              return stopped;
+            },
             preventDefault: (): void => {
               stopped = true;
             },
@@ -6263,6 +6267,22 @@ describe("BrowserViewViewport phone density", () => {
       pointAt(UNDER);
       if (moved) moveOnto(enlarged);
       return {
+        tryPopup: () =>
+          popups.handleWindowOpen(
+            {
+              surface: entry.surface,
+              guest: new WeakRef(entry),
+              currentUrl: "https://example.test",
+              takeTileActivation: null,
+            },
+            {
+              url: "https://example.test/w",
+              features: "width=400",
+              frameName: "",
+              disposition: "new-window",
+            },
+            webContents,
+          ).action,
         harness,
         enlarged,
         reached,
@@ -6281,6 +6301,7 @@ describe("BrowserViewViewport phone density", () => {
     }
 
     interface AimedTab {
+      readonly tryPopup: () => string;
       readonly harness: {
         readonly viewport: BrowserViewViewport;
         readonly entry: BrowserViewEntry;
@@ -9788,6 +9809,56 @@ describe("BrowserViewViewport phone density", () => {
             button: "left",
             clickCount,
           });
+
+        it.each([
+          { delay: 0, spent: true, expected: "deny" },
+          { delay: 1100, spent: true, expected: "deny" },
+          { delay: 1100, spent: false, expected: "deny" },
+          { delay: 100, spent: false, expected: "allow" },
+        ])(
+          "keeps the original popup allowance on a corrected press ($delay ms, spent $spent)",
+          async ({ delay, spent, expected }) => {
+            vi.useFakeTimers();
+            const tab = await reportingTab();
+            tab.stray("mouseDown", INSIDE, "page", 1);
+            tab.harness.webContents.emit(
+              "input-event",
+              {},
+              { type: "mouseDown", button: "left" },
+            );
+            if (spent) expect(tab.tryPopup()).toBe("allow");
+            else tab.stray("mouseUp", INSIDE, "page", 1);
+            await vi.advanceTimersByTimeAsync(delay);
+            tab.reportPress(INSIDE, "left", Date.now() - delay);
+            await sending();
+            if (spent) {
+              tab.stray("mouseUp", INSIDE, "page", 1);
+              await sending();
+            }
+            expect(tab.got()).toEqual([
+              `page mouseDown ${onPage(INSIDE)}`,
+              ...(spent ? [] : [`page mouseUp ${onPage(INSIDE)}`]),
+              `frame mouseDown ${inFrame(INSIDE)}`,
+              `frame mouseUp ${inFrame(INSIDE)}`,
+            ]);
+            expect(tab.tryPopup()).toBe(expected);
+            expect(tab.tryPopup()).toBe("deny");
+          },
+        );
+
+        it("counts a held press once when delivered to the frame", async () => {
+          vi.useFakeTimers();
+          const tab = await embeddedTab("enlarged");
+          const release = tab.holdScript();
+          tab.act("mouseDown", INSIDE);
+          expect(tab.tryPopup()).toBe("deny");
+          release();
+          await sending();
+          tab.act("mouseUp", INSIDE);
+          await sending();
+          expect(tab.tryPopup()).toBe("allow");
+          expect(tab.tryPopup()).toBe("deny");
+        });
 
         it("sends the embedded page the press and then its release, and the tab's page neither", async () => {
           vi.useFakeTimers();

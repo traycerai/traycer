@@ -507,6 +507,12 @@ export class BrowserDebugSession {
     this.documentEnds.delete(sessionId);
   }
 
+  private documentEnd(sessionId: string | undefined): AbortSignal {
+    const end = this.documentEnds.get(sessionId) ?? new AbortController();
+    this.documentEnds.set(sessionId, end);
+    return end.signal;
+  }
+
   /**
    * Waits for an answer until the document it is asked of is gone: Chromium
    * then never answers a touch, nor a wheel turn.
@@ -515,11 +521,9 @@ export class BrowserDebugSession {
     answer: Promise<T>,
     sessionId: string | undefined,
   ): Promise<T> {
-    const end = this.documentEnds.get(sessionId) ?? new AbortController();
-    this.documentEnds.set(sessionId, end);
     return untilEnded(
       answer,
-      end.signal,
+      this.documentEnd(sessionId),
       NATIVE_POINTER_DOCUMENT_CHANGED_MESSAGE,
     );
   }
@@ -1739,11 +1743,18 @@ export class BrowserDebugSession {
             const sent = Promise.all(
               steps.map((step) => {
                 // The frame can open its window before the lift answers.
-                const revoke =
-                  step.type === touchInput.type &&
-                  this.touchGestures.isFrameTap(touchInput, plan)
-                    ? recordFrameTap(this.webContents)
+                const live =
+                  step.type === touchInput.type
+                    ? this.touchGestures.takeFrameTap(touchInput, plan)
                     : undefined;
+                const end = this.documentEnd(plan.sessionId);
+                const revoke =
+                  live === undefined
+                    ? undefined
+                    : recordFrameTap(
+                        this.webContents,
+                        () => !end.aborted && live(),
+                      );
                 const answer = this.sendToTab(
                   method,
                   { ...params, ...step },

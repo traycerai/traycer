@@ -1,3 +1,5 @@
+import { originalMouseEvent } from "./browser-view-mouse-aim";
+
 /** GSI opens its popup after async work but still inside this window of a click. */
 export const BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS = 1_000;
 
@@ -20,35 +22,57 @@ export interface BrowserViewPopupGesture {
 
 // Out-of-process frames deliver no touch input-event to the guest. Only the
 // desktop's own dispatch of a tap to that frame can fill in the missing event.
-const frameTaps = new WeakMap<GesturePopupWebContents, () => () => void>();
+const frameTaps = new WeakMap<
+  GesturePopupWebContents,
+  (live: () => boolean) => () => void
+>();
 
 export function recordFrameTap(
   opener: GesturePopupWebContents,
+  live: () => boolean,
 ): (() => void) | undefined {
-  return frameTaps.get(opener)?.();
+  return frameTaps.get(opener)?.(live);
 }
 
 export function trackBrowserViewPopupGesture(
   opener: GesturePopupWebContents,
   now: () => number,
 ): BrowserViewPopupGesture {
-  let gesture: { at: number; canHandOff: boolean } | null = null;
+  const counted = new WeakSet<object>();
+  let gesture: {
+    at: number;
+    canHandOff: boolean;
+    button?: string;
+    live?: () => boolean;
+  } | null = null;
+  let touching = false;
+  let tapping = false;
   const clear = (): void => {
+    touching = tapping = false;
     gesture = null;
   };
-  // Electron reports a press in an out-of-process iframe here too. A
-  // buttonless press only moves focus. Release must not rearm a spent press.
+  // Electron reports presses in out-of-process frames here too. A held
+  // event first counts on delivery. A correction keeps the original identity.
   const onMouse = (
     event: { readonly defaultPrevented: boolean },
     mouse: { readonly type: string; readonly button: string },
   ): void => {
-    if (event.defaultPrevented || mouse.type !== "mouseDown") return;
     if (
-      mouse.button === "left" ||
-      mouse.button === "middle" ||
-      mouse.button === "right"
+      event.defaultPrevented ||
+      (mouse.type !== "mouseDown" && mouse.type !== "mouseUp")
     )
-      gesture = { at: now(), canHandOff: false };
+      return;
+    const { button } = mouse;
+    if (button !== "left" && button !== "middle" && button !== "right") return;
+    const original = originalMouseEvent(mouse);
+    if (counted.has(original)) return;
+    counted.add(original);
+    if (mouse.type === "mouseDown") {
+      gesture = { at: now(), button, canHandOff: false };
+    } else if (gesture?.button === button) {
+      // A long press can still click on release, unless it already opened.
+      gesture = { at: now(), canHandOff: gesture.canHandOff };
+    }
   };
   const onInput = (
     _event: unknown,
@@ -58,11 +82,22 @@ export function trackBrowserViewPopupGesture(
       // Only a press also seen on the original input stream may skip the
       // external app confirmation. Never grant another popup here.
       if (gesture !== null) gesture.canHandOff = true;
+    } else if (input.type === "touchStart") {
+      tapping = !touching;
+      touching = true;
     } else if (
-      input.type === "keyDown" ||
-      input.type === "rawKeyDown" ||
-      input.type === "gestureTap"
+      input.type === "gestureScrollBegin" ||
+      input.type === "gestureLongPress" ||
+      input.type === "gesturePinchBegin"
     ) {
+      tapping = false;
+    } else if (input.type === "touchEnd" || input.type === "touchCancel") {
+      // A page can open on pointerup or touchend, before gestureTap. The
+      // later gestureTap and compatibility mouse input must not rearm it.
+      if (tapping && input.type === "touchEnd")
+        gesture = { at: now(), canHandOff: true };
+      touching = tapping = false;
+    } else if (input.type === "keyDown" || input.type === "rawKeyDown") {
       gesture = { at: now(), canHandOff: true };
     }
   };
@@ -88,8 +123,8 @@ export function trackBrowserViewPopupGesture(
     for (const [event, listener] of Object.entries(listeners))
       opener.on(event, listener);
     attached = true;
-    frameTaps.set(opener, () => {
-      const tap = { at: now(), canHandOff: false };
+    frameTaps.set(opener, (live) => {
+      const tap = { at: now(), canHandOff: false, live };
       gesture = tap;
       return () => {
         if (gesture === tap) clear();
@@ -101,11 +136,12 @@ export function trackBrowserViewPopupGesture(
   const recent = (): boolean =>
     attached &&
     gesture !== null &&
-    now() - gesture.at <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS;
+    now() - gesture.at <= BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS &&
+    gesture.live?.() !== false;
   return {
     consume: () => {
       const allowed = recent();
-      clear();
+      gesture = null;
       return allowed;
     },
     peek: () => gesture?.canHandOff === true && recent(),
