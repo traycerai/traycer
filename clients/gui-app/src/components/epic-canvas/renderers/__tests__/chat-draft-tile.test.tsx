@@ -1,5 +1,8 @@
 import {
   bodySeam,
+  draftComputer,
+  traycerCatalog,
+  TRAYCER_SETTINGS,
   BOT,
   CLAUDE_SETTINGS,
   doc,
@@ -12,7 +15,8 @@ import {
   USER,
 } from "@/components/epic-canvas/renderers/__tests__/chat-draft-tile-test-support";
 import { Blob as NodeBlob, File as NodeFile } from "node:buffer";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import {
   afterEach,
   beforeEach,
@@ -107,6 +111,79 @@ beforeEach(startDraftTileCase);
 afterEach(endDraftTileCase);
 
 describe("ChatDraftTile DraftEditor sending", () => {
+  it.each(["created", "absent", "unreachable", "anchored"])(
+    "checks an unconfirmed opening before releasing an account refusal (%s)",
+    async (state) => {
+      const reason = "Choose another account to continue.";
+      let attempts = 0;
+      const checked: string[] = [];
+      const { draft, messenger } = await mountDraftTile(
+        async (created) => {
+          draftComputer(HOST, 26);
+          if (state === "anchored")
+            await changeChatDraft(created, (current) => ({
+              ...current,
+              thread: {
+                botChatId: BOT,
+                anchorMessageId: "message",
+                anchorAt: 1,
+              },
+            }));
+          await editChatDraft(created, { content: doc("start here") });
+        },
+        [],
+        {
+          ...traycerCatalog(),
+          "epic.getChatRunSettings": ({ chatId }) => {
+            if (chatId === BOT) return { settings: TRAYCER_SETTINGS };
+            checked.push(chatId);
+            if (state === "unreachable") throw new Error("offline");
+            return { settings: state === "created" ? TRAYCER_SETTINGS : null };
+          },
+          "epic.createChat": () => {
+            if (++attempts === 1) throw new Error("reply lost");
+            throw new HostRpcError({
+              code: "PROFILE_NOT_FOUND",
+              message: reason,
+              method: "epic.createChat",
+              requestId: "reject",
+              fatalDetails: null,
+            });
+          },
+        },
+      );
+      await waitFor(() => expect(bodySeam.latestProps?.canSubmit).toBe(true));
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+      const current = () => useChatDrafts.getState().get(draft.id);
+      await waitFor(() =>
+        expect(current()?.destination ?? current()?.issue?.message).toBe(
+          state === "created" ? draft.chatId : reason,
+        ),
+      );
+      expect(checked).toEqual(state === "anchored" ? [] : [draft.chatId]);
+      const creates = messenger.calls.filter(
+        (c) => c.method === "epic.createChat",
+      );
+      expect(creates).toHaveLength(2);
+      expect(creates[1].params).toEqual(creates[0].params);
+      if (state === "created") expect(current()?.issue).toBeNull();
+      else if (state === "absent") {
+        expect(current()?.submission).toBeNull();
+        expect(screen.getByTestId("draft-box").textContent).toContain(
+          "start here",
+        );
+      } else {
+        expect(current()?.submission?.request).toEqual(creates[0].params);
+        expect(
+          screen
+            .getByRole("button", { name: "Retry" })
+            .hasAttribute("disabled"),
+        ).toBe(false);
+      }
+    },
+  );
+
   it("surfaces FirstSendValidationError directly in the alert banner without dispatching epic.createChat", async () => {
     const { draft, messenger } = await mountDraftTile(
       (created) =>

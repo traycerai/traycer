@@ -124,6 +124,7 @@ export function sendOf(rig: Rig, draft: ChatDraft, dispatch: Dispatch) {
     settings: bot ? SETTINGS : null,
     showsAnotherPick: false,
     shownPayer: null,
+    chatWasMade: () => Promise.reject(new Error("not asked")),
     threadIsAway: false,
     workspaceMode: bot ? deriveWorkspaceMode(1, null) : null,
     flushLocalDraft: null,

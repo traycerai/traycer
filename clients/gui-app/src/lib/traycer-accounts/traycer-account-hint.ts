@@ -1,4 +1,5 @@
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { ACCOUNTS_LOADING_HINT } from "@/hooks/providers/use-signed-out-terminal-default-account";
 import {
   namedTraycerAccount,
@@ -9,6 +10,21 @@ import type { ComposerToolbarState } from "@/stores/composer/composer-toolbar-st
 
 export const CHOOSE_ANOTHER_ACCOUNT_HINT =
   "Choose another account to continue.";
+
+/** What a computer says when it refuses a request for its Traycer account. */
+const ACCOUNT_REFUSALS: ReadonlySet<string> = new Set([
+  CHOOSE_ANOTHER_ACCOUNT_HINT,
+  "Another account pays for this chat. Check the account, then try again.",
+]);
+
+/** Whether `error` is that refusal, under the code an older or a newer app reads. */
+export function isTraycerAccountRefusal(error: unknown): error is HostRpcError {
+  return (
+    error instanceof HostRpcError &&
+    (error.code === "PROFILE_NOT_FOUND" || error.code === "RPC_ERROR") &&
+    ACCOUNT_REFUSALS.has(error.message)
+  );
+}
 
 export const OLDER_COMPUTER_ACCOUNT_HINT =
   "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.";

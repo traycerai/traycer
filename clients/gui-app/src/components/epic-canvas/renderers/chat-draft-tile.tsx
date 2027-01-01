@@ -2026,6 +2026,15 @@ function useDraftToolbar(input: {
   };
 }
 
+/** Whether the computer has the chat: one started with settings keeps them. */
+async function holdsChat(
+  client: HostClient<HostRpcRegistry>,
+  chat: { readonly epicId: string; readonly chatId: string },
+): Promise<boolean> {
+  const { settings } = await client.request("epic.getChatRunSettings", chat);
+  return settings !== null;
+}
+
 /** Until the bot's settings are read, the agent shown is a default's. */
 const SHOWS_A_DEFAULT = { showsAnotherPick: false, shownPayer: null };
 
@@ -2750,6 +2759,11 @@ function DraftEditor(props: {
           laterEdit(current, latest, destination),
         readLaterText: laterTextReader(current.id),
         onFlushError: saveFailed,
+        chatWasMade: (chatId) => {
+          if (!hostClient || !currentTarget(submitHostId))
+            throw new Error("the computer is not connected");
+          return holdsChat(hostClient, { epicId, chatId });
+        },
         dispatch: async (request) => {
           dispatch.started = true;
           const targetHostId = request.hostId;

@@ -284,8 +284,14 @@ export async function recordDraftPick(
     if (current.submission !== null || current.destination !== null) {
       return current;
     }
+    // A refusal that let the draft be changed was of the account it had.
     if (!current.thread) {
-      return { ...current, revision: current.revision + 1, settings };
+      return {
+        ...current,
+        revision: current.revision + 1,
+        settings,
+        issue: null,
+      };
     }
     const overrideMask = { ...current.overrideMask };
     for (const key of CHAT_SETTINGS_OVERRIDE_MASK_KEYS) {
@@ -298,6 +304,7 @@ export async function recordDraftPick(
       settings,
       overrideMask,
       overrides: { ...current.overrides, ...pick },
+      issue: null,
     };
   });
 }

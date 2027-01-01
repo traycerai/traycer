@@ -18,6 +18,7 @@ import {
   isTransientHostRpcFailure,
 } from "@traycer-clients/shared/host-transport/host-messenger";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
+import { isTraycerAccountRefusal } from "@/lib/traycer-accounts/traycer-account-hint";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { keepThreadStartMessage } from "@/stores/courier/thread-start-message-store";
@@ -123,6 +124,11 @@ interface FirstSend {
    */
   readLaterText?: () => JsonContent | null;
   onFlushError: (() => void) | null;
+  /**
+   * Whether the computer holds this chat, asked before a draft whose earlier
+   * attempt was not confirmed is changed. Rejects when that cannot be told.
+   */
+  chatWasMade: (chatId: string) => Promise<boolean>;
   dispatch: (request: CreateChatRequestV18) => Promise<CreateChatResponseV18>;
 }
 
@@ -361,6 +367,7 @@ function failure(error: unknown): Outcome {
       "unconfirmed",
     );
   const { code } = error;
+  if (isTraycerAccountRefusal(error)) return refused(error.message, true, code);
   if (isTransientHostRpcFailure(error))
     return refused("Connection interrupted. Try again.", true, code);
   return hostIssue(code);
@@ -453,6 +460,43 @@ function withFoldedEdit(
       };
 }
 
+/** A draft nothing was made of: it can be changed, and says `issue` meanwhile. */
+type Released = Pick<ChatDraft, "issue">;
+
+/**
+ * Only a refusal before anything was made proves that no message was issued.
+ * A retry otherwise keeps its frozen request and IDs.
+ */
+async function afterFailure(
+  pending: ChatDraft,
+  error: unknown,
+  firstAttempt: boolean,
+  chatWasMade: FirstSend["chatWasMade"],
+): Promise<{
+  readonly outcome: Outcome;
+  readonly released: Released | null;
+}> {
+  const outcome = failure(error);
+  const kept = { outcome, released: null };
+  if (firstAttempt && error instanceof FirstSendValidationError)
+    return { outcome, released: { issue: null } };
+  if (!isTraycerAccountRefusal(error)) return kept;
+  const released = { outcome, released: { issue: outcome.issue } };
+  if (firstAttempt) return released;
+  // A message on another one can have joined the thread already there.
+  if ((pending.thread?.anchorMessageId ?? null) !== null) return kept;
+  try {
+    return (await chatWasMade(pending.chatId))
+      ? {
+          outcome: { destination: pending.chatId, issue: null },
+          released: null,
+        }
+      : released;
+  } catch {
+    return kept;
+  }
+}
+
 async function dispatchDraft(
   pending: ChatDraft,
   firstAttempt: boolean,
@@ -462,7 +506,7 @@ async function dispatchDraft(
   if (!pending.submission) return null;
   const imageGeneration = imageBlobCache.generation;
   keepStartMessage(pending, pending.chatId);
-  let releaseClaim = false;
+  let released: Released | null = null;
   let outcome: Outcome;
   let mismatch: ChatDraftAddress | null = null;
   try {
@@ -490,16 +534,18 @@ async function dispatchDraft(
     if (result.refusal?.kind === "mismatch")
       mismatch = result.refusal.destination;
   } catch (error) {
-    // Only a local validation refusal before the first RPC proves that no
-    // message was issued. A retry must keep its frozen request and IDs.
-    releaseClaim = firstAttempt && error instanceof FirstSendValidationError;
-    outcome = failure(error);
+    ({ outcome, released } = await afterFailure(
+      pending,
+      error,
+      firstAttempt,
+      input.chatWasMade,
+    ));
   }
   const returned =
-    (releaseClaim || outcome.issue?.retryable === false) && signedIn()
+    (released !== null || outcome.issue?.retryable === false) && signedIn()
       ? await returnDraftFollowUps(pending)
       : null;
-  return { outcome, mismatch, returned, releaseClaim };
+  return { outcome, mismatch, returned, released };
 }
 
 /** The proposal remains the retry address, even after a claim redirects it. */
@@ -538,9 +584,9 @@ export async function sendChatDraft(
       handsOver || input.readPendingEdit === null
         ? null
         : input.readPendingEdit(current, outcome.destination);
-    if (result.releaseClaim)
+    if (result.released !== null)
       return withFoldedEdit(
-        { ...current, later: null, issue: null, submission: null },
+        { ...current, ...result.released, later: null, submission: null },
         folded.edit,
       );
     return handsOver
