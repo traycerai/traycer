@@ -58,7 +58,7 @@ import { TaskMoveDialogHost } from "@/components/task-move/task-move-dialog";
 import { TabDetachOwner } from "@/components/layout/tabs/tab-detach-owner";
 import { AuthLandingPage } from "@/components/auth/auth-landing-page";
 import { HostedSignInGate } from "@/components/auth/hosted-sign-in-gate";
-import { hostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import {
   useShellLocalPlaneAdmission,
   type ShellAdmissionRefusal,

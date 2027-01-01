@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { setWebAppHint } from "@traycer-clients/shared/auth/web-session/web-app-hint";
-import { hostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import { noteAppDataPerson } from "@/lib/auth/web-sign-out-cleanup";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useAuthStore } from "@/stores/auth/auth-store";

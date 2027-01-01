@@ -22,7 +22,7 @@ import {
   RouterProvider,
 } from "@tanstack/react-router";
 import { clear, createStore, getMany, set, type UseStore } from "idb-keyval";
-import { setHostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import { setWebApp } from "@/lib/mobile-app";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { TabNavigationRouteBridge } from "@/components/layout/bridges/tab-navigation-route-bridge";

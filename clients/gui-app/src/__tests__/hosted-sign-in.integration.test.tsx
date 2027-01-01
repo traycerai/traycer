@@ -53,7 +53,7 @@ import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-ru
 import { WebTokenStore } from "@traycer-clients/shared/auth/web-session/web-token-store";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
 import { useShellLocalPlaneAdmission } from "@/hooks/auth/use-shell-local-plane-admission";
-import { setHostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import {
   HostRuntimeProvider,
   hostRpcRegistry,

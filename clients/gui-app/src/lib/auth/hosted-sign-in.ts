@@ -4,8 +4,6 @@ import { cleanUpAfterSignOut } from "@/lib/auth/web-sign-out-cleanup";
 import { leavingDraftsSettled } from "@/lib/persist/draft-owner";
 import { leavePageOnPurpose } from "@/lib/windows/browser-unload-protection";
 
-export { hostedSignIn, setHostedSignIn } from "@/lib/auth/hosted-flag";
-
 /**
  * Removes the signed-out person's app data from this browser and leaves for
  * the sign-in page, which comes back to this address.

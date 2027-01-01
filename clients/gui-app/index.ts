@@ -12,7 +12,7 @@ export {
 } from "@/lib/wait-for-app-fonts";
 export { initializeWindowLineage } from "@/lib/host/window-lineage";
 export { setHostRepairVersion } from "@/lib/host/host-repair-version";
-export { setHostedSignIn } from "@/lib/auth/hosted-sign-in";
+export { setHostedSignIn } from "@/lib/auth/hosted-flag";
 export { setArtifactSharingDogfoodEnvironment } from "@/lib/artifacts/artifact-sharing-dogfood";
 export {
   isMobileApp,

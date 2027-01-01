@@ -1,6 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { toastFromAuthError } from "@/lib/auth-error-toast";
-import { hostedSignIn, signInAgain } from "@/lib/auth/hosted-sign-in";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
+import { signInAgain } from "@/lib/auth/hosted-sign-in";
 import { useAuthService } from "@/lib/host";
 import { authMutationKeys } from "@/lib/query-keys";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";

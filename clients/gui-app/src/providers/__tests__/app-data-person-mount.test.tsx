@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render } from "@testing-library/react";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
-import { setHostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import { AppDataPersonMount } from "@/providers/app-data-person-mount";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
 import { useAuthStore } from "@/stores/auth/auth-store";

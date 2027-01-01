@@ -1,5 +1,5 @@
 import { redirect, type AnyContext } from "@tanstack/react-router";
-import { hostedSignIn } from "@/lib/auth/hosted-sign-in";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import { admitsLocalPlane, type AuthState } from "@/stores/auth/auth-store";
 
 export interface RouterAuthContext extends AnyContext {
