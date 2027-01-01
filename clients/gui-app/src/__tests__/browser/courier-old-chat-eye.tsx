@@ -111,6 +111,7 @@ import {
 } from "@/stores/chats/__tests__/paged-chat-frames";
 import { focusedRowClasses } from "@traycer/protocol/persistence/chat-transcript/focused-classes";
 import { projectTranscriptRows } from "@traycer/protocol/persistence/chat-transcript/row-projection";
+import { LOW_USAGE_PROVIDERS } from "./low-usage-providers";
 import { createPageQueryClient } from "./page-query-client";
 import { placeTask, type ShellTask } from "./shell-task";
 import { TaskShell } from "./task-shell";
@@ -253,6 +254,12 @@ const DETAILED = PARAMS.has("detailed");
 const TODO = PARAMS.get("todo") === "1";
 /** `?subagent=1`: includes a subagent card that can be opened as a chat. */
 const SUBAGENT = PARAMS.get("subagent") === "1";
+/** `?files`: the chat has changed a file, which stands as a chip. */
+const FILES = PARAMS.has("files");
+/** `?lowUsage`: the chat's account runs low, which its box warns of in a card. */
+const PROVIDERS = PARAMS.has("lowUsage")
+  ? LOW_USAGE_PROVIDERS
+  : { providers: [], native: null };
 const SUBAGENT_BLOCK_ID = "subagent-block-1";
 const TILE_INSTANCE_ID = "inst-old-chat-eye";
 
@@ -1011,7 +1018,19 @@ function wholeAnswer(
       },
       missingWorktreePaths: [],
       pendingFileEditApprovals: [],
-      accumulatedFileChanges: [],
+      accumulatedFileChanges: FILES
+        ? [
+            {
+              filePath: "src/filler.ts",
+              operation: "edit",
+              diffSource: "snapshot",
+              beforeContent: "one\n",
+              afterContent: "two\n",
+              reason: "snapshot",
+              undoable: true,
+            },
+          ]
+        : [],
       managedCommands: [],
       heldUpdates: [],
       portForwards: [],
@@ -1425,7 +1444,7 @@ queryClient.setQueryData(
 );
 queryClient.setQueryData(
   hostQueryKeys.method(HOST_ID, "providers.list", { native: null }),
-  { providers: [], native: null },
+  PROVIDERS,
 );
 queryClient.setQueryData(
   hostQueryKeys.method(HOST_ID, "agent.gui.listModels", {
@@ -1466,7 +1485,7 @@ const messengerFactory: MessengerFactory<HostRpcRegistry> = ({ registry }) =>
     handlers: {
       "agent.gui.listHarnesses": () => ({ harnesses: [HARNESS] }),
       "agent.gui.listModels": () => ({ harnessId: "claude", models: [MODEL] }),
-      "providers.list": () => ({ providers: [], native: null }),
+      "providers.list": () => PROVIDERS,
       "epic.readThreadStarts": () => ({
         threads:
           PERSON_THREAD_START && THREAD
