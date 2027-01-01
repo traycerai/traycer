@@ -786,16 +786,48 @@ describe("desktop app updater", () => {
   });
 
   it.each([
-    ["darwin", "Unexpected updater failure"],
-    ["darwin", "OSStatus -600060"],
-    ["darwin", "OSStatus -60008"],
-    ["win32", "OSStatus -60006"],
+    ["darwin", new Error("Unexpected updater failure")],
+    [
+      "darwin",
+      new Error(
+        "ENOENT: no such file or directory, open '/Volumes/-60006/Traycer.app/Contents/Resources/config.json'",
+      ),
+    ],
+    [
+      "darwin",
+      new Error(
+        "ENOENT: no such file or directory, open '/Users/Shared/更新-60007.zip'",
+      ),
+    ],
+    ["darwin", new Error("Invalid byte range bytes=-60006")],
+    ["darwin", new Error("Invalid version 2.0.3--60005")],
+    [
+      "darwin",
+      Object.assign(new Error("Internal error"), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60008,
+      }),
+    ],
+    [
+      "darwin",
+      Object.assign(new Error("Unexpected status"), {
+        domain: "NSOSStatusErrorDomain",
+        code: "-60006",
+      }),
+    ],
+    [
+      "win32",
+      Object.assign(new Error("Unexpected status"), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60006,
+      }),
+    ],
   ] as const)(
     "keeps unrelated errors generic on %s: %s",
-    async (platform, message) => {
+    async (platform, error) => {
       setPlatform(platform);
       const { autoUpdater, updater } = await loadUpdater(NOT_LINUX_GUIDANCE);
-      autoUpdater.checkForUpdates.mockRejectedValue(new Error(message));
+      autoUpdater.checkForUpdates.mockRejectedValue(error);
       await updater.installAutoUpdater(true, makeDeps(true));
 
       await updater.checkForUpdatesNow(false, "manual");
@@ -4444,6 +4476,24 @@ describe("macOS native update preparation", () => {
     expect(autoUpdater.quitAndInstall).toHaveBeenCalledWith(false, true);
   });
 
+  it("keeps the same native code in a different domain generic", async () => {
+    const { autoUpdater, nativeAutoUpdater, updater } =
+      await loadUpdater(NOT_LINUX_GUIDANCE);
+    await stageMacDownload(updater, autoUpdater);
+
+    nativeAutoUpdater.emit(
+      "error",
+      Object.assign(new Error("Erreur inconnue"), {
+        domain: "NSCocoaErrorDomain",
+        code: -60006,
+      }),
+    );
+
+    expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
+      "Traycer ran into a problem while updating. Please try again in a little while.",
+    );
+  });
+
   it("explains administrator permission when macOS denies authorization", async () => {
     const { autoUpdater, nativeAutoUpdater, updater } =
       await loadUpdater(NOT_LINUX_GUIDANCE);
@@ -4451,9 +4501,10 @@ describe("macOS native update preparation", () => {
 
     nativeAutoUpdater.emit(
       "error",
-      new Error(
-        "Impossible de terminer l’opération. (Erreur OSStatus -60005.)",
-      ),
+      Object.assign(new Error("Impossible de terminer l’opération."), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60005,
+      }),
     );
 
     expect(updater.getAppUpdateSnapshot()).toMatchObject({
@@ -4470,7 +4521,10 @@ describe("macOS native update preparation", () => {
 
     nativeAutoUpdater.emit(
       "error",
-      new Error("Interacción no permitida (OSStatus -60007.)"),
+      Object.assign(new Error("Interacción no permitida."), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60007,
+      }),
     );
 
     expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
@@ -4537,7 +4591,10 @@ describe("macOS native update preparation", () => {
     await stageMacDownload(updater, autoUpdater);
     nativeAutoUpdater.emit(
       "error",
-      new Error("Åtgärden kunde inte slutföras. (OSStatus-fel −60006.)"),
+      Object.assign(new Error("Åtgärden kunde inte slutföras."), {
+        domain: "NSOSStatusErrorDomain",
+        code: -60006,
+      }),
     );
     expect(updater.getAppUpdateSnapshot()).toMatchObject({
       status: "error",

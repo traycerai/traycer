@@ -2984,6 +2984,23 @@ function readErrorMessage(error: unknown): string {
   if (error instanceof DesktopReleaseManifestUnavailableError) {
     return UPDATE_ERROR_SERVICE_MESSAGE;
   }
+  // Electron preserves the NSError domain and code even when its localized
+  // description omits the status or contains unrelated numbers.
+  if (
+    process.platform === "darwin" &&
+    error instanceof Error &&
+    "domain" in error &&
+    error.domain === "NSOSStatusErrorDomain" &&
+    "code" in error
+  ) {
+    switch (error.code) {
+      case -60005:
+      case -60006:
+        return UPDATE_ERROR_MAC_PASSWORD_MESSAGE;
+      case -60007:
+        return UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE;
+    }
+  }
   return formatUserVisibleUpdateError(rawErrorMessage(error));
 }
 
@@ -2994,16 +3011,6 @@ function readErrorMessage(error: unknown): string {
 // below only pick which reassuring message to show, not whether to sanitize.
 function formatUserVisibleUpdateError(rawMessage: string): string {
   const message = rawMessage.toLowerCase();
-  // Squirrel reports Authorization Services failures in the system language.
-  // Match the signed OSStatus alone, including when followed by punctuation.
-  if (process.platform === "darwin") {
-    if (/(?<!\w)[-−]6000[56]\b/.test(message)) {
-      return UPDATE_ERROR_MAC_PASSWORD_MESSAGE;
-    }
-    if (/(?<!\w)[-−]60007\b/.test(message)) {
-      return UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE;
-    }
-  }
   // macOS-only: App Translocation / read-only volume - the user is running from
   // a read-only path so the installer can't replace the app. The remedy ("move
   // to Applications") is macOS-specific, so only map it on darwin; on
