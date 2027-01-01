@@ -1,6 +1,7 @@
 // Node only. A release client must never guess which installation a refusal
 // refers to. Use only this slot's own protected personal pause.
 import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import { open, lstat, rename, unlink, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -40,17 +41,24 @@ export type PersonalTakeover = {
 
 async function observe(directory: string) {
   const path = join(directory, "needs-reauth.json");
-  const entry = await lstat(path, { bigint: true });
-  if (
-    !entry.isFile() ||
-    entry.size > 65536n ||
-    (process.platform !== "win32" && (entry.mode & 0o077n) !== 0n)
-  )
-    return null;
-  const file = await open(path, "r");
+  const file = await open(
+    path,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
   try {
-    const live = await file.stat({ bigint: true });
-    if (entry.dev !== live.dev || entry.ino !== live.ino) return null;
+    const entry = await file.stat({ bigint: true });
+    if (
+      !entry.isFile() ||
+      entry.size > 65536n ||
+      (process.platform !== "win32" && (entry.mode & 0o077n) !== 0n)
+    )
+      return null;
+    // Windows lacks O_NOFOLLOW. Check the name itself on every platform.
+    const named = await lstat(path, { bigint: true });
+    if (!named.isFile() || entry.dev !== named.dev || entry.ino !== named.ino)
+      return null;
     const raw = await file.readFile("utf8");
     const parsed = marker.safeParse(JSON.parse(raw));
     if (!parsed.success) return null;

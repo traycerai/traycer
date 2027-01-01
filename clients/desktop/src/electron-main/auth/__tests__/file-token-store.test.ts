@@ -12,12 +12,15 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  symlinkSync,
   rmSync,
   statSync,
   watch,
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os"; // home-use homedir read Electron data directory fixture
@@ -137,6 +140,7 @@ const diskWriteFault = vi.hoisted(() => ({
   metaTempPrefix: null as string | null,
   armed: false,
   blockedWalPrefix: null as string | null,
+  afterOpen: null as ((path: string) => void) | null,
   beforeRead: null as ((path: string) => void | Promise<void>) | null,
   beforeRename: null as ((target: string) => void) | null,
   beforeUnlink: null as ((path: string) => void) | null,
@@ -168,6 +172,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       handle.sync = () => Promise.resolve();
+      diskWriteFault.afterOpen?.(String(args[0]));
       return handle;
     },
     readFile: vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
@@ -2796,6 +2801,64 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     );
     return dir;
   }
+
+  it.each(["directory", "oversize"])(
+    "refuses a %s at the personal pause path",
+    async (kind) => {
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const dir = pausedComputer();
+      const path = join(dir, "needs-reauth.json");
+      if (kind === "directory") {
+        rmSync(path);
+        mkdirSync(path);
+      } else {
+        writeFileSync(path, readFileSync(path, "utf8").padEnd(65537));
+      }
+      expect(
+        await personalTakeoverFor(join(dir, "enrollment.json")),
+      ).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["link", "pipe", "shared"])(
+    "refuses a personal pause with a %s entry",
+    async (kind) => {
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const dir = pausedComputer();
+      const path = join(dir, "needs-reauth.json");
+      if (kind === "shared") chmodSync(path, 0o644);
+      else {
+        renameSync(path, path + ".original");
+        if (kind === "link") symlinkSync(path + ".original", path);
+        else execFileSync("mkfifo", [path]);
+      }
+      expect(
+        await personalTakeoverFor(join(dir, "enrollment.json")),
+      ).toBeNull();
+    },
+  );
+
+  it("refuses an identical pause installed after the client opened the original", async () => {
+    const { personalTakeoverFor } =
+      await import("@traycer-clients/shared/auth/personal-takeover");
+    const dir = pausedComputer();
+    const path = join(dir, "needs-reauth.json");
+    const replacement = path + ".next";
+    writeFileSync(replacement, readFileSync(path), { mode: 0o600 });
+    diskWriteFault.afterOpen = (opened) => {
+      if (opened === path) renameSync(replacement, path);
+    };
+    try {
+      expect(
+        await personalTakeoverFor(join(dir, "enrollment.json")),
+      ).toBeNull();
+      expect(existsSync(replacement)).toBe(false);
+    } finally {
+      diskWriteFault.afterOpen = null;
+    }
+  });
 
   it.each([
     { scope: { kind: "replaced", revision: null }, allowed: true },
