@@ -292,6 +292,7 @@ export function openEpicListing(listing: {
   handleHostIds.set(handle, HOST_ID);
   handle.store.setState({
     hostTransportStatus: "open",
+    chatRecordListAuthoritative: true,
     chats: {
       allIds: listing.chats.map((chat) => chat.id),
       byId: Object.fromEntries(listing.chats.map((c) => [c.id, c])),

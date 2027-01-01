@@ -20,7 +20,7 @@ import {
   type RecipientsState,
 } from "@/components/task-bots/recipients";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
-import { useChatLookupVerdict } from "@/hooks/chats/use-chat-lookups";
+import { useChatRecordReadState } from "@/hooks/chats/use-chat-lookups";
 import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
@@ -180,11 +180,7 @@ export function useAnnotationRoute(input: {
 
 /** Leave implicit Send unset while the named driver or its starter is being read. */
 function useAnnotationRecipientPending(chatId: string | null): boolean {
-  const verdict = useChatLookupVerdict(chatId);
-  return (
-    chatId !== null &&
-    (verdict === "unknown" || verdict === "undecided" || verdict === "failed")
-  );
+  return useChatRecordReadState(chatId) === "arriving";
 }
 
 /**

@@ -662,8 +662,12 @@ export function useEpicSyncChatRecords(
   // The stamp a dispatch sends: the one held, under the facts it was answered
   // under, else none.
   const stampToSend = (): RecordListStamp | null =>
+    !demand.needsSnapshot() &&
     stamp.snapshotFacts() ===
-    stampFacts(readSnapshotFacts(), recordListPositionGeneration(hostId, store))
+      stampFacts(
+        readSnapshotFacts(),
+        recordListPositionGeneration(hostId, store),
+      )
       ? stamp.read()
       : null;
   const query = useHostQueryWithResponseMap<
@@ -1045,15 +1049,9 @@ function noteWholeListAnswer(
   answer: ChatRecordListAnswer,
   tookWhole: boolean,
 ): void {
-  if (answer.statusCycleAtDispatch !== null) {
-    state.noteChatRecordListCycle(
-      answer.statusCycleAtDispatch,
-      demand.confirmationOpen() ? answer.answerSequence : 0,
-    );
-  }
   const { chats, listRequest, askedForViewer } = answer;
   if (tookWhole && listRequest !== null && chats !== null) {
-    demand.finishSnapshot(listRequest.sentAt, () =>
+    demand.finishSnapshot(listRequest.sentAt, answer.answerSequence, () =>
       chats
         .filter((row) =>
           isChatVisibleToUser(
@@ -1064,6 +1062,12 @@ function noteWholeListAnswer(
           ),
         )
         .map(({ chatId, originHostId }) => ({ chatId, hostId: originHostId })),
+    );
+  }
+  if (answer.statusCycleAtDispatch !== null) {
+    state.noteChatRecordListCycle(
+      answer.statusCycleAtDispatch,
+      demand.confirmationOpen() ? answer.answerSequence : 0,
     );
   }
 }

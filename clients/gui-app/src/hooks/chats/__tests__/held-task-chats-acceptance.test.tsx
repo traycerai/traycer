@@ -1,3 +1,5 @@
+import { useCoalescedBrowserTabDrivers } from "@/components/epic-canvas/sidebar/use-coalesced-browser-tab-drivers";
+import { useHoldsDashboardChat } from "@/components/factory-dashboard/use-open-dashboard-chat";
 /**
  * One task, shown from the whole chat list and from a list that leaves the
  * workers out and serves them by id. Every reader of the task's chats must say
@@ -480,6 +482,24 @@ function NamedWorkerSurfaces(props: {
       <Read name="host-default" value={selectEpicNodeHostIds(state)} />
     </>
   );
+}
+
+const DRIVER = [
+  { chatId: "displayed-worker", requestId: "writing", agentRunId: null },
+];
+
+function BrowserDriverAction(): ReactNode {
+  const driver = useCoalescedBrowserTabDrivers(DRIVER).at(0);
+  const chatId = driver?.chatId ?? null;
+  const title = useEpicStore((state) =>
+    chatId === null ? null : (chatRow(state.chats.byId, chatId)?.title ?? null),
+  );
+  return <Read name="browser-driver-action" value={title} />;
+}
+
+function DashboardOpenAction(): ReactNode {
+  const open = useHoldsDashboardChat("dashboard-result");
+  return <Read name="dashboard-result-can-open" value={open} />;
 }
 
 function WholeInventory(): ReactNode {
@@ -1328,16 +1348,69 @@ describe("a task read from a list without its workers", () => {
     };
     act(() => recordFocusedChat(EPIC_ID, "other-bot"));
     run.showReader(<BrowserRecipient driver="browser-driver" />);
+    expect(readings()["read:browser-recipient"]).toBe("null");
+    await waitFor(() => expect(run.readById()).toContain("parent-worker"));
+    const publish = run.session.holdMainFramesFrom((message) =>
+      JSON.stringify(message).includes("apply-unlisted-chat-rows"),
+    );
     try {
-      expect(readings()["read:browser-recipient"]).toBe("null");
-      await waitFor(() => expect(run.readById()).toContain("parent-worker"));
+      parent.resolve();
+      await waitFor(() =>
+        expect(
+          Object.values(run.session.store.getState().chatRecordRefs.byKey),
+        ).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ chatId: "parent-worker" }),
+          ]),
+        ),
+      );
+      expect(run.held()).not.toContain("parent-worker");
       expect(readings()["read:browser-recipient"]).toBe("null");
     } finally {
-      parent.resolve();
+      await act(async () => {
+        publish();
+        await run.session.flush();
+      });
     }
     await waitFor(() =>
       expect(readings()["read:browser-recipient"]).toBe(JSON.stringify("bot")),
     );
+  });
+
+  it("offers the same browser driver and dashboard chat actions in both list modes", async () => {
+    const scenario = {
+      ...QUIET,
+      chats: [
+        bot(),
+        { ...worker("displayed-worker", "bot"), title: "Browser driver" },
+        worker("dashboard-result", "bot"),
+      ],
+    };
+    const sample = async (mode: "whole" | "short") => {
+      const run = open(scenario, mode);
+      run.showReader(
+        <>
+          <BrowserDriverAction />
+          <DashboardOpenAction />
+        </>,
+      );
+      await waitFor(() => {
+        expect(readings()["read:browser-driver-action"]).toBe(
+          '"Browser driver"',
+        );
+        expect(readings()["read:dashboard-result-can-open"]).toBe("true");
+      });
+      if (mode === "short") {
+        expect(run.readById().sort()).toEqual([
+          "dashboard-result",
+          "displayed-worker",
+        ]);
+      }
+      return readings();
+    };
+    const whole = await sample("whole");
+    close();
+    expect(await sample("short")).toEqual(whole);
   });
 
   it("reads an archived worker named as a dashboard editor", async () => {

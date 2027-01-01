@@ -1,5 +1,6 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
 
@@ -20,10 +21,13 @@ export interface WholeChatListDemand {
   ) => () => void;
   readonly finishSnapshot: (
     requestedAt: number,
+    answerSequence: number,
     readCandidates: () => readonly ChatPublicationCandidate[],
   ) => void;
+  readonly needsSnapshot: () => boolean;
   readonly acquire: () => () => void;
-  readonly confirm: () => () => void;
+  readonly confirm: (after: number) => () => void;
+  readonly answeredAfter: (after: number, projectedAnswer: number) => boolean;
   readonly confirmationOpen: () => boolean;
 }
 
@@ -33,9 +37,11 @@ const noDemand: WholeChatListDemand = {
   subscribe: () => () => undefined,
   captureSnapshot: () => () => undefined,
   finishSnapshot: () => undefined,
+  needsSnapshot: () => false,
   acquire: () => () => undefined,
   confirm: () => () => undefined,
   confirmationOpen: () => false,
+  answeredAfter: () => false,
 };
 
 /** The epoch changes at each edge. An odd epoch means a view needs the whole list. */
@@ -54,13 +60,25 @@ export function wholeChatListDemand(
     ) => void;
     readonly stop: () => void;
   }>();
-  let readers = 0;
+  const readers = new Set<{ readonly after: number }>();
+  let lastWholeRequest = 0;
+  let lastWholeAnswer = 0;
   let confirmations = 0;
+  const acquireAfter = (after: number): (() => void) => {
+    const reader = { after };
+    readers.add(reader);
+    if (readers.size === 1) epoch.setState((value) => value + 1);
+    return () => {
+      if (readers.delete(reader) && readers.size === 0) {
+        epoch.setState((value) => value + 1);
+      }
+    };
+  };
   const demand: WholeChatListDemand = {
     read: epoch.getState,
     subscribe: epoch.subscribe,
     captureSnapshot(after, note) {
-      const release = demand.acquire();
+      const release = acquireAfter(after);
       const capture = {
         after,
         note,
@@ -71,7 +89,9 @@ export function wholeChatListDemand(
       captures.add(capture);
       return capture.stop;
     },
-    finishSnapshot(requestedAt, readCandidates) {
+    finishSnapshot(requestedAt, answerSequence, readCandidates) {
+      lastWholeRequest = Math.max(lastWholeRequest, requestedAt);
+      lastWholeAnswer = answerSequence;
       const ready = [...captures].filter(({ after }) => requestedAt > after);
       if (ready.length === 0) return;
       const candidates = readCandidates();
@@ -81,22 +101,23 @@ export function wholeChatListDemand(
       }
     },
     confirmationOpen: () => confirmations > 0,
-    confirm() {
+    answeredAfter: (after, projectedAnswer) =>
+      lastWholeRequest > after && projectedAnswer >= lastWholeAnswer,
+    confirm(after) {
       confirmations += 1;
-      const release = demand.acquire();
+      const release = acquireAfter(after);
       return () => {
         confirmations -= 1;
         release();
       };
     },
-    acquire() {
-      readers += 1;
-      if (readers === 1) epoch.setState((value) => value + 1);
-      return () => {
-        readers -= 1;
-        if (readers === 0) epoch.setState((value) => value + 1);
-      };
+    needsSnapshot() {
+      for (const { after } of readers) {
+        if (after > lastWholeRequest) return true;
+      }
+      return false;
     },
+    acquire: () => acquireAfter(nextRecordObservation()),
   };
   bySession.set(session, demand);
   return demand;

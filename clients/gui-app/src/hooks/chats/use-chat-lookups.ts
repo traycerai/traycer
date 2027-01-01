@@ -9,6 +9,7 @@ import {
   chatGoneFact,
   chatLookupRevision,
   chatLookupVerdictSince,
+  chatRecordReadState,
   chatSettlementSeq,
   ensureChatsHeld,
   holdChatForOpen,
@@ -17,6 +18,7 @@ import {
   type ChatGoneFact,
   type ChatLookupSession,
   type ChatLookupVerdict,
+  type ChatRecordReadState,
 } from "@/lib/chats/ensure-chats-held";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -137,13 +139,15 @@ export function useChatGoneFact(chatId: string): ChatGoneFact | null {
   );
 }
 
-/** What the current task has answered about this named chat. */
-export function useChatLookupVerdict(chatId: string | null): ChatLookupVerdict {
+/** Usability of the named chat in the mounted task's projection. */
+export function useChatRecordReadState(
+  chatId: string | null,
+): ChatRecordReadState {
   const handle = useMaybeOpenEpicHandle();
   return useChatLookups(handle, () =>
     handle === null || chatId === null
-      ? "unknown"
-      : chatLookupVerdictSince(handle, chatId, handle.hostId, 0),
+      ? "absent"
+      : chatRecordReadState(handle, chatId),
   );
 }
 

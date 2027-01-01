@@ -1,3 +1,4 @@
+import { canMatchLocalChatPrefix } from "@/lib/chats/short-chat-list-membership";
 import { QueryClientContext } from "@tanstack/react-query";
 import { use, useCallback } from "react";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -38,7 +39,7 @@ export function useReferenceChipLabels(): () => ReferenceChipLabels {
         switch (resolution.kind) {
           case "listed-chat":
             if (
-              !openState?.chatRecordListWithoutAgents ||
+              (openState !== undefined && canMatchLocalChatPrefix(openState)) ||
               isExactChatReference(referenceId, resolution.chat)
             ) {
               return resolution.label;

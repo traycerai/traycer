@@ -27,6 +27,7 @@ import type { PointerDragSource } from "@/components/epic-canvas/dnd/use-pointer
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { useTaskChatNameDrag } from "@/components/task-bots/task-panel/use-task-panel-chat-drag";
 import { useTaskRecordRequester } from "@/hooks/epic/use-task-record-requester";
+import { canMatchLocalChatPrefix } from "@/lib/chats/short-chat-list-membership";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { useHoldChat } from "@/hooks/chats/use-chat-lookups";
 import { useEpicAgentOpenRef } from "@/hooks/epic/use-epic-agent-open-ref";
@@ -65,7 +66,7 @@ export function AgentReferenceChip(props: AgentReferenceChipProps) {
 function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
   const chats = useListedChatRows();
   const epicId = useOpenEpicId();
-  const shortList = useEpicStore((state) => state.chatRecordListWithoutAgents);
+  const canMatchPrefix = useEpicStore(canMatchLocalChatPrefix);
   const resolution = resolveAgentReference({
     referenceId: props.agentId,
     chats,
@@ -78,7 +79,10 @@ function ResolvedAgentReferenceChip(props: AgentReferenceChipProps) {
     case "pending-move":
       return referenceIdAsWritten(props.agentId, props.display);
     case "listed-chat":
-      if (shortList && !isExactChatReference(props.agentId, resolution.chat)) {
+      if (
+        !canMatchPrefix &&
+        !isExactChatReference(props.agentId, resolution.chat)
+      ) {
         return <HostCheckedPrefix {...props} />;
       }
       return (

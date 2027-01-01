@@ -1,53 +1,81 @@
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { createStore } from "zustand/vanilla";
-import { useEpicStore } from "@/hooks/use-epic-store";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import { useStore } from "zustand";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 import { useOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { invalidateTaskChatRecords } from "@/hooks/chats/use-epic-chat-records";
+import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import {
   hasWholeChatList,
   wholeChatListDemand,
 } from "@/hooks/chats/use-whole-chat-list-demand";
 
-function answeredAfter(state: OpenEpicState, after: number | null): boolean {
-  return (
-    after !== null &&
-    hasWholeChatList(state) &&
-    state.chatRecordListWholeAnswerSeq > after
-  );
+interface Opening {
+  readonly observedAt: number;
+  readonly answerSequence: number;
 }
 
-/** Destructive confirmation can only use a whole answer applied since it opened. */
+const noSession = createStore<OpenEpicState | null>()(() => null);
+
+/** Destructive confirmation uses a whole answer requested since it opened. */
 export function useWholeChatListConfirmation(open: boolean): {
   readonly ready: boolean;
   readonly canConfirm: () => boolean;
 } {
-  const { hostId, store } = useOpenEpicHandle();
+  const handle = useOpenEpicHandle();
+  return useWholeChatListConfirmationFor(handle, open);
+}
+
+/** A dialog may own a task other than the one in its React context. */
+export function useWholeChatListConfirmationFor(
+  handle: OpenEpicStoreHandle | null,
+  open: boolean,
+): { readonly ready: boolean; readonly canConfirm: () => boolean } {
+  const store = handle?.store ?? null;
+  const hostId = handle?.hostId ?? null;
+  const demand = wholeChatListDemand(store);
   const queryClient = useQueryClient();
   const [confirmation] = useState(() =>
-    createStore<number | null>()(() => null),
+    createStore<Opening | null>()(() => null),
   );
-  const after = useSyncExternalStore(
+  const opening = useSyncExternalStore(
     confirmation.subscribe,
     confirmation.getState,
     confirmation.getState,
   );
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || store === null || hostId === null) return;
     const state = store.getState();
-    confirmation.setState(state.chatRecordListAnswerSequence.getState());
-    const release = wholeChatListDemand(store).confirm();
+    const observedAt = nextRecordObservation();
+    confirmation.setState({
+      observedAt,
+      answerSequence: state.chatRecordListAnswerSequence.getState(),
+    });
+    const release = demand.confirm(observedAt);
     invalidateTaskChatRecords(queryClient, hostId, state.ingestFenceIdentity);
     return () => {
       confirmation.setState(null);
       release();
     };
-  }, [confirmation, hostId, open, queryClient, store]);
-  const ready = useEpicStore((state) => !open || answeredAfter(state, after));
+  }, [confirmation, demand, hostId, open, queryClient, store]);
+  const answered = (state: OpenEpicState | null, at: Opening | null) =>
+    state !== null &&
+    at !== null &&
+    demand.answeredAfter(at.observedAt, state.chatRecordListWholeAnswerSeq) &&
+    hasWholeChatList(state) &&
+    state.chatRecordListWholeAnswerSeq > at.answerSequence;
+  const ready = useStore(store ?? noSession, (state) =>
+    answered(state, opening),
+  );
   return {
-    ready,
+    ready: !open || store === null || ready,
     canConfirm: () =>
-      open && answeredAfter(store.getState(), confirmation.getState()),
+      open &&
+      store !== null &&
+      answered(store.getState(), confirmation.getState()),
   };
 }

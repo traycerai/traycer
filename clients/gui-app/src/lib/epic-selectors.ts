@@ -20,6 +20,7 @@
  * to satisfy `@typescript-eslint/no-unnecessary-condition` while keeping
  * runtime safety.
  */
+import { canMatchLocalChatPrefix } from "@/lib/chats/short-chat-list-membership";
 import {
   useLayoutEffect,
   useCallback,
@@ -1845,11 +1846,12 @@ function exactEpicAgent(
  * artifact ids are deliberately outside this candidate set.
  */
 function resolveEpicAgentReference(
-  state: Pick<OpenEpicState, "chats">,
+  state: OpenEpicState,
   referenceId: string,
 ): ChatProjection | null {
   const exact = exactEpicAgent(state, referenceId);
   if (exact !== null) return exact;
+  if (!canMatchLocalChatPrefix(state)) return null;
   if (referenceId.length < MIN_AGENT_REFERENCE_PREFIX_LENGTH) return null;
 
   let matchedId: string | null = null;

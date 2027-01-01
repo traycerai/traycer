@@ -1,4 +1,18 @@
-import { wholeChatListDemand } from "@/hooks/chats/use-whole-chat-list-demand";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
+import { useA2AMessagePeer } from "@/hooks/agent/use-a2a-message-peer";
+import { useEpicChatBackupStatus } from "@/components/epic-canvas/panels/epic-chat-backup-status";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
+import { markChatLinkRequest } from "@/lib/chat-link-requests";
+import {
+  useRequireWholeChatList,
+  wholeChatListDemand,
+} from "@/hooks/chats/use-whole-chat-list-demand";
 /**
  * The revision-GATING dispatch contract for `epic.listChatRecords`: what
  * goes out as `knownRevision`, when it moves, and when it resets to `null`.
@@ -165,6 +179,7 @@ import {
 import {
   attachChatLookupSender,
   chatLookupVerdict,
+  chatRecordReadState,
   ensureChatsHeld,
   holdChatForOpen,
 } from "@/lib/chats/ensure-chats-held";
@@ -464,6 +479,19 @@ function createFixture(
     },
     handlers: {
       "epic.listChatRecords": (params) => chatHandler.impl(params),
+      "epic.chatBackupStatus": () => ({
+        chats: [
+          {
+            chatId: "recent-backup-worker",
+            durableSeq: 2,
+            publishedSeq: 1,
+            lastPublishedAt: Date.now() - 86_400_000,
+            updatedAt: Date.now() - 60_000,
+            status: "behind",
+            halted: null,
+          },
+        ],
+      }),
       "epic.listChatPublicationTargets": (params) => {
         targetRequests.push([...params.chatIds]);
         targetRequestProjectedIds.push(
@@ -6848,10 +6876,13 @@ it("applies an exact worker frame between two holds while the list stays short",
   expect(computer.requests).toHaveLength(1);
 });
 
+type CoverageGap = "delivered" | "reconnect" | "decode-loss";
+
 async function reacquireWorkerAfterAbsent(
   model: ModelRecordHost,
   short: boolean,
   title: string,
+  gap: CoverageGap,
 ): Promise<string> {
   const chatId = "worker-visible-again";
   const { handle } = fixture;
@@ -6862,13 +6893,47 @@ async function reacquireWorkerAfterAbsent(
     );
     release();
   }
+  if (gap === "reconnect") noteRecordStream(HOST_ID, false, short);
   model.listed.set(chatId, chatRow({ chatId, chatKind: "agent" }));
-  frameOf(model, model.update(chatId, title));
+  const upsert = model.update(chatId, title);
+  if (gap === "delivered") {
+    frameOf(model, upsert);
+  } else {
+    if (gap === "reconnect") noteRecordStream(HOST_ID, true, short);
+    else act(() => recordStream.decodeLoss?.());
+    await modelPoll();
+    await modelPoll();
+    expect(model.replies.at(-1)).toBe("unchanged");
+    if (short) {
+      expect(handle.store.getState().chats.byId[chatId]).toBeUndefined();
+      expect(chatLookupVerdict(handle, chatId, HOST_ID)).toBe("unknown");
+    }
+  }
+  const publish =
+    short && gap !== "delivered"
+      ? handle.holdMainFramesFrom((frame) =>
+          JSON.stringify(frame).includes("apply-unlisted-chat-rows"),
+        )
+      : null;
   const stop = ensureChatsHeld(handle, [chatId], HOST_ID);
   try {
+    if (publish !== null) {
+      try {
+        await waitForRecordEvent(() =>
+          expect(chatLookupVerdict(handle, chatId, HOST_ID)).toBe("held"),
+        );
+        expect(chatRecordReadState(handle, chatId)).toBe("arriving");
+      } finally {
+        await act(async () => {
+          publish();
+          await handle.flush();
+        });
+      }
+    }
     await waitForRecordEvent(() =>
       expect(handle.store.getState().chats.byId[chatId]?.title).toBe(title),
     );
+    expect(chatRecordReadState(handle, chatId)).toBe("present");
     await modelPoll();
     if (short) expect(model.replies.at(-1)).toBe("unchanged");
     return handle.store.getState().chats.byId[chatId].title;
@@ -6880,8 +6945,74 @@ async function reacquireWorkerAfterAbsent(
 it("reads a previously absent worker again on reacquiring it under a quiet short stamp", async () => {
   const model = new ModelRecordHost();
   await openModelHost(model, null, true);
-  await reacquireWorkerAfterAbsent(model, true, "Visible during the gap");
+  await reacquireWorkerAfterAbsent(
+    model,
+    true,
+    "Visible during the gap",
+    "delivered",
+  );
 });
+
+it.each(["reconnect", "decode-loss"] as const)(
+  "forgets a released absence after %s while the short revision stays quiet",
+  async (gap) => {
+    const model = new ModelRecordHost();
+    const computer = await openModelHost(model, null, true);
+    await reacquireWorkerAfterAbsent(model, true, "Visible after a gap", gap);
+    expect(computer.asked()).toEqual([
+      ["worker-visible-again"],
+      ["worker-visible-again"],
+    ]);
+  },
+);
+
+it("uses the publisher's last write for an unlisted backup worker", async () => {
+  const model = new ModelRecordHost();
+  const computer = await openModelHost(model, null, true);
+  recordNegotiatedHostManifest(HOST_ID, {
+    "epic.listChatRecords": { major: 1, minor: 18 },
+    "epic.chatBackupStatus": { major: 1, minor: 1 },
+  });
+  const status = renderHook(() => useEpicChatBackupStatus(EPIC_ID), {
+    wrapper: fixture.Wrapper,
+  });
+  await waitFor(() =>
+    expect(status.result.current).toMatchObject({ severity: "activity" }),
+  );
+  expect(computer.asked()).toEqual([]);
+});
+
+it.each([false, true])(
+  "keeps a send card's tied prefix unlinked (short=%s)",
+  async (short) => {
+    const model = new ModelRecordHost();
+    const bot = "abcd-bot";
+    model.listed.set(bot, chatRow({ chatId: bot, chatKind: "bot" }));
+    model.listed.set(
+      "abcd-worker",
+      chatRow({ chatId: "abcd-worker", chatKind: "agent" }),
+    );
+    await openModelHost(model, null, short);
+    const { Wrapper } = fixture;
+    function OlderTab({ children }: { readonly children: ReactNode }) {
+      return createElement(
+        Wrapper,
+        null,
+        createElement(TabHostContext.Provider, {
+          value: MODEL_OTHER_HOST,
+          children,
+        }),
+      );
+    }
+    const peer = renderHook(({ target }) => useA2AMessagePeer(target, null), {
+      initialProps: { target: "abcd" },
+      wrapper: OlderTab,
+    });
+    expect(peer.result.current).toBeNull();
+    peer.rerender({ target: bot });
+    expect(peer.result.current?.agentId).toBe(bot);
+  },
+);
 
 it("holds the idle worker named in a Courier preview", async () => {
   const model = new ModelRecordHost();
@@ -6947,6 +7078,52 @@ it("restores a held worker by an authoritative read after a same-epoch revocatio
   expect(model.replies.at(-1)).toBe("unchanged");
 });
 
+it.each(["hold", "click", "host-mark"] as const)(
+  "re-establishes a released worker's authority when a %s returns",
+  async (surface) => {
+    const chatId = "shared-while-unheld";
+    const model = new ModelRecordHost();
+    const row = chatRow({ chatId, chatKind: "agent", visibility: "task" });
+    model.listed.set(chatId, row);
+    const computer = await openModelHost(model, null, true);
+    const { handle } = fixture;
+    const release = ensureChatsHeld(handle, [chatId], HOST_ID);
+    await waitForRecordEvent(() =>
+      expect(handle.store.getState().chats.byId[chatId]).toBeDefined(),
+    );
+    release();
+    frameOf(model, model.retract(chatId, HOST_ID, "revoked"));
+    await waitForRecordEvent(() =>
+      expect(handle.store.getState().chats.byId[chatId]).toBeUndefined(),
+    );
+    model.listed.set(chatId, row);
+    frameOf(model, model.update(chatId, "Shared while closed"));
+    await act(() => handle.flush());
+    expect(computer.asked()).toEqual([[chatId]]);
+    expect(handle.store.getState().chats.byId[chatId]).toBeUndefined();
+    const stop =
+      surface === "click"
+        ? holdChatForOpen(handle, chatId, HOST_ID)
+        : ensureChatsHeld(
+            handle,
+            [chatId],
+            surface === "host-mark" ? row.originHostId : handle.hostId,
+          );
+    try {
+      await waitForRecordEvent(() =>
+        expect(handle.store.getState().chats.byId[chatId]?.title).toBe(
+          "Shared while closed",
+        ),
+      );
+      expect(computer.asked()).toEqual([[chatId], [chatId]]);
+      await modelPoll();
+      expect(model.replies.at(-1)).toBe("unchanged");
+    } finally {
+      stop();
+    }
+  },
+);
+
 async function moveHeldWorker(
   model: ModelRecordHost,
   workerId: string,
@@ -6979,13 +7156,20 @@ it("checks the new computer of a moved worker without another click", async () =
   const chatId = "moving-worker";
   const model = new ModelRecordHost();
   model.listed.set(chatId, chatRow({ chatId, chatKind: "agent" }));
-  await openModelHost(model, null, true);
+  const computer = await openModelHost(model, null, true);
   const stop = ensureChatsHeld(fixture.handle, [chatId], HOST_ID);
   onTestFinished(stop);
   await waitForRecordEvent(() =>
     expect(fixture.handle.store.getState().chats.byId[chatId]).toBeDefined(),
   );
   await moveHeldWorker(model, chatId, true);
+  const reads = computer.asked().length;
+  frameOf(model, model.update(chatId, "Working on the new computer"));
+  await modelPoll();
+  expect(fixture.handle.store.getState().chats.byId[chatId]?.title).toBe(
+    "Working on the new computer",
+  );
+  expect(computer.asked()).toHaveLength(reads);
 });
 
 it("verifies a retained teammate on the pool after changing from whole to short", async () => {
@@ -7198,6 +7382,174 @@ it.each([
   },
 );
 
+async function checkStaggeredAliases(
+  model: ModelRecordHost,
+  computer: LookupComputer,
+): Promise<void> {
+  const first = chatRow({ chatId: "original-a", chatKind: "agent" });
+  const second = chatRow({
+    chatId: "original-b",
+    chatKind: "agent",
+    archived: true,
+  });
+  model.listed.set(first.chatId, first);
+  model.listed.set(second.chatId, second);
+  const { handle, targetRequests, targetBeforeReply } = fixture;
+  targetBeforeReply.run = () => {
+    const ids = targetRequests.at(-1) ?? [];
+    fixture.targetRedirects.value = [
+      ...(ids.includes(first.chatId)
+        ? [{ chatId: first.chatId, publicationChatId: "alias-a" }]
+        : []),
+      ...(ids.includes(second.chatId)
+        ? [{ chatId: second.chatId, publicationChatId: "alias-b" }]
+        : []),
+    ];
+    return Promise.resolve();
+  };
+  const openAlias = (id: string) =>
+    renderHook(() => useExplicitContinuedChat(handle, id, id), {
+      wrapper: fixture.Wrapper,
+    });
+  const wholeRequests = () =>
+    chatCalls(fixture.messenger).filter(({ select }) => select === undefined);
+  const before = wholeRequests().length;
+  model.holdList = true;
+  const earlier = openAlias("alias-a");
+  await waitForRecordEvent(() =>
+    expect(wholeRequests()).toHaveLength(before + 1),
+  );
+  const later = openAlias("alias-b");
+  await waitFor(() => {
+    expect(computer.asked().flat()).toContain("alias-b");
+    expect(later.result.current.recovering).toBe(true);
+  });
+  await act(() => handle.flush());
+  model.releaseList();
+  await waitFor(() =>
+    expect(earlier.result.current.firstId).toBe(first.chatId),
+  );
+  expect(later.result.current.firstId).toBeNull();
+  await modelPoll();
+  await waitFor(() => expect(later.result.current.firstId).toBe(second.chatId));
+  expect(wholeRequests()).toHaveLength(before + 2);
+  expect(wholeRequests().at(-1)?.knownRevision ?? null).toBeNull();
+  await modelPoll();
+  await modelPoll();
+  expect(wholeRequests()).toHaveLength(before + 2);
+  expect(model.replies.at(-1)).toBe("unchanged");
+  earlier.unmount();
+  later.unmount();
+}
+
+it("takes a second whole snapshot for two aliases that arrive on opposite sides of dispatch", async () => {
+  const model = new ModelRecordHost();
+  const computer = await openModelHost(model, null, true);
+  await checkStaggeredAliases(model, computer);
+});
+
+it("requires the complete answer opened for a new view to reach the projection", () => {
+  const demand = wholeChatListDemand(fixture.handle.store);
+  demand.finishSnapshot(8, 40, () => []);
+  expect(demand.answeredAfter(9, 40)).toBe(false);
+  demand.finishSnapshot(10, 41, () => []);
+  expect(demand.answeredAfter(9, 40)).toBe(false);
+  expect(demand.answeredAfter(9, 41)).toBe(true);
+});
+
+it("answers Show workers with a newer whole snapshot, then resumes conditional polls", async () => {
+  const model = new ModelRecordHost();
+  await openModelHost(model, null, true);
+  const { handle } = fixture;
+  const demand = wholeChatListDemand(handle.store);
+  const wholeRequests = () =>
+    chatCalls(fixture.messenger).filter(({ select }) => select === undefined);
+  model.holdList = true;
+  const release = demand.acquire();
+  onTestFinished(release);
+  await waitForRecordEvent(() => expect(wholeRequests()).toHaveLength(1));
+  renderHook(() => useRequireWholeChatList(true), { wrapper: fixture.Wrapper });
+  model.releaseList();
+  await waitForRecordEvent(() =>
+    expect(handle.store.getState().chatRecordListWithoutAgents).toBe(false),
+  );
+  release();
+  await modelPoll();
+  await modelPoll();
+  await modelPoll();
+  expect(
+    wholeRequests().map(
+      ({ knownRevision }) => (knownRevision ?? null) !== null,
+    ),
+  ).toEqual([false, false, true, true]);
+});
+
+it("opens the original chat for a delayed second link through the real route", async () => {
+  const model = new ModelRecordHost();
+  const chatId = "link-original";
+  const alias = "link-published";
+  model.listed.set(
+    chatId,
+    chatRow({ chatId, chatKind: "agent", archived: true }),
+  );
+  await openModelHost(model, null, true);
+  const { targetRequests, targetBeforeReply } = fixture;
+  const delayed = Promise.withResolvers<void>();
+  targetBeforeReply.run = async () => {
+    if (targetRequests.at(-1)?.includes(chatId)) await delayed.promise;
+    publicationAnswerFor(chatId, alias);
+  };
+  const viewTabId = useEpicCanvasStore
+    .getState()
+    .openEpicTab(EPIC_ID, "Linked task");
+  onTestFinished(() => {
+    useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  });
+  const focusedAt = Date.now();
+  markChatLinkRequest({ epicId: EPIC_ID, chatId: alias, focusedAt });
+  function LinkedTask() {
+    useEpicRouteSynchronization({
+      epicId: EPIC_ID,
+      tabId: viewTabId,
+      focusedAt,
+      focusArtifactId: alias,
+      focusAgentPublicId: undefined,
+      focusThreadId: undefined,
+      focusPaneId: undefined,
+      focusTileInstanceId: undefined,
+    });
+    return null;
+  }
+  const tree = createRootRoute({ component: LinkedTask });
+  const router = createRouter({
+    routeTree: tree,
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+  });
+  const tiles = () =>
+    Object.values(
+      useEpicCanvasStore.getState().canvasByTabId[viewTabId]
+        ?.tilesByInstanceId ?? {},
+    );
+  render(createElement(RouterProvider, { router }), {
+    wrapper: fixture.Wrapper,
+  });
+  try {
+    await waitFor(() =>
+      expect(targetRequests.some((ids) => ids.includes(chatId))).toBe(true),
+    );
+    expect(
+      tiles().some((tile) => tile?.id === chatId || tile?.id === alias),
+    ).toBe(false);
+  } finally {
+    delayed.resolve();
+  }
+  await waitFor(() =>
+    expect(tiles()).toContainEqual(
+      expect.objectContaining({ id: chatId, type: "chat", hostId: HOST_ID }),
+    ),
+  );
+});
+
 function publicationAnswerFor(workerId: string, secondId: string): void {
   fixture.targetRedirects.value = fixture.targetRequests
     .at(-1)
@@ -7298,9 +7650,11 @@ it("retries a failed reverse read on remount and reads a remembered first row ag
   await modelPoll();
   expect(handle.store.getState().chats.byId[workerId]).toBeUndefined();
 
-  const held = Promise.withResolvers<LookupReply>();
-  computer.answer = (ids) =>
-    ids.includes(workerId) ? held.promise : model.readNames(ids);
+  const held = Promise.withResolvers<void>();
+  computer.answer = async (ids) => {
+    if (ids.includes(workerId)) await held.promise;
+    return model.readNames(ids);
+  };
   const reopened = queryAlias("new-saved-copy");
   try {
     await waitForRecordEvent(() => {
@@ -7312,7 +7666,7 @@ it("retries a failed reverse read on remount and reads a remembered first row ag
       });
     });
   } finally {
-    held.resolve(model.readNames([workerId]));
+    held.resolve();
   }
   await waitFor(() => {
     expect(reopened.result.current.row?.id).toBe(workerId);
@@ -7394,11 +7748,33 @@ async function quietWorkerAccess(
     model,
     short,
     `Visible again: ${seed}`,
+    (["delivered", "reconnect", "decode-loss"] as const)[seed % 3],
   );
   const workerId = "worker-visible-again";
-  const stop = ensureChatsHeld(fixture.handle, [workerId], HOST_ID);
+  let stop = ensureChatsHeld(fixture.handle, [workerId], HOST_ID);
   try {
-    await restoreHeldWorker(model, workerId);
+    if (seed % 2 === 0) {
+      stop();
+      const original = model.listed.get(workerId);
+      if (original === undefined) throw new Error("The worker must exist.");
+      frameOf(model, model.retract(workerId, original.originHostId, "revoked"));
+      await waitForRecordEvent(() =>
+        expect(
+          fixture.handle.store.getState().chats.byId[workerId],
+        ).toBeUndefined(),
+      );
+      model.listed.set(workerId, original);
+      frameOf(model, model.update(workerId, "Shared again"));
+      stop = ensureChatsHeld(fixture.handle, [workerId], HOST_ID);
+      await modelPoll();
+      await waitForRecordEvent(() =>
+        expect(
+          fixture.handle.store.getState().chats.byId[workerId]?.title,
+        ).toBe("Shared again"),
+      );
+    } else {
+      await restoreHeldWorker(model, workerId);
+    }
     const afterSharing =
       fixture.handle.store.getState().chats.byId[workerId].title;
     await moveHeldWorker(model, workerId, short);
@@ -7509,6 +7885,7 @@ async function sampleHeldWorkerModel(seed: number, short: boolean) {
       originHostId: MODEL_OTHER_HOST,
       origin: "foreign",
       visibility: "task",
+      evicted: seed % 2 === 0,
     }),
   );
   const computer = await openModelHost(model, null, short);
@@ -7551,7 +7928,34 @@ async function sampleHeldWorkerModel(seed: number, short: boolean) {
   setActivity([workerId]);
   expect(activity.result.current).toContain(workerId);
   const persistent = ensureChatsHeld(handle, [teammateId], HOST_ID);
+  async function expectNamedEvidence() {
+    await waitForRecordEvent(() => {
+      const state = handle.store.getState();
+      const worker = model.listed.get(workerId);
+      const teammate = model.listed.get(teammateId);
+      expect(state.chats.byId[workerId]).toMatchObject({
+        title: worker?.title,
+        userId: worker?.ownerUserId,
+        hostId: worker?.originHostId,
+      });
+      expect(
+        state.chatRecordRefs.byKey[
+          chatRecordKey("another-viewer", MODEL_OTHER_HOST, teammateId)
+        ],
+      ).toMatchObject({
+        title: teammate?.title,
+        ownerUserId: teammate?.ownerUserId,
+        hostId: teammate?.originHostId,
+      });
+      expect(state.evictedChatIds.has(workerId)).toBe(worker?.evicted);
+      expect(state.evictedChatIds.has(teammateId)).toBe(teammate?.evicted);
+    });
+  }
   try {
+    // Compare while only regular list and named answers can arrive.
+    noteRecordStream(HOST_ID, false, short);
+    await modelPoll();
+    await expectNamedEvidence();
     noteRecordStream(HOST_ID, true, short);
     for (const frame of late) {
       deliverModelFrame(frame.delta, frame.position, frame.shortPosition);
@@ -7561,21 +7965,7 @@ async function sampleHeldWorkerModel(seed: number, short: boolean) {
     model.evict(seed % 2 === 0, MODEL_ROW);
     await modelPoll();
     await modelPoll();
-    await waitForRecordEvent(() => {
-      const state = handle.store.getState();
-      expect(state.chats.byId[workerId]?.title).toBe(
-        model.listed.get(workerId)?.title,
-      );
-      expect(
-        state.chatRecordRefs.byKey[
-          chatRecordKey("another-viewer", MODEL_OTHER_HOST, teammateId)
-        ]?.title,
-      ).toBe(model.listed.get(teammateId)?.title);
-      expect(state.evictedChatIds.has(workerId)).toBe(
-        model.listed.get(workerId)?.evicted,
-      );
-      expect(fixture.queryClient.isFetching()).toBe(0);
-    });
+    await expectNamedEvidence();
     const projected = handle.store.getState();
     const row = projected.chats.byId[workerId];
     const refs = Object.values(projected.chatRecordRefs.byKey)
@@ -7594,12 +7984,14 @@ async function sampleHeldWorkerModel(seed: number, short: boolean) {
       secondId,
       short,
     });
+    if (short && seed % 16 === 1) await checkStaggeredAliases(model, computer);
     expect(computer.requests.length).toBeGreaterThanOrEqual(short ? 1 : 0);
     return {
       quiet,
       refs,
       worker: { title: row.title, owner: row.userId, host: row.hostId },
       workerEviction: projected.evictedChatIds.has(workerId),
+      teammateEviction: projected.evictedChatIds.has(teammateId),
       residentEviction: projected.evictedChatIds.has(MODEL_ROW),
       continued,
       teammate: chatLookupVerdict(handle, teammateId, MODEL_OTHER_HOST),

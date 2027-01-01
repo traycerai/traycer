@@ -17,7 +17,7 @@ import { useShallow } from "zustand/react/shallow";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import {
-  useChatLookupVerdict,
+  useChatRecordReadState,
   useHoldChat,
 } from "@/hooks/chats/use-chat-lookups";
 import {
@@ -29,7 +29,7 @@ import { useEpicSessionHostClient } from "@/hooks/epic/use-epic-session-host-cli
 import { useHostQuery } from "@/hooks/host/use-host-query";
 import { makeChatOpenTileRef } from "@/lib/chats/chat-open-tile-ref";
 import { publicIdOfHeldChat } from "@/lib/chats/held-chat-public-id";
-import type { ChatLookupVerdict } from "@/lib/chats/ensure-chats-held";
+import type { ChatRecordReadState } from "@/lib/chats/ensure-chats-held";
 import { nextRecordObservation } from "@/lib/chats/record-stream-coverage";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -320,13 +320,12 @@ function useRememberContinuedLookup(input: {
 
 function continuationNeedsInventory(
   omitted: boolean,
-  verdict: ChatLookupVerdict,
+  verdict: ChatRecordReadState,
   redirect: ContinuedResult,
 ): boolean {
   return (
     omitted &&
-    verdict !== "unknown" &&
-    verdict !== "held" &&
+    verdict === "absent" &&
     redirect.firstId === null &&
     !redirect.waiting
   );
@@ -406,7 +405,7 @@ export function useExplicitContinuedChat(
     return undefined;
   });
   const openId = occasion === null ? null : chatId;
-  const verdict = useChatLookupVerdict(openId);
+  const verdict = useChatRecordReadState(openId);
   useHoldChat(openId);
   const answerSequence = useContinuationAnswerSequence(store, entry);
   const redirect = useContinuedChatFirstId(handle, chatId, {
@@ -431,7 +430,7 @@ export function useExplicitContinuedChat(
   const named = useNamedChat(firstId, false);
   const row =
     firstHostId === null || named?.hostId === firstHostId ? named : null;
-  const firstVerdict = useChatLookupVerdict(firstId);
+  const firstVerdict = useChatRecordReadState(firstId);
   const recovering = waitsForContinuation({
     omitted,
     verdict,
@@ -467,12 +466,12 @@ function useContinuationAnswerSequence(
 
 function waitsForContinuation(input: {
   readonly omitted: boolean;
-  readonly verdict: ChatLookupVerdict;
+  readonly verdict: ChatRecordReadState;
   readonly entry: ContinuedLookup | undefined;
   readonly needsInventory: boolean;
   readonly firstId: string | null;
   readonly row: ChatProjection | null;
-  readonly firstVerdict: ChatLookupVerdict;
+  readonly firstVerdict: ChatRecordReadState;
   readonly redirect: ContinuationQueryResult;
 }): boolean {
   const {
@@ -488,11 +487,9 @@ function waitsForContinuation(input: {
   return (
     entry?.kind === "inventory" ||
     needsInventory ||
-    (omitted && verdict === "unknown") ||
+    (omitted && verdict === "arriving") ||
     (entry?.kind === "candidates" && !redirect.definitive) ||
-    (firstId !== null &&
-      row === null &&
-      (firstVerdict === "unknown" || firstVerdict === "held"))
+    (firstId !== null && row === null && firstVerdict === "arriving")
   );
 }
 

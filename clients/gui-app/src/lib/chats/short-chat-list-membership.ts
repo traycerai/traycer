@@ -135,3 +135,15 @@ export function takeShortChatListDelta(
     leaving: [...(group?.values() ?? [])],
   };
 }
+
+/** An incomplete inventory cannot prove that a chat ID prefix is unique. */
+export function canMatchLocalChatPrefix(
+  state: Pick<
+    OpenEpicState,
+    "chatRecordListAuthoritative" | "chatRecordListWithoutAgents"
+  >,
+): boolean {
+  return (
+    state.chatRecordListAuthoritative && !state.chatRecordListWithoutAgents
+  );
+}

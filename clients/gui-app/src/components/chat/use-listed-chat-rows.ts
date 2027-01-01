@@ -1,3 +1,4 @@
+import { canMatchLocalChatPrefix } from "@/lib/chats/short-chat-list-membership";
 import { useMemo } from "react";
 import type { ReferencedAgent } from "@traycer/protocol/host/agent/reference";
 import { useEpicStore } from "@/hooks/use-epic-store";
@@ -201,7 +202,7 @@ export function legacyWinnerAt(input: {
 }): boolean {
   const { state } = input;
   if (
-    state.chatRecordListWithoutAgents &&
+    !canMatchLocalChatPrefix(state) &&
     input.text.toLowerCase() !== input.chatId.toLowerCase()
   )
     return false;
@@ -234,7 +235,7 @@ export function listedChipStillNamedAt(input: {
   });
   return (
     resolution.kind === "listed-chat" &&
-    (!input.state.chatRecordListWithoutAgents ||
+    (canMatchLocalChatPrefix(input.state) ||
       isExactChatReference(input.text, resolution.chat)) &&
     resolution.chat.record.id === input.chatId &&
     resolution.chat.ownerUserId === input.ownerUserId &&

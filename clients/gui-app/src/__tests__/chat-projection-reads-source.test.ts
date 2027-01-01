@@ -596,6 +596,16 @@ const NAMED_BOUNDARIES: ReadonlyArray<{
   readonly through: string | null;
 }> = [
   {
+    file: "components/epic-canvas/sidebar/use-coalesced-browser-tab-drivers.ts",
+    name: "useCoalescedBrowserTabDrivers",
+    through: null,
+  },
+  {
+    file: "components/factory-dashboard/use-open-dashboard-chat.ts",
+    name: "useHoldsDashboardChat",
+    through: null,
+  },
+  {
     file: "hooks/composer/use-mention-names-in-text.ts",
     name: "subscribeToNames",
     through: null,
@@ -809,4 +819,517 @@ it("accounts for indirect projection lookups that do not own a named hold", () =
   }
   expect(unheld).toEqual([]);
   expect([...accounted].sort()).toEqual(Object.keys(INDIRECT_EVIDENCE).sort());
+});
+
+// A derived lookup can hide behind a map, a memo, a local name, or a helper's
+// parameter. Trace the relevant values within each module before auditing its
+// lookup sites. An imported list accessor is a root, including an import alias.
+const INVENTORY_READERS = new Set([
+  "useEpicChatRecords",
+  "useVisibleChats",
+  "useEpicChatProjections",
+  "selectChatsById",
+  "useTaskMoveInventory",
+]);
+const INVENTORY_OPERATIONS = new Set([
+  "find",
+  "findIndex",
+  "some",
+  "get",
+  "has",
+  "hasOwnProperty",
+]);
+const INVENTORY_TRANSFORMS = new Set([
+  "filter",
+  "map",
+  "flatMap",
+  "slice",
+  "sort",
+  "toSorted",
+  "values",
+  "entries",
+  "keys",
+  "fromEntries",
+  "freeze",
+]);
+
+function inventorySymbol(node: ts.Node, checker: ts.TypeChecker) {
+  return checker.getSymbolAtLocation(node);
+}
+
+function inventoryCallName(call: ts.CallExpression, checker: ts.TypeChecker) {
+  if (!ts.isIdentifier(call.expression)) return null;
+  const symbol = inventorySymbol(call.expression, checker);
+  const imported = symbol?.declarations?.find(ts.isImportSpecifier);
+  return imported?.propertyName?.text ?? call.expression.text;
+}
+
+function localInventoryFunction(
+  expression: ts.Expression,
+  checker: ts.TypeChecker,
+): ts.FunctionLikeDeclaration | undefined {
+  const declaration = inventorySymbol(expression, checker)?.valueDeclaration;
+  if (declaration && ts.isFunctionDeclaration(declaration)) return declaration;
+  if (!declaration || !ts.isVariableDeclaration(declaration)) return undefined;
+  const value = declaration.initializer;
+  if (value && (ts.isArrowFunction(value) || ts.isFunctionExpression(value)))
+    return value;
+}
+
+function fileInventoryLookups(
+  source: ts.SourceFile,
+  checker: ts.TypeChecker,
+): readonly number[] {
+  const inventory = new Set<ts.Symbol>();
+  const returningInventory = new Set<ts.FunctionLikeDeclaration>();
+  const remember = <T>(set: Set<T>, value: T | undefined): void => {
+    if (value !== undefined) set.add(value);
+  };
+  const isInventoryCall = (call: ts.CallExpression): boolean => {
+    const name = inventoryCallName(call, checker);
+    if (name !== null && INVENTORY_READERS.has(name)) return true;
+    const local = localInventoryFunction(call.expression, checker);
+    if (local !== undefined && returningInventory.has(local)) return true;
+    if (
+      name === "useMemo" ||
+      name === "useStore" ||
+      name === "useMaybeEpicStore" ||
+      name === "usePeekedEpicState"
+    )
+      return call.arguments.some(isInventory);
+    return (
+      ts.isPropertyAccessExpression(call.expression) &&
+      INVENTORY_TRANSFORMS.has(call.expression.name.text) &&
+      (isInventory(call.expression.expression) ||
+        call.arguments.some(isInventory))
+    );
+  };
+  const isInventoryAlias = (node: ts.Node): boolean => {
+    if (ts.isIdentifier(node)) {
+      const symbol = inventorySymbol(node, checker);
+      const local = localInventoryFunction(node, checker);
+      return (
+        INVENTORY_READERS.has(node.text) ||
+        (symbol !== undefined && inventory.has(symbol)) ||
+        (local !== undefined && returningInventory.has(local))
+      );
+    }
+    if (ts.isPropertyAccessExpression(node)) {
+      return (
+        (node.name.text === "byId" &&
+          /\bchats$/.test(node.expression.getText(source))) ||
+        isInventory(node.expression)
+      );
+    }
+    if (ts.isShorthandPropertyAssignment(node)) {
+      const symbol = checker.getShorthandAssignmentValueSymbol(node);
+      return symbol !== undefined && inventory.has(symbol);
+    }
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+      return returningInventory.has(node);
+    return false;
+  };
+  const isInventory = (node: ts.Node): boolean => {
+    if (ts.isCallExpression(node)) return isInventoryCall(node);
+    if (ts.isNewExpression(node) && node.expression.getText(source) === "Map")
+      return node.arguments?.some(isInventory) === true;
+    if (ts.isParenthesizedExpression(node) || ts.isAsExpression(node))
+      return isInventory(node.expression);
+    if (ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node))
+      return (
+        ts.forEachChild(node, (child) => isInventory(child) || undefined) ===
+        true
+      );
+    if (ts.isPropertyAssignment(node)) return isInventory(node.initializer);
+    if (ts.isConditionalExpression(node))
+      return isInventory(node.whenTrue) || isInventory(node.whenFalse);
+    if (
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        node.operatorToken.kind === ts.SyntaxKind.BarBarToken)
+    )
+      return isInventory(node.left) || isInventory(node.right);
+    return isInventoryAlias(node);
+  };
+
+  const bind = (name: ts.BindingName): void => {
+    if (ts.isIdentifier(name))
+      remember(inventory, inventorySymbol(name, checker));
+    else
+      for (const element of name.elements) {
+        if (ts.isBindingElement(element)) bind(element.name);
+      }
+  };
+  const sendArguments = (call: ts.CallExpression): void => {
+    const fn = localInventoryFunction(call.expression, checker);
+    if (fn === undefined) return;
+    for (const [index, param] of fn.parameters.entries()) {
+      const arg = call.arguments.at(index);
+      if (arg !== undefined && isInventory(arg)) bind(param.name);
+    }
+  };
+  const trace = (
+    node: ts.Node,
+    owner: ts.FunctionLikeDeclaration | undefined,
+  ): void => {
+    if (
+      ts.isFunctionDeclaration(node) ||
+      ts.isArrowFunction(node) ||
+      ts.isFunctionExpression(node)
+    ) {
+      owner = node;
+      if (node.body !== undefined && isInventory(node.body))
+        remember(returningInventory, node);
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      node.initializer &&
+      isInventory(node.initializer)
+    )
+      bind(node.name);
+    if (
+      ts.isReturnStatement(node) &&
+      node.expression &&
+      isInventory(node.expression)
+    )
+      remember(returningInventory, owner);
+    if (ts.isCallExpression(node)) sendArguments(node);
+    ts.forEachChild(node, (child) => trace(child, owner));
+  };
+  function tracePass(): boolean {
+    const before = inventory.size + returningInventory.size;
+    trace(source, undefined);
+    return inventory.size + returningInventory.size !== before;
+  }
+  while (tracePass()) {
+    // Stop when every local alias and parameter has been reached.
+  }
+
+  // Direct indexed access and chatRow calls are checked by the first audit.
+  // A matching membership guard for the same projection has the same evidence.
+  const hasIndexedAccess = new Set<string>();
+  const accessKey = (object: ts.Expression, key: ts.Expression): string =>
+    object.getText(source) + "[" + key.getText(source) + "]";
+  const findDirect = (node: ts.Node): void => {
+    if (
+      ts.isElementAccessExpression(node) &&
+      /\bchats\??\.byId$/.test(node.expression.getText(source))
+    )
+      hasIndexedAccess.add(accessKey(node.expression, node.argumentExpression));
+    ts.forEachChild(node, findDirect);
+  };
+  findDirect(source);
+  const probe = (object: ts.Expression, key: ts.Expression): boolean =>
+    isInventory(object) && !hasIndexedAccess.has(accessKey(object, key));
+  const isLookupCall = (call: ts.CallExpression): boolean => {
+    const { expression, arguments: args } = call;
+    const name = expression.getText(source);
+    if (name === "Object.fromEntries") return args.some(isInventory);
+    const first = args.at(0);
+    const second = args.at(1);
+    if (name === "Object.hasOwn" || name.endsWith(".hasOwnProperty.call"))
+      return (
+        first !== undefined && second !== undefined && probe(first, second)
+      );
+    if (name === "chatRow")
+      return (
+        first !== undefined &&
+        isInventory(first) &&
+        !/\bchats\??\.byId\b/.test(first.getText(source))
+      );
+    return (
+      ts.isPropertyAccessExpression(expression) &&
+      INVENTORY_OPERATIONS.has(expression.name.text) &&
+      isInventory(expression.expression)
+    );
+  };
+  const isLookup = (node: ts.Node): boolean => {
+    if (ts.isElementAccessExpression(node))
+      return (
+        isInventory(node.expression) &&
+        !/\bchats\??\.byId$/.test(node.expression.getText(source))
+      );
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.InKeyword
+    )
+      return probe(node.right, node.left);
+    if (ts.isNewExpression(node))
+      return (
+        node.expression.getText(source) === "Map" &&
+        node.arguments?.some(isInventory) === true
+      );
+    return ts.isCallExpression(node) && isLookupCall(node);
+  };
+  const lines: number[] = [];
+  const scan = (node: ts.Node): void => {
+    if (isLookup(node))
+      lines.push(
+        source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1,
+      );
+    ts.forEachChild(node, scan);
+  };
+  scan(source);
+  return lines;
+}
+
+// Counts include direct reads already checked above. Each entry here also
+// accounts for lookups through aliases and for membership probes.
+const DERIVED_READS: Readonly<
+  Partial<Record<string, readonly [number, string]>>
+> = {
+  "components/chat/composer/composer-drag-attachment.ts": [
+    2,
+    "The drag payload comes from a displayed chat row or an open canvas tab. Those views hold the row during the drag.",
+  ],
+  "components/chat/outside-bot.ts": [
+    1,
+    "The input is the open conversation's own row and its bot ID, held with the tab's ancestry.",
+  ],
+  "components/chat/use-listed-chat-rows.ts": [
+    8,
+    "Builds addresses from drawn list rows and owner-qualified references. Full-ID click readers hold named targets, and local prefixes require a whole answer.",
+  ],
+  "components/courier/chat-history-fact.ts": [
+    1,
+    "Checks the displayed Courier transcript and its current route. The stream or mounted tab owns the conversation.",
+  ],
+  "components/courier/courier-reply-bar.tsx": [
+    1,
+    "The composer uses the scoped conversation's retained bot and thread.",
+  ],
+  "components/courier/courier-thread-header.tsx": [
+    3,
+    "The header uses the currently mounted Courier conversation and its bot.",
+  ],
+  "components/courier/courier-thread-start.tsx": [
+    4,
+    "The new conversation reads the starting bot or thread anchored in the current tab.",
+  ],
+  "components/courier/thread-path.ts": [
+    2,
+    "The path is built from a mounted thread tile; the task's tab reader retains it.",
+  ],
+  "components/courier/thread-tile-chat.ts": [
+    3,
+    "The passed thread is the mounted tile, whose row and bot are retained.",
+  ],
+  "components/courier/use-courier-chat-scope.ts": [
+    11,
+    "Resolves the mounted conversation and the bot that owns it.",
+  ],
+  "components/courier/use-thread-start.ts": [
+    4,
+    "The named composer anchor is the currently open thread and its retained bot.",
+  ],
+  "components/epic-canvas/comm-graph/use-comm-graph-snapshot.ts": [
+    3,
+    "The graph holds chat endpoints from its visible communication pages until the snapshot is dropped.",
+  ],
+  "components/epic-canvas/hooks/use-epic-route-synchronization.ts": [
+    7,
+    "Explicit links take the foreground hold. Remaining lookups are applied to drawn records, existing canvas tabs, or initial bot candidates.",
+  ],
+  "components/epic-canvas/hooks/use-initial-chat-handoff.ts": [
+    2,
+    "A handoff checks the first conversation this window just created. Its creation remains retained until it lands.",
+  ],
+  "components/epic-canvas/mobile/switcher-browsers-list.tsx": [
+    1,
+    "The coalesced driver hook retains the displayed browser drivers before the switcher reads its map.",
+  ],
+  "components/epic-canvas/panels/epic-chat-backup-status.ts": [
+    3,
+    "The publisher supplies the last write time. The projection is a fallback for the old backup reply, predating short lists.",
+  ],
+  "components/epic-canvas/sidebar/epic-browser-sidebar.tsx": [
+    2,
+    "Each visible tab holds its coalesced driver IDs, including rows with multiple drivers.",
+  ],
+  "components/settings/panels/permissions/activity-tab.tsx": [
+    1,
+    "A decision has no task ID. If a live title is already known this uses it, otherwise the decision's recorded title is shown.",
+  ],
+  "components/task-bots/chat-rows.ts": [
+    2,
+    "This is the row accessor used by named holders, drawn inventories and the replica. Each caller owns the lookup scope.",
+  ],
+  "components/task-bots/task-panel/task-panel-open.ts": [
+    2,
+    "The desktop drag comes from a mounted task row or chat tab. Omitted rows cannot initiate this drag.",
+  ],
+  "components/task-bots/task-panel/use-panel-set-aside.ts": [
+    2,
+    "Acts on a visible conversation row with its task panel evidence.",
+  ],
+  "components/task-bots/task-panel/use-thread-drop.ts": [
+    2,
+    "The row is the source or target of a gesture from a mounted task row or chat tab.",
+  ],
+  "components/task-bots/task-panel/when-task-chat-ready.ts": [
+    2,
+    "Waits for the just-opened task tab and the named chat that tab owns.",
+  ],
+  "components/task-bots/use-task-chat-mark.ts": [
+    1,
+    "The cloud row is already known; the local parent lookup concerns its bot or thread.",
+  ],
+  "components/task-move/task-move-setup-strip.tsx": [
+    1,
+    "The move dialog passes the bot lookup from its inventory-backed review.",
+  ],
+  "components/whats-new/whats-new-bot-watcher.tsx": [
+    1,
+    "Checks the bot opened by the What's New surface.",
+  ],
+  "hooks/bot-connectors/use-owning-bot-key.ts": [
+    1,
+    "A connector uses the retained owning bot, which the short list includes.",
+  ],
+  "hooks/chats/deleted-chat-tile-observer.ts": [
+    4,
+    "Deletion observation is scoped to mounted canvas tiles held by the task tab reader.",
+  ],
+  "hooks/chats/use-continued-chat.ts": [
+    1,
+    "The explicit continuation holds the alias and then the original chat. Candidate enumeration uses a whole answer when required.",
+  ],
+  "hooks/chats/use-hold-task-chats.ts": [
+    2,
+    "This is the shared ancestry reader. It retains each discovered parent until its roots leave.",
+  ],
+  "hooks/chats/use-published-chat-live-conversion.ts": [
+    2,
+    "Checks a saved published tile, whose active chat is held by the tab and continuation readers.",
+  ],
+  "hooks/epic/use-chat-write-route.ts": [
+    4,
+    "Uses the owner and host of the named tab or explicitly opened chat to select the write route.",
+  ],
+  "hooks/epic/use-epic-chat-mutations.ts": [
+    4,
+    "Chat mutations keep the exact named record or its mounted row while the action runs.",
+  ],
+  "hooks/host/use-running-agents.ts": [
+    2,
+    "The running feed names the IDs. The task activity reader holds them while they appear.",
+  ],
+  "hooks/task-move/use-task-move-reads.ts": [
+    1,
+    "The open move review computes names and providers from a reactive whole answer requested after opening.",
+  ],
+  "lib/bots-in-tasks/bot-tabs.ts": [
+    1,
+    "Enumerates and attaches the task's bot rows.",
+  ],
+  "lib/bots-in-tasks/chat-title-kind-for-task.ts": [
+    1,
+    "A surface reads the displayed chat's classification, or its retained bot and thread ancestry.",
+  ],
+  "lib/bots-in-tasks/first-send.ts": [
+    2,
+    "The first send targets the open draft or the conversation it just created.",
+  ],
+  "lib/bots-in-tasks/open-task-pane.ts": [
+    3,
+    "The task pane displays or has just created this exact chat and retains it after opening.",
+  ],
+  "lib/bots-in-tasks/start-thread.ts": [
+    10,
+    "Reads the bot, displayed thread or the source conversation held by its tab.",
+  ],
+  "lib/bots-in-tasks/use-chat-powers.ts": [
+    2,
+    "Computes actions for the mounted chat or an already displayed task row.",
+  ],
+  "lib/canvas/tile-open/tile-to-save.ts": [
+    2,
+    "Compares the held live and drawn copies of the tile currently being saved.",
+  ],
+  "lib/chats/chat-row-untold.ts": [
+    1,
+    "Determines whether an explicitly opened or mounted chat still awaits its row.",
+  ],
+  "lib/chats/ensure-chats-held.ts": [
+    7,
+    "The central named reader distinguishes a held copy, a row still arriving and a projected chat.",
+  ],
+  "lib/chats/held-chat-public-id.ts": [
+    2,
+    "Resolves the public ID of a chat already held by its tab, visible row or named action.",
+  ],
+  "lib/chats/thread-from-thread-message.ts": [
+    2,
+    "The excerpt starts a thread from a message in the displayed, retained transcript.",
+  ],
+  "lib/epic-selectors.ts": [
+    1,
+    "Checks the mounted chat tab while its known row is reaching the projection.",
+  ],
+  "lib/notifications/payload.ts": [
+    1,
+    "The link holds its chat through the foreground read; terminal and non-chat alternatives keep their prior evidence.",
+  ],
+  "lib/task-bots/bot-leaving.ts": [
+    1,
+    "Waits for the displayed bot to leave after a role or delete action.",
+  ],
+  "providers/open-chat-rows-context.ts": [
+    1,
+    "Supplies row data to callers which hold the IDs they display.",
+  ],
+  "stores/epics/open-epic/chats-ahead.ts": [
+    1,
+    "Replica code compares the live record with its currently drawn row during publication.",
+  ],
+};
+
+it("accounts for IDs looked up in a list or a map derived from the projection", () => {
+  const files = execFileSync(
+    "git",
+    [
+      "grep",
+      "--untracked",
+      "-l",
+      "-E",
+      ["chats[?]?\\.byId", ...INVENTORY_READERS].join("|"),
+      "--",
+      APP,
+    ],
+    { cwd: ROOT, encoding: "utf8", maxBuffer: GIT_OUTPUT_MAX_BUFFER_BYTES },
+  )
+    .split("\n")
+    .filter(
+      (file) =>
+        /\.tsx?$/.test(file) && !/\/(?:__tests__|test-support)\//.test(file),
+    );
+  const program = ts.createProgram(
+    files.map((file) => path.join(ROOT, file)),
+    {
+      noLib: true,
+      noResolve: true,
+      jsx: ts.JsxEmit.Preserve,
+    },
+  );
+  const checker = program.getTypeChecker();
+  const changed: string[] = [];
+  const found = new Set<string>();
+  for (const file of files) {
+    const source = program.getSourceFile(path.join(ROOT, file));
+    if (source === undefined) throw new Error(`Could not read ${file}`);
+    const lines = fileInventoryLookups(source, checker);
+    if (lines.length === 0) continue;
+    const name = file.slice(APP.length);
+    found.add(name);
+    const expected = DERIVED_READS[name]?.[0] ?? 0;
+    if (expected !== lines.length)
+      changed.push(
+        `${name} (${lines.join(", ")}): ${lines.length} lookups, expected ${expected}`,
+      );
+  }
+  for (const name of Object.keys(DERIVED_READS)) {
+    if (!found.has(name))
+      changed.push(`${name} no longer looks up inventory IDs`);
+  }
+  expect(changed).toEqual([]);
 });

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import type { BrowserTabDriver } from "@traycer/protocol/host/browser/contracts";
 import {
   browserTabDriverChatSignature,
@@ -6,6 +6,7 @@ import {
   restartCoalesceTimer,
   type CoalesceTimer,
 } from "@/components/epic-canvas/sidebar/browser-driver-coalescing";
+import { useHoldChats } from "@/hooks/chats/use-chat-lookups";
 import { BROWSER_TAB_AGENT_ACTIVITY_MS } from "@/lib/browser-view/browser-tab-display";
 
 const NO_VISIBLE_DRIVERS: readonly BrowserTabDriver[] = [];
@@ -89,5 +90,10 @@ export function useCoalescedBrowserTabDrivers(
     [],
   );
 
+  const visibleIds = useMemo(
+    () => new Set(visible.map(({ chatId }) => chatId)),
+    [visible],
+  );
+  useHoldChats(visibleIds);
   return visible;
 }

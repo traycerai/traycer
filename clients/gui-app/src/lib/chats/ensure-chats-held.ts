@@ -10,6 +10,7 @@ import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-trans
 import { jitteredBackoffFor } from "@traycer/protocol/host-transport/backoff";
 import {
   CHAT_RECORD_SELECT_LIST_MINOR,
+  CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR,
   LIST_CHAT_RECORDS_MAX_IDS,
   rowsAnswerForIds,
   type ChatRecordRowsAnswer,
@@ -21,6 +22,7 @@ import { readHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import {
   nextRecordObservation,
+  recordListPositionGeneration,
   recordStreamEpoch,
   subscribeRecordStream,
 } from "@/lib/chats/record-stream-coverage";
@@ -82,6 +84,8 @@ interface SettledChat {
   readonly kind: Settlement;
   /** Where it stands among every settlement: see {@link chatSettlementSeq}. */
   readonly seq: number;
+  /** The coverage under which the request left. Relevant to absent answers. */
+  readonly sentAt: number;
 }
 
 /** What a mounted session sends its reads by id with. */
@@ -193,6 +197,8 @@ interface ChatLookupReader {
   connections: number;
   /** Record stream coverage of the session's computer, as last seen. */
   streamEpoch: number | null;
+  /** An absence from a request sent before this observation needs a fresh read. */
+  absenceCoverage: number;
   revision: number;
 }
 
@@ -226,6 +232,7 @@ function readerOf(session: ChatLookupSession): ChatLookupReader {
     listsTaken: 0,
     connections: 0,
     streamEpoch: null,
+    absenceCoverage: 0,
     revision: 0,
   };
   session.store.subscribe((state, previous) => {
@@ -245,6 +252,7 @@ function readerOf(session: ChatLookupSession): ChatLookupReader {
       previous.hostTransportStatus !== "open";
     if (reopened) {
       reader.connections += 1;
+      if (supportsShortInventory(session)) restartAbsenceCoverage(reader);
       // The connection that cost a read is back.
       releaseLookupDebts(reader);
       forgetSettled(reader, ["failed"]);
@@ -364,11 +372,12 @@ function forgetOwed(reader: ChatLookupReader): void {
   const beside = idsBesideList(reader);
   const state = reader.session.store.getState();
   const inFlight = new Set(reader.inFlight?.ids);
-  for (const id of reader.owed.keys()) {
+  for (const [id, debt] of reader.owed) {
     if (
       !inFlight.has(id) &&
       !beside.has(id) &&
-      (holdsChat(state, id) || !isWanted(reader, id))
+      (holdsChat(state, id) ||
+        (!debt.recheckRetracted && !isWanted(reader, id)))
     ) {
       reader.owed.delete(id);
     }
@@ -443,9 +452,32 @@ function settleAs(
   reader: ChatLookupReader,
   chatId: string,
   kind: Settlement,
+  sentAt: number,
 ): void {
   settlementSeq += 1;
-  reader.settled.set(chatId, { kind, seq: settlementSeq });
+  reader.settled.set(chatId, { kind, seq: settlementSeq, sentAt });
+}
+
+function restartAbsenceCoverage(reader: ChatLookupReader): void {
+  reader.absenceCoverage = nextRecordObservation();
+  tell(reader);
+}
+
+function absenceCoverage(reader: ChatLookupReader): number {
+  return Math.max(
+    reader.absenceCoverage,
+    recordListPositionGeneration(reader.session.hostId, null),
+  );
+}
+
+function coveredSettlement(
+  reader: ChatLookupReader,
+  id: string,
+): SettledChat | undefined {
+  const result = reader.settled.get(id);
+  if (result?.kind === "absent" && result.sentAt < absenceCoverage(reader))
+    return undefined;
+  return result;
 }
 
 function tell(reader: ChatLookupReader): void {
@@ -463,6 +495,15 @@ function readsById(session: ChatLookupSession): boolean {
     version !== null &&
     (version.major > LOOKUP_FLOOR.version.major ||
       version.minor >= LOOKUP_FLOOR.version.minor)
+  );
+}
+
+function supportsShortInventory(session: ChatLookupSession): boolean {
+  const version = readHostMethodSchemaVersion(session.hostId, METHOD);
+  return (
+    version !== null &&
+    (version.major > 1 ||
+      version.minor >= CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR)
   );
 }
 
@@ -491,32 +532,42 @@ export function chatLookupVerdictSince(
   const state = session.store.getState();
   if (holdsChat(state, chatId)) return "held";
   if (!state.chatRecordListAuthoritative) return "unknown";
-  if (removedOn(state, chatId, hostId)) return "removed";
-  const settled = readerOf(session).settled.get(chatId);
+  const reader = readerOf(session);
+  const settled = coveredSettlement(reader, chatId);
+  if (removedOn(state, chatId, hostId) && !holdsShortChatList(session.store))
+    return "removed";
   if (settled !== undefined && settled.seq > since) return settled.kind;
   return readsById(session) ? "unknown" : "removed";
 }
 
-/**
- * Whether `chatId`, which the task's records do not show, may still be a chat
- * of the task: nothing says that it is none, or its row is on its way in.
- */
+export type ChatRecordReadState = "arriving" | "present" | "absent";
+
+/** Whether a named chat can be used by a surface that needs its projected row. */
+export function chatRecordReadState(
+  session: ChatLookupSession,
+  chatId: string,
+): ChatRecordReadState {
+  if (Object.hasOwn(session.store.getState().chats.byId, chatId))
+    return "present";
+  switch (chatLookupVerdict(session, chatId, session.hostId)) {
+    case "held":
+      return readerOf(session).landing.has(chatId) ? "arriving" : "absent";
+    case "unknown":
+    case "undecided":
+    case "failed":
+      return "arriving";
+    case "removed":
+    case "absent":
+    case "notChat":
+      return "absent";
+  }
+}
+
 export function chatMayArrive(
   session: ChatLookupSession,
   chatId: string,
 ): boolean {
-  switch (chatLookupVerdict(session, chatId, session.hostId)) {
-    case "held":
-      return readerOf(session).landing.has(chatId);
-    case "unknown":
-    case "undecided":
-    case "failed":
-      return true;
-    case "removed":
-    case "absent":
-    case "notChat":
-      return false;
-  }
+  return chatRecordReadState(session, chatId) === "arriving";
 }
 
 /** Whether the stream removed `chatId` on the computer `hostId`. */
@@ -742,7 +793,8 @@ function heldRowsOf(
 /** Whether nothing held or settled says anything of `id`. */
 function needsLookup(reader: ChatLookupReader, id: string): boolean {
   return (
-    !reader.settled.has(id) && !holdsChat(reader.session.store.getState(), id)
+    coveredSettlement(reader, id) === undefined &&
+    !holdsChat(reader.session.store.getState(), id)
   );
 }
 
@@ -798,12 +850,10 @@ function followRecordStream(reader: ChatLookupReader): void {
   const epoch = recordStreamEpoch(reader.session.hostId, shortList);
   if (epoch === reader.streamEpoch) return;
   reader.streamEpoch = epoch;
+  if (supportsShortInventory(reader.session)) restartAbsenceCoverage(reader);
   if (epoch === null) {
     outdateLookupIds(reader, false);
-  } else {
-    if (shortList) queueWantedAbsent(reader);
-    readMissedChanges(reader);
-  }
+  } else readMissedChanges(reader);
 }
 
 /** A frame observed after a read left may establish a different eligible copy. */
@@ -824,30 +874,36 @@ export function shortWorkerDeltaIsHeld(
 ): boolean {
   const reader = readersByStore.get(session.store);
   if (reader === undefined) return false;
-  const row = delta.kind === "remove" ? delta : delta.record;
-  const key = rowKey(row);
-  const held = Object.hasOwn(
-    session.store.getState().chatRecordRefs.byKey,
-    key,
-  );
-  const wanted = isWanted(reader, row.chatId);
-  if (
-    delta.kind === "upsert" &&
-    reader.settled.get(row.chatId)?.kind === "absent"
-  ) {
-    reader.settled.delete(row.chatId);
+  const state = session.store.getState();
+  if (delta.kind === "remove") {
+    const key = rowKey(delta);
+    const wanted = isWanted(reader, delta.chatId);
+    if (wanted) {
+      const revoked = delta.reason === "revoked";
+      rearmUnlistedRead(reader, delta.chatId, {
+        ready: !revoked,
+        recheckRetracted: revoked,
+      });
+    }
+    if (reader.inFlight?.ids.includes(delta.chatId)) {
+      reader.inFlight.removed.add(key);
+    }
+    return wanted || Object.hasOwn(state.chatRecordRefs.byKey, key);
   }
-  if (wanted && (!held || delta.kind === "remove")) {
-    const revoked = delta.kind === "remove" && delta.reason === "revoked";
-    rearmUnlistedRead(reader, row.chatId, {
-      ready: !revoked,
-      recheckRetracted: delta.kind === "upsert" || revoked,
+
+  const { record } = delta;
+  const { chatId } = record;
+  const held = Object.hasOwn(state.chatRecordRefs.byKey, rowKey(record));
+  if (reader.settled.get(chatId)?.kind === "absent")
+    reader.settled.delete(chatId);
+  const reappeared = Object.hasOwn(state.chatRetractions, chatId);
+  if (!held && (reappeared || isWanted(reader, chatId))) {
+    rearmUnlistedRead(reader, chatId, {
+      ready: true,
+      recheckRetracted: reappeared,
     });
   }
-  if (delta.kind === "remove" && reader.inFlight?.ids.includes(row.chatId)) {
-    reader.inFlight.removed.add(key);
-  }
-  return held || (wanted && delta.kind === "remove");
+  return held;
 }
 
 function rearmUnlistedRead(
@@ -919,7 +975,7 @@ export function holdChatForOpen(
   const state = session.store.getState();
   if (
     (!holdsChat(state, chatId) || poolOpenNeedsRow(session, state, chatId)) &&
-    !removedOn(state, chatId, hostId)
+    (holdsShortChatList(session.store) || !removedOn(state, chatId, hostId))
   ) {
     requestLookupNow(reader, chatId);
     tell(reader);
@@ -1011,7 +1067,11 @@ export function noteChatListAnswered(
     stamp === null ? null : JSON.stringify([stamp.epoch, stamp.revision]);
   const moved = position !== null && reader.listPosition !== position;
   const uncovered = recordStreamEpoch(session.hostId, shortList) === null;
-  if (shortList && (kept !== null || uncovered)) queueWantedAbsent(reader);
+  if (
+    (kept !== null && supportsShortInventory(session)) ||
+    (shortList && uncovered)
+  )
+    restartAbsenceCoverage(reader);
   releaseLookupDebts(reader);
   if (kept !== null) {
     reader.listsTaken += 1;
@@ -1035,17 +1095,8 @@ export function readWantedChatsAfterPositionLoss(
 ): void {
   const reader = readerOf(session);
   outdateLookupIds(reader, true);
-  queueWantedAbsent(reader);
+  restartAbsenceCoverage(reader);
   schedulePump(reader);
-}
-
-function queueWantedAbsent(reader: ChatLookupReader): void {
-  for (const [id, result] of reader.settled) {
-    if (result.kind !== "absent" || !isWanted(reader, id)) continue;
-    reader.settled.delete(id);
-    if (!reader.owed.has(id))
-      oweLookup(reader, id, nextRecordObservation(), true);
-  }
 }
 
 /**
@@ -1088,12 +1139,13 @@ function lookupOrder(reader: ChatLookupReader, state: OpenEpicState): string[] {
   const queued = new Map<string, boolean>();
   const beside = idsBesideList(reader);
   const wanted = new Set<string>();
+  const short = holdsShortChatList(reader.session.store);
   for (const want of reader.wants) {
     for (const id of want.ids) {
       wanted.add(id);
       const debt = reader.owed.get(id);
       if (!(debt?.ready ?? needsLookup(reader, id))) continue;
-      const readable = !removedOn(state, id, want.hostId);
+      const readable = short || !removedOn(state, id, want.hostId);
       if (
         !readable &&
         !(debt?.ready && (beside.has(id) || debt.recheckRetracted))
@@ -1285,17 +1337,18 @@ function settle(
     ids.filter((id) => !outdated.has(id));
   const end = (ids: readonly string[], kind: Settlement): void => {
     for (const id of ids) {
-      if (needsLookup(reader, id)) settleAs(reader, id, kind);
+      if (needsLookup(reader, id)) settleAs(reader, id, kind, sent.sentAt);
     }
   };
   if (answer === null) {
     if (!coverageAdvanced) end(current(sent.ids), "failed");
   } else {
-    const absent = current(answer.absent);
+    const absent =
+      sent.sentAt >= absenceCoverage(reader) ? current(answer.absent) : [];
     const notChat = current(answer.notChat);
     const ended = [
-      ...endUnlisted(reader, absent, "absent"),
-      ...endUnlisted(reader, notChat, "notChat"),
+      ...endUnlisted(reader, absent, "absent", sent.sentAt),
+      ...endUnlisted(reader, notChat, "notChat", sent.sentAt),
     ];
     end(absent, "absent");
     end(notChat, "notChat");
@@ -1314,10 +1367,11 @@ function endUnlisted(
   reader: ChatLookupReader,
   ids: readonly string[],
   kind: Settlement,
+  sentAt: number,
 ): readonly ChatRowIdentity[] {
   return ids.flatMap((id) => {
     const rows = unlistedRowsOf(reader, id);
-    if (rows.length > 0) settleAs(reader, id, kind);
+    if (rows.length > 0) settleAs(reader, id, kind, sentAt);
     return rows;
   });
 }
@@ -1402,7 +1456,7 @@ function takeRows(
   noteUnlisted(reader, taken, decidedKeys);
   for (const { chatId } of refused) {
     if (!outdated.has(chatId) && needsLookup(reader, chatId)) {
-      settleAs(reader, chatId, "undecided");
+      settleAs(reader, chatId, "undecided", sent.sentAt);
     }
   }
 }

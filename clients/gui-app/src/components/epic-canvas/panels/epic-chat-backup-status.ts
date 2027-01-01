@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import type {
   ChatBackupHaltCause,
-  ChatBackupStatusRow,
+  ChatBackupStatusRowV11,
 } from "@traycer/protocol/host/epic/chat-backup-status";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
@@ -166,14 +166,15 @@ interface BackupStatusView {
  * to say.
  */
 function isSettling(
-  row: ChatBackupStatusRow,
+  row: ChatBackupStatusRowV11,
   evidence: BackupActivityEvidence,
 ): boolean {
   if (evidence.workingChatIds.has(row.chatId)) return true;
   const touchedAt = Math.max(
-    Object.hasOwn(evidence.chatsById, row.chatId)
-      ? evidence.chatsById[row.chatId].updatedAt
-      : 0,
+    row.updatedAt ??
+      (Object.hasOwn(evidence.chatsById, row.chatId)
+        ? evidence.chatsById[row.chatId].updatedAt
+        : 0),
     row.lastPublishedAt ?? 0,
   );
   // No local recency evidence at all - an epic with no mounted projection and a
@@ -184,8 +185,8 @@ function isSettling(
 }
 
 function backupStatusView(
-  chats: readonly ChatBackupStatusRow[],
-  behind: readonly ChatBackupStatusRow[],
+  chats: readonly ChatBackupStatusRowV11[],
+  behind: readonly ChatBackupStatusRowV11[],
   evidence: BackupActivityEvidence,
 ): BackupStatusView | null {
   const halted = chats.filter((chat) => chat.halted !== null);
