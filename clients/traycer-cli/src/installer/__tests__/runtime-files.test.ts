@@ -377,6 +377,8 @@ describe("a host runtime with a file missing", () => {
           join(dir, "node_modules/@appthreat/sqlite3/package.json"),
           JSON.stringify({ name: "@appthreat/sqlite3", version: "10.0.0" }),
         );
+        rmSync(join(dir, "host-automation.cjs"));
+        damage(dir, "host-main.cjs");
         damage(dir, "binding");
       }),
     ).resolves.toMatchObject({ outcome: "applied" });
@@ -390,6 +392,8 @@ describe("a host runtime with a file missing", () => {
           join(dir, "staged.json"),
           JSON.stringify({ ...stagedRecord(), version: "3.0.0" }),
         );
+        rmSync(join(dir, "host-automation.cjs"));
+        damage(dir, "host-main.cjs");
         damage(dir, "node_modules");
       }),
     ).resolves.toMatchObject({ outcome: "applied" });
@@ -497,13 +501,17 @@ describe("a host runtime with a file missing", () => {
   });
 
   it("accepts an older split layout without the SQLite package", async () => {
-    const source = join(mocks.home, "source");
-    mkdirSync(join(source, "node_modules"), { recursive: true });
-    writeFileSync(join(source, programName()), "binary");
-    writeFileSync(join(source, "host-main.cjs"), "");
-    await expect(commit(source, source)).resolves.toMatchObject({
-      record: { version: "2.0.0" },
-    });
+    await writeInstall("1.0.0");
+    await expect(
+      stageAndApply((dir) => {
+        writeFileSync(
+          join(dir, "staged.json"),
+          JSON.stringify({ ...stagedRecord(), version: "1.4.0" }),
+        );
+        rmSync(join(dir, "host-automation.cjs"));
+        rmSync(join(dir, "node_modules/@appthreat"), { recursive: true });
+      }),
+    ).resolves.toMatchObject({ outcome: "applied" });
   });
 
   it("rolls back if the Windows stage loses files after the old folder moves", async () => {

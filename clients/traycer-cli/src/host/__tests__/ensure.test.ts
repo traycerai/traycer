@@ -4,7 +4,15 @@ import {
   writeRuntimeFixture,
 } from "../../installer/__tests__/runtime-fixture";
 import { randomUUID } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  readFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import {
   readHostHeldVersion,
@@ -112,7 +120,8 @@ vi.mock("../../installer", () => ({
 // REAL committer (and the real attempt-lock machinery it drives) would
 // otherwise run against this process's actual host home. Mirror the same
 // fake here.
-vi.mock("../../installer/install", () => ({
+vi.mock("../../installer/install", async (original) => ({
+  ...(await original<typeof import("../../installer/install")>()),
   currentInstallPlatform: () => "linux",
   currentInstallArch: () => "x64",
   commitHostInstallSource: async (
@@ -140,7 +149,8 @@ vi.mock("../../registry", async (importOriginal) => {
   };
 });
 
-vi.mock("../../manifest/host-install", () => ({
+vi.mock("../../manifest/host-install", async (original) => ({
+  ...(await original<typeof import("../../manifest/host-install")>()),
   readHostInstallRecord: mocks.readHostInstallRecordMock,
 }));
 
@@ -161,6 +171,7 @@ vi.mock("../store-format-floor", async (importOriginal) => {
 });
 
 vi.mock("../../service", () => ({
+  serviceManagerMayRespawn: async () => false,
   createServiceController: mocks.createServiceControllerMock,
   serviceLabelFor: mocks.serviceLabelForMock,
 }));
@@ -2519,6 +2530,85 @@ describe("ensureHost - missing runtime files", () => {
         version: previous.version,
         installId: record.installId,
       });
+    },
+  );
+
+  it.each([
+    ["2.0.1", NATIVE],
+    ["1.5.5", NATIVE],
+    ["2.0.1", "node_modules"],
+    ["1.5.5", "node_modules"],
+  ])(
+    "refuses a %s repair missing both automation and %s before stop or cleanup",
+    async (version, missing) => {
+      const { commitHostInstallSource } = await vi.importActual<
+        typeof import("../../installer/install")
+      >("../../installer/install");
+      const { readHostInstallRecord } = await vi.importActual<
+        typeof import("../../manifest/host-install")
+      >("../../manifest/host-install");
+      commitHostInstallSourceMock.mockImplementation(commitHostInstallSource);
+      readHostInstallRecordMock.mockImplementation(readHostInstallRecord);
+      config.supportedHostVersion = version;
+      const dir = hostInstallDir("production");
+      const placed = installRuntimeAt(dir, "linux", "x64");
+      const installId = randomUUID();
+      const record = {
+        ...placed.record,
+        version,
+        installId,
+        source: { kind: "registry", value: version },
+      };
+      writeFileSync(join(dir, "install.json"), JSON.stringify(record));
+      const backups = [dir + ".old-1000", dir + ".old-2000"];
+      for (const backup of backups) cpSync(dir, backup, { recursive: true });
+      placed.remove(NATIVE);
+      await setHeldHostVersion("production", version, installId);
+      const candidate = installRuntime("linux", "x64");
+      candidate.remove("host-automation.cjs");
+      candidate.remove(missing);
+      stageHostInstallSourceMock.mockResolvedValue({
+        ...record,
+        executablePath: candidate.record.executablePath,
+        stagingDir: dirname(candidate.record.executablePath),
+        archivePath: join(osHome.current, "download"),
+        archiveIsTemporary: false,
+        acquiredFromLocalSource: false,
+        targetRegistryEntry: null,
+      });
+      const stop = vi.fn();
+      createServiceInstallLifecycleMock.mockReturnValue({
+        state: {
+          priorState: "running",
+          stoppedBeforeSwap: false,
+          postSwapAction: "none",
+          postSwapError: null,
+          postSwapWarning: null,
+        },
+        lifecycle: {
+          beforeSwap: stop,
+          beforeSwapCommit: vi.fn(),
+          afterSwap: vi.fn(),
+          swapLockRecovery: null,
+        },
+      });
+      await expect(
+        ensureHost({ ...automatic(), keepInstalled: "preserve" }),
+      ).rejects.toThrow(missing);
+      expect(commitHostInstallSourceMock).toHaveBeenCalledTimes(1);
+      expect(stop).not.toHaveBeenCalled();
+      expect((await readHostInstallRecord("production"))?.installId).toBe(
+        installId,
+      );
+      expect((await readHostHeldVersion("production"))?.installId).toBe(
+        installId,
+      );
+      for (const backup of backups) {
+        expect(readFileSync(join(backup, "install.json"), "utf8")).toBe(
+          JSON.stringify(record),
+        );
+        expect(existsSync(join(backup, NATIVE))).toBe(true);
+      }
     },
   );
 

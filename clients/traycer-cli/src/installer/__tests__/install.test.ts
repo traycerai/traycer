@@ -1,3 +1,4 @@
+import { writeRuntimeDependencies } from "./runtime-fixture";
 import { execFileSync } from "node:child_process";
 import {
   existsSync,
@@ -495,6 +496,10 @@ const stageHostInstallSource = (
 
 function writeLocalHostSource(sourceDir: string, marker: string): void {
   mkdirSync(sourceDir, { recursive: true });
+  writeRuntimeDependencies(sourceDir, {
+    platform: currentInstallPlatform(),
+    arch: currentInstallArch(),
+  });
   writeFileSync(join(sourceDir, "traycer-host"), `binary-${marker}`);
 }
 

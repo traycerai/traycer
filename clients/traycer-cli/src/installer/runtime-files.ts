@@ -31,7 +31,6 @@ export interface RuntimeFiles {
 const sqlite = "node_modules/@appthreat/sqlite3";
 
 async function knownLayout(root: string, record: Target): Promise<boolean> {
-  if (!(await present(join(root, "host-automation.cjs"), "file"))) return false;
   try {
     const pkg: unknown = JSON.parse(
       await readFile(join(root, sqlite, "package.json"), "utf8"),

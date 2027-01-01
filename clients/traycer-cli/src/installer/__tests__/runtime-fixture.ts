@@ -12,12 +12,27 @@ export function sqliteBindingPath({ platform, arch }: Target): string {
   return `node_modules/@appthreat/sqlite3/prebuilds/${platform}-${arch}/${name}`;
 }
 
-export function writeRuntimeFixture(dir: string, target: Target): void {
+export function writeRuntimeFixture(dir: string, target: Target): string {
+  writeRuntimeDependencies(dir, target);
+  const program = join(
+    dir,
+    target.platform === "win32" ? "traycer-host.exe" : "traycer-host",
+  );
+  writeFileSync(program, "binary");
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({ name: "@traycer/host-runtime" }),
+  );
+  writeFileSync(
+    join(dir, "version.json"),
+    JSON.stringify({ runtimeVersion: "1.0.0" }),
+  );
+  return program;
+}
+
+// Leave the program bytes and version sidecars to the archive fixture.
+export function writeRuntimeDependencies(dir: string, target: Target): void {
   const files: Record<string, string> = {
-    [target.platform === "win32" ? "traycer-host.exe" : "traycer-host"]:
-      "binary",
-    "package.json": JSON.stringify({ name: "@traycer/host-runtime" }),
-    "version.json": JSON.stringify({ runtimeVersion: "1.0.0" }),
     "host-main.cjs": "",
     "host-automation.cjs": "",
     "node_modules/@appthreat/sqlite3/package.json": JSON.stringify({
