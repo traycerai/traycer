@@ -1,3 +1,10 @@
+import { remoteEntry } from "@traycer-clients/shared/host-client/__tests__/routing-entry-fixtures";
+import {
+  installHostConnectionRegistrySource,
+  resetHostConnectionRegistryForTest,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { TabHostContext } from "@/components/epic-canvas/hooks/use-tab-host-id";
 import {
   act,
   cleanup,
@@ -12,7 +19,7 @@ import {
   atlas,
   birch,
 } from "@/lib/traycer-accounts/__tests__/paying-accounts";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, afterEach, describe, expect, it, vi } from "vitest";
 import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { JsonContent } from "@traycer/protocol/common/registry";
@@ -247,6 +254,134 @@ describe("<QueuedMessagePanel />", () => {
     ).toEqual(["Paid by Atlas", undefined, "Paid by Team"]);
     expect(screen.queryByText(/missing-id/)).toBeNull();
   });
+
+  const person = { kind: "user", id: "owner-1" } as const;
+  const team = { kind: "team", id: atlas.teamId, name: "Atlas" } as const;
+  it.each([
+    {
+      name: "personal computer",
+      owner: person,
+      labels: ["Atlas", null, "Personal"],
+    },
+    { name: "team computer", owner: team, labels: ["Atlas", "Atlas", "Atlas"] },
+    {
+      name: "unlisted owner",
+      owner: { ...team, id: "missing-id", name: "Hidden" },
+      labels: ["Team", "Team", "Team"],
+    },
+    {
+      name: "personal default",
+      owner: person,
+      unnamed: true,
+      labels: ["Atlas", null, "Personal"],
+    },
+    {
+      name: "owner default",
+      owner: team,
+      unnamed: true,
+      labels: [null, null, null],
+    },
+    {
+      name: "Codex",
+      owner: person,
+      unnamed: true,
+      labels: ["Atlas", "Birch", "Personal"],
+    },
+    { name: "unknown owner", owner: null, labels: [null, null, null] },
+    { name: "older computer", owner: person, labels: [null, null, null] },
+    {
+      name: "other senders and Claude",
+      owner: person,
+      labels: [null, null, null],
+    },
+  ])(
+    "compares paused legacy payers with the chat on $name",
+    ({ name, owner, labels, unnamed }) => {
+      const hostId = "host-a";
+      installPayers(hostId, birch);
+      if (name === "older computer")
+        recordNegotiatedHostManifest(hostId, {
+          "providers.list": { major: 10, minor: 25 },
+        });
+      const entry = { ...remoteEntry(hostId, null), owner };
+      installHostConnectionRegistrySource({
+        directory: {
+          findById: (id) => (id === hostId ? entry : null),
+          onDirectoryChanged: () => ({ dispose: () => undefined }),
+        },
+        leases: null,
+      });
+      onTestFinished(resetHostConnectionRegistryForTest);
+      const settings = {
+        ...SETTINGS,
+        harnessId: "traycer" as const,
+        profileId: null,
+      };
+      const chat = {
+        ...settings,
+        harnessId: name === "Codex" ? ("codex" as const) : settings.harnessId,
+        profileId: unnamed ? null : "traycer:team:team-b",
+      };
+      const queue = queueState(
+        name === "other senders and Claude"
+          ? [
+              {
+                ...agentQueuedItem("agent", "agent reply"),
+                status: "paused",
+                settings,
+                accountContext: atlas,
+              },
+              {
+                ...externalQueuedItem("outside", "paused", "next_turn"),
+                settings,
+                accountContext: atlas,
+              },
+              {
+                ...queuedItem("other", "Claude", "paused"),
+                settings: { ...settings, harnessId: "claude" },
+                accountContext: atlas,
+              },
+            ]
+          : [atlas, birch, { type: "PERSONAL" as const }].map(
+              (accountContext, index) => ({
+                ...queuedItem("row-" + index, "waiting " + index, "paused"),
+                settings,
+                accountContext,
+              }),
+            ),
+      );
+      const client = new QueryClient();
+      onTestFinished(() => client.clear());
+      render(
+        <QueryClientProvider client={client}>
+          <TabHostContext value={hostId}>
+            <TooltipProvider delayDuration={0}>
+              <QueueChatSettingsContext value={chat}>
+                <StatefulQueuePanel
+                  input={{
+                    queue,
+                    readOnly: false,
+                    canAct: true,
+                    onReorder: null,
+                  }}
+                />
+              </QueueChatSettingsContext>
+            </TooltipProvider>
+          </TabHostContext>
+        </QueryClientProvider>,
+      );
+      expect(
+        screen
+          .getAllByTestId("queued-message-row")
+          .map(
+            (row) => within(row).queryByText(/^Paid by/)?.textContent ?? null,
+          ),
+      ).toEqual(
+        labels.map((label) => (label === null ? null : "Paid by " + label)),
+      );
+      expect(document.body.textContent).not.toContain("missing-id");
+    },
+  );
 
   it("renders drag handles for movable queued rows and removes arrow actions", () => {
     renderPanel({

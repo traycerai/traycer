@@ -56,8 +56,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { TooltipWrapper } from "@/components/ui/tooltip-wrapper";
+import type { AccountContext } from "@traycer/protocol/common/schemas";
 import type {
   ChatActiveTurn,
+  ChatRunSettings,
   OpenChatQueuedItem,
   OpenChatQueuedPromptItem,
 } from "@traycer/protocol/host/agent/gui/subscribe";
@@ -113,6 +115,7 @@ import { mergeRefs } from "@/lib/merge-refs";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { courierPersonName } from "@/components/courier/courier-reply-quote";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
+import { useOtherRecordedPayer } from "@/hooks/traycer-accounts/use-recorded-payer";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { cn } from "@/lib/utils";
 import { useChatDockSectionAttached } from "@/components/chat/chat-dock-compact-context";
@@ -1112,13 +1115,30 @@ function QueuedMessageFallbackReason(props: {
 function QueuedMessagePayer(props: { readonly item: OpenChatQueuedItem }) {
   const { item } = props;
   const chat = use(QueueChatSettingsContext);
-  const teams = useAuthStore((state) => state.shareableTeams);
   if (chat === null || item.kind !== "prompt") return null;
-  const payer = namedTraycerAccount(item.settings);
-  if (payer === null || chatPaysFor(chat, item.settings)) return null;
+  const { settings, accountContext } = item;
+  const payer = namedTraycerAccount(settings);
+  if (payer !== null)
+    return chatPaysFor(chat, settings) ? null : <PaidBy payer={payer} />;
+  // One from an older app. What nobody sent from an app is paid by its chat.
+  return settings.harnessId === "traycer" && isWaitingPersonSend(item) ? (
+    <RecordedPayer chat={chat} recorded={accountContext} />
+  ) : null;
+}
+
+function RecordedPayer(props: {
+  readonly chat: ChatRunSettings;
+  readonly recorded: AccountContext;
+}) {
+  const payer = useOtherRecordedPayer(props.chat, props.recorded);
+  return payer === null ? null : <PaidBy payer={payer} />;
+}
+
+function PaidBy(props: { readonly payer: AccountContext }) {
+  const teams = useAuthStore((state) => state.shareableTeams);
   return (
     <p className="mt-1 text-ui-xs text-muted-foreground wrap-break-word">
-      Paid by {traycerAccountLabel(payer, teams)}
+      Paid by {traycerAccountLabel(props.payer, teams)}
     </p>
   );
 }
