@@ -97,6 +97,7 @@ function renderActions() {
       <PoolComposerActions
         epicId={null}
         surfaceKey="landing-test"
+        chatAccount={null}
         place={vi.fn()}
         watchPlacement={null}
         releaseNamedHostOnConnect={null}

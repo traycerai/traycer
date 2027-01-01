@@ -7,7 +7,7 @@ import {
 } from "@traycer/protocol/common/schemas";
 import { persistKey, STORE_KEYS } from "@/lib/persist/keys";
 import { sameCreatePayer } from "@/lib/sandboxes/returned-sandbox";
-import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
+import { readDefaultTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 
 const STORAGE_PREFIX = `${persistKey(STORE_KEYS.sandboxFailedRowRetry)}:`;
 const MAX_ATTEMPTS = 200;
@@ -215,7 +215,7 @@ export const useSandboxFailedRowRetryStore =
         shown === null ||
         sameCreatePayer({ createAccount: account }, { createAccount: shown });
       if (accountAndRow === null) {
-        const account = readSandboxCreateAccount();
+        const account = readDefaultTraycerAccount();
         return asShown(account) ? { key: uuidv4(), account } : null;
       }
       const existing = get().byAccountAndRow[accountAndRow];
@@ -226,7 +226,7 @@ export const useSandboxFailedRowRetryStore =
         ...FIRST_ATTEMPT,
         series: uuidv4(),
       };
-      const account = next.account ?? readSandboxCreateAccount();
+      const account = next.account ?? readDefaultTraycerAccount();
       if (!asShown(account)) {
         set((state) => ({
           knownAttempts: { ...state.knownAttempts, [accountAndRow]: next },

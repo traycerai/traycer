@@ -342,7 +342,10 @@ import {
 } from "@/stores/composer/composer-toolbar-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import {
+  namedTraycerAccount,
+  readMessageAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import {
   registerInitialChatHandoff,
@@ -1366,6 +1369,9 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
     useStagedSandbox(newConversationSurfaceKey(epicId))?.target.kind ===
     "existing";
   const sandboxOnItsWay = useTaskSandboxOnItsWay(epicId);
+  const draftSettings = useNewConversationModalStore(
+    (state) => state.draftPatchesByEpicId[epicId]?.settings ?? null,
+  );
   if (
     namedUnavailable &&
     hostId !== null &&
@@ -1377,6 +1383,7 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
         <PoolComposerActions
           epicId={epicId}
           surfaceKey={newConversationSurfaceKey(epicId)}
+          chatAccount={namedTraycerAccount(draftSettings)}
           releaseNamedHost={props.releaseNamedHost}
           releaseNamedHostOnConnect={props.releaseNamedHost ?? null}
           afterSandboxReady={null}

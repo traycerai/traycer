@@ -49,7 +49,8 @@ import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  nextCreateAccount,
+  chosenCreateAccount,
+  stagedCreateAccount,
   stagedCreateNeedsFreshKey,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
@@ -147,7 +148,9 @@ export function keptNewCreate(
   stage: StagedSandbox | null,
 ): KeptNewCreate | null {
   if (stage === null || stage.target.kind !== "new") return null;
-  const account = nextCreateAccount(stage);
+  const account = stagedCreateNeedsFreshKey(stage)
+    ? chosenCreateAccount(stage.target)
+    : stagedCreateAccount(stage);
   if (account === null) return null;
   const { configuration, shape } = stage.target;
   return {

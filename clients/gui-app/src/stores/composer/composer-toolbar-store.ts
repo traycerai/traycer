@@ -1588,6 +1588,22 @@ function presentedHarnessSelection(
 }
 
 /**
+ * The account this composer's Traycer chat names of its own; `null` while it
+ * shows the one that pays by default.
+ */
+export function ownTraycerProfileId(
+  state: Pick<ComposerToolbarState, "values" | "selection">,
+): string | null {
+  const { selection } = state;
+  const own = state.values.selection;
+  return selection.harnessId === "traycer" &&
+    own.harnessId === "traycer" &&
+    own.profileId === selection.profileId
+    ? own.profileId
+    : null;
+}
+
+/**
  * The account a Traycer turn is shown with and paid from. One the selection
  * names stays, usable or not: only the person moves a chat to another. A new
  * chat's account nobody picked gives way to the default once it cannot pay.

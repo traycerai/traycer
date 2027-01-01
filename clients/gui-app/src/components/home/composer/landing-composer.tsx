@@ -10,7 +10,10 @@ import {
 } from "@/stores/voice/voice-session-store";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
-import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import {
+  namedTraycerAccount,
+  readMessageAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import {
   decideFirstSend,
   type FirstSend,
@@ -1121,6 +1124,7 @@ export function LandingComposer(props: LandingComposerProps) {
       <PoolComposerActions
         epicId={null}
         surfaceKey={composerSurfaceKey}
+        chatAccount={namedTraycerAccount(props.initialSettings)}
         watchPlacement={null}
         releaseNamedHostOnConnect={
           draftId === null

@@ -39,6 +39,7 @@ import {
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import {
   createComposerToolbarStore,
+  ownTraycerProfileId,
   settingsFromDerived,
   pickMemoryHost,
   type ComposerToolbarStore,
@@ -66,6 +67,7 @@ import {
   providerPackPreparingByHarnessId,
 } from "@/components/providers/provider-pack-readiness";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import { useChatOpencodeLine } from "@/hooks/harnesses/chat-opencode-line-context";
 import {
   toolbarSeedKey,
@@ -459,6 +461,20 @@ export function useComposerToolbarStore(
         !returnedSandboxRestoredOn(stagedSurfaceKey),
     });
   }, [paneVisible, pickDownloading, store, sandboxRunTarget, stagedSurfaceKey]);
+  // A sandbox started from here is paid by the chat's account. Only the
+  // composer on screen says which: retained drafts share the window's surface.
+  const ownTraycerAccount = useStore(store, ownTraycerProfileId);
+  useLayoutEffect(() => {
+    if (stagedSurfaceKey === null || !paneVisible) return;
+    useStagedSandboxStore
+      .getState()
+      .setChatAccount(
+        stagedSurfaceKey,
+        ownTraycerAccount === null
+          ? null
+          : accountForTraycerProfileId(ownTraycerAccount),
+      );
+  }, [ownTraycerAccount, paneVisible, stagedSurfaceKey]);
   const moving = useMovingHost(hostId);
   useEffect(() => {
     // A restart can empty both catalogs. Keep the same computer's shown

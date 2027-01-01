@@ -119,6 +119,7 @@ import {
 } from "@/stores/composer/sandbox-shape-memory-store";
 import {
   readStagedSandbox,
+  useChatAccountOnSurface,
   useStagedSandbox,
   useStagedSandboxStore,
   type StagedSandbox,
@@ -363,7 +364,8 @@ export function useSandboxStaging(input: {
   );
 
   const created = listedCreatedSandbox(stage, input.hosts);
-  const accountCredits = useAccountCredits();
+  const chatAccount = useChatAccountOnSurface(surfaceKey);
+  const accountCredits = useAccountCredits(chatAccount);
   const kept = useMemo(
     () => (created === null ? keptNewCreate(stage) : null),
     [created, stage],
@@ -692,6 +694,7 @@ export function useSandboxStaging(input: {
         }
         initialName={stagedNewTarget === null ? "" : stagedNewTarget.name}
         initialAccount={stagedNewTarget === null ? null : keptAccount}
+        chatAccount={chatAccount}
         context={{
           audience: audienceFor(sheetFacts.configuration),
           reachHost: reachFor(

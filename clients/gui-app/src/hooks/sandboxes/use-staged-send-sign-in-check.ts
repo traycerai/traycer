@@ -100,7 +100,7 @@ export function useStagedSendSignInCheck(
   const isTeamAdmin = useTeamBillingAdminOf(teamIds);
   const teamBalanceMc = useTeamBundleBalances();
   const readTeamBalance = useReadTeamBundleBalance();
-  const accountCredits = useAccountCredits();
+  const accountCredits = useAccountCredits(null);
   const runnerHost = useRunnerHost();
   const openLink = useOpenLink();
   const addCreditsAction = useCallback(

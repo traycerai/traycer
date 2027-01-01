@@ -4,7 +4,7 @@ import {
   type StoredReturnedSandbox,
 } from "@/lib/sandboxes/returned-sandbox";
 import type { StagedCreateOrigin } from "@/lib/sandboxes/returned-sandbox-target";
-import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
+import { readDefaultTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   isTaskTerminalSurface,
@@ -35,6 +35,7 @@ import type {
   StageConfiguration,
   StageShape,
 } from "@/lib/sandboxes/sandbox-stage-model";
+import { accountContextsEqual } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   createPendingStageStorage,
@@ -74,7 +75,7 @@ export type StagedSandboxTarget =
       readonly wakeString: string | null;
       /**
        * Who the person chose to pay for this sandbox of their own. Absent
-       * while they left it to the account Settings shows.
+       * while they left it to the default.
        */
       readonly account?: AccountContext;
     }
@@ -226,9 +227,15 @@ export interface StagedSandbox extends StagedCreateOrigin {
   readonly createdAccount?: AccountContext;
   /**
    * Who a press was shown would pay, for the key its run makes. It can wait
-   * for a check, and the account Settings shows can change before that ends.
+   * for a check, and the default can change before that ends.
    */
   readonly pressedAccount?: AccountContext;
+  /**
+   * The account the Traycer chat this sandbox is for names. It pays for the
+   * sandbox too unless the person chose another for that, and follows the chat
+   * while it is being written.
+   */
+  readonly chatAccount?: AccountContext;
   /** When the first action ran (epoch ms); `null` while staged. */
   readonly startedAt: number | null;
   readonly step: StagedSandboxStep;
@@ -320,18 +327,28 @@ export function chosenCreateAccount(
 }
 
 /**
- * The account its next create names: the one its key went out with, else the
- * person's choice for this sandbox. `null` leaves it to the default.
+ * Who a key made now names: the person's choice for this sandbox, else its
+ * chat's account. `null` leaves it to the default.
+ */
+export function freshCreateAccount(
+  stage: StagedSandbox,
+): AccountContext | null {
+  return chosenCreateAccount(stage.target) ?? stage.chatAccount ?? null;
+}
+
+/**
+ * The account its next create names: the one its key went out with, else
+ * {@link freshCreateAccount}.
  */
 export function nextCreateAccount(stage: StagedSandbox): AccountContext | null {
   return stagedCreateNeedsFreshKey(stage)
-    ? chosenCreateAccount(stage.target)
+    ? freshCreateAccount(stage)
     : stagedCreateAccount(stage);
 }
 
 /** Who a press on the stage is shown will pay; read as the press is made. */
 export function pressedCreateAccount(stage: StagedSandbox): AccountContext {
-  return nextCreateAccount(stage) ?? readSandboxCreateAccount();
+  return nextCreateAccount(stage) ?? readDefaultTraycerAccount();
 }
 
 /**
@@ -365,6 +382,16 @@ interface StagedSandboxStoreState {
    * not sent or replaced, so a shown draft's returned sandbox is put back.
    */
   readonly teardowns: number;
+  /**
+   * What each composer's Traycer chat names as its account, for a sandbox not
+   * staged yet. Absent where the chat names none.
+   */
+  readonly chatAccounts: Readonly<Partial<Record<string, AccountContext>>>;
+  /** The account the Traycer chat written on a surface names now. */
+  readonly setChatAccount: (
+    surfaceKey: string,
+    account: AccountContext | null,
+  ) => void;
   /** Stages a pick, replacing whatever the surface had staged. */
   readonly stage: (surfaceKey: string, target: StagedSandboxTarget) => void;
   /** Drops the stage after an action or teardown. */
@@ -705,7 +732,7 @@ function stageForCreateKey(
     ...(preparingDraft(stage)
       ? { createTaskId: newBotTaskOfStage(surfaceKey) }
       : {}),
-    ...newCreateAccount(stage.target, pressedAccount),
+    ...newCreateAccount(stage, pressedAccount),
   };
 }
 
@@ -721,19 +748,34 @@ function withoutCreateOrigin(stage: StagedSandbox): StagedSandbox {
 
 /** Who a key minted now asks to pay. A team's sandbox is its team's to pay. */
 function newCreateAccount(
-  target: StagedSandboxTarget,
+  stage: StagedSandbox,
   pressed: AccountContext | undefined,
 ): Pick<StagedCreateOrigin, "createAccount"> {
+  const { target } = stage;
   return target.kind === "new" && target.configuration.kind === "personal"
     ? {
-        createAccount: pressed ?? target.account ?? readSandboxCreateAccount(),
+        createAccount:
+          pressed ?? freshCreateAccount(stage) ?? readDefaultTraycerAccount(),
       }
     : {};
 }
 
-function freshStage(target: StagedSandboxTarget): StagedSandbox {
+function sameChatAccount(
+  held: AccountContext | undefined,
+  account: AccountContext | null,
+): boolean {
+  return held === undefined || account === null
+    ? held === undefined && account === null
+    : accountContextsEqual(held, account);
+}
+
+function freshStage(
+  target: StagedSandboxTarget,
+  chatAccount: AccountContext | undefined,
+): StagedSandbox {
   return {
     target,
+    ...(chatAccount === undefined ? {} : { chatAccount }),
     createAttempt: null,
     phase: "staged",
     clientRequestId: null,
@@ -961,6 +1003,7 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
     (set, get) => ({
       bySurface: {},
       teardowns: 0,
+      chatAccounts: {},
       stage: (surfaceKey, target) =>
         set((state) => {
           forgetStageLineage(state.bySurface[surfaceKey]);
@@ -969,7 +1012,30 @@ export const useStagedSandboxStore = create<StagedSandboxStoreState>()(
           bumpSurfaceVersion(surfaceKey);
           wakeAttempts.delete(surfaceKey);
           return {
-            bySurface: { ...state.bySurface, [surfaceKey]: freshStage(target) },
+            bySurface: {
+              ...state.bySurface,
+              [surfaceKey]: freshStage(target, state.chatAccounts[surfaceKey]),
+            },
+          };
+        }),
+      setChatAccount: (surfaceKey, account) =>
+        set((state) => {
+          const stage = state.bySurface[surfaceKey];
+          if (
+            sameChatAccount(state.chatAccounts[surfaceKey], account) &&
+            (stage === undefined || sameChatAccount(stage.chatAccount, account))
+          )
+            return state;
+          const { [surfaceKey]: _replaced, ...others } = state.chatAccounts;
+          return {
+            chatAccounts:
+              account === null ? others : { ...others, [surfaceKey]: account },
+            bySurface: withStage(state.bySurface, surfaceKey, (current) => {
+              const { chatAccount: _previous, ...rest } = current;
+              return account === null
+                ? rest
+                : { ...rest, chatAccount: account };
+            }),
           };
         }),
       clear: (surfaceKey) =>
@@ -1481,7 +1547,7 @@ export function handOverStagedSandbox(input: {
         ...patch,
         ...(patch.clientRequestId === stage.clientRequestId
           ? { pressedAccount }
-          : newCreateAccount(stage.target, pressedAccount)),
+          : newCreateAccount(stage, pressedAccount)),
         ...(stage.draftStart === true ? { draftStart: false } : {}),
         userId,
       };
@@ -1668,6 +1734,19 @@ export function preparingDraft(stage: StagedSandbox): boolean {
 /** The stage a surface holds, or `null`. */
 export function useStagedSandbox(surfaceKey: string): StagedSandbox | null {
   return useStagedSandboxStore((s) => s.bySurface[surfaceKey] ?? null);
+}
+
+/** The account the Traycer chat written on a surface names, if it names one. */
+export function useChatAccountOnSurface(
+  surfaceKey: string,
+): AccountContext | null {
+  return useStagedSandboxStore((s) => {
+    const stage = s.bySurface[surfaceKey];
+    return (
+      (stage === undefined ? s.chatAccounts[surfaceKey] : stage.chatAccount) ??
+      null
+    );
+  });
 }
 
 /** Whether a sandbox is picked on this surface, so its send runs there. */

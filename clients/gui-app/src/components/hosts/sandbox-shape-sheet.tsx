@@ -36,10 +36,8 @@ import { TYPED_PHONE_SHEET_CLASSES } from "@/components/ui/phone-sheet";
 import { useAuthUser } from "@/hooks/auth/use-auth-user-query";
 import { useRefreshPickerBalances } from "@/hooks/sandboxes/use-refresh-picker-balances";
 import { useTeamBundleBalances } from "@/hooks/sandboxes/use-team-bundle-balances";
-import {
-  useAccountCredits,
-  useSandboxCreateAccount,
-} from "@/hooks/sandboxes/use-account-credits";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
+import { useDefaultTraycerAccount } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useSandboxCatalogue } from "@/hooks/sandboxes/use-sandbox-catalogue-query";
 import { useSandboxGetReadiness } from "@/hooks/sandboxes/use-sandbox-get-readiness-query";
 import {
@@ -125,8 +123,10 @@ export function SandboxShapeSheet(props: {
    */
   readonly initialShape: StageShape | null;
   readonly initialName: string;
-  /** Who the staged create asks to pay; `null` for the default. */
+  /** Who was chosen to pay for the staged one; `null` for no choice. */
   readonly initialAccount: AccountContext | null;
+  /** The account the Traycer chat it is for names, which pays by default. */
+  readonly chatAccount: AccountContext | null;
   readonly context: ShapeSheetContext;
   /** `account` is who was chosen to pay, `null` where the default was left. */
   readonly onUseShape: (
@@ -177,8 +177,10 @@ function ShapeSheetBody(props: {
   readonly defaults: SandboxConfigurationDefaults | null;
   readonly initialShape: StageShape | null;
   readonly initialName: string;
-  /** Who the staged create asks to pay; `null` for the default. */
+  /** Who was chosen to pay for the staged one; `null` for no choice. */
   readonly initialAccount: AccountContext | null;
+  /** The account the Traycer chat it is for names, which pays by default. */
+  readonly chatAccount: AccountContext | null;
   readonly context: ShapeSheetContext;
   readonly onUseShape: (
     shape: StageShape,
@@ -233,6 +235,7 @@ function ShapeSheetBody(props: {
       initialShape={shape}
       initialName={props.initialName}
       initialAccount={props.initialAccount}
+      chatAccount={props.chatAccount}
       configuration={props.configuration}
       context={props.context}
       onCancel={() => props.onOpenChange(false)}
@@ -546,8 +549,10 @@ function ShapeSheetForm(props: {
   readonly catalogue: SandboxCatalogue;
   readonly initialShape: StageShape;
   readonly initialName: string;
-  /** Who the staged create asks to pay; `null` for the default. */
+  /** Who was chosen to pay for the staged one; `null` for no choice. */
   readonly initialAccount: AccountContext | null;
+  /** The account the Traycer chat it is for names, which pays by default. */
+  readonly chatAccount: AccountContext | null;
   readonly configuration: StageConfiguration;
   readonly context: ShapeSheetContext;
   readonly onCancel: () => void;
@@ -563,7 +568,7 @@ function ShapeSheetForm(props: {
   const user = useAuthUser().data ?? null;
   useRefreshPickerBalances();
   const teamBalanceMc = useTeamBundleBalances();
-  const payer = useSheetPayer(configuration, props.initialAccount);
+  const payer = useSheetPayer(configuration, props);
   const [{ form, offeredShape }, setState] = useState<SheetState>(() => {
     const opening =
       shapeSheetProvider(catalogue, initialShape, initialShape.os) ??
@@ -813,17 +818,23 @@ interface SheetPayer {
 
 function useSheetPayer(
   configuration: StageConfiguration,
-  initialAccount: AccountContext | null,
+  {
+    initialAccount,
+    chatAccount,
+  }: {
+    readonly initialAccount: AccountContext | null;
+    readonly chatAccount: AccountContext | null;
+  },
 ): SheetPayer {
-  const next = useSandboxCreateAccount();
-  const accountCredits = useAccountCredits();
+  const next = useDefaultTraycerAccount();
+  const accountCredits = useAccountCredits(chatAccount);
   const teams = useAuthStore((state) => state.shareableTeams);
   const [picked, choose] = useState(initialAccount);
   // A team the person has left is no choice, so the default shows again.
   const chosen =
     picked === null || creditsOfAccount(picked, teams) === null ? null : picked;
   return {
-    account: chosen ?? next,
+    account: chosen ?? chatAccount ?? next,
     credits: accountCredits(configuration, chosen),
     chosen,
     choose,

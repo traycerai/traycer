@@ -17,6 +17,7 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { useSandboxShapeMemoryStore } from "@/stores/composer/sandbox-shape-memory-store";
 import {
   nextCreateAccount,
+  pressedCreateAccount,
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   useStagedSandbox,
@@ -26,11 +27,8 @@ import {
 } from "@/stores/composer/staged-sandbox-store";
 
 import type { StagedSendSignInCheck } from "@/hooks/sandboxes/use-staged-send-sign-in-check";
-import {
-  useAccountCredits,
-  useSandboxCreateAccount,
-} from "@/hooks/sandboxes/use-account-credits";
-import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
+import { useAccountCredits } from "@/hooks/sandboxes/use-account-credits";
+import { useDefaultTraycerAccount } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import { teamPossessive } from "@/lib/sandboxes/sandbox-strings";
 
@@ -183,8 +181,8 @@ export function useDraftSandboxStart(input: DraftInput): {
 } {
   const { surfaceKey, ownerId, hasDraft } = input;
   const stage = useStagedSandbox(surfaceKey ?? "");
-  const accountCredits = useAccountCredits();
-  const nextAccount = useSandboxCreateAccount();
+  const accountCredits = useAccountCredits(null);
+  const nextAccount = useDefaultTraycerAccount();
   const account =
     (stage === null ? null : nextCreateAccount(stage)) ?? nextAccount;
   const userId = useAuthStore((state) => {
@@ -239,10 +237,7 @@ export function useDraftSandboxStart(input: DraftInput): {
         // names the one it was shown, and the server refuses it if it cannot.
         (press !== "typing" ||
           offer.payer ===
-            payerKey(
-              offer.target,
-              nextCreateAccount(offer.stage) ?? readSandboxCreateAccount(),
-            ));
+            payerKey(offer.target, pressedCreateAccount(offer.stage)));
       if (!current()) return;
       const token = Symbol();
       pending.setState(token, true);

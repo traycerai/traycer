@@ -90,7 +90,7 @@ function RestingSandboxFooter(props: {
   readonly typingStarts: boolean;
   readonly changeHost: ReactNode;
 }): ReactNode {
-  const accountCredits = useAccountCredits();
+  const accountCredits = useAccountCredits(null);
   const payerLost = useSandboxPayerLost();
   const { sandbox } = props.state;
   if (payerLost(sandbox))

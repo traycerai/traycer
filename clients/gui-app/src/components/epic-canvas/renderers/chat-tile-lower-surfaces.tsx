@@ -16,6 +16,7 @@ import { useGuiHarnessModelsQueryForClient } from "@/hooks/harnesses/use-gui-har
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { findSelectedModel } from "@/components/home/data/landing-options";
 import { selectedModelRejectsImageAttachments } from "@/lib/composer/chat-run-settings";
+import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   selectComposerDraft,
   useComposerDraftStore,
@@ -2583,6 +2584,7 @@ function PoolChatActions(props: {
         compact={props.compact === true}
         epicId={currentEpicId}
         surfaceKey={JSON.stringify([currentEpicId, ownerHostId, nodeId])}
+        chatAccount={namedTraycerAccount(composer.sessionSettingsSeed)}
         watchPlacement={null}
         originatingChatHostId={ownerHostId}
         releaseNamedHost={() => {

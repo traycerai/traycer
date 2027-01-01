@@ -368,6 +368,7 @@ function renderActionsWithOrigin(
         <PoolComposerActions
           epicId={epicId}
           surfaceKey={epicId === null ? "landing-test" : `task:${epicId}`}
+          chatAccount={null}
           place={harness.place}
           watchPlacement={null}
           originatingChatHostId={options.originatingChatHostId}
@@ -1357,6 +1358,7 @@ describe("PoolComposerActions", () => {
               <PoolComposerActions
                 epicId={epicId}
                 surfaceKey={surfaceKey}
+                chatAccount={null}
                 place={harness.place}
                 watchPlacement={null}
                 releaseNamedHostOnConnect={null}

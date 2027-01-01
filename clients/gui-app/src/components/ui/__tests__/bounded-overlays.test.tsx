@@ -502,6 +502,7 @@ describe("overlay cap and scroll classes", () => {
         }}
         initialName=""
         initialAccount={null}
+        chatAccount={null}
         context={{
           audience: "private",
           reachHost: null,

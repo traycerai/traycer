@@ -113,7 +113,7 @@ import {
   handoffOwnerLive,
   holdHandoffOwner,
   isTerminalRequestRetiring,
-  chosenCreateAccount,
+  freshCreateAccount,
   nextCreateAccount,
   wakeHandoffOwner,
   markStagedSandboxInUse,
@@ -783,7 +783,7 @@ function stageCredits(
         configuration,
         stage.createdAccount ??
           stagedCreateAccount(stage) ??
-          chosenCreateAccount(stage.target),
+          freshCreateAccount(stage),
       );
 }
 
@@ -840,7 +840,7 @@ export function useSetupLineFacts(
     sandboxList.dataUpdatedAt,
     operation,
   );
-  const accountCredits = useAccountCredits();
+  const accountCredits = useAccountCredits(null);
   const listed = stageRow !== undefined;
   const payerTeamId = stageRow?.payerTeamId;
   return useMemo(() => {

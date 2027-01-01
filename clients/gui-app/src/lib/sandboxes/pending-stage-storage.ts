@@ -88,10 +88,16 @@ function readableAccount(value: unknown): boolean {
 function withoutUnreadableAccount(
   stage: Record<string, unknown>,
 ): Record<string, unknown> {
-  const { createAccount, pressedAccount, createdAccount, ...rest } = stage;
+  const {
+    createAccount,
+    pressedAccount,
+    createdAccount,
+    chatAccount,
+    ...rest
+  } = stage;
   const { account, ...destination } = record(stage.target) ? stage.target : {};
   if (
-    [createAccount, pressedAccount, createdAccount, account].every(
+    [createAccount, pressedAccount, createdAccount, chatAccount, account].every(
       readableAccount,
     )
   )
@@ -100,7 +106,7 @@ function withoutUnreadableAccount(
   const lost =
     typeof stage.clientRequestId === "string"
       ? !readableAccount(createAccount)
-      : !readableAccount(pressedAccount) || !readableAccount(account);
+      : ![pressedAccount, chatAccount, account].every(readableAccount);
   if (
     !lost ||
     destination.kind !== "new" ||
@@ -112,6 +118,7 @@ function withoutUnreadableAccount(
       ...(readableAccount(createAccount) ? { createAccount } : {}),
       ...(readableAccount(pressedAccount) ? { pressedAccount } : {}),
       ...(readableAccount(createdAccount) ? { createdAccount } : {}),
+      ...(readableAccount(chatAccount) ? { chatAccount } : {}),
     };
   const { createTaskId: _task, keptCreateRequestId: _kept, ...waiting } = rest;
   const now = Date.now();

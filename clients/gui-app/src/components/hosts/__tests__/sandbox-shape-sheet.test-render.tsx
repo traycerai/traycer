@@ -28,6 +28,7 @@ export function renderSheetWithInitialShape(
       initialShape={initialShape}
       initialName=""
       initialAccount={null}
+      chatAccount={null}
       context={{ audience: "private", reachHost: null }}
       onUseShape={onUseShape}
     />

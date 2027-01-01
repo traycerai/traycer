@@ -10,6 +10,7 @@ import {
   type NewBotTabHost,
 } from "@/hooks/host/use-new-bot-tab-host";
 import { wakeSandboxOnPick } from "@/lib/sandboxes/sandbox-wake";
+import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import type { HandoffOwnerWatch } from "@/stores/composer/staged-sandbox-store";
 import { subscribeSurfaceHostSelection } from "@/stores/host/surface-host-selection-store";
 import {
@@ -61,6 +62,7 @@ export function NewBotTabHostNotice(props: {
         epicId={draft.epicId}
         draftId={draft.id}
         surfaceKey={draft.id}
+        chatAccount={namedTraycerAccount(draft.settings)}
         place={props.onSandboxReady}
         watchPlacement={watchDraft(draft.id)}
         releaseNamedHostOnConnect={null}

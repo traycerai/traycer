@@ -79,7 +79,7 @@ import {
   shapeNotOfferedLine,
 } from "@/lib/sandboxes/sandbox-strings";
 import { createFailure } from "@/lib/sandboxes/staged-sandbox-run";
-import { readSandboxCreateAccount } from "@/lib/sandboxes/sandbox-create-account";
+import { readDefaultTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import { stagedSandboxName } from "@/lib/sandboxes/staged-sandbox-name";
 import { finishPoolSandboxStart } from "@/lib/sandboxes/pool-sandbox-start";
 import {
@@ -117,6 +117,8 @@ import {
 export interface ComposerSandboxPlacement {
   readonly epicId: string | null;
   readonly surfaceKey: string;
+  /** The account the chat it is for names, if that is a Traycer chat. */
+  readonly chatAccount: AccountContext | null;
   readonly place: (hostId: string) => void;
   readonly watchPlacement: HandoffOwnerWatch | null;
   readonly originatingChatHostId?: string;
@@ -231,6 +233,7 @@ export function ComputerNeededActions(props: {
         <StartSandbox
           binding={binding}
           placement={placement}
+          chatAccount={placement?.chatAccount ?? null}
           size={props.compact ? "sm" : "default"}
           arrowSize={props.compact ? "icon-sm" : "icon"}
         />
@@ -296,8 +299,9 @@ function StartSandbox(props: {
   readonly arrowSize: "icon-sm" | "icon";
   readonly binding: HostRuntimeBinding<HostRpcRegistry>;
   readonly placement: ComposerSandboxPlacement | null;
+  readonly chatAccount: AccountContext | null;
 }): ReactNode {
-  const { binding, placement } = props;
+  const { binding, placement, chatAccount } = props;
   const windowId = useWindowsBridge()?.windowId;
   const surfaceKey = placement?.surfaceKey ?? "computer-needed";
   const epicId = placement?.epicId ?? null;
@@ -324,7 +328,7 @@ function StartSandbox(props: {
   const openTransport = useDurableStreamTransportFactory();
   const pending = useSandboxStartRunning(auth, surfaceKey, epicId);
   const scope = useTaskSandboxScope(epicId);
-  const accountCredits = useAccountCredits();
+  const accountCredits = useAccountCredits(chatAccount);
   const rows = newRowFacts({
     user,
     teamBalanceMc,
@@ -500,7 +504,7 @@ function StartSandbox(props: {
     return startAfterRead(row, {
       destination,
       clientRequestId: uuidv4(),
-      account: readSandboxCreateAccount(),
+      account: chatAccount ?? readDefaultTraycerAccount(),
       operation,
       current: () =>
         operation.onOriginSignIn() && accountWriteLifetimeCurrent(lifetime),
