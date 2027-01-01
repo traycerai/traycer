@@ -463,7 +463,8 @@ function UndoAllDialogContent(props: UndoAllDialogProps) {
           {all ? (
             <DialogDescription>
               This reverts every changed file to the snapshot from the first
-              time it was edited by this {chatNoun(chatKind)}.
+              time it was edited by this{" "}
+              {review.paths.length ? "agent" : chatNoun(chatKind)}.
             </DialogDescription>
           ) : null}
         </div>
