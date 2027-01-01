@@ -420,7 +420,7 @@ function teamOf(
     team && (team.teamMembersAvailable ?? team.members.length > 0);
   return {
     kind: "team",
-    name,
+    name: personName(team?.teamId ?? null, name ?? undefined),
     members:
       team && available
         ? team.members.map((member): Person => ({
@@ -513,7 +513,10 @@ function sidesOf(
   const source =
     direction === "personal-to-team"
       ? null
-      : teamOf(owning ?? undefined, owning?.teamName ?? null);
+      : teamOf(
+          owning ?? undefined,
+          personName(inputs.sourceEnvironmentId, owning?.teamName),
+        );
   const shared = collaborators?.teams ?? [];
   const destination =
     direction === "team-to-person"

@@ -52,8 +52,32 @@ test("breadcrumb Integrations & secrets sub-view shows surgical Slack link-out",
 
 test("a shared bot over the size limit blocks the move", async ({ page }) => {
   const dialog = await open(page, "blocker");
+  await expect(
+    dialog.getByRole("heading", {
+      name: "“Checkout Flow Redesign” can’t move yet",
+    }),
+  ).toBeVisible();
   await expect(dialog.getByTestId("task-move-blocker")).toBeVisible();
-  await expect(dialog.getByTestId("task-move-start")).toBeDisabled();
+  await expect(dialog.getByTestId("task-move-start")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-choices-left")).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: "Open chat" })).toBeVisible();
+});
+
+test("a person-local blocker uses the task title and offers no choices", async ({
+  page,
+}) => {
+  const dialog = await open(page, "person-local");
+  const blocker = dialog.getByTestId("task-move-blocker");
+  await expect(blocker).toContainText(
+    "Personal MacBook Pro isn’t in Personal yet",
+  );
+  await expect(
+    dialog.getByRole("heading", {
+      name: "“Checkout Flow Redesign” can’t move yet",
+    }),
+  ).toBeVisible();
+  await expect(dialog.getByTestId("task-move-start")).toHaveCount(0);
+  await expect(dialog.getByTestId("task-move-choices-left")).toHaveCount(0);
 });
 
 for (const state of ["checking", "clean", "outdated"]) {
@@ -273,7 +297,11 @@ for (const state of boxStates) {
       ).toBeLessThanOrEqual(viewport.width);
     }
 
-    await expect(header).toContainText("Move “Checkout Flow Redesign”");
+    await expect(header).toContainText(
+      state === "blocker" || state === "person-local"
+        ? "“Checkout Flow Redesign” can’t move yet"
+        : "Move “Checkout Flow Redesign”",
+    );
     if (state === "details") {
       const toggle = page.getByTestId("task-move-already-configured-toggle");
       await toggle.focus();

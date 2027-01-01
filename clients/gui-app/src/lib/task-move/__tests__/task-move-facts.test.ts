@@ -12,9 +12,19 @@ import {
   type SourceComputer,
 } from "../task-move-facts";
 import { buildMoveOverview as overview } from "../task-move-overview";
+import { taskMoveReason } from "../task-move-reason";
 import { INPUTS, LAPTOP, MINI } from "./task-move-fixtures";
 
 describe("task move facts", () => {
+  const reasonContext = {
+    viewerUserId: INPUTS.viewerUserId,
+    names: INPUTS.names,
+    sourceAdmin: false,
+    planHandle: null,
+    refusals: [],
+    move: null,
+    failed: false,
+  } as const;
   it.each([
     ["personal-to-team", "env-acme", "owners", "team-admins"],
     ["team-to-person", null, "team-admins", "owners"],
@@ -371,11 +381,9 @@ describe("task move facts", () => {
       const adapter = overview(inputs, leave);
       expect(adapter.bots.countLine).toBe("0 bots");
       expect(adapter.bots.extraNotes).toEqual([]);
-      expect(adapter.blockers).toEqual([
-        twin === "hidden"
-          ? `“${root.title}” can't move: its ID is already in use.`
-          : "A bot in this task can't move: its ID is already in use.",
-      ]);
+      expect(taskMoveReason(left, reasonContext)).toMatchObject({
+        ways: [{ action: { label: "Take it back", chatId: root.chatId } }],
+      });
       if (twin === "hidden") return;
       const synced = buildMoveOverview(inputs, {
         ...choices,
@@ -420,19 +428,15 @@ describe("task move facts", () => {
       });
       if (ticked) {
         expect(adapter.plan).toBeNull();
-        expect(adapter.blockers).toEqual([
-          `${INPUTS.teamName} already has ${privateRoot.title} in this task.`,
-        ]);
         expect(adapter.privateSection?.privateBots[0]).toMatchObject({
           ticked: true,
-          refusal: null,
+          refusal: `${INPUTS.teamName} already has ${privateRoot.title} in this task.`,
         });
       } else {
         expect(adapter.plan?.privateChatIds).toEqual([]);
         expect(adapter.setupSnapshot.movingBots).toMatchObject([
           { chatId: shared.chatId },
         ]);
-        expect(adapter.blockers).toEqual([]);
         expect(adapter.privateSection?.privateBots[0]?.refusal).toBe(
           `“${privateRoot.title}” can't move: its ID is already in use.`,
         );
@@ -444,7 +448,7 @@ describe("task move facts", () => {
   );
 
   it.each(["outdated", "off"] as const)(
-    "keeps the existing clash warning for an %s source before any choice",
+    "explains a clash for an %s source before any choice",
     (state) => {
       const root = INPUTS.chats[2];
       const inputs: MoveInputs = {
@@ -463,9 +467,12 @@ describe("task move facts", () => {
       expect(adapter.draftPlan?.cloudCopyChatIds).toEqual([root.chatId]);
       expect(adapter.choicesLeft).toBe(state === "off" ? 1 : 0);
       expect(adapter.plan).toBeNull();
-      expect(adapter.blockers).toEqual([
-        `${INPUTS.teamName} already has ${root.title} in this task.`,
-      ]);
+      expect(
+        taskMoveReason(
+          buildMoveOverview(inputs, INITIAL_MOVE_CHOICES),
+          reasonContext,
+        ),
+      ).toMatchObject({ title: `Only one ${root.title} can move` });
     },
   );
 

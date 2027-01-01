@@ -1,5 +1,6 @@
 import {
   useQueryClient,
+  useMutation,
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
@@ -16,6 +17,29 @@ import type {
   TaskMovePlan,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
+import { teamBillingUrl } from "@/components/settings/members/dashboard-urls";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
+import {
+  openTaskChat,
+  openListedTaskChat,
+  showTaskPanel,
+} from "@/components/task-bots/task-panel/task-panel-open";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
+import { displayPersonName } from "@/lib/identity/person-name";
+import { useOpenLink } from "@/lib/links/open-link";
+import {
+  type MoveFacts,
+  buildMoveOverview as buildMoveFacts,
+} from "@/lib/task-move/task-move-facts";
+import {
+  taskMoveReason,
+  type MoveReason,
+  type MoveRemedy,
+} from "@/lib/task-move/task-move-reason";
+import {
+  TaskMoveBlockedView,
+  type TaskMoveBlockedProps,
+} from "./task-move-blocked";
 import { Dialog } from "@/components/ui/dialog";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import {
@@ -41,14 +65,14 @@ import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import {
-  buildMoveOverview,
+  formatMoveOverview,
   endsTaskMoveRequest,
   INITIAL_MOVE_CHOICES,
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
   type MoveChoices,
+  type MoveInputs,
   type MovePlaceLabel,
-  type MoveOverview,
 } from "@/lib/task-move/task-move-overview";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
@@ -243,7 +267,7 @@ function TaskMoveAcceptDialog(props: {
 }): ReactNode {
   const { target, onClose } = props;
   const openTitle = useRegisteredEpicTitle(target.taskId);
-  const taskTitle = target.taskTitle ?? openTitle ?? "this task";
+  const taskTitle = moveTaskTitle(target.taskId, target.taskTitle, openTitle);
   const [endedLine, setEndedLine] = useState<string | null>(null);
   const request = useAcceptedRequest(target);
   const starting = useTaskMoveStarting();
@@ -341,9 +365,18 @@ function previewAnswersPlan(
   );
 }
 
+function moveTaskTitle(
+  taskId: string,
+  target: string | null | undefined,
+  open: string | null | undefined,
+): string {
+  const title = displayPersonName(target ?? open);
+  return title && title !== taskId ? title : "this task";
+}
+
 function reviewModeOf(
   acceptContext: AcceptReviewContext | null,
-  target: TaskMoveDialogTarget,
+  teamName: string,
   source: MovePlaceLabel | null,
 ): TaskMoveReviewMode {
   if (acceptContext !== null) {
@@ -359,7 +392,7 @@ function reviewModeOf(
   }
   return {
     kind: "direct",
-    teamName: target.teamName,
+    teamName,
     source,
   };
 }
@@ -371,21 +404,6 @@ function togglePrivateChoice(
   const ticked = new Set(current.privateTicked);
   if (!ticked.delete(chatId)) ticked.add(chatId);
   return { ...current, privateTicked: ticked };
-}
-
-function applyPreviewBlocker(
-  overview: MoveOverview,
-  previewBlocker: string | null,
-  previewCurrent: boolean,
-): MoveOverview {
-  return {
-    ...overview,
-    blockers:
-      previewBlocker === null
-        ? overview.blockers
-        : [previewBlocker, ...overview.blockers],
-    plan: previewBlocker === null && previewCurrent ? overview.plan : null,
-  };
 }
 
 function useMoveChoicesDraft(draftKey: string): {
@@ -421,50 +439,126 @@ function useMoveChoicesDraft(draftKey: string): {
   };
 }
 
+function callRefusals(
+  current: TaskMoveRead | undefined,
+  answer: TaskMovePreviewRead | undefined,
+  sent: TaskMoveRead | undefined,
+  outsideOwner: boolean,
+): TaskMoveRefusalCode[] {
+  const refusals: TaskMoveRefusalCode[] = [];
+  if (outsideOwner) refusals.push("ADMIN_REQUIRED");
+  if (current?.kind === "move" && !current.startsAllowed)
+    refusals.push("FEATURE_OFF");
+  for (const read of [current, answer, sent]) {
+    if (read?.kind === "refused") refusals.push(read.code);
+  }
+  return refusals;
+}
+
+function usePreviewedFacts(
+  inputs: MoveInputs,
+  choices: MoveChoices,
+  pendingPersonal: boolean,
+  taskId: string,
+) {
+  const draft = buildMoveFacts({ ...inputs, preview: null }, choices);
+  const draftPlan = pendingPersonal ? null : draft.draftPlan;
+  const previewQuery = useTaskMovePreviewQuery(taskId, draftPlan);
+  const answer =
+    draftPlan && !previewQuery.isPlaceholderData
+      ? previewQuery.data
+      : undefined;
+  const facts =
+    answer?.kind === "preview"
+      ? buildMoveFacts({ ...inputs, preview: answer.preview }, choices)
+      : draft;
+  return { draftPlan, previewQuery, answer, facts };
+}
+
+function reviewWithAnswer(
+  facts: MoveFacts,
+  reason: MoveReason | null,
+  previewQuery: UseQueryResult<TaskMovePreviewRead>,
+  draftPlan: TaskMovePlan | null,
+) {
+  const overview = formatMoveOverview(facts);
+  return {
+    ...overview,
+    computerError: reason?.kind === "computer" ? reason.error : null,
+    plan:
+      !reason && previewAnswersPlan(previewQuery, draftPlan, overview.plan)
+        ? overview.plan
+        : null,
+  };
+}
+
+function useChangedMoveNotice(reason: MoveReason | null, reset: () => void) {
+  const changedLine = reason?.kind === "changed" ? reason.line : null;
+
+  useEffect(() => {
+    if (!changedLine) return;
+    toast(changedLine);
+    reset();
+  }, [changedLine, reset]);
+}
+
 function useReviewedMove(
   target: TaskMoveDialogTarget,
-  toPerson: boolean,
+  accept: AcceptReviewContext | null,
   choices: MoveChoices,
+  moveId: string,
 ) {
-  const reads = useTaskMoveReads(target, toPerson);
-  const baseInputs = reads.inputs;
-  const pendingPersonal = toPerson && !target.environmentId;
-  const draftPlan = pendingPersonal
-    ? null
-    : buildMoveOverview(baseInputs, choices).draftPlan;
-  const previewQuery = useTaskMovePreviewQuery(target.taskId, draftPlan);
-  const preview =
-    previewQuery.data?.kind === "preview" ? previewQuery.data.preview : null;
-  const overview = buildMoveOverview({ ...baseInputs, preview }, choices);
-
+  const reads = useTaskMoveReads(target, accept !== null);
+  const { inputs } = reads;
+  const pendingPersonal = accept !== null && !target.environmentId;
+  const runner = useRunnerHostOrNull();
+  const { draftPlan, previewQuery, answer, facts } = usePreviewedFacts(
+    inputs,
+    choices,
+    pendingPersonal,
+    target.taskId,
+  );
   const current = useTaskMoveQuery(
     pendingPersonal ? null : target.taskId,
     true,
-  ).data;
-  const previewBlocker = serverBlockerOf(
-    current,
-    previewQuery.data,
-    {
-      failed: previewQuery.isError || reads.failed,
-      outsideOwner: reads.outsideOwner,
-    },
-    target.teamName,
   );
-  const shownOverview = applyPreviewBlocker(
-    overview,
-    previewBlocker,
-    previewAnswersPlan(previewQuery, draftPlan, overview.plan),
+  const send = useStartedMoveHandOff(target, current.data, {
+    moveId,
+    onRequestRefused: accept?.onRequestRefused ?? null,
+  });
+  const move = current.data?.kind === "move" ? current.data.move : null;
+  const reason = taskMoveReason(facts, {
+    viewerUserId: inputs.viewerUserId,
+    names: inputs.names,
+    sourceAdmin: reads.sourceAdmin,
+    planHandle: runner?.signInUrl ? reads.planHandle : null,
+    removedHostIds: reads.removedHostIds,
+    move:
+      move?.state === "requested" && move.moveId === accept?.moveId
+        ? null
+        : move,
+    refusals: callRefusals(current.data, answer, send.data, reads.outsideOwner),
+    failed: [current.isError, previewQuery.isError, reads.failed].some(Boolean),
+  });
+  const shownOverview = reviewWithAnswer(
+    facts,
+    reason,
+    previewQuery,
+    draftPlan,
   );
   const checking =
-    pendingPersonal || stillChecking(reads.loading, draftPlan, previewQuery);
-
+    pendingPersonal ||
+    stillChecking(reads.loading || current.isLoading, draftPlan, previewQuery);
   return {
     pendingPersonal,
     reads,
-    current,
     checking,
-    shownOverview,
     previewQuery,
+    reason,
+    now: facts.now,
+    move,
+    send,
+    shownOverview,
   };
 }
 
@@ -483,7 +577,7 @@ function TaskMoveOverviewDialog(props: {
   const queryClient = useQueryClient();
   const viewerId = useCloudChatViewerId();
   const openTitle = useRegisteredEpicTitle(target.taskId);
-  const taskTitle = target.taskTitle ?? openTitle ?? "this task";
+  const taskTitle = moveTaskTitle(target.taskId, target.taskTitle, openTitle);
   const draftKey = moveDraftKey(target.taskId, target.environmentId);
 
   const resumeOnDetails = useTaskMoveDialogStore(
@@ -508,26 +602,42 @@ function TaskMoveOverviewDialog(props: {
   const {
     pendingPersonal,
     reads,
-    current,
+    send,
+    reason,
+    now,
+    move,
     checking,
     shownOverview,
     previewQuery,
-  } = useReviewedMove(target, toPerson, choices);
+  } = useReviewedMove(target, acceptContext, choices, moveId);
 
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
-  const { refreshDestinationSetup } = reads;
-  const checkAgain = useCallback(() => {
-    refreshDestinationSetup();
-    void queryClient.invalidateQueries({
-      queryKey: taskMoveQueryKeys.sourceFactsAll(),
-    });
-    void queryClient.invalidateQueries({
-      queryKey: taskMoveQueryKeys.previews(),
-    });
-  }, [queryClient, refreshDestinationSetup]);
-
+  const { mutate: checkAgain, isPending: rechecking } = useMutation({
+    mutationFn: async () => {
+      if (send.isPending) return;
+      await Promise.all([
+        reads.refreshDestinationSetup(),
+        queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.move(viewerId, target.taskId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.sourceFactsAll(),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: taskMoveQueryKeys.previews(),
+        }),
+      ]);
+      send.reset();
+    },
+  });
+  const cancel = useTaskMoveSendMutation((answer) => {
+    if (answer.kind === "refused")
+      toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
+    else checkAgain();
+  });
+  useChangedMoveNotice(reason, send.reset);
   // Refresh live destination connectors and preview on return from Settings or browser OAuth.
   useEffect(() => {
     if (!resumeOnDetails || pendingPersonal) return;
@@ -541,11 +651,6 @@ function TaskMoveOverviewDialog(props: {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [checkAgain, screen]);
-
-  const send = useStartedMoveHandOff(target, current, {
-    moveId,
-    onRequestRefused: acceptContext?.onRequestRefused ?? null,
-  });
 
   const start = () => {
     const plan = shownOverview.plan;
@@ -607,6 +712,52 @@ function TaskMoveOverviewDialog(props: {
     toPerson,
   ]);
 
+  const mode = reviewModeOf(acceptContext, reads.inputs.teamName, reads.source);
+  if (!checking && reason?.kind === "blocked") {
+    return (
+      <BlockedDialog
+        taskTitle={taskTitle}
+        target={target}
+        mode={mode}
+        review={{
+          reason,
+          now,
+          viewer: viewerId,
+          busy: [
+            rechecking,
+            send.isPending,
+            cancel.isPending,
+            acceptContext?.declining,
+          ].some(Boolean),
+          onCheckAgain: checkAgain,
+          onClose: props.onClose,
+        }}
+        onShowMove={() => {
+          if (move)
+            useTaskMoveDialogStore
+              .getState()
+              .setMoveHidden(target.taskId, move.moveId, false);
+        }}
+        onCancelRequest={(id) =>
+          cancel.mutate({
+            op: "cancel",
+            body: { taskId: target.taskId, moveId: id },
+          })
+        }
+        onTakeBack={(chatId) => {
+          updateChoices((current) => {
+            const offline = { ...current.offline };
+            delete offline[chatId];
+            const privateTicked = new Set(current.privateTicked);
+            privateTicked.delete(chatId);
+            return { ...current, offline, privateTicked };
+          });
+          checkAgain();
+        }}
+      />
+    );
+  }
+
   if (screen === "details" && !checking) {
     return (
       <TaskMoveSetupDetailsView
@@ -628,13 +779,15 @@ function TaskMoveOverviewDialog(props: {
   return (
     <TaskMoveOverviewView
       taskTitle={taskTitle}
-      mode={reviewModeOf(acceptContext, target, reads.source)}
+      mode={mode}
       overview={checking ? null : shownOverview}
-      rechecking={reads.recheckingSources}
-      starting={send.isPending}
+      rechecking={rechecking || reads.recheckingSources}
+      starting={send.isPending || rechecking}
       actions={{
-        onPickTarget: (hostId) =>
-          updateChoices((current) => ({ ...current, targetHostId: hostId })),
+        onPickTarget: (hostId) => {
+          if (!send.isPending) send.reset();
+          updateChoices((current) => ({ ...current, targetHostId: hostId }));
+        },
         onOfflineAnswer: (chatId, answer) =>
           updateChoices((current) => ({
             ...current,
@@ -658,35 +811,6 @@ function stillChecking(
 ): boolean {
   if (readsLoading) return true;
   return draftPlan !== null && preview.data === undefined && !preview.isError;
-}
-
-function serverBlockerOf(
-  current: TaskMoveRead | undefined,
-  preview: TaskMovePreviewRead | undefined,
-  unread: {
-    readonly failed: boolean;
-    readonly outsideOwner: boolean;
-  },
-  teamName: string,
-): string | null {
-  const state = current?.kind === "move" ? (current.move?.state ?? null) : null;
-  if (
-    state === "preparing" ||
-    state === "committed" ||
-    state === "rolling_back"
-  ) {
-    return taskMoveRefusalSentence("TASK_MOVING", teamName);
-  }
-  if (preview?.kind === "refused") {
-    return taskMoveRefusalSentence(preview.code, teamName);
-  }
-  if (unread.outsideOwner) {
-    return taskMoveRefusalSentence("ADMIN_REQUIRED", teamName);
-  }
-  if (unread.failed) {
-    return "This move couldn't be checked. Check again in a moment.";
-  }
-  return null;
 }
 
 function useStartedMoveHandOff(
@@ -713,12 +837,7 @@ function useStartedMoveHandOff(
         void queryClient.invalidateQueries({
           queryKey: taskMoveQueryKeys.previews(),
         });
-        if (answer.code === "UNKNOWN") {
-          toast("The move didn't start. Check it, then press Move again.");
-        }
-        return;
       }
-      toast.error(taskMoveRefusalSentence(answer.code, teamName));
       return;
     }
     if (answer.move?.state === "requested") {
@@ -760,4 +879,113 @@ function useOpenMovingTask(taskId: string, title: string | null): () => void {
       undefined,
     );
   }, [navigate, showing, taskId, title]);
+}
+
+function BlockedDialog(props: {
+  readonly taskTitle: string;
+  readonly target: TaskMoveDialogTarget;
+  readonly mode: TaskMoveReviewMode;
+  readonly review: Omit<
+    TaskMoveBlockedProps,
+    "mode" | "taskTitle" | "onRemedy"
+  >;
+  readonly onShowMove: () => void;
+  readonly onCancelRequest: (moveId: string) => void;
+  readonly onTakeBack: (chatId: string) => void;
+}): ReactNode {
+  const { target, mode, review } = props;
+  const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
+  const { taskId, environmentId } = target;
+  const connect = useOpenConnectComputer();
+  const link = useOpenLink();
+  const runner = useRunnerHostOrNull();
+  const namedAction = (action: Exclude<MoveRemedy, string>) => {
+    switch (action.label) {
+      case "Cancel request":
+        props.onCancelRequest(action.moveId);
+        return;
+      case "Take it back":
+        props.onTakeBack(action.chatId);
+        return;
+      case "Open Plans": {
+        const url =
+          runner?.signInUrl && teamBillingUrl(runner.signInUrl, action.handle);
+        if (url) void link(url, "account", null);
+        return;
+      }
+      case "See chats":
+      case "Open bot":
+      case "Open chat": {
+        const { chat } = action;
+        review.onClose();
+        openTask();
+        if (
+          action.label === "Open chat" &&
+          openListedTaskChat(
+            taskId,
+            {
+              chatId: chat.chatId,
+              name: chat.title,
+              ownerHostId: chat.hostId,
+              ownerUserId: chat.ownerUserId,
+            },
+            null,
+          )
+        )
+          return;
+        if (!openTaskChat(taskId, chat.chatId, null))
+          showTaskPanel(taskId, "bots", "all");
+        return;
+      }
+    }
+  };
+  const remedy = (action: MoveRemedy) => {
+    if (typeof action !== "string") return namedAction(action);
+    switch (action) {
+      case "Contact support":
+        void link("https://traycer.ai/contact-us", "app", null);
+        return;
+      case "Open Settings":
+      case "Open team members":
+      case "Open Sandboxes":
+      case "Connect a computer": {
+        useSettingsEnvironmentPickStore
+          .getState()
+          .setPick(
+            mode.kind === "accept"
+              ? PERSONAL_PICK
+              : { kind: "team", environmentId },
+          );
+        if (action === "Connect a computer") {
+          review.onClose();
+          connect();
+          return;
+        }
+        const section = (
+          {
+            "Open Settings": "getting-started",
+            "Open team members": "members",
+            "Open Sandboxes": "sandboxes",
+          } as const
+        )[action];
+        if (navigateToSettingsSection(section)) review.onClose();
+        return;
+      }
+      case "Open Sharing":
+      case "Open task":
+      case "Show the move":
+        review.onClose();
+        openTask();
+        if (action === "Show the move") props.onShowMove();
+        if (action === "Open Sharing") showTaskPanel(taskId, "sharing", null);
+    }
+  };
+  return (
+    <TaskMoveBlockedView
+      {...review}
+      taskTitle={props.taskTitle}
+      mode={mode}
+      onRemedy={remedy}
+    />
+  );
 }

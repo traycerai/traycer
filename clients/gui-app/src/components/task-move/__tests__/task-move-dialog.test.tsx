@@ -11,7 +11,10 @@ import {
   moveDraftKey,
   useTaskMoveDialogStore,
 } from "@/stores/task-move/task-move-dialog-store";
-import type { MoveInputs } from "@/lib/task-move/task-move-overview";
+import {
+  INITIAL_MOVE_CHOICES,
+  type MoveInputs,
+} from "@/lib/task-move/task-move-overview";
 import {
   buildPreMoveSetup,
   type DestinationSecretsRead,
@@ -482,7 +485,60 @@ describe("task move review", () => {
     ).toBeGreaterThan(0);
   });
 
-  it("discards saved setup and invalidates preview on a definite start refusal", async () => {
+  it("opens team members from the CO_OWNER_OUTSIDE_TEAM remedy", async () => {
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected loaded move inputs");
+    harness.inputs = {
+      ...inputs,
+      preview: { ...inputs.preview, refusals: ["CO_OWNER_OUTSIDE_TEAM"] },
+    };
+    const user = userEvent.setup();
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: "Open team members" }),
+    );
+    expect(harness.navigate).toHaveBeenCalledWith("members");
+  });
+
+  it("shows a definite start refusal as a blocked screen with only Close", async () => {
+    const user = userEvent.setup();
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview")
+        return Promise.resolve({
+          kind: "preview",
+          preview: harness.inputs?.preview ?? null,
+        });
+      if (call.op === "start")
+        return Promise.resolve({ kind: "refused", code: "NOT_OWNER" });
+      return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
+    });
+    mount();
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await user.click(screen.getByTestId("task-move-start"));
+    const blocker = await screen.findByTestId("task-move-blocker");
+    expect(blocker.textContent).toContain("Only the owner can move it");
+    expect(screen.queryByTestId("task-move-overview")).toBeNull();
+    expect(screen.queryByTestId("task-move-choices-left")).toBeNull();
+    expect(screen.queryByTestId("task-move-start")).toBeNull();
+    expect(
+      Array.from(
+        screen
+          .getByRole("dialog")
+          .querySelectorAll('[data-slot="dialog-footer"] button'),
+        (button) => button.textContent.trim(),
+      ),
+    ).toEqual(["Close"]);
+    expect(screen.queryByRole("button", { name: "Check again" })).toBeNull();
+    expect(useTaskMoveSetupStore.getState().records.size).toBe(0);
+  });
+
+  it("invalidates preview after CHAT_NOT_MOVABLE start refusal", async () => {
     const user = userEvent.setup();
     harness.taskMove.mockImplementation((call) => {
       if (call.op === "preview")
@@ -501,20 +557,112 @@ describe("task move review", () => {
         false,
       ),
     );
-    const previewsBefore = harness.taskMove.mock.calls.filter(
+    const before = harness.taskMove.mock.calls.filter(
       ([call]) => call.op === "preview",
     ).length;
     await user.click(screen.getByTestId("task-move-start"));
-    await waitFor(() =>
-      expect(useTaskMoveSetupStore.getState().records.size).toBe(0),
-    );
+    await screen.findByText("A bot can’t move right now");
     await waitFor(() =>
       expect(
         harness.taskMove.mock.calls.filter(([call]) => call.op === "preview")
           .length,
-      ).toBeGreaterThan(previewsBefore),
+      ).toBeGreaterThan(before),
     );
   });
+
+  it("rechecks a blocked reason and keeps the review answers", async () => {
+    const user = userEvent.setup();
+    const inputs = harness.inputs;
+    if (inputs === null || inputs.preview === null)
+      throw new Error("expected loaded move inputs");
+    harness.inputs = {
+      ...inputs,
+      preview: {
+        ...inputs.preview,
+        refusals: ["CO_OWNER_OUTSIDE_TEAM", "UNKNOWN"],
+      },
+    };
+    const preservedChoices = {
+      ...INITIAL_MOVE_CHOICES,
+      privateTicked: new Set(["c-scratch"]),
+    };
+    useTaskMoveDialogStore
+      .getState()
+      .setDraftChoices(moveDraftKey("task-1", "env-acme"), preservedChoices);
+    mount();
+    expect(await screen.findByTestId("task-move-blocker")).toBeTruthy();
+    expect(screen.getByTestId("task-move-blocker").textContent).toContain(
+      "isn’t in Acme Platform",
+    );
+    expect(screen.queryByText("The task can’t move right now")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Computer" })).toBeNull();
+    const before = harness.taskMove.mock.calls.filter(
+      ([call]) => call.op === "preview",
+    ).length;
+    harness.inputs = {
+      ...inputs,
+      preview: { ...inputs.preview, refusals: ["UNKNOWN"] },
+    };
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    await screen.findByText("The task can’t move right now");
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Check again" }),
+      ).toHaveProperty("disabled", false),
+    );
+    harness.inputs = inputs;
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    await screen.findByRole("combobox", { name: "Computer" });
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.filter(([call]) => call.op === "preview")
+          .length,
+      ).toBeGreaterThan(before),
+    );
+    expect(harness.refreshDestinationSetup).toHaveBeenCalledTimes(2);
+    const preview = harness.taskMove.mock.calls
+      .filter(([call]) => call.op === "preview")
+      .at(-1)?.[0];
+    expect(
+      preview?.op === "preview" ? preview.body.plan.privateChatIds : [],
+    ).toContain("c-scratch");
+  });
+
+  it.each([
+    ["TARGET_HOST_INVALID", /can’t be used/],
+    ["on-target-computer", /already runs on/],
+  ] as const)(
+    "keeps %s fixable at Computer with a disabled Move",
+    async (code, expected) => {
+      const inputs = harness.inputs;
+      if (inputs === null || inputs.preview === null)
+        throw new Error("expected loaded move inputs");
+      harness.inputs = {
+        ...inputs,
+        preview: {
+          ...inputs.preview,
+          refusals:
+            code === "TARGET_HOST_INVALID" ? [code] : ["CHAT_NOT_MOVABLE"],
+          blockingChats:
+            code === "on-target-computer"
+              ? [{ chatId: "c-api", reason: "on-target-computer" }]
+              : [],
+        },
+      };
+      mount();
+      const computer = await screen.findByRole("combobox", {
+        name: "Computer",
+      });
+      const describedBy = computer.getAttribute("aria-describedby");
+      expect(describedBy).toBeTruthy();
+      const error = document.getElementById(describedBy ?? "");
+      expect(error?.textContent).toMatch(expected);
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        true,
+      );
+    },
+  );
 
   it("locks Close while starting and keeps setup pending after a transport failure", async () => {
     const user = userEvent.setup();

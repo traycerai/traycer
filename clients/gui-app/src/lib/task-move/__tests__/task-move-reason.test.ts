@@ -725,8 +725,8 @@ describe("task move reasons", () => {
     expect(reasonFor(input, { refusals: ["TOO_MANY_CHATS"] })).toMatchObject({
       code: "TOO_MANY_CHATS",
       title: "It’s too large to move",
-      detail:
-        "A move can take 1,000 chats. 1,002 chats would move, 2 too many.",
+      detail: "A move can take 1,000 chats.",
+      excess: "1,002 chats would move, 2 too many.",
       ways: [
         {
           title: root.title,

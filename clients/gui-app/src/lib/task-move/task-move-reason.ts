@@ -46,9 +46,10 @@ export interface BlockedMove {
   readonly detail: string;
   readonly ways: readonly Way[];
   readonly retry: boolean;
+  readonly excess?: string;
 }
 
-type Reason =
+export type MoveReason =
   | BlockedMove
   | { readonly kind: "computer"; readonly error: string }
   | { readonly kind: "changed"; readonly line: string };
@@ -205,14 +206,15 @@ function tooMany(facts: MoveFacts): BlockedMove {
   const limit = TASK_MOVE_MAX_ITEMS.toLocaleString("en-US");
   const total =
     count > TASK_MOVE_MAX_ITEMS
-      ? ` ${count.toLocaleString("en-US")} chats would move, ${(count - TASK_MOVE_MAX_ITEMS).toLocaleString("en-US")} too many.`
+      ? `${count.toLocaleString("en-US")} chats would move, ${(count - TASK_MOVE_MAX_ITEMS).toLocaleString("en-US")} too many.`
       : "";
   return {
     ...blocked(
       "TOO_MANY_CHATS",
       "It’s too large to move",
-      `A move can take ${limit} chats.${total}`,
+      `A move can take ${limit} chats.`,
     ),
+    excess: total,
     ways: trees.map(({ root, members }) =>
       way(
         label(root.title, root.chatId) ?? "A bot",
@@ -353,7 +355,7 @@ function chatReason(
   tree: Tree,
   problem: Tree["problems"][number],
   context: Context,
-): Reason {
+): MoveReason {
   const { reason, chat } = problem;
   if (reason === "no-synced-copy")
     return unsaved(facts, tree, problem, context);
@@ -430,7 +432,10 @@ const chatOrder: Record<ChatCode, number> = {
   unknown: 7,
 };
 
-function firstChatReason(facts: MoveFacts, context: Context): Reason | null {
+function firstChatReason(
+  facts: MoveFacts,
+  context: Context,
+): MoveReason | null {
   let first: { tree: Tree; problem: Tree["problems"][number] } | null = null;
   for (const tree of facts.trees) {
     if (!inMovePreview(tree)) continue;
@@ -607,8 +612,8 @@ function refusal(
   code: TaskMoveRefusalCode,
   facts: MoveFacts,
   context: Context,
-  chat: Reason | null,
-): Reason {
+  chat: MoveReason | null,
+): MoveReason {
   switch (code) {
     case "NOT_OWNER":
     case "ADMIN_REQUIRED":
@@ -670,7 +675,7 @@ function refusal(
 export function taskMoveReason(
   facts: MoveFacts,
   context: Context,
-): Reason | null {
+): MoveReason | null {
   const codes = [...context.refusals];
   let noTarget: readonly string[] | null = null;
   for (const missing of facts.ready.missing) {

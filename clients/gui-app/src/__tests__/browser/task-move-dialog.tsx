@@ -1,3 +1,6 @@
+import { TaskMoveBlockedView } from "@/components/task-move/task-move-blocked";
+import { taskMoveReason } from "@/lib/task-move/task-move-reason";
+import { buildMoveOverview as moveFacts } from "@/lib/task-move/task-move-facts";
 import { useEffect, useState, type ReactElement } from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
@@ -15,6 +18,7 @@ import {
 import { TaskMoveSetupStripView } from "@/components/task-move/task-move-setup-strip";
 import {
   TaskMoveOverviewView,
+  type TaskMoveReviewMode,
   TaskMoveSetupDetailsView,
 } from "@/components/task-move/task-move-views";
 import {
@@ -27,6 +31,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { buildPostMoveSetup } from "@/lib/task-move/task-move-dependencies";
 import {
   buildMoveOverview,
+  formatMoveOverview,
   INITIAL_MOVE_CHOICES,
   taskMoveRequestRefusalSentence,
   type MoveChoices,
@@ -935,7 +940,56 @@ function OverviewFixture(): ReactElement {
           teamName: "Northwind Platform Infrastructure and Reliability Group",
         }
       : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
-  const overview = buildMoveOverview(inputs, choices);
+  const mode: TaskMoveReviewMode =
+    inputs.direction === "team-to-person"
+      ? {
+          kind: "accept",
+          fromTeamName: "Acme Platform",
+          askedBy: "Jordan Lee",
+          expiresAt: REQUEST_EXPIRES_AT,
+          declining: false,
+          onDecline: NO_OP,
+          retryPersonal: null,
+        }
+      : {
+          kind: "direct",
+          teamName: inputs.teamName,
+          source:
+            inputs.direction === "team-to-team"
+              ? { kind: "team", name: "Acme Platform" }
+              : { kind: "personal", name: "Personal" },
+        };
+  const facts = moveFacts(inputs, choices);
+  const reason = taskMoveReason(facts, {
+    viewerUserId: inputs.viewerUserId,
+    names: inputs.names,
+    sourceAdmin: false,
+    planHandle: null,
+    failed: false,
+    move: null,
+    refusals: [],
+  });
+  const overview = formatMoveOverview(facts);
+  if (reason?.kind === "blocked")
+    return (
+      <TooltipProvider>
+        <Dialog open>
+          <TaskMoveDialogContent closeDisabled={false}>
+            <TaskMoveBlockedView
+              taskTitle="Checkout Flow Redesign"
+              mode={mode}
+              viewer={inputs.viewerUserId}
+              now={facts.now}
+              reason={reason}
+              busy={false}
+              onClose={NO_OP}
+              onCheckAgain={NO_OP}
+              onRemedy={NO_OP}
+            />
+          </TaskMoveDialogContent>
+        </Dialog>
+      </TooltipProvider>
+    );
   return (
     <TooltipProvider>
       <Dialog open>
@@ -955,26 +1009,7 @@ function OverviewFixture(): ReactElement {
           ) : (
             <TaskMoveOverviewView
               taskTitle="Checkout Flow Redesign"
-              mode={
-                inputs.direction === "team-to-person"
-                  ? {
-                      kind: "accept",
-                      fromTeamName: "Acme Platform",
-                      askedBy: "Jordan Lee",
-                      expiresAt: REQUEST_EXPIRES_AT,
-                      declining: false,
-                      onDecline: NO_OP,
-                      retryPersonal: null,
-                    }
-                  : {
-                      kind: "direct",
-                      teamName: inputs.teamName,
-                      source:
-                        inputs.direction === "team-to-team"
-                          ? { kind: "team", name: "Acme Platform" }
-                          : { kind: "personal", name: "Personal" },
-                    }
-              }
+              mode={mode}
               overview={STATE === "checking" ? null : overview}
               rechecking={false}
               starting={false}

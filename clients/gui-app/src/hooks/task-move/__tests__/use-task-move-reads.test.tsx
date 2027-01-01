@@ -136,13 +136,20 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
               ...harness.extraChats,
             ],
           },
+          isError: false,
+          refetch: vi.fn(),
         },
 }));
 vi.mock("@/hooks/epics/use-epic-collaborators-query", () => ({
-  useEpicCollaboratorsQuery: () => harness.collaborators,
+  useEpicCollaboratorsQuery: () => ({
+    ...harness.collaborators,
+    query: { refetch: vi.fn() },
+  }),
 }));
 vi.mock("@/hooks/environment/use-environment-list-query", () => ({
   useEnvironmentListQuery: () => ({
+    isError: false,
+    refetch: vi.fn(),
     data: {
       environments: [
         {
@@ -218,7 +225,7 @@ vi.mock("@/hooks/environment/use-environment-host-lists-query", async () => {
   };
 });
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
-  useHostDirectoryList: () => ({ data: harness.directory }),
+  useHostDirectoryList: () => ({ data: harness.directory, refetch: vi.fn() }),
 }));
 vi.mock("@/hooks/task-move/use-task-move-destination-setup", () => ({
   useTaskMoveDestinationSetup: () => ({
@@ -532,11 +539,19 @@ describe("useTaskMoveReads with a list read in the last minute", () => {
     expect(harness.askedIdleSandboxes).toEqual(new Set(["listed"]));
   });
 
-  it("shows a team list that cannot be read again as failed, not checking", async () => {
+  it("rechecks a failed team computer list while the dialog stays open", async () => {
     harness.hostLists = new Map([["env-north", null]]);
     const { result } = openReads(cachedOff());
     await waitFor(() => expect(result.current.failed).toBe(true));
     expect(result.current.loading).toBe(false);
+    harness.hostLists = new Map([["env-north", []]]);
+    await act(async () => {
+      await result.current.refreshDestinationSetup();
+    });
+    await waitFor(() => {
+      expect(result.current.failed).toBe(false);
+      expect(result.current.loading).toBe(false);
+    });
   });
 });
 
