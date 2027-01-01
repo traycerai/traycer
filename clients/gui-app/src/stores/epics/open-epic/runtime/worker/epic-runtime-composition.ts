@@ -20,7 +20,10 @@
  */
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IStreamClient } from "@traycer-clients/shared/host-transport/i-stream-client";
-import { EpicStateStreamClient } from "@traycer-clients/shared/host-transport/epic-state-stream-client";
+import {
+  EPIC_STATE_PAIR_AHEAD_OF_STATUS,
+  EpicStateStreamClient,
+} from "@traycer-clients/shared/host-transport/epic-state-stream-client";
 import { EpicStatusStreamClient } from "@traycer-clients/shared/host-transport/epic-status-stream-client";
 import { ArtifactStreamClient } from "@traycer-clients/shared/host-transport/artifact-stream-client";
 import type { RuntimeEnvironment } from "@traycer-clients/shared/replica-runtime/runtime-environment";
@@ -43,6 +46,10 @@ export interface EpicRuntimeStreamFactories {
 export interface ProxiedStreamFactoryOptions {
   /** The proxy. Its frames cross the bridge; the socket never left main. */
   readonly streams: IStreamClient<HostStreamRpcRegistry>;
+  /** The same, for the records stream opened before the task's status answers. */
+  readonly streamsAheadOfStatus?:
+    | IStreamClient<HostStreamRpcRegistry>
+    | undefined;
   /**
    * This connection's negotiated support, read from the pushed manifest.
    *
@@ -71,7 +78,7 @@ export interface ProxiedStreamFactoryOptions {
 export function buildProxiedStreamFactories(
   options: ProxiedStreamFactoryOptions,
 ): EpicRuntimeStreamFactories {
-  const streams = options.streams;
+  const { streams, streamsAheadOfStatus } = options;
   return {
     laneSelection: {
       support: options.support,
@@ -90,6 +97,20 @@ export function buildProxiedStreamFactories(
           resumeProvider,
           taskSelection,
         }),
+      stateAheadStreamClientFactory:
+        streamsAheadOfStatus === undefined
+          ? undefined
+          : (epicId, callbacks) =>
+              new EpicStateStreamClient({
+                wsStreamClient: streamsAheadOfStatus,
+                epicId,
+                callbacks,
+                resumeProvider: () => null,
+                taskSelection: {
+                  pair: EPIC_STATE_PAIR_AHEAD_OF_STATUS,
+                  authorityEpoch: null,
+                },
+              }),
       statusStreamClientFactory: (epicId, callbacks) =>
         new EpicStatusStreamClient({
           wsStreamClient: streams,

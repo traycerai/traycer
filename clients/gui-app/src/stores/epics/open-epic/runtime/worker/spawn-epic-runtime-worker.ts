@@ -578,6 +578,9 @@ export function spawnEpicRuntimeWorker<TProjection>(
         hostId: options.hostId,
         windowLabel: options.windowLabel,
         taskStateSelectionSupported: TASK_STATE_SELECTION_SUPPORTED,
+        recordsAheadOfStatus:
+          TASK_STATE_SELECTION_SUPPORTED &&
+          options.streams.sharesRemoteConnection === true,
       },
     },
     NO_TRANSFER,

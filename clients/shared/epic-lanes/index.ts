@@ -5,6 +5,7 @@
 export type {
   EpicStateLaneAdapter,
   EpicStateLaneAdapterSources,
+  EpicStateAheadStreamClientFactory,
   EpicStateLaneStreamClient,
   EpicStateStreamClientFactory,
 } from "./epic-state-lane-adapter";

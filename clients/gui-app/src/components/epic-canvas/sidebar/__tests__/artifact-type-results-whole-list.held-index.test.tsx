@@ -175,8 +175,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", async (importOriginal) => {
   };
 });
 vi.mock("@/hooks/host/use-effective-host-id", () => ({
-  useEffectiveHostId: () => "traycer-cloud-pool",
-  useDerivedEffectiveHostId: () => "traycer-cloud-pool",
+  useEffectiveHostId: () => "pool",
+  useDerivedEffectiveHostId: () => "pool",
 }));
 vi.mock("@/hooks/host/use-selection-authority-attached", () => ({
   useSelectionAuthorityAttached: () => true,

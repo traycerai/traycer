@@ -42,6 +42,9 @@ export function buildProxiedRuntimeFactories(
 ): EpicRuntimeStreamFactories {
   return buildProxiedStreamFactories({
     streams: host.streams.client,
+    streamsAheadOfStatus: facts.recordsAheadOfStatus
+      ? host.streams.clientAheadOfStatus
+      : undefined,
     taskSelectedState: facts.taskStateSelectionSupported
       ? () => host.streams.hasStatusSelectionProof()
       : undefined,
