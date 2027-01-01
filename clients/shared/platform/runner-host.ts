@@ -1709,10 +1709,18 @@ export interface IFileDropHost {
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
 }
 
+export interface FileSaveViewer {
+  readonly userId: string | null;
+  /** Checks the viewer generation captured when the export started. */
+  readonly isCurrent: () => boolean;
+}
+
 export interface FileSaveRequest {
   readonly name: string;
   readonly type: string;
   readonly bytes: ArrayBuffer;
+  /** Bind the pending desktop save to the viewer who started it. */
+  readonly viewer?: FileSaveViewer;
 }
 
 /** A URL to download, and the name and type to suggest for it. */
@@ -1739,7 +1747,7 @@ export interface SavedFileLocation {
  * share sheet. See {@link SavedFileLocation} for path availability.
  */
 export interface IFileSaveHost {
-  /** `null` when the user dismissed the dialog or sheet without saving. */
+  /** `null` when the picker ends without saving. */
   saveFile(request: FileSaveRequest): Promise<SavedFileLocation | null>;
   /**
    * Re-opens a file this shell saved, by the `path` it reported, with the OS

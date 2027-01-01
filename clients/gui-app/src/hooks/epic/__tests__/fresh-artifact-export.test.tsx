@@ -1,3 +1,5 @@
+import type { FileSaveViewer } from "@traycer-clients/shared/platform/runner-host";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
 import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
@@ -58,6 +60,15 @@ import {
   type ArtifactsSlice,
 } from "@/stores/epics/open-epic/types";
 
+const nativeSave = vi.hoisted(() =>
+  vi.fn<
+    typeof import("@/lib/files/save-blob-to-disk").saveBlobToDiskWithAdmission
+  >((blob, name) => {
+    saves.push(blob);
+    saveNames.push(name);
+    return Promise.resolve({ name, path: null });
+  }),
+);
 const saveNames = vi.hoisted(() => [] as string[]);
 const saves = vi.hoisted(() => [] as Blob[]);
 const notify = vi.hoisted(() => vi.fn());
@@ -83,11 +94,7 @@ vi.mock("pdfmake/build/vfs_fonts", () => ({
 }));
 vi.mock("@/lib/files/save-blob-to-disk", async (original) => ({
   ...(await original<typeof import("@/lib/files/save-blob-to-disk")>()),
-  saveBlobToDiskWithAdmission: (blob: Blob, name: string) => {
-    saves.push(blob);
-    saveNames.push(name);
-    return Promise.resolve({ name, path: null });
-  },
+  saveBlobToDiskWithAdmission: nativeSave,
 }));
 
 const ROOT = "root-spec";
@@ -99,6 +106,7 @@ afterEach(() => {
   for (const close of dispose.splice(0).reverse()) close();
   saves.length = 0;
   saveNames.length = 0;
+  nativeSave.mockReset();
   createPdf.mockClear();
   notify.mockClear();
   success.mockClear();
@@ -652,6 +660,59 @@ it.each(["whole", "paged"] as const)(
     expect(notify).not.toHaveBeenCalled();
   },
 );
+
+it("shows no notification when the native save of a partial export is cancelled", async () => {
+  const previousProfile = useAuthStore.getState().profile;
+  const profile = {
+    userId: "export-owner",
+    userName: "Viewer",
+    email: "viewer@example.com",
+  };
+  useAuthStore.setState({ profile });
+  dispose.push(() => useAuthStore.setState({ profile: previousProfile }));
+  const rig = await exportRig("paged", {
+    includeNested: true,
+    hostHasNested: true,
+  });
+  const warn = vi.spyOn(toast, "warning");
+  dispose.push(() => warn.mockRestore());
+  serveArchivePlan(rig.stream, [
+    { id: ROOT, title: "Plan", hasSavedText: true },
+    { id: CHILD, title: "Detail", hasSavedText: false },
+  ]);
+  rig.stream.serveBodies((body) => body.emitDoc("The parent document"));
+  const requested = Promise.withResolvers<FileSaveViewer>();
+  const saved = Promise.withResolvers<null>();
+  nativeSave.mockImplementationOnce((_blob, _name, _host, admission) => {
+    if (admission?.viewer === undefined)
+      throw new Error("Expected an export viewer");
+    requested.resolve(admission.viewer);
+    return saved.promise;
+  });
+
+  const completed = rig.nextExportResult();
+  act(() => rig.start());
+  const viewer = await act(() => requested.promise);
+  expect(viewer.userId).toBe(profile.userId);
+  expect(viewer.isCurrent()).toBe(true);
+  act(() => {
+    useAuthStore.setState({ profile: { ...profile, userId: "other-viewer" } });
+    useAuthStore.setState({ profile });
+    saved.resolve(null);
+  });
+  expect(viewer.isCurrent()).toBe(false);
+  expect(await act(() => completed)).toBe("success");
+
+  expect(nativeSave).toHaveBeenCalledExactlyOnceWith(
+    expect.any(Blob),
+    "Plan.zip",
+    null,
+    expect.objectContaining({ viewer }),
+  );
+  expect(warn).not.toHaveBeenCalled();
+  expect(success).not.toHaveBeenCalled();
+  expect(notify).not.toHaveBeenCalled();
+});
 
 it("skips the unsaved archive entry and writes an empty saved document and an unflagged one", async () => {
   const rig = await exportRig("paged", {

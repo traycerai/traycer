@@ -1,6 +1,10 @@
 import { invokeRunnerHost } from "./runner-host-invoke";
-import { ipcRenderer, webUtils } from "electron";
-import { RunnerHostInvoke } from "../ipc-contracts/ipc-channels";
+import type { FileSaveRequest } from "../ipc-contracts/platform-types";
+import { ipcRenderer, webUtils, type IpcRendererEvent } from "electron";
+import {
+  RunnerHostEvent,
+  RunnerHostInvoke,
+} from "../ipc-contracts/ipc-channels";
 import type {
   FileDownloadUrlInput,
   FileSaveInput,
@@ -18,7 +22,7 @@ export interface FileDropsBridgeSurface {
   writeTemporaryFile(input: FileDropWriteTemporaryInput): Promise<string>;
   copyTemporaryFiles(paths: readonly string[]): Promise<readonly string[]>;
   readNativeClipboardFilePaths(): Promise<readonly string[]>;
-  saveFile(input: FileSaveInput): Promise<FileSaveResult | null>;
+  saveFile(input: FileSaveRequest): Promise<FileSaveResult | null>;
   /** Open a file a prior `saveFile` wrote, with the OS default application. */
   openSavedFile(path: string): Promise<void>;
   /** Download an https URL natively into a file the user names. */
@@ -74,11 +78,39 @@ export function buildFileDropsBridge(
             RunnerHostInvoke.fileDropReadNativeClipboardPaths,
           ) as Promise<readonly string[]>)
         : Promise.resolve([]),
-    saveFile: (input) =>
-      invokeRunnerHost(
-        RunnerHostInvoke.fileSave,
-        input,
-      ) as Promise<FileSaveResult | null>,
+    saveFile: async ({ viewer, ...file }) => {
+      if (viewer === undefined)
+        return invokeRunnerHost<FileSaveResult | null>(
+          RunnerHostInvoke.fileSave,
+          file,
+        );
+      if (viewer.userId === null) return null;
+      const requestId = crypto.randomUUID();
+      const respond = (_event: IpcRendererEvent, request: unknown): void => {
+        if (request !== requestId) return;
+        void invokeRunnerHost(
+          RunnerHostInvoke.fileSaveViewerResponse,
+          requestId,
+          viewer.isCurrent(),
+        ).catch(() => undefined);
+      };
+      const input: FileSaveInput = {
+        ...file,
+        viewer: { userId: viewer.userId, requestId },
+      };
+      ipcRenderer.on(RunnerHostEvent.confirmFileSaveViewer, respond);
+      try {
+        return await invokeRunnerHost<FileSaveResult | null>(
+          RunnerHostInvoke.fileSave,
+          input,
+        );
+      } finally {
+        ipcRenderer.removeListener(
+          RunnerHostEvent.confirmFileSaveViewer,
+          respond,
+        );
+      }
+    },
     openSavedFile: (path) =>
       invokeRunnerHost(RunnerHostInvoke.fileOpenSaved, path) as Promise<void>,
     downloadUrl: (input) =>

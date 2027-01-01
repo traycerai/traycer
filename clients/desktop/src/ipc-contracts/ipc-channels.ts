@@ -177,6 +177,7 @@ export const RunnerHostInvoke = {
   fileDropReadNativeClipboardPaths:
     "runnerHost:fileDrops:readNativeClipboardPaths",
   fileSave: "runnerHost:file:save",
+  fileSaveViewerResponse: "runnerHost:file:saveViewerResponse",
   // Opens a file `fileSave` wrote earlier in this process lifetime with the
   // OS default app (the "Open file" action on the saved toast). Main keeps
   // the allowlist of paths it saved, so the renderer can only ever open what
@@ -593,6 +594,7 @@ export const RunnerHostEvent = {
   quitRequestWithdrawn: "runnerHost:event:quitRequestWithdrawn",
   appUpdateInstallRequested: "runnerHost:event:appUpdateInstallRequested",
   getFreshUnsyncedSnapshot: "runnerHost:event:getFreshUnsyncedSnapshot",
+  confirmFileSaveViewer: "runnerHost:event:confirmFileSaveViewer",
   windowsChange: "runnerHost:event:windows:change",
   ownershipChange: "runnerHost:event:windows:ownership:change",
   epicVisibilityChange: "runnerHost:event:windows:epicVisibility:change",
