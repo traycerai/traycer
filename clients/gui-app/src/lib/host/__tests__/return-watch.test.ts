@@ -14,7 +14,6 @@ import {
   row,
   listOf,
 } from "@/lib/sandboxes/__tests__/staged-sandbox-run-harness";
-import { offlineSandboxHost } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { runStagedSandbox } from "@/lib/sandboxes/staged-sandbox-run";
 import { waitingSends } from "@/lib/host/send-interest";
 import { createHostReconnectEngine } from "@traycer-clients/shared/host-client/host-connection-reconnect-engine";
