@@ -1,7 +1,10 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
+  isListedHostOffline,
   hostLabelAtSentenceStart,
   quotedHostReference,
   resolvedHostLabel,
@@ -51,6 +54,27 @@ function statusFor(hostId: string): string {
 describe("useHostReachability", () => {
   beforeEach(() => {
     list.value = { data: [], fetchStatus: "idle" };
+  });
+
+  it("keeps the same gate when only the directory can confirm offline", () => {
+    const hostId = "host-a";
+    const authority = mountTestSelectionAuthority({
+      hosts: [{ hostId, kind: "remote", teamOwned: false, route: "relay" }],
+      readyComputers: [hostId],
+    });
+    authority.goCold(hostId);
+    for (const state of ["offline", "connectable", "unknown"] as const) {
+      list.value = {
+        data: [listedComputerEntry(hostId, "Studio", state)],
+        fetchStatus: "idle",
+      };
+      const reading = verdictFor(hostId);
+      expect(reading).toMatchObject({
+        status: "unreachable",
+        unavailability: state === "offline" ? "offline" : "unreached",
+      });
+      expect(isListedHostOffline(reading)).toBe(true);
+    }
   });
 
   it("treats a busy host as reachable", () => {

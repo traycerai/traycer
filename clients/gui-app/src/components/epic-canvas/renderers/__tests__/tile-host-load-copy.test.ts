@@ -63,19 +63,6 @@ describe("tileHostLoadMessage", () => {
     expect(message).not.toContain("dead");
   });
 
-  it("explains a failed load without claiming the host is offline when upgrades fail", () => {
-    const message = tileHostLoadMessage(
-      {
-        kind: "dead",
-        dead: { reason: "offline", relayReached: false },
-        hostLabel: "Work laptop",
-      },
-      NOUN,
-    );
-    expect(message).toContain("from this network");
-    expect(message).not.toContain("offline");
-  });
-
   it.each(DEAD_REASONS)(
     "dead ($reason): renders the reason-specific sentence",
     (dead) => {

@@ -1,3 +1,4 @@
+import { unavailablePickFixture } from "@/components/settings/host-scope/host-scope-fixture";
 /**
  * Proves that the resource-monitor popover's owner-open flow commits through
  * the nested-focus opener boundary instead of raw canvas store mutations
@@ -5279,6 +5280,27 @@ describe("ResourceMonitorPopover · host picker", () => {
       expect.objectContaining({ hostId: "host-b" }),
     );
   });
+
+  it.each(["offline", "connectable"] as const)(
+    "keeps the unavailable pick and names only confirmed offline hosts (%s)",
+    (status) => {
+      const scope = unavailablePickFixture("host-b", status);
+      hostScopeMock.scope = scope;
+      hostScopeMock.hasExplicitPick = true;
+      installStubFactory();
+      renderPopover();
+      fireEvent.click(screen.getByRole("button", { name: "Resources" }));
+      const text = screen.getByTestId(
+        "resource-monitor-host-unavailable",
+      ).textContent;
+      if (status === "offline") {
+        expect(text).toContain("while it's offline");
+        return;
+      }
+      expect(text).toContain(`Can't reach "Mac" right now.`);
+      expect(text).not.toContain("offline");
+    },
+  );
 
   it("replaces the panel with a way back when the pick cannot be reached", () => {
     const returnToActive = vi.fn();

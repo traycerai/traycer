@@ -1,4 +1,4 @@
-import { hostUnavailableText } from "@/lib/host/lease-unavailability";
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { isOpencodeFamilyHarness } from "@/lib/chat/opencode-line";
 import type { OpencodeLine } from "@traycer/protocol/common/opencode-line";
 import { currentNewBotPack } from "@/stores/composer/composer-toolbar-store";
@@ -3135,10 +3135,9 @@ function modelPickerHostUnavailableLabel(args: {
   }
   if (args.reachability.status === "checking") return "Checking device";
   if (args.reachability.status === "unreachable") {
-    return hostUnavailableText(
-      args.reachability.hostLabel,
-      args.reachability.unavailability === "network",
-    );
+    return args.reachability.unavailability === "unreached"
+      ? unreachedMessage(args.reachability.hostLabel, "short")
+      : `${hostLabelAtSentenceStart(args.reachability.hostLabel)} is offline`;
   }
   return `${hostLabelAtSentenceStart(args.reachability.hostLabel)} is starting`;
 }

@@ -21,7 +21,6 @@ import {
   type SelectionEvidenceReport,
   type SelectionIncompatibility,
   type ServingPeer,
-  parseLeaseSnapshot,
   parseSelectionAttachResult,
   parseSelectionChange,
   parseSelectionEvidenceReport,
@@ -1182,147 +1181,6 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     authority.dispose();
   });
 
-  it("keeps refusal decisions identical when only the admitted connection was lost", () => {
-    function run(admittedLoss: unknown) {
-      const clock = createFakeAuthorityClock(0);
-      const log = createRecordingAuthorityLog();
-      const authority = createTestAuthority({
-        initialFleet: {
-          identityGeneration: 0,
-          localHostId: null,
-          hosts: [fleetHost("H", "remote")],
-        },
-        initialIdentityKey: "acct",
-        clock,
-        log,
-      });
-      const { engine } = authority;
-      const a = attachReporter(engine, "A");
-      const loss = parseSelectionEvidenceReport({
-        ...dialRefusal("H", "old", 0),
-        admittedLoss,
-      });
-      if (!loss) throw new Error("expected a refusal");
-      const decisions: unknown[] = [];
-      function record() {
-        const {
-          leases,
-          targetHostId,
-          effectiveHostId,
-          servingPeer,
-          editorRecoveries,
-        } = engine.snapshot();
-        decisions.push({
-          targetHostId,
-          effectiveHostId,
-          servingPeer,
-          editorRecoveries,
-          statuses: leases.map((l) => [l.hostId, l.status, l.dead?.reason]),
-        });
-      }
-      for (const report of [
-        sessionEvidence("H", "live", "established", 0),
-        sessionEvidence("H", "live", "lost", 0),
-        loss,
-        { ...dialRefusal("H", "blocked", 1), beforeRelayOpen: true as const },
-      ]) {
-        engine.ingestEvidence("A", a, report);
-        record();
-      }
-      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS);
-      record();
-      const dead = findLease(engine.snapshot().leases, "H")?.dead;
-      engine.ingestEvidence(
-        "A",
-        a,
-        dialOutcome("H", "silent", "timeout", clock.now()),
-      );
-      record();
-      expect(findLease(engine.snapshot().leases, "H")?.dead).toEqual({
-        reason: "offline",
-      });
-      authority.dispose();
-      return {
-        dead,
-        decisions,
-        dispositions: log.records.map(({ detail }) => [
-          detail["disposition"],
-          detail["refusalStreak"],
-        ]),
-      };
-    }
-    const legacy = run(undefined);
-    expect(legacy.dead).toEqual({ reason: "offline" });
-    expect(run("true")).toEqual(legacy);
-    expect(run(true)).toEqual({
-      ...legacy,
-      dead: { reason: "offline", relayReached: false },
-    });
-  });
-
-  it("keeps an explicit stop and a park separate from another computer's blocked dials, including across attach and account change", () => {
-    const hosts = [fleetHost("H", "remote"), fleetHost("B", "remote")];
-    const authority = createTestAuthority({
-      initialFleet: { identityGeneration: 0, localHostId: null, hosts },
-      initialIdentityKey: "acct",
-      clock: createFakeAuthorityClock(0),
-    });
-    const { engine, fleet, identity } = authority;
-    const a = attachReporter(engine, "A");
-    const report = (r: SelectionEvidenceReport) =>
-      engine.ingestEvidence("A", a, r);
-    const dead = (id: string) => findLease(engine.snapshot().leases, id)?.dead;
-    const blocked = { reason: "offline", relayReached: false };
-    report({
-      ...sessionEvidence("H", "s1", "established", 0),
-      hostInstanceId: "first",
-    });
-    report({ kind: "final-stop", hostId: "H", hostInstanceId: "first", at: 0 });
-    for (const hostId of ["H", "B"]) {
-      for (let i = 0; i < 3; i++) {
-        report({
-          ...dialRefusal(hostId, hostId + i, i),
-          beforeRelayOpen: true,
-        });
-      }
-    }
-    expect(dead("H")).toEqual({ reason: "offline" });
-    const attached = parseSelectionAttachResult(
-      engine.attach("C", attachRequest(engine.allocateAttachSeq("C"), [])),
-    );
-    expect(
-      attached?.ok && findLease(attached.snapshot.leases, "B")?.dead,
-    ).toEqual(blocked);
-    const lease = { hostId: "B", status: "dead", dead: { reason: "offline" } };
-    expect(
-      parseLeaseSnapshot({
-        ...lease,
-        dead: { ...lease.dead, relayReached: "false" },
-      }),
-    ).toEqual(lease);
-    report(hostAbsentRefusal("B", "park", "p", 4));
-    expect(dead("B")).toEqual({ reason: "offline" });
-    report({ ...dialRefusal("B", "later", 5), beforeRelayOpen: true });
-    expect(dead("B")).toEqual({ reason: "offline" });
-    fleet.publish(1, null, hosts);
-    identity.set("new");
-    const b = attachReporter(engine, "new");
-    for (let i = 0; i < 3; i++)
-      engine.ingestEvidence("new", b, {
-        ...dialRefusal("B", "new" + i, i),
-        beforeRelayOpen: true,
-      });
-    expect(dead("B")).toEqual(blocked);
-    engine.ingestEvidence("new", b, {
-      kind: "final-stop",
-      hostId: "B",
-      hostInstanceId: "last",
-      at: 6,
-    });
-    expect(dead("B")).toEqual({ reason: "offline" });
-    authority.dispose();
-  });
-
   it.each([false, true])(
     "shares pre-open dial evidence across windows with a previous session = %s",
     (previous) => {
@@ -1352,8 +1210,6 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
           ...dialRefusal("H", `fail-${i}`, i),
           beforeRelayOpen: true,
         });
-        if (i < 2)
-          expect(findLease(engine.snapshot().leases, "H")?.dead).toBeNull();
       }
       const status = () => findLease(engine.snapshot().leases, "H")?.status;
       if (previous) {
@@ -1361,10 +1217,7 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
         expect(status()).toBe("connecting");
         clock.advance(1);
       }
-      expect(findLease(engine.snapshot().leases, "H")?.dead).toEqual({
-        reason: "offline",
-        relayReached: false,
-      });
+      expect(status()).toBe("dead");
       engine.ingestEvidence(
         "A",
         a,
@@ -9021,7 +8874,6 @@ describe("SelectionAuthorityEngineImpl - a wake settles once, through the eviden
             `r-refused-${i}`,
             "remote-relay",
             false,
-            null,
           );
         }
         await wake.flush();

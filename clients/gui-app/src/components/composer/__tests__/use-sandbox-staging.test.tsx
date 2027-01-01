@@ -571,23 +571,6 @@ const returningLaptop = {
 } as const;
 
 describe("a pool composer", () => {
-  it("waits for an actual relay answer before suggesting a sandbox", () => {
-    const authority = mountTestSelectionAuthority({
-      hosts: [{ ...returningLaptop, kind: "remote" }],
-      accountId: "u1",
-    });
-    authority.publishRegistry([MEMORY_HOST]);
-    for (let i = 0; i < 3; i++) authority.failUpgrade(MEMORY_HOST);
-    render(
-      <PoolPicker hasDraft={false} computer={LAPTOP} landingDraftId={null} />,
-    );
-    expect(readStagedSandbox(SURFACE)).toBeNull();
-    act(() => {
-      authority.reportAbsent(MEMORY_HOST);
-    });
-    expect(staging().composer.stagedConfigurationKey).toBe("personal");
-  });
-
   it("waits for the current account's complete fleet even while Cloud serves and respects a subsequent clear", () => {
     const authority = mountTestSelectionAuthority({
       hosts: [],

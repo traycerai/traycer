@@ -365,7 +365,7 @@ const HOST_HEALTH_FILL: Readonly<Record<HostHealth, string>> = {
   down: "bg-destructive",
   "update-required": "bg-warning",
   offline: "bg-muted-foreground",
-  network: "bg-muted-foreground",
+  unreached: "bg-muted-foreground",
   unknown: "bg-muted-foreground",
 };
 
@@ -376,7 +376,7 @@ const HOST_HEALTH_LABEL: Readonly<Record<HostHealth, string>> = {
   down: "Host unavailable",
   "update-required": "Update required",
   offline: "Offline",
-  network: OFFLINE_LABEL.network,
+  unreached: OFFLINE_LABEL.unreached,
   unknown: "No host",
 };
 

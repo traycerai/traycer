@@ -1,3 +1,4 @@
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import { thisComputerLabel } from "@/components/settings/host-scope/this-computer-label";
 import { environmentReadData } from "@/hooks/environment/environment-read-data";
@@ -370,8 +371,8 @@ function useEnvironmentsFleetData(input: {
           localLabel: row.localLabel,
           status,
           statusLabel:
-            status === "offline" && row.offlineCause === "network"
-              ? (row.statusWord ?? "Can't reach")
+            status === "offline" && row.offlineCause === "unreached"
+              ? OFFLINE_LABEL.unreached
               : status.charAt(0).toUpperCase() + status.slice(1),
           canUpdate: row.canUpdate,
           environmentPick,
@@ -1378,7 +1379,7 @@ function LocalComputersListSection(props: {
   );
   const remaining = hidden.length;
   const remainingAllOffline = hidden.every(
-    (item) => !item.isOnline && item.offlineCause !== "network",
+    (item) => !item.isOnline && item.offlineCause !== "unreached",
   );
   const folds =
     !props.isSearching &&

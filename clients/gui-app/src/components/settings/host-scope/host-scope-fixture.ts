@@ -1,3 +1,5 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { deriveHostHealth } from "@/components/settings/host-scope/host-health";
 import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import type {
   HostListItem,
@@ -239,4 +241,32 @@ export function noHostsScopeModule() {
       defaultsToFirstHost: false,
     },
   };
+}
+
+export function unavailablePickFixture(
+  hostId: string,
+  status: "offline" | "connectable",
+): HostScope {
+  const entry = listedComputerEntry(hostId, "Mac", status);
+  const health = deriveHostHealth({
+    lease: { hostId, status: "dead", dead: { reason: "offline" } },
+    entry,
+    authorityAttached: true,
+    isLocalMachine: false,
+    item: null,
+    hasLiveSession: false,
+    service: undefined,
+    nowMs: 0,
+  });
+  return hostScopeFixture({
+    host: hostScopeOptionFixture({
+      hostId,
+      entry,
+      health,
+      connectable: false,
+    }),
+    hostLabel: "Mac",
+    status: "unreachable",
+    isViewingActive: false,
+  });
 }

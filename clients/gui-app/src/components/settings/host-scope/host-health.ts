@@ -347,12 +347,12 @@ function leaseHealth(options: DeriveHostHealthOptions): HostHealth | null {
       }
       if (
         options.item?.status.connectivity !== "offline" &&
-        leaseUnavailability(lease.dead, options.entry) === "network"
+        leaseUnavailability(lease, options.entry) === "unreached"
       ) {
         return {
           ...offlineHostHealth(options.item, options.nowMs),
-          offlineCause: "network",
-          label: OFFLINE_LABEL.network,
+          offlineCause: "unreached",
+          label: OFFLINE_LABEL.unreached,
         };
       }
       return DEAD_HEALTH[lease.dead.reason]({

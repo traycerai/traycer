@@ -1,4 +1,4 @@
-import { hostUnavailableText } from "@/lib/host/lease-unavailability";
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
   Suspense,
@@ -33,6 +33,7 @@ import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/pl
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
+  hostLabelAtSentenceStart,
   useHostReachability,
   resolvedHostLabel,
   type HostReachability,
@@ -669,7 +670,7 @@ export function TerminalDeadState(props: {
 }): ReactNode {
   return (
     <div className="flex h-full min-h-0 w-full items-center justify-center bg-canvas p-4 text-center text-ui-sm text-muted-foreground">
-      {`${hostUnavailableText(props.reachability.hostLabel, props.reachability.unavailability === "network")}. This terminal stays bound to that host.`}
+      {`${props.reachability.unavailability === "unreached" ? unreachedMessage(props.reachability.hostLabel, "full") : `${hostLabelAtSentenceStart(props.reachability.hostLabel)} is offline.`} This terminal stays bound to that host.`}
     </div>
   );
 }

@@ -1279,9 +1279,9 @@ function buildComputersSegmentItems(input: {
       input.stillLocalHosts.length - onlineLocal.length;
     if (hiddenOfflineLocal > 0) {
       const status = input.stillLocalHosts.some(
-        (row) => row.offlineCause === "network",
+        (row) => row.offlineCause === "unreached",
       )
-        ? "unavailable"
+        ? "unreachable"
         : "offline";
       const label = `${hiddenOfflineLocal} ${status}`;
       virtualItems.push(

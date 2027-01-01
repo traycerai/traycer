@@ -1,4 +1,3 @@
-import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
 import type { StagedWorkspaceGate } from "@/components/composer/use-staged-workspace-gate";
 import type { SandboxCatalogue } from "@traycer/protocol/host/sandbox-control";
 import type { HostScopeOption } from "@/components/settings/host-scope/host-scope-model";
@@ -112,9 +111,7 @@ export function usePoolSandboxDefault(input: {
   const { hasDraft } = input;
   const surfaceKey = input.active ? input.surfaceKey : null;
   const claimDraftId = hasDraft ? input.landingDraftId : null;
-  const blocked = useNetworkBlocked(null);
-  const unavailable =
-    input.unavailable && input.pinnedHostId === null && !blocked;
+  const unavailable = input.unavailable && input.pinnedHostId === null;
   const thisComputerServes =
     useThisComputerServes(input.hosts) && input.thisComputerAllowed;
   const enabled = surfaceKey !== null && unavailable;

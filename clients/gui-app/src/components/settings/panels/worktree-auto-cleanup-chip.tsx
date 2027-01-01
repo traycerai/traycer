@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import {
   useCallback,
   useEffect,
@@ -99,7 +100,7 @@ export function WorktreeAutoCleanupChip(props: {
     return (
       <AutoCleanupUnavailableChip
         gate={gate}
-        networkBlocked={reachability.unavailability === "network"}
+        unreached={reachability.unavailability === "unreached"}
         hostLabel={scope.hostLabel}
       />
     );
@@ -167,15 +168,15 @@ function AutoCleanupChipFace(props: {
  * handler and no popover, so nothing happens when it is pressed.
  */
 function AutoCleanupUnavailableChip(props: {
-  readonly networkBlocked: boolean;
+  readonly unreached: boolean;
   readonly gate: Exclude<AutoCleanupGate, "absent" | "ready">;
   readonly hostLabel: string;
 }): ReactNode {
   return (
     <TooltipWrapper
       label={
-        props.networkBlocked
-          ? `Can't reach ${props.hostLabel} from this network.`
+        props.unreached
+          ? `${unreachedMessage(props.hostLabel, "short")} Automatic cleanup runs on that host and resumes when it is running again.`
           : autoCleanupUnavailableCopy(props.gate, props.hostLabel)
       }
       side="bottom"

@@ -1,3 +1,4 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { describe, expect, it } from "vitest";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -64,7 +65,7 @@ it("keeps the local 1.x host setting up on the Hosts list", () => {
   expect(envHosts[0]?.statusWord).toBe("Setting up");
 });
 
-it.each(["unknown", "connectable", "blocked"] as const)(
+it.each(["unknown", "connectable"] as const)(
   "requires positive liveness for batch updates when a 1.x computer reports %s",
   (connectivity) => {
     const item: HostListItem = {
@@ -76,7 +77,7 @@ it.each(["unknown", "connectable", "blocked"] as const)(
       createdAt: "2026-01-01T00:00:00Z",
       updatePolicy: "manual",
       status: {
-        connectivity: connectivity === "blocked" ? "connectable" : connectivity,
+        connectivity,
         clientCloud: "ok",
         viewerReachability: "unknown",
         appVersion: "1.5.4",
@@ -89,16 +90,7 @@ it.each(["unknown", "connectable", "blocked"] as const)(
       directory: [
         hostListItemToDirectoryEntry(item, "wss://relay.example.test/attach"),
       ],
-      leases:
-        connectivity === "blocked"
-          ? [
-              {
-                hostId: item.hostId,
-                status: "dead",
-                dead: { reason: "offline", relayReached: false },
-              },
-            ]
-          : [],
+      leases: [],
       authorityAttached: true,
       localHostId: null,
       activeHostId: null,
@@ -130,10 +122,7 @@ it.each(["unknown", "connectable", "blocked"] as const)(
     });
     const listedOnline = connectivity === "connectable";
     expect(envHosts[0]).toMatchObject({
-      statusWord:
-        connectivity === "blocked"
-          ? "Unreachable from this network"
-          : "Update required",
+      statusWord: "Update required",
       isOnline: listedOnline,
       canUpdate: listedOnline,
       isQueuedForUpdate: false,
@@ -141,6 +130,41 @@ it.each(["unknown", "connectable", "blocked"] as const)(
   },
 );
 
+it("keeps dead computers out of updates regardless of their listing", () => {
+  const hostId = reachableHost.hostId;
+  for (const state of ["offline", "connectable"] as const) {
+    const scopeHosts = buildHostScopeOptions({
+      registry: [],
+      directory: [listedComputerEntry(hostId, "Laptop", state)],
+      leases: [{ hostId, status: "dead", dead: { reason: "offline" } }],
+      authorityAttached: true,
+      localHostId: null,
+      activeHostId: null,
+      localService: undefined,
+      localPlatform: null,
+      hasLiveSession: () => false,
+      localHostSettingUp: false,
+      localHostTerminalRunNote: null,
+      sandboxes: null,
+      sandboxListFailed: false,
+      nowMs: 0,
+    });
+    const { envHosts } = buildHostsPageRows({
+      isTeamEnvironment: false,
+      envRecords: [{ ...reachableHost, latestAvailableVersion: "9.0.0" }],
+      fallbackMembers: [],
+      stillLocalRows: [],
+      scopeHosts,
+      listedSandboxes: [],
+      summaryByHostId: null,
+    });
+    expect(envHosts[0]).toMatchObject({
+      statusWord: state === "offline" ? "Offline" : "Unreachable",
+      isOnline: false,
+      canUpdate: false,
+    });
+  }
+});
 it("keeps Update required instead of a green dot or a failed read on a 1.x computer", () => {
   const { stillLocalHosts } = buildHostsPageRows({
     isTeamEnvironment: false,

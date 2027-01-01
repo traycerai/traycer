@@ -454,6 +454,7 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
   describe("whose lease reads it dead offline before its row does", () => {
     const ONLINE_ROW = listedComputerEntry(HOST_ID, "Work Mac", "connectable");
 
+    const unreachedLine = `Can't reach "Work Mac". It may be asleep, or this network may be blocking the connection. Closing this tab only removes it from the canvas.`;
     function mountLeaseOnHost() {
       return mountTestSelectionAuthority({
         hosts: [
@@ -463,51 +464,14 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       });
     }
 
-    it("preserves a stopped computer while a second is blocked and recovers without a false close", () => {
-      const authority = mountTestSelectionAuthority({
-        hosts: [HOST_ID, "B"].map((hostId) => ({
-          hostId,
-          kind: "remote",
-          teamOwned: false,
-          route: "relay",
-        })),
-        readyComputers: [HOST_ID],
-        authenticatedSessions: true,
-      });
-      authority.loseSession(HOST_ID);
-      authority.stopComputer(HOST_ID, "snapshot");
-      const { update } = renderTile([ONLINE_ROW]);
-      act(() => {
-        for (let i = 0; i < 3; i++) authority.failUpgrade("B");
-      });
-      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
-      act(() => {
-        authority.connectComputer(HOST_ID);
-        authority.loseSession(HOST_ID);
-        authority.failUpgrade(HOST_ID);
-        authority.advance(90_000);
-      });
-      expect(screen.getByText(/from this network/)).toBeTruthy();
-      expect(testState.handleArgs).toHaveLength(0);
-      update([listedComputerEntry(HOST_ID, "Work Mac", "offline")]);
-      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
-      update([ONLINE_ROW]);
-      expect(screen.getByText(/from this network/)).toBeTruthy();
-      act(() => {
-        authority.connectComputer(HOST_ID);
-      });
-      expect(screen.queryByText(/from this network/)).toBeNull();
-      expect(testState.handleArgs.length).toBeGreaterThan(0);
-      expect(testState.closedNotification).not.toHaveBeenCalled();
-    });
-
     it("says the computer is unreachable, shows no live terminal, and files no notification", () => {
       const authority = mountLeaseOnHost();
       act(() => {
         authority.goCold(HOST_ID);
       });
-      renderTile([ONLINE_ROW]);
-
+      const { update } = renderTile([ONLINE_ROW]);
+      expect(screen.getByText(unreachedLine)).toBeTruthy();
+      update([listedComputerEntry(HOST_ID, "Work Mac", "offline")]);
       expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
       expect(screen.queryByText(/permanently closed/)).toBeNull();
       expect(testState.handleArgs).toHaveLength(0);
@@ -520,13 +484,13 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
         authority.goCold(HOST_ID);
       });
       renderTile([ONLINE_ROW]);
-      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
+      expect(screen.getByText(unreachedLine)).toBeTruthy();
 
       act(() => {
         authority.connectComputer(HOST_ID);
       });
 
-      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
+      expect(screen.queryByText(unreachedLine)).toBeNull();
       expect(testState.handleArgs.length).toBeGreaterThan(0);
       expect(testState.closedNotification).not.toHaveBeenCalled();
     });
@@ -560,7 +524,7 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       testState.readySessionHostIds.add(HOST_ID);
       renderTile([ONLINE_ROW]);
 
-      expect(screen.queryByText(OFFLINE_LINE)).toBeNull();
+      expect(screen.queryByText(unreachedLine)).toBeNull();
       expect(testState.handleArgs.length).toBeGreaterThan(0);
       expect(testState.closedNotification).not.toHaveBeenCalled();
     });

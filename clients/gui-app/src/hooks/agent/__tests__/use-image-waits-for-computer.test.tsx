@@ -34,12 +34,6 @@ it("names the computer that is offline", () => {
   );
 });
 
-it("names the network when a listed computer cannot be reached", () => {
-  expect(sentenceFor({ ...OFFLINE, unavailability: "network" })).toBe(
-    `"Ada's Mac" can't be reached from this network. This image loads when connected.`,
-  );
-});
-
 it("calls it the computer when it has no name", () => {
   expect(sentenceFor({ ...OFFLINE, hostLabel: UNNAMED_HOST_LABEL })).toBe(
     "The computer is offline. This image loads when it's back online.",

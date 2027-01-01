@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 // Keep string builders separate so published-chat-tile.tsx exports only
 // its component for Fast Refresh.
 import type { CopyOwnerRead } from "@/lib/registries/chat-session-registry";
@@ -32,7 +33,7 @@ export type PublishedCopyRefresh =
 export function publishedChatLockReason(input: {
   /** Whether something answers to the owning host id at all. */
   readonly ownerIsReachable: boolean;
-  readonly ownerNetworkBlocked?: boolean;
+  readonly ownerUnreached?: boolean;
   /** Check HOST_OLDER_THAN_DATA after reachability to prefer offline advice. */
   readonly ownerRefusesStore: boolean;
   /** Whether the chat's owner host is also serving this copy. */
@@ -119,7 +120,7 @@ function refusalClause(title: string): string {
  */
 export function replicaChatLockReason(input: {
   readonly ownerIsReachable: boolean;
-  readonly ownerNetworkBlocked?: boolean;
+  readonly ownerUnreached?: boolean;
   /** Same fact, same reason, as `publishedChatLockReason`'s. */
   readonly ownerRefusesStore: boolean;
   /** Same fact, same reason, as `publishedChatLockReason`'s. */
@@ -178,7 +179,7 @@ function sameHostCopySentence(
  */
 function publishedCopySentence(input: {
   readonly ownerIsReachable: boolean;
-  readonly ownerNetworkBlocked?: boolean;
+  readonly ownerUnreached?: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
   readonly ownerRead?: CopyOwnerRead;
@@ -203,8 +204,8 @@ function publishedCopySentence(input: {
   }
   if (!input.ownerIsReachable) {
     return withOpenTaskStep(
-      input.ownerNetworkBlocked
-        ? `Can't reach ${input.ownerLabel} from this network — showing the last published copy. Sending is paused.`
+      input.ownerUnreached
+        ? `${unreachedMessage(input.ownerLabel, "full")} Showing the last published copy. Sending is paused.`
         : `This ${noun} lives on ${input.ownerLabel}, which is offline — showing the last published copy. Sending resumes when that host is back.`,
       input,
     );
@@ -245,7 +246,7 @@ function withOpenTaskStep(
 /** The doc-replica branch's counterpart, splitting the same three ways. */
 function replicaCopySentence(input: {
   readonly ownerIsReachable: boolean;
-  readonly ownerNetworkBlocked?: boolean;
+  readonly ownerUnreached?: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
   readonly ownerRead?: CopyOwnerRead;
@@ -269,8 +270,8 @@ function replicaCopySentence(input: {
   }
   if (!input.ownerIsReachable) {
     return withOpenTaskStep(
-      input.ownerNetworkBlocked
-        ? `Can't reach ${input.ownerLabel} from this network — showing this device's synced copy. Sending is paused.`
+      input.ownerUnreached
+        ? `${unreachedMessage(input.ownerLabel, "full")} Showing this device's synced copy. Sending is paused.`
         : `This ${noun} lives on ${input.ownerLabel}, which is offline — showing this device's synced copy. Sending resumes when that host is back.`,
       input,
     );

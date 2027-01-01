@@ -1,3 +1,4 @@
+import { unavailablePickFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { mountTestSelectionAuthorityDuringLocalReturn } from "@/lib/host/test-support/selection-authority-fixture";
 import "../../../../../__tests__/test-browser-apis";
 import {
@@ -307,21 +308,27 @@ describe("<SwitcherSimulatorsList />", () => {
     useSelectionAuthorityStore.getState().reset();
   });
 
-  it("does not open or place when a live row's group is offline", async () => {
-    world.hosts = [
-      { hostId: HOST, name: "Studio Mac", health: { state: "offline" } },
-    ];
-    setCatalog([record("session-live", {})]);
-    renderList();
+  it.each(["offline", "connectable"] as const)(
+    "does not open or place when a live row's group is unavailable (%s)",
+    async (status) => {
+      const host = unavailablePickFixture(HOST, status).host;
+      if (!host) throw new Error("Expected a picked computer");
+      world.hosts = [{ hostId: HOST, name: "Studio Mac", health: host.health }];
+      setCatalog([record("session-live", {})]);
+      renderList();
 
-    const row = await screen.findByTestId("switcher-simulator-row-udid-1");
-    expect(row.matches(":disabled")).toBe(true);
-    fireEvent.click(row);
+      const row = await screen.findByTestId("switcher-simulator-row-udid-1");
+      expect(
+        screen.getByText(status === "offline" ? "Offline" : "Unreachable"),
+      ).toBeTruthy();
+      expect(row.matches(":disabled")).toBe(true);
+      fireEvent.click(row);
 
-    expect(host_.opens).toHaveLength(0);
-    expect(world.openTile).not.toHaveBeenCalled();
-    expect(world.onClose).not.toHaveBeenCalled();
-  });
+      expect(host_.opens).toHaveLength(0);
+      expect(world.openTile).not.toHaveBeenCalled();
+      expect(world.onClose).not.toHaveBeenCalled();
+    },
+  );
 
   it("disables Watch and ignores a stale Watch press when the pool loses the owner", async () => {
     setCatalog([record("session-live", {})]);

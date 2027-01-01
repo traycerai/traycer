@@ -84,7 +84,7 @@ export interface HostReachability {
    */
   readonly hostLabel: string;
   /** Why, when `status` is `unreachable`. `null` for every other status. */
-  readonly unavailability: HostUnavailability | "network" | null;
+  readonly unavailability: HostUnavailability | "unreached" | null;
   /** How strong the evidence behind `status` is. See `HostReachabilityBasis`. */
   readonly basis: HostReachabilityBasis;
   /** Whose machine the bound host is. See `HostReachabilityHostKind`. */
@@ -171,25 +171,16 @@ export function useHostReachability(hostId: string): HostReachability {
     ],
   );
 
-  // The lease learns that a listed computer went off well before the
-  // directory does: the desktop renderer reads the list on the main process's
-  // 60 s ticks, and the web polls it every 60 s. A lease dead `offline` means
-  // the authority knows of no session to the computer anywhere in the app, so
-  // a listed computer that the directory still reads reachable reads what an
-  // offline row reads: unreachable, `offline`, with its listed kind and label.
-  // The row need not follow: a stale host key or a busy host's handshake
-  // timeouts can kill the lease while the row stays reachable, and the
-  // verdict then holds for as long as the lease stays dead. Only a live
-  // session takes a lease out of dead, and the return watch holds one for
-  // each of these the dial gate allows (`mountReturnWatch`). A ready session
-  // outranks the lease here, as it outranks the directory's own `offline`.
-  const leaseOffline = leaseUnavailability(
-    lease?.dead,
+  // A dead lease gates a listed computer even while its relay attachment
+  // survives. Keep the row's explanation separate from the gate. A ready
+  // session still outranks both until the lease catches up.
+  const offlineCause = leaseUnavailability(
+    lease,
     directory?.find((entry) => entry.hostId === hostId),
   );
   const listedVerdict = useMemo<HostReachability>(() => {
     if (
-      !leaseOffline ||
+      !offlineCause ||
       hasReadySession ||
       directoryVerdict.status !== "reachable" ||
       directoryVerdict.hostKind === "unknown"
@@ -199,11 +190,11 @@ export function useHostReachability(hostId: string): HostReachability {
     return {
       status: "unreachable",
       hostLabel: directoryVerdict.hostLabel,
-      unavailability: leaseOffline,
+      unavailability: offlineCause,
       basis: "directory",
       hostKind: directoryVerdict.hostKind,
     };
-  }, [directoryVerdict, leaseOffline, hasReadySession]);
+  }, [directoryVerdict, offlineCause, hasReadySession]);
 
   // An announced restart is not an outage. While the lease says
   // `restarting-expected`, the authority expects the host back: inside a
@@ -223,7 +214,7 @@ export function useHostReachability(hostId: string): HostReachability {
       !restartExpected ||
       listedVerdict.status !== "unreachable" ||
       (listedVerdict.unavailability !== "offline" &&
-        listedVerdict.unavailability !== "network")
+        listedVerdict.unavailability !== "unreached")
     ) {
       return listedVerdict;
     }
@@ -273,7 +264,7 @@ export function useHostReachability(hostId: string): HostReachability {
 }
 
 /**
- * The account lists the bound computer and it is offline: switched off,
+ * The account lists the bound computer but we cannot reach it. It may be off,
  * asleep, or not answering. That is not proof that anything on it is gone,
  * so a surface bound to it says the computer is unreachable and waits for it,
  * and never draws or files a death.
@@ -286,7 +277,7 @@ export function isListedHostOffline(reachability: HostReachability): boolean {
   return (
     reachability.status === "unreachable" &&
     (reachability.unavailability === "offline" ||
-      reachability.unavailability === "network") &&
+      reachability.unavailability === "unreached") &&
     reachability.hostKind !== "unknown"
   );
 }

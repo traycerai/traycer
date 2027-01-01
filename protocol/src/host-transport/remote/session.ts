@@ -455,7 +455,6 @@ export interface RemoteSessionEvidence<
     attemptId: string,
     transportKind: Kind,
     beforeRelayOpen: boolean,
-    loss: "admitted-loss" | null,
   ): void;
   /**
    * A refusal the relay gave by answering that it holds no leg for the host
@@ -801,7 +800,6 @@ interface BoundSessionEvidence {
     hostId: string,
     attemptId: string,
     beforeRelayOpen: boolean,
-    loss: "admitted-loss" | null,
   ): void;
   dialHostAbsent(hostId: string, attemptId: string, parkId: string): void;
   hostAbsenceEnded(hostId: string, parkId: string): void;
@@ -831,14 +829,8 @@ function bindSessionEvidence<Kind extends RemoteSessionTransportKind>(
     },
     dialSuccess: (hostId, attemptId, hostInstanceId) =>
       evidence.reportDialSuccess(hostId, attemptId, kind, hostInstanceId),
-    dialRefusal: (hostId, attemptId, beforeRelayOpen, loss) =>
-      evidence.reportDialRefusal(
-        hostId,
-        attemptId,
-        kind,
-        beforeRelayOpen,
-        loss,
-      ),
+    dialRefusal: (hostId, attemptId, beforeRelayOpen) =>
+      evidence.reportDialRefusal(hostId, attemptId, kind, beforeRelayOpen),
     dialHostAbsent: (hostId, attemptId, parkId) =>
       evidence.reportDialHostAbsent(hostId, attemptId, parkId, kind),
     hostAbsenceEnded: (hostId, parkId) =>
@@ -7280,9 +7272,7 @@ export class RemoteSession<
         ? "indeterminate"
         : provenance === "relay-before-open"
           ? provenance
-          : armedBy === "admitted-loss"
-            ? armedBy
-            : "refusal",
+          : "refusal",
     );
   }
 
@@ -9724,11 +9714,7 @@ export class RemoteSession<
   /** The caller classifies a failed dial from its own transport evidence. */
   private reportEvidenceOutcome(
     attemptId: string,
-    outcome:
-      | "refusal"
-      | "indeterminate"
-      | "relay-before-open"
-      | "admitted-loss",
+    outcome: "refusal" | "indeterminate" | "relay-before-open",
   ): void {
     const hostId = this.options.hostId;
     const evidence = this.evidence;
@@ -9739,12 +9725,7 @@ export class RemoteSession<
       evidence.dialIndeterminate(hostId, attemptId);
       return;
     }
-    evidence.dialRefusal(
-      hostId,
-      attemptId,
-      outcome === "relay-before-open",
-      outcome === "admitted-loss" ? outcome : null,
-    );
+    evidence.dialRefusal(hostId, attemptId, outcome === "relay-before-open");
   }
 
   /**

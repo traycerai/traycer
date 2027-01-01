@@ -40,7 +40,6 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { reachableHost } from "@/components/settings/environment/__tests__/mcp-skills-test-support";
 import { handlers as providerHandlers } from "@/components/settings/environment/__tests__/team-providers-test-support";
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { useHostLiveReadiness } from "@/components/settings/hosts/tabs/providers/use-host-live-readiness";
 import { hostOverrideQueryKeys } from "@/lib/query-keys/host-override-keys";
 import { jsonEnvironmentAnswer } from "../../../../../../__tests__/create-fake-runner-host";
@@ -446,35 +445,6 @@ it("focuses the macOS-only REGION field on a direct link to Beta when its direct
   } finally {
     scope.mockRestore();
   }
-});
-
-it("explains blocked live settings without making a client available", async () => {
-  const hostId = "blocked-computer";
-  const harness = mountSignedInTeamPage(
-    poolSource("editor"),
-    providerHandlers(() => []),
-  );
-  await teamPageSignedIn();
-  admitCurrentUserToTeamWindow();
-  const authority = mountTestSelectionAuthority({
-    hosts: [{ hostId, kind: "remote", route: "relay", teamOwned: false }],
-    pool: "disabled",
-  });
-  for (let i = 0; i < 3; i++) authority.failUpgrade(hostId);
-  const { result } = renderHook(
-    () => useHostLiveReadiness({ environmentId: null, hostId }),
-    { wrapper: harness.Wrapper },
-  );
-  expect(result.current).toMatchObject({
-    liveReadable: false,
-    client: null,
-    offlineNote:
-      "Can't reach this host from this network. Live settings need a connection.",
-  });
-  act(() => {
-    authority.reportAbsent(hostId);
-  });
-  expect(result.current.offlineNote).toContain("Host is offline");
 });
 
 it("blocks a suspended sandbox with a borrowable session before its configuration record arrives", async () => {

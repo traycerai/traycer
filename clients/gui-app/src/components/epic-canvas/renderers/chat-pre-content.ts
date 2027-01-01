@@ -26,7 +26,11 @@ import {
 import type { PreSnapshotRetryEvidence } from "@/stores/chats/chat-session-store";
 import type { ChatOwnerRetryScope } from "@/stores/chats/chat-tile-load-waits";
 import type { ChatStateLine } from "./chat-state-line";
-import { tileDeadMessage, tileHostName } from "./tile-host-load-copy";
+import {
+  unreachedTileMessage,
+  tileDeadMessage,
+  tileHostName,
+} from "./tile-host-load-copy";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
 import { olderComputerNotice } from "@/lib/bots-in-tasks/older-computer";
 import { chatNoun } from "@/lib/display-title";
@@ -239,6 +243,7 @@ export interface ChatPreContentInput {
   readonly canRetryWithoutHandle?: boolean;
   readonly waitingForRecord?: boolean;
   readonly lease: HostLeaseSnapshot | null;
+  readonly unreached?: boolean;
   readonly reachabilityStatus: HostReachabilityStatus;
   readonly hostKind: HostReachabilityHostKind;
   /** `resolvedHostLabel`'s answer: `null` while the directory has no label. */
@@ -516,7 +521,9 @@ function hostGoneView(
   const dead = deadStateOf(input);
   return {
     kind: "host-gone",
-    headline: tileDeadMessage(dead, "agent", input.hostLabel),
+    headline: input.unreached
+      ? unreachedTileMessage("agent", input.hostLabel)
+      : tileDeadMessage(dead, "agent", input.hostLabel),
     detail: hostGoneDetail(axes, input, host),
     settled: false,
     spinner: false,
@@ -709,6 +716,8 @@ function hostGoneDetail(
   if (deadStateOf(input).reason !== "offline") return null;
   // Says what to do on that machine and nothing about its power: a lease
   // reads offline whether the machine is off or only unreachable from here.
+  if (input.unreached)
+    return axes.strip === "offline" ? "You can change host." : null;
   const openThere = `Open Traycer on ${host}`;
   return axes.strip === "offline"
     ? `${openThere}, or change host.`

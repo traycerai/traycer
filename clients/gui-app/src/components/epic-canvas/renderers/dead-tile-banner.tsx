@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { canChangeOfflineHost } from "./chat-pre-content";
 import type { ReactNode } from "react";
 import type { ChatCatchingUpReason } from "@traycer/protocol/host/chat-serving/index";
@@ -126,7 +127,7 @@ function agentReportCopy(reason: DeadTileReason): {
 }
 
 export interface TerminalDeadTileBannerProps {
-  readonly networkBlocked?: boolean;
+  readonly unreached?: boolean;
   readonly hostLabel: string;
   readonly ownerKind: DeadTileOwnerKind;
   /** Require a reason so a default cannot silently pick the wrong remedy. */
@@ -146,8 +147,8 @@ export function TerminalDeadTileBanner(
       data-testid={props.testId}
     >
       <p className="max-w-md">
-        {props.networkBlocked && props.reason === "host-offline"
-          ? `${quotedHostReference(props.hostLabel, true)} can't be reached from this network. Closing this tab only removes it from the canvas.`
+        {props.unreached && props.reason === "host-offline"
+          ? `${unreachedMessage(props.hostLabel, "full")} Closing this tab only removes it from the canvas.`
           : terminalDeadTileMessage(
               props.reason,
               props.ownerKind,
@@ -469,7 +470,7 @@ export interface ChatDeadTileBannerProps {
    */
   readonly hostLabel: string | null;
   readonly reason: ChatDeadTileBannerReason;
-  readonly networkBlocked?: boolean;
+  readonly unreached?: boolean;
   /**
    * Whether the source chat belongs to the signed-in viewer. `false` is a
    * collaborator's shared chat, and every host-naming sentence in the copy
@@ -787,13 +788,13 @@ function ownerSwappedCopy(props: ChatDeadTileBannerProps): {
 function chatBannerCopy(
   props: ChatDeadTileBannerProps,
 ): ChatDeadTileBannerCopy {
-  return props.reason === "host-offline" && props.networkBlocked
+  return props.reason === "host-offline" && props.unreached
     ? {
         ...CHAT_DEAD_TILE_BANNER_COPY["host-offline"],
-        message: (host: string, noun: string) =>
-          `${host} can't be reached from this network. You can continue this ${noun} on another computer.`,
+        message: (_host, noun) =>
+          `${unreachedMessage(props.hostLabel, "full")} You can continue this ${noun} on another computer.`,
         reportTitle: "Agent host is unreachable",
-        reportMessage: "The agent's host can't be reached from this network.",
+        reportMessage: "The agent's host is unreachable.",
       }
     : CHAT_DEAD_TILE_BANNER_COPY[props.reason];
 }

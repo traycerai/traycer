@@ -1,4 +1,5 @@
-import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -72,8 +73,8 @@ export function useHostLiveReadiness(args: {
 }): HostLiveReadiness {
   const binding = useHostBinding();
   const hostClient = binding?.hostClient ?? null;
-  const computerNote = useNetworkBlocked(args.hostId)
-    ? "Can't reach this host from this network. Live settings need a connection."
+  const computerNote = useHostUnreached(args.hostId)
+    ? `${OFFLINE_LABEL.unreached}. Live host settings load when online.`
     : "Host is offline. Live host settings load when online.";
   const hostList = useConfigurationHostListQuery({
     environmentId: args.environmentId ?? "",

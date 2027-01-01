@@ -1,4 +1,4 @@
-import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import {
   localAttachmentEligible,
   primaryHistory,
@@ -3260,6 +3260,7 @@ function usePoolChatReadOnlyNotice(input: {
     ownerReportsCurrent,
     ownerLabel: ownerLabel ?? "the host",
     ownerIsReachable: ownerReachability.status === "reachable",
+    ownerUnreached: ownerReachability.unavailability === "unreached",
     ownerRefusesStore,
     ownerIsThisHost: appHostId === ownerHostId,
     ownerRead,
@@ -3301,7 +3302,7 @@ interface ChatDeadTileBannerContainerProps extends ChatOfferSource {
 }
 
 interface ChatDeadTileFallbackBannerProps {
-  readonly networkBlocked: boolean;
+  readonly unreached: boolean;
   readonly chat: ChatOfferSource;
   readonly sourceTitle: string;
   readonly hostLabel: string | null;
@@ -3338,7 +3339,7 @@ function ChatDeadTileFallbackBanner(
   return (
     <ChatDeadTileBanner
       hostLabel={props.hostLabel}
-      networkBlocked={props.networkBlocked}
+      unreached={props.unreached}
       reason={gone ? "host-gone" : props.reason}
       ownedByViewer={props.ownedByViewer}
       ownerName={props.ownerName}
@@ -3368,7 +3369,7 @@ export function ChatDeadTileBannerContainer(
     chatKind,
     offer,
   } = useChatCloneOffer(props);
-  const networkBlocked = useNetworkBlocked(props.sourceHostId);
+  const unreached = useHostUnreached(props.sourceHostId);
   // These reasons come from a reachable host's answer, so an awake sandbox
   // keeps the missing-history explanation and its Clone offer.
   const hostAnswered =
@@ -3419,7 +3420,7 @@ export function ChatDeadTileBannerContainer(
   }
   return (
     <ChatDeadTileFallbackBanner
-      networkBlocked={networkBlocked}
+      unreached={unreached}
       chat={props}
       sourceTitle={sourceTitle}
       hostLabel={props.hostLabel}

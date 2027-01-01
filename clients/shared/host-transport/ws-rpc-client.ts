@@ -3204,7 +3204,7 @@ function openSession(options: SessionOptions): Session {
     // A close before the socket ever opened IS host-plane evidence: the
     // connection was refused, or something answered and hung up before the
     // handshake.
-    evidence.reportDialRefusal(hostId, requestId, "local-ws", false, null);
+    evidence.reportDialRefusal(hostId, requestId, "local-ws", false);
   };
   // Flipped the instant the `request` frame is handed to `send`. Before this
   // point every transient failure is provably pre-send (the host never saw the

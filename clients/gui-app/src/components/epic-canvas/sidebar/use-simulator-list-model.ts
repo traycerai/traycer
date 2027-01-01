@@ -1,3 +1,4 @@
+import type { OfflineCause } from "@/lib/host/lease-unavailability";
 import {
   useNewTaskHandoff,
   useTaskInventoryLoading,
@@ -88,6 +89,7 @@ export interface SimulatorDeviceGroupModel {
   readonly name: string;
   readonly isLocal: boolean;
   readonly offline: boolean;
+  readonly offlineCause?: OfflineCause;
   readonly rows: readonly SimulatorListRow[];
 }
 
@@ -248,6 +250,7 @@ export function buildSimulatorListGroups(args: {
       name: args.hosts.get(hostId)?.name ?? hostId,
       isLocal: hostId === args.localHostId,
       offline: isBrowserDeviceOffline(args.hosts.get(hostId)),
+      offlineCause: args.hosts.get(hostId)?.health.offlineCause,
       rows: rows.sort((a, b) => a.name.localeCompare(b.name)),
     }))
     .sort((a, b) => {

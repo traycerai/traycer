@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { createStore, useStore, type StoreApi } from "zustand";
 import { AskWhatCanChange } from "@/components/chat-role-change/ask-what-can-change";
 import { Sentence } from "@/components/chat-role-change/role-change-heading";
-import { useComputerName } from "@/components/chat-role-change/use-computer-name";
+import { useChangeComputer } from "@/components/chat-role-change/use-computer-name";
 import { useSameChangeAgain } from "@/components/chat-role-change/use-same-change-again";
 import { TruncatedTextWithTooltip } from "@/components/settings/truncated-text-with-tooltip";
 import { chatRow } from "@/components/task-bots/chat-rows";
@@ -92,14 +92,14 @@ function Refused(
   const { notice, change, onOver } = props;
   const { epicId } = notice;
   const { refusal } = change;
-  const computer = useComputerName(refusal.hostId);
+  const { computer, unreached } = useChangeComputer(refusal.hostId);
   const tryAgain = useTryAgain(notice, refusal);
   return (
     <>
       <AskWhatCanChange epicId={epicId} hostIds={[refusal.hostId]} />
       <Shown
         notice={notice}
-        cause={causeWords(refusal, { computer, chat: notice.chat })}
+        cause={causeWords(refusal, { computer, unreached, chat: notice.chat })}
         tryAgain={tryAgain}
         onOver={onOver}
       />

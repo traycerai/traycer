@@ -1,4 +1,4 @@
-import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
+import { useHostUnreached } from "@/hooks/host/use-host-unreached";
 import { confirmLiveDraftStop } from "@/stores/epics/initial-chat-handoff-store";
 import type { OpeningTarget } from "@/stores/chats/opening-stop";
 import { OpeningStopContext } from "@/components/chat/opening-stop-context";
@@ -3180,7 +3180,7 @@ function LiveChatComposer(props: {
   const focusLayout = useContext(ComposerFocusLayoutContext);
   const chatKind = useTileChatTitleKind();
   const computerMoving = useContext(ChatComputerMoving);
-  const networkBlocked = useNetworkBlocked(model.ownerHostId);
+  const unreached = useHostUnreached(model.ownerHostId);
   const { away, returning, showActions, draftOnly, sendState } =
     chatEditorState(model, chatKind, liveMoveBanner, {
       held: props.heldForComposition,
@@ -3268,7 +3268,7 @@ function LiveChatComposer(props: {
         />
         <ChatComposerDeliveryStatus
           computerMoving={computerMoving}
-          networkBlocked={networkBlocked}
+          unreached={unreached}
           offlineComputer={away}
           returning={returning}
         />
@@ -3281,7 +3281,7 @@ function LiveChatComposer(props: {
       chatId,
       focusLayout,
       away,
-      networkBlocked,
+      unreached,
       returning,
       keptAutoLate,
       liveMoveBanner,

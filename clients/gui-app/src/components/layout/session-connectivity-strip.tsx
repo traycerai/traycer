@@ -1,4 +1,3 @@
-import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
 import { useMemo, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { SyncingSweepBar } from "@/components/sync/syncing-sweep-bar";
@@ -89,8 +88,7 @@ export function SessionConnectivityStrip(props: {
   const wakeSession = useHostSessionWake();
   const surfaceEntries = useSurfaceSyncStore((state) => state.entries);
   const sessionAnnounced = isAnnouncedInterruption(props.connectivity);
-  const blocked = useNetworkBlocked(null);
-  const indicator = useMemo(
+  const resolved = useMemo(
     () =>
       resolveIndicator({
         connectivity: props.connectivity,
@@ -107,18 +105,6 @@ export function SessionConnectivityStrip(props: {
       }),
     [props.connectivity, sessionAnnounced, wakeSession, surfaceEntries],
   );
-  const words =
-    "Can't connect to your computers from this network. Still trying.";
-  const resolved = blocked
-    ? {
-        source: indicator?.source ?? "network",
-        state: indicator?.state ?? "interrupted-prolonged",
-        wake: indicator?.wake ?? null,
-        escalated: true,
-        ariaLabel: words,
-        escalatedText: words,
-      }
-    : indicator;
   if (resolved === null) return null;
   return (
     <output

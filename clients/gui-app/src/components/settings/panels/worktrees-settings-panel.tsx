@@ -1,4 +1,4 @@
-import { hostUnavailableText } from "@/lib/host/lease-unavailability";
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import {
   memo,
   useCallback,
@@ -107,7 +107,11 @@ import { TeardownForceDeleteDialog } from "@/components/worktree/teardown-force-
 import { WorktreeInsideDeleteDialog } from "@/components/worktree/worktree-inside-delete-dialog";
 import { WorktreePrPills } from "@/components/worktree/worktree-pr-metadata";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
-import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import {
+  type HostReachability,
+  hostLabelAtSentenceStart,
+  useHostReachability,
+} from "@/hooks/agent/use-host-reachability";
 import {
   HostReadFailure,
   HostScopeConnecting,
@@ -808,7 +812,7 @@ function WorktreesBody(props: {
   } else if (!reachable) {
     content = (
       <WorktreesStateMessage tone="muted" spinner={false}>
-        {`${hostUnavailableText(reachability.hostLabel, reachability.unavailability === "network")}. Worktrees can only be managed on a reachable host.`}
+        {worktreesUnavailable(reachability)}
       </WorktreesStateMessage>
     );
   } else if (client === null) {
@@ -4166,4 +4170,12 @@ function invalidateWorktreeDeleteCaches(
   void queryClient.invalidateQueries({
     queryKey: hostQueryKeys.methodScope(hostId, "git.getCapabilities"),
   });
+}
+
+function worktreesUnavailable(host: HostReachability): string {
+  const why =
+    host.unavailability === "unreached"
+      ? unreachedMessage(host.hostLabel, "short")
+      : `${hostLabelAtSentenceStart(host.hostLabel)} is offline.`;
+  return `${why} Worktrees can only be managed on a reachable host.`;
 }

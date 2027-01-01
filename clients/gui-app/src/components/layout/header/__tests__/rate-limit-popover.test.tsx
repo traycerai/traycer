@@ -1,3 +1,4 @@
+import { unavailablePickFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
 import {
   createLegacyChatSessionHarness,
@@ -5405,6 +5406,23 @@ describe("<RateLimitPopover /> unusable explicit host pick", () => {
     renderPopoverWithScope(selectedScope, true);
     expect(screen.getByText("Traycer Inference")).toBeTruthy();
   });
+
+  it.each(["offline", "connectable"] as const)(
+    "keeps the unavailable pick and names only confirmed offline hosts (%s)",
+    (status) => {
+      const scope = unavailablePickFixture("host-b", status);
+      renderPopoverWithScope(scope, true);
+      const text = screen.getByTestId(
+        "rate-limit-host-unavailable",
+      ).textContent;
+      if (status === "offline") {
+        expect(text).toContain("while it's offline");
+        return;
+      }
+      expect(text).toContain(`Can't reach "Mac" right now.`);
+      expect(text).not.toContain("offline");
+    },
+  );
 
   it("shows the unreachable notice for an explicitly picked host this client cannot dial", () => {
     const scope = hostScopeFixture({

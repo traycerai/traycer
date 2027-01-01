@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 /**
  * Docs: see ../../SETTINGS.md (Hosts ▸ Running).
  * Update that file whenever this settings surface changes.
@@ -58,8 +59,8 @@ function nothingShownWords(
   switch (state.kind) {
     case "resting":
       return state;
-    case "network":
-      return { title: `Can't reach ${hostName} from this network`, line: null };
+    case "unreached":
+      return { title: unreachedMessage(hostName, "short"), line: null };
     case "offline":
       return {
         title: `Nothing shows while ${hostName} is offline`,

@@ -195,7 +195,7 @@ export function hostOptionStatusWord(
   ) {
     return sandboxWord;
   }
-  if (host.health.offlineCause === "network") return host.health.label;
+  if (host.health.offlineCause === "unreached") return host.health.label;
   const statusWord = STATUS_WORD[host.health.state];
   if (statusWord !== null) return statusWord;
   if (surfaceState.kind === "refused") return surfaceState.word;
@@ -233,8 +233,8 @@ function composerComputerStatus(
     case "reported-reachable":
       return COMPUTER_ACTIVE;
     case "offline":
-      if (host.health.offlineCause === "network") return host.health.label;
       return computerOfflineLine(
+        host.health.offlineCause ?? "offline",
         lastSeenLabel(host.item?.status.lastSeenAt ?? null),
         pickable,
       );

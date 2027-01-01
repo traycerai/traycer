@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import type { ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
 import type { AgentWorktreeCreatePolicy } from "@traycer/protocol/config/schema";
@@ -104,7 +105,7 @@ export function WorktreeAgentCreateChip(props: {
     return (
       <AgentWorktreesUnavailableChip
         gate={gate}
-        networkBlocked={reachability.unavailability === "network"}
+        unreached={reachability.unavailability === "unreached"}
         hostLabel={scope.hostLabel}
       />
     );
@@ -128,15 +129,15 @@ export function WorktreeAgentCreateChip(props: {
  * what is wrong with the host would be unreachable.
  */
 function AgentWorktreesUnavailableChip(props: {
-  readonly networkBlocked: boolean;
+  readonly unreached: boolean;
   readonly gate: Exclude<AutoCleanupGate, "absent" | "ready">;
   readonly hostLabel: string;
 }): ReactNode {
   return (
     <TooltipWrapper
       label={
-        props.networkBlocked
-          ? `Can't reach ${props.hostLabel} from this network.`
+        props.unreached
+          ? `${unreachedMessage(props.hostLabel, "short")} The agent worktrees setting is unavailable.`
           : agentWorktreesUnavailableCopy(props.gate, props.hostLabel)
       }
       side="bottom"

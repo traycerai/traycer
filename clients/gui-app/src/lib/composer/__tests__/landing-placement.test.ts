@@ -1,3 +1,5 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { keylessDirectoryPq } from "@traycer-clients/shared/test-fixtures/remote-host-identity";
 import { describe, expect, it } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -138,23 +140,29 @@ describe("resolveLandingPlacement", () => {
     );
   });
 
-  it("still refuses the named computer and keeps the unsent message explicit on a blocked network", () => {
-    expect(
-      resolveLandingPlacement(
+  it("refuses both listings and keeps the named draft unsent", () => {
+    const lease = {
+      hostId: "host-a",
+      status: "dead",
+      dead: { reason: "offline" },
+    } as const;
+    for (const status of ["offline", "connectable"] as const) {
+      const entry = listedComputerEntry("host-a", "Studio Mac", status);
+      const placement = resolveLandingPlacement(
         targetWith({
           isPinned: true,
           namedHostDead: true,
-          hostLabel: "Build Box",
-          networkBlocked: true,
+          unreached: leaseUnavailability(lease, entry) === "unreached",
         }),
-      ),
-    ).toEqual({
-      kind: "refused",
-      message:
-        "Message not sent. Can't reach Build Box from this network. Try again when connected.",
-    });
+      );
+      expect(placement.kind).toBe("refused");
+      expect(placement.kind === "refused" ? placement.message : "").toContain(
+        status === "offline"
+          ? "Studio Mac is offline"
+          : `Message not sent. Can't reach "Studio Mac". It may be asleep`,
+      );
+    }
   });
-
   it("refuses when the resolved host has no client to send on", () => {
     const placement = resolveLandingPlacement(targetWith({ client: null }));
     expect(placement.kind).toBe("refused");

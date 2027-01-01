@@ -499,28 +499,6 @@ describe("SideStripFoot", () => {
     },
   );
 
-  it("names the network even for a blocked 1.x computer", async () => {
-    seedHost("host-a", "Old Mac", "dead");
-    const base = remoteEntry("host-a", null);
-    directoryRef.value = {
-      findById: () => ({
-        ...base,
-        remoteStatus: { ...base.remoteStatus, appVersion: "1.5.4" },
-      }),
-    };
-    leaseRef.value = {
-      hostId: "host-a",
-      status: "dead",
-      dead: { reason: "offline", relayReached: false },
-    };
-    renderStrip();
-    expect(
-      (await screen.findByTestId("side-strip-host-health")).getAttribute(
-        "aria-label",
-      ),
-    ).toBe("Unreachable from this network");
-  });
-
   it("names a remote 1.x computer before the lease can connect", async () => {
     seedHost("host-a", "Old Mac", "connecting");
     const base = remoteEntry("host-a", null);

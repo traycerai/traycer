@@ -314,29 +314,19 @@ describe("WorktreesSettingsPanel host-scoped states", () => {
     screen.getByText("Checking Host A…");
   });
 
-  it.each(["network", "offline"] as const)(
-    "names the cause and disables refresh when the host is unreachable (%s)",
-    (unavailability) => {
-      state.hosts = [host({ hostId: "host-a", label: "Host A" })];
-      state.activeHostId = "host-a";
-      const reading = {
-        status: "unreachable",
-        hostLabel: "Host A",
-        unavailability,
-      };
-      state.reachability = reading;
+  it("shows an offline message and disables refresh when the host is unreachable", () => {
+    state.hosts = [host({ hostId: "host-a", label: "Host A" })];
+    state.activeHostId = "host-a";
+    state.reachability = { status: "unreachable", hostLabel: "Host A" };
 
-      renderPanel();
+    renderPanel();
 
-      screen.getByText(
-        unavailability === "network"
-          ? "Host A can't be reached from this network. Worktrees can only be managed on a reachable host."
-          : "Host A is offline. Worktrees can only be managed on a reachable host.",
-      );
-      const refresh = screen.getByRole("button", { name: "Refresh worktrees" });
-      expect(refresh.hasAttribute("disabled")).toBe(true);
-    },
-  );
+    screen.getByText(
+      "Host A is offline. Worktrees can only be managed on a reachable host.",
+    );
+    const refresh = screen.getByRole("button", { name: "Refresh worktrees" });
+    expect(refresh.hasAttribute("disabled")).toBe(true);
+  });
 
   it("opens the offline sentence with The host, never an id, when the host has no name", () => {
     state.hosts = [host({ hostId: "host-a", label: "" })];

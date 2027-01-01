@@ -1,3 +1,4 @@
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
 import { ChevronRight } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
@@ -44,7 +45,9 @@ export function BrowserDeviceGroup(props: {
           {hostLabelAtSentenceStart(group.name)}
         </span>
         {group.offline ? (
-          <span className="shrink-0 text-ui-xs">Offline</span>
+          <span className="shrink-0 text-ui-xs">
+            {OFFLINE_LABEL[group.offlineCause ?? "offline"]}
+          </span>
         ) : null}
         <span
           className="shrink-0 tabular-nums"

@@ -171,11 +171,11 @@ function useComposerPlacementForPin(
     [entries],
   );
   const namedLease = useHostLease(namedHostId);
-  const networkBlocked =
+  const unreached =
     leaseUnavailability(
-      namedLease?.dead,
+      namedLease,
       entries?.find((entry) => entry.hostId === namedHostId),
-    ) === "network";
+    ) === "unreached";
   const isPinned = overrideHostId !== null || pin.isPinned;
   const target = useMemo<LandingPlacementTarget>(
     () => ({
@@ -184,16 +184,9 @@ function useComposerPlacementForPin(
       hostLabel: composerHostLabel(entries, resolvedHostId),
       isPinned,
       namedHostDead,
-      networkBlocked,
+      unreached,
     }),
-    [
-      entries,
-      isPinned,
-      namedHostDead,
-      networkBlocked,
-      readClient,
-      resolvedHostId,
-    ],
+    [entries, isPinned, namedHostDead, unreached, readClient, resolvedHostId],
   );
   const moving = useMovingHost(resolvedHostId);
   const submitTarget = useMemo<LandingPlacementTarget>(

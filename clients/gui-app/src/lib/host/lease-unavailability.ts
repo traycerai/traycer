@@ -1,56 +1,41 @@
-import { hostLabelAtSentenceStart } from "@/lib/host/host-name";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import type {
-  HostLeaseDeadState,
-  HostLeaseSnapshot,
-} from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import type { HostLeaseSnapshot } from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { UNNAMED_HOST_LABEL } from "@/lib/host/host-name";
 
-export type OfflineCause = "network" | "offline";
+export type OfflineCause = "unreached" | "offline";
 
 export const OFFLINE_LABEL: Record<OfflineCause, string> = {
-  network: "Unreachable from this network",
+  unreached: "Unreachable",
   offline: "Offline",
 };
 
-export function listedOffline(
-  entry: HostDirectoryEntry | null | undefined,
-): boolean {
-  return (
-    !!entry &&
-    (!isRemoteHostDirectoryEntry(entry) ||
-      entry.remoteStatus.connectivity === "offline")
-  );
-}
-
+/** A relay attachment can outlive a computer falling asleep. The lease
+ * establishes that we couldn't reach it, but only the list can say more. */
 export function leaseUnavailability(
-  dead: HostLeaseDeadState | null | undefined,
+  lease: HostLeaseSnapshot | null | undefined,
   entry: HostDirectoryEntry | null | undefined,
 ): OfflineCause | null {
-  if (dead?.reason !== "offline") return null;
-  if (dead.relayReached !== false) return "offline";
-  if (listedOffline(entry)) return "offline";
-  return "network";
-}
-
-/** A directory offline report takes precedence over the lease's explanation. */
-export function tileLease(
-  lease: HostLeaseSnapshot | null,
-  entry: HostDirectoryEntry | null,
-): HostLeaseSnapshot | null {
+  if (lease?.dead?.reason !== "offline") return null;
   if (
-    lease?.status !== "dead" ||
-    lease.dead.reason !== "offline" ||
-    lease.dead.relayReached !== false ||
-    !listedOffline(entry)
+    !entry ||
+    entry.hostId !== lease.hostId ||
+    !isRemoteHostDirectoryEntry(entry)
   )
-    return lease;
-  return { ...lease, dead: { reason: "offline" } };
+    return "offline";
+  const status = entry.remoteStatus.connectivity;
+  return status === "connectable" || status === "unknown"
+    ? "unreached"
+    : "offline";
 }
 
-export function hostUnavailableText(
-  label: string,
-  networkBlocked: boolean,
+export function unreachedMessage(
+  label: string | null,
+  form: "full" | "short",
 ): string {
-  return `${hostLabelAtSentenceStart(label)} ${networkBlocked ? "can't be reached from this network" : "is offline"}`;
+  const name =
+    !label || label === UNNAMED_HOST_LABEL ? "the host" : `"${label}"`;
+  return form === "short"
+    ? `Can't reach ${name} right now.`
+    : `Can't reach ${name}. It may be asleep, or this network may be blocking the connection.`;
 }

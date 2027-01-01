@@ -1,4 +1,3 @@
-import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import {
   afterEach,
   beforeEach,
@@ -629,52 +628,33 @@ describe("HostOverviewSimulatorsTab", () => {
       ).toContain("No tools for this processor.");
     });
 
-    it.each([false, true])(
-      "disables the offer and explains the unreachable computer (network %s)",
-      (blocked) => {
-        if (blocked) {
-          const authority = mountTestSelectionAuthority({
-            hosts: [
-              {
-                hostId: HOST,
-                kind: "remote",
-                route: "relay",
-                teamOwned: false,
-              },
-            ],
-            pool: "disabled",
-          });
-          for (let i = 0; i < 3; i++) authority.failUpgrade(HOST);
-        }
-        fakes.hostReachable = false;
-        fakes.config = { enabled: false };
-        fakes.status = {
-          ...withPack(UNSUPPORTED, null),
-          installed: null,
-          platforms: [
-            {
-              platform: "android",
-              available: false,
-              reason: "No SDK.",
-              setupSupported: true,
-            },
-          ],
-        };
-        renderTab();
-        const button = screen.getByTestId("settings-simulators-setup-agent");
-        expect(button.hasAttribute("disabled")).toBe(true);
-        expect(
-          screen.getByTestId("settings-simulators-setup-agent-offline")
-            .textContent,
-        ).toContain(
-          blocked
-            ? "Can't reach Studio Mac from this network. Connect to set up with an agent."
-            : "Studio Mac is offline. Reconnect it to set up with an agent.",
-        );
-        fireEvent.click(button);
-        expect(fakes.startSetup).not.toHaveBeenCalled();
-      },
-    );
+    it("disables the offer and says the host is offline when it cannot be reached", () => {
+      fakes.hostReachable = false;
+      fakes.config = { enabled: false };
+      fakes.status = {
+        ...withPack(UNSUPPORTED, null),
+        installed: null,
+        platforms: [
+          {
+            platform: "android",
+            available: false,
+            reason: "No SDK.",
+            setupSupported: true,
+          },
+        ],
+      };
+      renderTab();
+      const button = screen.getByTestId("settings-simulators-setup-agent");
+      expect(button.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.getByTestId("settings-simulators-setup-agent-offline")
+          .textContent,
+      ).toContain(
+        "Studio Mac is offline. Reconnect it to set up with an agent.",
+      );
+      fireEvent.click(button);
+      expect(fakes.startSetup).not.toHaveBeenCalled();
+    });
   });
 
   describe("the switch while the host's capability is unknown", () => {

@@ -1,3 +1,5 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -175,14 +177,20 @@ describe("<TerminalDeadTileBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner />", () => {
-  it.each([false, true])(
-    "offers to move the chat and names the cause (network %s)",
-    (networkBlocked) => {
+  it.each(["offline", "connectable"] as const)(
+    "offers to move the chat for either listing (%s)",
+    (status) => {
+      const lease = {
+        hostId: "mac",
+        status: "dead",
+        dead: { reason: "offline" },
+      } as const;
+      const entry = listedComputerEntry("mac", "mac-mini", status);
       render(
         <ChatDeadTileBanner
-          networkBlocked={networkBlocked}
           chatKind="agent"
           hostLabel="mac-mini"
+          unreached={leaseUnavailability(lease, entry) === "unreached"}
           reason="host-offline"
           ownedByViewer
           ownerName={null}
@@ -197,8 +205,8 @@ describe("<ChatDeadTileBanner />", () => {
       );
 
       expect(screen.getByTestId("chat-dead").textContent).toContain(
-        networkBlocked
-          ? `"mac-mini" can't be reached from this network. You can continue this worker on another computer.`
+        status === "connectable"
+          ? `Can't reach "mac-mini". It may be asleep, or this network may be blocking the connection. You can continue this worker on another computer.`
           : 'Continue this worker on another computer while "mac-mini" is offline.',
       );
       expect(screen.getByTestId("chat-dead").textContent).not.toContain(

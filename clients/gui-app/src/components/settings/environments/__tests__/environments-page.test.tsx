@@ -883,52 +883,47 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
     );
   });
 
-  it.each(["network", "offline"] as const)(
-    "keeps the long Local title and shortens Open without changing the selected computer (%s)",
-    (offlineCause) => {
-      const hostId = "remote";
-      const name = "hardik-remote-host-2";
-      harnessState.pickerModel = {
-        ...harnessState.pickerModel,
-        picker: {
-          defaultPick: PERSONAL_PICK,
-          localRows: [
-            makeLocalRow({
-              hostId,
-              name,
-              verb: "move_to_personal",
-              defaultsToLocal: false,
-            }),
-          ],
-        },
-      };
-      harnessState.hostScope = hostScopeFixture({
-        hosts: [
-          hostScopeOptionFixture({
+  it("keeps the long Local title and shortens Open without changing the selected computer", () => {
+    const hostId = "remote";
+    const name = "hardik-remote-host-2";
+    harnessState.pickerModel = {
+      ...harnessState.pickerModel,
+      picker: {
+        defaultPick: PERSONAL_PICK,
+        localRows: [
+          makeLocalRow({
             hostId,
             name,
-            platform: "linux",
-            health: { ...OFFLINE_HEALTH, offlineCause },
-            isLocalMachine: false,
+            verb: "move_to_personal",
+            defaultsToLocal: false,
           }),
         ],
-      });
-      renderWithProviders(<EnvironmentsPage />);
-      fireEvent.click(screen.getByTestId("environments-row-local-remote"));
-      expect(screen.getByRole("heading", { name })).toBeTruthy();
-      expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
-        offlineCause === "network"
-          ? "Local · Linux · Unreachable from this network"
-          : "Local · Linux · Offline",
-      );
-      expect(screen.getByTestId("environments-open-settings").textContent).toBe(
-        "Open settings",
-      );
-      expect(
-        screen.getByTestId("environments-move-remote").hasAttribute("disabled"),
-      ).toBe(true);
-    },
-  );
+      },
+    };
+    harnessState.hostScope = hostScopeFixture({
+      hosts: [
+        hostScopeOptionFixture({
+          hostId,
+          name,
+          platform: "linux",
+          health: OFFLINE_HEALTH,
+          isLocalMachine: false,
+        }),
+      ],
+    });
+    renderWithProviders(<EnvironmentsPage />);
+    fireEvent.click(screen.getByTestId("environments-row-local-remote"));
+    expect(screen.getByRole("heading", { name })).toBeTruthy();
+    expect(screen.getByTestId("environments-detail-meta").textContent).toBe(
+      "Local · Linux · Offline",
+    );
+    expect(screen.getByTestId("environments-open-settings").textContent).toBe(
+      "Open settings",
+    );
+    expect(
+      screen.getByTestId("environments-move-remote").hasAttribute("disabled"),
+    ).toBe(true);
+  });
 
   it("shows cached Local provider and variable counts for the previewed host", () => {
     const hostId = "local-one";

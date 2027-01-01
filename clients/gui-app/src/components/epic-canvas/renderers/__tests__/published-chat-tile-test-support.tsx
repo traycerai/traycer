@@ -91,6 +91,7 @@ import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock
 import { recordingRefusedHost } from "@/lib/host/refused-host";
 import { createRequestContextFixture } from "@traycer-clients/shared/test-fixtures/request-context";
 import type {
+  HostUnavailability,
   RemoteHostDirectoryEntry,
   RemoteHostSandboxFacts,
 } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -105,10 +106,7 @@ import {
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { createHostQueryInvalidator } from "@/lib/host/query-invalidator";
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
-import {
-  type HostReachability,
-  type HostReachabilityHostKind,
-} from "@/hooks/agent/use-host-reachability";
+import { type HostReachabilityHostKind } from "@/hooks/agent/use-host-reachability";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -211,7 +209,7 @@ export interface MockHostReachability {
   readonly status: "reachable" | "unreachable" | "checking" | "host-starting";
   readonly hostLabel: string;
   /** Only the offline-owner recovery cases read these two. */
-  readonly unavailability?: HostReachability["unavailability"];
+  readonly unavailability?: HostUnavailability | null;
   readonly hostKind?: HostReachabilityHostKind;
 }
 

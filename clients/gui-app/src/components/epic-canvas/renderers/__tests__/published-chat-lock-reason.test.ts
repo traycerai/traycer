@@ -1,3 +1,5 @@
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -17,6 +19,45 @@ import { formatAbsoluteDateTime } from "@/lib/relative-time";
  * machine "lives on" somewhere else and is not available "from this device".
  */
 describe("publishedChatLockReason", () => {
+  it("names both copies while the list still sees the owner", () => {
+    const lease = {
+      hostId: "owner",
+      status: "dead",
+      dead: { reason: "offline" },
+    } as const;
+    for (const status of ["offline", "connectable"] as const) {
+      const entry = listedComputerEntry("owner", "Mac", status);
+      const owner = {
+        ownerIsReachable: false,
+        ownerUnreached: leaseUnavailability(lease, entry) === "unreached",
+        ownerRefusesStore: false,
+        ownerIsThisHost: false,
+        ownedByViewer: true,
+        ownerName: null,
+        environmentOwned: false,
+        ownerLabel: "Mac",
+        unlabelled: false,
+        ownerReportsCurrent: false,
+        unreadableCount: 0,
+        chatKind: "agent",
+      } as const;
+      const published = publishedChatLockReason({
+        ...owner,
+        publishedAt: null,
+        refresh: { kind: "idle" },
+        fidelityNotice: null,
+      });
+      const synced = replicaChatLockReason(owner);
+      for (const words of [published, synced])
+        expect(words).toContain(
+          status === "offline"
+            ? "which is offline"
+            : `Can't reach "Mac". It may be asleep`,
+        );
+      expect(published).toContain("last published copy");
+      expect(synced).toContain("synced copy");
+    }
+  });
   it("names the owning machine, and nothing about this device, when the owner is someone else", () => {
     const reason = publishedChatLockReason({
       ownerIsReachable: true,
@@ -67,36 +108,6 @@ describe("publishedChatLockReason", () => {
     expect(reason).not.toContain("lives on");
     expect(reason).not.toContain("Ada's Mac");
     expect(reason).not.toContain("from this device");
-  });
-
-  it("keeps each copy's source and the pause when the owner's network path fails", () => {
-    const owner = {
-      ownerIsReachable: false,
-      ownerNetworkBlocked: true,
-      ownerRefusesStore: false,
-      ownerIsThisHost: false,
-      ownedByViewer: true,
-      ownerName: null,
-      environmentOwned: false,
-      ownerLabel: "Ada's Mac",
-      unlabelled: false,
-      ownerReportsCurrent: false,
-      unreadableCount: 0,
-      chatKind: "agent" as const,
-    };
-    expect(
-      publishedChatLockReason({
-        ...owner,
-        fidelityNotice: null,
-        publishedAt: null,
-        refresh: { kind: "idle" },
-      }),
-    ).toContain(
-      "from this network — showing the last published copy. Sending is paused.",
-    );
-    expect(replicaChatLockReason(owner)).toContain(
-      "from this network — showing this device's synced copy. Sending is paused.",
-    );
   });
 
   it("keeps the offline sentence for an unreachable owner regardless of whose host it is", () => {

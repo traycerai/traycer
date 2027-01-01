@@ -3,6 +3,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 import { nextSettledTabIdentity } from "@/lib/browser-view/browser-tab-display";
+import { unavailablePickFixture } from "@/components/settings/host-scope/host-scope-fixture";
 import { BrowserDeviceGroup } from "../browser-device-group";
 import type { BrowserDeviceGroupModel } from "../use-browser-list-model";
 import type { BrowserSidebarTabRow } from "../use-browser-tab-rows";
@@ -68,11 +69,20 @@ describe("BrowserDeviceGroup", () => {
     expect(screen.queryByText("Offline")).toBeNull();
   });
 
-  it("keeps the host name and labels a known-offline host Offline", () => {
-    mount(group({ offline: true }), vi.fn());
-    expect(screen.getByRole("button", { name: /Work Mac/ })).toBeTruthy();
-    expect(screen.getByText("Offline")).toBeTruthy();
-  });
+  it.each(["offline", "connectable"] as const)(
+    "keeps the host name and distinguishes an unavailable computer (%s)",
+    (status) => {
+      const host = unavailablePickFixture("host-2", status).host;
+      mount(
+        group({ offline: true, offlineCause: host?.health.offlineCause }),
+        vi.fn(),
+      );
+      expect(screen.getByRole("button", { name: /Work Mac/ })).toBeTruthy();
+      expect(
+        screen.getByText(status === "offline" ? "Offline" : "Unreachable"),
+      ).toBeTruthy();
+    },
+  );
 
   it("hides the rows, not the header, when collapsed", () => {
     mount(group({ expanded: false }), vi.fn());

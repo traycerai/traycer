@@ -31,11 +31,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
  */
 const state = vi.hoisted(
   (): {
-    reachability: {
-      status: string;
-      hostLabel: string;
-      unavailability?: string;
-    };
+    reachability: { status: string; hostLabel: string };
     supportedGet: boolean | null;
     supportedSet: boolean | null;
   } => ({
@@ -328,28 +324,17 @@ describe("WorktreeAgentCreateChip gate", () => {
     expect(chip().getAttribute("data-gate")).toBe("checking");
   });
 
-  it.each(["offline", "network"])(
-    "explains an offline host without claiming its version is the problem (%s)",
-    async (unavailability) => {
-      state.reachability = {
-        status: "unreachable",
-        hostLabel: "Host A",
-        unavailability,
-      };
-      const { queryClient } = createHarness(defaultOptions("allow"));
-      renderChip(null, queryClient);
+  it("explains an offline host without claiming its version is the problem", async () => {
+    state.reachability = { status: "unreachable", hostLabel: "Host A" };
+    const { queryClient } = createHarness(defaultOptions("allow"));
+    renderChip(null, queryClient);
 
-      expect(chip().getAttribute("data-gate")).toBe("offline");
-      fireEvent.pointerMove(chip());
-      const tooltip = await screen.findByRole("tooltip");
-      expect(tooltip.textContent).toContain(
-        unavailability === "network"
-          ? "Can't reach Host A from this network"
-          : "Host A is offline",
-      );
-      expect(tooltip.textContent).not.toContain("Update the host");
-    },
-  );
+    expect(chip().getAttribute("data-gate")).toBe("offline");
+    fireEvent.pointerMove(chip());
+    const tooltip = await screen.findByRole("tooltip");
+    expect(tooltip.textContent).toContain("Host A is offline");
+    expect(tooltip.textContent).not.toContain("Update the host");
+  });
 
   it("renders nothing at all without a resolved host", () => {
     const { container } = render(

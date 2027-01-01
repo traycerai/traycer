@@ -71,7 +71,6 @@ export interface TransportEvidenceReporter {
     attemptId: string,
     transportKind: SelectionTransportKind,
     beforeRelayOpen: boolean,
-    loss: "admitted-loss" | null,
   ): void;
   /**
    * A refusal the relay gave by saying no leg for the host is attached at
@@ -526,14 +525,12 @@ export class TransportEvidenceRelay implements TransportEvidenceReporter {
     attemptId: string,
     transportKind: SelectionTransportKind,
     beforeRelayOpen: boolean,
-    loss: "admitted-loss" | null,
   ): void {
     this.target?.reportDialRefusal(
       hostId,
       attemptId,
       transportKind,
       beforeRelayOpen,
-      loss,
     );
     this.publishRemoteDialAttempt(hostId, transportKind, "failed");
   }

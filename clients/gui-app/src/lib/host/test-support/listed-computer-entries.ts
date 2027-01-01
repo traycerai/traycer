@@ -14,7 +14,10 @@ const STALE_LAST_SEEN = "2026-07-03T11:59:50.000Z";
 export function listedComputerEntry(
   hostId: string,
   displayName: string,
-  connectivity: Extract<HostConnectivity, "connectable" | "offline">,
+  connectivity: Extract<
+    HostConnectivity,
+    "connectable" | "offline" | "unknown" | "local-only"
+  >,
 ): HostDirectoryEntry {
   return hostListItemToDirectoryEntry(
     {

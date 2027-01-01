@@ -1,3 +1,4 @@
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
 import {
   readPoolComputerUnavailable,
   usePoolComputerUnavailable,
@@ -195,7 +196,11 @@ function SimulatorDeviceGroup(props: {
         <span className="min-w-0 flex-1 truncate font-medium">
           {group.name}
         </span>
-        {group.offline ? <span className="shrink-0">Offline</span> : null}
+        {group.offline ? (
+          <span className="shrink-0">
+            {OFFLINE_LABEL[group.offlineCause ?? "offline"]}
+          </span>
+        ) : null}
         <span className="shrink-0 tabular-nums">{group.rows.length}</span>
       </div>
       <ul aria-label={`Simulators on ${group.name}`} className="space-y-0.5">

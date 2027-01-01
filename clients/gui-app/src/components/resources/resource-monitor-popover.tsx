@@ -1,3 +1,4 @@
+import { unreachedMessage } from "@/lib/host/lease-unavailability";
 import { ComputerNeededState } from "@/components/host/computer-needed-state";
 import { useServedByCloud } from "@/lib/host/serving-decision";
 import { useColumnOverlayPlacement } from "@/components/layout/column-edge-context";
@@ -1079,6 +1080,13 @@ function ResourceMonitorHostUnavailableNotice(props: {
       </div>
     );
   }
+  const unreached = scope.host?.health.offlineCause === "unreached";
+  const heading = unreached
+    ? unreachedMessage(scope.hostLabel, "short")
+    : `Can't reach ${scope.hostLabel}`;
+  const detail = unreached
+    ? "Process trees are unavailable until the host can be reached."
+    : "Process trees are streamed from the host itself, so they're unavailable while it's offline.";
   return (
     <div
       role="status"
@@ -1088,12 +1096,12 @@ function ResourceMonitorHostUnavailableNotice(props: {
       <p className="max-w-[40ch] text-ui-sm font-medium text-foreground">
         {scope.status === "vanished"
           ? `${scope.hostLabel} is no longer connected`
-          : `Can't reach ${scope.hostLabel}`}
+          : heading}
       </p>
       <p className="max-w-[40ch] text-ui-sm text-muted-foreground">
         {scope.status === "vanished"
           ? "It was removed or signed out, so its processes can't be read."
-          : "Process trees are streamed from the host itself, so they're unavailable while it's offline."}
+          : detail}
       </p>
       <ShowActiveHost scope={scope} />
     </div>
