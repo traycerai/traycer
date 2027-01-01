@@ -10,9 +10,8 @@ export const RELAY_BASE_URL = "wss://relay.traycer.ai/attach";
  * stray env var cannot repoint an installed app; only the dev config reads
  * `TRAYCER_DEV_*` overrides.
  *
- * `poolBaseUrl` is the server pool's session endpoint, the staging release
- * target's `cloud.poolUrl`. Staging only: production has no pool, and its
- * empty value keeps a production build on today's routing and screens.
+ * `poolBaseUrl` is the server pool's session endpoint, the release target's
+ * `cloud.poolUrl`.
  */
 const SHIPPED_ENVIRONMENTS = {
   staging: {
@@ -30,7 +29,7 @@ const SHIPPED_ENVIRONMENTS = {
     serverBaseUrl: "https://server.traycer.ai",
     cloudUiBaseUrl: "https://traycer.ai",
     relayBaseUrl: RELAY_BASE_URL,
-    poolBaseUrl: "",
+    poolBaseUrl: "wss://pool.sandbox.traycer.ai/v1/session",
   },
 } as const;
 

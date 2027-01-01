@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { shippedConfig } from "../scripts/shipped-config";
 
 describe("shipped mobile pool endpoint", () => {
-  it("ships staging with the pool endpoint and production without one", () => {
+  it("ships staging and production each with its own pool endpoint", () => {
     const crashReportingOff = {
       sentryDsn: "",
       sentryRelease: "",
@@ -12,7 +12,7 @@ describe("shipped mobile pool endpoint", () => {
       "wss://pool.sandbox.dev.traycer.ai/v1/session",
     );
     expect(shippedConfig("production", crashReportingOff, "").poolBaseUrl).toBe(
-      "",
+      "wss://pool.sandbox.traycer.ai/v1/session",
     );
   });
 

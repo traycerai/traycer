@@ -283,8 +283,7 @@ async function guiAppDevConfig(): Promise<TraycerMobileBakedConfig> {
       RELAY_BASE_URL,
       process.env,
     ),
-    // No pool in the dev loop: the shipped staging bundle is where the app
-    // meets the pool.
+    // No pool in the dev loop: a shipped bundle is where the app meets one.
     poolBaseUrl: "",
     hostLabel: slot,
     // The checked-in scheme both native projects register; dev builds are
