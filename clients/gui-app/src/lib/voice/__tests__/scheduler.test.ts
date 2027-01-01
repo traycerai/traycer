@@ -1312,18 +1312,6 @@ describe("a handoff during a reading", () => {
     expectOnlyTheReplyAfter(REPORT, REPORT);
   });
 
-  it("goes again when it has no word that could tell how far it was said", () => {
-    const text = "& + %";
-    scheduler.enqueue(item("a", { text }));
-    scheduler.noteOutputTranscript("Amp");
-    scheduler.noteOutputLevel(true);
-    clock.advance(800);
-
-    replaceEngine();
-
-    expect(appended.map((entry) => entry.text)).toEqual([text, text]);
-  });
-
   it("follows what was left of a text with the item's next chunk, then the next item", () => {
     const sentence = (word: string): string =>
       `${`${word} `.repeat(100).trim()}.`;
@@ -1563,7 +1551,6 @@ describe("a text the voice spoke for", () => {
       text: "100",
       voice: words("One hundred."),
     },
-    { form: "a symbol read as its name", text: "&", voice: words("And.") },
     {
       form: "a version read out",
       text: "v2.4.1",
@@ -2301,6 +2288,29 @@ describe("ordering and chunking", () => {
     }
 
     expect(appended.map((entry) => entry.text)).toEqual(chunks);
+    expect(scheduler.pendingCount()).toBe(0);
+  });
+
+  it("hands over no item with nothing to say, and lets the next one go", () => {
+    scheduler.enqueue(item("a", { text: "& + %" }));
+    replyWaiting();
+
+    expect(appended.map((entry) => entry.text)).toEqual(["reply b"]);
+  });
+
+  it("runs onDelivered, not onGivenUp, for an item whose last piece has nothing to say", () => {
+    const sentence = `${"word ".repeat(399)}end.`;
+    const text = `${sentence} 👍`;
+    expect(chunkText(text, CHUNK_MAX_CHARS)).toEqual([sentence, "👍"]);
+    const onDelivered = vi.fn();
+    const onGivenUp = vi.fn();
+    scheduler.enqueue(item("a", { text, onDelivered, onGivenUp }));
+
+    readLast();
+
+    expect(appended.map((entry) => entry.text)).toEqual([sentence]);
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+    expect(onGivenUp).not.toHaveBeenCalled();
     expect(scheduler.pendingCount()).toBe(0);
   });
 });

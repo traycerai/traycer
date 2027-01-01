@@ -73,10 +73,13 @@ import {
   REMINT_BEFORE_EXPIRY_MS,
 } from "@/lib/voice/call";
 import {
+  CHUNK_MAX_CHARS,
   CONFIRM_WINDOW_MS,
   MAX_DELIVERY_ATTEMPTS,
   OUTPUT_HANGOVER_MS,
+  chunkText,
 } from "@/lib/voice/scheduler";
+import { MORE_ON_SCREEN_LINE } from "@/lib/voice/spoken-reply";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 import { fakeGptLivePeer } from "@/lib/voice/__tests__/gpt-live-peer-fixture";
@@ -715,6 +718,43 @@ onBothLists("holding the floor during a turn ($list)", ({ focused }) => {
     await readAll();
 
     expect(appendedTexts()).toEqual(["Hello"]);
+  });
+});
+
+describe("a reply with no letter or digit to say", () => {
+  async function replied(text: string): Promise<void> {
+    await dialLive(CALL);
+    hearVoiceWithLevelDetection();
+    botSays(chat(CALL.chatId), "reply", text);
+    await settle();
+  }
+
+  it.each(["👍", "•", "…", "—", "`---`"])(
+    "says there is more on screen in place of %s",
+    async (text) => {
+      await replied(text);
+      expect(await hear()).toBe(MORE_ON_SCREEN_LINE);
+
+      expect(appendedTexts()).toEqual([MORE_ON_SCREEN_LINE]);
+    },
+  );
+
+  it.each(["Done. 👍", "好", "42"])("hands %s over unchanged", async (text) => {
+    await replied(text);
+
+    expect(appendedTexts()).toEqual([text]);
+  });
+
+  it("drops a last piece of a cut reply that is only an emoji, and counts the reply as said", async () => {
+    const sentence = `${"word ".repeat(399)}end.`;
+    const reply = `${sentence} 👍`;
+    expect(chunkText(reply, CHUNK_MAX_CHARS)).toEqual([sentence, "👍"]);
+    await replied(reply);
+
+    expect(await hear()).toBe(sentence);
+    await untilQuiet();
+
+    expect(appendedTexts()).toEqual([sentence]);
   });
 });
 

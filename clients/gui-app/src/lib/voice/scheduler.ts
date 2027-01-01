@@ -1,4 +1,5 @@
 import { SPEAKING_HANGOVER_MS } from "./audio-level";
+import { hasSpokenWords } from "./said-words";
 import { aroundWhole, type MayPrecede } from "./said-whole";
 import { spokenLength } from "./spoken-length";
 import { ONES, spokenInteger, TENS } from "./spoken-numbers";
@@ -491,8 +492,10 @@ export function createSpeechScheduler(
 
   const canHandOver = (): boolean => inFlight === null && nobodySpeaks();
 
-  const owedLine = (): string | null =>
-    lineOwed ? deps.owedAcknowledgement() : null;
+  const owedLine = (): string | null => {
+    const line = lineOwed ? deps.owedAcknowledgement() : null;
+    return line !== null && hasSpokenWords(line) ? line : null;
+  };
 
   /** Whether the voice's latest words can still sound. */
   const isAwaitingSound = (): boolean =>
@@ -769,8 +772,13 @@ export function createSpeechScheduler(
       finishText(current);
       return;
     }
+    const remaining = fromSentenceReached(text, read);
+    if (remaining === null) {
+      finishText(current);
+      return;
+    }
     const left = {
-      ...fromSentenceReached(text, read),
+      ...remaining,
       heard: text.heard || sounded,
       refunded: true,
       attempts: text.refunded ? text.attempts : text.attempts - 1,
@@ -865,12 +873,12 @@ export function createSpeechScheduler(
 
   return {
     enqueue(item) {
-      if (disposed) return;
+      if (disposed || !hasSpokenWords(item.text)) return;
       queue.push(queuedItem(item, false));
       dispatch();
     },
     enqueueFirst(item) {
-      if (disposed) return;
+      if (disposed || !hasSpokenWords(item.text)) return;
       queue.unshift(queuedItem(item, true));
       dispatch();
     },
@@ -1076,12 +1084,14 @@ function queuedItem(item: SpeechItem, first: boolean): QueuedItem {
   const texts = chunkText(item.text, CHUNK_MAX_CHARS);
   return {
     item,
-    texts: texts.map((text) =>
-      spokenText(
-        text,
-        texts.length === 1 ? item.confirmWords : wordsProving(text),
+    texts: texts
+      .filter(hasSpokenWords)
+      .map((text) =>
+        spokenText(
+          text,
+          texts.length === 1 ? item.confirmWords : wordsProving(text),
+        ),
       ),
-    ),
     done: [],
     transcript: "",
     mayPrecede: { lines: [], text: "" },
@@ -1137,8 +1147,12 @@ function startOver(queued: QueuedItem): void {
 /**
  * What is left to say of a text cut off after `read` of its words: from the
  * start of the sentence the last of them is in, whose sound may not have ended.
+ * An unread tail with nothing to say needs no retry.
  */
-function fromSentenceReached(text: SpokenText, read: number): SpokenText {
+function fromSentenceReached(
+  text: SpokenText,
+  read: number,
+): SpokenText | null {
   let start = 0;
   for (const end of text.text.matchAll(SENTENCE_BREAKS_RE)) {
     const before = text.text.slice(0, end.index);
@@ -1147,7 +1161,9 @@ function fromSentenceReached(text: SpokenText, read: number): SpokenText {
   }
   if (start === 0) return text;
   const left = text.text.slice(start);
-  return { ...text, text: left, confirmWords: wordsProving(left) };
+  return hasSpokenWords(left)
+    ? { ...text, text: left, confirmWords: wordsProving(left) }
+    : null;
 }
 
 /** Where a sentence ends, with the quotes and brackets that close with it. */
@@ -1190,8 +1206,8 @@ function shorterTexts(refused: SpokenText): ReadonlyArray<SpokenText> {
     refused.text,
     Math.max(SHORTEST_CUT_CHARS, weightOf(refused.text) / 2),
   );
-  if (texts.length === 1) return [refused];
-  return texts.map((text) => ({
+  if (texts[0] === refused.text) return [refused];
+  return texts.filter(hasSpokenWords).map((text) => ({
     ...refused,
     text,
     confirmWords: wordsProving(text),
