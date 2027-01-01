@@ -273,22 +273,18 @@ describe("resolveTraycerSubscriptionState", () => {
     ).toEqual({ kind: "empty" });
   });
 
-  it("is ready when a subscription is present, degraded mirroring isError", () => {
-    expect(
-      resolveTraycerSubscriptionState({
-        isPending: false,
-        isError: false,
-        subscription,
-      }),
-    ).toEqual({ kind: "ready", subscription, degraded: false });
-    expect(
-      resolveTraycerSubscriptionState({
-        isPending: false,
-        isError: true,
-        subscription,
-      }),
-    ).toEqual({ kind: "ready", subscription, degraded: true });
-  });
+  it.each([false, true])(
+    "keeps a loaded subscription ready when isError is %s",
+    (isError) => {
+      expect(
+        resolveTraycerSubscriptionState({
+          isPending: false,
+          isError,
+          subscription,
+        }),
+      ).toEqual({ kind: "ready", subscription });
+    },
+  );
 });
 
 describe("subscriptionPlanLabel", () => {

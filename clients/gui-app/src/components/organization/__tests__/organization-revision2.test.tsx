@@ -112,6 +112,17 @@ vi.mock("@/lib/host", () => ({
   useHostClient: () => ({}),
 }));
 
+// The menu's "Spending limit" entry has its own test; no task is listed here,
+// so it draws nothing.
+vi.mock("@/components/task-bots/listed-task", () => ({
+  useListedTask: () => ({
+    row: null,
+    reading: false,
+    failed: false,
+    hostId: null,
+  }),
+}));
+
 vi.mock("@/components/layout/tabs/tab-appearance-menu", () => ({
   TabColorPicker: (props: {
     readonly onChange: (color: string | null) => void;
