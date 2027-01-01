@@ -27,6 +27,7 @@ import type {
   OpenEpicStoreHandle,
 } from "@/stores/epics/open-epic/store";
 import {
+  ArtifactExportPlanUnavailable,
   ArtifactExportReadDeferred,
   type IndexedArtifactExport,
 } from "./index-artifact-export";
@@ -157,17 +158,19 @@ export async function readArtifactExportWithRetry(
   let timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
   let mostRead = 0;
   let mostPlanned = 0;
+  let unavailablePlans = 0;
   const renewIdleLimit = (): void => {
+    unavailablePlans = 0;
     clearTimeout(timer);
     timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
   };
-  let retryAttempt = 0;
   const { initialDelayMs, maxDelayMs, sleep } = DEFAULT_TRANSPORT_RETRY_POLICY;
   lifetime.addEventListener("abort", cancel, { once: true });
   try {
     for (;;) {
       budget.signal.throwIfAborted();
       let attemptIsReading = true;
+      let delay = initialDelayMs;
       const attempt: { progress: (() => IndexedArtifactExport | null) | null } =
         { progress: null };
       try {
@@ -201,11 +204,15 @@ export async function readArtifactExportWithRetry(
           error === timeout ? (attempt.progress?.() ?? null) : null;
         if (partial !== null) return partial;
         if (!(error instanceof ArtifactExportReadDeferred)) throw error;
+        if (error instanceof ArtifactExportPlanUnavailable) {
+          delay = backoffFor(unavailablePlans, initialDelayMs, maxDelayMs);
+          unavailablePlans += 1;
+        } else {
+          unavailablePlans = 0;
+        }
       } finally {
         attemptIsReading = false;
       }
-      const delay = backoffFor(retryAttempt, initialDelayMs, maxDelayMs);
-      retryAttempt += 1;
       await untilAborted(sleep(delay), budget.signal);
     }
   } catch (error) {

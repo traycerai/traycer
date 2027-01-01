@@ -38,6 +38,10 @@ export class ArtifactExportReadDeferred extends Error {
     super("The export was interrupted.");
   }
 }
+
+/** The peer answered that it cannot build a plan yet. */
+export class ArtifactExportPlanUnavailable extends ArtifactExportReadDeferred {}
+
 type ExportFrame = EpicIndexExportSelectionServerFrameV11;
 type ExportEntry = Extract<ExportFrame, { kind: "entry" }>;
 type ExportBodyIdentity = Pick<ExportEntry, "artifactId" | "authorityEpoch">;
@@ -544,7 +548,8 @@ export async function readIndexedArtifactExport(args: {
       const { done, value: frame } = await reader.read();
       abort.signal.throwIfAborted();
       if (done) throw interrupted();
-      if (frame.kind === "unavailable") throw new ArtifactExportReadDeferred();
+      if (frame.kind === "unavailable")
+        throw new ArtifactExportPlanUnavailable();
       if (frame.kind === "end") {
         if (frame.entries !== sources.length || frame.skipped !== planSkips)
           throw interrupted();

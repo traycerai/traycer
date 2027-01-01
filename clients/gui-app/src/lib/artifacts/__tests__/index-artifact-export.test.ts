@@ -482,6 +482,28 @@ describe("export plan readiness", () => {
     });
   });
 
+  it("restarts plan backoff after a connection interruption", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    start([unavailablePlanFrame()]);
+    const reading = readWithRetry();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.plans).toHaveLength(2);
+
+    client.servePlan([]);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(client.plans).toHaveLength(3);
+    client.plans[2].setStatus("reconnecting");
+    client.servePlan([unavailablePlanFrame()]);
+    await vi.advanceTimersByTimeAsync(200);
+    expect(client.plans).toHaveLength(4);
+
+    client.servePlan([entry("a-1", null), end(1, 0)]);
+    await vi.advanceTimersByTimeAsync(199);
+    expect(client.plans).toHaveLength(4);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await reading).toMatchObject({ planned: 1, read: 1, skipped: 0 });
+  });
+
   it("stops retrying unavailable plans at the original idle deadline", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     start([unavailablePlanFrame()]);

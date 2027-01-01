@@ -1,5 +1,4 @@
 import { DEFAULT_TRANSPORT_RETRY_POLICY } from "@traycer-clients/shared/host-transport/retrying-messenger";
-import { backoffFor } from "@traycer/protocol/host-transport/backoff";
 import { captureArtifactExportPeer } from "@/lib/artifacts/fresh-artifact-export";
 import { installPdfCanvas } from "@/lib/artifacts/__tests__/pdf-canvas";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
@@ -534,8 +533,8 @@ it.each(["whole", "paged"] as const)(
     });
     const warn = vi.spyOn(toast, "warning");
     dispose.push(() => warn.mockRestore());
-    const reconnectInterval = 10_000;
-    const { initialDelayMs, maxDelayMs } = DEFAULT_TRANSPORT_RETRY_POLICY;
+    const { initialDelayMs } = DEFAULT_TRANSPORT_RETRY_POLICY;
+    const reconnectAt = [10_000, UNARY_RESPONSE_TIMEOUT_MS - 300];
     const completed = rig.nextExportResult();
     let elapsedMs = 0;
     let rootReads = 0;
@@ -549,16 +548,15 @@ it.each(["whole", "paged"] as const)(
       await vi.advanceTimersByTimeAsync(0);
     });
 
-    for (let drop = 0; drop < 2; drop++) {
-      const delay = backoffFor(drop, initialDelayMs, maxDelayMs);
+    for (const dropAt of reconnectAt) {
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(reconnectInterval);
+        await vi.advanceTimersByTimeAsync(dropAt - elapsedMs);
         rig.connection(false);
         await vi.advanceTimersByTimeAsync(0);
         rig.connection(true);
-        await vi.advanceTimersByTimeAsync(delay);
+        await vi.advanceTimersByTimeAsync(initialDelayMs);
       });
-      elapsedMs += reconnectInterval + delay;
+      elapsedMs = dropAt + initialDelayMs;
     }
     expect(rootReads).toBe(3);
     expect(rig.stream.bodies).toHaveLength(6);
