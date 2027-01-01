@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,11 +20,17 @@ const CLI_ENTRY = path.join(
   "index.ts",
 );
 
+const DEV_CLI_ARGS = [
+  "run",
+  "--preload",
+  path.join(REPO_ROOT, "scripts", "dev-desktop-cli-guard.cjs"),
+  CLI_ENTRY,
+];
+
 describe("dev-desktop CLI argv construction", () => {
   it("`host install` runs from source with --release + --allow-self-invocation when no cached archive is used", () => {
     expect(devDesktop.buildHostInstallArgs({ release: "1.2.3" })).toEqual([
-      "run",
-      CLI_ENTRY,
+      ...DEV_CLI_ARGS,
       "host",
       "install",
       "--release",
@@ -29,8 +38,7 @@ describe("dev-desktop CLI argv construction", () => {
       "--allow-self-invocation",
     ]);
     expect(devDesktop.buildHostInstallArgs({})).toEqual([
-      "run",
-      CLI_ENTRY,
+      ...DEV_CLI_ARGS,
       "host",
       "install",
       "--allow-self-invocation",
@@ -39,8 +47,7 @@ describe("dev-desktop CLI argv construction", () => {
 
   it("`host install --from` installs a local archive, bypassing the network", () => {
     expect(devDesktop.buildHostInstallFromArgs("/tmp/example.tgz")).toEqual([
-      "run",
-      CLI_ENTRY,
+      ...DEV_CLI_ARGS,
       "host",
       "install",
       "--from",
@@ -49,13 +56,84 @@ describe("dev-desktop CLI argv construction", () => {
     ]);
   });
 
+  it.each([
+    ["staging", 0],
+    ["production", 1],
+  ])(
+    "checks the slot again when the CLI changes to %s before cleanup",
+    async (stamp, completed) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dev-slot-"));
+      onTestFinished(() => fs.rmSync(dir, { recursive: true, force: true }));
+      // Use the real label resolver but replace the CLI entry with a recorder.
+      const entry = path.join(dir, "index.ts");
+      const label = path.join(path.dirname(CLI_ENTRY), "service", "label.ts");
+      fs.mkdirSync(path.join(dir, "service"));
+      fs.writeFileSync(
+        path.join(dir, "service", "label.ts"),
+        `export {serviceLabelFor} from ${JSON.stringify(label)};`,
+      );
+      fs.writeFileSync(
+        entry,
+        'console.log("ran", process.argv.slice(2).join(" "));',
+      );
+      const deploy = (environment) =>
+        fs.writeFileSync(
+          path.join(dir, "config.ts"),
+          `export const config = {environment: ${JSON.stringify(environment)}};`,
+        );
+      const invoke = (args, env) => {
+        expect(args[DEV_CLI_ARGS.length - 1]).toBe(CLI_ENTRY);
+        return spawnSync(
+          "bun",
+          [
+            ...args.slice(0, DEV_CLI_ARGS.length - 1),
+            entry,
+            ...args.slice(DEV_CLI_ARGS.length),
+          ],
+          {
+            encoding: "utf8",
+            env: {
+              PATH: process.env.PATH,
+              HOME: dir,
+              USERPROFILE: dir,
+              ...env,
+            },
+          },
+        );
+      };
+      deploy("dev");
+      const slotEnv = { DEV_DESKTOP_SLOT: "target-slot" };
+      const started = invoke(devDesktop.buildHostInstallArgs({}), slotEnv);
+      expect(started.stdout, started.stderr).toContain("ran host install");
+      const calls = [];
+      const run = (args, env) => {
+        if (calls.length === completed) deploy(stamp);
+        const child = invoke(args, env);
+        calls.push(child);
+        return child.status;
+      };
+      expect(devDesktop.uninstallDevHost(slotEnv, run)).toContain("failed");
+      expect(calls).toHaveLength(completed + 1);
+      if (completed)
+        expect(calls[0].stdout).toContain("ran host service uninstall");
+      expect(calls[completed].stderr).toContain(
+        'Refusing to run the CLI outside dev slot "target-slot"',
+      );
+      expect(calls[completed].stdout).toBe("");
+      expect(calls[completed].status).toBe(1);
+    },
+  );
+
   it("stops the selected service before removing a starting or busy dev host", () => {
     const slotEnv = { DEV_DESKTOP_SLOT: "example-slot" };
     const run = vi.fn(() => 0);
     expect(devDesktop.uninstallDevHost(slotEnv, run)).toBeNull();
     expect(run.mock.calls).toEqual([
-      [["run", CLI_ENTRY, "host", "service", "uninstall"], slotEnv],
-      [["run", CLI_ENTRY, "host", "uninstall", "--all", "--force"], slotEnv],
+      [[...DEV_CLI_ARGS, "host", "service", "uninstall"], slotEnv],
+      [
+        [...DEV_CLI_ARGS, "host", "uninstall", "--all", "--require-stopped"],
+        slotEnv,
+      ],
     ]);
   });
 
@@ -130,6 +208,13 @@ describe("dev-desktop concurrent stack entries", () => {
       "DEV_DESKTOP_SLOT='example-slot' PORT='19123' bun run --cwd clients/desktop dev",
     );
     expect(hostEntry?.command).toContain("/tmp/traycer/example-slot/host.log");
+  });
+
+  it("reports a failed cleanup even if the child exited cleanly", async () => {
+    const teardown = devDesktop.createTeardown(() => {
+      throw new Error("cleanup refused");
+    });
+    await expect(teardown()).resolves.toBe(1);
   });
 
   it("makes concurrent shutdown triggers await the same teardown", async () => {
