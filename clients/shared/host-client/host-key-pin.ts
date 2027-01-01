@@ -109,6 +109,7 @@ interface InstalledPinning {
 }
 
 let installed: InstalledPinning | null = null;
+let ordered: RegistrationStore = memoryRegistrations;
 // By `identityKey`; each value is the signal that announced it.
 const heldPqKeys = new Map<
   string,
@@ -631,9 +632,18 @@ export function installHostKeyPinStore(pinning: InstalledPinning): void {
   installed = pinning;
 }
 
-/** Drops the installed store. Test seam. */
+/**
+ * Keeps a shell's registrations in its own store. For a shell that holds no
+ * released pins: one that installs a {@link HostKeyPinStore} supplies both.
+ */
+export function installRegistrationStore(store: RegistrationStore): void {
+  ordered = store;
+}
+
+/** Drops the installed stores. Test seam. */
 export function clearHostKeyPinStore(): void {
   installed = null;
+  ordered = memoryRegistrations;
   clearRegistrations();
   heldPqKeys.clear();
   conflictingPqKeys.clear();
@@ -646,9 +656,7 @@ export function clearHostKeyPinStore(): void {
 
 /** A shell that persists pins must also supply the ordered adapter. */
 export function directoryRegistrationStore(): RegistrationStore | undefined {
-  return installed === null
-    ? memoryRegistrations
-    : installed.store.registrations;
+  return installed === null ? ordered : installed.store.registrations;
 }
 
 /** Initial legacy reads can discover a minimum. Never start another read
