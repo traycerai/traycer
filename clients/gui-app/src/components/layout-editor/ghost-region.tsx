@@ -1,13 +1,10 @@
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import {
   useLayoutRegion,
   useRegionGhost,
 } from "@/components/layout-editor/use-layout-region";
-import { useRegionValues } from "@/lib/layout-overrides";
-import { depictRegion } from "@/components/layout-editor/region-depiction";
-import { useLiveUsageArrangement } from "@/components/layout-editor/inspector/use-layout-usage";
+import { ghostDepiction } from "@/components/late-parts";
 import type { RegionId } from "@/lib/layout/region-id";
-import { useLayoutStore } from "@/stores/layout/layout-store";
 
 /**
  * A hidden region materialised in place while the editor points at it (L-14),
@@ -48,14 +45,11 @@ export function GhostRegion(props: { readonly regionId: RegionId }): ReactNode {
 export function GhostRegionPicture(props: {
   readonly regionId: RegionId;
 }): ReactNode {
-  const { regionId } = props;
-  const ghost = useRegionGhost(regionId);
-  const values = useRegionValues(regionId);
-  // A depiction needs the whole arrangement; this component is part of the
-  // editor, which the override seam's own exemption list covers.
-  const arrangement = useLiveUsageArrangement(
-    useLayoutStore((state) => state.arrangement),
-  );
-  if (!ghost) return null;
-  return depictRegion(regionId, values, arrangement);
+  const ghost = useRegionGhost(props.regionId);
+  useEffect(() => {
+    // Nothing is lost without the picture: the editor's own list names the
+    // region too.
+    if (ghost) ghostDepiction.preload().catch(() => undefined);
+  }, [ghost]);
+  return ghost ? <ghostDepiction.WhenLoaded regionId={props.regionId} /> : null;
 }

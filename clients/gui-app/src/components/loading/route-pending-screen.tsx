@@ -39,6 +39,15 @@ export function DelayedRoutePendingScreen(): ReactNode {
   );
 }
 
+/** The same for a tile, whose place is not a flex box. */
+export function DelayedTilePendingScreen(): ReactNode {
+  return (
+    <div className="flex h-full min-h-0 w-full">
+      <DelayedRoutePendingScreen />
+    </div>
+  );
+}
+
 /** Mount only while a wait is visible. Finishing it never waits for the timer. */
 export function DelayedPending({ children }: { readonly children: ReactNode }) {
   const [visible, setVisible] = useState(false);

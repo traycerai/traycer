@@ -28,6 +28,14 @@ const files = new Set(
     .map((entry) => relative(root, join(entry.parentPath, entry.name))),
 );
 const read = (file) => readFileSync(join(root, file), "utf8");
+// Files name each other by lasting names; the page's map says which file each is.
+const importMap = new Map(
+  Object.entries(
+    JSON.parse(
+      /<script type="importmap"[^>]*>([^<]*)</.exec(read("index.html"))[1],
+    ).imports,
+  ).map(([name, file]) => [name.slice(1), file.slice(1)]),
+);
 const isScript = (file) => /\.m?js$/.test(file);
 
 const FIXED_IMPORT = /(?:\bimport|\bfrom)\s*["'](\.{1,2}\/[^"']+)["']/g;
@@ -38,6 +46,7 @@ const FETCHED_WITH = /["'`]\/?(app-assets\/[^"'`]+\.(?:m?js|css))["'`]/g;
 function named(file, pattern) {
   return [...read(file).matchAll(pattern)]
     .map((match) => normalize(join(dirname(file), match[1])))
+    .map((name) => importMap.get(name) ?? name)
     .filter((name) => files.has(name));
 }
 

@@ -24,7 +24,6 @@ import type { TileKindToRefMap } from "@/stores/epics/canvas/tile-kind-types";
 import { LinkTargetProvider } from "@/lib/links/link-target-provider";
 import { CanvasTileErrorBoundary } from "./tile-error-boundary";
 import { BrowserSessionsHostBoundary } from "./browser-sessions-provider";
-import { BrowserSessionTile } from "./browser-session-tile";
 import { ChatTile } from "./chat-tile";
 import { ObjectArtifactTile } from "./object-artifact-tile";
 import { ReviewTile } from "./review-tile";
@@ -36,8 +35,11 @@ import { WorkspaceFileTile } from "./workspace-file-tile";
 import { GitDiffTile } from "./git-diff-tile";
 import { SnapshotDiffTile } from "./snapshot-diff-tile";
 import { ManagedCommandOutputTile } from "./managed-command-output-tile";
-import { CommGraphTile } from "./comm-graph-tile";
-import { TaskDashboardTile } from "@/components/factory-dashboard/task-dashboard-dialog";
+import {
+  browserSessionTile,
+  commGraphTile,
+  taskDashboardTile,
+} from "@/components/late-parts";
 import { BotsDepthView } from "@/components/task-bots/bots-depth/bots-depth-view";
 import { DeletedArtifactsTile } from "./deleted-artifacts-tile";
 import { AgentConversationTile } from "@/components/agent-conversation/agent-conversation-tile";
@@ -129,7 +131,7 @@ const TILE_RENDERERS: TileRendererRegistry = {
     />
   ),
   "browser-session": ({ node, viewTabId, tileId, epicId, isActive }) => (
-    <BrowserSessionTile
+    <browserSessionTile.Component
       node={node}
       viewTabId={viewTabId}
       paneId={tileId}
@@ -163,14 +165,18 @@ const TILE_RENDERERS: TileRendererRegistry = {
   // The surrounding `TabHostProvider` carries the ref's inert placeholder host
   // and this body never reads it.
   "comm-graph": ({ node, viewTabId }) => (
-    <CommGraphTile node={node} viewTabId={viewTabId} />
+    <commGraphTile.Component node={node} viewTabId={viewTabId} />
   ),
   // Epic-scoped as the communication graph is: it reads the open task's chats.
   "bots-depth": ({ epicId, viewTabId }) => (
     <BotsDepthView epicId={epicId} viewTabId={viewTabId} />
   ),
   dashboard: ({ node, epicId, viewTabId }) => (
-    <TaskDashboardTile node={node} epicId={epicId} viewTabId={viewTabId} />
+    <taskDashboardTile.Component
+      node={node}
+      epicId={epicId}
+      viewTabId={viewTabId}
+    />
   ),
   "deleted-artifacts": ({ node }) => <DeletedArtifactsTile node={node} />,
   // Epic-scoped like the communication graph, whose log it reads: the

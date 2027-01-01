@@ -1,3 +1,15 @@
+import {
+  botSettingsDialog,
+  browserSessionTile,
+  commGraphTile,
+  eChartsChart,
+  ghostDepiction,
+  inspectorPanel,
+  landingBrowserTile,
+  taskDashboard,
+  taskDashboardTile,
+  usageOverview,
+} from "@/components/late-parts";
 import type { FirstPartyClientKind } from "@traycer/protocol/framework/index";
 import { getGuiClientIdentity } from "@/lib/host/client-identity";
 import { appLogger, describeLogErrorSummary } from "@/lib/logger";
@@ -79,6 +91,48 @@ const START_PAGE_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   },
 ];
 
+// What `components/late-parts.ts` keeps out of the start. A desktop app has the
+// files at hand, so each is drawn at once there.
+const LATE_PART_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
+  {
+    module: "@/components/layout-editor/inspector/inspector-panel",
+    load: () => inspectorPanel.preload(),
+  },
+  {
+    module: "@/components/layout-editor/ghost-depiction",
+    load: () => ghostDepiction.preload(),
+  },
+  {
+    module: "@/components/task-bots/bot-settings-dialog",
+    load: () => botSettingsDialog.preload(),
+  },
+  {
+    module: "@/components/factory-dashboard/task-dashboard-dialog",
+    load: () =>
+      Promise.all([taskDashboard.preload(), taskDashboardTile.preload()]),
+  },
+  {
+    module: "@/components/epic-canvas/panels/epic-usage-dialog",
+    load: () => usageOverview.preload(),
+  },
+  {
+    module: "@/components/usage-analytics/echarts-chart",
+    load: () => eChartsChart.preload(),
+  },
+  {
+    module: "@/components/epic-canvas/renderers/browser-session-tile",
+    load: () => browserSessionTile.preload(),
+  },
+  {
+    module: "@/components/home/terminal-panel/landing-browser-tile",
+    load: () => landingBrowserTile.preload(),
+  },
+  {
+    module: "@/components/epic-canvas/renderers/comm-graph-tile",
+    load: () => commGraphTile.preload(),
+  },
+];
+
 const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   ...START_PAGE_WARMERS,
   {
@@ -105,13 +159,18 @@ const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
     load: () =>
       import("@/components/sample-workspace/sample-workspace-surface"),
   },
+  ...LATE_PART_WARMERS,
 ];
 
-/** The warmed modules that are the task page, or import it. */
-const TASK_PAGE_MODULES: ReadonlySet<string> = new Set([
+/**
+ * The warmed modules that wait for the window to have drawn: the task page,
+ * what imports it, and the parts nobody has opened yet.
+ */
+const AFTER_WINDOW_MODULES: ReadonlySet<string> = new Set([
   "@/components/epic-tabs/epic-surface",
   "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
   "@/components/home/landing-draft-surface",
+  ...LATE_PART_WARMERS.map(({ module }) => module),
 ]);
 
 export function routeChunkWarmers(
@@ -141,10 +200,10 @@ export function warmRouteChunks(): void {
       warm(warmers);
       return;
     }
-    warm(warmers.filter(({ module }) => !TASK_PAGE_MODULES.has(module)));
+    warm(warmers.filter(({ module }) => !AFTER_WINDOW_MODULES.has(module)));
     warmTaskPage = () => {
       whenIdle(() => {
-        warm(warmers.filter(({ module }) => TASK_PAGE_MODULES.has(module)));
+        warm(warmers.filter(({ module }) => AFTER_WINDOW_MODULES.has(module)));
       });
     };
   });

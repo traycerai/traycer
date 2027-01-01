@@ -220,8 +220,8 @@ vi.mock("@/components/epic-canvas/pip/agent-browser-pip", async () => {
   };
 });
 
-vi.mock("@/components/task-bots/bot-settings-dialog", () => ({
-  BotSettingsDialogMount: (props: { readonly usageActive?: boolean }) => (
+vi.mock("@/components/task-bots/bot-settings-window", () => ({
+  BotSettingsWindow: (props: { readonly usageActive: boolean }) => (
     <output data-testid="usage-active">{String(props.usageActive)}</output>
   ),
 }));

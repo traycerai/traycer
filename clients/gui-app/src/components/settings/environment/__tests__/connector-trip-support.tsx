@@ -23,7 +23,8 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { afterEach, beforeEach, expect, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { botSettingsDialog } from "@/components/late-parts";
 import { create } from "zustand";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import {
@@ -47,7 +48,7 @@ import {
   type DiscordRequest,
   type Server,
 } from "@/components/task-bots/bot-channels/__tests__/bot-channels-test-fixtures";
-import { BotSettingsDialogMount } from "@/components/task-bots/bot-settings-dialog";
+import { BotSettingsWindow } from "@/components/task-bots/bot-settings-window";
 import {
   closeBotSettings,
   openBotOverSettings,
@@ -270,6 +271,8 @@ export const githubSide: {
   /** How GitHub's attempt ends; null while it waits. */
   ending: unknown;
 } = { accounts: null, ending: null };
+
+beforeAll(() => botSettingsDialog.preload());
 
 beforeEach(() => {
   githubSide.accounts = null;
@@ -546,10 +549,7 @@ export async function openBot(
             <BotOverSettings />
             <EpicSessionContext.Provider value={handle}>
               <EpicViewTabContext.Provider value={viewTab}>
-                <BotSettingsDialogMount
-                  epicId={EPIC}
-                  usageActive={open !== true}
-                />
+                <BotSettingsWindow epicId={EPIC} usageActive={open !== true} />
               </EpicViewTabContext.Provider>
             </EpicSessionContext.Provider>
           </TooltipProvider>

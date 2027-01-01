@@ -297,6 +297,18 @@ export function botWindowUp(
   return target === null || target.aside === true ? null : target;
 }
 
+/** Whether the surface of this task's tab is the one that draws the window. */
+export function drawsBotWindow(
+  target: BotSettingsTarget,
+  taskId: string,
+  viewTabId: string,
+): boolean {
+  return (
+    target.taskId === taskId &&
+    (target.holderId ?? target.usageTabId ?? viewTabId) === viewTabId
+  );
+}
+
 function heldByAnother(): boolean {
   return botWindowUp(useBotSettingsDialogStore.getState().target) !== null;
 }
