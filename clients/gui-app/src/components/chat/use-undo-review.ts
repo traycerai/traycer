@@ -21,11 +21,6 @@ interface Review {
   readonly changes: UndoChanges;
 }
 
-interface Pending {
-  cancelled: boolean;
-  pressed: boolean;
-}
-
 // A preview is advisory. Unavailable evidence must not strand an Undo.
 async function compare(
   read: PreviewUndo,
@@ -53,7 +48,7 @@ export function useUndoReview(
   );
   const [answer, setAnswer] = useState<Review | null>(null);
   const [checking, setChecking] = useState<Review | null>(null);
-  const pending = useRef<Pending | null>(null);
+  const pending = useRef<{ confirming: boolean } | null>(null);
   // Check the current gate, even when the role or turn changed mid-read.
   const latest = useRef(submit);
   useLayoutEffect(() => {
@@ -62,52 +57,50 @@ export function useUndoReview(
 
   useLayoutEffect(() => {
     if (!scope || !read) return;
-    const request: Pending = { cancelled: false, pressed: false };
+    const request = { confirming: false };
     pending.current = request;
     void compare(read, scope).then((changes) => {
-      if (request.cancelled) return;
-      // A row click or early Enter already asked to proceed. Only a
-      // warning the person has not seen needs another press.
-      if (changes.length === 0 && (direct || request.pressed)) {
-        setChecking(null);
-        latest.current();
-      } else {
-        request.pressed = false;
-        setChecking(null);
-        setAnswer({ read, scope, changes });
-      }
+      if (pending.current !== request) return;
+      if (direct && changes.length === 0) latest.current();
+      else setAnswer({ read, scope, changes });
     });
     return () => {
-      request.cancelled = true;
       pending.current = null;
     };
   }, [read, scope, direct]);
 
   const current =
     answer?.scope === scope && answer.read === read ? answer.changes : null;
+  // A newly opened question or a changed selection must not revive the
+  // previous list if cancelled before the next read finishes.
+  if (open && answer && current === null) setAnswer(null);
+
   function confirm(): void {
     if (!scope) return;
     if (!read) {
       submit();
       return;
     }
-    const request = pending.current;
-    if (!request || request.pressed) return;
-    request.pressed = true;
-    setChecking({ read, scope, changes: current ?? [] });
-    if (!current) return;
+    if (!pending.current || pending.current.confirming) return;
+    // An early Enter supersedes the opening read. That answer may already
+    // be in transit, even if the app hasn't displayed it yet.
+    const request = { confirming: true };
+    pending.current = request;
+    const displayed = current ?? [];
+    setChecking({ read, scope, changes: displayed });
     void compare(read, scope).then((changes) => {
-      if (request.cancelled) return;
-      request.pressed = false;
+      if (pending.current !== request) return;
+      request.confirming = false;
       setChecking(null);
-      const shown = new Set(current.map((change) => change.filePath));
+      const shown = new Set(displayed.map((change) => change.filePath));
       if (changes.some((change) => !shown.has(change.filePath))) {
         setAnswer({ read, scope, changes });
       } else latest.current();
     });
   }
   return {
-    changes: current ?? [],
+    // Radix keeps a closed dialog visible while it fades out.
+    changes: (open ? current : answer?.changes) ?? [],
     busy: checking?.scope === scope && checking.read === read,
     confirm,
   };

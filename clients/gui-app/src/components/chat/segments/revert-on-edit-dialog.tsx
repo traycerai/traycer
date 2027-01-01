@@ -1,5 +1,4 @@
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { UndoWarning } from "../undo-review";
+import { UndoConfirmLabel, UndoWarning } from "../undo-review";
 import { useUndoReview, type PreviewUndo } from "../use-undo-review";
 import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
@@ -107,11 +106,7 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
               ? ` ${queuedCount} queued ${queuedCount === 1 ? "message stays" : "messages stay"} queued and will send after the edited message when the queue next runs.`
               : null}
           </DialogDescription>
-          <UndoWarning
-            changes={review.changes}
-
-            markRows={false}
-          />
+          <UndoWarning changes={review.changes} markRows={false} />
 
           {artifactCount === null || artifactCount > 0 ? (
             <RevertArtifactsCheckbox
@@ -153,18 +148,15 @@ export function RevertOnEditDialog(props: RevertOnEditDialogProps): ReactNode {
                 review.confirm();
               });
             }}
-            className="relative"
             disabled={review.busy}
             data-testid="revert-on-edit-confirm"
           >
-            {review.busy ? (
-              <AgentSpinningDots
-                className="absolute left-px size-2"
-                testId="revert-confirm-spinner"
-                variant="ring"
-              />
-            ) : null}
-            Revert
+            <UndoConfirmLabel
+              busy={review.busy}
+              testId="revert-confirm-spinner"
+            >
+              Revert
+            </UndoConfirmLabel>
           </Button>
         </DialogFooter>
       </DialogContent>

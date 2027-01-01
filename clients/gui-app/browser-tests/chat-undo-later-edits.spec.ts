@@ -15,9 +15,10 @@ for (const count of [0, 1, 6]) {
           String(count || 1) +
           (count === 0 ? "" : "&previewUndo"),
       );
-      await expect(page.getByText("An earlier message")).toBeVisible();
+      const files = page.getByTestId("chat-dock-chip-filesChanged");
+      await files.waitFor();
       await page.evaluate(() => window.__unlabelledClosed?.stateKind("bot"));
-      await page.getByTestId("chat-dock-chip-filesChanged").click();
+      await files.click();
       await page.getByTestId("accumulated-undo-all").click();
       const dialog = page.getByTestId("undo-all-dialog");
       await expect(dialog).toBeVisible();
@@ -41,8 +42,33 @@ for (const count of [0, 1, 6]) {
         await page.setViewportSize({ width: 390, height: 760 });
         await expect(dialog.getByRole("listitem").last()).toBeInViewport();
         await expect(dialog.getByTestId("undo-all-confirm")).toBeInViewport();
+        // Radix keeps the question mounted during the exit animation.
+        // Measure layout height so the zoom animation doesn't affect it.
+        const closing = await dialog.evaluateHandle((node) => {
+          const snapshot = () => ({
+            title: node.querySelector("h2")?.textContent,
+            label: node.querySelector('[data-testid="undo-all-confirm"]')
+              ?.textContent,
+            height: node.clientHeight,
+          });
+          const before = snapshot();
+          const frames: (typeof before)[] = [];
+          function sample() {
+            if (!node.isConnected || !node.clientHeight) return;
+            if (node.getAttribute("data-state") === "closed")
+              frames.push(snapshot());
+            requestAnimationFrame(sample);
+          }
+          sample();
+          return { before, frames };
+        });
         await dialog.getByTestId("undo-all-cancel").click();
         await expect(dialog).toBeHidden();
+        const { before, frames } = await closing.jsonValue();
+        expect(before.title).toBe("Undo all changes?");
+        expect(before.label).toBe("Undo all");
+        for (const frame of frames) expect(frame).toEqual(before);
+        await closing.dispose();
         expect(
           await page.evaluate(() => window.__unlabelledClosed?.sent()),
         ).not.toContain("revertFileChanges");

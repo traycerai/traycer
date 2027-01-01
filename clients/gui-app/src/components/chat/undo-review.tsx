@@ -1,3 +1,4 @@
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useTileChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { chatNoun } from "@/lib/display-title";
 import type { UndoChanges } from "./use-undo-review";
@@ -50,5 +51,24 @@ export function UndoWarning(props: {
       )}
       <p className="text-destructive">These later changes will be lost.</p>
     </div>
+  );
+}
+
+// Center the label and dots together without changing the button's width.
+export function UndoConfirmLabel(props: {
+  readonly busy: boolean;
+  readonly testId: string;
+  readonly children: string;
+}) {
+  if (!props.busy) return <>{props.children}</>;
+  return (
+    <span className="relative inline-flex translate-x-1.5 items-center">
+      <AgentSpinningDots
+        className="absolute end-full me-1 min-w-2 max-w-2"
+        testId={props.testId}
+        variant={undefined}
+      />
+      {props.children}
+    </span>
   );
 }

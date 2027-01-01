@@ -1,4 +1,4 @@
-import { UndoWarning } from "./undo-review";
+import { UndoConfirmLabel, UndoWarning } from "./undo-review";
 import { useUndoReview, type UndoReview } from "./use-undo-review";
 import { ChevronDown, RotateCcw } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -96,11 +96,15 @@ interface DiffCounts {
 }
 
 function usePanelUndo(restore: ChatRestoreContextValue) {
-  const [selection, setSelection] = useState<string[] | null | undefined>(
-    undefined,
-  );
+  // Closing must not switch the title or button during the exit animation.
+  const [selection, setSelection] = useState<string[] | null>(null);
+  const [reviewOpen, setReviewOpen] = useState(false);
+  function beginReview(paths: readonly string[] | null) {
+    setSelection(paths ? [...paths] : null);
+    setReviewOpen(true);
+  }
   function undoFiles(paths: readonly string[]): void {
-    if (restore.previewUndo) setSelection([...paths]);
+    if (restore.previewUndo) beginReview(paths);
     else restore.revertFileChanges(null, paths, true);
   }
   const chatKind = useTileChatTitleKind();
@@ -110,28 +114,29 @@ function usePanelUndo(restore: ChatRestoreContextValue) {
   );
   const [revertArtifacts, setRevertArtifacts] = useState(true);
   function commitUndo() {
-    if (selection === undefined) return;
+    if (!reviewOpen) return;
     if (gate.enabled)
       restore.revertFileChanges(
         null,
         selection,
         selection === null ? revertArtifacts : true,
       );
-    setSelection(undefined);
+    setReviewOpen(false);
   }
   const review = useUndoReview(
-    selection !== undefined,
+    reviewOpen,
     restore.previewUndo,
     {
       checkpointId: null,
       fromMessageId: null,
-      filePaths: selection ?? null,
+      filePaths: selection,
       revertArtifacts: selection === null ? revertArtifacts : true,
     },
     commitUndo,
   );
   const rowPending =
-    Array.isArray(selection) &&
+    reviewOpen &&
+    selection !== null &&
     restore.previewUndo !== undefined &&
     review.changes.length === 0;
   const rowGate = rowPending
@@ -139,7 +144,8 @@ function usePanelUndo(restore: ChatRestoreContextValue) {
     : gate;
   return {
     selection,
-    setSelection,
+    beginReview,
+    setReviewOpen,
     revertArtifacts,
     setRevertArtifacts,
     review,
@@ -147,7 +153,7 @@ function usePanelUndo(restore: ChatRestoreContextValue) {
     gate,
     rowGate,
     checkingPaths: rowPending ? selection : null,
-    showDialog: selection !== undefined && !rowPending,
+    showDialog: reviewOpen && !rowPending,
   };
 }
 
@@ -170,7 +176,8 @@ export function ChatAccumulatedChangesPanel(
   const [open, setOpen] = useState(false);
   const {
     selection,
-    setSelection,
+    beginReview,
+    setReviewOpen,
     revertArtifacts,
     setRevertArtifacts,
     review,
@@ -284,7 +291,7 @@ export function ChatAccumulatedChangesPanel(
               event.stopPropagation();
               if (!gate.enabled || !hasUndoable) return;
               setRevertArtifacts(true);
-              setSelection(null);
+              beginReview(null);
             }}
           >
             {restore.restoreActionPending ? (
@@ -347,7 +354,7 @@ export function ChatAccumulatedChangesPanel(
       review={review}
       revertArtifacts={revertArtifacts}
       onRevertArtifactsChange={setRevertArtifacts}
-      onOpenChange={() => setSelection(undefined)}
+      onOpenChange={setReviewOpen}
       isPending={restore.restoreActionPending}
       // `null` while the set is a prefix: the opt-out defaults to CHECKED and
       // "Undo all" reverts every file the host holds, so a count taken from
@@ -504,11 +511,7 @@ function UndoAllDialog(props: UndoAllDialogProps) {
           ) : null}
         </div>
         <div className="-m-1 min-h-0 min-w-0 overflow-y-auto px-6 pt-1 pb-6">
-          <UndoWarning
-            changes={review.changes}
-
-            markRows={false}
-          />
+          <UndoWarning changes={review.changes} markRows={false} />
           {all ? (
             <RevertArtifactsCheckbox
               count={props.artifactCount}
@@ -535,19 +538,16 @@ function UndoAllDialog(props: UndoAllDialogProps) {
             type="button"
             variant="destructive"
             size="sm"
-            className="relative"
             disabled={props.isPending || review.busy}
             onClick={review.confirm}
             data-testid="undo-all-confirm"
           >
-            {props.isPending || review.busy ? (
-              <AgentSpinningDots
-                className="absolute left-px size-2"
-                testId="undo-confirm-spinner"
-                variant="ring"
-              />
-            ) : null}
-            {all ? "Undo all" : "Undo"}
+            <UndoConfirmLabel
+              busy={props.isPending || review.busy}
+              testId="undo-confirm-spinner"
+            >
+              {all ? "Undo all" : "Undo"}
+            </UndoConfirmLabel>
           </Button>
         </div>
       </DialogContent>

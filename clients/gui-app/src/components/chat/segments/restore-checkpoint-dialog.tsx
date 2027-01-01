@@ -1,4 +1,4 @@
-import { UndoWarning } from "../undo-review";
+import { UndoConfirmLabel, UndoWarning } from "../undo-review";
 import { useUndoReview } from "../use-undo-review";
 import { useEffect, useRef, useState } from "react";
 import { isNoOpCheckpointEntry } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
@@ -9,7 +9,6 @@ import type {
   TurnCheckpointManifestEntry,
 } from "@traycer/protocol/persistence/epic/checkpoint-manifests";
 import { FilePathTooltip } from "@/components/file-path-tooltip";
-import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -210,18 +209,15 @@ function RestoreCheckpointDialogContent(props: RestoreCheckpointDialogProps) {
             type="button"
             size="sm"
             disabled={review.busy || restoreConfirmDisabled(state, restore)}
-            className="relative"
             onClick={review.confirm}
             data-testid="restore-confirm"
           >
-            {state.pending || review.busy ? (
-              <AgentSpinningDots
-                className="absolute left-px size-2"
-                testId="restore-confirm-spinner"
-                variant="ring"
-              />
-            ) : null}
-            Restore
+            <UndoConfirmLabel
+              busy={state.pending || review.busy}
+              testId="restore-confirm-spinner"
+            >
+              Restore
+            </UndoConfirmLabel>
           </Button>
         </DialogFooter>
       </DialogContent>
