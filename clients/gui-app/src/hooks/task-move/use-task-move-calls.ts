@@ -103,6 +103,16 @@ function moveStaleTime(poll: boolean | "while-moving" | "each-minute"): number {
   return poll === "each-minute" ? TASK_MOVE_ASK_MS : 30_000;
 }
 
+async function readTaskMove(
+  auth: AuthService | null,
+  taskId: string | null,
+): Promise<TaskMoveRead> {
+  if (taskId === null) throw new Error(UNAVAILABLE);
+  const result = await sendTaskMove(auth, { op: "get", body: { taskId } });
+  if (result.kind === "move" || result.kind === "refused") return result;
+  throw new Error(UNAVAILABLE);
+}
+
 /**
  * The task's newest move. `poll` reads it every 2 seconds, for a surface that
  * shows the move while it is on screen; `"while-moving"` only while the move
@@ -134,15 +144,7 @@ export function useTaskMoveQuery(
         return poll === "each-minute" ? TASK_MOVE_ASK_MS : false;
       },
       refetchIntervalInBackground: false,
-      queryFn: async () => {
-        if (taskId === null) throw new Error(UNAVAILABLE);
-        const result = await sendTaskMove(session.auth, {
-          op: "get",
-          body: { taskId },
-        });
-        if (result.kind === "move" || result.kind === "refused") return result;
-        throw new Error(UNAVAILABLE);
-      },
+      queryFn: () => readTaskMove(session.auth, taskId),
     }),
   );
 }
@@ -316,21 +318,27 @@ async function sendRequest(
   return { kind: "refused", code: "MOVE_ENDED" };
 }
 
+function isReadForMove(read: TaskMoveRead, moveId: string): boolean {
+  return read.kind === "move" && read.move?.moveId === moveId;
+}
+
 // A poll can already show a later step. Keep that snapshot, but still
 // finish the action that belongs to this move (navigation or a decline).
 function writeDisposition(
   call: TaskMoveWriteCall,
+  answer: TaskMoveRead,
   held: TaskMove | null,
   previousId: unknown,
-): "apply" | "follow" | "ignore" {
+): "apply" | "follow" | "ignore" | "verify" {
   if (!held || call.op === "request") return "apply";
   if (held.moveId !== call.body.moveId) {
     if (
       call.op === "start" &&
-      held.moveId === previousId &&
       (held.state === "done" || held.state === "cancelled")
-    )
-      return "apply";
+    ) {
+      if (held.moveId === previousId) return "apply";
+      if (isReadForMove(answer, call.body.moveId)) return "verify";
+    }
     return "ignore";
   }
   if (held.state === "requested") return "apply";
@@ -351,6 +359,12 @@ function useTaskMoveWrite(
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const queryClient = useQueryClient();
   const { current } = session;
+  function refresh(taskId: string) {
+    if (!current()) return;
+    return queryClient.invalidateQueries({
+      queryKey: taskMoveQueryKeys.move(session.viewerId, taskId),
+    });
+  }
   function cachedMove(taskId: string): TaskMove | null {
     const cached = queryClient.getQueryData<TaskMoveRead>(
       taskMoveQueryKeys.move(session.viewerId, taskId),
@@ -376,31 +390,41 @@ function useTaskMoveWrite(
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
     },
-    onSuccess: (answer, call, previousId) => {
+    onSuccess: async (answer, call, previousId) => {
       if (!current()) return;
+      const { taskId } = call.body;
       const disposition = writeDisposition(
         call,
-        cachedMove(call.body.taskId),
+        answer,
+        cachedMove(taskId),
         previousId,
       );
-      if (disposition === "ignore") return;
-      if (answer.kind === "move" && disposition === "apply") {
-        queryClient.setQueryData(
-          taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
-          answer,
+      if (disposition === "ignore") return refresh(taskId);
+      const queryKey = taskMoveQueryKeys.move(session.viewerId, taskId);
+      if (disposition === "verify") {
+        // The poll saw another finished move while Start was pending. Only
+        // a fresh read can tell which came last. If it fails, the accepted
+        // start keeps polling until the server can confirm the move.
+        await queryClient.cancelQueries({ queryKey, exact: true });
+        if (!current()) return;
+        const latest = await readTaskMove(session.auth, taskId).catch(
+          () => answer,
         );
+        if (!current()) return;
+        queryClient.setQueryData(queryKey, latest);
+        if (isReadForMove(latest, call.body.moveId))
+          overMenu(() => onAnswer?.(answer, call));
+        return;
       }
+      if (answer.kind === "move" && disposition === "apply")
+        queryClient.setQueryData(queryKey, answer);
       overMenu(() => onAnswer?.(answer, call));
+      return refresh(taskId);
     },
     onError: (_error, call) => {
       if (!current()) return;
       overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
-    },
-    onSettled: (_answer, _error, call) => {
-      if (!current()) return;
-      return queryClient.invalidateQueries({
-        queryKey: taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
-      });
+      return refresh(call.body.taskId);
     },
   });
 }
