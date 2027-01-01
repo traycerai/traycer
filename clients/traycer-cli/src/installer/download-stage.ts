@@ -1268,13 +1268,15 @@ export async function resolveUpdatePlan(
     installedVersion: installedFloorVersion(installed),
     targetVersion,
   });
+  // Resolved for a version already staged too: an older CLI can have staged a
+  // host this computer's app cannot use, and the apply asks no registry.
+  const resolved = await resolvePlanAsset(client, opts, targetVersion);
   if (
     identity.stageFingerprint !== null &&
     identity.stagedVersion === targetVersion
   ) {
     return { kind: "already-staged", targetVersion, identity };
   }
-  const resolved = await resolvePlanAsset(client, opts, targetVersion);
   return {
     kind: "upgrade",
     targetVersion: resolved.entry.version,

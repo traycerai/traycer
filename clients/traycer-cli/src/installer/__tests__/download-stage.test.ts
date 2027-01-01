@@ -4200,6 +4200,58 @@ describe("downloadAndStageHost", () => {
       expect(plan).toMatchObject({ kind: "no-op", targetVersion: "2.0.0+bar" });
     });
 
+    it("install: refuses a staged target the registry now refuses for this computer", async () => {
+      await writeInstall("1.0.0", {});
+      await downloadAndStageHost({
+        environment: ENV,
+        versionRequest: "1.5.0",
+        automatic: false,
+        onProgress: noopProgress,
+        registryClient: fakeRegistryClient({
+          latest: "1.5.0",
+          versions: [{ version: "1.5.0", yanked: false }],
+          downloadGate: null,
+          onDownloadStart: null,
+        }),
+        onWillDownload: null,
+        beforeExtract: async () => {},
+        ownAttempt: null,
+      });
+      const before = snapshotTree(hostHomeFor(ENV));
+
+      await expect(
+        resolveUpdatePlan({
+          environment: ENV,
+          request: {
+            intent: "install",
+            versionRequest: null,
+            allowDowngrade: false,
+          },
+          onProgress: noopProgress,
+          registryClient: {
+            ...fakeRegistryClient({
+              latest: "1.5.0",
+              versions: [{ version: "1.5.0", yanked: false }],
+              downloadGate: null,
+              onDownloadStart: null,
+            }),
+            resolveAsset: () =>
+              Promise.reject(
+                new CliError({
+                  code: CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
+                  message: "fake registry: the app is too old",
+                  details: null,
+                  exitCode: 1,
+                }),
+              ),
+          },
+        }),
+      ).rejects.toMatchObject({
+        code: CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
+      });
+      expect(snapshotTree(hostHomeFor(ENV))).toEqual(before);
+    });
+
     it("install: already-staged when the target is already staged and promotable", async () => {
       const installed = await writeInstall("1.0.0", {});
       const stagedDir = stagedDirFor(ENV);
