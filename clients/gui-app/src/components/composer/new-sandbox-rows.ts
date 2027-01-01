@@ -49,8 +49,7 @@ import { useHostBinding } from "@/lib/host";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
-  chosenCreateAccount,
-  stagedCreateAccount,
+  nextCreateAccount,
   stagedCreateNeedsFreshKey,
   type StagedSandbox,
 } from "@/stores/composer/staged-sandbox-store";
@@ -140,18 +139,16 @@ function newRowShape(
 interface KeptNewCreate {
   readonly configuration: StageConfiguration;
   readonly shape: StageShape;
-  readonly account: AccountContext;
+  /** `null` leaves it to the default. */
+  readonly account: AccountContext | null;
 }
 
-/** `null` when the row's next create takes the terms of today. */
+/** `null` with no new sandbox staged. */
 export function keptNewCreate(
   stage: StagedSandbox | null,
 ): KeptNewCreate | null {
   if (stage === null || stage.target.kind !== "new") return null;
-  const account = stagedCreateNeedsFreshKey(stage)
-    ? chosenCreateAccount(stage.target)
-    : stagedCreateAccount(stage);
-  if (account === null) return null;
+  const account = nextCreateAccount(stage);
   const { configuration, shape } = stage.target;
   return {
     configuration,

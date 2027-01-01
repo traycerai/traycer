@@ -1147,6 +1147,30 @@ describe("a staged name at create", () => {
     expect(screen.queryByText("Paid by")).toBeNull();
   });
 
+  it("quotes the edited size and price on New while the payer follows the default", async () => {
+    chooseAcme();
+    mocks.catalogue = autoSizingCatalogue();
+    mount([LAPTOP]);
+    act(() => {
+      staging().composer.onPickNew("personal");
+    });
+    expect(editPersonal().textContent).toContain("Acme");
+    fireEvent.click(screen.getByRole("combobox", { name: "Size" }));
+    fireEvent.click(
+      await screen.findByRole("option", { name: /4 vCPU · 8 GB/ }),
+    );
+    apply();
+    const row = () => staging().composer.newRows[0];
+    expect(row().subLine).toContain(
+      "4 vCPU · 8 GB, grows to 16 vCPU · 64 GB · $0.26–$1.44 an hour while awake",
+    );
+    expect(row().payer).toBe("Paid by Acme");
+    act(() => {
+      useAccountContextStore.setState({ accountContext: { type: "PERSONAL" } });
+    });
+    expect(row().payer).toBe("Uses your credits");
+  });
+
   it("quotes a checked create's size, price and payer even after the defaults change", async () => {
     chooseAcme();
     mocks.defaults = { personal: TEAM_DEFAULTS };
