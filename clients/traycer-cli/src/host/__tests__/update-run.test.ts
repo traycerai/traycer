@@ -10142,7 +10142,10 @@ describe("What the host update could verify before the deadline", () => {
     },
   );
 
-  async function useRealEvidenceReader(version: string): Promise<void> {
+  async function useRealEvidenceReader(
+    version: string,
+    install: Partial<HostInstallRecord>,
+  ): Promise<void> {
     const actual = await vi.importActual<
       typeof import("../update-recovery-evidence")
     >("../update-recovery-evidence");
@@ -10160,6 +10163,7 @@ describe("What the host update could verify before the deadline", () => {
           executableSha256: createHash("sha256")
             .update("fixture")
             .digest("hex"),
+          ...install,
         });
         return actual.observeAttemptRecoveryEvidence(...args);
       },
@@ -10173,32 +10177,37 @@ describe("What the host update could verify before the deadline", () => {
   }
 
   it.each([
-    "1.0.0+private.build.123",
-    "1.0.0-rc.2",
-    "123456789012345.1234.1",
-    "private-build",
-  ])("keeps %s out of the failure and repeat key", async (hostVersion) => {
-    await useRealEvidenceReader(hostVersion);
-    mocks.claimShutdownRpc.mockResolvedValue({ ready: true, hostVersion });
-    const error = await runHostUpdate(
-      { ...runArgs({}), verifyBudgetMs: 0 },
-      {},
-    ).catch((e: unknown) => e);
-    if (!(error instanceof CliError)) throw error;
-    const { cliSentryRepeatKey } =
-      await import("../../runner/sentry-repeat-gate");
-    const expected =
-      "Host 2.0.0 is installed, but another version answered instead. Run 'traycer host status' to check again.";
-    expect(error.message).toBe(expected);
-    expect((await requireRecord()).error?.message).toBe(expected);
-    expect(JSON.stringify(error)).not.toContain(hostVersion);
-    expect(cliSentryRepeatKey(error.code, error, error.message)).not.toContain(
-      "private",
-    );
-  });
+    ["1.0.0+private.build.123", null, "another version answered instead"],
+    ["1.0.0-rc.2", null, "another version answered instead"],
+    ["123456789012345.1234.1", null, "another version answered instead"],
+    ["private-build", null, "we could not verify which version answered"],
+    ["2.0.0", "staging.123.abc", "we could not verify which version answered"],
+  ] as const)(
+    "reports only the verified identity for %s with runtime %s",
+    async (hostVersion, runtimeVersion, reason) => {
+      await useRealEvidenceReader(hostVersion, { runtimeVersion });
+      mocks.claimShutdownRpc.mockResolvedValue({ ready: true, hostVersion });
+      const error = await runHostUpdate(
+        { ...runArgs({}), verifyBudgetMs: 0 },
+        {},
+      ).catch((e: unknown) => e);
+      if (!(error instanceof CliError)) throw error;
+      const { cliSentryRepeatKey } =
+        await import("../../runner/sentry-repeat-gate");
+      const expected = `Host 2.0.0 is installed, but ${reason}. Run 'traycer host status' to check again.`;
+      expect(error.message).toBe(expected);
+      expect((await requireRecord()).error?.message).toBe(expected);
+      expect(JSON.stringify(error)).not.toContain(
+        runtimeVersion ?? hostVersion,
+      );
+      expect(
+        cliSentryRepeatKey(error.code, error, error.message),
+      ).not.toContain("private");
+    },
+  );
 
   it("reports an inconclusive identity recheck after two identical answers", async () => {
-    await useRealEvidenceReader("2.0.0");
+    await useRealEvidenceReader("2.0.0", {});
     mocks.claimShutdownRpc.mockImplementation(async () => {
       mocks.identityVerdict.mockResolvedValueOnce("indeterminate");
       return { ready: true, hostVersion: "2.0.0" };
@@ -10215,7 +10224,7 @@ describe("What the host update could verify before the deadline", () => {
   });
 
   it("does not attribute an older host's readiness to the installed version", async () => {
-    await useRealEvidenceReader("1.0.0");
+    await useRealEvidenceReader("1.0.0", {});
     mocks.claimShutdownRpc.mockResolvedValue({
       ready: false,
       hostVersion: "1.0.0",
@@ -10236,7 +10245,7 @@ describe("What the host update could verify before the deadline", () => {
   ])(
     "recognizes the typed %s refusal before reading any text",
     async (code, reason) => {
-      await useRealEvidenceReader("1.0.0");
+      await useRealEvidenceReader("1.0.0", {});
       const { hostFatalError } =
         await import("@traycer-clients/shared/host-transport/ws-rpc-client");
       mocks.claimShutdownRpc.mockRejectedValue(
@@ -10265,42 +10274,61 @@ describe("What the host update could verify before the deadline", () => {
     },
   );
 
-  it.each([0, 60_000])(
-    "keeps refusal text private and distinct from identity failures with budget %i",
-    async (verifyBudgetMs) => {
-      await useRealEvidenceReader("1.0.0");
+  it.each([
+    [0, "target", false, "host-refuses-authenticated-rpc"],
+    [60_000, "target", false, "host-refuses-authenticated-rpc"],
+    [60_000, "missing", false, "install-bytes-missing"],
+    [60_000, "missing", true, "install-bytes-missing"],
+    [60_000, "other", false, "installed-version-mismatch"],
+    [60_000, "other", true, "installed-version-mismatch"],
+  ] as const)(
+    "reports only the refusal evidence with budget %i, install %s and sign-in rejection %s",
+    async (verifyBudgetMs, state, rejected, diagnosis) => {
+      await useRealEvidenceReader(
+        "1.0.0",
+        state === "other" ? { version: "2.0.1" } : {},
+      );
+      if (state === "missing")
+        await rm(join(hostInstallDir(ENVIRONMENT), "host"));
       const { HostRpcError } =
         await import("@traycer/protocol/host-transport/remote/rpc-types");
-      mocks.claimShutdownRpc.mockRejectedValue(
-        new HostRpcError({
-          code: "FORBIDDEN",
-          message: "private",
-          requestId: "r",
-          method: "host.status",
-          fatalDetails: null,
-        }),
-      );
+      const { markRefusalAfterRejectedSignIn } =
+        await import("../../internal/sign-in-rejection");
+      const refusal = new HostRpcError({
+        code: "FORBIDDEN",
+        message: "private",
+        requestId: "r",
+        method: "host.status",
+        fatalDetails: null,
+      });
+      if (rejected) markRefusalAfterRejectedSignIn(refusal);
+      mocks.claimShutdownRpc.mockRejectedValue(refusal);
       const error = await runHostUpdate(
         { ...runArgs({}), verifyBudgetMs },
         {},
       ).catch((e: unknown) => e);
       expect(error).toMatchObject({
-        message: expect.stringContaining("a host refused the status check"),
-        verification: {
-          rpcStep: "refused",
-          diagnosis: "host-refuses-authenticated-rpc",
-        },
+        message: expect.stringMatching(
+          rejected
+            ? /Your sign-in was rejected/
+            : /[Aa] host refused the status check/,
+        ),
+        verification: { rpcStep: "refused", diagnosis },
         details: { refusal: "FORBIDDEN" },
       });
       expect(JSON.stringify(error)).not.toContain("private");
-      expect((await requireRecord()).error?.message).not.toContain("private");
+      const record = await requireRecord();
+      expect(error).toMatchObject({ message: record.error?.message });
+      expect(record.error?.message).not.toContain("private");
+      if (verifyBudgetMs > 0)
+        expect(record.error?.message).not.toContain("installed");
     },
   );
 
   it.each([1, 2])(
     "clears the timeout after %i missed calls when an older host answers",
     async (misses) => {
-      await useRealEvidenceReader("1.0.0");
+      await useRealEvidenceReader("1.0.0", {});
       const { HostTransportFailureError } =
         await import("@traycer/protocol/host-transport/remote/rpc-types");
       const now = Date.now();
@@ -10357,7 +10385,7 @@ describe("What the host update could verify before the deadline", () => {
     async (message, sent, rpcStep) => {
       const { HostTransportFailureError, markRequestNotSent } =
         await import("@traycer/protocol/host-transport/remote/rpc-types");
-      await useRealEvidenceReader("2.0.0");
+      await useRealEvidenceReader("2.0.0", {});
       const error = new HostTransportFailureError({
         code: "RPC_ERROR",
         message,
@@ -10524,7 +10552,7 @@ describe("What the host update could verify before the deadline", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
       message:
-        "Host 2.0.0 is installed, but a host refused the status check. Run 'traycer host doctor' to check your sign-in.",
+        "A host refused the status check. Run 'traycer host doctor' to check your sign-in.",
     });
   });
 
@@ -10544,7 +10572,7 @@ describe("What the host update could verify before the deadline", () => {
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.AUTH_REJECTED,
       message:
-        "Host 2.0.0 is installed, but your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.",
+        "Your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.",
     });
   });
 
@@ -10571,7 +10599,7 @@ describe("What the host update could verify before the deadline", () => {
     expect(mocks.observeAttemptRecoveryEvidence).toHaveBeenCalledTimes(2);
     expect(failure).toMatchObject({
       code: CLI_ERROR_CODES.HOST_UPDATE_HEALTH_CHECK_FAILED,
-      message: expect.stringContaining("a host refused the status check"),
+      message: expect.stringContaining("A host refused the status check"),
     });
     // NOT `verify-timeout`. Nothing timed out - the leg stopped early because
     // the host gave a definite answer - and a record saying otherwise sends

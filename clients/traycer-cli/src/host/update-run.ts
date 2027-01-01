@@ -4301,8 +4301,8 @@ async function verifyUnderClaim(
         diagnosis === "running-version-mismatch";
       const message = refused
         ? signInRejected
-          ? `Host ${target} is installed, but your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host.`
-          : `Host ${target} is installed, but a host refused the status check. Run 'traycer host doctor' to check your sign-in.`
+          ? "Your sign-in was rejected. Run 'traycer login' to sign in again, then 'traycer host status' to see the running host."
+          : "A host refused the status check. Run 'traycer host doctor' to check your sign-in."
         : restartRequired
           ? restartRequiredMessage(target)
           : postSwapError === null
@@ -4358,7 +4358,7 @@ function verificationMessage(
       : "another version";
   const reasons: Record<string, string> = {
     "running-version-mismatch": `${other} answered instead`,
-    "running-foreign": "another version answered instead",
+    "running-foreign": "we could not verify which version answered",
     "host-process-dead": "the host we checked has stopped",
     "pid-metadata-absent": "we could not find a running host in time",
     "host-rpc-unreachable": "we could not get its status in time",
