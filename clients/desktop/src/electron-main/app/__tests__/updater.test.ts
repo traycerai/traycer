@@ -4474,7 +4474,7 @@ describe("macOS native update preparation", () => {
     );
 
     expect(updater.getAppUpdateSnapshot().errorMessage).toBe(
-      "macOS couldn’t ask for permission to update Traycer. Ask an administrator to install the update.",
+      "macOS couldn't ask for permission to update Traycer. Ask an administrator to install the update.",
     );
   });
 
@@ -4537,9 +4537,7 @@ describe("macOS native update preparation", () => {
     await stageMacDownload(updater, autoUpdater);
     nativeAutoUpdater.emit(
       "error",
-      new Error(
-        "Impossible de terminer l’opération. (Erreur OSStatus -60006.)",
-      ),
+      new Error("Åtgärden kunde inte slutföras. (OSStatus-fel −60006.)"),
     );
     expect(updater.getAppUpdateSnapshot()).toMatchObject({
       status: "error",

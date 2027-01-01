@@ -220,7 +220,7 @@ const UPDATE_ERROR_SIGNATURE_MESSAGE =
 const UPDATE_ERROR_MAC_PASSWORD_MESSAGE =
   "This update needs administrator permission. Choose Traycer → Check for Updates and enter the administrator password if asked.";
 const UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE =
-  "macOS couldn’t ask for permission to update Traycer. Ask an administrator to install the update.";
+  "macOS couldn't ask for permission to update Traycer. Ask an administrator to install the update.";
 const UPDATE_ERROR_GENERIC_MESSAGE =
   "Traycer ran into a problem while updating. Please try again in a little while.";
 // Linux deb/rpm only: a live install attempt hit an escalation failure
@@ -2997,10 +2997,10 @@ function formatUserVisibleUpdateError(rawMessage: string): string {
   // Squirrel reports Authorization Services failures in the system language.
   // Match the signed OSStatus alone, including when followed by punctuation.
   if (process.platform === "darwin") {
-    if (/(?<!\w)-6000[56]\b/.test(message)) {
+    if (/(?<!\w)[-−]6000[56]\b/.test(message)) {
       return UPDATE_ERROR_MAC_PASSWORD_MESSAGE;
     }
-    if (/(?<!\w)-60007\b/.test(message)) {
+    if (/(?<!\w)[-−]60007\b/.test(message)) {
       return UPDATE_ERROR_MAC_NO_PROMPT_MESSAGE;
     }
   }
