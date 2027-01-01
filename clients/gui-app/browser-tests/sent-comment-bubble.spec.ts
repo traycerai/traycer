@@ -9,6 +9,7 @@ import {
   writeInChat,
   type ProbeWindow,
 } from "./support/attached-comment.ts";
+import { expectEditorSelection } from "./support/editor-selection.ts";
 import { boxOf, type Box } from "./support/fixtures.ts";
 import { PHONE, SIDEWAYS, boxOnScreen } from "./support/phone-artifact.ts";
 import { edgeApart } from "./support/selection-outline.ts";
@@ -66,6 +67,7 @@ async function writeAndGoBack(page: Page): Promise<void> {
   await page.keyboard.press("Home");
   for (let letter = 0; letter < "Half".length; letter += 1)
     await page.keyboard.press("ArrowRight");
+  await expectEditorSelection(chatInput(page), "Half", "");
 }
 
 /**

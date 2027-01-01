@@ -5,7 +5,7 @@ import {
   type Locator,
   type Page,
 } from "@playwright/test";
-import type { TiptapEditorHTMLElement } from "@tiptap/core";
+import { expectEditorSelection } from "./support/editor-selection.ts";
 import {
   boxOf,
   centreOf,
@@ -430,31 +430,6 @@ test("keys pressed while passing through a task land in the one the person ends 
   await expect(second.box).toHaveText("");
 });
 
-/**
- * Waits until the editor of the task's box itself has `selected`, behind the
- * text `before`. The browser moves the caret at the key and tells the editor
- * afterwards. No person leaves in between, a test does.
- */
-async function expectEditorSelection(
-  task: Task,
-  before: string,
-  selected: string,
-): Promise<void> {
-  await expect
-    .poll(() =>
-      task.box.evaluate((box: TiptapEditorHTMLElement) => {
-        const state = box.editor?.state;
-        if (state === undefined) return null;
-        const { from, to } = state.selection;
-        return {
-          before: state.doc.textBetween(0, from),
-          selected: state.doc.textBetween(from, to),
-        };
-      }),
-    )
-    .toEqual({ before, selected });
-}
-
 /** Leaves the task and comes back, `selected` + `rest` in its box and `selected` selected. */
 async function leaveWithSelection(
   selected: string,
@@ -469,7 +444,7 @@ async function leaveWithSelection(
   await page.keyboard.press("Home");
   for (let i = 0; i < selected.length; i += 1)
     await page.keyboard.press("Shift+ArrowRight");
-  await expectEditorSelection(first, "", selected);
+  await expectEditorSelection(first.box, "", selected);
   await show(second);
   await show(first);
 }
@@ -488,7 +463,7 @@ async function checkSelectionAndCaret(): Promise<void> {
   await expect(first.box).toHaveText("X two three");
 
   for (let i = 0; i < 4; i += 1) await page.keyboard.press("ArrowRight");
-  await expectEditorSelection(first, "X two", "");
+  await expectEditorSelection(first.box, "X two", "");
   await show(second);
   await show(first);
   await page.keyboard.type("Y");
@@ -500,7 +475,7 @@ test("undo in a task shown again takes back that task's last typing and no other
   // The editor makes one step of changes that touch and follow each other
   // closely. Away from the text before it, the X is a step of its own.
   await page.keyboard.press("Home");
-  await expectEditorSelection(first, "", "");
+  await expectEditorSelection(first.box, "", "");
   await page.keyboard.type("X");
   await expect(first.box).toHaveText("Xone two three");
   await show(second);
