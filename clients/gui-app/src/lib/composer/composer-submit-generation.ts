@@ -30,7 +30,7 @@ export interface ComposerSubmitGeneration {
 }
 
 export function captureComposerSubmitGeneration(
-  readRevision: () => number | string,
+  readRevision: () => number,
 ): ComposerSubmitGeneration {
   const capturedAtSubmit = readRevision();
   return { stillCurrent: () => readRevision() === capturedAtSubmit };

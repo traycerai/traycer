@@ -12,6 +12,7 @@ import {
 } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { PreviewChatRoleChangeResponse } from "@traycer/protocol/host/epic/chat-role-change";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
+import { __getOpenEpicRegistryForTests } from "@/lib/registries/epic-session-registry";
 import { queryKeys } from "@/lib/query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -549,3 +550,56 @@ describe("a worker row's menu", () => {
     },
   );
 });
+
+it.each([
+  { kind: "thread", id: "th1" },
+  { kind: "worker", id: "w1" },
+])(
+  "cancels a $kind rename when the session goes away",
+  async ({ kind, id }) => {
+    botsListState.starters = { th1: OWNER };
+    const { view, panelTree } = mountBotsList(SEED);
+    setShowWorkers(kind === "worker");
+    const session = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (session === null) throw new Error("Expected an open task");
+    const user = userEvent.setup();
+    const key = `task-panel-${kind}-rename-input-${id}`;
+    const startRename = async () => {
+      await openMenu("more", id);
+      await user.click(entry("Rename"));
+      return screen.findByTestId(key);
+    };
+    const input = await startRename();
+    await user.clear(input);
+    await user.type(input, "Unfinished");
+
+    view.rerender(panelTree("without-session"));
+    expect(screen.queryByTestId(key)).toBeNull();
+    act(() => {
+      session.store.setState(({ chats }) => ({
+        chats: {
+          ...chats,
+          byId: {
+            ...chats.byId,
+            [id]: { ...chats.byId[id], title: "Changed elsewhere" },
+          },
+        },
+      }));
+    });
+    view.rerender(panelTree("visible"));
+    expect(screen.getByText("Changed elsewhere")).toBeTruthy();
+    expect(sends.rename).not.toHaveBeenCalled();
+
+    const fresh = await startRename();
+    expect(fresh.getAttribute("value")).toBe("Changed elsewhere");
+    await user.clear(fresh);
+    await user.type(fresh, "Saved{Enter}");
+    await waitFor(() => expect(sends.rename).toHaveBeenCalledTimes(1));
+    expect(sends.rename).toHaveBeenCalledWith({
+      epicId: EPIC_ID,
+      chatId: id,
+      hostId: HOST,
+      title: "Saved",
+    });
+  },
+);

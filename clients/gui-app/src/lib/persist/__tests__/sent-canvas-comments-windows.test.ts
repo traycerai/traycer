@@ -1,18 +1,16 @@
 import type { Message } from "@traycer/protocol/persistence/epic/schemas";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import {
   MESSAGE_CONTENT,
   PICKED_SETTINGS,
 } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
-import type { DesktopStateTestMain } from "./desktop-state-test-bridge";
 import { canvasNote } from "./filled-after-send.fixture";
 import {
   base,
   composerDoc,
   holdComposerProjections,
   identity,
-  savedComposerState,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -33,7 +31,6 @@ import {
   openWindow,
   refuse,
   reload,
-  restartApp,
   sendBox,
   sendWithComment,
   start,
@@ -179,8 +176,6 @@ it("shows another window's new draft without the comment this one sent", async (
   await main.flush();
 
   expect(box(renderer)).toEqual(holding(SECOND));
-  const again = await reload(main, ledger, renderer, "w1");
-  expect(box(again)).toEqual(holding(SECOND));
 });
 
 it("keeps a returned comment in its window when another window types on the text first", async () => {
@@ -207,7 +202,7 @@ it("loses nothing when the person types before their window sees the message com
   held.hold();
   await refuse(main, renderer, messageId);
   expect(held.count()).toBeGreaterThan(0);
-  expect(box(renderer)).toEqual(EMPTY_BOX);
+  expect(box(renderer)).toEqual(holding(EMPTY_BOX.content, "one"));
 
   type(renderer, "second message");
   held.release();
@@ -218,42 +213,6 @@ it("loses nothing when the person types before their window sees the message com
   const again = await reload(main, ledger, renderer, "w1");
   expect(box(again)).toEqual(both);
 });
-
-it("returns a comment this window saved beside a take that holds none, as an older version wrote them", async () => {
-  const { main, ledger, renderer } = await start();
-  const take = vi.spyOn(main.service, "prepareChatDraftTake");
-  harness.cleanup.push(() => take.mockRestore());
-  type(renderer, "second message");
-  await main.flush();
-  const messageId = await sendBox(main, renderer);
-  expect(take).toHaveBeenCalled();
-  expect(JSON.stringify(take.mock.calls)).not.toContain("canvasWindowId");
-  // Saved by the window alone, which is where that version kept it.
-  attach(renderer, "one");
-  await main.flush();
-  const restarted = await restartApp(main, ledger);
-  const reader = await openBeforeSnapshot(
-    restarted.main,
-    restarted.ledger,
-    "w1",
-  );
-
-  await neverArrives(restarted.main, restarted.ledger, reader, messageId);
-
-  expect(box(reader)).toEqual(holding(SECOND, "one"));
-});
-
-/** The returned comments main still holds for w1 to take. */
-async function waitingForFirstWindow(
-  main: DesktopStateTestMain,
-): Promise<string[]> {
-  const state = await savedComposerState(main);
-  const returned: unknown = Reflect.get(state, "returnedCanvasByWindow");
-  if (typeof returned !== "object" || returned === null) return [];
-  const waiting: unknown = Reflect.get(returned, "w1");
-  if (typeof waiting !== "object" || waiting === null) return [];
-  return Object.values(waiting).map(String);
-}
 
 /** w1 sends with comment "one" and closes; w2 is left to settle the message. */
 async function closeSenderAndReturnThroughAnother() {
@@ -270,15 +229,11 @@ it("keeps a returned comment for its closed window until that window opens", asy
   const { main, ledger, other } = await closeSenderAndReturnThroughAnother();
   type(other, "second message");
   await main.flush();
-  expect(await waitingForFirstWindow(main)).toEqual([
-    expect.stringContaining('"annotationId":"one"'),
-  ]);
 
   const back = await openWindow(main, ledger, "w1");
   await main.flush();
 
   expect(box(back)).toEqual(holding(SECOND, "one"));
-  expect(await waitingForFirstWindow(main)).toEqual([]);
   const again = await reload(main, ledger, back, "w1");
   expect(box(again)).toEqual(holding(SECOND, "one"));
 });
@@ -342,8 +297,8 @@ it("keeps both comments when two messages come back to a closed window", async (
   const back = await openWindow(main, ledger, "w1");
   await main.flush();
 
-  expect(box(back)).toEqual(holding(SECOND, "two"));
+  expect(box(back)).toEqual(holding(SECOND, "one", "two"));
   expect(await keptCopy(back, firstId, actionId)).toEqual([
-    { where: "lastCopyPrompts", content: FIRST, comments: ["one"] },
+    { where: "lastCopyPrompts", content: FIRST, comments: [] },
   ]);
 });

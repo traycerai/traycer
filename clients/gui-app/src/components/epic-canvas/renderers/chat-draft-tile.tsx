@@ -3397,7 +3397,7 @@ function DraftAttachments({
         remove: removeCaptures,
         imageFetcher: fetcher,
         sessionObjectUrl,
-        opensIn: { epicId: draft.epicId, onOpen: null },
+        opensIn: { epicId: draft.epicId, covers: [] },
       }}
     />
   );

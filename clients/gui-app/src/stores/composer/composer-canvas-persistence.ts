@@ -74,7 +74,8 @@ export function nativeWindowId(): string | null {
 /**
  * This window's canvas annotations as the desktop's composer record keeps
  * them, under `canvasByWindow` by window id: only this window's, so a write
- * of them never names another window's.
+ * of them never names another window's. `sent` are those on their way with a
+ * message, which stay saved beside the ones in `drafts`.
  */
 export function windowCanvasAnnotationsProjection(
   drafts: Partial<
@@ -85,11 +86,14 @@ export function windowCanvasAnnotationsProjection(
   >,
   windowId: string,
   owner: string,
+  sent: CanvasAnnotationsByDraft,
 ): Record<string, Record<string, string>> {
   const entries = new Map<string, string>();
-  for (const [key, draft] of Object.entries(drafts)) {
-    const records =
-      draft === undefined ? [] : canvasAnnotations(draft.browserAnnotations);
+  for (const key of new Set([...Object.keys(drafts), ...Object.keys(sent)])) {
+    const records = mergeBrowserAnnotationRecords(
+      sent[key] ?? [],
+      canvasAnnotations(drafts[key]?.browserAnnotations ?? []),
+    );
     if (records.length > 0) {
       entries.set(stampDraftKey(owner, key), JSON.stringify(records));
     }
@@ -109,35 +113,16 @@ export function windowCanvasAnnotationsOf(
   );
 }
 
-/** The canvas annotations of a message that didn't arrive, for its box. */
-export interface ReturnedCanvasAnnotations {
-  readonly returnId: string;
-  readonly key: string;
-  readonly records: ReadonlyArray<CanvasAnnotationRecord>;
-}
-
-/** What the main process keeps for one window to take back into its boxes. */
-export function returnedCanvasAnnotationsOf(
-  returnedCanvasByWindow: unknown,
-  windowId: string,
-  owner: string,
-): ReadonlyArray<ReturnedCanvasAnnotations> {
-  if (!isRecord(returnedCanvasByWindow)) return [];
-  return Object.entries(
-    deserializedEntries(returnedCanvasByWindow[windowId]),
-  ).flatMap(([returnId, entry]) => {
-    if (!isRecord(entry) || typeof entry.key !== "string") return [];
-    const stamp = parseStampedDraftKey(entry.key);
-    return stamp?.owner === owner
-      ? [{ returnId, key: stamp.key, records: returnedRecords(entry) }]
-      : [];
-  });
-}
-
-function returnedRecords(
-  entry: Record<string, unknown>,
-): ReadonlyArray<CanvasAnnotationRecord> {
-  return canvasAnnotations(parseBrowserAnnotationRecords(entry.comments));
+export function pickedCanvas(
+  annotations: CanvasAnnotationsByDraft,
+  pick: (annotationId: string, key: string) => boolean,
+): CanvasAnnotationsByDraft {
+  return Object.fromEntries(
+    Object.entries(annotations).map(([key, records]) => [
+      key,
+      records?.filter(({ annotationId }) => pick(annotationId, key)),
+    ]),
+  );
 }
 
 /**
@@ -148,20 +133,15 @@ export function desktopCanvasAnnotationImageHashes(
   record: unknown,
 ): ReadonlyArray<string> {
   const state = isRecord(record) ? record.state : null;
-  if (!isRecord(state)) return [];
-  const { canvasByWindow, returnedCanvasByWindow } = state;
-  const entriesOf = (byWindow: unknown) =>
-    isRecord(byWindow) ? Object.values(byWindow).map(deserializedEntries) : [];
-  return collectAnnotationImageHashes([
-    ...entriesOf(canvasByWindow).flatMap((annotations) =>
-      Object.values(canvasAnnotationsOf(annotations)).flatMap(
-        (records) => records ?? [],
-      ),
+  const canvasByWindow = isRecord(state) ? state.canvasByWindow : null;
+  if (!isRecord(canvasByWindow)) return [];
+  return collectAnnotationImageHashes(
+    Object.values(canvasByWindow).flatMap((annotations) =>
+      Object.values(
+        canvasAnnotationsOf(deserializedEntries(annotations)),
+      ).flatMap((records) => records ?? []),
     ),
-    ...entriesOf(returnedCanvasByWindow).flatMap((returns) =>
-      Object.values(returns).filter(isRecord).flatMap(returnedRecords),
-    ),
-  ]);
+  );
 }
 
 function windowStorage(): {

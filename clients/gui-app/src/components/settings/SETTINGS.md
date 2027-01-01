@@ -1392,7 +1392,17 @@ running computers, items, MCP servers, plans, secrets and member dialogs;
 host-owned status, local values and retrospective evidence retain their target host.
 The Connectors page (`environment-mcp-servers.tsx`, id `mcp-servers`) is one
 list in two parts (`environment-connector-list.tsx`), with search and **Add
-custom** beside its title. **Your connectors** holds a row for everything
+custom** beside its title. **More** at the right opens **Funny messages
+when a bot can’t answer**. The switch applies to every bot in the selected
+Personal or team environment. It defaults to on and saves immediately to the
+`bot_messages` item with key `messages`. **More** appears after the first
+successful read and stays hidden on Local and on services without this kind.
+People with read-only access can inspect the setting and its example. Hover
+over, focus or tap the information mark to read the example. Escape closes
+the example first, then the menu. Settings search finds Connectors for
+“funny”, “jokes” and “bot messages”.
+
+**Your connectors** holds a row for everything
 connected, being connected, or added by hand. **Add a connector** holds a tile
 for every other service, filtered by category. A switch that stays in sight
 shows one part at a time, with each part's whole count. Where only one part
@@ -6090,12 +6100,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     rather than a hover-only icon, so a resting row never shows a destructive
     affordance. Confirmation copy escalates with what the row actually risks -
     discard-N-uncommitted-changes, unpushed/local-only commits, the
-    unknown-risk copy above, forced cleanup for orphaned rows, or a plain
-    confirmation for a proven-green row (`deleteDialogCopy` /
-    `singleWorktreeDeleteDialogCopy`). On confirm the row is re-checked
-    against current state; if it became ineligible in the interim the delete
-    is skipped and the user is told why instead of proceeding on stale
-    information.
+    unknown-risk copy above, a repository that can't be found
+    (`repositoryNotFound`), or a plain confirmation for a proven-green row
+    (`deleteDialogCopy` / `singleWorktreeDeleteDialogCopy`). On confirm the
+    row is re-checked against current state; if it became ineligible in the
+    interim the delete is skipped and the user is told why instead of
+    proceeding on stale information.
   - **Selection and bulk delete** use always-keyboard-reachable checkboxes
     plus a tri-state toolbar select-all toggle (`WorktreeSelectAllToggle`,
     scoped to currently-visible selectable rows) instead of a permanent
@@ -6108,8 +6118,10 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     `summarizeBulkWorktreeDelete`) aggregates the selected rows by class
     (never one warning per row), names concrete dirty-loss counts, adds a
     neutral unverified-branch-status caveat and a separate unknown-risk
-    caveat for rows whose enrichment failed, and lists what was excluded from
-    the selection (in-use, still-checking, or otherwise not selected).
+    caveat for rows whose enrichment failed, names rows whose repository can't
+    be found (the window then shows every path in full), and lists what was
+    excluded from the selection (in-use, still-checking, or otherwise not
+    selected).
     Confirm re-checks every selected row and skips/names any that became
     ineligible; in-use rows can never be selected or deleted, and explain why
     inline.

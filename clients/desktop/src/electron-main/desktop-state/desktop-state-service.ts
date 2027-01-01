@@ -15,7 +15,6 @@ import {
   behindComposerSave,
   draftRestoreVerdict,
   moveDraftPayload,
-  parseSubmittedDraft,
   prepareDraftTake,
   type DraftRestoreConflict,
   type DraftTakeSlot,
@@ -4784,10 +4783,8 @@ export class DesktopStateService {
 
   restoreChatDraftTake(take: DraftTake, newAddress: boolean): boolean {
     if (!this.canRestoreChatDraftTake(take, newAddress)) return false;
-    const submitted = parseSubmittedDraft(take.submitted);
+    const submitted = parseMirroredDraftRow(take.submitted);
     if (submitted === null) return false;
-    if (submitted.canvas !== null)
-      this.returnCanvasComments(take, submitted.canvas);
     const stamped = this.draftTakeSlot(take.address);
     const unstamped =
       stamped === null ? this.unstampedPreClaimSlot(take.address) : null;
@@ -4803,8 +4800,8 @@ export class DesktopStateService {
         draftId,
         row:
           picked === null || editId === null
-            ? moveDraftPayload(submitted.row, draftId, take.address.kind)
-            : returnBesidePick(submitted.row, { ...picked, draftId }, editId),
+            ? moveDraftPayload(submitted, draftId, take.address.kind)
+            : returnBesidePick(submitted, { ...picked, draftId }, editId),
         editId,
         leased: true,
         used: true,
@@ -4812,52 +4809,6 @@ export class DesktopStateService {
       unstamped === null ? null : unstamped.draftId,
     );
     return true;
-  }
-
-  /**
-   * Keeps a returned message's canvas comments for the window that sent it.
-   * It may be closed, and another window may edit or send the text first, so
-   * only that window removes them, once it has them in its own entry. The
-   * write of the text, which follows, publishes both.
-   */
-  private returnCanvasComments(
-    take: DraftTake,
-    canvas: {
-      readonly windowId: string;
-      readonly comments: readonly unknown[];
-    },
-  ): void {
-    const { windowId, comments } = canvas;
-    this.runTurn(() => {
-      // A Clear may have run while this waited for its turn.
-      if (take.clearGeneration < this.ledger.cutoffs.clearCutoff)
-        return Promise.resolve();
-      const unit = this.loadedRecord({
-        key: draftTakeRecordKey(take.address),
-        accountId: null,
-      });
-      const value = unit.current.value;
-      const state = asRecordValue(value?.state ?? null);
-      const windows = asRecordValue(state?.returnedCanvasByWindow ?? null);
-      this.applyOrdinary(unit, {
-        version: CURRENT_PERSIST_VERSION,
-        ...value,
-        state: {
-          ...state,
-          returnedCanvasByWindow: {
-            ...windows,
-            [windowId]: {
-              ...asRecordValue(windows?.[windowId] ?? null),
-              [take.freshId]: JSON.stringify({
-                key: take.address.key,
-                comments,
-              }),
-            },
-          },
-        },
-      });
-      return Promise.resolve();
-    });
   }
 
   /** The draft a take went back to, or would go back to now. */

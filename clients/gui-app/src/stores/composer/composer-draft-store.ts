@@ -70,6 +70,12 @@ import {
   type DesktopDraftDelivery,
   type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  forgetSentCanvas,
+  onSentCanvasEnd,
+  sentCanvas,
+} from "@/lib/persist/sent-canvas";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
   draftsServedByMainProcess,
@@ -142,13 +148,13 @@ import {
 import {
   type CanvasAnnotationsByDraft,
   canvasDraftKey,
+  pickedCanvas,
   desktopCanvasAnnotationImageHashes,
   nativeWindowId,
   persistWindowCanvasAnnotations,
   readWindowCanvasRecords,
   prepareCanvasPromotion,
   persistedCanvasAnnotationImageHashes,
-  returnedCanvasAnnotationsOf,
   windowCanvasAnnotationsOf,
   windowCanvasAnnotationsProjection,
 } from "./composer-canvas-persistence";
@@ -592,6 +598,35 @@ function savedWindowAnnotations(
   );
 }
 
+/** What of `saved` belongs in the boxes: nothing that left one with a message. */
+function boxedAnnotations(
+  saved: CanvasAnnotationsByDraft,
+  drafts: Partial<Record<string, DraftState>>,
+): CanvasAnnotationsByDraft {
+  if (sentCanvas.size === 0) return saved;
+  return pickedCanvas(
+    saved,
+    (id, key) =>
+      !sentCanvas.has(id) ||
+      drafts[key]?.browserAnnotations.some(
+        ({ annotationId }) => annotationId === id,
+      ) === true,
+  );
+}
+
+/** This window's saved annotations that `ids` has, its own writes included. */
+function savedAnnotationsOf(
+  owner: string,
+  ids: ReadonlySet<string> | ReadonlyMap<string, string>,
+): CanvasAnnotationsByDraft {
+  if (ids.size === 0) return {};
+  const record: unknown = preferenceStorage.getRecord(COMPOSER_DRAFTS_KEY);
+  return pickedCanvas(
+    savedWindowAnnotations(isRecord(record) ? record.state : null, owner),
+    (id) => ids.has(id),
+  );
+}
+
 /**
  * The saved draft rows, each read back from its own string on the desktop,
  * except the rows in `held`, which the read keeps as this window holds them.
@@ -790,53 +825,6 @@ function mergeWindowAnnotationsIntoDrafts(
       browserAnnotations: [...draft.browserAnnotations, ...annotations],
     };
   }
-}
-
-/**
- * Puts the canvas comments of this window's messages that didn't arrive back
- * into their boxes. They go into this window's own entry and out of the main
- * process's keeping in one edit.
- */
-function takeReturnedCanvasComments(
-  drafts: Partial<Record<string, DraftState>>,
-  persistedState: unknown,
-  owner: string,
-): void {
-  if (
-    draftHome.kind !== "desktop" ||
-    draftHome.windowId === null ||
-    !isRecord(persistedState)
-  )
-    return;
-  const { windowId } = draftHome;
-  const returns = returnedCanvasAnnotationsOf(
-    persistedState.returnedCanvasByWindow,
-    windowId,
-    owner,
-  );
-  const filled: Partial<Record<string, DraftState>> = {};
-  for (const { key, records } of returns) {
-    const draft = drafts[key] ?? EMPTY_COMPOSER_DRAFT;
-    filled[key] = drafts[key] = {
-      ...draft,
-      browserAnnotations: mergeBrowserAnnotationRecords(
-        records,
-        draft.browserAnnotations,
-      ),
-    };
-  }
-  const entries = windowCanvasAnnotationsProjection(filled, windowId, owner);
-  sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
-    ...Object.entries(entries[windowId]).map(([stamped, value]) => ({
-      kind: "set" as const,
-      path: ["canvasByWindow", windowId, stamped],
-      value,
-    })),
-    ...returns.map(({ returnId }) => ({
-      kind: "delete" as const,
-      path: ["returnedCanvasByWindow", windowId, returnId],
-    })),
-  ]);
 }
 
 function submittedReceipts(
@@ -1174,6 +1162,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       removeBrowserAnnotation: (address, annotationId) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
+        forgetSentCanvas(annotationId);
         set((state) => {
           const current = ensureDraft(state.drafts, key);
           const next = current.browserAnnotations.filter(
@@ -1423,6 +1412,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             state.drafts,
             draftHome.windowId,
             owner,
+            savedAnnotationsOf(owner, sentCanvas),
           );
         }
         return {
@@ -1458,7 +1448,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         if (phoneStorage?.keepUnsaved()) return currentState;
         maybeClaimDesktopComposerDrafts(persistedState, owner);
         const scopedState = scopePersistedComposerState(persistedState, owner);
-        const windowAnnotations = savedWindowAnnotations(persistedState, owner);
+        const windowAnnotations = boxedAnnotations(
+          savedWindowAnnotations(persistedState, owner),
+          currentState.drafts,
+        );
         if (
           !hasDraftMap(scopedState) &&
           Object.keys(windowAnnotations).length === 0
@@ -1492,7 +1485,6 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
           drafts,
           rowsPreservedOverStaleOwnProjection(drafts, currentState.drafts),
         );
-        takeReturnedCanvasComments(drafts, persistedState, owner);
         keepDesktopPendingImagesAcrossDeletedSlots(drafts, currentState.drafts);
         keepPendingPastes(drafts, currentState.drafts, scopedState);
         const { pendingSubmittedDraftDeletes, movedFences } =
@@ -1640,37 +1632,13 @@ function sameFences(
   );
 }
 
-function holdsCanvasComments(draft: DraftState): boolean {
-  return draft.browserAnnotations.some(
-    ({ source }) => source.kind !== "browser",
-  );
-}
-
-/**
- * The row main holds while its message is on its way. This window's canvas
- * comments are in it: main gives them back to this window if the message
- * fails, and drops them with the row once it arrived.
- */
-function submittedDraftRow(draft: DraftState) {
-  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
-  return draftHome.kind === "desktop" &&
-    draftHome.windowId !== null &&
-    holdsCanvasComments(draft)
-    ? {
-        ...row,
-        browserAnnotations: draft.browserAnnotations,
-        canvasWindowId: draftHome.windowId,
-      }
-    : row;
-}
-
 export function composerDraftTakeSourceForContent(
   address: ChatDraftAddress,
   submittedContent: JsonContent | undefined,
   displayedDraftId: string | null | undefined,
 ) {
   const draft = readComposerDraftSnapshot(address);
-  const row = submittedDraftRow(draft);
+  const { returnedDraftDeliveries: _debts, ...row } = persistedDraftRow(draft);
   const staleDisplayedId =
     displayedDraftId !== undefined &&
     displayedDraftId !== null &&
@@ -2227,6 +2195,7 @@ export function persistClaimedCanvas(
     { [key]: extras },
     windowId,
     claim.accountId,
+    savedAnnotationsOf(claim.accountId, sentCanvas),
   )[windowId];
   if (Object.hasOwn(cards, stamped)) {
     sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
@@ -2312,6 +2281,35 @@ function projectDraftRow(key: string, row: DraftState | undefined): void {
     });
   });
 }
+
+onSentCanvasEnd((ids, arrived) => {
+  // A write keeps what is in a box or on its way, so it drops these.
+  if (arrived) return useComposerDraftStore.setState((state) => state);
+  const owner = currentDraftOwner();
+  if (owner === null) return;
+  // Still saved, so putting them back in their boxes writes nothing.
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const drafts = { ...state.drafts };
+      for (const [key, records = []] of Object.entries(
+        savedAnnotationsOf(owner, ids),
+      )) {
+        const current = ensureDraft(drafts, key);
+        const browserAnnotations = mergeBrowserAnnotationRecords(
+          records,
+          current.browserAnnotations,
+        );
+        if (browserAnnotations.length > current.browserAnnotations.length)
+          drafts[key] = {
+            ...current,
+            browserAnnotations,
+            revision: current.revision + 1,
+          };
+      }
+      return { drafts };
+    });
+  });
+});
 
 function withPreservedPendingBase64Images(
   incoming: DraftState,
@@ -3063,7 +3061,6 @@ export function detachComposerDraftAfterDispatch(
 ): void {
   const key = writableChatDraftKey(address);
   if (key === null) return;
-  const submitted = ensureDraft(useComposerDraftStore.getState().drafts, key);
   projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
     useComposerDraftStore.setState((state) => {
       const current = ensureDraft(state.drafts, key);
@@ -3079,28 +3076,7 @@ export function detachComposerDraftAfterDispatch(
       };
     });
   });
-  forgetSubmittedCanvasComments(key, submitted);
   scheduleLandingImageReconcile();
-}
-
-/** Main has them now, in the row it holds for the message. */
-function forgetSubmittedCanvasComments(key: string, draft: DraftState): void {
-  const owner = currentDraftOwner();
-  if (
-    owner === null ||
-    draftHome.kind !== "desktop" ||
-    draftHome.windowId === null ||
-    // A box without an id has no row to hold.
-    draft.draftId === null ||
-    !holdsCanvasComments(draft)
-  )
-    return;
-  sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
-    {
-      kind: "delete",
-      path: ["canvasByWindow", draftHome.windowId, stampDraftKey(owner, key)],
-    },
-  ]);
 }
 
 /** Preserve both the parked prompts' deliveries and the newer draft's identity. */

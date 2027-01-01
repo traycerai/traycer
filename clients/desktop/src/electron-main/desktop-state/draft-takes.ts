@@ -140,38 +140,6 @@ function draftPayloadFingerprint(
   return landingDraftContentFingerprint(userPayload);
 }
 
-/**
- * A sent message's row as the box keeps it, apart from the canvas comments
- * only the window that sent it has.
- */
-export function parseSubmittedDraft(serialized: string): {
-  readonly row: Readonly<Record<string, unknown>>;
-  readonly canvas: {
-    readonly windowId: string;
-    readonly comments: readonly unknown[];
-  } | null;
-} | null {
-  const submitted = parseMirroredDraftRow(serialized);
-  if (submitted === null) return null;
-  const { canvasWindowId: windowId, ...row } = submitted;
-  const { browserAnnotations } = row;
-  if (typeof windowId !== "string" || !Array.isArray(browserAnnotations))
-    return { row, canvas: null };
-  const isCanvas = (comment: unknown): boolean =>
-    isFieldRecord(comment) &&
-    isFieldRecord(comment.source) &&
-    comment.source.kind === "canvas";
-  return {
-    row: {
-      ...row,
-      browserAnnotations: browserAnnotations.filter(
-        (comment) => !isCanvas(comment),
-      ),
-    },
-    canvas: { windowId, comments: browserAnnotations.filter(isCanvas) },
-  };
-}
-
 function hasNewerHostDraft(
   held: Readonly<Record<string, unknown>>,
   submitted: Readonly<Record<string, unknown>>,
@@ -243,17 +211,16 @@ export function prepareDraftTake(
   clearGeneration: number,
 ): DraftTake | null {
   const submitted = parseMirroredDraftRow(source.row);
-  const sent = parseSubmittedDraft(source.row)?.row;
-  if (submitted === null || sent === undefined) return null;
+  if (submitted === null) return null;
   const { composerMode: _legacyMode, ...payload } = submitted;
   if (current !== null && current.draftId !== source.draftId) return null;
   const freshId = randomUUID();
   const editId = current?.editId ?? null;
-  const unseen = unseenDraftRow(source, sent, current);
+  const unseen = unseenDraftRow(source, submitted, current);
   const kept =
     unseen === null
       ? null
-      : subtractSubmittedDraftRow(unseen, sent, source.address.kind);
+      : subtractSubmittedDraftRow(unseen, submitted, source.address.kind);
   return {
     address: source.address,
     draftId: source.draftId,

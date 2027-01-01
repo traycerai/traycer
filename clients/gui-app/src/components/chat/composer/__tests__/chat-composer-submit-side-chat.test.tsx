@@ -19,7 +19,6 @@ import {
   createFakeComposerPromptEditorHandle,
   createPromptTextEditorHandle,
 } from "./composer-prompt-editor-handle-fixtures";
-import { readInComment } from "./comment-read-in-fixture";
 import {
   deviceFile,
   docOfDeviceFiles,
@@ -375,26 +374,6 @@ describe("useChatComposerSubmit: an async side chat answering after the draft mo
     });
 
     expect(clear).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the side question and a comment that came back while its chat was being made", async () => {
-    const { answer, clear } = pressWithAnswerOut();
-    const { revision } = readComposerDraftSnapshot(address);
-    act(() => {
-      readInComment(address, annotation);
-    });
-    expect(readComposerDraftSnapshot(address).revision).toBe(revision);
-
-    await act(async () => {
-      answer.resolve(true);
-      await answer.promise;
-    });
-
-    expect(clear).not.toHaveBeenCalled();
-    expect(readComposerDraftSnapshot(address)).toMatchObject({
-      content: doc("/btw why is it slow?"),
-      browserAnnotations: [annotation],
-    });
   });
 
   it("keeps /btw pending while a confirmed Move is added, then preserves A after the delayed clear settles", async () => {

@@ -23,12 +23,7 @@ import { useChatComposerSubmit } from "../use-chat-composer-submit";
 import { useChatComposerDraft } from "../use-chat-composer-draft";
 import { createFakeComposerPromptEditorHandle } from "./composer-prompt-editor-handle-fixtures";
 import { createComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
-import {
-  readComposerDraftSnapshot,
-  useComposerDraftStore,
-} from "@/stores/composer/composer-draft-store";
-import { canvasNote } from "@/lib/persist/__tests__/filled-after-send.fixture";
-import { readInComment } from "./comment-read-in-fixture";
+import { useComposerDraftStore } from "@/stores/composer/composer-draft-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { StreamConnectionStatus } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { appLogger } from "@/lib/logger";
@@ -546,26 +541,6 @@ describe("chat-composer submit deferred acceptance", () => {
       useComposerDraftStore.getState().drafts[chatDraftKey(epic1Chat(taskId))]
         ?.content,
     ).toEqual(DIRTY);
-  });
-
-  it("keeps the text and a comment that came back while the send was waiting", async () => {
-    const taskId = "task-deferred-comment-back";
-    const address = epic1Chat(taskId);
-    const deferred = mountDeferred(taskId);
-
-    deferred.submit();
-    const { revision } = readComposerDraftSnapshot(address);
-    act(() => {
-      readInComment(address, canvasNote("returned"));
-    });
-    expect(readComposerDraftSnapshot(address).revision).toBe(revision);
-    await deferred.settle(true);
-
-    expect(deferred.clear).not.toHaveBeenCalled();
-    expect(readComposerDraftSnapshot(address)).toMatchObject({
-      content: DIRTY,
-      browserAnnotations: [canvasNote("returned")],
-    });
   });
 });
 

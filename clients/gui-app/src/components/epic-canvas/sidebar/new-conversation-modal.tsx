@@ -85,6 +85,7 @@ import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { WorktreeIntent } from "@traycer/protocol/host/worktree-schemas";
 
 import { AttachmentStrip } from "@/components/chat/composer/attachments/attachment-strip";
+import { useShownSignal } from "@/components/chat/composer/use-open-attached-comment";
 import { useEpicImageFetcher } from "@/lib/attachments/use-attachment-blob-src";
 import { useDraftFirstImageFetcher } from "@/lib/attachments/use-draft-image-fetcher";
 import { draftImageByteTargetForHost } from "@/lib/drafts/draft-image-byte-target";
@@ -844,6 +845,7 @@ function useHasPendingFileAttachment(
 function NewConversationModalAttachmentStrip(props: {
   readonly epicId: string;
   readonly tabId: string;
+  readonly inTile: boolean;
   readonly hostId: string | null;
   readonly seedContent: JsonContent;
   readonly onRemoveImage: (id: string) => void;
@@ -865,6 +867,9 @@ function NewConversationModalAttachmentStrip(props: {
   // The cards a selection sent to "New chat" brought along, beside the images.
   const annotations = useNewConversationAnnotations(props.epicId);
   const annotationImageFetcher = useLandingImageFetcher();
+  const shown = useShownSignal(
+    useNewConversationModalOpenStore((state) => state.request),
+  );
   return (
     <>
       <VisibleDraftImagePrefetch content={content} active />
@@ -893,8 +898,18 @@ function NewConversationModalAttachmentStrip(props: {
           sessionObjectUrl,
           opensIn: {
             epicId: props.epicId,
-            // The dialog covers what opens, and keeps its draft.
-            onOpen: () => closeRequestOwnedBy(props.epicId, props.tabId, true),
+            covers: props.inTile
+              ? []
+              : [
+                  {
+                    shown,
+                    // The dialog keeps its draft.
+                    close: (next) => {
+                      closeRequestOwnedBy(props.epicId, props.tabId, true);
+                      next();
+                    },
+                  },
+                ],
           },
         }}
         // This composer is hash-first now, so a just-pasted chip has no epic
@@ -3290,6 +3305,7 @@ function ComputerNewConversationModalBody(
           <NewConversationModalAttachmentStrip
             epicId={epicId}
             tabId={tabId}
+            inTile={inTile}
             hostId={resolvedHostId}
             seedContent={seed.content}
             onRemoveImage={handleRemoveImage}

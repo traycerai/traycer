@@ -1,5 +1,8 @@
 import { useShallow } from "zustand/react/shallow";
-import { useEpicStore, useMaybeEpicStoreWhen } from "@/hooks/use-epic-store";
+import {
+  useMaybeEpicStore,
+  useMaybeEpicStoreWhen,
+} from "@/hooks/use-epic-store";
 import type { BotsOrdering } from "@/lib/bots-in-tasks/bots-ordering";
 import { displayTitle } from "@/lib/display-title";
 import { SORT_FIELD } from "@/lib/epic-sort";
@@ -42,7 +45,7 @@ function shownThreadTitle(thread: TaskChatRow, linked: string): string {
 export function useThreadDisplayTitle(thread: TaskChatRow): string {
   return shownThreadTitle(
     thread,
-    useEpicStore((state) => linkedThreadTitle(state, thread)),
+    useMaybeEpicStore((state) => linkedThreadTitle(state, thread), ""),
   );
 }
 

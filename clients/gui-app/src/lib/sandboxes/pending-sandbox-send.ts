@@ -108,6 +108,7 @@ import {
   type PreparedSandboxDraftReturn,
   reserveDesktopSandboxDraft,
 } from "@/lib/persist/landing-sends-port";
+import { noteSentCanvas } from "@/lib/persist/sent-canvas";
 import {
   desktopUndeliveredSends,
   desktopPendingLandingReturn,
@@ -1416,6 +1417,12 @@ export function handPendingSandboxSend(
   const published = publishHandedSend(context);
   if (published === null) return null;
   if (handPublicationRefused(context)) return abandonHand(context, true);
+  const { request } = input;
+  if (
+    desktopLandingSends() &&
+    (request.kind === "message" || request.kind === "chat")
+  )
+    noteSentCanvas(context.id, request.browserAnnotations ?? []);
   const captured = captureHandUnwind(context, published);
   if (handPublicationLost(context, published, captured))
     return abandonHand(context, false);

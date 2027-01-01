@@ -356,8 +356,8 @@ it.each([
 );
 
 it.each([
-  { order: "first", back: holding(FIRST, "one"), copy: SECOND, id: "two" },
-  { order: "second", back: holding(SECOND, "two"), copy: FIRST, id: "one" },
+  { order: "first", back: FIRST, copy: SECOND, id: "two" },
+  { order: "second", back: SECOND, copy: FIRST, id: "one" },
 ])(
   "loses neither comment when both messages are refused, the $order one first",
   async ({ order, back, copy, id }) => {
@@ -368,12 +368,17 @@ it.each([
     for (const messageId of [early, late])
       await refuse(main, renderer, messageId);
 
-    const kept = [{ where: "lastCopyPrompts", content: copy, comments: [id] }];
-    expect(box(renderer)).toEqual(back);
-    expect(await keptCopy(renderer, late, lateAction)).toEqual(kept);
+    const kept = { where: "lastCopyPrompts", content: copy };
+    const both = holding(back, "one", "two");
+    expect(box(renderer)).toEqual(both);
+    expect(await keptCopy(renderer, late, lateAction)).toEqual([
+      { ...kept, comments: [id] },
+    ]);
     const again = await reload(main, ledger, renderer, "w1");
-    expect(box(again)).toEqual(back);
-    expect(await keptCopy(again, late, lateAction)).toEqual(kept);
+    expect(box(again)).toEqual(both);
+    expect(await keptCopy(again, late, lateAction)).toEqual([
+      { ...kept, comments: [] },
+    ]);
   },
 );
 
@@ -387,7 +392,7 @@ it("keeps a refused message's text and comment in a copy when the box has new te
 
   await refuse(main, renderer, messageId);
 
-  expect(box(renderer)).toEqual(holding(SECOND, "two"));
+  expect(box(renderer)).toEqual(holding(SECOND, "one", "two"));
   const copies = await keptCopy(renderer, messageId, actionId);
   expect(copies).toContainEqual({
     where: "lastCopyPrompts",
@@ -395,7 +400,7 @@ it("keeps a refused message's text and comment in a copy when the box has new te
     comments: ["one"],
   });
   const again = await reload(main, ledger, renderer, "w1");
-  expect(box(again)).toEqual(holding(SECOND, "two"));
+  expect(box(again)).toEqual(holding(SECOND, "one", "two"));
 });
 
 it("still has the refused message's copy after the app restarts", async () => {
@@ -410,24 +415,23 @@ it("still has the refused message's copy after the app restarts", async () => {
   const restarted = await restartApp(main, ledger);
   const reader = await openWindow(restarted.main, restarted.ledger, "w1");
 
-  expect(box(reader)).toEqual(holding(SECOND, "two"));
+  expect(box(reader)).toEqual(holding(SECOND, "one", "two"));
   expect(await keptCopy(reader, messageId, actionId)).toContainEqual({
     where: "lastCopyPrompts",
     content: MESSAGE_CONTENT,
-    comments: ["one"],
+    comments: [],
   });
 });
 
-it("keeps a pending comment out of a reloaded box, and returns it if the message never arrives", async () => {
+it("shows a comment again after a reload while its message is on its way", async () => {
   const { main, ledger, renderer } = await start();
   const messageId = await sendWithComment(main, renderer);
+  expect(box(renderer)).toEqual(EMPTY_BOX);
+
   await closeWindow(main, ledger, renderer, "w1");
   const reader = await openBeforeSnapshot(main, ledger, "w1");
-  expect(box(reader)).toEqual(EMPTY_BOX);
+  expect(box(reader)).toEqual(holding(EMPTY_BOX.content, "one"));
 
   await neverArrives(main, ledger, reader, messageId);
-
   expect(box(reader)).toEqual(holding(MESSAGE_CONTENT, "one"));
-  const again = await reload(main, ledger, reader, "w1");
-  expect(box(again)).toEqual(holding(MESSAGE_CONTENT, "one"));
 });

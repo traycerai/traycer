@@ -1,6 +1,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { HELD_LANDING_SEND_DEADLINE_MS } from "@traycer-clients/shared/landing-send-operations";
 import { expect, vi } from "vitest";
+import { isRecord } from "@/lib/editor/prosemirror-json";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import {
   sendable,
@@ -29,6 +30,7 @@ import {
   composerDoc,
   createMirroredDraftDeliveryHarness,
   identity,
+  savedComposerState,
   target,
   type Renderer,
 } from "./mirrored-draft-delivery-test-support";
@@ -42,7 +44,9 @@ export function box({ composer }: Renderer) {
     composer.readComposerDraftSnapshot(address);
   return {
     content,
-    comments: browserAnnotations.map(({ annotationId }) => annotationId),
+    comments: browserAnnotations
+      .map(({ annotationId }) => annotationId)
+      .toSorted(),
   };
 }
 
@@ -472,3 +476,19 @@ export async function keptCopy(
 
 export const FIRST = composerDoc("first message");
 export const SECOND = composerDoc("second message");
+
+/** The composer record main has saved, once it has written what it holds. */
+export async function savedState(
+  main: DesktopStateTestMain,
+): Promise<Record<string, unknown>> {
+  return { ...(await savedComposerState(main)) };
+}
+
+/** What that record keeps of `windowId`'s canvas comments. */
+export async function savedWindowEntry(
+  main: DesktopStateTestMain,
+  windowId: string,
+): Promise<unknown> {
+  const { canvasByWindow } = await savedState(main);
+  return isRecord(canvasByWindow) ? canvasByWindow[windowId] : undefined;
+}
