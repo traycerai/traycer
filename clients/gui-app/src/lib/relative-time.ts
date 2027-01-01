@@ -1,3 +1,4 @@
+import { createLocalDateFormatter } from "@/lib/local-date-formatter";
 import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 
@@ -201,19 +202,22 @@ export function relativeTimeInSentence(at: number, now: number): string {
     : label;
 }
 
+const shortDate = createLocalDateFormatter({ month: "short", day: "numeric" });
+const shortDateWithYear = createLocalDateFormatter({
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+});
+
 /**
  * "Mar 5", and "Mar 5, 2025" once the date is not in `now`'s year: past a few
  * weeks a bare month and day is as likely last year's as this one's.
  */
 function formatShortDate(timestamp: number, now: number): string {
-  const sameYear =
-    new Date(timestamp).getFullYear() === new Date(now).getFullYear();
-  return new Date(timestamp).toLocaleDateString(
-    undefined,
-    sameYear
-      ? { month: "short", day: "numeric" }
-      : { month: "short", day: "numeric", year: "numeric" },
-  );
+  const date = new Date(timestamp);
+  return date.getFullYear() === new Date(now).getFullYear()
+    ? shortDate(date)
+    : shortDateWithYear(date);
 }
 
 /**
@@ -514,21 +518,23 @@ export function hasRenderableMessageTime(timestamp: number): boolean {
   return !Number.isNaN(new Date(timestamp).getTime());
 }
 
+const fullTimestamp = createLocalDateFormatter({
+  weekday: "short",
+  month: "short",
+  day: "numeric",
+  year: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  second: "2-digit",
+});
+
 /**
  * The unabridged form of a message stamp - weekday, full date, year and time
  * to the second - for the hover label behind {@link formatMessageTime}'s
  * day-scoped one.
  */
 export function formatFullTimestamp(timestamp: number): string {
-  return new Date(timestamp).toLocaleString(undefined, {
-    weekday: "short",
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-    second: "2-digit",
-  });
+  return fullTimestamp(new Date(timestamp));
 }
 
 interface MessageDay {

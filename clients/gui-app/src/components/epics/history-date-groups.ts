@@ -1,3 +1,4 @@
+import { createLocalDateFormatter } from "@/lib/local-date-formatter";
 import {
   historyRowTimeMs,
   type HistoryItem,
@@ -38,12 +39,11 @@ function startOfDayMs(ms: number, daysAgo: number): number {
   ).getTime();
 }
 
-function monthName(date: Date, withYear: boolean): string {
-  return date.toLocaleDateString(
-    undefined,
-    withYear ? { month: "long", year: "numeric" } : { month: "long" },
-  );
-}
+const month = createLocalDateFormatter({ month: "long" });
+const monthAndYear = createLocalDateFormatter({
+  month: "long",
+  year: "numeric",
+});
 
 function historyDateGroup(timeMs: number, nowMs: number): HistoryDateGroup {
   const today = startOfDayMs(nowMs, 0);
@@ -65,13 +65,13 @@ function historyDateGroup(timeMs: number, nowMs: number): HistoryDateGroup {
   if (sameYear && time.getMonth() === now.getMonth()) {
     return {
       key: "month",
-      label: `Earlier in ${monthName(time, false)}`,
+      label: `Earlier in ${month(time)}`,
       startMs,
     };
   }
   return {
     key: `${time.getFullYear()}-${time.getMonth() + 1}`,
-    label: monthName(time, !sameYear),
+    label: sameYear ? month(time) : monthAndYear(time),
     startMs,
   };
 }
