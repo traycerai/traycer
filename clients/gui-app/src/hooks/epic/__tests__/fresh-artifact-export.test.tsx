@@ -443,6 +443,63 @@ it.each(["whole", "paged"] as const)(
 );
 
 it.each(["whole", "paged"] as const)(
+  "ends a %s export when reconnects only reread the same document",
+  async (mode) => {
+    const rig = await exportRig(mode, {
+      includeNested: true,
+      hostHasNested: true,
+    });
+    const warn = vi.spyOn(toast, "warning");
+    dispose.push(() => warn.mockRestore());
+    const reconnectInterval = 10_000;
+    const { initialDelayMs } = DEFAULT_TRANSPORT_RETRY_POLICY;
+    let rootReads = 0;
+    rig.stream.serveBodies((body) => {
+      if (body.artifactId === ROOT)
+        body.emitDoc(`Plan body version ${String(++rootReads)}`);
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    await act(async () => {
+      rig.start();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    for (let drop = 0; drop < 2; drop++) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(reconnectInterval);
+        rig.connection(false);
+        await vi.advanceTimersByTimeAsync(0);
+        rig.connection(true);
+        await vi.advanceTimersByTimeAsync(initialDelayMs);
+      });
+    }
+    expect(rootReads).toBe(3);
+    expect(rig.stream.bodies).toHaveLength(6);
+    const remaining =
+      UNARY_RESPONSE_TIMEOUT_MS - 2 * (reconnectInterval + initialDelayMs);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(remaining - 1);
+    });
+    expect(saves).toHaveLength(0);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1);
+    });
+    expect(rig.stream.bodies.every((body) => body.closed)).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(UNARY_RESPONSE_TIMEOUT_MS);
+    });
+    expect(rig.stream.bodies).toHaveLength(6);
+    vi.useRealTimers();
+
+    expect(await savedText(true)).toBe("Plan body version 3");
+    await waitFor(() =>
+      expect(warn).toHaveBeenCalledWith("Exported 1 of 2 artifacts."),
+    );
+    expect(notify).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["whole", "paged"] as const)(
   "reports the existing failure after the %s export connection does not return",
   async (mode) => {
     const rig = await exportRig(mode, {

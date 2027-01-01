@@ -136,9 +136,9 @@ export function captureArtifactExportPeer(
 }
 
 /**
- * Each attempt has its own plan and bodies. Only a completed body renews
- * the idle limit. If it expires, keep only the current attempt's partial
- * archive.
+ * Each attempt has its own plan and bodies. The idle limit renews when
+ * an attempt reads more bodies than any previous attempt. If it expires,
+ * keep only the current attempt's partial archive.
  */
 export async function readArtifactExportWithRetry(
   lifetime: AbortSignal,
@@ -153,6 +153,7 @@ export async function readArtifactExportWithRetry(
   const timeout = new DOMException("The request timed out.", "TimeoutError");
   const expire = () => budget.abort(timeout);
   let timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
+  let mostRead = 0;
   lifetime.addEventListener("abort", cancel, { once: true });
   try {
     for (;;) {
@@ -165,6 +166,9 @@ export async function readArtifactExportWithRetry(
           read(budget.signal, (progress) => {
             if (!attemptIsReading || budget.signal.aborted) return;
             attempt.progress = progress;
+            const read = progress()?.read ?? 0;
+            if (read <= mostRead) return;
+            mostRead = read;
             clearTimeout(timer);
             timer = setTimeout(expire, UNARY_RESPONSE_TIMEOUT_MS);
           }),
