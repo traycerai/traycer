@@ -1,4 +1,12 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  onTestFinished,
+} from "vitest";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { HostRpcRegistry } from "@/lib/host";
@@ -136,6 +144,23 @@ vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
     refetch: vi.fn(),
   }),
 }));
+const directory = vi.hoisted(() => ({
+  entry: null as HostDirectoryEntry | null,
+}));
+vi.mock(
+  "@traycer-clients/shared/host-client/host-connection-registry",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@traycer-clients/shared/host-client/host-connection-registry")
+      >();
+    return {
+      ...actual,
+      readHostDirectoryEntry: (hostId: string) =>
+        directory.entry ?? actual.readHostDirectoryEntry(hostId),
+    };
+  },
+);
 vi.mock("@/providers/use-runner-host", () => ({
   useRunnerHost: () => ({ signInUrl: "https://billing.test" }),
 }));
@@ -201,6 +226,8 @@ import {
   renderHookWithQueryClient,
   renderWithQueryClient,
 } from "@/components/composer/__tests__/composer-query-wrapper";
+import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { listedComputerEntry } from "@/lib/host/test-support/listed-computer-entries";
 import { useSandboxDefaultAgent } from "@/hooks/sandboxes/use-sandbox-default-agent";
 import { setWebApp } from "@/lib/mobile-app";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -287,6 +314,21 @@ function newTarget(os: "linux" | "windows", cpus: number): StagedSandboxTarget {
     name: "",
     wakeString: null,
   };
+}
+
+/** A sandbox of the person's own, as their computer list names it. */
+function personalSandboxEntry(hostId: string): HostDirectoryEntry {
+  return {
+    ...listedComputerEntry(hostId, "box", "connectable"),
+    owner: { kind: "user", id: "user-1" },
+    sandbox: {
+      state: "awake",
+      frozen: false,
+      profile: null,
+      ownerTeamName: null,
+      ownerTeamId: null,
+    },
+  } as HostDirectoryEntry;
 }
 
 /** What the chip shows. */
@@ -955,6 +997,40 @@ describe("the agent an untouched box starts on for a sandbox, on the website", (
 
     await waitFor(() =>
       expect(chip(result.current.getState()).harnessId).toBe("codex"),
+    );
+  });
+
+  it("goes by whose environment a sandbox host is in, not by who pays for it", async () => {
+    // No list of sandboxes answers here, so nothing says who pays.
+    directory.entry = personalSandboxEntry(HOST_ID);
+    onTestFinished(() => {
+      directory.entry = null;
+    });
+    accounts.providers = ["claude-code"];
+    const { result } = renderHookWithQueryClient(() => {
+      const startPick = useSandboxDefaultAgent({
+        settingsSeed: null,
+        hostId: HOST_ID,
+        stagedSurfaceKey: null,
+      });
+      return useComposerToolbarStore(
+        "landing",
+        fallbackSeedSource(null, HOST_CLIENT),
+        null,
+        {
+          hostClient: HOST_CLIENT,
+          hostId: HOST_ID,
+          chatLineCarriesAutoMode: null,
+          ultracodeCarried: false,
+          stagedSurfaceKey: null,
+          sendsToRestingSandbox: false,
+          startPick,
+        },
+      );
+    });
+
+    await waitFor(() =>
+      expect(chip(result.current.getState()).harnessId).toBe("claude"),
     );
   });
 

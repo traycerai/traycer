@@ -126,6 +126,41 @@ vi.mock("@/hooks/sandboxes/use-sandbox-default-agent", () => ({
   useSandboxDefaultAgent: () => null,
 }));
 
+const packGate = vi.hoisted(() => ({ failed: false }));
+vi.mock(
+  "@/components/home/hooks/use-composer-pack-gate",
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import("@/components/home/hooks/use-composer-pack-gate")
+      >();
+    return {
+      useComposerPackGate: (
+        ...args: Parameters<typeof actual.useComposerPackGate>
+      ) => {
+        const gate = actual.useComposerPackGate(...args);
+        if (!packGate.failed) return gate;
+        return {
+          blocked: true,
+          hint: "Install failed",
+          pack: {
+            pack: "codex",
+            line: null,
+            pending: true,
+            preparing: {
+              kind: "error" as const,
+              percent: null,
+              retryAtMs: null,
+              reason: "network",
+              fallbackRunnable: false,
+            },
+          },
+        };
+      },
+    };
+  },
+);
+
 function orderedListContent(text: string): JsonContent {
   return {
     type: "doc",
@@ -438,6 +473,29 @@ describe("the website's Start page while the person's computer is off", () => {
   }
 
   const line = /Laptop is offline\./;
+
+  it("leaves the slot to a provider whose install failed, with its Retry", async () => {
+    setWebApp(true);
+    offlineComputer();
+    onTestFinished(() => {
+      packGate.failed = false;
+    });
+    await mountComposer();
+    expect(screen.getByText(line)).toBeTruthy();
+
+    packGate.failed = true;
+    await userEvent.type(
+      screen.getByRole("textbox", {
+        name: "Ask Traycer anything. @ mention for context",
+      }),
+      "ship it",
+    );
+
+    expect(screen.getByTestId("composer-host-notice").textContent).toMatch(
+      /setup failed/,
+    );
+    expect(screen.queryByText(line)).toBeNull();
+  });
 
   it("names it under the typed text until it is ready again, and gives the slot to a refused Send", async () => {
     setWebApp(true);

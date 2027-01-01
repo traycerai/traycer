@@ -4,7 +4,7 @@ import { useHostProviderExistingAuth } from "@/components/settings/hosts/tabs/ho
 import type { ConfigurationItem } from "@/hooks/environment/team/use-configuration-items-query";
 import { usePersonalEnvironment } from "@/hooks/environment/use-addressed-environment";
 import { useEnvironmentItemsByIdQuery } from "@/hooks/environment/use-provider-environment-items";
-import { useSandboxHostPayer } from "@/hooks/sandboxes/use-on-team-sandbox";
+import { useSandboxHostConfiguration } from "@/hooks/sandboxes/use-on-team-sandbox";
 import { isWebApp } from "@/lib/mobile-app";
 import { ORDERED_PROVIDERS } from "@/lib/provider-ordering";
 import {
@@ -61,21 +61,23 @@ export function useSandboxDefaultAgent(input: {
   const { settingsSeed, stagedSurfaceKey } = input;
   const accountPick = useAccountLastPickStore((s) => s.pick);
   const defaultModel = useSettingsStore((s) => s.defaultSelection.modelSlug);
-  const stagedPayer = useStagedSandboxStore((s) =>
+  // Whose environment the sandbox is in, not who pays for it: it holds only
+  // that environment's provider accounts.
+  const stagedEnvironment = useStagedSandboxStore((s) =>
     stagedSurfaceKey === null
       ? undefined
       : s.bySurface[stagedSurfaceKey]?.target.configuration.kind,
   );
-  const hostPayer = useSandboxHostPayer(input.hostId)?.kind;
+  const hostEnvironment = useSandboxHostConfiguration(input.hostId)?.kind;
   // The website has no agent of its own to start a sandbox on.
   const needsAgent = isWebApp() && defaultModel === "";
   const checksAccounts =
     settingsSeed === null &&
-    (stagedPayer ?? hostPayer) === "personal" &&
+    (stagedEnvironment ?? hostEnvironment) === "personal" &&
     (accountPick === null ? needsAgent : accountPick.harnessId !== "traycer");
   const agents = usePersonalAgents(checksAccounts);
   // A team's sandbox that is not made yet has no list to check the pick with.
-  if (settingsSeed !== null || stagedPayer === "team") return null;
+  if (settingsSeed !== null || stagedEnvironment === "team") return null;
   if (!checksAccounts) return accountPick;
   if (agents === null) return undefined;
   if (accountPick !== null && agents.includes(accountPick.harnessId))

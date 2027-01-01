@@ -196,9 +196,9 @@ function createPendingRetryStorage(
           : stage;
       }
       // Saved now: every window must hold the same new key, and a Retry is
-      // checked against the stored one.
+      // checked against the stored one. A full storage must not fail the read.
       if (Object.keys(repaired).length > 0)
-        storage.setItem(
+        keptInMemoryWhenFull(storage).setItem(
           name,
           JSON.stringify({
             ...snapshot,
