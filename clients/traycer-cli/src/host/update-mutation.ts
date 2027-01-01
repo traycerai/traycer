@@ -60,6 +60,7 @@ import {
 } from "../service/platforms/desktop-agent-shutdown";
 import {
   epochMicrosNow,
+  forceWindowsRemovalTarget,
   killSupervisedHostTree,
   readWindowsServiceTaskAbsent,
   type WindowsServiceController,
@@ -268,6 +269,25 @@ export async function uninstallHostServiceWithAttempt(
   await withServiceMutationAuthority(verify, () =>
     controller.uninstall(options),
   );
+}
+
+/** A forced removal targets only the originally identified process. */
+export async function forceStopRemovalTarget(
+  label: ServiceLabel,
+  target: HostTeardownProcess,
+  verify: () => Promise<void>,
+): Promise<void> {
+  await verify();
+  if (process.platform === "win32") {
+    await forceWindowsRemovalTarget(
+      label,
+      target.pid,
+      target.startIdentity,
+      verify,
+    );
+  } else if (!(await forceStopExactTeardownProcess(target, verify))) {
+    throw incompleteTeardownEvidence();
+  }
 }
 
 /** Stops the host for a removal. A host with anything open refuses. */

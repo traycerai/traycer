@@ -9938,25 +9938,6 @@ describe("Windows cooperative stop", () => {
     expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
   });
 
-  it("keeps the separate service-only uninstall on its existing stop path", async () => {
-    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
-      kind: "busy",
-    });
-    const { runner, calls } = convergingTableRunner([SLOT_HOST]);
-    const controller = createWindowsController(runner, noTimingDeps);
-
-    await expect(
-      controller.uninstall({ label, leaveForegroundRun: null }),
-    ).resolves.toBeUndefined();
-
-    expect(mocks.requestCooperativeShutdownReporting).toHaveBeenCalled();
-    expect(
-      calls.some(
-        (call) => call.command === "schtasks" && call.args[0] === "/End",
-      ),
-    ).toBe(true);
-  });
-
   it.each([
     {
       name: "a transferred forced uninstall",
@@ -11397,9 +11378,16 @@ describe("the cooperative-shutdown guard", () => {
     },
   );
 
-  // `busy` is the one outcome that never reaches the sweep, at every site that
-  // asks.
-  it.each(STAND_DOWN_SITES)(
+  // Re-pinned from the OUTCOMES table above: `busy` used to fall through to
+  // the sweep like every other outcome; it now throws before the sweep ever
+  // starts, for every site that actually asks. `uninstall` is excluded here
+  // on purpose - it is the one stand-down site that does NOT refuse on busy
+  // (its own test follows).
+  const BUSY_REFUSAL_SITES = STAND_DOWN_SITES.filter(
+    (site) => site.name !== "uninstall",
+  );
+
+  it.each(BUSY_REFUSAL_SITES)(
     "$name: a busy host refuses with E_HOST_BUSY before any OS mutation, with no /End, no kill, and no pid-metadata purge",
     async ({ name, invoke }) => {
       mocks.requestCooperativeShutdownReporting.mockResolvedValue({
@@ -11420,7 +11408,7 @@ describe("the cooperative-shutdown guard", () => {
         calls.filter((call) =>
           isRegisteredTaskStateRead(call.command, call.args),
         ),
-      ).toHaveLength(name === "stop" || name === "uninstall" ? 0 : 1);
+      ).toHaveLength(name === "stop" ? 0 : 1);
       expect(
         calls
           .filter((call) => !isRegisteredTaskStateRead(call.command, call.args))
@@ -11430,6 +11418,28 @@ describe("the cooperative-shutdown guard", () => {
       expect(mocks.removeHostPidMetadata).not.toHaveBeenCalled();
     },
   );
+
+  it("uninstall: a busy host does not refuse for busy, and still issues /End and sweeps", async () => {
+    mocks.requestCooperativeShutdownReporting.mockResolvedValue({
+      kind: "busy",
+    });
+    const { runner, calls } = convergingTableRunner([hostRow]);
+    const controller = createWindowsController(runner, noTimingDeps);
+
+    await expect(
+      controller.uninstall({
+        label: serviceLabelFor("staging"),
+        leaveForegroundRun: null,
+      }),
+    ).resolves.toBeUndefined();
+
+    expect(
+      calls.some(
+        (call) => call.command === "schtasks" && call.args[0] === "/End",
+      ),
+    ).toBe(true);
+    expect(killedPids(calls)).toEqual([hostPid]);
+  });
 
   // A mutation-authority loss during the ask must abort the stop itself,
   // never fall back to the sweep the way an ordinary "unreachable" does -

@@ -82,6 +82,7 @@ vi.mock("../../app/host-login-item", () => ({
   readHostStartLoginItemStatus: vi.fn(() => "enabled"),
   readHostLoginItemStatus: vi.fn(() => "enabled"),
   readHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
+  readLegacyHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
   readParkedRegistrationTakeover: vi.fn(async () => ({
     kind: "no-takeover",
     reason: "primary-manageable",

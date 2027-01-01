@@ -27,13 +27,16 @@ import {
 } from "./platforms/linux";
 import {
   createMacosController,
+  macRemovalSlotEmpty,
   macosServiceMayRespawn,
 } from "./platforms/macos";
 import {
   createWindowsController,
+  windowsRemovalSlotEmpty,
   epochMicrosNow,
   type WindowsServiceController,
 } from "./platforms/windows";
+import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import {
   OS_HOME_PROBE,
@@ -508,6 +511,17 @@ async function announceStop(
   });
 }
 
+export async function removalSlotEmpty(
+  environment: Environment,
+): Promise<boolean> {
+  if (!recordedHostSlotIsEmpty(environment)) return false;
+  if (process.platform === "win32")
+    return windowsRemovalSlotEmpty(serviceLabelFor(environment));
+  if (process.platform === "darwin")
+    return macRemovalSlotEmpty(serviceLabelFor(environment));
+  return true;
+}
+
 export async function announceRemoval(
   environment: ServiceLabel["environment"],
 ): Promise<(() => Promise<void>) | undefined> {
@@ -605,45 +619,30 @@ export function withCliInvocationRecord(
       // it is `withStopIntent`'s own contract for any composition that lacks
       // this decorator, and a second cgroup read costs nothing.
       await assertNotInsideHostUnit();
-      if (options.onRemovalStarted !== undefined) {
-        // An idle check can refuse inside the transaction. Preserve the
-        // invocation record until the platform actually begins teardown.
-        const begin = options.onRemovalStarted;
-        let started = false;
-        const result = await runServiceRemovalWithInvocationRecord<
-          { kind: "removed" } | { kind: "refused"; cause: unknown }
-        >({
-          environment: options.label.environment,
-          hostHomeDir: hostHomeDir(options.label.environment),
-          serviceLabel: options.label.id,
-          operation: "uninstalled",
-          remove: async () => {
-            try {
-              await controller.uninstall({
-                ...options,
-                onRemovalStarted: () => {
-                  started = true;
-                  begin();
-                },
-              });
-              return { kind: "removed" };
-            } catch (cause) {
-              if (started) throw cause;
-              return { kind: "refused", cause };
-            }
-          },
-          removed: (outcome) => outcome.kind === "removed",
-          waitMs: CLI_INVOCATION_TXN_WAIT_MS,
-          pollIntervalMs: CLI_INVOCATION_TXN_POLL_MS,
-        });
-        if (result.kind === "refused") throw result.cause;
-        return;
-      }
+      const begin = options.onRemovalStarted;
       return runServiceUninstallWithInvocationRecord({
         environment: options.label.environment,
         hostHomeDir: hostHomeDir(options.label.environment),
         serviceLabel: options.label.id,
-        uninstall: () => controller.uninstall(options),
+        uninstall: async () => {
+          if (begin === undefined) return controller.uninstall(options);
+          // A preflight refusal inside the transaction leaves the live
+          // registration intact. Only a started teardown can make it stale.
+          let started = false;
+          try {
+            await controller.uninstall({
+              ...options,
+              onRemovalStarted: () => {
+                started = true;
+                begin();
+              },
+            });
+            return;
+          } catch (cause) {
+            if (started) throw cause;
+            return { refused: cause };
+          }
+        },
         waitMs: CLI_INVOCATION_TXN_WAIT_MS,
         pollIntervalMs: CLI_INVOCATION_TXN_POLL_MS,
       });

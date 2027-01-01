@@ -10591,6 +10591,7 @@ describe("platform matrix", () => {
     const downloadGate = deferred<unknown>();
     let observedAbort = false;
     let uninstallCalls = 0;
+    let unmarkedDuringPreparation = false;
     vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) => {
       if (args.includes("available")) {
         return availableSnapshotFixture("1.8.0", ["1.8.0"]);
@@ -10602,6 +10603,10 @@ describe("platform matrix", () => {
     // A longer timeout cannot recover a missed abort.
     const downloadStarted = deferred<void>();
     vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("--prepare-removal")) {
+        unmarkedDuringPreparation = !(await isHostRemovedByUser());
+        return { data: { stopped: true } };
+      }
       if (opts.args.includes("download")) {
         const aborted = new Promise<void>((resolve) => {
           if (opts.signal === null) {
@@ -10655,6 +10660,7 @@ describe("platform matrix", () => {
     await removal;
     await stagePromise;
     expect(uninstallCalls).toBe(1);
+    expect(unmarkedDuringPreparation).toBe(true);
     expect(await isHostRemovedByUser()).toBe(true);
 
     // A subsequent registry-refresh tick's `stageLatest` is a hard no-op
@@ -12118,9 +12124,7 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
       admittedAs: null,
       cliVersion: null,
     });
-    vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
-      data: { removedInstallDir: true, serviceUninstalled: true },
-    });
+    answerMacRemoval(async () => REMOVED);
     const controller = newController("production");
 
     const outcome = await controller.removeTraycer();
@@ -12265,11 +12269,28 @@ describe("RM: Remove Traycer and uninstall --all refuse first over a terminal-st
       const outcome = await remove(newController("production"));
 
       expect(unregisterHostLoginItemGuarded).toHaveBeenCalledTimes(1);
-      expect(outcome).toEqual({
-        kind: "deferred",
-        message:
-          "Traycer was not fully removed: its automatic start was turned off. Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.",
-      });
+      if (_name === "removeTraycer") {
+        expect(outcome).toEqual({
+          kind: "ok",
+          value: {
+            removedHost: false,
+            deregisteredService: false,
+            serviceRegistrationRetained: null,
+            removedLoginItem: true,
+            serviceWarning: null,
+          },
+        });
+        expect(await readHostRemovalState()).toEqual({
+          removedByUser: true,
+          removalIncomplete: true,
+        });
+      } else {
+        expect(outcome).toEqual({
+          kind: "deferred",
+          message:
+            "Traycer was not fully removed: its automatic start was turned off. Traycer couldn't tell whether a host you started in a terminal is running. Try again in a moment.",
+        });
+      }
     },
   );
 
@@ -17807,7 +17828,11 @@ describe("recoverIfDown", () => {
       runtimeVersion: "1.7.0",
     });
     removePidMetadata("production");
-    await controller.removeTraycer().catch(() => undefined);
+    answerMacRemoval(async () => REMOVED);
+    await expect(controller.removeTraycer()).resolves.toMatchObject({
+      kind: "ok",
+      value: { removedHost: true },
+    });
 
     const outcome = await controller.recoverIfDown();
     expect(outcome).toEqual({
@@ -22566,7 +22591,7 @@ describe("service-registration states: disabled task and another user's task", (
         version: "1.7.0",
         runtimeVersion: "1.7.0",
       });
-      vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
+      answerMacRemoval(async () => ({
         data: {
           removedInstallDir: true,
           serviceUninstalled: true,
@@ -22576,7 +22601,7 @@ describe("service-registration states: disabled task and another user's task", (
             details: { reason: "other-owner" },
           },
         },
-      });
+      }));
 
       const outcome = await controller.removeTraycer();
 

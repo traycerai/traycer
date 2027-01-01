@@ -100,6 +100,7 @@ const state = vi.hoisted(() =>
     macosTeardownSettled: vi.fn(
       async (_label: unknown, _operation: unknown, _runner: unknown) => true,
     ),
+    macRemovalSlotEmpty: vi.fn(async () => false),
   })),
 );
 
@@ -322,6 +323,7 @@ vi.mock("../../service/platforms/macos", async (importOriginal) => {
     await importOriginal<typeof import("../../service/platforms/macos")>();
   return {
     ...actual,
+    macRemovalSlotEmpty: () => state.macRemovalSlotEmpty(),
     macosServiceTeardownSettled: (
       ...args: Parameters<typeof actual.macosServiceTeardownSettled>
     ) => state.macosTeardownSettled(...args),
@@ -670,6 +672,8 @@ beforeEach(async () => {
   state.linuxTeardownSettled.mockResolvedValue(true);
   state.macosTeardownSettled.mockReset();
   state.macosTeardownSettled.mockResolvedValue(true);
+  state.macRemovalSlotEmpty.mockReset();
+  state.macRemovalSlotEmpty.mockResolvedValue(false);
   const { hostHomeDir: resolveHome } = await import("../../store/paths");
   expect(resolveHome("production").startsWith(osHome.current)).toBe(true);
   rmSync(resolveHome("production"), { recursive: true, force: true });
@@ -1483,6 +1487,7 @@ describe("CLI lifecycle teardown while a durable update attempt is active", () =
       const unstamped = outcome === "start stamp unavailable";
       if (unstamped) useMacPlatform();
       else useLinuxPlatform();
+      if (unstamped) state.macRemovalSlotEmpty.mockResolvedValue(true);
       const install = await seedInstall();
       const parkBytes = await seedAttempt("waiting-for-work", install);
       const receiptBytes = writeTeardownProcesses([RETAINED_PROCESS]);

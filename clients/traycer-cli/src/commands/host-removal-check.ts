@@ -7,24 +7,9 @@ import {
   readHostPidMetadataEvidence,
   samePublishedHostProcess,
 } from "../host/pid-metadata";
-import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
 import { getPublishedProcessIdentityVerdict } from "../store/process-identity";
-import { REMOVAL_REQUIREMENT } from "../service/platforms/desktop-agent-shutdown";
-
-import { serviceLabelFor } from "../service/label";
-import { windowsRemovalSlotEmpty } from "../service/platforms/windows";
-import { macRemovalSlotEmpty } from "../service/platforms/macos";
-
-export async function removalSlotEmpty(
-  environment: Environment,
-): Promise<boolean> {
-  if (!recordedHostSlotIsEmpty(environment)) return false;
-  if (process.platform === "win32")
-    return windowsRemovalSlotEmpty(serviceLabelFor(environment));
-  if (process.platform === "darwin")
-    return macRemovalSlotEmpty(serviceLabelFor(environment));
-  return true;
-}
+import { REMOVAL_REQUIREMENT } from "../service/cooperative-stop-capability";
+import { removalSlotEmpty } from "../service";
 
 async function checkLocalWork(
   environment: Environment,

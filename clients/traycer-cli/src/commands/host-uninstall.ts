@@ -10,6 +10,7 @@ import type { Environment } from "../runner/environment";
 import type { ProgressInfo } from "../runner/output";
 import {
   announceRemoval,
+  removalSlotEmpty,
   createServiceController,
   serviceLabelFor,
   type ServiceLabel,
@@ -24,6 +25,7 @@ import {
 } from "../host/update-contender";
 import {
   forceStopRecordedTeardownProcesses,
+  forceStopRemovalTarget,
   stopHostForRemoval,
   stopHostServiceWithAttempt,
   uninstallHostServiceWithAttempt,
@@ -52,9 +54,6 @@ import { hostHomeDir } from "../store/paths";
 import { isProcessStartIdentity } from "@traycer/protocol/host/lifecycle";
 import { assertNotInsideHostUnit } from "../host/cgroup-relocation";
 import { recordedHostSlotIsEmpty } from "../host/windows-restart-incumbent";
-import { removalSlotEmpty } from "./host-removal-check";
-import { forceWindowsRemovalTarget } from "../service/platforms/windows";
-import { forceStopExactTeardownProcess } from "../service/platforms/desktop-agent-shutdown";
 import { withStopTargetGuard } from "../service/stop-target";
 import {
   earlierTeardownEvidenceUnavailable,
@@ -134,12 +133,7 @@ export interface HostUninstallServiceController extends RuntimePurgeStopControll
 export interface RunHostUninstallDeps {
   createServiceController(): HostUninstallServiceController;
   uninstallHost(options: UninstallHostOptions): Promise<UninstallHostResult>;
-  /**
-   * The host process this environment last published, read BEFORE the
-   * teardown - because the teardown destroys it. On Windows the uninstall
-   * removes pid metadata once its confirming process scan finds the slot
-   * empty, so a probe that runs afterwards has nothing left to look at.
-   */
+  /** The published process, or null only for a confirmed absence. */
   readPublishedHost(environment: Environment): Promise<PublishedProcess | null>;
   /**
    * Did THAT process exit? Compares the OS process against the start identity
@@ -446,14 +440,8 @@ async function removeCheckedHost(
   let retainedAfterAll: ServiceStatus | null = null;
   let registrationClear = false;
   let verifyRemovalPublication: (() => Promise<void>) | null = null;
-  // Captured FIRST, before anything is torn down. The teardown destroys this
-  // evidence: on Windows `uninstallService` removes pid metadata once its
-  // confirming process scan finds the slot empty, so a probe that runs
-  // afterwards is guaranteed to find nothing and would read a surviving host
-  // as gone.
-  // Its outcome is kept, not only its host: a read that did not answer is no
-  // evidence that nothing was published, so it keeps the install below even
-  // when the boundary read later finds nothing.
+  // The host may delete its own publication during shutdown. A later
+  // empty slot cannot establish which process was running at entry.
   const entryRead = await readPublishedHostReadOutcome(deps, ctx);
   const published = entryRead.host;
   const receiptHome = receiptAuthority?.hostHome ?? null;
@@ -495,21 +483,11 @@ async function removeCheckedHost(
           pid: published.pid,
           startIdentity: published.startIdentity,
         };
-        if (process.platform === "win32") {
-          await forceWindowsRemovalTarget(
-            serviceLabelFor(ctx.environment),
-            target.pid,
-            target.startIdentity,
-            actuators.verifyMutationCapability,
-          );
-        } else if (
-          !(await forceStopExactTeardownProcess(
-            target,
-            actuators.verifyMutationCapability,
-          ))
-        ) {
-          throw unconfirmedStop("unknown");
-        }
+        await forceStopRemovalTarget(
+          serviceLabelFor(ctx.environment),
+          target,
+          actuators.verifyMutationCapability,
+        );
         if ((await observeLivenessUntilExit(deps, ctx, published)) !== "gone")
           throw unconfirmedStop("unknown");
       } catch (cause) {
@@ -727,11 +705,8 @@ async function removeCheckedHost(
           : await observeLiveness(deps, ctx, published),
       );
     }
-    // Registration is verified too, for the same reason: on Linux the unit
-    // file is removed even when `disable --now` timed out, and on Windows
-    // `/Delete` tolerates failure. Ask the controller what is actually
-    // registered now rather than inferring it from a resolved call. The
-    // default path deregistered nothing and keeps its pre-removal read.
+    // A manager call can finish without removing the registration, for
+    // example when another Windows account owns the scheduled task.
     if (args.all) {
       retainedAfterAll = await readServiceStateBestEffort(deps, ctx);
     }
@@ -809,10 +784,8 @@ async function removeCheckedHost(
     // is dead does not prove that: `host start`'s supervisor deliberately
     // outlives its child - it finalises the exit, writes terminal and crash
     // markers into host.log, and only then consumes the stop intent and exits.
-    // On Windows `schtasks /End` does not even signal it (host-start.ts
-    // documents that it survives as an orphan), and every readback available
-    // here is too weak to prove supervisor exit. Linux can report a missing
-    // manifest and Windows can map a failed query to `not-installed`.
+    // Neither a missing Linux manifest nor a Windows task query failure
+    // establishes that the supervisor has finished writing.
     // Keep stale metadata and logs to avoid losing live diagnostics.
     purgeChannelRuntime = false;
     ctx.logger.info("Host uninstall preserved runtime state", {
@@ -1209,11 +1182,7 @@ function humanSummary(args: {
     } else {
       parts.push("the host stopped");
     }
-    // Deliberately says what THIS command did, not what the machine now
-    // holds. Windows' own teardown removes pid metadata unconditionally after
-    // kills that tolerate their own failure (`platforms/windows.ts`), so a
-    // blanket "runtime was kept" is false there - and correcting that belongs
-    // to the backend quiescence work, not to this summary.
+    // A host can remove its own pid record as it exits.
     parts.push(
       "this command did not remove pid/log runtime (that is only safe once the supervisor is confirmed stopped)",
     );

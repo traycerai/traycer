@@ -11,6 +11,7 @@ import {
 } from "@traycer-clients/shared/host-transport/retrying-messenger";
 import { isTargetAnswer } from "@traycer/protocol/host-transport/remote/rpc-types";
 import { randomUUID } from "node:crypto";
+import { REMOVAL_REQUIREMENT } from "../cooperative-stop-capability";
 import type { BeforeCooperativeCommit } from "../index";
 import {
   SHUTDOWN_FORCE_EXIT_MS,
@@ -250,11 +251,6 @@ export class ReleasedHostShutdownIdentityError extends CliError {
     });
   }
 }
-
-export const REMOVAL_REQUIREMENT = {
-  method: "lifecycle.claimShutdown",
-  version: { major: 1, minor: 4 },
-} as const;
 
 export async function requestRemovalShutdown(
   environment: Environment,

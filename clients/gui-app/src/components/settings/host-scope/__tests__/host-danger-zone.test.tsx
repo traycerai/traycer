@@ -140,6 +140,12 @@ vi.mock("@/hooks/runner/use-runner-uninstall-traycer-mutation", () => ({
   }),
 }));
 
+vi.mock("@/hooks/runner/use-runner-host-removal-state-query", () => ({
+  useRunnerHostRemovalStateQuery: () => ({
+    data: { removedByUser: false, removalIncomplete: false },
+  }),
+}));
+
 // A real client over a mock messenger, not a chained assertion — the repo's
 // lint forbids `as unknown as` in tests too, and rightly: a cast here would
 // also hide the day this component starts calling something the stub lacks.

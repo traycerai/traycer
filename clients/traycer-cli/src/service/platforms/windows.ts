@@ -1224,7 +1224,10 @@ async function uninstallService(
     taskOwnershipDeps(options.label),
   );
   if (removal) {
-    const owner = remove.kind === "permitted" ? remove.task : remove;
+    const owner: RemovalTask =
+      remove.kind === "permitted"
+        ? remove.task
+        : { kind: remove.kind, reason: remove.reason };
     if (!(await windowsRemovalIdle(options.label, run, owner))) {
       throw cliError({
         code: CLI_ERROR_CODES.HOST_UNINSTALL_HOST_RUNNING,

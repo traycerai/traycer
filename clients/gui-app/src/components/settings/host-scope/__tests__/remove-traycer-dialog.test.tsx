@@ -55,14 +55,20 @@ const REFRESH_MS = 5_000;
 
 const checkTraycerRemoval = vi.fn<() => Promise<TraycerRemovalCheck>>();
 const uninstallTraycer = vi.fn<() => Promise<TraycerUninstallResult>>();
-const openExternalLink = vi.fn<(url: string) => Promise<void>>();
+const openLink = vi.hoisted(() =>
+  vi.fn<(url: string, kind: string, event: unknown) => Promise<void>>(),
+);
+
+vi.mock("@/lib/links/open-link", () => ({
+  useOpenLink: () => openLink,
+}));
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   checkTraycerRemoval.mockReset();
   uninstallTraycer.mockReset();
-  openExternalLink.mockReset();
-  openExternalLink.mockResolvedValue(undefined);
+  openLink.mockReset();
+  openLink.mockResolvedValue(undefined);
 });
 
 afterEach(() => {
@@ -86,7 +92,6 @@ async function openDialog(): Promise<void> {
             checkTraycerRemoval,
             uninstallTraycer,
           }),
-          openExternalLink,
         })}
       >
         <HostRemovalHarness
@@ -223,10 +228,10 @@ describe("what the removal check allows", () => {
     ).toBeTruthy();
     fireEvent.click(help);
 
-    await waitFor(() =>
-      expect(openExternalLink).toHaveBeenCalledExactlyOnceWith(
-        "https://docs.traycer.ai/install#removal-help",
-      ),
+    expect(openLink).toHaveBeenCalledExactlyOnceWith(
+      "https://docs.traycer.ai/install#removal-help",
+      "docs",
+      null,
     );
   });
 

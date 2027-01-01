@@ -3205,7 +3205,8 @@ describe("readHostLaunchdJobTarget", () => {
   });
 
   it("reads the legacy CLI job target independently from the primary agent label", async () => {
-    const cliTarget = `gui/501/ai.traycer.host`;
+    const uid = process.getuid?.() ?? 0;
+    const cliTarget = `gui/${uid}/ai.traycer.host`;
     const targets: string[] = [];
     overrideAgentPrintRunnerForTests(async (target) => {
       targets.push(target);
