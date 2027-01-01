@@ -99,7 +99,7 @@ describe("host-start adoption window — composition", () => {
     expect(WINDOWS_RUN_SPAWN_EDGE_BOUND_MS).toBe(45_000); // Windows run
     expect(LAUNCHCTL_RECYCLE_TIMEOUT_MS).toBe(67_000); // macOS recycle
     expect(LAUNCHCTL_CALL_TIMEOUT_MS).toBe(10_000); // call
-    expect(WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS).toBe(165_250); // Windows install controller-return
+    expect(WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS).toBe(135_250); // Windows install controller-return
   });
 
   it("R4: the new Windows Task Scheduler bounds pin", () => {
@@ -208,16 +208,15 @@ describe("host-start adoption window — the lease-end invariant", () => {
   });
 
   it("Windows install: the create-budget controller-return bound plus the ack wait, now UNDER the cap", () => {
-    // A failed verify polls once more, looks for a stuck launcher, then
-    // queries Last Run Result, before the controller call returns
-    // (`WINDOWS_START_SPAWN_POLL_MS` + `WINDOWS_PROCESS_SCAN_TIMEOUT_MS` +
+    // A failed verify polls once more, then queries Last Run Result, before
+    // the controller call returns (`WINDOWS_START_SPAWN_POLL_MS` +
     // `WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS`), on top of the create-budget-gated
     // spawn-edge bound - `WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS` names
     // that sum directly. Lease end = that bound + ACK_WAIT_MS.
     const windowsInstallLeaseEndMs =
       WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS +
       HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(windowsInstallLeaseEndMs).toBe(241_250);
+    expect(windowsInstallLeaseEndMs).toBe(211_250);
     expect(windowsInstallLeaseEndMs).toBeLessThan(LEASE_END_CAP_MS);
   });
 
@@ -231,7 +230,7 @@ describe("host-start adoption window — the lease-end invariant", () => {
     expect(macosInstallLeaseEndMs).toBe(LEASE_END_CAP_MS);
   });
 
-  it("Windows start/relaunchAfterRestart: the same poll-then-query-before-return shape off the run bound — lease end 161_250", () => {
+  it("Windows start/relaunchAfterRestart: the same poll-then-query-before-return shape off the run bound — lease end 131_250", () => {
     // `relaunchAfterRestart` (windows.ts ~:125) goes through
     // `runTaskAndVerifyStart` exactly like `start` does - same spawn-edge
     // bound, same one-poll-late-then-failed-verify-`/Query` shape before the
@@ -242,14 +241,13 @@ describe("host-start adoption window — the lease-end invariant", () => {
     const windowsRunLeaseEndMs =
       WINDOWS_RUN_SPAWN_EDGE_BOUND_MS +
       WINDOWS_START_SPAWN_POLL_MS +
-      WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
       WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS +
       HOST_START_ADOPTION_ACK_WAIT_MS;
-    expect(windowsRunLeaseEndMs).toBe(161_250);
+    expect(windowsRunLeaseEndMs).toBe(131_250);
     expect(windowsRunLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
-  it("Windows restart: the run-bound failure tail plus the stop-intent retirement probe, INSIDE the controller call — lease end 175_750", () => {
+  it("Windows restart: the run-bound failure tail plus the stop-intent retirement probe, INSIDE the controller call — lease end 145_750", () => {
     // Every Windows throw after `/Run` is marked registration-committed, so
     // the lease wait follows the tail. `restart`'s `withStopIntent` decorator
     // (service/index.ts ~:560-569) runs `retireIntentIfHostSurvived` ->
@@ -267,12 +265,11 @@ describe("host-start adoption window — the lease-end invariant", () => {
     const windowsRestartLeaseEndMs =
       WINDOWS_RUN_SPAWN_EDGE_BOUND_MS +
       WINDOWS_START_SPAWN_POLL_MS +
-      WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
       WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS +
       windowsRestartTailMs +
       HOST_START_ADOPTION_ACK_WAIT_MS;
     expect(windowsRestartTailMs).toBe(14_500);
-    expect(windowsRestartLeaseEndMs).toBe(175_750);
+    expect(windowsRestartLeaseEndMs).toBe(145_750);
     expect(windowsRestartLeaseEndMs).toBeLessThanOrEqual(LEASE_END_CAP_MS);
   });
 
@@ -370,12 +367,10 @@ describe("host-start adoption window — the lease-end invariant", () => {
       "Windows restart",
       WINDOWS_RUN_SPAWN_EDGE_BOUND_MS +
         WINDOWS_START_SPAWN_POLL_MS +
-        WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
         WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS +
         windowsRestartTailMs,
       WINDOWS_RUN_SPAWN_EDGE_BOUND_MS +
         WINDOWS_START_SPAWN_POLL_MS +
-        WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
         WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS +
         windowsRestartTailMs +
         HOST_START_ADOPTION_ACK_WAIT_MS,
@@ -389,11 +384,9 @@ describe("host-start adoption window — the lease-end invariant", () => {
       "Windows start/relaunchAfterRestart",
       WINDOWS_RUN_SPAWN_EDGE_BOUND_MS +
         WINDOWS_START_SPAWN_POLL_MS +
-        WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
         WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
       WINDOWS_RUN_SPAWN_EDGE_BOUND_MS +
         WINDOWS_START_SPAWN_POLL_MS +
-        WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
         WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS +
         HOST_START_ADOPTION_ACK_WAIT_MS,
     ],

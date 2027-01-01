@@ -7,7 +7,6 @@ import { isSandboxHostDataDir } from "@traycer/protocol/config/crash-report-spoo
 import { withDataRootPaths } from "@traycer/protocol/config/data-root";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { z } from "zod";
 import { windowsSystemPath } from "../windows-system-path";
 import {
   mkdir,
@@ -27,6 +26,7 @@ import { guardedHostStop } from "../guarded-host-stop";
 import {
   CLI_INVOCATION_TXN_POLL_MS,
   CLI_INVOCATION_TXN_WAIT_MS,
+  didServiceRegistrationCommit,
   markRegistrationCommitted,
   runServiceRegistrationWithInvocationRecord,
 } from "../cli-invocation-record";
@@ -255,9 +255,7 @@ export function createWindowsController(
       });
     },
     start: (label, dataRoot) =>
-      withDataRootPaths(dataRoot, () =>
-        startService(label, run, null, "immediate"),
-      ),
+      withDataRootPaths(dataRoot, () => startService(label, run, null)),
     startForWindowsRecovery: (label, canRun) =>
       startService(
         label,
@@ -269,8 +267,6 @@ export function createWindowsController(
             );
           }
         }),
-        // `canRun` can allow a single `/Run`.
-        canRun === undefined ? "after-stop" : "after-stop-once",
       ),
     restart: (label) => restartService(label, run, deps, createRunner),
     hostStartAdoptionLabel: (label) => Promise.resolve(label.id),
@@ -460,13 +456,9 @@ async function installService(
   // `/Create` reads again once the definition is staged, immediately before
   // the verb (`createGatedTask`), and the definition follows that read.
   //
-  // The caller's SID is read ONCE, here, in front of everything, and every
-  // ownership read this install makes uses that answer: the gate's, the
-  // confirm-reads after the install edge, and the `/Run` gate's. So no read
-  // after the edge spends the grant's clock on a `whoami`
-  // (`WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS` counts none). A read that failed
-  // stays failed for this install, and a task that is present then refuses as
-  // unconfirmed.
+  // Read the caller's SID before the install edge for /Create, its confirm
+  // reads and /Run. Only the one-time recovery of an old launcher can need
+  // another whoami, at the independent /End ownership check.
   const callerSid = taskUserSidReader(WINDOWS_CALLER_SID_TIMEOUT_MS);
   if (options.windowsBootRunLevel !== null && callerSid === null) {
     throw cliError({
@@ -731,18 +723,41 @@ async function installService(
   // callers never baseline after it and mistake IgnoreNew's suppressed second
   // run for a failed repair. Its edge was published at the install edge, so
   // it cannot refuse here unless the gate's first read found the task
-  // disabled and the write found it enabled. Its gate read uses this
-  // install's SID, like every other read after the edge.
-  await runTaskAndVerifyStart(
-    options.label,
-    run,
-    null,
-    ownershipDeps,
-    null,
-    null,
-    undefined,
-    options.windowsStartAfterStop === true ? "after-stop" : "immediate",
-  );
+  // disabled and the write found it enabled.
+  const launch = (mode: "immediate" | "after-stop") =>
+    runTaskAndVerifyStart(
+      options.label,
+      run,
+      null,
+      ownershipDeps,
+      null,
+      null,
+      undefined,
+      mode,
+    );
+  try {
+    await launch(
+      options.windowsStartAfterStop === true ? "after-stop" : "immediate",
+    );
+  } catch (cause) {
+    // CLI 2.0.0 could leave cmd.exe waiting for a key when policy blocked
+    // the nonce read. Replacing the script doesn't release IgnoreNew while
+    // that task is running. Only the install replacing that script retries.
+    if (
+      isServiceMutationAuthorityError(cause) ||
+      !didServiceRegistrationCommit(cause) ||
+      !previousLauncher?.toString("utf16le").includes("host-start-nonce-")
+    ) {
+      throw cause;
+    }
+    try {
+      await endOwnedTask(options.label, run, WINDOWS_SCHTASKS_END_TIMEOUT_MS);
+      await launch("after-stop");
+    } catch (retryError) {
+      // The first /Run can still produce a child that needs the lease.
+      throw markRegistrationCommitted(retryError);
+    }
+  }
 }
 
 async function prepareUnattendedHostSwap(
@@ -2664,7 +2679,6 @@ async function startService(
   label: ServiceLabel,
   run: ProcessRunner,
   runDemand: ProcessRunner | null,
-  launch: WindowsTaskLaunch,
 ): Promise<void> {
   // Writes nothing before its edge - the task is already registered - so a
   // refused publication has nothing to roll back.
@@ -2676,7 +2690,7 @@ async function startService(
     runDemand,
     null,
     undefined,
-    launch,
+    runDemand === null ? "immediate" : "after-stop",
   );
 }
 
@@ -2705,10 +2719,6 @@ function windowsTaskIgnoresNew(definition: string): boolean {
   );
 }
 
-// Every kind but `immediate` waits until the task is ready. `after-stop-once`
-// never issues a second `/Run`, so it leaves a stuck launcher alone.
-type WindowsTaskLaunch = "immediate" | "after-stop" | "after-stop-once";
-
 async function runTaskAndVerifyStart(
   label: ServiceLabel,
   run: ProcessRunner,
@@ -2723,7 +2733,7 @@ async function runTaskAndVerifyStart(
   runDemand: ProcessRunner | null,
   unattendedStart: "unattended-update" | "launcher-refresh" | null,
   stopped: RestartStop | undefined,
-  launch: WindowsTaskLaunch,
+  launch: "immediate" | "after-stop",
 ): Promise<void> {
   const taskName = windowsTaskName(label);
   const strict = stopped?.shutdownMode === "require-cooperative";
@@ -2767,7 +2777,7 @@ async function runTaskAndVerifyStart(
   ) {
     throw new Error(WINDOWS_RESTORE_UNCONFIRMED);
   }
-  const waitForReady = strict || launch !== "immediate";
+  const waitForReady = strict || launch === "after-stop";
   const xml = start.task.kind === "absent" ? null : start.task.xml;
   const definition =
     waitForReady && xml !== null
@@ -2850,7 +2860,6 @@ async function runTaskAndVerifyStart(
         taskName,
         definition,
         predecessors,
-        [],
         run,
       );
     }
@@ -2890,39 +2899,13 @@ async function runTaskAndVerifyStart(
   );
   const verifyTimeoutMs = startEvidenceDeps.verifyTimeoutMs;
   const deadline = Date.now() + verifyTimeoutMs;
-  let replaced = false;
-  const hostSpawned = async (): Promise<boolean> =>
-    (await evidenceReader.collect(label.environment)) !== null;
   try {
     while (Date.now() < deadline) {
-      if (await hostSpawned()) return;
+      if ((await evidenceReader.collect(label.environment)) !== null) return;
       await startEvidenceDeps.sleep(startEvidenceDeps.verifyPollMs);
-    }
-    if (launch !== "after-stop-once") {
-      replaced = await replaceStuckWindowsLauncher(
-        label,
-        run,
-        ownershipDeps,
-        hostSpawned,
-      );
-      // That took time of its own, in which a slow start can have arrived.
-      if (!replaced && (await hostSpawned())) return;
     }
   } catch (cause) {
     throw markRegistrationCommitted(cause);
-  }
-  if (replaced) {
-    return runTaskAndVerifyStart(
-      label,
-      run,
-      edgeRefusal,
-      ownershipDeps,
-      runDemand,
-      unattendedStart,
-      // The first baseline: a host another start published meanwhile counts.
-      { forcedRecycle: false, ...stopped, windowsRestartBaseline: baseline },
-      "after-stop-once",
-    );
   }
   const lastRunResult = await readTaskLastRunResult(taskName, run);
   throw cliError({
@@ -3151,34 +3134,28 @@ async function readWindowsTaskPredecessors(
   }
 }
 
-/** Returns what the script reported: "stopped" unless something kept it from it. */
 async function retireWindowsTaskPredecessors(
   taskName: string,
   definition: string,
   predecessors: readonly string[],
-  // Runs right in front of the stop, and can exit with a report of its own.
-  precondition: readonly string[],
   run: ProcessRunner,
-): Promise<string> {
+): Promise<void> {
   const ids = predecessors.map(powershellSingleQuoted).join(", ");
   const script = [
     ...readExactWindowsTaskScript(taskName, definition),
     WINDOWS_EXACT_RUNNING_TASK_INSTANCES,
     `$predecessors = @(${ids})`,
-    "$outcome = 'stopped'",
-    ...precondition,
     "foreach ($instance in (Get-ExactTaskRunningInstances $scheduler $task.Path)) {",
     "  if ($predecessors -notcontains [string]$instance.InstanceGuid) { continue }",
     "  try { $instance.Stop() } catch {",
     "    $errorCode = $_.Exception.GetBaseException()",
     // The invocation can retire on its own between enumeration and Stop().
-    "    if ($errorCode.HResult -ne [int]0x8004130B) { $outcome = 'refused'; [Console]::Error.WriteLine($errorCode.HResult) }",
+    "    if ($errorCode.HResult -ne [int]0x8004130B) { [Console]::Error.WriteLine($errorCode.HResult) }",
     "  }",
     "}",
-    "[Console]::Out.Write($outcome)",
   ].join("\n");
   try {
-    const result = await run(
+    await run(
       windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
       ["-NoProfile", "-NonInteractive", "-Command", script],
       {
@@ -3188,198 +3165,10 @@ async function retireWindowsTaskPredecessors(
         tolerateNonZeroExit: true,
       },
     );
-    return result.stdout.trim() || "no-report";
   } catch (cause) {
     // Windows still gets the normal demand if retirement did not complete.
     if (isServiceMutationAuthorityError(cause)) throw cause;
-    return "no-report";
   }
-}
-
-// How long a launcher's `cmd.exe` must have waited with nothing running in it
-// before it counts as stuck. A working one starts the CLI at once.
-const WINDOWS_STUCK_LAUNCHER_CMD_MIN_AGE_MS = 5_000;
-
-const stuckLauncherScanSchema = z.object({
-  // The task's XML as `decodeScheduledTaskXmlPayload` reads it.
-  definition: z.string(),
-  instances: z.array(z.string().regex(TASK_INSTANCE_GUID)),
-  nonceReads: z.array(
-    z.object({
-      processId: z.number().int().positive(),
-      // In ticks, which are past exact JSON numbers.
-      created: z.string().regex(/^\d+$/),
-      ageMs: z.number(),
-      children: z.array(z.string()),
-    }),
-  ),
-});
-
-interface StuckWindowsLauncher {
-  /** The task's definition, or `null` when it could not be decoded. */
-  readonly taskXml: string | null;
-  /** The task's running instances, read before the processes. */
-  readonly instances: readonly string[];
-  readonly cmd: { readonly processId: number; readonly created: string };
-}
-
-/**
- * The launcher of CLI 2.0.0 reads its start code through a hidden `cmd.exe`
- * and waits for it without a limit. Where the `DisableCMD` policy is 1, that
- * `cmd.exe` prints a refusal and waits for a key, so `host start` never runs,
- * and the task stays "running" and ignores every `/Run` (`IgnoreNew`).
- *
- * Recognised by that `cmd.exe` itself, never by a missing host, and looked at
- * twice: a start that is only slow can show the same `cmd.exe` for a moment,
- * so the stop goes ahead only while that one process still runs nothing and
- * no host has arrived. Ends the scanned task instance alone, so the launcher
- * another start put in its place meanwhile is left running. Returns whether
- * the task can be started again with this CLI's launcher.
- */
-async function replaceStuckWindowsLauncher(
-  label: ServiceLabel,
-  run: ProcessRunner,
-  ownershipDeps: WindowsTaskOwnershipDeps,
-  hostSpawned: () => Promise<boolean>,
-): Promise<boolean> {
-  const task = windowsTaskName(label);
-  const logger = createCliLogger(label.environment);
-  const leftRunning = (outcome: string): false => {
-    logger.warn("A host launcher that looked stuck was not ended", {
-      task,
-      outcome,
-    });
-    return false;
-  };
-  try {
-    const stuck = await findStuckWindowsLauncher(label, run);
-    if (stuck === null) return false;
-    const { taskXml } = stuck;
-    // CLI 2.0.0, which writes that launcher, registers today's action. With any
-    // other one the refresh would `/Create`, which has to confirm the task with
-    // a read of its own.
-    if (
-      taskXml === null ||
-      (await recognizeWindowsTaskAction(label, taskXml))?.kind !== "current"
-    ) {
-      return leftRunning("unrecognized-task");
-    }
-    // Judged on the look's own read: on a busy computer one more PowerShell
-    // start can outlast the read's limit. The stop compares the task with it.
-    await refreshWindowsTaskDefinition(label, run, {
-      ...ownershipDeps,
-      queryTaskXml: async () => ({ kind: "xml", xml: taskXml }),
-    });
-    if (await hostSpawned()) return false;
-    const outcome = await retireWindowsTaskPredecessors(
-      task,
-      createHash("sha256").update(taskXml, "utf8").digest("hex"),
-      stuck.instances,
-      buildStillStuckPrecondition(stuck.cmd),
-      run,
-    );
-    if (outcome !== "stopped") return leftRunning(outcome);
-    logger.info("Replaced a host launcher that was stuck in cmd.exe", { task });
-    return true;
-  } catch (cause) {
-    if (isServiceMutationAuthorityError(cause)) throw cause;
-    logger.warn("The check for a stuck host launcher did not complete", {
-      task,
-      failure: cause instanceof Error ? cause.name : "unknown",
-    });
-    return false;
-  }
-}
-
-async function findStuckWindowsLauncher(
-  label: ServiceLabel,
-  run: ProcessRunner,
-): Promise<StuckWindowsLauncher | null> {
-  const result = await run(
-    windowsSystemPath("WindowsPowerShell\\v1.0\\powershell.exe"),
-    [
-      "-NoProfile",
-      "-NonInteractive",
-      "-Command",
-      buildStuckLauncherScanScript(label),
-    ],
-    {
-      env: undefined,
-      cwd: undefined,
-      timeoutMs: WINDOWS_PROCESS_SCAN_TIMEOUT_MS,
-      tolerateNonZeroExit: false,
-    },
-  );
-  const scan = stuckLauncherScanSchema.parse(JSON.parse(result.stdout));
-  const cmd = scan.nonceReads.find(
-    ({ ageMs, children }) =>
-      ageMs >= WINDOWS_STUCK_LAUNCHER_CMD_MIN_AGE_MS &&
-      // Windows gives every console process, the waiting one too, a conhost.
-      children.every((name) => name.toLowerCase() === "conhost.exe"),
-  );
-  return cmd === undefined || scan.instances.length === 0
-    ? null
-    : {
-        taskXml: decodeScheduledTaskXmlPayload(Buffer.from(scan.definition)),
-        instances: scan.instances,
-        cmd,
-      };
-}
-
-// Reads `$table`. Windows reuses process ids: a row older than the process it
-// names as its parent is a stranger. One without a start time still counts as
-// a child.
-const PROCESS_CHILDREN_SCRIPT_LINES: readonly string[] = [
-  "function Get-Children($Parent) {",
-  "  $born = $Parent.CreationDate.ToUniversalTime()",
-  "  $table | Where-Object { $_.ParentProcessId -eq $Parent.ProcessId -and ($null -eq $_.CreationDate -or $_.CreationDate.ToUniversalTime() -ge $born) }",
-  "}",
-];
-
-function buildStuckLauncherScanScript(label: ServiceLabel): string {
-  const taskName = powershellSingleQuoted(windowsTaskName(label));
-  return [
-    "$ErrorActionPreference = 'Stop'",
-    "$scheduler = New-Object -ComObject Schedule.Service",
-    "$scheduler.Connect()",
-    `$definition = [string]$scheduler.GetFolder('\\').GetTask(${taskName}).Xml`,
-    WINDOWS_EXACT_RUNNING_TASK_INSTANCES,
-    // Before the processes: an instance that starts after this read is not
-    // named here, so it is never ended for what an earlier one did.
-    `$instances = @(Get-ExactTaskRunningInstances $scheduler ${taskName} | ForEach-Object { [string]$_.InstanceGuid })`,
-    // Before the processes too: a slow read must not count into their age.
-    "$now = [datetime]::UtcNow",
-    "$table = @(Get-CimInstance Win32_Process)",
-    "function Test-Line($Row, [string]$Name, [string]$Text) {",
-    "  ($Row.Name -ieq $Name) -and (([string]$Row.CommandLine).IndexOf($Text, [StringComparison]::OrdinalIgnoreCase) -ge 0)",
-    "}",
-    ...PROCESS_CHILDREN_SCRIPT_LINES,
-    `$launchers = @($table | Where-Object { Test-Line $_ 'wscript.exe' ${powershellSingleQuoted(hiddenHostLauncherPath(label))} })`,
-    "$nonceReads = @(foreach ($launcher in $launchers) {",
-    "  foreach ($cmd in @(Get-Children $launcher | Where-Object { Test-Line $_ 'cmd.exe' 'host-start-nonce-' })) {",
-    "    $born = $cmd.CreationDate.ToUniversalTime()",
-    "    [pscustomobject]@{",
-    "      processId = [int]$cmd.ProcessId",
-    "      created = [string]$born.Ticks",
-    "      ageMs = [long]($now - $born).TotalMilliseconds",
-    "      children = [string[]]@(Get-Children $cmd | ForEach-Object { [string]$_.Name })",
-    "    }",
-    "  }",
-    "})",
-    "[Console]::Out.Write((ConvertTo-Json -InputObject ([pscustomobject]@{ definition = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($definition)); instances = [string[]]$instances; nonceReads = [object[]]$nonceReads }) -Compress -Depth 4))",
-  ].join("\n");
-}
-
-/** Lets the stop go ahead only while `cmd` is the same process, running nothing. */
-function buildStillStuckPrecondition(
-  cmd: StuckWindowsLauncher["cmd"],
-): readonly string[] {
-  return [
-    `$table = @(Get-CimInstance Win32_Process -Filter 'ProcessId = ${cmd.processId} OR ParentProcessId = ${cmd.processId}')`,
-    ...PROCESS_CHILDREN_SCRIPT_LINES,
-    `$cmd = $table | Where-Object { $_.ProcessId -eq ${cmd.processId} -and [string]$_.CreationDate.ToUniversalTime().Ticks -eq '${cmd.created}' }`,
-    "if ($null -eq $cmd -or @(Get-Children $cmd | Where-Object { $_.Name -ine 'conhost.exe' }).Count -gt 0) { [Console]::Out.Write('moved-on'); exit 0 }",
-  ];
 }
 
 /**
@@ -5964,14 +5753,6 @@ export async function refreshWindowsServiceDefinition(
   label: ServiceLabel,
   run: ProcessRunner,
 ): Promise<ServiceDefinitionRefresh> {
-  return refreshWindowsTaskDefinition(label, run, taskOwnershipDeps(label));
-}
-
-async function refreshWindowsTaskDefinition(
-  label: ServiceLabel,
-  run: ProcessRunner,
-  ownershipDeps: WindowsTaskOwnershipDeps,
-): Promise<ServiceDefinitionRefresh> {
   const taskName = windowsTaskName(label);
   // ONE read, the gate's, and everything below is planned from it: refused
   // before anything is planned or written when the task is not this
@@ -5981,7 +5762,11 @@ async function refreshWindowsTaskDefinition(
   // prevent), and otherwise the definition and the plan come from the XML the
   // ownership verdict was made on. The `/Create` below, the one task write,
   // is decided by the gate's confirm-read immediately before it instead.
-  const create = await gateWindowsTaskVerb(label, "create", ownershipDeps);
+  const create = await gateWindowsTaskVerb(
+    label,
+    "create",
+    taskOwnershipDeps(label),
+  );
   if (create.kind === "not-owned") throw create.error;
   const gated = create.task;
   const registered = await readWindowsDefinition(label, async () =>

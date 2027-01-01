@@ -2,7 +2,6 @@ import {
   HARD_EXIT_DEADLINE_MS,
   SHUTDOWN_FORCE_EXIT_MS,
   STOP_EXIT_GRACE_MARGIN_MS,
-  WINDOWS_PROCESS_SCAN_TIMEOUT_MS,
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
   WINDOWS_SCHTASKS_RUN_TIMEOUT_MS,
   WINDOWS_START_SPAWN_POLL_MS,
@@ -314,10 +313,8 @@ export const WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS = 15_000;
  * (`readWindowsTaskOwnership`): the `/Query /XML`, then the name lookup for a
  * principal that reads back as a name - 10s + 15s = 25s.
  *
- * The caller's own SID is not a term: an install reads it once, in front of
- * its install edge, and every ownership read it makes after the edge uses
- * that answer rather than asking `whoami` again (10s). A failed read stays
- * failed for the install, so a present task refuses as unconfirmed.
+ * An install reads the caller's SID before its edge and reuses that answer
+ * for `/Create` and `/Run`, without another `whoami` (10s).
  */
 export const WINDOWS_TASK_OWNERSHIP_READ_BOUND_MS =
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS + WINDOWS_ACCOUNT_SID_LOOKUP_TIMEOUT_MS;
@@ -370,16 +367,17 @@ export const WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS =
   WINDOWS_RUN_SPAWN_EDGE_BOUND_MS;
 
 /**
- * The latest Windows `installService` RETURNS after its install edge: a verify
- * that fails returns one poll late, looks for a launcher stuck in `cmd.exe`
- * and reads the task's Last Run Result, for a total of
- * 125s + 0.25s + 30s + 10s = 165.25s. One that finds such a launcher goes on
- * (`HOST_START_ADOPTION_MAX_AGE_MS`).
+ * The first Windows install attempt after its install edge: a verify
+ * that fails returns one poll late and reads the task's Last Run Result
+ * for a total of 125s + 0.25s + 10s = 135.25s.
+ *
+ * The one-time retry when replacing a CLI 2.0.0 launcher gets no extra
+ * grant time. Its separate `/End` ownership check, stop and second `/Run`
+ * can outlast the grant, leaving the new launcher for the next start.
  */
 export const WINDOWS_INSTALL_CONTROLLER_RETURN_BOUND_MS =
   WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS +
   WINDOWS_START_SPAWN_POLL_MS +
-  WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS;
 
 // --- The host-start grant window ---------------------------------------------
@@ -439,10 +437,9 @@ export const SUPERVISOR_SPAWN_ACK_MARGIN_MS = 10_000 + 2 * PUBLISHER_CHECK_MS;
  *
  *   macOS install (install edge, bootout + drain,      184s  the max
  *     reload race)
- *   Windows install's return (the launch below,      165.25s
- *     then the failed verify's late poll, its
- *     look for a stuck launcher and its Last
- *     Run Result `/Query`)
+ *   Windows install's return (the launch below,      135.25s
+ *     then the failed verify's late poll and
+ *     its Last Run Result `/Query`)
  *   Windows install (budgeted `/Create`, the `/Run`  125s
  *     gate's read, verified `/Run`)
  *   Linux install (`daemon-reload` + `enable --now`)    72s
@@ -503,7 +500,8 @@ export function finiteDurationMs(name: string, value: number): number {
  * publisher's grant can wait for its child, and how long a proof whose cancel
  * failed can outlive its lease.
  *
- * A lease can outlive the window, by at most `SUPERVISOR_SPAWN_ACK_MARGIN_MS`.
+ * In the timer model below a lease can outlive the window by at most
+ * `SUPERVISOR_SPAWN_ACK_MARGIN_MS`.
  * The ack wait starts when the controller call returns - no earlier than the
  * launch it requested, and at most the bound above after the edge - so it
  * ends by bound + launch margin + ack margin = this window + the ack margin.
@@ -512,12 +510,11 @@ export function finiteDurationMs(name: string, value: number): number {
  * `host-start-adoption-window.test.ts` pins each row):
  *
  *   macOS install, kickstart times out              184s    -> 260s     the cap
- *   Windows install, verify fails, then `/Query`    165.25s -> 241.25s
+ *   Windows install, verify fails, then `/Query`    135.25s -> 211.25s
  *     (the budgeted `/Create` 55s, the `/Run`
  *     gate's ownership read 25s, the verified
- *     `/Run` 45s, one late poll, the look for a
- *     stuck launcher 30s, the `/Query` 10s)
- *   Windows restart, same, then the stop-intent     99.75s  -> 175.75s
+ *     `/Run` 45s, one late poll, the `/Query` 10s)
+ *   Windows restart, same, then the stop-intent     69.75s  -> 145.75s
  *     retirement probe (`withStopIntent`: 1.5s
  *     activity probe + 13s process identity -
  *     `tasklist` 3s, the start-identity read 5s,
@@ -527,7 +524,7 @@ export function finiteDurationMs(name: string, value: number): number {
  *     rolls the unit back - `disable --now` and
  *     `daemon-reload`, 10s each - and throws at
  *     92s, cancelling the lease at the throw)
- *   Windows start / relaunch, verify fails          85.25s  -> 161.25s
+ *   Windows start / relaunch, verify fails          55.25s  -> 131.25s
  *   Linux start / restart / relaunch job            62s     -> 138s
  *   macOS restart / relaunch (`kickstart -k`)       67s     -> 143s
  *   macOS start (plain kickstart)                   10s     ->  86s
@@ -548,11 +545,13 @@ export function finiteDurationMs(name: string, value: number): number {
  * call holding its own capability. Three things sit outside them, and all can
  * only make a call end LATER - the safe direction the next paragraph
  * describes:
+ *   - The one-time Windows retry after replacing a CLI 2.0.0 launcher.
+ *     The Windows install row covers the first attempt only.
  *   - Untimed local work: file writes, authority re-checks against a held
  *     lock, each child's exit after its timeout fires (one that ignores the
  *     timeout's SIGTERM is SIGKILLed `PROCESS_TIMEOUT_KILL_GRACE_MS`, 2s,
  *     later - `service/process-runner.ts`). So the Windows install
- *     ends at <= 241.25s plus that fs/exit latency, and a supervisor its
+ *     ends at <= 211.25s plus that fs/exit latency, and a supervisor its
  *     `/Run` launched at the very end of the verify can miss the window by it.
  *   - An ADOPTED capability (a child run with `--attempt-adoption`). Its
  *     authority re-check re-probes the parent's process identity on every
@@ -560,11 +559,6 @@ export function finiteDurationMs(name: string, value: number): number {
  *     macOS 13 checks x 3s (`ps`), Windows 7 x 8s (`tasklist` + `powershell`)
  *     at their timeouts. Realistic cost is milliseconds; the timer model
  *     deliberately does not widen the window for every caller to cover it.
- *   - A Windows start that finds its launcher stuck in `cmd.exe`
- *     (`replaceStuckWindowsLauncher`, `service/platforms/windows.ts`). It
- *     rewrites the launcher, ends the task instance and runs the task a second
- *     time on the same grant, which can pass the window when those steps run to
- *     their timeouts. It happens once: the launcher it leaves has no `cmd.exe`.
  *
  * Outliving the window is the safe direction. Every supervisor the window
  * admits consumes inside it and acknowledges inside the lease. A claim

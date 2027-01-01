@@ -12,7 +12,6 @@ import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  WINDOWS_PROCESS_SCAN_TIMEOUT_MS,
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS,
   WINDOWS_START_SPAWN_POLL_MS,
   WINDOWS_START_SPAWN_VERIFY_MS,
@@ -38,12 +37,11 @@ await vi.hoisted(async () => {
 
 // The documented bound (spawn-edge-bounds.ts): a Windows install's edge ->
 // controller-return is the install bound (75s: /Create + verified /Run) plus
-// one verify poll plus the failed start's look for a stuck launcher and its
-// /Last Run Result/ /Query. All four are IMPORTED, never hand-derived.
+// one verify poll plus the failed start's /Last Run Result/ /Query. All three
+// are IMPORTED, never hand-derived.
 const DOCUMENTED_EDGE_TO_RETURN_MS =
   WINDOWS_INSTALL_SPAWN_EDGE_BOUND_MS +
   WINDOWS_START_SPAWN_POLL_MS +
-  WINDOWS_PROCESS_SCAN_TIMEOUT_MS +
   WINDOWS_SCHTASKS_QUERY_TIMEOUT_MS;
 
 // Hand-derived (not exported anywhere): the synchronous `whoami` read's
