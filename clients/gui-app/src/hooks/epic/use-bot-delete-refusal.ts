@@ -1,5 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import {
   botDeleteBlock,
   botDeletePlan,
@@ -16,8 +16,10 @@ import {
  * under it, or `null`: the Workers tree's own Delete on a row.
  */
 export function useBotRowDeleteReason(chatId: string): string | null {
-  return useEpicStore((state) =>
-    botDeleteBlock(state, [chatId]) === null ? null : NESTED_BOT_REASON,
+  return useMaybeEpicStore(
+    (state) =>
+      botDeleteBlock(state, [chatId]) === null ? null : NESTED_BOT_REASON,
+    null,
   );
 }
 

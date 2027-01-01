@@ -67,10 +67,7 @@ import {
   type KeyboardEvent,
   type RefObject,
 } from "react";
-import {
-  useMaybeOpenEpicHandle,
-  useOpenEpicHandle,
-} from "@/providers/use-open-epic-handle";
+import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   useEpicArchiveChat,
   useEpicDeleteChat,
@@ -815,6 +812,24 @@ export function useChatRowOwnStatusKind(args: {
   };
 }
 
+interface RenameDraft {
+  readonly epicId: string;
+  readonly nodeId: string;
+  readonly hostId: string | null;
+  readonly value: string;
+}
+
+/** The panel outlives worker rows while their session is away. */
+export const ChatRenameContext = createContext<{
+  draft: RenameDraft | null;
+  setDraft: (draft: RenameDraft | null) => void;
+} | null>(null);
+
+export function useChatRenameDraft() {
+  const [draft, setDraft] = useState<RenameDraft | null>(null);
+  return useMemo(() => ({ draft, setDraft }), [draft]);
+}
+
 /** A chat row's own writes and the state its menu, rename and delete read. */
 export interface ChatRowManage {
   readonly ownerHostId: string | null;
@@ -869,15 +884,16 @@ export function useChatRowManage(args: {
     canMutate,
     holdArchive,
   } = args;
-  const epicHandle = useOpenEpicHandle();
+  const epicHandle = useMaybeOpenEpicHandle();
 
   const deleteChat = useEpicDeleteChat();
   const renameChat = useEpicRenameChat();
   const renameArtifactInTab = useEpicCanvasStore((s) => s.renameArtifactInTab);
 
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const [isRenaming, setIsRenaming] = useState(false);
-  const [renameValue, setRenameValue] = useState("");
+  const scope = useContext(ChatRenameContext);
+  if (scope === null) throw new Error("Chat rows need a ChatRenameScope");
+  const { draft, setDraft } = scope;
   const renameInputRef = useRef<HTMLInputElement>(null);
 
   // The confirmation is this row's own state. A list that virtualizes its
@@ -954,6 +970,16 @@ export function useChatRowManage(args: {
     () => ({ rename: renameRoute, archive: archiveRoute, delete: deleteRoute }),
     [archiveRoute, deleteRoute, renameRoute],
   );
+  const active = draft?.epicId === epicId && draft.nodeId === nodeId;
+  const isRenaming =
+    active &&
+    (epicHandle === null ||
+      (canMutate &&
+        renameRoute === "registry-rpc" &&
+        draft.hostId === mutationHostId));
+  const renameValue = isRenaming ? draft.value : "";
+  const setRenameValue = (value: string) =>
+    setDraft({ epicId, nodeId, hostId: mutationHostId, value });
   const startRename = useCallback(() => {
     if (!canMutate) return;
     // The menu entry that calls this is already disabled, so this is the
@@ -961,30 +987,31 @@ export function useChatRowManage(args: {
     // point: the user is told before they type, not after - a commit-time
     // refusal would silently discard what they wrote.
     if (renameRoute !== "registry-rpc") return;
-    setRenameValue(nodeName);
-    setIsRenaming(true);
+    setDraft({ epicId, nodeId, hostId: mutationHostId, value: nodeName });
     setTimeout(() => {
       renameInputRef.current?.focus();
       renameInputRef.current?.select();
     }, 0);
-  }, [canMutate, nodeName, renameRoute, setIsRenaming, setRenameValue]);
+  }, [
+    canMutate,
+    nodeName,
+    renameRoute,
+    epicId,
+    nodeId,
+    mutationHostId,
+    setDraft,
+  ]);
 
   // ASYNC: the doc write's verdict and the rename-stamp check are both round
   // trips now. Callers fire-and-forget it, and a function returning
   // `Promise<void>` is assignable to one returning `void`.
   const commitRename = useCallback(async () => {
+    if (!isRenaming || epicHandle === null) return;
     const trimmed = renameValue.trim();
-    if (trimmed.length === 0) {
-      setIsRenaming(false);
-      return;
-    }
-    if (trimmed === nodeName) {
-      setIsRenaming(false);
-      return;
-    }
     // Close on commit because some paths never receive an acknowledgement.
     // The optimistic overlay supplies feedback and rolls back on failure.
-    setIsRenaming(false);
+    setDraft(null);
+    if (trimmed.length === 0 || trimmed === nodeName) return;
     if (isProvisionalRecordRow(epicHandle.store.getState(), nodeId)) return;
     const requestId = await epicHandle.store
       .getState()
@@ -1049,7 +1076,8 @@ export function useChatRowManage(args: {
     renameChat,
     renameValue,
     mutationHostId,
-    setIsRenaming,
+    setDraft,
+    isRenaming,
     tabId,
   ]);
 
@@ -1066,10 +1094,10 @@ export function useChatRowManage(args: {
         );
       } else if (event.key === "Escape") {
         event.preventDefault();
-        setIsRenaming(false);
+        setDraft(null);
       }
     },
-    [commitRename, setIsRenaming],
+    [commitRename, setDraft],
   );
 
   const performDelete = () => {
@@ -1080,7 +1108,7 @@ export function useChatRowManage(args: {
   const confirmDelete = () => {
     // Read again at the press: the person may have lost the right since the
     // confirmation opened.
-    if (!canMutate || artifactType !== "chat") return;
+    if (epicHandle === null || !canMutate || artifactType !== "chat") return;
     const now = epicHandle.store.getState();
     if (isProvisionalRecordRow(now, nodeId)) return;
     // A bot this deletes is leaving from here on, so no other delete or

@@ -35,6 +35,8 @@ import {
 } from "./task-attention";
 import {
   SidebarChatSharingContext,
+  ChatRenameContext,
+  useChatRenameDraft,
   useChatSharingValue,
 } from "@/components/epic-canvas/sidebar/chat-row-actions";
 import { ChatRowIdleTime } from "@/components/epic-canvas/sidebar/chat-row-status-marks";
@@ -285,6 +287,11 @@ import {
   ThreadMovePending,
 } from "./task-bots-order-parts";
 
+function ChatRenameScope({ children }: { children: ReactNode }) {
+  const draft = useChatRenameDraft();
+  return <ChatRenameContext value={draft}>{children}</ChatRenameContext>;
+}
+
 /**
  * Its rows' sharing entries read the task's sharing facts, resolved once for
  * the list.
@@ -306,7 +313,9 @@ export function TaskPanelBotsTab(props: {
       <OpenBotSkillsContext value={openSkills}>
         <FrontBotContext value={frontBotId ?? sentBot}>
           <ChatsAheadScope>
-            <BotsTabBody {...body} />
+            <ChatRenameScope key={props.epicId}>
+              <BotsTabBody {...body} />
+            </ChatRenameScope>
           </ChatsAheadScope>
         </FrontBotContext>
       </OpenBotSkillsContext>

@@ -549,3 +549,50 @@ describe("a worker row's menu", () => {
     },
   );
 });
+
+describe("a retained Bots list while the session is away", () => {
+  it.each([
+    { kind: "thread", id: "th1" },
+    { kind: "worker", id: "w1" },
+  ])("keeps an unfinished $kind rename until Enter", async ({ kind, id }) => {
+    botsListState.starters = { th1: OWNER };
+    const { view, panelTree } = mountBotsList(SEED);
+    setShowWorkers(kind === "worker");
+    const user = userEvent.setup();
+    await openMenu("more", id);
+    await user.click(entry("Rename"));
+    const key = `task-panel-${kind}-rename-input-${id}`;
+    const input = await screen.findByTestId(key);
+    await user.clear(input);
+    await user.type(input, "New label");
+
+    view.rerender(panelTree("without-session"));
+    view.rerender(panelTree("visible"));
+    expect(sends.rename).not.toHaveBeenCalled();
+    const restored = screen.getByTestId(key);
+    expect(restored.getAttribute("value")).toBe("New label");
+    expect(document.activeElement).toBe(restored);
+    await user.keyboard("{Enter}");
+    await waitFor(() =>
+      expect(sends.rename).toHaveBeenCalledWith({
+        epicId: EPIC_ID,
+        chatId: id,
+        hostId: HOST,
+        title: "New label",
+      }),
+    );
+  });
+
+  it("keeps focus on a thread with Show workers off", () => {
+    botsListState.starters = { th1: OWNER };
+    const { view, panelTree } = mountBotsList(SEED);
+    const row = screen.getByTestId("task-panel-thread-row");
+    row.focus();
+    expect(document.activeElement).toBe(row);
+    view.rerender(panelTree("without-session"));
+    view.rerender(panelTree("visible"));
+    expect(document.activeElement).toBe(
+      screen.getByTestId("task-panel-thread-row"),
+    );
+  });
+});

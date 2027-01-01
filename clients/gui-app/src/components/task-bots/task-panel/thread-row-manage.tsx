@@ -10,6 +10,7 @@ import {
   use,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   type ReactNode,
 } from "react";
@@ -47,7 +48,7 @@ import {
 } from "@/hooks/agent/use-agent-stop-controls";
 import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 import { useIsAssistantTask } from "@/hooks/epic/use-is-assistant-task";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useEpicStore, useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { chatDeleteTitle } from "@/lib/bots-in-tasks/chat-title-kind";
 import { ChatTitleKindContext } from "@/lib/bots-in-tasks/chat-title-kind-context";
 import { settleDetachedEpicMutation } from "@/lib/artifacts/detached-epic-mutation";
@@ -120,30 +121,26 @@ const ROW_COPY = {
   },
 } as const;
 
+function useCanMutateRow(chatId: string): boolean {
+  const canEdit = isEditableRole(useEpicPermissionRole());
+  const connected = useEpicConnectionStatus() !== "closed";
+  const provisional = useMaybeEpicStore(
+    (state) => isProvisionalRecordRow(state, chatId),
+    true,
+  );
+  const ahead = useChatsDrawnAhead();
+  return canEdit && connected && !provisional && !ahead;
+}
+
 const ROW_CLASS = "group/tree-item relative flex min-w-0 items-center";
 
 type RowWithKind = ManagedRowProps & { readonly kind: "thread" | "agent" };
 
 function ManagedRow(props: RowWithKind): ReactNode {
-  // The list can still have rows while their management actions have no session.
-  if (useMaybeOpenEpicHandle() === null) {
-    return (
-      <div className={cn(ROW_CLASS, props.className)}>{props.children}</div>
-    );
-  }
-  return <SessionManagedRow {...props} />;
-}
-
-function SessionManagedRow(props: RowWithKind): ReactNode {
+  const sessionOpen = useMaybeOpenEpicHandle() !== null;
   const { epicId, tabId, chatId, displayTitle, kind } = props;
   const copy = ROW_COPY[kind];
-  const canEdit = isEditableRole(useEpicPermissionRole());
-  const connected = useEpicConnectionStatus() !== "closed";
-  const provisional = useEpicStore((state) =>
-    isProvisionalRecordRow(state, chatId),
-  );
-  const ahead = useChatsDrawnAhead();
-  const canMutate = canEdit && connected && !provisional && !ahead;
+  const canMutate = useCanMutateRow(chatId);
   const hold = use(OverlayAnchorHoldContext);
   const row = useRef<HTMLDivElement | null>(null);
   const deleteHold = useRef<(() => void) | null>(null);
@@ -174,6 +171,11 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
     commit: commitRename,
     onKeyDown: onRenameKeyDown,
   } = manage.rename;
+  // A worker can reappear with its draft after its row left the list.
+  useLayoutEffect(() => {
+    if (isRenaming && document.activeElement === document.body)
+      inputRef.current?.focus({ preventScroll: true });
+  }, [isRenaming, inputRef]);
   const [making, setMaking] = useRowQuestion<"thread" | "bot">(canMutate);
   const [stopping, setStopping] =
     useRowQuestion<ReadonlyArray<AgentRow>>(canMutate);
@@ -201,6 +203,7 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
       onGone={pick.run}
     />
   );
+  const showMenu = sessionOpen && !isRenaming;
   const menus =
     kind === "thread"
       ? {
@@ -246,7 +249,7 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
         containerRef={bindRow}
         testId={`task-panel-${copy.slug}-menu-host-${chatId}`}
         pressOpensMenu={pressOpensMenu}
-        contextMenu={isRenaming ? null : menus.context}
+        contextMenu={showMenu ? menus.context : null}
         className={cn(
           ROW_CLASS,
           "[-webkit-touch-callout:none]",
@@ -257,6 +260,7 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
         {isRenaming ? (
           <input
             ref={inputRef}
+            readOnly={!sessionOpen}
             value={renameValue}
             onChange={(event) => {
               setRenameValue(event.target.value);
@@ -276,7 +280,7 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
         ) : (
           props.children
         )}
-        {isRenaming ? null : menus.more}
+        {showMenu ? menus.more : null}
       </SidebarRowMenuHost>
       <RowRoleDialog
         epicId={epicId}
@@ -295,38 +299,40 @@ function SessionManagedRow(props: RowWithKind): ReactNode {
           close={() => setStopping(null)}
         />
       )}
-      <AgentDeleteConfirmDialog
-        nodeId={chatId}
-        blockedReason={manage.botDeleteReason}
-        open={deletion.open}
-        onOpenChange={deletion.setOpen}
-        title={chatDeleteTitle(kind, displayTitle)}
-        actionLabel={copy.remove}
-        isPending={deletion.pending}
-        onConfirm={deletion.confirm}
-        onPresent={() => {
-          if (deleteHold.current === null)
-            deleteHold.current = hold?.() ?? null;
-        }}
-        onCloseAutoFocus={(event) => {
-          const active = document.activeElement;
-          const trigger = row.current?.querySelector<HTMLButtonElement>(
-            "[data-row-menu-trigger]",
-          );
-          if (
-            (active === null || active === document.body) &&
-            !hasPrimaryFocusIntent(() => true) &&
-            trigger?.isConnected
-          ) {
-            event.preventDefault();
-            trigger.focus({ preventScroll: true });
-          }
-        }}
-        onFocusReturnComplete={() => {
-          deleteHold.current?.();
-          deleteHold.current = null;
-        }}
-      />
+      {sessionOpen ? (
+        <AgentDeleteConfirmDialog
+          nodeId={chatId}
+          blockedReason={manage.botDeleteReason}
+          open={deletion.open}
+          onOpenChange={deletion.setOpen}
+          title={chatDeleteTitle(kind, displayTitle)}
+          actionLabel={copy.remove}
+          isPending={deletion.pending}
+          onConfirm={deletion.confirm}
+          onPresent={() => {
+            if (deleteHold.current === null)
+              deleteHold.current = hold?.() ?? null;
+          }}
+          onCloseAutoFocus={(event) => {
+            const active = document.activeElement;
+            const trigger = row.current?.querySelector<HTMLButtonElement>(
+              "[data-row-menu-trigger]",
+            );
+            if (
+              (active === null || active === document.body) &&
+              !hasPrimaryFocusIntent(() => true) &&
+              trigger?.isConnected
+            ) {
+              event.preventDefault();
+              trigger.focus({ preventScroll: true });
+            }
+          }}
+          onFocusReturnComplete={() => {
+            deleteHold.current?.();
+            deleteHold.current = null;
+          }}
+        />
+      ) : null}
     </>
   );
 }
