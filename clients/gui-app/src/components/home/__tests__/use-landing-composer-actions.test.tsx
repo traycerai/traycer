@@ -1172,19 +1172,16 @@ describe("useLandingComposerActions", () => {
         toolbar: defaultToolbar(),
       });
     };
-    vi.mocked(toast.info)
-      .mockReturnValueOnce("worktree-notice")
-      .mockReturnValueOnce("worktree-notice");
     act(press);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(result.current.worktreeRefusal).toEqual({
+      hostId: TEST_HOST_ID,
+      draftId: null,
+    });
+    const first = result.current.worktreeRefusal;
     act(press);
-
-    expect(toast.info).toHaveBeenCalledWith(
-      "Checking whether the worktree is available.",
-    );
-    expect(toast.info).toHaveBeenLastCalledWith(
-      "Checking whether the worktree is available.",
-      { id: "worktree-notice" },
-    );
+    expect(result.current.worktreeRefusal).not.toBe(first);
+    expect(toast.info).not.toHaveBeenCalled();
     expect(landingMocks.request).not.toHaveBeenCalled();
     expect(
       useWorktreeIntentStagingStore.getState().intentByKey[
@@ -1200,7 +1197,7 @@ describe("useLandingComposerActions", () => {
         .getState()
         .setSuspendedWorkspacePaths(key, []);
     });
-    expect(toast.dismiss).toHaveBeenCalledWith("worktree-notice");
+    expect(toast.dismiss).not.toHaveBeenCalled();
     queryClient.clear();
   });
 

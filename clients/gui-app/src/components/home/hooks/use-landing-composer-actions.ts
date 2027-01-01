@@ -29,7 +29,7 @@ import {
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { sendsAsQueueOwner } from "@/lib/auth/queued-write-owner";
 import { sameDraftHostContent } from "@/stores/home/landing-draft-content";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useEnvironmentCloud } from "@/hooks/environment/use-environment-cloud";
 import { useNavigate, type UseNavigateResult } from "@tanstack/react-router";
 import { type Query, useQueryClient } from "@tanstack/react-query";
@@ -90,8 +90,6 @@ import {
   applyWorktreeStagingWrite,
   updateOpeningPick,
   readStagedWorktreeIntent,
-  stagedWorktreeIntentIsSuspended,
-  useWorktreeIntentStagingStore,
   stagedWorktreeIntentRevision,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -303,7 +301,6 @@ import { isSandboxHostId } from "@/lib/sandboxes/sandbox-host-directory";
 import { showNewTaskOpening } from "@/lib/sandboxes/opening-send-start";
 import { returnedSandboxMessageLine } from "@/lib/sandboxes/sandbox-strings";
 import {
-  WORKTREE_WAIT_HINT,
   readLandingWorkspaceContext,
   type LandingWorkspaceContext,
 } from "./landing-workspace-context";
@@ -389,45 +386,6 @@ function stagedSubmissionCurrent(args: LandingComposerSubmitArgs): boolean {
   );
 }
 
-interface WorktreeNotice {
-  readonly id: string | number;
-  readonly close: () => void;
-}
-
-// Only a change between render and admission needs a fallback. Earlier
-// suspensions already have a live hint on Send.
-function refuseSuspendedWorktree(
-  workspace: LandingWorkspaceContext,
-  notice: { current: WorktreeNotice | null },
-): boolean {
-  if (!workspace.worktreeIntentSuspended) {
-    notice.current?.close();
-    return false;
-  }
-  if (notice.current !== null) {
-    toast.info(WORKTREE_WAIT_HINT, { id: notice.current.id });
-    return true;
-  }
-  const key: WorktreeStagingKey = {
-    surface: "landing",
-    hostId: workspace.hostId,
-    draftId: workspace.draftId,
-  };
-  const id = toast.info(WORKTREE_WAIT_HINT);
-  const unsubscribe = useWorktreeIntentStagingStore.subscribe(() => {
-    if (!stagedWorktreeIntentIsSuspended(key)) notice.current?.close();
-  });
-  notice.current = {
-    id,
-    close: () => {
-      unsubscribe();
-      toast.dismiss(id);
-      notice.current = null;
-    },
-  };
-  return true;
-}
-
 /** The editor and runtime a staged Send's create starts from, or `null` once it may not start. */
 function startablePreparedSubmission(
   args: LandingComposerSubmitArgs,
@@ -493,6 +451,11 @@ export interface LandingStagedSandboxTaskArgs {
  * never a toast-and-proceed, and never a silent fallback onto another host.
  */
 export interface LandingComposerActions {
+  /** One press refused after the worktree changed since the button rendered. */
+  readonly worktreeRefusal: Pick<
+    LandingWorkspaceContext,
+    "hostId" | "draftId"
+  > | null;
   readonly retryingActionId: string | null;
   readonly retryOpening: (handoff: InitialChatHandoff) => Promise<void>;
   readonly resolveOwnerForCreate: (
@@ -1391,8 +1354,8 @@ export function useLandingComposerActions(
   // inside the deferred `finalizeSubmission`, so without this a second submit
   // during the IndexedDB read would create a second epic.
   const submissionInFlightRef = useRef<string | null>(null);
-  const worktreeNotice = useRef<WorktreeNotice | null>(null);
-  useEffect(() => () => worktreeNotice.current?.close(), []);
+  const [worktreeRefusal, setWorktreeRefusal] =
+    useState<LandingComposerActions["worktreeRefusal"]>(null);
   // Guard re-entry even when submitting the first edit in an unbound tab.
   const [preparing, setPreparing] = useState<{
     readonly retryActionId: string | null;
@@ -3503,7 +3466,11 @@ export function useLandingComposerActions(
         queryClient,
         placement.hostId,
       );
-      if (refuseSuspendedWorktree(workspaceContext, worktreeNotice)) {
+      if (workspaceContext.worktreeIntentSuspended) {
+        setWorktreeRefusal({
+          hostId: workspaceContext.hostId,
+          draftId: workspaceContext.draftId,
+        });
         args.settled?.(false);
       } else if (
         !dispatchSubmission(args, workspaceContext, placement.hostId)
@@ -4104,7 +4071,10 @@ export function useLandingComposerActions(
         queryClient,
         hostId,
       );
-      if (refuseSuspendedWorktree(workspace, worktreeNotice)) return false;
+      if (workspace.worktreeIntentSuspended) {
+        setWorktreeRefusal({ hostId, draftId: runtime.draftId });
+        return false;
+      }
       const launch: NewChatLaunch = {
         target: NEW_TASK_PRESTART_TARGET,
         settings,
@@ -4184,6 +4154,7 @@ export function useLandingComposerActions(
         supplyingAttemptId !== null,
       retryingActionId: preparing?.retryActionId ?? null,
       ownerReadPending,
+      worktreeRefusal,
     }),
     [
       admitIntroDraft,
@@ -4193,6 +4164,7 @@ export function useLandingComposerActions(
       supplyingAttemptId,
       createEpic.isPending,
       ownerReadPending,
+      worktreeRefusal,
       resolveOwnerForCreate,
       placementAdmitsTask,
       startTaskOnStagedSandbox,

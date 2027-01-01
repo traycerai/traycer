@@ -353,12 +353,28 @@ test("a worktree still being checked explains why Enter did not start the task",
   await page.keyboard.type("first");
   const send = sendButton(page, await activeSurface(page));
   await expect(send).toBeEnabled();
-  await page.evaluate(() => window.__newDraftShortcut?.holdWorktree(true));
-  await expect(send).toBeDisabled();
-  await page.keyboard.press("Enter");
   const hint = page.getByRole("tooltip", {
     name: "Checking whether the worktree is available.",
   });
+  // The worktree changes after the last paint. Press before React can draw
+  // the disabled button, so the action itself has to report the refusal.
+  await editor.evaluate((node) => {
+    window.__newDraftShortcut?.holdWorktree(true);
+    node.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "Enter",
+        code: "Enter",
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  await expect(send).toBeDisabled();
+  await expect(hint).toBeVisible();
+  expect(await page.locator("[data-sonner-toast]").count()).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(hint).toHaveCount(0);
+  await page.keyboard.press("Enter");
   await expect(hint).toBeVisible();
   await page.keyboard.press("Enter");
   await send.click({ force: true });

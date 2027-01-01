@@ -86,6 +86,7 @@ import { signedInUserId } from "@/lib/sandboxes/sandbox-account-fence";
 import {
   useCallback,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -3780,6 +3781,19 @@ function ComputerLandingComposer(
   }, [handleCall]);
   const pressCall = useCallback(() => toolbarActions.current.call(), []);
   const sendNotice = useRef<ComposerSendNotice | null>(null);
+  // The tooltip mounts with the reason. Ask once after that render, and
+  // never replay a refusal when switching back to this computer.
+  const showWorktreeWait = useEffectEvent(() => {
+    if (
+      actions.worktreeRefusal?.hostId === resolvedHostId &&
+      actions.worktreeRefusal.draftId === draftId &&
+      sendHint === WORKTREE_WAIT_HINT
+    )
+      sendNotice.current?.open();
+  });
+  useLayoutEffect(() => {
+    if (actions.worktreeRefusal) showWorktreeWait();
+  }, [actions.worktreeRefusal]);
   const pressSend = useCallback(() => {
     if (sendHint !== null && hasSubmittableContent) {
       sendNotice.current?.open();
