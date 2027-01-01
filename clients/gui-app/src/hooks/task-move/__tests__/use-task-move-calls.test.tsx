@@ -22,6 +22,13 @@ const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   userId: "user-me",
   toastError: vi.fn(),
+  toast:
+    vi.fn<
+      (
+        message: string,
+        options: { action: { label: string; onClick: () => void } },
+      ) => void
+    >(),
 }));
 const auth = {
   ...signalSource("user-me").auth,
@@ -43,7 +50,7 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
 }));
 
 vi.mock("sonner", () => ({
-  toast: Object.assign(vi.fn(), { error: harness.toastError }),
+  toast: Object.assign(harness.toast, { error: harness.toastError }),
 }));
 
 const {
@@ -118,6 +125,7 @@ beforeEach(() => {
   harness.taskMove.mockResolvedValue(answered(null, true));
   harness.userId = "user-me";
   harness.toastError.mockReset();
+  harness.toast.mockReset();
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
     true,
@@ -314,17 +322,43 @@ describe("useSendTaskMoveRequest", () => {
     taskTitle: "Checkout latency",
     environmentId: "env-acme",
     teamName: "Acme",
-  } as const;
+  };
 
-  function mountRequest() {
+  const targetB = { ...target, taskId: "task-2", taskTitle: "Deploy staging" };
+
+  function mountRequest(
+    requestTarget: typeof target,
+    members:
+      | readonly { readonly userId: string; readonly label: string }[]
+      | null,
+  ) {
     return renderHook(
-      () => useSendTaskMoveRequest(target, target.taskTitle, null),
+      () =>
+        useSendTaskMoveRequest(requestTarget, requestTarget.taskTitle, members),
       { wrapper },
     );
   }
 
+  const teamMembers = [{ userId: "user-priya", label: "Priya Shah" }] as const;
+
+  function requestedMove(moveId: string, recipient: string): TaskMove {
+    return baseMove({
+      moveId,
+      state: "requested",
+      from: { kind: "team", environmentId: target.environmentId },
+      to: { kind: "personal", userId: recipient },
+      targetHostId: null,
+    });
+  }
+
+  function requestBody(index: number) {
+    const [call] = harness.taskMove.mock.calls[index];
+    if (call.op !== "request") throw new Error("Missing request");
+    return call.body;
+  }
+
   it("sends only once for two presses before the pending render", async () => {
-    const request = mountRequest();
+    const request = mountRequest(target, null);
     act(() => {
       request.result.current.request("user-me");
       request.result.current.request("user-me");
@@ -338,23 +372,14 @@ describe("useSendTaskMoveRequest", () => {
     async (change) => {
       const pending = Promise.withResolvers<TaskMoveRead>();
       harness.taskMove.mockReturnValueOnce(pending.promise);
-      const request = mountRequest();
+      const request = mountRequest(target, null);
       act(() => request.result.current.request("user-me"));
       await vi.waitFor(() => expect(harness.taskMove).toHaveBeenCalledOnce());
       request.unmount();
       if (change === "sign-out")
         useAuthStore.setState({ status: "signed-out" });
       else harness.userId = "user-other";
-      pending.resolve(
-        answered(
-          baseMove({
-            state: "requested",
-            from: { kind: "team", environmentId: target.environmentId },
-            to: { kind: "personal", userId: "user-me" },
-          }),
-          false,
-        ),
-      );
+      pending.resolve(answered(requestedMove(MOVE_ID, "user-me"), false));
       await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
       expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
     },
@@ -362,7 +387,7 @@ describe("useSendTaskMoveRequest", () => {
 
   it("reuses the failed request id after reopening and shows the refusal without opening a review", async () => {
     harness.taskMove.mockRejectedValueOnce(new Error("offline"));
-    const request = mountRequest();
+    const request = mountRequest(target, null);
     act(() => request.result.current.request("user-me"));
     request.unmount();
     await vi.waitFor(() =>
@@ -374,7 +399,7 @@ describe("useSendTaskMoveRequest", () => {
       kind: "refused",
       code: "ADMIN_REQUIRED",
     });
-    const retry = mountRequest();
+    const retry = mountRequest(target, null);
     act(() => retry.result.current.request("user-me"));
     retry.unmount();
     await vi.waitFor(() =>
@@ -386,5 +411,184 @@ describe("useSendTaskMoveRequest", () => {
       harness.taskMove.mock.calls[0],
     );
     expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+  });
+
+  it.each([
+    { name: "picker", recipient: "user-priya", members: teamMembers },
+    { name: "Personal", recipient: "user-me", members: null },
+  ])(
+    "retries a lost $name request with the same id and renews it once after a decline",
+    async ({ recipient, members }) => {
+      harness.taskMove.mockRejectedValueOnce(new Error("reply lost"));
+      const first = mountRequest(target, members);
+      act(() => first.result.current.request(recipient));
+      first.unmount();
+      await vi.waitFor(() => expect(harness.toastError).toHaveBeenCalledOnce());
+      const failed = requestBody(0);
+      expect(failed).toMatchObject({
+        taskId: target.taskId,
+        recipientUserId: recipient,
+      });
+
+      const fresh = Promise.withResolvers<TaskMoveRead>();
+      harness.taskMove
+        .mockResolvedValueOnce(
+          answered(
+            {
+              ...requestedMove(failed.moveId, recipient),
+              state: "cancelled",
+              endReason: "declined",
+            },
+            true,
+          ),
+        )
+        .mockReturnValueOnce(fresh.promise);
+      if (members !== null)
+        useTaskMoveDialogStore.getState().openRequest(target);
+      const retry = mountRequest(target, members);
+      act(() => retry.result.current.request(recipient));
+      await vi.waitFor(() => expect(harness.taskMove).toHaveBeenCalledTimes(3));
+      expect(requestBody(1)).toEqual(failed);
+      const renewed = requestBody(2);
+      expect(renewed.moveId).not.toBe(failed.moveId);
+      expect(renewed).toEqual({ ...failed, moveId: renewed.moveId });
+      expect(queryClient.isMutating()).toBe(1);
+      expect(harness.toast).not.toHaveBeenCalled();
+      expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+      act(() => retry.result.current.request(recipient));
+      retry.unmount();
+      fresh.resolve(answered(requestedMove(renewed.moveId, recipient), false));
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(harness.taskMove).toHaveBeenCalledTimes(3);
+      if (members === null) {
+        expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual({
+          taskId: target.taskId,
+          moveId: renewed.moveId,
+          taskTitle: target.taskTitle,
+        });
+      } else {
+        expect(harness.toast.mock.calls).toEqual([
+          [`Asked Priya Shah to take over “${target.taskTitle}”.`],
+        ]);
+        expect(useTaskMoveDialogStore.getState().requestTarget).toBeNull();
+        expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+      }
+    },
+  );
+
+  it("stops after the fresh id also comes back ended", async () => {
+    harness.taskMove
+      .mockResolvedValueOnce(answered(moveIn("cancelled"), true))
+      .mockResolvedValueOnce(answered(moveIn("done"), true));
+    const request = mountRequest(target, null);
+    act(() => request.result.current.request("user-me"));
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(harness.taskMove).toHaveBeenCalledTimes(2);
+    expect(harness.toastError).toHaveBeenCalledWith(
+      "This move has already ended.",
+    );
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toBeNull();
+  });
+
+  it("renews an expired request still marked requested", async () => {
+    harness.taskMove
+      .mockResolvedValueOnce(
+        answered(
+          {
+            ...requestedMove("expired-request", "user-me"),
+            expiresAt: Date.now() - 1,
+          },
+          true,
+        ),
+      )
+      .mockResolvedValueOnce(
+        answered(requestedMove(MOVE_ID, "user-me"), false),
+      );
+    const request = mountRequest(target, null);
+    act(() => request.result.current.request("user-me"));
+    request.unmount();
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(harness.taskMove).toHaveBeenCalledTimes(2);
+    expect(requestBody(1).moveId).not.toBe(requestBody(0).moveId);
+    expect(useTaskMoveDialogStore.getState().acceptTarget?.moveId).toBe(
+      MOVE_ID,
+    );
+  });
+
+  function pendingPersonal(task: typeof target, moveId: string) {
+    const pending = Promise.withResolvers<TaskMoveRead>();
+    harness.taskMove.mockReturnValueOnce(pending.promise);
+    const request = mountRequest(task, null);
+    act(() => request.result.current.request("user-me"));
+    request.unmount();
+    return {
+      review: { taskId: task.taskId, moveId, taskTitle: task.taskTitle },
+      resolve: () =>
+        pending.resolve(answered(requestedMove(moveId, "user-me"), false)),
+    };
+  }
+
+  function openFromToast(review: {
+    taskId: string;
+    taskTitle: string;
+    moveId: string;
+  }) {
+    expect(harness.toast).toHaveBeenCalledOnce();
+    const [message, { action }] = harness.toast.mock.calls[0];
+    expect(message).toBe(`“${review.taskTitle}” is ready to review.`);
+    expect(action.label).toBe("Open request");
+    action.onClick();
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual(review);
+  }
+
+  it.each(["A", "B"])(
+    "keeps the first review open when task %s answers first",
+    async (order) => {
+      const a = pendingPersonal(target, "personal-a");
+      const b = pendingPersonal(targetB, "personal-b");
+      const [first, second] = order === "A" ? [a, b] : [b, a];
+      first.resolve();
+      await vi.waitFor(() =>
+        expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual(
+          first.review,
+        ),
+      );
+      second.resolve();
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual(
+        first.review,
+      );
+      openFromToast(second.review);
+    },
+  );
+
+  it.each(["picker", "overview"])(
+    "offers the review without covering a different task's %s",
+    async (surface) => {
+      const request = pendingPersonal(target, MOVE_ID);
+      await vi.waitFor(() => expect(harness.taskMove).toHaveBeenCalledOnce());
+      const dialogs = useTaskMoveDialogStore.getState();
+      if (surface === "picker") dialogs.openRequest(targetB);
+      else dialogs.openOverview(targetB);
+      request.resolve();
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+      const state = useTaskMoveDialogStore.getState();
+      expect(state.acceptTarget).toBeNull();
+      expect(surface === "picker" ? state.requestTarget : state.target).toBe(
+        targetB,
+      );
+      openFromToast(request.review);
+    },
+  );
+
+  it("closes the picker that sent a successful Personal request", async () => {
+    useTaskMoveDialogStore.getState().openRequest(target);
+    const request = pendingPersonal(target, MOVE_ID);
+    request.resolve();
+    await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual(
+      request.review,
+    );
+    expect(useTaskMoveDialogStore.getState().requestTarget).toBeNull();
   });
 });

@@ -95,7 +95,7 @@ export function TaskMoveSubmenu(props: {
         {requestTarget === null ? null : (
           <>
             <Label>You</Label>
-            <PersonalItem target={requestTarget} dropdown={props.dropdown} />
+            <PersonalItem target={requestTarget} Item={Item} />
             <Separator />
           </>
         )}
@@ -133,9 +133,9 @@ export function TaskMoveSubmenu(props: {
 
 function PersonalItem(props: {
   readonly target: TaskMoveDialogTarget & { readonly taskTitle: string };
-  readonly dropdown: boolean;
+  readonly Item: typeof ContextMenuItem | typeof DropdownMenuItem;
 }): ReactNode {
-  const { Item } = MENU_PARTS[props.dropdown ? "dropdown" : "context"];
+  const { Item } = props;
   const { viewerId, request, sending } = useSendTaskMoveRequest(
     props.target,
     props.target.taskTitle,

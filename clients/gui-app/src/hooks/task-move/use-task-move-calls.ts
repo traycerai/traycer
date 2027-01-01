@@ -256,17 +256,56 @@ export function useTaskMoveSendMutation(
   );
 }
 
+interface RequestContext {
+  readonly draftKey: string;
+  readonly current: () => boolean;
+}
+
+async function sendRequest(
+  auth: AuthService | null,
+  call: Extract<TaskMoveCall, { op: "request" }>,
+  context: RequestContext,
+): Promise<TaskMoveRead> {
+  let body = call.body;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (!context.current()) throw new Error(UNAVAILABLE);
+    const answer = await sendTaskMove(auth, { op: "request", body });
+    if (answer.kind === "refused") return answer;
+    if (answer.kind !== "move" || answer.move === null || !context.current())
+      throw new Error(UNAVAILABLE);
+    const { state, expiresAt } = answer.move;
+    // An expired request can still read as requested until cleanup runs.
+    if (state === "requested" && (expiresAt === null || expiresAt > Date.now()))
+      return answer;
+    if (state !== "cancelled" && state !== "done" && state !== "requested")
+      throw new Error(UNAVAILABLE);
+
+    // Replaying a lost reply can return the old, ended row. Replace its id
+    // once, within this mutation, and keep the new id if its reply is lost.
+    if (attempt === 1) break;
+    body = { ...body, moveId: crypto.randomUUID() };
+    useTaskMoveDialogStore.getState().setRequestDraft(context.draftKey, {
+      moveId: body.moveId,
+      recipientUserId: body.recipientUserId,
+    });
+  }
+  useTaskMoveDialogStore.getState().setRequestDraft(context.draftKey, null);
+  return { kind: "refused", code: "MOVE_ENDED" };
+}
+
 function useTaskMoveWrite(
   session: TaskMoveSession,
   mutationKey: readonly unknown[],
   onAnswer: ((answer: TaskMoveRead, call: TaskMoveWriteCall) => void) | null,
-  current: (() => boolean) | null,
+  request: RequestContext | null,
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const queryClient = useQueryClient();
+  const current = request?.current;
   return useMutation<TaskMoveRead, Error, TaskMoveWriteCall>({
     mutationKey,
     mutationFn: async (call) => {
-      if (current?.() === false) throw new Error(UNAVAILABLE);
+      if (call.op === "request" && request !== null)
+        return sendRequest(session.auth, call, request);
       const result = await sendTaskMove(session.auth, call);
       if (result.kind === "move" || result.kind === "refused") return result;
       throw new Error(UNAVAILABLE);
@@ -324,27 +363,44 @@ export function useSendTaskMoveRequest(
         toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
         return;
       }
+      const held = answer.move;
+      if (held === null) return;
       const dialogs = useTaskMoveDialogStore.getState();
       dialogs.setRequestDraft(key, null);
       if (dialogs.requestTarget === target) dialogs.closeRequest();
-      const held = answer.move;
       const recipient =
-        held?.to.kind === "personal"
+        held.to.kind === "personal"
           ? held.to.userId
           : call.body.recipientUserId;
       if (recipient === viewerId) {
-        dialogs.openAccept({
+        const review = {
           taskId: target.taskId,
-          moveId: held?.moveId ?? call.body.moveId,
+          moveId: held.moveId,
           taskTitle,
-        });
+        };
+        if (
+          dialogs.target !== null ||
+          dialogs.acceptTarget !== null ||
+          (dialogs.requestTarget !== null && dialogs.requestTarget !== target)
+        ) {
+          toast(`“${taskTitle}” is ready to review.`, {
+            action: {
+              label: "Open request",
+              onClick: () => {
+                if (current()) dialogs.openAccept(review);
+              },
+            },
+          });
+        } else {
+          dialogs.openAccept(review);
+        }
         return;
       }
       const name =
         members?.find((member) => member.userId === recipient)?.label ?? "them";
       toast(`Asked ${name} to take over “${taskTitle}”.`);
     },
-    current,
+    { current, draftKey: key },
   );
 
   function request(recipientUserId: string): void {
