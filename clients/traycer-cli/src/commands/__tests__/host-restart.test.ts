@@ -894,6 +894,25 @@ describe("buildHostRestartCommand", () => {
     expect(mocks.credentialProvisionMock).not.toHaveBeenCalled();
   });
 
+  it("rechecks team recovery before relaunch after a restart stop", async () => {
+    await writeInstallRecordForAttestation();
+    const { hostHomeDir } = await import("../../store/paths");
+    mocks.afterStop = async () => {
+      writeFileSync(join(hostHomeDir("production"), "team-recovery.json"), "{");
+    };
+    const { buildHostRestartCommand } = await import("../host-restart");
+    await expect(
+      buildHostRestartCommand({
+        ifIdle: false,
+        force: true,
+        deferIfParked: false,
+        expectedHost: null,
+        lifecycleOrigin: "terminal",
+      })(fakeCtx()),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    expect(mocks.controllerCalls).toEqual(["stopForRestart"]);
+  });
+
   it("refuses a restart before stopping a live host over damaged team recovery", async () => {
     mocks.controllerCalls = [];
     const record = await writeInstallRecordForAttestation();

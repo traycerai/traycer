@@ -1,4 +1,7 @@
-import { assertTeamCustodyFloor } from "../host/store-format-floor";
+import {
+  assertTeamCustodyFloor,
+  isStoreFormatFloorRefusal,
+} from "../host/team-custody-floor";
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative } from "node:path";
@@ -34,11 +37,8 @@ export type InstallRestoreOutcome =
       readonly version: string;
       /** What `install/` named before; `null` when it was gone or unreadable. */
       readonly replacedVersion: string | null;
-      /**
-       * A newer earlier install was passed over because a read in it was
-       * refused. It may be whole, so this pass must not sweep it.
-       */
-      readonly unreadAside: boolean;
+      /** Do not sweep copies skipped during this repair. */
+      readonly keepAsides: boolean;
     }
   /** `install/` is gone or damaged, and so is every earlier one. */
   | { readonly kind: "none-usable" }
@@ -46,7 +46,9 @@ export type InstallRestoreOutcome =
    * A read was refused, so nobody can say which install is whole. Nothing was
    * moved, and nothing may be swept: an earlier install may still be needed.
    */
-  | { readonly kind: "unread" };
+  | { readonly kind: "unread" }
+  /** Only incompatible backups remain. Keep the stage for a fresh repair. */
+  | { readonly kind: "held" };
 
 /**
  * Puts the newest earlier install (`install.old-*`) back when `install/` is
@@ -72,12 +74,12 @@ export async function restoreInstallFromAside(
     if (policy === "preserve") return refuseInstallRecovery(environment);
     return { kind: "unread" };
   }
-  let unreadAside = false;
+  let skipped: "unread" | "held" | null = null;
   for (const aside of asides) {
     const candidate = await inspectInstall(aside, installDir, policy);
     if (candidate.state === "unread") {
       if (policy === "preserve") return refuseInstallRecovery(environment);
-      unreadAside = true;
+      skipped = "unread";
     }
     if (candidate.state !== "whole") continue;
     // A later refusal cannot undo a rename: the next pass would accept
@@ -89,25 +91,40 @@ export async function restoreInstallFromAside(
     ) {
       return refuseInstallRecovery(environment);
     }
-    await assertTeamCustodyFloor(hostHomeDir(environment), candidate);
-    if (await pathExists(installDir)) {
-      await renameWithRetry(
-        installDir,
-        `${installDir}.dead-${Date.now()}-${randomUUID()}`,
-        verifyMutationCapability,
-      );
+    const verifyCandidate = async (): Promise<void> => {
+      await verifyMutationCapability();
+      await assertTeamCustodyFloor(hostHomeDir(environment), candidate);
+    };
+    let displaced: string | null = null;
+    try {
+      if (await pathExists(installDir)) {
+        const dead = `${installDir}.dead-${Date.now()}-${randomUUID()}`;
+        await renameWithRetry(installDir, dead, verifyCandidate);
+        displaced = dead;
+      }
+      await renameWithRetry(aside, installDir, verifyCandidate);
+    } catch (cause) {
+      if (!isStoreFormatFloorRefusal(cause)) throw cause;
+      // Undo only our own move. Returning the original bytes is independent
+      // of whether the service is allowed to launch them.
+      if (displaced !== null) {
+        await renameWithRetry(displaced, installDir, verifyMutationCapability);
+        await flushRename(dirname(installDir));
+      }
+      if (policy === "preserve") throw cause;
+      skipped ??= "held";
+      continue;
     }
-    await renameWithRetry(aside, installDir, verifyMutationCapability);
     await flushRename(dirname(installDir));
     return {
       kind: "restored",
       version: candidate.version,
       replacedVersion: placed.version,
-      unreadAside,
+      keepAsides: skipped !== null,
     };
   }
   if (policy === "preserve") return refuseInstallRecovery(environment);
-  return { kind: unreadAside ? "unread" : "none-usable" };
+  return { kind: skipped ?? "none-usable" };
 }
 
 export function refuseInstallRecovery(environment: Environment): never {

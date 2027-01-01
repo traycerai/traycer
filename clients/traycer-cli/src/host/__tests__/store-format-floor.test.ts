@@ -21,9 +21,9 @@ vi.mock("../../registry/fetch-resource", () => ({
   fetchText: (...args: unknown[]) => fetchTextMock(...args),
 }));
 
+import { assertTeamCustodyFloor } from "../team-custody-floor";
 import {
   assertHostStoreFormatFloor,
-  assertTeamCustodyFloor,
   assertStoreFormatFloorAfterStop,
   assertStoreFormatFloorAtCommit,
   gateStoreFormatFloor,

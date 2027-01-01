@@ -124,7 +124,7 @@ async function recoverInstallTarget(
       environment,
       version: restore.version,
       replacedVersion: restore.replacedVersion,
-      unreadAside: restore.unreadAside,
+      keepAsides: restore.keepAsides,
     });
   } else if (restore.kind === "unread") {
     logger.warn(
@@ -136,12 +136,12 @@ async function recoverInstallTarget(
 }
 
 /**
- * Whether the earlier installs beside `install/` may go. Not in a pass that
- * was refused a read: one of them may be the only whole install there is.
+ * Whether the earlier installs beside `install/` may go. Keep a copy
+ * passed over for a failed read or an incompatible recovery format.
  */
 function mayDropEarlierInstalls(restore: InstallRestoreOutcome): boolean {
-  if (restore.kind === "restored") return !restore.unreadAside;
-  return restore.kind !== "unread";
+  if (restore.kind === "restored") return !restore.keepAsides;
+  return restore.kind !== "unread" && restore.kind !== "held";
 }
 
 // Step 2.
@@ -379,7 +379,7 @@ async function reconcileHostStageWithVerifier(
   const installRecord = await readHostInstallRecord(environment);
   // A fresh install can repair the target without using the stage. Leave
   // both trees and their backups in place until the install is known.
-  if (installRestore.kind === "unread") {
+  if (installRestore.kind === "unread" || installRestore.kind === "held") {
     return {
       stageChecked: false,
       targetMissingRecovered,

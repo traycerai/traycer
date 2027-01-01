@@ -130,7 +130,7 @@ import {
 } from "../host/pid-metadata";
 import { isReadablePid } from "../host/pid-value";
 import { isPackagedRun } from "../store/well-known-cli";
-import { assertTeamCustodyFloor } from "../host/store-format-floor";
+import { assertTeamCustodyFloor } from "../host/team-custody-floor";
 import { restoreInstallOfCutOffUpdate } from "../host/cut-off-update";
 import {
   canStartInterruptedMacUpdate,

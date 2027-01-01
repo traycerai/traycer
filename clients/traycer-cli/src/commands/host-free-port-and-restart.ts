@@ -1,4 +1,4 @@
-import { assertTeamCustodyFloor } from "../host/store-format-floor";
+import { assertTeamCustodyFloor } from "../host/team-custody-floor";
 import {
   credentialProvisionForResult,
   formatCredentialProvisionNote,

@@ -108,6 +108,7 @@ import { refuseDesktopDisruptionOfForegroundRun } from "./foreground-host-run";
 import type { HostStartOrigin } from "./lifecycle-origin";
 import { hostHomeDir } from "../store/paths";
 import { resolveChatStoreSurveyRoots } from "./chat-store-survey-roots";
+import { isStoreFormatFloorRefusal } from "./team-custody-floor";
 import {
   gateStoreFormatFloor,
   ungatedStoreFormatFloorEvidence,
@@ -1862,7 +1863,11 @@ async function runStart(
     // `/Run`, and the rewrite below is a `/Create /F` of that same task - the
     // takeover the ownership gate exists to stop. Nothing to escalate, nothing
     // else to read.
-    if (isServiceTaskNotOwnedError(firstError)) throw firstError;
+    if (
+      isServiceTaskNotOwnedError(firstError) ||
+      isStoreFormatFloorRefusal(firstError)
+    )
+      throw firstError;
     // A registration its owner switched off (Task Scheduler's "Disable") is
     // theirs to turn back on. An automatic re-registration carries it over
     // disabled and starts nothing, so the rewrite below could not bring the

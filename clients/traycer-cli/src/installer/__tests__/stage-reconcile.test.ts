@@ -235,6 +235,7 @@ import {
 } from "../../manifest/host-staged";
 import { config } from "../../config";
 import { makeMldsaKey } from "../../registry/__tests__/mldsa-test-helpers";
+import { restoreInstallFromAside } from "../restore-install";
 import { invalidateAsideDir } from "../aside-dirs";
 import { cliLogPath } from "../../store/paths";
 import {
@@ -427,33 +428,49 @@ describe("reconcileHostStage", () => {
     expect(warnings()).toEqual([LEFT_AS_THEY_ARE]);
   });
 
-  it.each([false, true])(
-    "judges the backup's own team recovery format before either rename (compatible %s)",
-    async (compatible) => {
+  it("skips a held backup and restores an older compatible copy without sweeping either", async () => {
+    const older = await writeAttestedAside("1.0.0", 1000);
+    writeFileSync(
+      join(older, "version.json"),
+      JSON.stringify({ teamCustody: 1 }),
+    );
+    const newer = await writeAttestedAside("2.0.0", 2000);
+    writeFileSync(join(hostHomeFor(ENV), "team-recovery.json"), "{");
+    await expect(
+      restoreInstallFromAside(ENV, testMutationVerifier, "preserve"),
+    ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
+    await reconcileHostStage(ENV);
+    expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
+    expect(existsSync(join(newer, "install.json"))).toBe(true);
+  });
+
+  it.each(["before restore", "during restore"])(
+    "keeps the damaged install, backup and stage when recovery begins %s",
+    async (edge) => {
       const aside = await writeAttestedAside("1.0.0", 1000);
       await writeAttestedInstall("2.0.0");
       const install = installDirFor(ENV);
       truncateExecutable(install);
-      writeFileSync(
-        join(hostHomeFor(ENV), "team-recovery.json"),
-        JSON.stringify({ state: { kind: "pending" } }),
-      );
-      writeFileSync(
-        join(compatible ? aside : install, "version.json"),
-        JSON.stringify({ teamCustody: 1 }),
-      );
-      if (compatible) {
-        await reconcileHostStage(ENV);
-        expect((await readHostInstallRecord(ENV))?.version).toBe("1.0.0");
-      } else {
-        await expect(reconcileHostStage(ENV)).rejects.toMatchObject({
-          code: "E_HOST_STORE_FORMAT_FLOOR",
-        });
-        expect(readFileSync(join(install, "traycer-host"), "utf8")).toBe("bin");
-        expect(readFileSync(join(aside, "traycer-host"), "utf8")).toBe(
-          "binary",
+      const stage = await writeStagedAt(stagedDirFor(ENV), "1.5.0", {});
+      const journal = join(hostHomeFor(ENV), "team-recovery.json");
+      if (edge === "before restore") writeFileSync(journal, "{");
+      else {
+        await restoreInstallFromAside(
+          ENV,
+          async () => {
+            if (!existsSync(install)) writeFileSync(journal, "{");
+          },
+          "newest-whole",
         );
+        expect(existsSync(journal)).toBe(true);
       }
+      const result = await reconcileHostStage(ENV);
+      expect(result.targetMissingRecovered).toBe(false);
+      expect(readFileSync(join(install, "traycer-host"), "utf8")).toBe("bin");
+      expect(readFileSync(join(aside, "traycer-host"), "utf8")).toBe("binary");
+      expect(existsSync(join(stagedDirFor(ENV), stage.executablePath))).toBe(
+        true,
+      );
     },
   );
 
