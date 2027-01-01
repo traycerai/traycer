@@ -161,6 +161,8 @@ interface Harness {
    * type keeps them apart.
    */
   readonly listRevisions: RecordListRevision[];
+  readonly shortListRevisions: (RecordListRevision | null)[];
+  readonly onDecodeLoss: () => void;
   readonly client: ChatRecordsStreamClient;
   readonly statuses: StatusCall[];
   readonly wsStreamClient: WsStreamClient<typeof hostStreamRpcRegistry>;
@@ -171,18 +173,31 @@ function harness(): Harness {
   const wsStreamClient = makeWsStreamClient(session);
   const deltas: ChatRecordDelta[] = [];
   const listRevisions: RecordListRevision[] = [];
+  const shortListRevisions: (RecordListRevision | null)[] = [];
+  const onDecodeLoss = vi.fn();
   const statuses: StatusCall[] = [];
   const client = new ChatRecordsStreamClient({
     wsStreamClient,
     callbacks: {
-      onDelta: (delta, listRevision) => {
+      onDelta: (delta, listRevision, shortListRevision) => {
         deltas.push(delta);
         listRevisions.push(listRevision);
+        shortListRevisions.push(shortListRevision);
       },
+      onDecodeLoss,
       onConnectionStatus: (status, reason) => statuses.push({ status, reason }),
     },
   });
-  return { session, deltas, listRevisions, client, statuses, wsStreamClient };
+  return {
+    session,
+    deltas,
+    listRevisions,
+    shortListRevisions,
+    onDecodeLoss,
+    client,
+    statuses,
+    wsStreamClient,
+  };
 }
 
 function listRevision(
@@ -248,6 +263,10 @@ describe("ChatRecordsStreamClient", () => {
       },
     ]);
     expect(h.listRevisions).toEqual([upsertStamp, removeStamp]);
+    expect(h.shortListRevisions).toEqual([
+      withoutAgentsRevision,
+      withoutAgentsRevision,
+    ]);
     h.client.close();
   });
 
@@ -338,6 +357,7 @@ describe("ChatRecordsStreamClient", () => {
       listRevisionWithoutAgents: withoutAgentsRevision,
     });
     expect(h.deltas).toEqual([]);
+    expect(h.onDecodeLoss).toHaveBeenCalledTimes(2);
     h.client.close();
   });
 
@@ -346,6 +366,7 @@ describe("ChatRecordsStreamClient", () => {
     h.session.emitFrame({ kind: "pong", hasBinaryPayload: false });
     expect(h.deltas).toEqual([]);
     expect(h.listRevisions).toEqual([]);
+    expect(h.onDecodeLoss).not.toHaveBeenCalled();
     h.client.close();
   });
 

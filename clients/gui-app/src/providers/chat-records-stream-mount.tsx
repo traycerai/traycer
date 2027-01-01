@@ -26,7 +26,11 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
 import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
-import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
+import {
+  noteRecordStream,
+  noteRecordStreamDecodeLoss,
+} from "@/lib/chats/record-stream-coverage";
+import { invalidateEpicChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 
 /**
@@ -111,6 +115,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       noteRecordStream(hostId, isOpen);
     /** Frames delivered and not yet applied, in stream order. */
     const arrived: ArrivedFrame[] = [];
+    let lostFrame = false;
     // The identity the stream session subscribes as: whom its frames answer
     // for, taken from the client instance that answers them.
     const answeredForViewer = readStreamClientViewer(streamClient);
@@ -149,6 +154,15 @@ export function ChatRecordsStreamMount(): ReactNode {
         else frames.push(frame);
       }
       for (const [epicId, frames] of framesByEpic) applyFrames(epicId, frames);
+      if (!lostFrame) return;
+      lostFrame = false;
+      if (
+        answeredForViewer !== null &&
+        answeredForViewer === useAuthStore.getState().contextMetadata?.userId
+      ) {
+        noteRecordStreamDecodeLoss(hostId);
+        invalidateEpicChatRecords(queryClient, hostId);
+      }
     };
     const applyFrames = (
       epicId: string,
@@ -231,8 +245,20 @@ export function ChatRecordsStreamMount(): ReactNode {
               turn.port2.postMessage(null);
             }
           },
+          onDecodeLoss: () => {
+            if (
+              currentClient !== client ||
+              openedGeneration !== currentViewerGeneration() ||
+              lostFrame
+            ) {
+              return;
+            }
+            lostFrame = true;
+            turn.port2.postMessage(null);
+          },
           onConnectionStatus: (status, reason) => {
             if (currentClient !== client) return;
+            if (status !== "open") applyArrived();
             noteOpen(status === "open");
             if (status === "open") {
               openedAtMs = Date.now();
@@ -266,6 +292,7 @@ export function ChatRecordsStreamMount(): ReactNode {
       authGeneration = nextGeneration;
       // Answered for the viewer who has just left.
       arrived.length = 0;
+      lostFrame = false;
       const client = currentClient;
       currentClient = null;
       client?.close();

@@ -17,7 +17,10 @@ import {
   type ChatLookupVerdict,
 } from "@/lib/chats/ensure-chats-held";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
-import { noteRecordStream } from "@/lib/chats/record-stream-coverage";
+import {
+  noteRecordStream,
+  noteRecordStreamDecodeLoss,
+} from "@/lib/chats/record-stream-coverage";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
@@ -1425,6 +1428,40 @@ describe("reading a held row again", () => {
     noteRecordStream(LOOKUP_HOST_ID, true);
     await flush();
     expect(computer.asked()).toHaveLength(3);
+  });
+
+  it("refreshes a held worker after the record stream loses a frame", async () => {
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await holdBesideList("w");
+    computer.answer = () =>
+      rowsAnswer({
+        chats: [lookupRow("w", { title: "New name", revision: 2 })],
+      });
+
+    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
+    await flush();
+
+    expect(chat("w").title).toBe("New name");
+    expect(computer.asked()).toEqual([["w"], ["w"]]);
+  });
+
+  it("keeps a worker when its pending lookup answers absent after stream closure", async () => {
+    noteRecordStream(LOOKUP_HOST_ID, true);
+    await holdBesideList("w");
+    const release = holdAnswers();
+    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
+    await flush();
+
+    noteRecordStream(LOOKUP_HOST_ID, false);
+    await release(allAbsent(["w"]));
+    expect(chat("w")).toBeDefined();
+    expect(computer.asked()).toEqual([["w"], ["w"]]);
+
+    computer.answer = () =>
+      rowsAnswer({ chats: [lookupRow("w", { evicted: true })] });
+    await polled(STAMP.revision, null);
+    expect(computer.asked()).toEqual([["w"], ["w"], ["w"]]);
+    expect(session.store.getState().evictedChatIds.has("w")).toBe(true);
   });
 
   it("reads with every answered poll while no record stream is open", async () => {

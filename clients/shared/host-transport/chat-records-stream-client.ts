@@ -87,7 +87,9 @@ export interface ChatRecordsStreamCallbacks {
   readonly onDelta: (
     delta: ChatRecordDelta,
     listRevision: RecordListRevision,
+    listRevisionWithoutAgents: RecordListRevision | null,
   ) => void;
+  readonly onDecodeLoss: () => void;
   readonly onConnectionStatus: (
     status: StreamConnectionStatus,
     reason: StreamCloseReason | null,
@@ -219,12 +221,16 @@ export class ChatRecordsStreamClient {
   private handleServerFrame(envelope: StreamFrameEnvelope): void {
     const negotiated = this.session.getNegotiatedSchemaVersion();
     const parsed = parseNegotiatedFrame(negotiated, envelope);
-    // A frame this build cannot parse is dropped rather than guessed at. The
-    // removal-reason enum is CLOSED for exactly this reason: a widened reason
-    // arrives as an unparseable frame, and the poll - which still sees the row
-    // leave the host's list - is what keeps the table correct meanwhile.
-    if (!parsed.success) return;
+    if (!parsed.success) {
+      this.callbacks.onDecodeLoss();
+      return;
+    }
     const frame = parsed.data;
+    if (frame.kind === "pong") return;
+    const listRevisionWithoutAgents =
+      "listRevisionWithoutAgents" in frame
+        ? frame.listRevisionWithoutAgents
+        : null;
     switch (frame.kind) {
       case "upsert": {
         this.callbacks.onDelta(
@@ -234,6 +240,7 @@ export class ChatRecordsStreamClient {
             record: frame.record,
           },
           frame.listRevision,
+          listRevisionWithoutAgents,
         );
         return;
       }
@@ -249,13 +256,8 @@ export class ChatRecordsStreamClient {
             reason: frame.reason,
           },
           frame.listRevision,
+          listRevisionWithoutAgents,
         );
-        return;
-      }
-      case "pong": {
-        // The transport owns the heartbeat: it sends the `ping` client frame
-        // on its own interval and does the pong bookkeeping before this
-        // handler ever runs.
         return;
       }
     }

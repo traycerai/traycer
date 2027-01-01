@@ -48,6 +48,15 @@ export function useChatLookupSender(): void {
   }, [handle, canExecute, requestContextUserId, version]);
 }
 
+/** Holds the named chats of the mounted task while their reader is mounted. */
+export function useHoldChats(chatIds: ReadonlySet<string>): void {
+  const handle = useMaybeOpenEpicHandle();
+  useEffect(() => {
+    if (handle === null || chatIds.size === 0) return;
+    return ensureChatsHeld(handle, [...chatIds], handle.hostId);
+  }, [handle, chatIds]);
+}
+
 /** Holds one chat of the mounted session while this is mounted; `null` for none. */
 export function useHoldChat(chatId: string | null): void {
   const handle = useMaybeOpenEpicHandle();

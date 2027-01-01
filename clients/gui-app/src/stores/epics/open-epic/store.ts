@@ -96,6 +96,7 @@ import type {
   ChatRecordRemovalReasonV112,
   ChatRecordSummaryV116,
   CompatibleChatRecordSummary,
+  ChatRecordWatermark,
 } from "@traycer/protocol/host/epic/chat-records";
 import {
   EMPTY_CHAT_RECORD_HEADS,
@@ -120,6 +121,7 @@ import { EMPTY_CHAT_RECORD_INITIAL_PERMISSION_MODES } from "./chat-record-initia
 import type { PermissionMode } from "@traycer/protocol/persistence/epic/foundation";
 import {
   EMPTY_EVICTED_CHAT_IDS,
+  type AdmittedChatEviction,
   evictedChatIdsOfSnapshot,
   type ChatRecordEvictionRow,
   type ChatRecordEvictionWatermarks,
@@ -2099,13 +2101,13 @@ function chatRecordEvictionsPatch(
   current: OpenEpicState,
   rows: readonly ChatRecordEvictionRow[],
   watermarks: ChatRecordEvictionWatermarks,
-  admission: "standalone" | "already-admitted",
+  retained: ReadonlyMap<string, AdmittedChatEviction> | null,
 ): Partial<OpenEpicState> {
   const next = evictedChatIdsOfSnapshot(
     current.evictedChatIds,
     rows,
     watermarks,
-    admission,
+    retained,
   );
   return next === current.evictedChatIds ? {} : { evictedChatIds: next };
 }
@@ -7480,14 +7482,7 @@ export function createOpenEpicStore(
         /** The chats this person's own confirmed deletes named, as the worker's table keeps them. */
         const confirmedDeletedChatKeys = new Set<string>();
         const mainThreadOwnerChatWatermarks = new Map<string, number>();
-        let mainThreadEvictedByKey = new Map<
-          string,
-          {
-            readonly ownerUserId: string;
-            readonly chatId: string;
-            readonly rank: number;
-          }
-        >();
+        let mainThreadEvictedByKey = new Map<string, AdmittedChatEviction>();
         const syncAdmittedEvictedChatIds = (): void => {
           const next =
             mainThreadEvictedByKey.size === 0
@@ -7559,6 +7554,36 @@ export function createOpenEpicStore(
             (removedRank !== undefined && rank <= removedRank) ||
             (heldRank !== undefined && rank < heldRank)
           );
+        };
+        const takeRecordEvictions = (
+          rows: readonly (ChatRowIdentity & {
+            readonly evicted?: boolean | undefined;
+            readonly ownerEpoch: ChatRecordWatermark | null;
+          })[],
+        ): void => {
+          let changed = false;
+          for (const row of rows) {
+            if (row.evicted === undefined || row.ownerEpoch === null) continue;
+            const { ownerUserId, originHostId, chatId } = row;
+            const key = chatRecordKey(ownerUserId, originHostId, chatId);
+            const rank = chatRecordWatermarkRank(row.ownerEpoch);
+            if (
+              confirmedDeletedChatKeys.has(key) ||
+              isSupersededCopy(key, rank) ||
+              (evictionWatermarks.latestChatRank(ownerUserId, chatId) ?? rank) >
+                rank
+            ) {
+              continue;
+            }
+            if (row.evicted) {
+              const wasEvicted = mainThreadEvictedByKey.get(key)?.rank === rank;
+              mainThreadEvictedByKey.set(key, { ownerUserId, chatId, rank });
+              changed ||= !wasEvicted;
+            } else if (mainThreadEvictedByKey.delete(key)) {
+              changed = true;
+            }
+          }
+          if (changed) syncAdmittedEvictedChatIds();
         };
         const mainThreadRowsPatch = <
           TRow extends Pick<
@@ -7744,13 +7769,17 @@ export function createOpenEpicStore(
           const modes = chatRecordBatch(
             current.chatRecordInitialPermissionModes,
           );
+          let droppedEvictions = false;
           for (const { ownerUserId, originHostId, chatId } of ended) {
             const key = chatRecordKey(ownerUserId, originHostId, chatId);
             heads.write(key, undefined);
             starters.write(key, undefined);
             modes.write(key, undefined);
             mainThreadRowWatermarks.delete(key);
+            droppedEvictions =
+              mainThreadEvictedByKey.delete(key) || droppedEvictions;
           }
+          if (droppedEvictions) syncAdmittedEvictedChatIds();
           return {
             chatRecordHeads: heads.result(),
             chatRecordStarters: starters.result(),
@@ -8275,12 +8304,7 @@ export function createOpenEpicStore(
           },
           applyChatRecordEvictions: (rows) => {
             writeStatePatch(
-              chatRecordEvictionsPatch(
-                get(),
-                rows,
-                evictionWatermarks,
-                "standalone",
-              ),
+              chatRecordEvictionsPatch(get(), rows, evictionWatermarks, null),
             );
           },
           applyChatRecordRefs: (
@@ -8310,10 +8334,29 @@ export function createOpenEpicStore(
             endMainThreadRevocations(rows, refsIssuedAtSeq);
             const coverage: string[] = [];
             const evictions: ChatRecordEvictionRow[] = [];
+            const retainedEvictions = new Map<string, AdmittedChatEviction>();
+            const keepEviction = (key: string): void => {
+              const held = mainThreadEvictedByKey.get(key);
+              if (held !== undefined) retainedEvictions.set(key, held);
+            };
             const metadata = mainThreadRowsPatch(current, rows, (row, key) => {
               refs.add(row, key);
-              if (row.evicted || current.evictedChatIds.has(row.chatId))
+              const { byKey } = current.chatRecordRefs;
+              const changedAt = Object.hasOwn(byKey, key)
+                ? byKey[key].deltaSeq
+                : null;
+              if (
+                refsIssuedAtSeq !== null &&
+                changedAt !== null &&
+                changedAt > refsIssuedAtSeq
+              ) {
+                keepEviction(key);
+              } else if (
+                row.evicted ||
+                current.evictedChatIds.has(row.chatId)
+              ) {
                 evictions.push(row);
+              }
               if (
                 isChatVisibleToUser(
                   row.origin,
@@ -8330,10 +8373,16 @@ export function createOpenEpicStore(
             });
             chatRecordListAnswerSequence.setState(snapshot.answerSequence);
             const { kept, ended } = snapshot;
+            const streamed = refs.streamedBesideList();
+            for (const row of [...kept, ...streamed]) {
+              keepEviction(
+                chatRecordKey(row.ownerUserId, row.originHostId, row.chatId),
+              );
+            }
             sendUnlistedRows({
               read: [],
               kept,
-              streamed: refs.streamedBesideList(),
+              streamed,
               ended,
             });
             sendChatRecords(rows, snapshot.issuedAtSeq);
@@ -8351,15 +8400,19 @@ export function createOpenEpicStore(
             );
             // One write, so the rows kept are never seen missing.
             const next = chatRecordRefsBesideList(listed, held, kept, ended);
+            const endedPatch = endedRowsPatch(ended);
+            for (const [key, entry] of retainedEvictions) {
+              if (mainThreadEvictedByKey.get(key) !== entry) {
+                retainedEvictions.delete(key);
+              }
+            }
             writeStatePatch({
-              ...endedRowsPatch(ended),
+              ...endedPatch,
               ...chatRecordEvictionsPatch(
                 applied,
-                applied.evictedChatIds === current.evictedChatIds
-                  ? evictions
-                  : rows,
+                evictions,
                 evictionWatermarks,
-                "already-admitted",
+                retainedEvictions,
               ),
               ...(next === held ? {} : { chatRecordRefs: next }),
             });
@@ -8453,6 +8506,7 @@ export function createOpenEpicStore(
                 ),
               ),
             });
+            takeRecordEvictions(read);
             sendUnlistedRows({ read, kept: [], streamed: [], ended });
           },
           applyConfirmedChatMutation: (mutation) => {
@@ -8506,7 +8560,9 @@ export function createOpenEpicStore(
               { kind: "upsert" }
             >["record"][] = [];
             const landRows = (): void => {
-              writeStatePatch(mainThreadRowsPatch(get(), rows.splice(0), null));
+              const arrived = rows.splice(0);
+              writeStatePatch(mainThreadRowsPatch(get(), arrived, null));
+              takeRecordEvictions(arrived);
             };
             for (const delta of deltas) {
               if (delta.kind === "upsert") {
