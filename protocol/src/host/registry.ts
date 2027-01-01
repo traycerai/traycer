@@ -1736,6 +1736,7 @@ import {
   worktreeDeleteBatchByPathStreamV12,
   worktreeDeleteBatchByPathStreamV13,
   worktreeDeleteBatchByPathStreamV14,
+  worktreeDeleteBatchByPathStreamV15,
 } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import {
   worktreeDeleteByPathStreamV10,
@@ -18741,7 +18742,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // which is what makes fallback safe for a destructive operation.
   "worktree.deleteBatchByPath": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: worktreeDeleteBatchByPathStreamV10,
@@ -18757,6 +18758,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         4: {
           contract: worktreeDeleteBatchByPathStreamV14,
+        },
+        5: {
+          contract: worktreeDeleteBatchByPathStreamV15,
         },
       },
     },

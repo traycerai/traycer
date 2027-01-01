@@ -1,14 +1,15 @@
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-busy-holders";
 import {
-  worktreeDeleteBatchTargetSchemaV11,
-  worktreeDeleteBatchByPathServerFrameSchemaV14,
-  type WorktreeDeleteBatchByPathOpenRequestV11,
-  type WorktreeDeleteBatchByPathServerFrameV14,
+  worktreeDeleteBatchTargetSchemaV15,
+  worktreeDeleteBatchByPathServerFrameSchemaV15,
+  type WorktreeDeleteBatchByPathOpenRequestV15,
+  type WorktreeDeleteBatchByPathServerFrameV15,
   type WorktreeDeleteBatchOutputChannel,
   type WorktreeDeleteBatchPhase,
   type WorktreeDeleteDeclinedKind,
   type WorktreeDeletionSource,
+  type WorktreeInsideRefusal,
 } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import type { z } from "zod";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -59,7 +60,9 @@ export interface WorktreeDeleteBatchStreamCallbacks {
     reason: string,
     details: {
       readonly holders: readonly WorktreeBusyHolder[] | undefined;
-      readonly code: "WORKTREE_BUSY" | undefined;
+      readonly code: "WORKTREE_BUSY" | "WORKTREE_INSIDE" | undefined;
+      /** All worktrees inside this one, including those already approved for deletion. */
+      readonly inside: WorktreeInsideRefusal | undefined;
       readonly errorTail: string | undefined;
     },
   ) => void;
@@ -104,10 +107,15 @@ export interface WorktreeDeleteBatchStreamClientOptions {
   readonly commandId: string;
   readonly source: WorktreeDeletionSource;
   readonly epicId?: string;
-  readonly targets: ReadonlyArray<
-    z.input<typeof worktreeDeleteBatchTargetSchemaV11>
-  >;
+  readonly targets: ReadonlyArray<BatchTargetInput>;
   readonly callbacks: WorktreeDeleteBatchStreamCallbacks;
+}
+
+type BatchTargetInput = z.input<typeof worktreeDeleteBatchTargetSchemaV15>;
+
+function consentMinorOf(targets: ReadonlyArray<BatchTargetInput>): 0 | 1 | 5 {
+  if (targets.some((target) => (target.allowInside ?? []).length > 0)) return 5;
+  return targets.some((target) => target.stopOwners === true) ? 1 : 0;
 }
 
 /**
@@ -145,8 +153,8 @@ export class WorktreeDeleteBatchStreamClient {
   private readonly callbacks: WorktreeDeleteBatchStreamCallbacks;
   private readonly wsStreamClient: IHostStreamClient<HostStreamRpcRegistry>;
   private readonly commandId: string;
-  /** Whether the start request carries safety-significant @1.1 consent. */
-  private readonly hasForceTargets: boolean;
+  /** The oldest minor that carries every consent in the start request. */
+  private readonly consentMinor: 0 | 1 | 5;
   private mode: "start" | "observe";
   /** Suppresses the `closed` callback from a swap's own deliberate close. */
   private swapping: boolean;
@@ -156,9 +164,7 @@ export class WorktreeDeleteBatchStreamClient {
     this.callbacks = options.callbacks;
     this.wsStreamClient = options.wsStreamClient;
     this.commandId = options.commandId;
-    this.hasForceTargets = options.targets.some(
-      (target) => target.stopOwners === true,
-    );
+    this.consentMinor = consentMinorOf(options.targets);
     this.mode = "start";
     this.swapping = false;
     this.closed = false;
@@ -172,6 +178,7 @@ export class WorktreeDeleteBatchStreamClient {
         worktreePath: target.worktreePath,
         scripts: target.scripts,
         stopOwners: target.stopOwners ?? false,
+        allowInside: target.allowInside ?? [],
       })),
     });
   }
@@ -186,19 +193,19 @@ export class WorktreeDeleteBatchStreamClient {
   }
 
   private openSession(
-    params: WorktreeDeleteBatchByPathOpenRequestV11,
+    params: WorktreeDeleteBatchByPathOpenRequestV15,
   ): IStreamSession {
     let session: IStreamSession;
-    if (params.mode === "start" && this.hasForceTargets) {
+    if (params.mode === "start" && this.consentMinor > 0) {
       if (this.wsStreamClient.subscribeAtVersion === undefined) {
         throw new Error("This stream transport cannot pin a schema version");
       }
-      // `{1,1}` is the FLOOR consent needs (`stopOwners` on the wire), not the
-      // declared version: the transport declares the newest minor both sides
-      // share, so `@1.2`/`@1.3` frame keys still reach this session.
+      // This is the FLOOR consent needs, not the declared version: the
+      // transport declares the newest minor both sides share, so later frame
+      // keys still reach this session.
       session = this.wsStreamClient.subscribeAtVersion(
         "worktree.deleteBatchByPath",
-        { major: 1, minor: 1 },
+        { major: 1, minor: this.consentMinor },
         params,
       );
     } else {
@@ -297,14 +304,15 @@ export class WorktreeDeleteBatchStreamClient {
     _binaryPayload: Uint8Array | null,
   ): void {
     // Parse with the newest frame shape so a `chatTier` on a `target.failed`
-    // holder, a `declined` on a `target.complete`, and an error tail on either
-    // failed-target frame reach the caller; an older host omits the keys.
+    // holder, a `declined` on a `target.complete`, the worktrees inside a
+    // refused target, and an error tail on either failed-target frame reach
+    // the caller; an older host omits the keys.
     const parsed =
-      worktreeDeleteBatchByPathServerFrameSchemaV14.safeParse(envelope);
+      worktreeDeleteBatchByPathServerFrameSchemaV15.safeParse(envelope);
     if (!parsed.success) {
       return;
     }
-    const frame: WorktreeDeleteBatchByPathServerFrameV14 = parsed.data;
+    const frame: WorktreeDeleteBatchByPathServerFrameV15 = parsed.data;
     switch (frame.kind) {
       case "target.started": {
         this.callbacks.onTargetStarted(frame.worktreePath, frame.hasTeardown);
@@ -335,6 +343,7 @@ export class WorktreeDeleteBatchStreamClient {
         this.callbacks.onTargetFailed(frame.worktreePath, frame.reason, {
           holders: frame.holders,
           code: frame.code,
+          inside: frame.inside,
           errorTail: frame.errorTail,
         });
         return;
