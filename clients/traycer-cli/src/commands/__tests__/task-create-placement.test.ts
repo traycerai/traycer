@@ -13,7 +13,7 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createEpicRequestSchemaV13 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -988,6 +988,27 @@ describe("task create --sandbox", () => {
       },
     );
 
+    it("buys the team's sandbox with a named Codex profile", async () => {
+      const { posted } = await purchases();
+      openTeamSandbox();
+      await run({
+        sandbox: true,
+        team: "acme",
+        harness: "codex",
+        profile: "company",
+      });
+      expect(posted).toMatchObject([{ environmentId: "env-acme" }]);
+      expect(posted[0]).not.toHaveProperty("accountContext");
+      expect(sentCreate(0)).toMatchObject({
+        owner: { kind: "team", teamId: "team-acme" },
+        chat: {
+          initialMessage: {
+            settings: { harnessId: "codex", profileId: "company" },
+          },
+        },
+      });
+    });
+
     it.each([null, profile])(
       "buys a team sandbox with its owner paying for %s",
       async (profile) => {
@@ -1022,13 +1043,23 @@ describe("task create --sandbox", () => {
       },
     );
 
-    it.each(["saved", "legacy"])(
-      "replays the %s sandbox plan after a lost create reply",
-      async (version) => {
+    it.each(["legacy", "another team", "saved", "omitted", "codex", "receipt"])(
+      "checks the sandbox plan after a lost create reply (%s)",
+      async (scenario) => {
         const { posted, reply } = await purchases();
         reply.mockRejectedValueOnce(new Error("connection lost"));
         const idempotencyKey = "sandbox-payer";
-        const options = { ...flags, profile, idempotencyKey };
+        const options = {
+          ...flags,
+          idempotencyKey,
+          harness: scenario === "codex" ? "codex" : "traycer",
+          profile:
+            scenario === "omitted"
+              ? null
+              : scenario === "codex"
+                ? "company"
+                : profile,
+        };
         expect((await rejection(run(options))).code).toBe(
           CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
         );
@@ -1037,24 +1068,67 @@ describe("task create --sandbox", () => {
           AUTH.userId,
           idempotencyKey,
         );
-        const stored = await readTaskCreateKey(path, Date.now());
-        if (stored.kind !== "sandbox") throw new Error("missing purchase");
-        if (version === "legacy") {
-          // A previous CLI saved the same command without a payer in its plan.
-          await writeTaskCreateKey(path, { ...stored.record, plan: PLAN });
+        const saved = await readTaskCreateKey(path, Date.now());
+        if (saved.kind !== "sandbox") throw new Error("missing purchase");
+        const { record } = saved;
+        expect(record.hostId).toBeNull();
+        const initial = posted.shift();
+        if (
+          scenario === "legacy" ||
+          scenario === "another team" ||
+          scenario === "receipt"
+        ) {
+          // The earlier command fingerprint covers the same flags, but its plan predates payer selection.
+          const plan =
+            scenario === "another team"
+              ? {
+                  ...TEAM_PLAN,
+                  teamId: "team-birch",
+                  environmentId: "env-birch",
+                }
+              : PLAN;
+          await writeTaskCreateKey(path, {
+            ...record,
+            plan,
+            hostId: scenario === "receipt" ? "host-sbx-1" : null,
+          });
+        }
+        if (scenario === "legacy" || scenario === "another team") {
+          const bytes = await readFile(path);
+          const error = await rejection(run(options));
+          expect(error.message).toContain(
+            "asked another account to pay for sandbox-plan. This run bought nothing. Check your sandbox list.",
+          );
+          expect(error.message).toContain("replace `--sandbox` with `--host`");
+          expect(error.message).toContain(
+            "If it was never created, delete " +
+              path +
+              " to start a new attempt.",
+          );
+          expect(error.message).not.toMatch(/team-acme|team-birch/);
+          expect(posted).toEqual([]);
+          expect(epicCreateCalls()).toEqual([]);
+          expect(await readFile(path)).toEqual(bytes);
+          return;
         }
         await run(options);
-        const identity = {
-          clientRequestId: stored.record.taskId,
-          environmentId: null,
-        };
-        expect(posted).toMatchObject([
-          { ...identity, accountContext: account },
-          identity,
-        ]);
-        if (version === "legacy")
-          expect(posted[1]).not.toHaveProperty("accountContext");
-        else expect(posted[1]).toEqual(posted[0]);
+        if (scenario === "receipt") {
+          expect(posted).toEqual([]);
+          expect(readyMock).toHaveBeenCalledWith(
+            expect.anything(),
+            "host-sbx-1",
+            null,
+            expect.anything(),
+          );
+        } else {
+          expect(posted).toEqual([initial]);
+          expect(posted).toMatchObject([
+            { clientRequestId: record.taskId, environmentId: null },
+          ]);
+          if (scenario === "saved")
+            expect(posted[0]).toMatchObject({ accountContext: account });
+        }
+        expect(sentCreate(0).epic.id).toBe(record.taskId);
       },
     );
   });

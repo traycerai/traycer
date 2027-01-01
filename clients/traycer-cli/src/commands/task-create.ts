@@ -378,6 +378,19 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
               exitCode: 1,
             });
           }
+          const payer = explicitTraycerPayer(opts, input);
+          if (
+            existing.record.hostId === null &&
+            payer !== null &&
+            payer !== planPayer(existing.record.plan)
+          ) {
+            throw cliError({
+              code: CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN,
+              message: `traycer: an earlier run of this command asked another account to pay for ${existing.record.plan.name}. This run bought nothing. Check your sandbox list. To reuse that sandbox, ${sandboxReuseCommand(true)} If it was never created, delete ${recordPath} to start a new attempt.`,
+              details: null,
+              exitCode: 1,
+            });
+          }
         }
 
         const cloud =
@@ -650,18 +663,35 @@ async function planSandboxPurchase(
 ): Promise<TaskSandboxPlan> {
   const { settings } = input;
   const plan = await planTaskSandbox(cloud, opts.team, settings, ctx.output);
-  const named = namedTraycerAccount(settings);
-  if (plan.teamId === null) return { ...plan, account: named ?? undefined };
+  if (plan.teamId === null)
+    return { ...plan, account: namedTraycerAccount(settings) ?? undefined };
   // The team pays on its own sandbox, which would refuse the Task once bought.
-  if (
-    settings.harnessId === "traycer" &&
-    opts.profile !== null &&
-    !(named?.type === "TEAM" && named.teamId === plan.teamId)
-  )
+  const payer = explicitTraycerPayer(opts, input);
+  if (payer !== null && payer !== planPayer(plan))
     throw invalid(
       "task create: the team pays for Traycer on its own sandbox. Omit --profile, or omit --team to have another account pay.",
     );
   return plan;
+}
+
+/** The account `--profile` asks to pay for Traycer; `null` when it asks for none. */
+function explicitTraycerPayer(
+  opts: Pick<TaskCreateOptions, "profile">,
+  { settings }: TaskCreateInput,
+): string | null {
+  return settings.harnessId === "traycer" && opts.profile !== null
+    ? traycerProfileIdForAccount(
+        namedTraycerAccount(settings) ?? { type: "PERSONAL" },
+      )
+    : null;
+}
+
+function planPayer(plan: TaskSandboxPlan): string {
+  return traycerProfileIdForAccount(
+    plan.teamId === null
+      ? (plan.account ?? { type: "PERSONAL" })
+      : { type: "TEAM", teamId: plan.teamId },
+  );
 }
 
 function personAuth(caller: TaskCaller): HostAuth {
