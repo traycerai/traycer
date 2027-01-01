@@ -63,6 +63,7 @@ import {
   writeTaskCreateKey,
   TASK_CREATE_FINGERPRINT_VERSION,
   type TaskCreateKeyRecord,
+  type TaskSandboxPlan,
   type TaskSandboxPurchase,
   TASK_CREATE_KEY_TTL_MS,
 } from "../store/task-create-keys";
@@ -72,7 +73,11 @@ import {
   cliError,
   toCliError,
 } from "../runner/errors";
-import type { CommandFn, CommandResult } from "../runner/runner";
+import type {
+  CommandContext,
+  CommandFn,
+  CommandResult,
+} from "../runner/runner";
 import {
   localTaskPlacement,
   managedLocalTaskPlacement,
@@ -403,19 +408,7 @@ export function buildTaskCreateCommand(opts: TaskCreateOptions): CommandFn {
                   state: "sandbox",
                   ...fingerprint,
                   writtenAt: Date.now(),
-                  plan: {
-                    ...(await planTaskSandbox(
-                      cloud,
-                      opts.team,
-                      input.settings,
-                      ctx.output,
-                    )),
-                    // A team pays for a sandbox of its own.
-                    account:
-                      opts.team === null
-                        ? (namedTraycerAccount(input.settings) ?? undefined)
-                        : undefined,
-                  },
+                  plan: await planSandboxPurchase(cloud, opts, input, ctx),
                   hostId: null,
                 };
           if (existing.kind !== "sandbox") {
@@ -645,6 +638,29 @@ async function resolveTaskCaller(localTask: boolean): Promise<TaskCaller> {
       ? localTaskPlacement(await resolveEndpoint(), auth, null, auth.userId)
       : null,
   };
+}
+
+/** What a new sandbox would be, and who pays for it. */
+async function planSandboxPurchase(
+  cloud: TaskCloud,
+  opts: Pick<TaskCreateOptions, "team" | "profile">,
+  input: TaskCreateInput,
+  ctx: CommandContext,
+): Promise<TaskSandboxPlan> {
+  const { settings } = input;
+  const plan = await planTaskSandbox(cloud, opts.team, settings, ctx.output);
+  const named = namedTraycerAccount(settings);
+  if (plan.teamId === null) return { ...plan, account: named ?? undefined };
+  // The team pays on its own sandbox, which would refuse the Task once bought.
+  if (
+    settings.harnessId === "traycer" &&
+    opts.profile !== null &&
+    !(named?.type === "TEAM" && named.teamId === plan.teamId)
+  )
+    throw invalid(
+      "task create: the team pays for Traycer on its own sandbox. Omit --profile, or omit --team to have another account pay.",
+    );
+  return plan;
 }
 
 function personAuth(caller: TaskCaller): HostAuth {
