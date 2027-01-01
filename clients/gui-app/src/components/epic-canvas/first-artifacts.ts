@@ -1,10 +1,15 @@
 import { useLayoutEffect, useState } from "react";
+import { isWebApp } from "@/lib/mobile-app";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import {
   type TileSurfaceHolds,
   createTileSurfaceHolds,
 } from "./surface-host/tile-surface-holds";
+
+// On the website the Artifacts page is a trip or more behind the chat, so the
+// chat shows as soon as it is ready. The apps show both together.
+const chatWaitsForArtifacts = (): boolean => !isWebApp();
 
 // The sidebar, first pane and hosted tile are siblings. A retained task or
 // another tab of the same task cannot hold this tab's first chat.
@@ -67,7 +72,7 @@ export function useSectionPending(
     update();
     return release;
   }, [epicId, tabId, engaged]);
-  return engaged && waiting;
+  return engaged && waiting && chatWaitsForArtifacts();
 }
 
 export function useEngagedFirstChat(tabId: string, instance: string | null) {
@@ -102,5 +107,5 @@ export function useAwaitingArtifacts(
       remove();
     };
   }, [task, tabId, instance, candidate]);
-  return candidate && waiting;
+  return candidate && waiting && chatWaitsForArtifacts();
 }

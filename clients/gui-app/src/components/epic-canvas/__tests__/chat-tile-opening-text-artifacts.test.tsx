@@ -4,7 +4,8 @@ import { createStore, useStore } from "zustand";
 import type { ReactNode } from "react";
 import * as opening from "@/stores/chats/opening-transcript";
 import { act, screen } from "@testing-library/react";
-import { beforeEach, afterEach, expect, it, vi } from "vitest";
+import { beforeEach, afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { setWebApp } from "@/lib/mobile-app";
 import { entryOf } from "@traycer-clients/shared/epic-lanes/__testing__/epic-index-fixtures";
 import { FakeEpicIndexLane } from "@traycer-clients/shared/epic-lanes/__testing__/fake-epic-index-lane";
 import { ArtifactIndexSessionContext } from "@/stores/epics/artifact-index/artifact-index-session-context";
@@ -75,6 +76,27 @@ it.each([true, false])(
     ).toBeNull();
   },
 );
+
+it("shows the chat on the website while its page is on the way", async () => {
+  setWebApp(true);
+  onTestFinished(() => setWebApp(false));
+  const { stream, lane } = await openSection(true, true);
+  expect(screen.getByTestId("first-chat-cover")).toBeTruthy();
+
+  await send(stream);
+  await settleLegendList();
+  visible();
+  sayYes(stream, chat);
+  await settleLegendList();
+  visible();
+
+  expect(screen.queryByTestId("first-chat-cover")).toBeNull();
+  expect(screen.queryByText("Indexed plan")).toBeNull();
+  act(() => lane.flush());
+  await settleLegendList();
+  visible();
+  expect(screen.getByText("Indexed plan").closest("[inert]")).toBeNull();
+});
 
 it.each([true, false])(
   "reveals an already answered page with the first chat, nonempty %s",
