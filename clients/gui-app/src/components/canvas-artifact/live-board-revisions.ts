@@ -1,4 +1,6 @@
 import {
+  isBehindFile,
+  noteMissedRevision,
   noteServedRevision,
   type BoardFile,
 } from "@/lib/comments/board-file-order";
@@ -6,7 +8,7 @@ import type { SandboxBridgeHost } from "@/lib/sandbox/bridge-host";
 import type { SavedSplices } from "./canvas-board-document";
 import type { CanvasFrameRegistry } from "./canvas-frame-registry";
 
-/** How long a page waits for the answer that says whose its new file is. */
+/** How long a page is kept for the answers that say whose its new file is. */
 const KEEP_LIMIT_MS = 5_000;
 
 /** A live document that stays while this app changes its file. */
@@ -15,8 +17,10 @@ interface KeptDocument {
   readonly sha256: string;
   /** How many of this app's writes are on their way. */
   writes: number;
-  /** The revision its source went on to, if the document did not adopt it. */
-  passed: string | null;
+  /** Ends the keeping. Writes that join later get no more time. */
+  readonly limit: number;
+  /** The revision its source was at, then each it went on to. */
+  readonly passed: string[];
   /** What the file was served as in that time, oldest first. */
   readonly served: { readonly file: BoardFile; readonly sha256: string }[];
 }
@@ -111,25 +115,24 @@ export class LiveBoardRevisions {
   private keep(path: string): () => void {
     const { bridge, sha256 } = this.registry.get(path);
     if (bridge === null || sha256 === null) return () => undefined;
-    const kept = this.keptByPath.get(path) ?? {
+    const kept = this.keptByPath.get(path) ?? this.startKeeping(path, sha256);
+    kept.writes += 1;
+    return () => {
+      kept.writes -= 1;
+      if (kept.writes === 0) this.settle(path, kept);
+    };
+  }
+
+  private startKeeping(path: string, sha256: string): KeptDocument {
+    const kept: KeptDocument = {
       sha256,
       writes: 0,
-      passed: null,
+      limit: window.setTimeout(() => this.settle(path, kept), KEEP_LIMIT_MS),
+      passed: [],
       served: [],
     };
-    kept.writes += 1;
     this.keptByPath.set(path, kept);
-    let isHeld = true;
-    const letGo = (): void => {
-      if (!isHeld) return;
-      isHeld = false;
-      window.clearTimeout(limit);
-      kept.writes -= 1;
-      if (kept.writes === 0 && this.keptByPath.get(path) === kept)
-        this.settle(path, kept);
-    };
-    const limit = window.setTimeout(letGo, KEEP_LIMIT_MS);
-    return letGo;
+    return kept;
   }
 
   /**
@@ -146,21 +149,40 @@ export class LiveBoardRevisions {
   private endKeeping(path: string): KeptDocument | undefined {
     const kept = this.keptByPath.get(path);
     this.keptByPath.delete(path);
+    window.clearTimeout(kept?.limit);
     for (const { file, sha256 } of kept?.served ?? [])
       noteServedRevision(file, sha256);
     return kept;
   }
 
   private settle(path: string, kept: KeptDocument): void {
-    const { passed } = kept;
+    if (this.keptByPath.get(path) !== kept) return;
     this.endKeeping(path);
-    if (passed === null) return;
+    const reached = kept.passed.at(-1);
+    if (reached === undefined) return;
     if (
-      passed === this.shownRevision(path, kept) ||
-      this.hasAdopted(path, kept.sha256, passed)
+      reached === this.shownRevision(path, kept) ||
+      this.onlyWentForward(path, kept)
     )
-      this.registry.update(path, { sha256: this.reach(path, passed) });
+      this.registry.update(path, { sha256: this.reach(path, reached) });
     else this.disown(path);
+  }
+
+  /**
+   * Whether the source is on its way to what the document shows. One that fell
+   * behind a revision it had reached is a file put back, which stays there.
+   */
+  private onlyWentForward(path: string, { passed }: KeptDocument): boolean {
+    const hashes = this.live(path)?.hashes ?? [];
+    let furthest = hashes.indexOf(passed[0]);
+    return (
+      furthest !== -1 &&
+      passed.slice(1).every((next) => {
+        const from = furthest;
+        furthest = hashes.lastIndexOf(next);
+        return furthest > from;
+      })
+    );
   }
 
   private shownRevision(path: string, kept: KeptDocument): string {
@@ -169,12 +191,15 @@ export class LiveBoardRevisions {
 
   /** Whether the live document stays as its source goes on to `next`. */
   hasAdopted(path: string, previous: string, next: string): boolean {
-    const hashes = this.live(path)?.hashes ?? [];
-    const from = hashes.indexOf(previous);
-    if (from !== -1 && hashes.lastIndexOf(next) > from) return true;
     const kept = this.keptByPath.get(path);
-    if (kept === undefined) return false;
-    kept.passed = next;
+    if (kept === undefined) {
+      const hashes = this.live(path)?.hashes ?? [];
+      const from = hashes.indexOf(previous);
+      return from !== -1 && hashes.lastIndexOf(next) > from;
+    }
+    if (kept.passed.length === 0) kept.passed.push(previous);
+    // Asked while drawing, so it can be asked about one step twice.
+    if (kept.passed.at(-1) !== next) kept.passed.push(next);
     return true;
   }
 
@@ -184,13 +209,33 @@ export class LiveBoardRevisions {
    */
   reach(path: string, sha256: string | null): string | null {
     const kept = this.keptByPath.get(path);
-    if (kept !== undefined && sha256 !== null && sha256 === kept.passed)
+    if (kept !== undefined && sha256 !== null && sha256 === kept.passed.at(-1))
       return this.shownRevision(path, kept);
     const record = this.live(path);
     if (record === null || sha256 === null || !record.hashes.includes(sha256))
       return sha256;
     this.byPath.set(path, { ...record, served: sha256 });
     return record.hashes[record.hashes.length - 1];
+  }
+
+  /**
+   * An edit was refused because the board's file is not at `sha256`. As a rule
+   * the new file is on its way and replaces the page. One put back to what the
+   * app was last served sends nothing, so that page is loaded again here.
+   */
+  fileIsNotAt(file: BoardFile, sha256: string): void {
+    const shown = this.registry.get(file.boardPath);
+    if (
+      shown.sha256 !== sha256 ||
+      shown.source?.kind !== "artifact" ||
+      !isBehindFile(
+        file,
+        shown.source.manifest.files[shown.source.entryPath].sha256,
+      )
+    )
+      return;
+    noteMissedRevision(file, sha256);
+    this.disown(file.boardPath);
   }
 
   /**
@@ -210,7 +255,7 @@ export class LiveBoardRevisions {
     const kept = this.endKeeping(path);
     const record = this.live(path);
     this.byPath.delete(path);
-    const served = kept?.passed ?? record?.served;
+    const served = kept?.passed.at(-1) ?? record?.served;
     if (
       served !== undefined &&
       this.registry.get(path).sha256 === (record?.hashes.at(-1) ?? kept?.sha256)

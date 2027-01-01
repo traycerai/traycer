@@ -15,6 +15,7 @@ import {
 } from "@/lib/comments/__tests__/pending-comment-test-support";
 import { appLogger } from "@/lib/logger";
 import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
+import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 import { withElementTid } from "@/stores/comments/attached-comment-revision-store";
 import type { CanvasSelection } from "../canvas-selection-store";
 import {
@@ -26,6 +27,10 @@ import {
   sha256,
   type LiveBoards,
 } from "./live-board-test-support";
+import {
+  becomeUnverified,
+  LOSSES_OF_THE_RIGHT_TO_WRITE,
+} from "./canvas-edit-test-support";
 import { fields, holdEdits, pageTexts, retype } from "./live-board-retype";
 import { titleOf } from "./live-board-title";
 
@@ -60,11 +65,12 @@ vi.mock("@/components/comments/anchored-draft-send-to-chat", async () => {
     readonly onSent: () => void;
   }) {
     const { scope, revisions, authorityFor } = props.surface;
-    const giveId = useAttachedElementId(scope.artifactId, revisions);
+    const startGivingId = useAttachedElementId(scope.artifactId, revisions);
     return (
       <button
         type="button"
         onClick={() => {
+          const giveId = startGivingId();
           const selection = {
             ...props.selection,
             element: { ...props.selection.element, ...attached.element },
@@ -132,30 +138,44 @@ beforeEach(() => {
 
 const SOMEONE_ELSES = "<main><p>One</p><p>Theirs</p></main>";
 
-function setRole(role: PermissionRole | null): void {
+function openTask(): OpenEpicStoreHandle {
   const task = getOpenEpicRegistry().peek(EPIC_ID);
   if (task === null) throw new Error("the task has no session");
-  task.store.setState({
+  return task;
+}
+
+function setRole(role: PermissionRole | null): void {
+  openTask().store.setState({
     permissionRole: role,
     confirmedPermissionRole: role,
   });
 }
 
-async function openEditableBoard(): Promise<LiveBoards> {
-  const boards = await openLiveBoards(session, { [BOARD]: BOARD_HTML });
+async function openEditable(html: string): Promise<LiveBoards> {
+  const boards = await openLiveBoards(session, { [BOARD]: html });
   setRole("editor");
   session.editAnswer = boards.files.edit;
   return boards;
 }
 
-/** Picks an element and attaches a comment on it; answers when it was pressed. */
-async function attach(boards: LiveBoards, index: number): Promise<number> {
+const openEditableBoard = (): Promise<LiveBoards> => openEditable(BOARD_HTML);
+
+/** Picks an element and waits for its comment box. */
+async function pick(boards: LiveBoards, index: number): Promise<void> {
   boards.pointAt(BOARD, index);
   await boards.until(() =>
     expect(screen.getByRole("button", { name: "Attach" })).toBeDefined(),
   );
-  const pressedAt = Date.now();
+}
+
+const pressAttach = () =>
   fireEvent.click(screen.getByRole("button", { name: "Attach" }));
+
+/** Picks an element and attaches a comment on it; answers when it was pressed. */
+async function attach(boards: LiveBoards, index: number): Promise<number> {
+  await pick(boards, index);
+  const pressedAt = Date.now();
+  pressAttach();
   return pressedAt;
 }
 
@@ -440,4 +460,255 @@ describe("an element whose comment was attached to a chat", () => {
       expect(warn).not.toHaveBeenCalled();
     },
   );
+});
+
+describe("the id for an attached comment's element, which nobody asked for", () => {
+  const WENT_WITHOUT = "[comments] attached element got no id";
+
+  it("is not asked for when the session is already unverified at the press", async () => {
+    const boards = await openEditableBoard();
+    const warn = vi.spyOn(appLogger, "warn");
+    const toasts = [vi.spyOn(toast, "error"), vi.spyOn(toast, "warning")];
+
+    await pick(boards, 1);
+    act(becomeUnverified);
+    pressAttach();
+    await boards.settle();
+
+    expect(attached.comments).toHaveLength(1);
+    expect(session.edits).toEqual([]);
+    expect(warn).not.toHaveBeenCalled();
+    for (const shown of toasts) expect(shown).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it.each(LOSSES_OF_THE_RIGHT_TO_WRITE)(
+    "is not sent once its turn comes when $loss while it waits",
+    async ({ lose }) => {
+      const boards = await openEditableBoard();
+      const warn = vi.spyOn(appLogger, "warn");
+      const toasts = [vi.spyOn(toast, "error"), vi.spyOn(toast, "warning")];
+      const held = holdEditAnswers(boards);
+
+      await attach(boards, 1);
+      await boards.until(() => expect(held).toHaveLength(1));
+      await attach(boards, 0);
+      act(() => lose(openTask()));
+      held[0]();
+      // The one waiting has ended, either refused here or sent to the computer.
+      await boards.until(() =>
+        expect(
+          session.edits.length +
+            warn.mock.calls.filter(([message]) => message === WENT_WITHOUT)
+              .length,
+        ).toBe(2),
+      );
+
+      expect(session.edits).toHaveLength(1);
+      expect(idOf(1)).toBeNull();
+      for (const shown of toasts) expect(shown).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
+
+  it.each([
+    { session: "stays verified", onThisComputer: false },
+    {
+      session: "is unverified on a task that lives on this computer",
+      onThisComputer: true,
+    },
+  ])(
+    "is asked for, at once and after a wait, when the session $session",
+    async ({ onThisComputer }) => {
+      const boards = await openEditableBoard();
+      const held = holdEditAnswers(boards);
+      if (onThisComputer)
+        act(() => {
+          openTask().store.setState({ durabilityStatus: "local" });
+          becomeUnverified();
+        });
+
+      await attach(boards, 1);
+      await boards.until(() => expect(held).toHaveLength(1));
+      await attach(boards, 0);
+      held[0]();
+      await boards.until(() => expect(held).toHaveLength(2));
+      held[1]();
+      const first = await untilIdOf(boards, 0);
+      const second = await untilIdOf(boards, 1);
+
+      expect(boards.files.text(BOARD)).toBe(
+        `<main><p data-tid="${second}">One</p><p data-tid="${first}">Two</p></main>`,
+      );
+    },
+  );
+
+  it("leaves a person's own text edit to be sent when the session becomes unverified while it waits", async () => {
+    const boards = await openEditableBoard();
+    const held = holdEditAnswers(boards);
+
+    await attach(boards, 1);
+    await boards.until(() => expect(held).toHaveLength(1));
+    boards.setCommenting(false);
+    await retype(boards, 0, "One", "Uno");
+    act(becomeUnverified);
+    held[0]();
+    await boards.until(() => expect(held).toHaveLength(2));
+    held[1]();
+    await boards.until(() => expect(fields()).toEqual([]));
+
+    expect(session.edits[1].edit.kind).not.toBe("insert-tid-only");
+    expect(boards.files.text(BOARD)).toContain(">Uno</p>");
+  });
+});
+
+describe("the page kept while ids and a text edit are written", () => {
+  const THREE_ROWS = "<main><p>One</p><p>Two</p><p>Three</p></main>";
+
+  it.each([
+    { file: "goes back to having only the first id", goesBack: true },
+    { file: "only goes forward", goesBack: false },
+  ])(
+    "shows what the file says after the last answer when the file $file",
+    async ({ goesBack }) => {
+      const boards = await openEditable(THREE_ROWS);
+      const page = onScreen(titleOf(BOARD));
+      const held = holdEditAnswers(boards);
+
+      // All three are pressed before the first answer.
+      await attach(boards, 1);
+      boards.setCommenting(false);
+      await retype(boards, 0, "One", "Uno");
+      boards.setCommenting(true);
+      await attach(boards, 2);
+      await boards.until(() => expect(held).toHaveLength(1));
+      const withFirstId = boards.files.text(BOARD);
+      await boards.show(BOARD);
+      held[0]();
+      await boards.until(() => expect(held).toHaveLength(2));
+      await boards.show(BOARD);
+      held[1]();
+      await boards.until(() => expect(held).toHaveLength(3));
+      await boards.show(BOARD);
+      if (goesBack) {
+        boards.files.write(BOARD, withFirstId);
+        await boards.show(BOARD);
+      }
+      expect(framesOf(BOARD)).toEqual([page]);
+      held[2]();
+      const first = await untilIdOf(boards, 0);
+      const last = await untilIdOf(boards, 1);
+
+      if (goesBack) {
+        await boards.until(() => expect(framesOf(BOARD)).toHaveLength(2));
+        await boards.serveReplacement(BOARD);
+        expect(boards.files.text(BOARD)).toBe(withFirstId);
+        expect(pageTexts(boards)).toEqual(["One", "Two", "Three"]);
+        expect(tidsOnPage(boards)).toEqual([null, first, null]);
+      } else {
+        await boards.show(BOARD);
+        expect(framesOf(BOARD)).toEqual([page]);
+        expect(pageTexts(boards)).toEqual(["Uno", "Two", "Three"]);
+        expect(tidsOnPage(boards).slice(1)).toEqual([first, last]);
+      }
+    },
+  );
+
+  it("is loaded again 5 seconds after the first press, however late the second one comes", async () => {
+    const boards = await openEditableBoard();
+    const held = holdEditAnswers(boards);
+
+    const pressedAt = await attach(boards, 1);
+    await boards.until(() => expect(held).toHaveLength(1));
+    await act(() =>
+      vi.advanceTimersByTimeAsync(pressedAt + 4_000 - Date.now()),
+    );
+    await attach(boards, 0);
+    await boards.show(BOARD);
+    await act(() =>
+      vi.advanceTimersByTimeAsync(pressedAt + 4_999 - Date.now()),
+    );
+    expect(framesOf(BOARD)).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(framesOf(BOARD)).toHaveLength(2);
+  });
+
+  /** An id is written on the second row, and the app is not served that file. */
+  async function openBoardAheadOfItsSource(): Promise<LiveBoards> {
+    const boards = await openEditableBoard();
+    await attach(boards, 1);
+    await untilIdOf(boards, 0);
+    return boards;
+  }
+
+  it("is loaded again once when an id is refused on a file put back to what the app last had", async () => {
+    const boards = await openBoardAheadOfItsSource();
+    const page = onScreen(titleOf(BOARD));
+    boards.files.write(BOARD, BOARD_HTML);
+
+    await attach(boards, 0);
+
+    await boards.until(() => expect(framesOf(BOARD)).toHaveLength(2));
+    await boards.serveReplacement(BOARD);
+    const loaded = framesOf(BOARD);
+    expect(loaded).toHaveLength(1);
+    expect(loaded[0]).not.toBe(page);
+    expect(attached.comments).toHaveLength(2);
+    expect(idOf(1)).toBeNull();
+    expect(tidsOnPage(boards)).toEqual([null, null]);
+    expect(boards.files.text(BOARD)).toBe(BOARD_HTML);
+
+    await attach(boards, 0);
+    const tid = await untilIdOf(boards, 2);
+    expect(boards.files.text(BOARD)).toBe(
+      `<main><p data-tid="${tid}">One</p><p>Two</p></main>`,
+    );
+    expect(framesOf(BOARD)).toEqual(loaded);
+  });
+
+  it.each([
+    { page: "was never edited", editedFirst: false },
+    { page: "took in an id the app has been served", editedFirst: true },
+  ])(
+    "waits for the new file when an id is refused on a page that $page",
+    async ({ editedFirst }) => {
+      const boards = await openEditableBoard();
+      const page = onScreen(titleOf(BOARD));
+      const warn = vi.spyOn(appLogger, "warn");
+      if (editedFirst) {
+        await attach(boards, 1);
+        await untilIdOf(boards, 0);
+        await boards.show(BOARD);
+      }
+      boards.files.write(BOARD, SOMEONE_ELSES);
+
+      await attach(boards, 0);
+      await boards.until(() => expect(warn).toHaveBeenCalled());
+      await boards.settle();
+      expect(framesOf(BOARD)).toEqual([page]);
+
+      await boards.show(BOARD);
+      await boards.until(() => expect(framesOf(BOARD)).toHaveLength(2));
+      await boards.serveReplacement(BOARD);
+      expect(framesOf(BOARD)).toHaveLength(1);
+      expect(framesOf(BOARD)[0]).not.toBe(page);
+    },
+  );
+
+  it("is not loaded again when a person's own text edit is refused on a file put back", async () => {
+    const boards = await openBoardAheadOfItsSource();
+    const page = onScreen(titleOf(BOARD));
+    boards.files.write(BOARD, BOARD_HTML);
+
+    boards.setCommenting(false);
+    await retype(boards, 0, "One", "Uno");
+    // The reader is told of this one, beside the field.
+    await boards.until(() =>
+      expect(screen.getByText(/The artboard changed/)).toBeDefined(),
+    );
+
+    expect(session.edits[1].edit.kind).toBe("set-text-node");
+    expect(boards.files.text(BOARD)).toBe(BOARD_HTML);
+    expect(framesOf(BOARD)).toEqual([page]);
+  });
 });

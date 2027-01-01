@@ -19,6 +19,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { toast } from "sonner";
 import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
@@ -63,6 +64,7 @@ import {
   pendingSaves,
   quotedSelection,
   realBridge,
+  LOSSES_OF_THE_RIGHT_TO_WRITE,
 } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
 import { CanvasFrameRegistry } from "@/components/canvas-artifact/canvas-frame-registry";
 import { LiveBoardRevisions } from "@/components/canvas-artifact/live-board-revisions";
@@ -1305,6 +1307,30 @@ describe("the id of an element whose comment the draft box sends", () => {
     });
     expect(variablesAsked()).toEqual([]);
   });
+
+  it.each(LOSSES_OF_THE_RIGHT_TO_WRITE)(
+    "is not asked for when $loss while the comment is on its way",
+    async ({ lose }) => {
+      const toasts = [vi.spyOn(toast, "error"), vi.spyOn(toast, "warning")];
+      openBox(SURFACE);
+      const task = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+      if (task === null) throw new Error("the task is not open");
+      attach.mockImplementation((input) => {
+        lose(task);
+        return Promise.resolve(input.record);
+      });
+
+      await chooseChatOneFromList();
+
+      await waitFor(() => {
+        expect(attach).toHaveBeenCalledOnce();
+        expect(popoverClient.isMutating()).toBe(0);
+      });
+      expect(variablesAsked()).toEqual([]);
+      for (const shown of toasts) expect(shown).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("is not asked for when the account changed before the comment reached the new bot's draft", async () => {
     recordNegotiatedHostManifest(SCOPE.hostId, {

@@ -1130,7 +1130,7 @@ export function CanvasSelectionProvider(
                 key={`${errorAttachment.path}:${errorAttachment.error.message}:${errorAttachment.error.stack}`}
                 scope={scope}
                 captureRect={() => null}
-                onAttached={null}
+                onSend={null}
                 record={() => ({
                   kind: "browser-annotation",
                   annotationId: crypto.randomUUID(),

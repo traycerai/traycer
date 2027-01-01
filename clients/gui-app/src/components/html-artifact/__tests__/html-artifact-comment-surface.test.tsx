@@ -716,7 +716,7 @@ describe("<HtmlArtifactCommentSurface /> giving an attached comment's element it
       frames.latest?.sourceEquivalent?.(before, after, true);
 
     act(() =>
-      result.current("comment-id", {
+      result.current()("comment-id", {
         artifactId: "html-1",
         boardPath: "index.html",
         page: null,

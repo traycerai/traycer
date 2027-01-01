@@ -7,6 +7,7 @@ import type {
   EpicEditArtboardResponse,
 } from "@traycer/protocol/host/epic/artboard-edit";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import { useQueryClient } from "@tanstack/react-query";
 import { useHostMutation } from "@/hooks/host/use-host-query";
 import { hostWriteFailureOutcome } from "@/lib/host/host-write-outcome";
@@ -35,6 +36,10 @@ import { useComputerNeededFor } from "@/hooks/host/use-computer-needed";
 export interface CanvasEditVariables {
   readonly selection: CanvasSelection;
   readonly edit: ArtboardEdit;
+}
+interface SentCanvasEdit extends CanvasEditVariables {
+  /** Asked again right before the edit leaves, for one nobody pressed for. */
+  readonly maySend: (() => boolean) | null;
 }
 interface CanvasEditContext {
   readonly hostId: string | null;
@@ -93,7 +98,7 @@ export function useArtboardEdit(
     HostRpcRegistry,
     "epic.editArtboard",
     CanvasEditContext,
-    CanvasEditVariables
+    SentCanvasEdit
   >({
     client,
     method: "epic.editArtboard",
@@ -132,6 +137,10 @@ export function useArtboardEdit(
         edit,
       };
     },
+    dispatchSignalFor: ({ maySend }) =>
+      maySend === null
+        ? undefined
+        : guardHostDispatch(new AbortController().signal, maySend),
     options: {
       scope: {
         id: `canvas-edit:${requesterHostId ?? ""}:${epicId}:${artifactId}`,
@@ -141,10 +150,20 @@ export function useArtboardEdit(
         hostId: client?.getActiveHostId() ?? null,
         pressed: revisions?.registry.get(selection.boardPath) ?? null,
       }),
-      onSuccess: async (result, { selection: made, edit }, context) => {
-        if (!result.ok || context.hostId !== client?.getActiveHostId()) return;
-        if (result.tid !== null) noteSavedTid(result.tid);
+      onSuccess: async (
+        result,
+        { selection: made, edit, maySend },
+        context,
+      ) => {
+        if (context.hostId !== client?.getActiveHostId()) return;
+        if (result.ok && result.tid !== null) noteSavedTid(result.tid);
         const selection = atNewestRevision(made);
+        if (!result.ok) {
+          // A person is told of a refused edit. This one goes unnoticed.
+          if (maySend !== null && result.reason === "stale")
+            revisions?.fileIsNotAt(selection, selection.servedSha256);
+          return;
+        }
         const state = useCanvasSelectionStore.getState();
         if (
           result.tid !== null &&
@@ -183,12 +202,13 @@ export function useArtboardEdit(
     hostWriteFailureOutcome(error, client?.getActiveHostId() ?? null) ===
       "unknown";
   const [waiting, setWaiting] = useState(0);
-  const mutateAsync = ({
+  const sendEdit = ({
     selection,
     edit,
-  }: CanvasEditVariables): Promise<EpicEditArtboardResponse> => {
+    maySend,
+  }: SentCanvasEdit): Promise<EpicEditArtboardResponse> => {
     setWaiting((count) => count + 1);
-    const send = () => mutation.mutateAsync({ selection, edit });
+    const send = () => mutation.mutateAsync({ selection, edit, maySend });
     return editInBoardOrder(
       selection,
       revisions !== null && edit.kind === "insert-tid-only"
@@ -205,7 +225,13 @@ export function useArtboardEdit(
     ).finally(() => setWaiting((count) => count - 1));
   };
   return {
-    mutateAsync,
+    mutateAsync: (variables: CanvasEditVariables) =>
+      sendEdit({ ...variables, maySend: null }),
+    /** The edit leaves only if `maySend` holds once its turn has come. */
+    mutateAsyncWhile: (
+      variables: CanvasEditVariables,
+      maySend: () => boolean,
+    ) => sendEdit({ ...variables, maySend }),
     isPending: waiting > 0 || mutation.isPending,
     computerNeeded,
     mayBeSaved,

@@ -83,7 +83,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
     epicId: scope.epicId,
     sha256: props.selection.servedSha256,
   });
-  const giveId = useAttachedElementId(
+  const startGivingId = useAttachedElementId(
     scope.artifactId,
     props.surface.revisions,
   );
@@ -110,6 +110,7 @@ function AnchoredDraftSendToChat(props: AnchoredDraftSendToChatProps) {
         },
         commentDraftText(props.readDraft()),
       );
+      const giveId = startGivingId();
       const guard = props.surface.guardOf(props.draft);
       wasLeft.current = false;
       const capture = {

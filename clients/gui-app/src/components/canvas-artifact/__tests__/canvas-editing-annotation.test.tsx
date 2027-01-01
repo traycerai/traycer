@@ -17,6 +17,7 @@ import {
   vi,
   type Mock,
 } from "vitest";
+import { toast } from "sonner";
 import userEvent from "@testing-library/user-event";
 import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 import type { ArtifactReadSpan } from "@/lib/sandbox/artifact-serving";
@@ -51,6 +52,7 @@ import {
   quotedSelection,
   realBridge,
   registryServing,
+  LOSSES_OF_THE_RIGHT_TO_WRITE,
 } from "./canvas-edit-test-support";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
 import { warmSendToTask } from "@/components/task-bots/__tests__/send-to-task";
@@ -1107,6 +1109,28 @@ describe("giving the attached element an id", () => {
     expect(outside.attach).toHaveBeenCalledOnce();
     expect(variablesAsked()).toEqual([]);
   });
+
+  it.each(LOSSES_OF_THE_RIGHT_TO_WRITE)(
+    "asks for none when $loss while the comment is on its way",
+    async ({ lose }) => {
+      const toasts = [vi.spyOn(toast, "error"), vi.spyOn(toast, "warning")];
+      mountForEditor([CHAT_ONE]);
+      const task = getOpenEpicRegistry().peek(SCOPE.epicId);
+      if (task === null) throw new Error("the task is not open");
+      outside.attach.mockImplementation((input) => {
+        lose(task);
+        return Promise.resolve(input.record);
+      });
+
+      await sendToChatOne();
+      await attachEnded();
+
+      expect(outside.attach).toHaveBeenCalledOnce();
+      expect(variablesAsked()).toEqual([]);
+      for (const shown of toasts) expect(shown).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).toBeNull();
+    },
+  );
 
   it("asks for none when the account changed before the comment reached the new bot's draft", async () => {
     const captureRegion = vi.fn(() => {
