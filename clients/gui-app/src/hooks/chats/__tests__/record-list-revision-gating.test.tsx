@@ -136,6 +136,7 @@ import {
 } from "@/hooks/chats/use-chat-publication-targets";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { publishRecordListDeltaStamp } from "@/lib/records/record-list-delta-stamps";
+import { noteRecordListPositionLost } from "@/lib/chats/record-stream-coverage";
 
 const EPIC_ID = "epic-revision-gating";
 const VIEWER_ID = "viewer-1";
@@ -2571,6 +2572,39 @@ describe("publication targets follow the real chat-record revision", () => {
     revision: 7,
     touchRevision: 3,
   };
+
+  it("applies snapshots through repeated decode losses and clears the position on the next poll", async () => {
+    const pending: Array<(answer: ChatListResponse) => void> = [];
+    fixture.chatHandler.impl = () =>
+      new Promise<ChatListResponse>((resolve) => pending.push(resolve));
+    const store = fixture.handle.store;
+    renderHook(() => useEpicSyncChatRecords(EPIC_ID), {
+      wrapper: fixture.Wrapper,
+    });
+    const snapshot = (chatId: string): ChatListResponse => ({
+      kind: "snapshot",
+      publicationRedirectRevision: null,
+      listStamp: QUIET_STAMP,
+      chats: [chatRow({ chatId })],
+    });
+    for (const [index, id] of ["first", "second", "third"].entries()) {
+      await waitForRecordEvent(() => expect(pending).toHaveLength(1));
+      expect(chatCalls(fixture.messenger)[index]?.knownRevision).toBeNull();
+      if (index < 2) noteRecordListPositionLost(HOST_ID);
+      pending.shift()?.(snapshot(id));
+      await waitForRecordEvent(() => {
+        expect(store.getState().chats.allIds).toContain(id);
+        expect(store.getState().chatRecordListAuthoritative).toBe(true);
+      });
+      expect(chatCalls(fixture.messenger)).toHaveLength(index + 1);
+      repollChatRecords(fixture.queryClient);
+    }
+    await waitForRecordEvent(() => {
+      expect(chatCalls(fixture.messenger)[3]?.knownRevision).toEqual(
+        QUIET_STAMP,
+      );
+    });
+  });
 
   /** A host answers by what the request holds: the stamp earns `unchanged`, nothing earns the rows. */
   const hostAnswerByStamp = (params: ChatListRequest): ChatListResponse =>

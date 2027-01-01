@@ -3,16 +3,14 @@ import { createStore } from "zustand/vanilla";
 interface RecordStreamCoverage {
   /** The computer whose record stream is open, or `null` while none is. */
   readonly hostId: string | null;
-  /** Advances on open or when a delivered frame could not be read. */
+  /** Advances each time the record stream opens. */
   readonly epoch: number;
-  readonly reason: "open" | "repair";
 }
 
 /** The window's one record stream: which computer tells it of changed rows. */
 const coverage = createStore<RecordStreamCoverage>()(() => ({
   hostId: null,
   epoch: 0,
-  reason: "open",
 }));
 
 let observation = 0;
@@ -23,35 +21,22 @@ export function nextRecordObservation(): number {
   return observation;
 }
 
-const lossListeners = new Set<(hostId: string) => void>();
-const latestLossByHost = new Map<string, number>();
+const lostPositionByHost = new Map<string, number>();
 
-export function lastRecordStreamLoss(hostId: string | null): number {
-  return hostId === null ? 0 : (latestLossByHost.get(hostId) ?? 0);
+/** An unreadable frame withdraws the position used by the next regular poll. */
+export function noteRecordListPositionLost(hostId: string): void {
+  lostPositionByHost.set(hostId, nextRecordObservation());
 }
 
-/** Fence negative evidence immediately, even when the network repair must wait. */
-export function noteRecordStreamLoss(hostId: string): void {
-  if (coverage.getState().hostId !== hostId) return;
-  latestLossByHost.set(hostId, nextRecordObservation());
-  for (const listener of lossListeners) listener(hostId);
-}
-
-export function subscribeRecordStreamLoss(
-  listener: (hostId: string) => void,
-): () => void {
-  lossListeners.add(listener);
-  return () => {
-    lossListeners.delete(listener);
-  };
+export function recordListPositionGeneration(hostId: string | null): number {
+  return hostId === null ? 0 : (lostPositionByHost.get(hostId) ?? 0);
 }
 
 export function noteRecordStream(hostId: string, isOpen: boolean): void {
   const held = coverage.getState();
   if (isOpen) {
-    coverage.setState({ hostId, epoch: held.epoch + 1, reason: "open" });
+    coverage.setState({ hostId, epoch: held.epoch + 1 });
   } else if (held.hostId === hostId) {
-    latestLossByHost.set(hostId, nextRecordObservation());
     coverage.setState({ hostId: null });
   }
 }
@@ -63,21 +48,6 @@ export function noteRecordStream(hostId: string, isOpen: boolean): void {
 export function recordStreamEpoch(hostId: string): number | null {
   const held = coverage.getState();
   return held.hostId === hostId ? held.epoch : null;
-}
-
-export function noteRecordStreamDecodeLoss(hostId: string): void {
-  noteRecordStreamLoss(hostId);
-  startRecordStreamRepair(hostId);
-}
-
-export function startRecordStreamRepair(hostId: string): void {
-  const held = coverage.getState();
-  if (held.hostId === hostId)
-    coverage.setState({ epoch: held.epoch + 1, reason: "repair" });
-}
-
-export function recordStreamReadyReason(): "open" | "repair" {
-  return coverage.getState().reason;
 }
 
 export function subscribeRecordStream(listener: () => void): () => void {

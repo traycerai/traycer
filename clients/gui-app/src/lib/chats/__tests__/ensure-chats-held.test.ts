@@ -11,6 +11,8 @@ import {
   ensureChatsHeld,
   lookUpChatAgain,
   noteChatListAnswered,
+  noteChatLookupDelta,
+  readWantedChatsAfterPositionLoss,
   resumeChatLookups,
   subscribeChatLookups,
   whenChatAnswered,
@@ -20,7 +22,6 @@ import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import {
   nextRecordObservation,
   noteRecordStream,
-  noteRecordStreamDecodeLoss,
 } from "@/lib/chats/record-stream-coverage";
 import { queryClient } from "@/lib/query-client";
 import { hostQueryKeys } from "@/lib/query-keys/host-query-keys";
@@ -1431,22 +1432,7 @@ describe("reading a held row again", () => {
     expect(computer.asked()).toHaveLength(3);
   });
 
-  it("refreshes a held worker after the record stream loses a frame", async () => {
-    noteRecordStream(LOOKUP_HOST_ID, true);
-    await holdBesideList("w");
-    computer.answer = () =>
-      rowsAnswer({
-        chats: [lookupRow("w", { title: "New name", revision: 2 })],
-      });
-
-    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
-    await flush();
-
-    expect(chat("w").title).toBe("New name");
-    expect(computer.asked()).toEqual([["w"], ["w"]]);
-  });
-
-  it("uses the repair snapshot's eviction after a lost frame and an older point answer", async () => {
+  it("uses the snapshot's eviction after an older point answer", async () => {
     noteRecordStream(LOOKUP_HOST_ID, true);
     await holdBesideList("w");
     const end = holdReads();
@@ -1454,12 +1440,11 @@ describe("reading a held row again", () => {
     await flush();
     expect(computer.asked()).toHaveLength(2);
 
-    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
     const state = session.store.getState();
     const evictionObservedAt = nextRecordObservation();
     const old = lookupRow("w", {});
     await end(rowsAnswer({ chats: [old] }));
-    expect(computer.asked()).toHaveLength(3);
+    expect(computer.asked()).toHaveLength(2);
     expect(session.store.getState().evictedChatIds.has("w")).toBe(false);
 
     const dropped = { ...old, evicted: true };
@@ -1479,9 +1464,8 @@ describe("reading a held row again", () => {
     await polled(STAMP.revision + 1, []);
     expect(session.store.getState().evictedChatIds.has("w")).toBe(true);
 
-    await end(rowsAnswer({ chats: [dropped] }));
     await polled(STAMP.revision + 1, null);
-    expect(computer.asked()).toHaveLength(3);
+    expect(computer.asked()).toHaveLength(2);
     expect(session.store.getState().evictedChatIds.has("w")).toBe(true);
   });
 
@@ -1489,7 +1473,7 @@ describe("reading a held row again", () => {
     noteRecordStream(LOOKUP_HOST_ID, true);
     await holdBesideList("w");
     const release = holdAnswers();
-    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
+    noteRecordStream(LOOKUP_HOST_ID, true);
     await flush();
 
     noteRecordStream(LOOKUP_HOST_ID, false);
@@ -1855,17 +1839,62 @@ describe("a first read out when a change is missed", () => {
     },
   );
 
-  it("sends an unread id in the next batch after a decode loss", async () => {
+  it("sends an unread id in the next batch after the stream reopens", async () => {
     streamOpens();
     answerList();
     const end = holdReads();
     const ids = Array.from({ length: 51 }, (_, i) => `graph-${i}`);
     await ask(...ids);
-    noteRecordStreamDecodeLoss(LOOKUP_HOST_ID);
+    noteRecordStream(LOOKUP_HOST_ID, true);
     await end(allAbsent(ids.slice(0, 50)));
 
     expect(computer.asked()[1]).toHaveLength(50);
     expect(computer.asked()[1][0]).toBe("graph-50");
+  });
+
+  it("discards an obsolete absent answer after the last want leaves and the chat is clicked", async () => {
+    streamOpens();
+    answerList();
+    const end = holdReads();
+    const releaseGraph = ensureChatsHeld(session, ["clicked"], LOOKUP_HOST_ID);
+    await flush();
+    releaseGraph();
+    noteChatLookupDelta(session, "clicked");
+
+    lookUpChatAgain(session, "clicked");
+    const opened = whenChatAnswered(session, "clicked");
+    await end(allAbsent(["clicked"]));
+    expect(computer.asked()).toEqual([["clicked"], ["clicked"]]);
+
+    await end(rowsAnswer({ chats: [lookupRow("clicked", {})] }));
+    await opened;
+    expect(chat("clicked")).toBeDefined();
+  });
+
+  it("prioritizes a requested route over graph IDs added while a lookup is out", async () => {
+    answerList();
+    const end = holdReads();
+    await ask("already-out");
+    lookUpChatAgain(session, "clicked");
+    await ask("clicked");
+    await ask(...Array.from({ length: 500 }, (_, i) => `graph-${i}`));
+
+    await end(allAbsent(["already-out"]));
+    expect(computer.asked()[1][0]).toBe("clicked");
+  });
+
+  it("re-arms a wanted absent chat when the lost position is repaired by a poll", async () => {
+    answerList();
+    streamOpens();
+    await ask("w");
+    expect(verdict("w")).toBe("absent");
+    computer.answer = () => rowsAnswer({ chats: [lookupRow("w", {})] });
+
+    noteChatListAnswered(session, STAMP, []);
+    readWantedChatsAfterPositionLoss(session);
+    await flush();
+    expect(computer.asked()).toEqual([["w"], ["w"]]);
+    expect(chat("w")).toBeDefined();
   });
 
   it("places an open action ahead of queued graph IDs in the next batch", async () => {

@@ -23,11 +23,12 @@ import type {
 import {
   chatWantSeq,
   noteChatListAnswered,
+  readWantedChatsAfterPositionLoss,
   rowsBesideList,
   type RowsBesideList,
 } from "@/lib/chats/ensure-chats-held";
 import {
-  lastRecordStreamLoss,
+  recordListPositionGeneration,
   nextRecordObservation,
 } from "@/lib/chats/record-stream-coverage";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
@@ -46,7 +47,10 @@ import { useEpicAwaitsConversion } from "@/lib/epic-selectors";
 import { hostQueryKeys } from "@/lib/query-keys";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers";
-import type { OpenEpicState } from "@/stores/epics/open-epic/store";
+import type {
+  OpenEpicState,
+  OpenEpicStoreHandle,
+} from "@/stores/epics/open-epic/store";
 
 // Publication-target entries can outlive any one record-list query. A new
 // answer must order after the old one even if that viewer's list was evicted.
@@ -68,6 +72,7 @@ interface ListRecovery {
   reconnects: number;
   opened: boolean;
   gaps: number;
+  coveredPositionGeneration: number;
   noteGap(gap: RecordListRevision | number): void;
 }
 
@@ -85,6 +90,7 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
     reconnects: 0,
     opened: hostTransportStatus === "open",
     gaps: 0,
+    coveredPositionGeneration: 0,
     noteGap(gap) {
       // A published revision object or a projected incomplete-apply count
       // identifies the same gap in every tab. Replace a pre-gap request once.
@@ -109,6 +115,7 @@ function listRecovery(store: StoreApi<OpenEpicState>): Readonly<ListRecovery> {
 
 interface ListDispatch {
   readonly observedAt: number;
+  readonly positionGeneration: number;
   readonly seq: number;
   readonly snapshotIncompleteSeq: number;
   readonly refsSeq: number;
@@ -161,14 +168,6 @@ function answeredForEarlierRows(
   );
 }
 
-function answeredBeforeRecordStreamLoss(
-  answer: ChatRecordListAnswer,
-  hostId: string | null,
-): boolean {
-  const sent = answer.listRequest;
-  return sent !== null && sent.observedAt < lastRecordStreamLoss(hostId);
-}
-
 function snapshotFacts(
   generation: string,
   version: ListDispatch["version"],
@@ -176,6 +175,13 @@ function snapshotFacts(
   if (version === "ambiguous") return "ambiguous";
   const key = version === null ? "none" : `${version.major}.${version.minor}`;
   return `${generation}:${key}`;
+}
+
+function stampFacts(
+  facts: string | null,
+  positionGeneration: number,
+): string | null {
+  return facts === null ? null : `${facts}:${positionGeneration}`;
 }
 
 /**
@@ -563,7 +569,10 @@ export function useEpicSyncChatRecords(
   // The stamp a dispatch sends: the one held, under the facts it was answered
   // under, else none.
   const stampToSend = (): RecordListStamp | null =>
-    stamp.snapshotFacts() === readSnapshotFacts() ? stamp.read() : null;
+    stamp.snapshotFacts() ===
+    stampFacts(readSnapshotFacts(), recordListPositionGeneration(hostId))
+      ? stamp.read()
+      : null;
   const query = useHostQueryWithResponseMap<
     HostRpcRegistry,
     "epic.listChatRecords",
@@ -606,6 +615,7 @@ export function useEpicSyncChatRecords(
       const sentStamp = stampToSend() !== null;
       const dispatch: ListDispatch = {
         observedAt: nextRecordObservation(),
+        positionGeneration: recordListPositionGeneration(hostId),
         seq: state.peekChatIngestSeq(),
         // Read here, in the same statement as the fence, because the two are
         // compared against each other's consequences - see
@@ -736,7 +746,6 @@ export function useEpicSyncChatRecords(
     if (
       answer === null ||
       answer.chats === null ||
-      answeredBeforeRecordStreamLoss(answer, hostId) ||
       answeredForEarlierRows(answer, refsViewerGeneration)
     )
       return null;
@@ -840,22 +849,21 @@ export function useEpicSyncChatRecords(
     // A sibling can see this cached answer long after the stream advanced
     // its stamp. Neither the rows nor the stamp may be replayed.
     const state = store.getState();
-    if (
-      !answeredBeforeRecordStreamLoss(answer, hostId) &&
-      answer.answerSequence > state.chatRecordListAnswerSequence.getState()
-    ) {
+    if (answer.answerSequence > state.chatRecordListAnswerSequence.getState()) {
       const beside = rowsBesideList(handle, answer.chats, answer.listRequest);
       applyChatRecordAnswer(state, answer, beside);
+      const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
+      const facts = stampFacts(answer.snapshotFacts, positionGeneration);
       // The worker can still fence out a row. The dispatch counters keep
       // the stamp provisional until the next read checks the projection.
       stamp.hold(
         stampAfterAnswer(
           answer,
-          stamp.snapshotFacts() === answer.snapshotFacts ? stamp.read() : null,
+          stamp.snapshotFacts() === facts ? stamp.read() : null,
         ),
         answer.snapshotIncompleteSeqAtDispatch,
         answer.refsViewerGenerationAtDispatch,
-        answer.snapshotFacts,
+        facts,
       );
       if (answer.statusCycleAtDispatch !== null) {
         state.noteChatRecordListCycle(answer.statusCycleAtDispatch);
@@ -864,11 +872,7 @@ export function useEpicSyncChatRecords(
         store.setState({ poolChatList: { viewerUserId, chats: poolChats } });
       }
       store.getState().markChatRecordListAuthoritative();
-      noteChatListAnswered(
-        handle,
-        answer.listStamp,
-        answer.chats === null ? null : beside.kept,
-      );
+      noteAppliedList(handle, recovery, answer, beside);
     }
     // A gap while this request was out joined it instead of asking again. So
     // did a reconnect or a version change before a first answer existed (a
@@ -891,9 +895,32 @@ export function useEpicSyncChatRecords(
     readRefsViewerGeneration,
     refsViewerGeneration,
     stamp,
+    recovery,
   ]);
 
   return poolChats;
+}
+
+function noteAppliedList(
+  handle: OpenEpicStoreHandle,
+  recovery: ListRecovery | null,
+  answer: ChatRecordListAnswer,
+  beside: RowsBesideList,
+): void {
+  noteChatListAnswered(
+    handle,
+    answer.listStamp,
+    answer.chats === null ? null : beside.kept,
+  );
+  const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
+  if (
+    answer.chats !== null &&
+    recovery !== null &&
+    positionGeneration > recovery.coveredPositionGeneration
+  ) {
+    recovery.coveredPositionGeneration = positionGeneration;
+    readWantedChatsAfterPositionLoss(handle);
+  }
 }
 
 /**
@@ -926,18 +953,6 @@ export function invalidateEpicChatRecords(
   void queryClient.invalidateQueries({
     queryKey: hostQueryKeys.methodScope(hostId, "epic.listChatRecords"),
   });
-}
-
-/** Decode repair joins a pending read. Its answer requests a fresh snapshot if it predates the loss. */
-export function repairEpicChatRecordsAfterDecodeLoss(
-  queryClient: QueryClient,
-  hostId: string,
-): Promise<void> {
-  invalidationsByHost.set(hostId, (invalidationsByHost.get(hostId) ?? 0) + 1);
-  return queryClient.invalidateQueries(
-    { queryKey: hostQueryKeys.methodScope(hostId, "epic.listChatRecords") },
-    { cancelRefetch: false },
-  );
 }
 
 /** Invalidate just the record list that belongs to this task store. */

@@ -28,10 +28,8 @@ import { isChatVisibleToUser } from "@/stores/epics/open-epic/projection-helpers
 import { invalidateCloudChatListOnRecordDelta } from "@/lib/chats/cloud-chat-list-cache";
 import {
   noteRecordStream,
-  noteRecordStreamLoss,
-  startRecordStreamRepair,
+  noteRecordListPositionLost,
 } from "@/lib/chats/record-stream-coverage";
-import { repairEpicChatRecordsAfterDecodeLoss } from "@/hooks/chats/use-epic-chat-records";
 import { noteChatLookupDelta } from "@/lib/chats/ensure-chats-held";
 import type { RecordListRevision } from "@traycer/protocol/host/epic/record-list-revision";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -42,10 +40,6 @@ import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
  * Mirrors the reconnect engine's rebuild-pacer healthy-lifetime constant.
  */
 const HEALTHY_SESSION_RESET_MS = 30_000;
-// A malformed burst can cost one extra pass through every open task on
-// this peer. While it persists, pace those repairs at the backup poll rate.
-const DECODE_REPAIR_INTERVAL_MS = 20_000;
-
 interface ArrivedFrame {
   readonly delta: ChatRecordDelta;
   readonly listRevision: RecordListRevision;
@@ -133,49 +127,18 @@ export function ChatRecordsStreamMount(): ReactNode {
     // Narrowed capture: the guard above does not narrow `wsStreamClient`
     // inside the nested `openClient` function declaration.
     const streamClient = wsStreamClient;
+    const recordHostId = hostId;
     const noteOpen = (isOpen: boolean): void =>
       noteRecordStream(hostId, isOpen);
     /** Frames delivered and not yet applied, in stream order. */
     const arrived: ArrivedFrame[] = [];
-    let lostFrame = false;
     let disposed = false;
-    let repairPending = false;
-    let repairing = false;
-    let repairTimer: number | undefined;
-    let nextRepairAt = 0;
     // The identity the stream session subscribes as: whom its frames answer
     // for, taken from the client instance that answers them.
     const answeredForViewer = readStreamClientViewer(streamClient);
     const ownsViewer = (): boolean =>
       answeredForViewer !== null &&
       answeredForViewer === useAuthStore.getState().contextMetadata?.userId;
-    const repairDecodeLoss = (): void => {
-      if (disposed || !ownsViewer() || !repairPending || repairing) return;
-      if (repairTimer !== undefined) return;
-      const wait = nextRepairAt - Date.now();
-      if (wait > 0) {
-        repairTimer = window.setTimeout(() => {
-          repairTimer = undefined;
-          repairDecodeLoss();
-        }, wait);
-        return;
-      }
-      repairPending = false;
-      repairing = true;
-      nextRepairAt = Date.now() + DECODE_REPAIR_INTERVAL_MS;
-      startRecordStreamRepair(hostId);
-      void repairEpicChatRecordsAfterDecodeLoss(queryClient, hostId).then(
-        () => {
-          repairing = false;
-          repairDecodeLoss();
-        },
-      );
-    };
-    const cancelDecodeRepair = (): void => {
-      repairPending = false;
-      window.clearTimeout(repairTimer);
-      repairTimer = undefined;
-    };
     const noteHistory = (userId: string, delta: ChatRecordDelta): void => {
       if (delta.kind === "upsert") {
         // The one helper, so a team host's environment-owned `own` row
@@ -211,12 +174,6 @@ export function ChatRecordsStreamMount(): ReactNode {
         else frames.push(frame);
       }
       for (const [epicId, frames] of framesByEpic) applyFrames(epicId, frames);
-      if (!lostFrame) return;
-      lostFrame = false;
-      if (!ownsViewer()) return;
-      noteRecordStreamLoss(hostId);
-      repairPending = true;
-      repairDecodeLoss();
     };
     const applyFrames = (
       epicId: string,
@@ -297,14 +254,12 @@ export function ChatRecordsStreamMount(): ReactNode {
           },
           onDecodeLoss: () => {
             if (
-              currentClient !== client ||
-              openedGeneration !== currentViewerGeneration() ||
-              lostFrame
+              currentClient === client &&
+              openedGeneration === currentViewerGeneration() &&
+              ownsViewer()
             ) {
-              return;
+              noteRecordListPositionLost(recordHostId);
             }
-            lostFrame = true;
-            turn.port2.postMessage(null);
           },
           onConnectionStatus: (status, reason) => {
             if (currentClient !== client) return;
@@ -342,8 +297,6 @@ export function ChatRecordsStreamMount(): ReactNode {
       authGeneration = nextGeneration;
       // Answered for the viewer who has just left.
       arrived.length = 0;
-      lostFrame = false;
-      cancelDecodeRepair();
       const client = currentClient;
       currentClient = null;
       client?.close();
@@ -353,7 +306,6 @@ export function ChatRecordsStreamMount(): ReactNode {
     return () => {
       disposed = true;
       applyArrived();
-      cancelDecodeRepair();
       turn.port1.close();
       unsubscribeAuth();
       reopenScheduler.dispose();

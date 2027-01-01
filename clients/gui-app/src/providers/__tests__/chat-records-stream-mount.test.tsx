@@ -62,26 +62,12 @@ import { ChatRecordsStreamMount } from "@/providers/chat-records-stream-mount";
 import { cloudChatListQueryKey } from "@/lib/chats/cloud-chat-list-cache";
 import {
   noteRecordStream,
+  recordListPositionGeneration,
   recordStreamEpoch,
 } from "@/lib/chats/record-stream-coverage";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { chatRecordKey } from "@/stores/epics/open-epic/chat-record-head";
 import { subscribeRecordListDeltaStamps } from "@/lib/records/record-list-delta-stamps";
-import {
-  attachChatLookupSender,
-  ensureChatsHeld,
-} from "@/lib/chats/ensure-chats-held";
-import {
-  allAbsent,
-  LOOKUP_HOST_ID,
-  LOOKUP_VIEWER,
-  lookupComputer,
-  lookupRow,
-  negotiateChatList,
-  openLookupSession,
-  rowsAnswer,
-  type LookupReply,
-} from "@/lib/chats/__tests__/chat-lookup-fixture";
 
 interface OpenedStream {
   readonly decodeLoss: () => void;
@@ -677,121 +663,22 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
     return { calls, unsubscribe };
   }
 
-  it("recovers the serving peer's record list after a batch with decode loss", () => {
+  it("marks only the serving peer's list position on decode loss", () => {
     render(<MountUnderQueries />);
     emitStatus("open", null);
     const stream = streamState.opened.at(-1);
     if (stream === undefined) throw new Error("no stream opened");
-    const before = recordStreamEpoch("host-A");
-    expect(before).not.toBeNull();
+    const position = recordListPositionGeneration("host-A");
+    const other = recordListPositionGeneration("host-B");
+    const coverage = recordStreamEpoch("host-A");
     const invalidation = vi.spyOn(queryClient, "invalidateQueries");
 
     stream.decodeLoss();
-    stream.decodeLoss();
-    runPosted();
 
-    expect(recordStreamEpoch("host-A")).toBe(Number(before) + 1);
-    expect(invalidation).toHaveBeenCalledTimes(1);
-    expect(invalidation).toHaveBeenCalledWith(
-      { queryKey: ["host", "host-A", "epic.listChatRecords"] },
-      { cancelRefetch: false },
-    );
-  });
-
-  it("coalesces decode losses across turns while a cached list is repairing", async () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    const queryKey = ["host", "host-A", "epic.listChatRecords", "epic-1"];
-    queryClient.setQueryData(queryKey, ["cached"]);
-    const held: Array<(rows: string[]) => void> = [];
-    const queryFn = vi.fn(
-      () => new Promise<string[]>((resolve) => held.push(resolve)),
-    );
-    const observer = new QueryObserver(queryClient, {
-      queryKey,
-      queryFn,
-      staleTime: Infinity,
-    });
-    onTestFinished(observer.subscribe(() => undefined));
-    render(<MountUnderQueries />);
-    emitStatus("open", null);
-    const stream = streamState.opened.at(-1);
-    if (stream === undefined) throw new Error("no stream opened");
-    const before = recordStreamEpoch("host-A");
-    const loseFrame = () => {
-      stream.decodeLoss();
-      runPosted();
-    };
-
-    loseFrame();
-    for (let turn = 0; turn < 5; turn += 1) loseFrame();
-    await vi.advanceTimersByTimeAsync(25_000);
-    expect(queryFn).toHaveBeenCalledTimes(1);
-    expect(recordStreamEpoch("host-A")).toBe(Number(before) + 1);
-    expect(observer.getCurrentResult().data).toEqual(["cached"]);
-
-    held.shift()?.(["repaired"]);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(queryFn).toHaveBeenCalledTimes(2);
-    expect(recordStreamEpoch("host-A")).toBe(Number(before) + 2);
-
-    loseFrame();
-    loseFrame();
-    held.shift()?.(["repaired again"]);
-    await vi.advanceTimersByTimeAsync(19_999);
-    expect(queryFn).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(queryFn).toHaveBeenCalledTimes(3);
-    held.shift()?.(["done"]);
-  });
-
-  it("fences a stale absent answer during the decode repair cooldown", async () => {
-    vi.useFakeTimers();
-    onTestFinished(() => {
-      vi.useRealTimers();
-    });
-    streamState.hostId = LOOKUP_HOST_ID;
-    negotiateChatList(17);
-    const session = openLookupSession();
-    onTestFinished(() => session.dispose());
-    const computer = lookupComputer(LOOKUP_VIEWER);
-    const row = lookupRow("worker", {});
-    computer.answer = () => rowsAnswer({ chats: [row] });
-    onTestFinished(
-      attachChatLookupSender(session, {
-        client: computer.client,
-        viewerUserId: LOOKUP_VIEWER,
-      }),
-    );
-    session.store.getState().markChatRecordListAuthoritative();
-    render(<MountUnderQueries />);
-    emitStatus("open", null);
-    onTestFinished(ensureChatsHeld(session, ["worker"], LOOKUP_HOST_ID));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(session.store.getState().chats.allIds).toContain("worker");
-
-    const pending = Promise.withResolvers<LookupReply>();
-    computer.answer = () => pending.promise;
-    const stream = streamState.opened.at(-1);
-    if (stream === undefined) throw new Error("no stream opened");
-    stream.decodeLoss();
-    runPosted();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(computer.asked()).toHaveLength(2);
-
-    stream.decodeLoss();
-    runPosted();
-    pending.resolve(allAbsent(["worker"]));
-    await vi.advanceTimersByTimeAsync(0);
-    expect(session.store.getState().chats.allIds).toContain("worker");
-    expect(computer.asked()).toHaveLength(2);
-
-    computer.answer = () => rowsAnswer({ chats: [row] });
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(computer.asked()).toHaveLength(3);
-    expect(session.store.getState().chats.allIds).toContain("worker");
+    expect(recordListPositionGeneration("host-A")).toBeGreaterThan(position);
+    expect(recordListPositionGeneration("host-B")).toBe(other);
+    expect(recordStreamEpoch("host-A")).toBe(coverage);
+    expect(invalidation).not.toHaveBeenCalled();
   });
 
   it("announces the stamp of a delta it actually routed", () => {

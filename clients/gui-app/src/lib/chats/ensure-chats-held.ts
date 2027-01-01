@@ -20,9 +20,7 @@ import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import {
   nextRecordObservation,
   recordStreamEpoch,
-  recordStreamReadyReason,
   subscribeRecordStream,
-  subscribeRecordStreamLoss,
 } from "@/lib/chats/record-stream-coverage";
 import type { HostRpcRegistry } from "@/lib/host";
 import { lastingHostRefusal } from "@/lib/host/lasting-host-refusal";
@@ -118,13 +116,13 @@ interface LookupDebt {
   /** The observation that made an earlier answer insufficient. */
   readonly observedAt: number;
   ready: boolean;
+  priority?: boolean;
 }
 
 /** Chats somebody wants read, and the computer they are named on. */
 interface ChatWant {
   readonly ids: ReadonlySet<string>;
   readonly hostId: string;
-  readonly foreground: boolean;
 }
 
 /** A held row the task's list does not hold. */
@@ -240,6 +238,7 @@ function readerOf(session: ChatLookupSession): ChatLookupReader {
     if (reopened) {
       reader.connections += 1;
       // The connection that cost a read is back.
+      releaseLookupDebts(reader);
       forgetSettled(reader, ["failed"]);
     }
     if (
@@ -355,8 +354,13 @@ function forgetListed(reader: ChatLookupReader, state: OpenEpicState): void {
 function forgetOwed(reader: ChatLookupReader): void {
   const beside = idsBesideList(reader);
   const state = reader.session.store.getState();
+  const inFlight = new Set(reader.inFlight?.ids);
   for (const id of reader.owed.keys()) {
-    if (!beside.has(id) && (holdsChat(state, id) || !isWanted(reader, id))) {
+    if (
+      !inFlight.has(id) &&
+      !beside.has(id) &&
+      (holdsChat(state, id) || !isWanted(reader, id))
+    ) {
       reader.owed.delete(id);
     }
   }
@@ -597,29 +601,13 @@ export function ensureChatsHeld(
   ids: readonly string[],
   hostId: string,
 ): () => void {
-  return wantChats(session, ids, hostId, false);
-}
-
-function wantChats(
-  session: ChatLookupSession,
-  ids: readonly string[],
-  hostId: string,
-  foreground: boolean,
-): () => void {
   const reader = readerOf(session);
   // An address can carry an empty id, and one would refuse the whole request.
   const want: ChatWant = {
     ids: new Set(ids.filter((id) => id.length > 0)),
     hostId,
-    foreground,
   };
   reader.wants.add(want);
-  if (foreground) {
-    for (const id of want.ids) {
-      if (!holdsChat(session.store.getState(), id))
-        requestLookupNow(reader, id);
-    }
-  }
   schedulePump(reader);
   return () => {
     if (!reader.wants.delete(want)) return;
@@ -757,8 +745,21 @@ function readUnlistedAgain(reader: ChatLookupReader): void {
 function outdateLookupIds(reader: ChatLookupReader, ready: boolean): void {
   const observedAt = nextRecordObservation();
   for (const id of reader.inFlight?.ids ?? []) {
-    if (isWanted(reader, id)) reader.owed.set(id, { observedAt, ready });
+    oweLookup(reader, id, observedAt, ready);
   }
+}
+
+function oweLookup(
+  reader: ChatLookupReader,
+  id: string,
+  observedAt: number,
+  ready: boolean,
+): void {
+  reader.owed.set(id, {
+    observedAt,
+    ready,
+    priority: reader.owed.get(id)?.priority === true,
+  });
 }
 
 function releaseLookupDebts(reader: ChatLookupReader): void {
@@ -782,9 +783,6 @@ function followRecordStream(reader: ChatLookupReader): void {
   reader.streamEpoch = epoch;
   if (epoch === null) {
     outdateLookupIds(reader, false);
-  } else if (recordStreamReadyReason() === "repair") {
-    releaseLookupDebts(reader);
-    readUnlistedAgain(reader);
   } else {
     readMissedChanges(reader);
   }
@@ -796,24 +794,19 @@ export function noteChatLookupDelta(
   chatId: string,
 ): void {
   const reader = readersByStore.get(session.store);
-  if (reader?.inFlight?.ids.includes(chatId) && isWanted(reader, chatId)) {
-    reader.owed.set(chatId, {
-      observedAt: nextRecordObservation(),
-      ready: true,
-    });
+  if (reader?.inFlight?.ids.includes(chatId)) {
+    oweLookup(reader, chatId, nextRecordObservation(), true);
   }
 }
 
 /** The ids wanted that nothing says anything of yet. */
-function idsToRead(reader: ChatLookupReader, foreground: boolean): string[] {
+function idsToRead(reader: ChatLookupReader): string[] {
   const state = reader.session.store.getState();
-  return [...reader.wants]
-    .filter((want) => want.foreground === foreground)
-    .flatMap((want) =>
-      [...want.ids].filter(
-        (id) => needsLookup(reader, id) && !removedOn(state, id, want.hostId),
-      ),
-    );
+  return [...reader.wants].flatMap((want) =>
+    [...want.ids].filter(
+      (id) => needsLookup(reader, id) && !removedOn(state, id, want.hostId),
+    ),
+  );
 }
 
 /** Has a chat the person asks for now read, whatever an earlier read said. */
@@ -833,6 +826,7 @@ function requestLookupNow(reader: ChatLookupReader, chatId: string): void {
   const debt = reader.owed.get(chatId);
   if (debt !== undefined) {
     debt.ready = true;
+    debt.priority = true;
     return;
   }
   const out = reader.inFlight;
@@ -841,6 +835,7 @@ function requestLookupNow(reader: ChatLookupReader, chatId: string): void {
       ? out.sentAt
       : nextRecordObservation(),
     ready: true,
+    priority: true,
   });
 }
 
@@ -870,7 +865,8 @@ export function whenChatAnswered(
   chatId: string,
 ): Promise<void> {
   return new Promise((resolve) => {
-    const release = wantChats(session, [chatId], session.hostId, true);
+    const release = ensureChatsHeld(session, [chatId], session.hostId);
+    lookUpChatAgain(session, chatId);
     const end = (): void => {
       clearTimeout(timer);
       unsubscribe();
@@ -922,6 +918,18 @@ export function noteChatListAnswered(
   forgetSettled(reader, ["undecided", "failed"]);
 }
 
+/** A full refresh after a lost position can see chats previously answered absent. */
+export function readWantedChatsAfterPositionLoss(
+  session: ChatLookupSession,
+): void {
+  const reader = readerOf(session);
+  for (const [id, result] of reader.settled) {
+    if (result.kind === "absent" && isWanted(reader, id))
+      reader.settled.delete(id);
+  }
+  schedulePump(reader);
+}
+
 /**
  * Lets the session's reads by id leave through `sender` while it is attached.
  * A read out through a sender that goes away is dropped, and asked again
@@ -935,13 +943,9 @@ export function attachChatLookupSender(
   reader.senders.push(sender);
   followRecordStream(reader);
   const unfollow = subscribeRecordStream(() => followRecordStream(reader));
-  const stopFencingLoss = subscribeRecordStreamLoss((hostId) => {
-    if (hostId === session.hostId) outdateLookupIds(reader, false);
-  });
   schedulePump(reader);
   return () => {
     unfollow();
-    stopFencingLoss();
     reader.senders.splice(reader.senders.indexOf(sender), 1);
     const out = reader.inFlight;
     if (out?.sender !== sender) return;
@@ -967,14 +971,20 @@ function pump(reader: ChatLookupReader): void {
   if (reader.inFlight !== null) return;
   // An open action is waiting on the next batch. Background wants that
   // have never left also get a turn ahead of another repair of the same ids.
+  const priority: string[] = [];
+  const background: string[] = [];
+  for (const [id, debt] of reader.owed) {
+    if (!debt.ready) continue;
+    if (debt.priority) {
+      if (readableWant(reader, state, id)) priority.push(id);
+    } else if (isWanted(reader, id)) {
+      background.push(id);
+    }
+  }
   const queued = new Set([
-    ...idsToRead(reader, true).filter(
-      (id) => reader.owed.get(id)?.ready !== false,
-    ),
-    ...idsToRead(reader, false).filter((id) => !reader.owed.has(id)),
-    ...[...reader.owed].flatMap(([id, debt]) =>
-      debt.ready && isWanted(reader, id) ? [id] : [],
-    ),
+    ...priority,
+    ...idsToRead(reader).filter((id) => !reader.owed.has(id)),
+    ...background,
   ]);
   const ids = [...queued].slice(0, LIST_CHAT_RECORDS_MAX_IDS);
   if (ids.length === 0) return;
@@ -1000,6 +1010,18 @@ function pump(reader: ChatLookupReader): void {
     settle(reader, sent, answer);
     schedulePump(reader);
   });
+}
+
+/** An explicit request still needs a want on a computer that has not removed the chat. */
+function readableWant(
+  reader: ChatLookupReader,
+  state: OpenEpicState,
+  id: string,
+): boolean {
+  for (const want of reader.wants) {
+    if (want.ids.has(id) && !removedOn(state, id, want.hostId)) return true;
+  }
+  return false;
 }
 
 /** What a read by id can leave through now, `null` for nothing. */
@@ -1116,14 +1138,21 @@ function settle(
   sent: SentBatch,
   answer: ChatRecordRowsAnswer | null,
 ): void {
+  const stampMoved = reader.listPosition !== sent.listPosition;
+  const coverageAdvanced =
+    stampMoved || reader.connections !== sent.connections;
   const outdated = new Set<string>();
   for (const id of sent.ids) {
     const debt = reader.owed.get(id);
-    if (debt === undefined) continue;
+    if (debt === undefined) {
+      if (answer === null && isWanted(reader, id))
+        oweLookup(reader, id, sent.sentAt, coverageAdvanced);
+      continue;
+    }
     if (debt.observedAt > sent.sentAt) {
       outdated.add(id);
     } else if (answer === null) {
-      debt.ready = false;
+      debt.ready = coverageAdvanced;
     } else {
       reader.owed.delete(id);
       if (reader.settled.get(id)?.kind === "failed") reader.settled.delete(id);
@@ -1136,10 +1165,8 @@ function settle(
       if (needsLookup(reader, id)) settleAs(reader, id, kind);
     }
   };
-  const stampMoved = reader.listPosition !== sent.listPosition;
   if (answer === null) {
-    const reconnected = reader.connections !== sent.connections;
-    if (!stampMoved && !reconnected) end(current(sent.ids), "failed");
+    if (!coverageAdvanced) end(current(sent.ids), "failed");
   } else {
     const absent = current(answer.absent);
     const notChat = current(answer.notChat);
@@ -1242,10 +1269,7 @@ function takeRows(
       landing.add(chatId);
     }
   }
-  before.applyChatRowsReadById(taken, [...ended, ...replaced], {
-    sentAt: sent.sentAt,
-    outdated,
-  });
+  before.applyChatRowsReadById(taken, [...ended, ...replaced], outdated);
   noteUnlisted(reader, taken, decidedKeys);
   for (const { chatId } of refused) {
     if (!outdated.has(chatId) && needsLookup(reader, chatId)) {
