@@ -765,15 +765,18 @@ describe("a spoken send", () => {
   });
 
   function keepSpoken(): void {
-    harness.handle.store.getState().keepSpokenMessage({
-      content: sendable(WIRE),
-      sender: { type: "user", userId: "user-1" },
-      settings: SETTINGS,
-      attachments: [],
-      deliveryPolicy: "auto",
-      restore: null,
-      spoken: true,
-    });
+    harness.handle.store.getState().keepSpokenMessage(
+      {
+        content: sendable(WIRE),
+        sender: { type: "user", userId: "user-1" },
+        settings: SETTINGS,
+        attachments: [],
+        deliveryPolicy: "auto",
+        restore: null,
+        spoken: true,
+      },
+      "resume",
+    );
   }
 
   it("sends words kept while a held connection was down when it goes on, with no new snapshot", () => {

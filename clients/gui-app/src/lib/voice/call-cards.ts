@@ -26,6 +26,7 @@ import {
   choiceOf,
   choiceWords,
   decideCard,
+  holdingCards,
   interviewCardKey,
   lineText,
   needsReadBack,
@@ -40,6 +41,7 @@ import {
   type ApprovalCard,
   type CardChoice,
   type CardLine,
+  type HoldingCard,
   type QuestionCard,
   type SpokenCard,
 } from "@/lib/voice/spoken-card";
@@ -63,6 +65,7 @@ export interface CallUtterance {
 
 export interface CallCardsDeps {
   readonly speech: () => SpeechScheduler;
+  readonly calledName: () => string;
   /** Tracy answers requests to hear what's waiting across tasks. */
   readonly isAssistantChat: boolean;
   /** How much the person has said on the call so far, as an input position. */
@@ -80,17 +83,16 @@ export interface CallCardsDeps {
   readonly onRouting: (routing: boolean) => void;
   /** Words that are not for a card go to the bot, in the order they were said. */
   readonly toBot: (said: string) => void;
-  /** Whether a card is open and whether it is held from the start of the call. */
-  readonly onCardOpen: (presence: CallCardPresence) => void;
+  /** Whether a card taken up on the call can interrupt its reply hold line. */
+  readonly onCardOpen: (open: boolean) => void;
   /** The card being read or answered was settled on screen, or by someone else. */
   readonly onSettledElsewhere: () => void;
 }
 
-export type CallCardPresence = "none" | "open" | "held";
-
 /**
  * One call's side of its chat's cards. Cards already open stay held, even
- * if they disappear and return. The person can ask to hear them in a task
+ * if they disappear and return, unless they block words meant for the bot.
+ * The person can ask to hear them in a task
  * chat, and Tracy handles those requests in her own chat. New cards are
  * read when they arrive. A settlement on screen ends the card without a word.
  */
@@ -115,6 +117,8 @@ export interface CallCards {
   readonly holdsWords: () => boolean;
   /** Takes the words held, if the chat is back. */
   readonly resume: () => void;
+  /** Removes words still waiting on a card so an ending call can keep them. */
+  readonly takeBlockedWords: () => ReadonlyArray<string>;
   /**
    * The call takes no more answers. Returns what the person said and nothing
    * has been made of yet, oldest first: it is still theirs to be sent.
@@ -239,8 +243,12 @@ function activeOf<Card extends SpokenCard>(
 
 function waitingLead(count: number): string {
   if (count === 1) return "One thing is waiting.";
-  const words = count < 100 ? spokenInteger(count)[0] : String(count);
+  const words = countWords(count);
   return `${words.charAt(0).toUpperCase()}${words.slice(1)} things are waiting.`;
+}
+
+function countWords(count: number): string {
+  return count < 100 ? spokenInteger(count)[0] : String(count);
 }
 
 export function createCallCards(deps: CallCardsDeps): CallCards {
@@ -255,7 +263,10 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   let waiting: ReadonlyArray<SpokenCard> = [];
   /** Every card the call has taken up, so that none is read twice. */
   const taken = new Set<string>();
-  let presence: CallCardPresence = "none";
+  let cardOpen = false;
+  let blockedWords: string[] = [];
+  let blockers = new Set<string>();
+  let blockerLeadDue = false;
   let speechSerial = 0;
   /** What the person said and nothing has been made of yet, oldest first. */
   let unheard: ReadonlyArray<CallUtterance> = [];
@@ -293,6 +304,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     over: {
       readonly onHeard: (heard: Heard) => void;
       readonly onGivenUp: () => void;
+      readonly retry: boolean;
     },
   ): void => {
     hush(held);
@@ -311,7 +323,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       priority: "ask",
       text,
       delegationId: null,
-      retry: true,
+      retry: over.retry,
       confirmWords: confirmationWords({
         botTitle: null,
         threadTitle: null,
@@ -344,18 +356,22 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   };
 
   /** A line about the active card that asks nothing. */
-  const tell = (held: AnyActive, text: string): void => {
+  const tell = (held: AnyActive, text: string, retry: boolean): void => {
     speak(held, text, null, {
       onHeard: () => undefined,
       onGivenUp: () => undefined,
+      retry,
     });
   };
 
   /** A line the card it is about does not take back when it closes. */
-  const tellAfter = (held: AnyActive, text: string): void => {
-    tell(held, text);
+  const tellAfter = (held: AnyActive, text: string, retry: boolean): void => {
+    tell(held, text, retry);
     held.speechId = null;
   };
+
+  const blockerScreenLine = (): string =>
+    `Something here needs your answer on screen. ${deps.calledName()} can't hear you until then.`;
 
   /**
    * The voice was not heard to say it whole, or never can be, and says where the
@@ -363,11 +379,14 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
    * have heard only an "Okay" where the read-back was due.
    */
   const leaveUnsaid = (held: Answerable): void => {
+    const blocks = blockers.has(held.card.key);
+    const onScreen = blocks
+      ? blockerScreenLine()
+      : lineText(onScreenLine(held.card), "");
     tellAfter(
       held,
-      held.candidate === null
-        ? lineText(onScreenLine(held.card), "")
-        : NOT_SENT_LINE,
+      held.candidate === null ? onScreen : NOT_SENT_LINE,
+      !blocks,
     );
     release(held);
   };
@@ -380,7 +399,10 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     held: Answerable,
     line: CardLine,
     lead: string,
-    onHeard: (heard: Heard) => void,
+    over: {
+      readonly retry: boolean;
+      readonly onHeard: (heard: Heard) => void;
+    },
   ): void => {
     const text = lineText(line, lead);
     if (!canBeHeardWhole(text)) {
@@ -388,28 +410,41 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       return;
     }
     speak(held, text, line.closing, {
-      onHeard,
+      ...over,
       onGivenUp: () => leaveUnsaid(held),
     });
   };
 
   /** Asks for the field's answer. Only words after this asking are to it. */
-  const askField = (held: Answerable, line: CardLine, lead: string): void => {
+  const askField = (
+    held: Answerable,
+    line: CardLine,
+    lead: string,
+    retry: boolean,
+  ): void => {
     held.candidate = null;
     held.heard = null;
-    ask(held, line, lead, (heard) => {
-      held.heard = heard;
-      held.wasRead = true;
+    ask(held, line, lead, {
+      retry,
+      onHeard: (heard) => {
+        held.heard = heard;
+        held.wasRead = true;
+      },
     });
   };
 
   const read = (held: Answerable, lead: string): void =>
-    askField(held, cardReading(held.card, held.fieldIndex), lead);
+    askField(
+      held,
+      cardReading(held.card, held.fieldIndex),
+      lead,
+      lead === "" || !blockers.has(held.card.key),
+    );
 
   /** Asks for the answer again: the choices alone, once the whole was heard. */
   const askAnew = (held: Answerable, lead: string): void => {
     const lineOf = held.wasRead ? cardChoices : cardReading;
-    askField(held, lineOf(held.card, held.fieldIndex), lead);
+    askField(held, lineOf(held.card, held.fieldIndex), lead, true);
   };
 
   /**
@@ -433,8 +468,11 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   ): void => {
     const candidate: Candidate = { choice, words, lostYeses, heard: null };
     held.candidate = candidate;
-    ask(held, readBackLine(choice, held.fieldIndex), lead, (heard) => {
-      candidate.heard = heard;
+    ask(held, readBackLine(choice, held.fieldIndex), lead, {
+      retry: true,
+      onHeard: (heard) => {
+        candidate.heard = heard;
+      },
     });
   };
 
@@ -482,10 +520,17 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       const held = activeOf(card, from);
       active = held;
       const { line } = card;
-      speak(held, lineText(line, lead), line.closing, {
-        onHeard: () => release(held),
-        onGivenUp: () => release(held),
-      });
+      const blocks = blockers.has(card.key);
+      speak(
+        held,
+        blocks ? blockerScreenLine() : lineText(line, lead),
+        blocks ? "until then." : line.closing,
+        {
+          onHeard: () => release(held),
+          onGivenUp: () => release(held),
+          retry: !blocks,
+        },
+      );
       return;
     }
     const held = activeOf(card, from);
@@ -494,12 +539,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   };
 
   const reportCards = (open: boolean): void => {
-    let now: CallCardPresence = open ? "open" : "none";
-    if (active === null && heldCards?.length) {
-      now = "held";
-    }
-    if (now === presence) return;
-    presence = now;
+    const now = open && !(active === null && heldCards?.length);
+    if (now === cardOpen) return;
+    cardOpen = now;
     deps.onCardOpen(now);
   };
 
@@ -511,6 +553,56 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     for (const { blockId } of state.pendingInterviews) {
       heldKeys.add(interviewCardKey(blockId));
     }
+    for (const { key } of holdingCards(state, blockers)) heldKeys.add(key);
+  };
+
+  const flushBlockedWords = (): void => {
+    if (phase !== "live" || blockers.size > 0 || !deps.takesWords()) return;
+    const words = blockedWords;
+    blockedWords = [];
+    blockerLeadDue = false;
+    for (const said of words) deps.toBot(said);
+  };
+
+  const refreshBlockers = (
+    state: ChatSessionState,
+  ): ReadonlyArray<HoldingCard> => {
+    if (blockedWords.length === 0) return [];
+    const pending = holdingCards(state, blockers);
+    blockers = new Set(pending.map(({ key }) => key));
+    if (pending.length === 0) queueMicrotask(flushBlockedWords);
+    return pending;
+  };
+
+  const blockerLead = (count: number): string => {
+    const name = deps.calledName();
+    return count === 1
+      ? `${name} can't hear you until this is answered.`
+      : `${name} can't hear you until ${countWords(count)} things are answered.`;
+  };
+
+  const takeBlocker = (
+    pending: ReadonlyArray<HoldingCard>,
+    open: ReadonlyMap<string, SpokenCard>,
+  ): boolean => {
+    const held = pending.filter(({ key }) => heldKeys.has(key));
+    const first = held.find(({ key }) => !taken.has(key));
+    if (first === undefined || first.answering) return false;
+    const card =
+      open.get(first.key) ??
+      ({
+        kind: "onScreen",
+        key: first.key,
+        line: { text: "", closing: "until then." },
+      } satisfies SpokenCard);
+    const lead =
+      blockerLeadDue && card.kind !== "onScreen"
+        ? blockerLead(held.length)
+        : "";
+    blockerLeadDue = false;
+    waiting = waiting.filter(({ key }) => key !== first.key);
+    takeUp(card, lead);
+    return true;
   };
 
   const look = (): void => {
@@ -520,6 +612,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     // A held reconnect briefly hides requests without changing their epoch.
     if (state.connectionStatus !== "open" || !showsNow(state)) return;
     const open = openCards(state);
+    const pending = refreshBlockers(state);
     if (active !== null) followActive(active, { store: from, state, open });
     if (heldCards === null) rememberHeld(state, open);
     const byKey = new Map(open.map((card) => [card.key, card]));
@@ -537,12 +630,12 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
         ({ key }) => !heldKeys.has(key) && !queued.has(key) && !taken.has(key),
       ),
     ];
-    if (active === null && waiting.length > 0) {
+    if (active === null && !takeBlocker(pending, byKey) && waiting.length > 0) {
       const [next, ...rest] = waiting;
       waiting = rest;
       takeUp(next, "");
     }
-    reportCards(open.length > 0);
+    reportCards(open.length > 0 || active !== null);
   };
 
   const followActive = (held: AnyActive, chat: ChatNow): void => {
@@ -550,6 +643,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
       followSent(held, held.sent, chat);
       return;
     }
+    // An on-screen notice can stand for a published gate whose card is not
+    // available to the voice, for example while its interview row hydrates.
+    if (held.card.kind === "onScreen" && blockers.has(held.card.key)) return;
     const now = chat.open.find(({ key }) => key === held.card.key);
     if (now === undefined) {
       if (held.speechId !== null) deps.speech().cutShort(held.speechId);
@@ -580,8 +676,9 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     const took = isOwnSession
       ? Object.hasOwn(state.acceptedActions, clientActionId)
       : !isOpen;
-    if (!took) tellAfter(held, isOpen ? NOT_SENT_LINE : NOT_SENT_GONE_LINE);
-    else if (line !== null) tellAfter(held, line);
+    if (!took)
+      tellAfter(held, isOpen ? NOT_SENT_LINE : NOT_SENT_GONE_LINE, true);
+    else if (line !== null) tellAfter(held, line, true);
     active = null;
   };
 
@@ -608,7 +705,23 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     if (active !== null && active.candidate !== null) {
       active.candidate = { ...active.candidate, heard: null };
     }
-    deps.toBot(said);
+    if (blockedWords.length === 0) {
+      const state = store?.getState();
+      const pending =
+        state !== undefined &&
+        state.connectionStatus === "open" &&
+        showsNow(state)
+          ? holdingCards(state, blockers)
+          : [];
+      if (!pending.some(({ key }) => heldKeys.has(key))) {
+        deps.toBot(said);
+        return;
+      }
+      blockers = new Set(pending.map(({ key }) => key));
+      blockerLeadDue = true;
+    }
+    blockedWords.push(said);
+    look();
   };
 
   const takeWaitingRequest = (said: string): boolean => {
@@ -705,7 +818,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     if (outcome === null) {
       // Said in place of a reading that is not over yet, the line would be all
       // the person hears of it.
-      if (!isBeingAsked(held)) tell(held, NOT_CAUGHT_LINE);
+      if (!isBeingAsked(held)) tell(held, NOT_CAUGHT_LINE, true);
       else if (held.candidate === null) askAnew(held, ASK_AGAIN_LINE);
       else readBack(held, held.candidate, ASK_AGAIN_LINE);
       return;
@@ -774,7 +887,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
   /** Asks once more; words that still cannot be placed leave the card on screen. */
   const askAgain = (held: Answerable): void => {
     if (held.askedAgain) {
-      tellAfter(held, LEFT_ON_SCREEN_LINE);
+      tellAfter(held, LEFT_ON_SCREEN_LINE, true);
       release(held);
       return;
     }
@@ -833,11 +946,20 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
 
   const skip = (held: Answerable): void => {
     const { card } = held;
+    if (blockers.has(card.key)) {
+      tellAfter(
+        held,
+        `${deps.calledName()} will hear what you said once this is answered.`,
+        false,
+      );
+      release(held);
+      return;
+    }
     if (card.kind === "question") {
       send(held, SKIPPED_LINE, (state) => skipCard(state, card));
       return;
     }
-    tellAfter(held, LEFT_FOR_LATER_LINE);
+    tellAfter(held, LEFT_FOR_LATER_LINE, true);
     release(held);
   };
 
@@ -853,7 +975,7 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     const clientActionId = act(from.getState());
     sending = false;
     if (clientActionId === null) {
-      tellAfter(held, NOT_SENT_LINE);
+      tellAfter(held, NOT_SENT_LINE, true);
       release(held);
       return;
     }
@@ -903,6 +1025,11 @@ export function createCallCards(deps: CallCardsDeps): CallCards {
     },
     holdsWords: () => unheard.length > 0,
     resume: pump,
+    takeBlockedWords: () => {
+      const words = blockedWords;
+      blockedWords = [];
+      return words;
+    },
     close: () => {
       phase = "over";
       unsubscribe();

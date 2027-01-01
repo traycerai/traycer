@@ -10,6 +10,7 @@ import {
   assistantRow,
   botSays,
   chat,
+  closeForGood,
   onBothLists,
   serveList,
   dial,
@@ -336,26 +337,45 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
       sends: 2,
     },
   ])(
-    "switches the microphone off, says why, and ends unreachable once said, when $how",
+    "asks for the words again and stays live, when $how",
     async ({ run, sends }) => {
       await run();
 
-      expect(track.enabled).toBe(false);
-      await say("and then this");
-      expect(await spoken()).toEqual([UNREACHABLE]);
+      expect(await spoken()).toEqual([
+        "That didn't go through. Please say it again.",
+      ]);
       const frames = sentMessages(chat(CALL.chatId));
       expect(frames).toHaveLength(sends);
       const kept = Object.keys(useUnsentMessageStore.getState().messages);
       expect(kept).toEqual([frames[0].messageId]);
+      expect(track.enabled).toBe(true);
       expect(phase()).toBe("live");
 
-      voiceSays(UNREACHABLE);
-      await untilQuiet();
-
-      expect(phase()).toBe("idle");
-      expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+      await say("and then this");
+      expect(sentTexts(chat(CALL.chatId)).at(-1)).toBe("and then this");
     },
   );
+
+  async function chatLost(): Promise<void> {
+    await dialLive(CALL);
+    closeForGood(chat(CALL.chatId));
+  }
+
+  it("switches the microphone off, says why, and ends unreachable once said, when the chat is gone", async () => {
+    await chatLost();
+
+    expect(track.enabled).toBe(false);
+    await say("and then this");
+    expect(await spoken()).toEqual([UNREACHABLE]);
+    expect(sentMessages(chat(CALL.chatId))).toEqual([]);
+    expect(phase()).toBe("live");
+
+    voiceSays(UNREACHABLE);
+    await untilQuiet();
+
+    expect(phase()).toBe("idle");
+    expect(useVoiceSessionStore.getState().endReason).toBe("unreachable");
+  });
 
   it("stays live and waits for the reply when a send lost with its connection is accepted on the resend", async () => {
     const server = await lostWithTheConnection();
@@ -394,7 +414,7 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
   ])(
     "ends unreachable, on the one session, when the connection is lost with the line heard $heard",
     async ({ hear }) => {
-      await refusedByHost();
+      await chatLost();
       expect(await spoken()).toEqual([UNREACHABLE]);
       hearVoiceWithLevelDetection();
       await hear();
@@ -412,7 +432,7 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
   );
 
   it("gives the line to a second session when the connection is lost before it sounded", async () => {
-    await refusedByHost();
+    await chatLost();
     expect(await spoken()).toEqual([UNREACHABLE]);
     hearVoiceWithLevelDetection();
     voiceSays(UNREACHABLE);
@@ -431,7 +451,7 @@ onBothLists("a send the chat cannot take ($list)", ({ focused }) => {
   });
 
   it("ends unreachable when the line can never be confirmed said", async () => {
-    await refusedByHost();
+    await chatLost();
 
     await advance(CONFIRM_WINDOW_MS * 6);
 

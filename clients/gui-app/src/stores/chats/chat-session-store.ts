@@ -3078,7 +3078,10 @@ export interface ChatSessionState extends ChatEventFacts {
    * Leaves a message said on a call in the chat as "Not sent". One said while
    * the chat is away goes out by itself, once, when the chat is back.
    */
-  keepSpokenMessage: (input: SendChatSessionMessageInput) => void;
+  keepSpokenMessage: (
+    input: SendChatSessionMessageInput,
+    retry: "resume" | "manual",
+  ) => void;
   /** All three controls on a recoverable row share one store-owned grant. */
   recoverUnsentMessage: (
     messageId: string,
@@ -9113,7 +9116,10 @@ function buildChatSessionStore(
      * connection it now has delivers its snapshot, or a held one goes on.
      */
     const spokenWhileAway = new Map<string, SendableContent>();
-    const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
+    const keepSpokenMessage = (
+      input: SendChatSessionMessageInput,
+      retry: "resume" | "manual",
+    ): void => {
       const messageId = uuidv4();
       keepUnsent({
         messageId,
@@ -9131,7 +9137,10 @@ function buildChatSessionStore(
         reason: null,
       });
       const { transcriptBaselineEpoch, connectionEpoch } = get();
-      if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
+      if (
+        retry === "resume" &&
+        (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch)
+      ) {
         spokenWhileAway.set(messageId, input.content);
       }
     };
