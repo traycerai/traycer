@@ -232,13 +232,6 @@ export function useLandingDraftHostPin(draftId: string | null): LandingHostPin {
     (state) =>
       held !== null &&
       state.attached &&
-      (state.servingPeer?.kind !== "computer" ||
-        state.servingPeer.hostId !== held ||
-        state.leases.some(
-          (lease) =>
-            lease.hostId === held &&
-            (lease.status === "dead" || lease.status === "restarting-expected"),
-        )) &&
       dispatchRefusesHost(state, held, () => local),
   );
   const current = honoredSelection ?? answer.hostId;

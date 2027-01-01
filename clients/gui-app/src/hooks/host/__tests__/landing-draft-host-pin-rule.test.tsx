@@ -33,6 +33,9 @@ vi.mock("@/lib/browser-tab-identity", () => ({
   browserTabId: () => "tab-test",
   subscribeBrowserTabId: () => () => {},
 }));
+vi.mock("@/hooks/host/use-reactive-local-host-id", () => ({
+  useReactiveLocalHostId: () => MAC,
+}));
 vi.mock("@/hooks/host/use-host-client-for-host-id", () => ({
   useHostClientForHostId: (hostId: string | null) => ({
     getActiveHostId: () => hostId ?? "app-wide-mutable",
@@ -261,7 +264,18 @@ describe("a New task draft on a computer", () => {
   });
 
   it("keeps typed text on its computer through an outage while an untouched draft follows", () => {
-    const authority = mountAccount([MAC, other]);
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: MAC, kind: "local", teamOwned: false, route: "direct" },
+        { hostId: other, kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      accountId: ACCOUNT,
+      localHostId: MAC,
+      readyComputers: [MAC, other],
+      authenticatedSessions: true,
+      pool: "disabled",
+    });
+    authority.publishRegistry([MAC, other]);
     serving(MAC);
     const drafts = useLandingDraftStore.getState();
     const occupied = drafts.createDraft(null);
@@ -281,14 +295,29 @@ describe("a New task draft on a computer", () => {
       );
     });
     act(() => {
-      serving(other);
-      authority.stopComputer(MAC, "snapshot");
+      authority.loseSession(MAC);
     });
+    expect(authority.snapshot().effectiveHostId).toBe(MAC);
+    expect(one.result.current.connecting).toBe(true);
+    expect(readComposerHostIdSnapshot(occupied)).toBe(MAC);
+    act(() => {
+      serving(other);
+      authority.goCold(MAC);
+      authority.stopComputer(MAC, "snapshot");
+      authority.finishReturnDamping();
+    });
+    expect(authority.snapshot().effectiveHostId).toBe(other);
+    expect(one.result.current.connecting).toBe(true);
     expect(one.result.current.target.resolvedHostId).toBe(MAC);
     expect(one.result.current.submitTarget.namedHostDead).toBe(true);
     expect(readComposerHostIdSnapshot(occupied)).toBe(MAC);
     expect(two.result.current.target.resolvedHostId).toBe(other);
     expect(readComposerHostIdSnapshot(empty)).toBe(other);
+    act(() => {
+      authority.connectComputer(MAC);
+    });
+    expect(one.result.current.connecting).toBe(false);
+    expect(one.result.current.target.resolvedHostId).toBe(MAC);
     act(() => {
       drafts.setDraftContent(
         occupied,

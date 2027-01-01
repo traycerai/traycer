@@ -73,6 +73,7 @@ import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remot
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { transportEvidenceRelay } from "@/lib/host/transport-evidence";
 import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
 import {
   mountTestSelectionAuthority,
@@ -587,7 +588,9 @@ interface NewDraftShortcutApi {
   ) => void;
   readonly createRequests: () => number;
   readonly createdMessages: () => ReadonlyArray<string | null>;
-  readonly setComputerAway: (away: boolean) => void;
+  readonly setComputerState: (
+    state: "online" | "disconnected" | "offline",
+  ) => void;
 }
 
 declare global {
@@ -708,7 +711,7 @@ window.__newDraftShortcut = {
         : { kind: "network-error" };
     for (const resolve of heldOwnershipReads.splice(0)) resolve(result);
   },
-  setComputerAway: (away) => {
+  setComputerState: (state) => {
     const { hostId } = localHost;
     const other = "another-computer";
     if (computers === null) {
@@ -725,7 +728,15 @@ window.__newDraftShortcut = {
       });
       computers.publishRegistry([hostId, other]);
     }
-    if (away) {
+    if (state === "disconnected") {
+      const lost = computers.loseSession(hostId);
+      if (
+        lost.effectiveHostId !== hostId ||
+        lost.leases.find((lease) => lease.hostId === hostId)?.status !==
+          "connecting"
+      )
+        throw new Error("Expected a reconnect before failover");
+    } else if (state === "offline") {
       computers.goCold(hostId);
       computers.stopComputer(hostId, "snapshot");
       computers.finishReturnDamping();
@@ -838,6 +849,14 @@ const runnerHost = new SignedInRunnerHost({
   hasLocalHost: undefined,
   traycerCli: new MockTraycerCli(),
 });
+
+// The mock messenger has no socket to report the local session to the authority.
+transportEvidenceRelay.sessionEstablished(
+  localHost.hostId,
+  "new-draft-shortcut-local",
+  "local-ws",
+  null,
+);
 
 await runnerHost.tokenStore.signIn(
   { token: SIGN_IN_TOKEN, refreshToken: "new-draft-shortcut-refresh" },

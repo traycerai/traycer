@@ -33,7 +33,9 @@ declare global {
       ) => void;
       readonly createRequests: () => number;
       readonly createdMessages: () => ReadonlyArray<string | null>;
-      readonly setComputerAway: (away: boolean) => void;
+      readonly setComputerState: (
+        state: "online" | "disconnected" | "offline",
+      ) => void;
     };
   }
 }
@@ -591,7 +593,9 @@ test("a typed New task waits for its computer when another starts serving", asyn
   page,
 }) => {
   const { first, cdp } = await open(page, "cached");
-  await page.evaluate(() => window.__newDraftShortcut?.setComputerAway(false));
+  await page.evaluate(() =>
+    window.__newDraftShortcut?.setComputerState("online"),
+  );
   const box = page.locator(`[data-surface-ref="${first}"]`);
   const send = sendButton(page, first);
   const host = box.getByRole("button", { name: /^Host:/ });
@@ -599,15 +603,32 @@ test("a typed New task waits for its computer when another starts serving", asyn
   const model = box.getByRole("button", { name: /GPT-/ }).first();
   await expect(model).toBeVisible();
   const picked = await model.innerText();
-  await page.evaluate(() => window.__newDraftShortcut?.setComputerAway(true));
-  await expect(host).toHaveText(/new-draft-shortcut-fixture.*Connecting/);
-  await expect(send).toBeDisabled();
-  await expect(box.getByText("project", { exact: true }).first()).toBeVisible();
-  await expect(model).toHaveText(picked, { useInnerText: true });
-  await queue(cdp, ENTER);
-  await nextFrames(page, 2);
-  expect(await createRequests(page)).toBe(0);
-  await page.evaluate(() => window.__newDraftShortcut?.setComputerAway(false));
+  for (const state of ["disconnected", "offline"] as const) {
+    await page.evaluate(
+      (phase) => window.__newDraftShortcut?.setComputerState(phase),
+      state,
+    );
+    await expect(send).toBeDisabled();
+    await expect(host).toHaveText(/new-draft-shortcut-fixture.*Connecting/);
+    await expect(
+      box.getByText("project", { exact: true }).first(),
+    ).toBeVisible();
+    await expect(model).toHaveText(picked, { useInnerText: true });
+    const reason = page.getByRole("tooltip", {
+      name: /Connecting to new-draft-shortcut-fixture/,
+    });
+    await send.hover();
+    await expect(reason).toBeVisible();
+    await page.mouse.move(0, 0);
+    await page.keyboard.press("Escape");
+    await expect(reason).toHaveCount(0);
+    await queue(cdp, ENTER);
+    await nextFrames(page, 2);
+    expect(await createRequests(page)).toBe(0);
+  }
+  await page.evaluate(() =>
+    window.__newDraftShortcut?.setComputerState("online"),
+  );
   await expect(send).toBeEnabled();
   expect(await createRequests(page)).toBe(0);
   expect(await textOf(page, first)).toBe("seed");
