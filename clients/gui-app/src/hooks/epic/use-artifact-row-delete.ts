@@ -4,7 +4,7 @@ import { beginArtifactDeletionCards } from "@/lib/artifacts/own-artifact-deletio
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { toastIndeterminateHostWrite } from "@/lib/host/host-write-notice";
 import { usePressCapturedMutation } from "@/hooks/use-press-captured-mutation";
-import { useIsMutatingOf } from "@/hooks/use-mutation-state-of";
+import { useMutationStateOf } from "@/hooks/use-mutation-state-of";
 import { epicMutationKeys } from "@/lib/query-keys";
 import {
   useMaybeOpenEpicHandle,
@@ -67,16 +67,6 @@ function useArtifactRowDeleteScope(
     [client, handle, session],
   );
   const hostId = useSyncExternalStore(subscribe, readHostId, readHostId);
-  const store = session === null ? handle?.store : undefined;
-  const readDeleteView = useCallback(
-    () => store?.getState().artifactDeleteView?.id ?? null,
-    [store],
-  );
-  const deleteView = useSyncExternalStore(
-    store?.subscribe ?? noSubscription,
-    readDeleteView,
-    readDeleteView,
-  );
   const mutationKey = [
     ...epicMutationKeys.deleteArtifact(),
     "row",
@@ -86,24 +76,32 @@ function useArtifactRowDeleteScope(
     epoch,
   ];
   const predicate = useCallback(
-    ({ meta, state: { variables } }: Mutation) =>
+    ({ meta }: Mutation) =>
       meta !== undefined &&
       meta.handle === handle &&
       meta.session === session &&
       meta.active === active &&
-      meta.client === client &&
-      (session !== null ||
-        (typeof variables === "object" &&
-          variables !== null &&
-          "artifactDeleteView" in variables &&
-          variables.artifactDeleteView === deleteView)),
-    [active, client, deleteView, handle, session],
+      meta.client === client,
+    [active, client, handle, session],
   );
   return {
     session,
     meta: { handle, session, active, client },
     filters: { mutationKey, exact: true, predicate },
   };
+}
+
+function pressedDeleteView({
+  state: { variables },
+}: Mutation): string | null | undefined {
+  if (
+    typeof variables !== "object" ||
+    variables === null ||
+    !("artifactDeleteView" in variables)
+  )
+    return undefined;
+  const view = variables.artifactDeleteView;
+  return view === null || typeof view === "string" ? view : undefined;
 }
 
 /** The pending delete belongs to the task, including when its row is redrawn. */
@@ -120,9 +118,26 @@ export function useArtifactRowDeletePending(artifactId: string): boolean {
     readQueue,
     readQueue,
   );
-  // The mutation also covers admission before the worker projects the queue.
-  const pressed = useIsMutatingOf(filters) > 0;
-  return queued || pressed;
+  // The mutation covers admission before the queue projects the command.
+  // Only rows with a pending press need to observe the current view.
+  const pressed = useMutationStateOf(
+    { ...filters, status: "pending" },
+    pressedDeleteView,
+  );
+  const viewStore = pressed.length > 0 ? store : undefined;
+  const readDeleteView = useCallback(
+    () => viewStore?.getState().artifactDeleteView?.id ?? null,
+    [viewStore],
+  );
+  const deleteView = useSyncExternalStore(
+    viewStore?.subscribe ?? noSubscription,
+    readDeleteView,
+    readDeleteView,
+  );
+  return (
+    queued ||
+    (session === null ? pressed.includes(deleteView) : pressed.length > 0)
+  );
 }
 
 export function useArtifactRowDelete(args: {
@@ -210,19 +225,20 @@ export function useArtifactRowDelete(args: {
 
   return {
     remove: () => {
+      const artifactDeleteView =
+        handle.store.getState().artifactDeleteView?.id ?? null;
       if (
-        queries.isMutating(filters) > 0 ||
+        queries.isMutating({
+          ...filters,
+          predicate: (mutation) =>
+            filters.predicate(mutation) &&
+            (session !== null ||
+              pressedDeleteView(mutation) === artifactDeleteView),
+        }) > 0 ||
         (session === null && deleteArtifact.isPending)
       )
         return;
-      request.mutate(
-        session === null
-          ? {
-              artifactDeleteView:
-                handle.store.getState().artifactDeleteView?.id ?? null,
-            }
-          : undefined,
-      );
+      request.mutate(session === null ? { artifactDeleteView } : undefined);
     },
   };
 }
