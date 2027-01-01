@@ -67,6 +67,16 @@ function useArtifactRowDeleteScope(
     [client, handle, session],
   );
   const hostId = useSyncExternalStore(subscribe, readHostId, readHostId);
+  const store = session === null ? handle?.store : undefined;
+  const readDeleteView = useCallback(
+    () => store?.getState().artifactDeleteView?.id ?? null,
+    [store],
+  );
+  const deleteView = useSyncExternalStore(
+    store?.subscribe ?? noSubscription,
+    readDeleteView,
+    readDeleteView,
+  );
   const mutationKey = [
     ...epicMutationKeys.deleteArtifact(),
     "row",
@@ -86,9 +96,8 @@ function useArtifactRowDeleteScope(
         (typeof variables === "object" &&
           variables !== null &&
           "artifactDeleteView" in variables &&
-          variables.artifactDeleteView ===
-            (handle?.store.getState().artifactDeleteView?.id ?? null))),
-    [active, client, handle, session],
+          variables.artifactDeleteView === deleteView)),
+    [active, client, deleteView, handle, session],
   );
   return {
     session,

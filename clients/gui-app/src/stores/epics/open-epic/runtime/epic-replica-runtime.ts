@@ -47,6 +47,7 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import {
   authorityEpochTransition,
+  commandOutcomeUnknown,
   createCommandQueue,
   createTransactionalProjectionSink,
 } from "@traycer-clients/shared/replica-runtime";
@@ -953,7 +954,8 @@ export function createEpicReplicaRuntime(
         command.commandId,
         deleted === true &&
           (isGuardedArtifactDelete(command.intent) ||
-            deleteView === (recordsSink.read().artifactDeleteView?.id ?? null)),
+            (queuedDeleteViews.get(command.commandId) ?? deleteView) ===
+              (recordsSink.read().artifactDeleteView?.id ?? null)),
       );
     }
     return deleted === false && command.intent.kind === "delete-artifact"
@@ -1119,19 +1121,22 @@ export function createEpicReplicaRuntime(
   function queuedDeleteViewHolds(
     command: CommandRecord<EpicWriteCommandIntent>,
   ): boolean {
-    const view = queuedDeleteViews.get(command.commandId);
     if (
+      command.intent.kind === "delete-artifact" &&
+      command.mayHaveRun === true
+    ) {
+      // A computer can lose its replay cache while the records view still resumes.
+      throw new RelayedWriteCommandFailureError(
+        REFUSED_RETRY_IN_DOUBT,
+        true,
+        false,
+      );
+    }
+    const view = queuedDeleteViews.get(command.commandId);
+    return (
       view === undefined ||
       (view === laneArm.artifactDeleteViewId() &&
         view === recordsSink.read().artifactDeleteView?.id)
-    )
-      return true;
-    if (command.mayHaveRun !== true) return false;
-    if (!isSelectionDelete(command.intent)) return true;
-    throw new RelayedWriteCommandFailureError(
-      REFUSED_RETRY_IN_DOUBT,
-      true,
-      false,
     );
   }
 
@@ -2861,6 +2866,12 @@ export function createEpicReplicaRuntime(
       const command = commandQueue
         .pending()
         .find((pending) => pending.commandId === commandId);
+      // Leave an uncertain delete on its original expiry.
+      if (
+        command?.intent.kind === "delete-artifact" &&
+        commandOutcomeUnknown(command)
+      )
+        return;
       // The press may arrive late. A lane write queued or out has an attempt
       // already, and needs no other.
       if (
@@ -2870,7 +2881,6 @@ export function createEpicReplicaRuntime(
       ) {
         return;
       }
-      cancelQueuedDeleteExpiry(commandId);
       records.overlay.markUnknownOutcomeRetrying(commandId);
       commandQueue.retry(commandId);
     },

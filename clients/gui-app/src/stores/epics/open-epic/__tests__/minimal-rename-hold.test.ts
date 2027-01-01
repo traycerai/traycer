@@ -1,4 +1,6 @@
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
+import { epicMutationKeys } from "@/lib/query-keys";
+import { useArtifactRowDeletePending } from "@/hooks/epic/use-artifact-row-delete";
 import {
   deleteArtifactSelection,
   type ArtifactDeleteOutcome,
@@ -154,6 +156,7 @@ interface RenameRig {
     artifacts: readonly EpicArtifactRecord[],
     authorityEpoch: string,
   ) => Promise<void>;
+  readonly resumeArtifactView: (position: number) => Promise<void>;
   readonly emitResumeTooOld: (title: string) => Promise<void>;
   readonly emitStatusAuthority: (authorityEpoch: string) => void;
 }
@@ -544,6 +547,21 @@ function makeRig(
     emitArtifactReplacement,
     emitArtifactReplacementAt: (artifacts, authorityEpoch) =>
       emitReplacementSnapshot(INITIAL_TITLE, artifacts, authorityEpoch),
+    async resumeArtifactView(position) {
+      stateSession().emitStatus("reconnecting");
+      stateSession().emitStatus("open");
+      stateSession().emit(
+        epicStateSubscribeServerFrameSchemaV16.parse({
+          kind: "resumed",
+          hasBinaryPayload: false,
+          authorityEpoch: INITIAL_EPOCH,
+          position,
+          reconciledWithCloud: true,
+        }),
+        null,
+      );
+      await drain(handle);
+    },
     emitResumeTooOld,
     emitStatusAuthority,
   };
@@ -1002,12 +1020,15 @@ function trackTitleSettlement(
   });
 }
 
-function createMutationWrapper(handle: OpenedStoreForTest) {
-  const queryClient = new QueryClient();
+function createMutationWrapper(
+  handle: OpenedStoreForTest,
+  queryClient: QueryClient | undefined,
+) {
+  const client = queryClient ?? new QueryClient();
   return function MutationWrapper({ children }: { children: ReactNode }) {
     return createElement(
       QueryClientProvider,
-      { client: queryClient },
+      { client },
       createElement(
         EpicSessionHostClientContext.Provider,
         { value: null },
@@ -1023,7 +1044,7 @@ function renderArtifactMutation(
   rig: RenameRig,
   surface: ArtifactMutationSurface,
 ): () => Promise<unknown> {
-  const wrapper = createMutationWrapper(rig.handle);
+  const wrapper = createMutationWrapper(rig.handle, undefined);
   if (surface === "rename") {
     const { result } = renderHook(
       () => useEpicRenameArtifact(ARTIFACT_ID, false),
@@ -2517,7 +2538,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
   it("settles a row and a selection delete of the same artifact from one unknown outcome", async () => {
     const wire = poolWireWriteHarness("E_IDEMPOTENCY_OUTCOME_UNKNOWN");
     const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
-    const wrapper = createMutationWrapper(rig.handle);
+    const wrapper = createMutationWrapper(rig.handle, undefined);
     try {
       await seedArtifactScenario(rig, DELETE_HOLD);
       const { result } = renderHook(
@@ -2609,6 +2630,120 @@ describe("artifact write echo holds through the real records lane and queue", ()
     },
   );
 
+  it("makes a restored row pressable while the old Delete mutation is still pending", async () => {
+    const rig = makeRig(COMPUTER_HOST, undefined);
+    const queryClient = new QueryClient();
+    const cache = queryClient.getMutationCache();
+    const reply = Promise.withResolvers<void>();
+    try {
+      await seedArtifactScenario(rig, DELETE_HOLD);
+      const view = rig.handle.store.getState().artifactDeleteView;
+      if (view === null) throw new Error("Expected a whole-list view");
+      const mutation = cache.build(queryClient, {
+        mutationKey: [
+          ...epicMutationKeys.deleteArtifact(),
+          "row",
+          EPIC_ID,
+          COMPUTER_HOST,
+          ARTIFACT_ID,
+          null,
+        ],
+        meta: { handle: rig.handle, session: null, active: null, client: null },
+        mutationFn: () => reply.promise,
+      });
+      const finished = mutation.execute({ artifactDeleteView: view.id });
+      const { result, unmount } = renderHook(
+        () => useArtifactRowDeletePending(ARTIFACT_ID),
+        { wrapper: createMutationWrapper(rig.handle, queryClient) },
+      );
+      const onCacheChange = vi.fn();
+      const unsubscribe = cache.subscribe(onCacheChange);
+      try {
+        expect(result.current).toBe(true);
+        await act(async () => {
+          await rig.emitArtifactReplacement([
+            specRecord(ARTIFACT_ID, "Restored plan", null, 3),
+          ]);
+        });
+        expect(rig.handle.store.getState().artifactDeleteView?.id).not.toBe(
+          view.id,
+        );
+        expect(mutation.state.status).toBe("pending");
+        expect(onCacheChange).not.toHaveBeenCalled();
+        expect(result.current).toBe(false);
+      } finally {
+        unsubscribe();
+        unmount();
+        reply.resolve();
+        await finished;
+      }
+    } finally {
+      rig.handle.dispose();
+    }
+  });
+
+  it.each(["resumed", "replaced"] as const)(
+    "keeps the original expiry when an in-doubt Delete is retried under a %s view",
+    async (view) => {
+      const rig = makeRig(COMPUTER_HOST, undefined);
+      try {
+        await seedArtifactScenario(rig, DELETE_HOLD);
+        const state = () => rig.handle.store.getState();
+        const pressedView = state().artifactDeleteView?.id;
+        expect(pressedView).toBeDefined();
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const commandId = await enqueueArtifactWrite(
+          rig.handle,
+          DELETE_HOLD.intent,
+        );
+        const first = await rig.nextDispatch();
+        first.resolve({ kind: "unknown-outcome", reason: "reply was lost" });
+        await waitForRecord(
+          rig.handle,
+          commandId,
+          (record) => record.delivery === "unknown-outcome",
+        );
+
+        const records =
+          view === "resumed"
+            ? rig.resumeArtifactView(2)
+            : rig.emitArtifactReplacement([
+                specRecord(ARTIFACT_ID, "Restored plan", null, 3),
+              ]);
+        await vi.advanceTimersByTimeAsync(1);
+        await records;
+        const title = view === "resumed" ? "Plan" : "Restored plan";
+        expect(state().artifacts.byId[ARTIFACT_ID]?.title).toBe(title);
+        if (view === "resumed") {
+          expect(state().artifactDeleteView?.id).toBe(pressedView);
+          expect(state().artifactMembershipNeedsSnapshot).toBe(true);
+        } else {
+          expect(state().artifactDeleteView?.id).not.toBe(pressedView);
+        }
+
+        await vi.advanceTimersByTimeAsync(9_999);
+        state().retryWriteCommand(commandId);
+        await vi.advanceTimersByTimeAsync(19_999);
+        expect(rig.dispatches).toHaveLength(1);
+        expect(recordFor(rig.handle, commandId)).toMatchObject({
+          state: "pending",
+          delivery: "unknown-outcome",
+          attempts: 1,
+        });
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(recordFor(rig.handle, commandId).resolution).toMatchObject({
+          kind: "superseded",
+          via: UNCONFIRMED_WRITE_EXPIRY,
+        });
+        expect(state().artifacts.byId[ARTIFACT_ID]?.title).toBe(title);
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    },
+  );
+
   it.each(["unknown", "in flight"] as const)(
     "gives a fresh delete of a restored row its own command when the old one is %s",
     async (delivery) => {
@@ -2666,10 +2801,11 @@ describe("artifact write echo holds through the real records lane and queue", ()
           first,
           fresh,
         ]);
-        freshSend.resolve({ hostId: COMPUTER_HOST });
+        freshSend.resolve({ hostId: COMPUTER_HOST, deleted: true });
         expect(await state().waitForWriteCommand(fresh)).toMatchObject({
           state: "committed",
         });
+        expect(state().artifacts.byId[ARTIFACT_ID]).toBeUndefined();
       } finally {
         vi.useRealTimers();
         rig.handle.dispose();
@@ -2756,7 +2892,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
       try {
         await seedArtifactScenario(rig, DELETE_HOLD);
         const { result } = renderHook(() => useEpicDeleteArtifactInBatch(), {
-          wrapper: createMutationWrapper(rig.handle),
+          wrapper: createMutationWrapper(rig.handle, undefined),
         });
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
         const first = await enqueueArtifactWrite(
@@ -2872,7 +3008,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
           row: useEpicDeleteArtifact(ARTIFACT_ID),
           selection: useEpicDeleteArtifactInBatch(),
         }),
-        { wrapper: createMutationWrapper(rig.handle) },
+        { wrapper: createMutationWrapper(rig.handle, undefined) },
       );
       const input = { epicId: EPIC_ID, artifactId: ARTIFACT_ID };
       await act(async () => {
@@ -2882,11 +3018,12 @@ describe("artifact write echo holds through the real records lane and queue", ()
         ]);
         const sent = await rig.nextDispatch();
         await drain(rig.handle);
-        sent.resolve({ hostId: COMPUTER_HOST });
+        sent.resolve({ hostId: COMPUTER_HOST, deleted: true });
         expect(await finished).toEqual([{ deleted: true }, { deleted: true }]);
       });
 
       expect(rig.dispatches).toHaveLength(1);
+      DELETE_HOLD.expectTarget(rig);
       expect(
         track.mock.calls.filter(
           ([event]) => event === AnalyticsEvent.ArtifactDeleted,
@@ -2906,7 +3043,7 @@ describe("artifact write echo holds through the real records lane and queue", ()
         : "E_WRITE_NOT_STARTED",
     );
     const rig = makeRig(POOL_HOST, wire.sendWriteCommand);
-    const wrapper = createMutationWrapper(rig.handle);
+    const wrapper = createMutationWrapper(rig.handle, undefined);
     try {
       await seedArtifactScenario(rig, DELETE_HOLD);
       await rig.emitArtifactChanges(
