@@ -1,3 +1,4 @@
+import { useActiveTaskChatTimes } from "@/hooks/chats/use-task-feed-chat-ids";
 import { useCallback, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import {
@@ -71,13 +72,7 @@ export interface StripAgent {
   /** The most urgent of its states, which orders the rows. */
   readonly status: StripAgentStatus;
   readonly marks: StripAgentMarks;
-  /**
-   * For a waiting agent, when its prompt was filed, or 0 with no prompt
-   * loaded. Otherwise the `updatedAt` of the chat whose state the row says,
-   * so for a running agent the time of its last update, not of its turn's
-   * start: the session projection carries no time for when the agent entered
-   * its current state.
-   */
+  /** The run, failure or request time, with record recency for older feeds. */
   readonly since: number;
   /**
    * A bot sent the person a message in this chat that they have not read: its
@@ -414,6 +409,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
     [epicId, listedIds],
   );
   const named = useRegisteredEpicDrawnAgents(refs);
+  const activeTimes = useActiveTaskChatTimes(epicId, true);
   const updatedAts = useRegisteredEpicAgentUpdatedAts(epicId, sourceIds);
   const agents = useMemo(
     () =>
@@ -423,7 +419,9 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           const agent = named[index] ?? null;
           // A waiting agent's time is its prompt's; with none loaded, it has none.
           const since =
-            status === "waiting" ? (askedAt ?? 0) : (updatedAts.at(index) ?? 0);
+            status === "waiting"
+              ? (askedAt ?? activeTimes.get(row.sourceId) ?? 0)
+              : (activeTimes.get(row.sourceId) ?? updatedAts.at(index) ?? 0);
           if (agent === null) return [];
           return [
             {
@@ -439,7 +437,7 @@ export function useStripTaskAgents(epicId: string | null): StripTaskAgents {
           ];
         }),
       ),
-    [statuses, named, updatedAts],
+    [statuses, named, activeTimes, updatedAts],
   );
   const warm = liveAgentIds !== null;
   const unlistedWork = useMemo(() => {

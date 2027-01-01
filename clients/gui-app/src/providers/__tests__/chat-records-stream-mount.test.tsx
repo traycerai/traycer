@@ -715,7 +715,7 @@ describe("<ChatRecordsStreamMount /> the list revision announcement", () => {
 
   it("does not add a worker the short list and its readers did not ask for", () => {
     const handle = openEpic("epic-1", "host-A");
-    replaceShortChatList(handle.store, []);
+    replaceShortChatList(handle.store, [], null);
     render(<MountUnderQueries />);
     const stream = streamState.opened.at(-1);
     if (stream === undefined) throw new Error("no stream opened");

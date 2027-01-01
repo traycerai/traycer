@@ -209,22 +209,28 @@ export function taskBotMentionEntries(input: {
     }
     const kind = chatTitleKind(chat, census);
     if (kind === "agent" && activeWorkers?.has(chat.id) === false) return [];
-    const entry = chatMentionEntry(chat, {
+    const timed =
+      kind === "agent" && activeWorkers !== undefined
+        ? { ...chat, updatedAt: activeWorkers.get(chat.id) ?? chat.createdAt }
+        : chat;
+    const entry = chatMentionEntry(timed, {
       epicId,
       epicTitle,
       label: displayTitle(chat.title, kind),
       description: epicTitle,
       cloudRole: null,
     });
-    return [
-      { kind, entry, since: activeWorkers?.get(chat.id) ?? chat.updatedAt },
-    ];
+    return [{ kind, entry }];
   });
   const workers = unlisted.filter(
     ({ kind }) => kind !== "bot" && kind !== "thread",
   );
   if (activeWorkers !== undefined) {
-    workers.sort((a, b) => b.since - a.since);
+    workers.sort(
+      (a, b) =>
+        b.entry.updatedAt - a.entry.updatedAt ||
+        a.entry.chatId.localeCompare(b.entry.chatId),
+    );
   }
   return {
     bots,

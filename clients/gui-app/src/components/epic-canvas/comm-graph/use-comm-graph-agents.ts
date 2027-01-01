@@ -266,7 +266,7 @@ export function useCommGraphKnownAgents(
     ),
     sameIds,
   );
-  useHoldChatsWithAncestors(unlistedIds);
+  useHoldChatsWithAncestors(unlistedIds, true);
   const workers = useHeldChatRecords(unlistedIds);
   const recordedIds = useStableValue(
     useMemo(

@@ -1,4 +1,5 @@
 import { beforeEach } from "vitest";
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { ChatRecordSummaryV116 } from "@traycer/protocol/host/epic/chat-records";
 import { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -36,6 +37,7 @@ export function loadTask(): void {
  */
 export function setupTaskComputer(row: ChatRecordSummaryV116): void {
   beforeEach(() => {
+    recordWholeChatListFixture(HOST_ID, null, 17);
     computer.answers = "rows";
     const released = Promise.withResolvers<undefined>();
     computer.release = () => {

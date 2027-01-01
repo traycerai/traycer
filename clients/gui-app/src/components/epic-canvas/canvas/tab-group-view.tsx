@@ -223,6 +223,7 @@ import {
   type TabStripProps,
 } from "@/components/epic-canvas/canvas/tab-strip";
 import { useChatGoneFact } from "@/hooks/chats/use-chat-lookups";
+import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import {
   chatFactClosesTab,
@@ -3389,7 +3390,13 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   );
   const role = useEpicPermissionRole();
   const snapshotLoaded = useEpicSnapshotLoaded();
-  const chatGone = useChatGoneFact(activeTab.id);
+  const {
+    gone,
+    revoked: isRetractedAsRevoked,
+    deleted,
+    waiting: continuedChatWaiting,
+    showLoading: continuationLoading,
+  } = useActiveChatRecovery(activeTab, epicId, tabId, groupId);
   const liveArtifact = useEpicArtifact(activeTab.id);
   // Where the task is read through the index lane, the projection holds no
   // artifact rows, so a body hold is looked up whatever it says.
@@ -3403,8 +3410,6 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
   // Using the app-wide or tab host could exempt the wrong chats and
   // mark live cross-host tabs as deleted.
   const activeHostIdForRecordGate = useCanvasHostId();
-  const tabRetraction = useTabRetraction(activeTab, epicId);
-  const isRetractedAsRevoked = tabRetraction === "revoked";
   const revokedChatKind = useChatTitleKind(
     isRetractedAsRevoked ? activeTab.id : null,
   );
@@ -3461,8 +3466,8 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       isSelfDeleted,
       isPendingCreate,
       recordHeld: heldRecordIds.has(activeTab.id),
-      chatGone,
-      retractedAsDeleted: tabRetraction === "deleted",
+      chatGone: gone,
+      retractedAsDeleted: deleted,
     },
   });
   // Where the task is read through the index lane, an artifact tab's own pin
@@ -3496,7 +3501,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     address: { epicId, chatId: activeTab.id, hostId: activeTab.hostId },
     instanceId: activeTab.instanceId,
     expectation: addressOpen,
-    fatalClose,
+    fatalClose: continuedChatWaiting ? null : fatalClose,
     retire: retireRefusedAddressOpen,
     poolIdentityMismatch,
     tagged: activeTab.type === "chat" && activeTab.ownerUserId !== undefined,
@@ -3507,55 +3512,14 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     props.selected &&
     props.globallyActive;
 
-  // Reports the SAME isRemoteDeleted value this render already uses for the
-  // inline DeletedArtifactBody branch below, into the outside-React registry
-  // `tile-surface-membership.ts`'s eligibility check reads - see
-  // `remote-deleted-chat-registry.ts`. Chat-only: membership only ever tracks
-  // chat instanceIds. Unregisters (reports false) on unmount so a closed
-  // tab's entry never lingers.
-  //
-  // Report in layout so the hosted chat cannot paint over its inline
-  // replacement. The registry notifies membership synchronously, but the
-  // hosted record disappears in a later commit before paint. A sibling
-  // layout effect in this commit can still see the old record.
-  useLayoutEffect(() => {
-    if (activeTab.type !== "chat") return undefined;
-    // The published-copy fallback is folded in because the registry's real
-    // contract is "ActiveTabBody has taken this chat inline - drop the hosted
-    // surface", and the fallback branch below is a second inline takeover.
-    // Without it, membership keeps the instance, the environment registry
-    // ("removal only by membership") retains a stale visible/anchored
-    // snapshot from the unmounted slot, and the hosted live body paints over
-    // the copy - the exact two-owners drift this report
-    // exists to prevent. Reported through the deletion registry rather than a
-    // parallel one so membership has ONE inline-takeover input.
-    reportChatRemoteDeletionState(
-      activeTab.instanceId,
-      isRemoteDeleted || publishedFallbackRef !== null || isRetractedAsRevoked,
-    );
-    return () => {
-      reportChatRemoteDeletionState(activeTab.instanceId, false);
-    };
-  }, [
-    activeTab.type,
-    activeTab.instanceId,
+  useChatBodyCover({
+    activeTab,
+    epicId,
+    continuedChatWaiting,
     isRemoteDeleted,
     isRetractedAsRevoked,
     publishedFallbackRef,
-  ]);
-  // The copy branch below renders `publishedFallbackRef` only when the tab is
-  // neither deleted nor revoked; that is the copy this tile is showing.
-  useChatTileCopySurface({
-    epicId,
-    chatId: activeTab.id,
-    hostId: activeTab.hostId,
-    instanceId: activeTab.instanceId,
-    ownerTag: openedChatOwnerUserId(activeTab) ?? undefined,
-    enabled: activeTab.type === "chat",
-    hidden: isRemoteDeleted || isRetractedAsRevoked,
-    ref: publishedFallbackRef,
   });
-
   const hosted =
     surfaceOwnerFor({ node: activeTab, isRemoteDeleted }) === "hosted";
   useInlineChatAnswer(props, [
@@ -3564,7 +3528,7 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
     publishedFallbackRef !== null,
     !hosted,
   ]);
-  if (artifactTabAnswer === "pending")
+  if (continuationLoading || artifactTabAnswer === "pending")
     return <PendingArtifactTabBody hostId={activeHostIdForRecordGate} />;
   const removalCard = visibleArtifactRemoval(removal, hideOwnDeletionCard);
   if (removalCard !== null) {
@@ -3689,6 +3653,71 @@ export function ActiveTabBody(props: ActiveTabBodyProps) {
       </div>
     </>
   );
+}
+
+function useActiveChatRecovery(
+  activeTab: EpicCanvasTileRef,
+  epicId: string,
+  tabId: string,
+  groupId: string,
+) {
+  let chatId: string | null = null;
+  if (activeTab.type === "chat") chatId = activeTab.id;
+  else if (activeTab.type === "published-chat") chatId = activeTab.chatId;
+  const waiting = useReopenContinuedChatTab({
+    chatId,
+    viewTabId: tabId,
+    paneId: groupId,
+    instanceId: activeTab.instanceId,
+  });
+  const gone = useChatGoneFact(activeTab.id);
+  const retraction = useTabRetraction(activeTab, epicId);
+  return {
+    waiting,
+    gone: waiting ? null : gone,
+    revoked: retraction === "revoked",
+    deleted: !waiting && retraction === "deleted",
+    showLoading: waiting && retraction !== "revoked",
+  };
+}
+
+/** Park the hosted surface while the tab draws its loading, copy or deletion body. */
+function useChatBodyCover(input: {
+  readonly activeTab: EpicCanvasTileRef;
+  readonly epicId: string;
+  readonly continuedChatWaiting: boolean;
+  readonly isRemoteDeleted: boolean;
+  readonly isRetractedAsRevoked: boolean;
+  readonly publishedFallbackRef: PublishedChatTileRef | null;
+}): void {
+  const {
+    activeTab,
+    epicId,
+    continuedChatWaiting,
+    isRemoteDeleted,
+    isRetractedAsRevoked,
+    publishedFallbackRef,
+  } = input;
+  const { instanceId, type } = activeTab;
+  const hidden =
+    continuedChatWaiting || isRemoteDeleted || isRetractedAsRevoked;
+  const covered = hidden || publishedFallbackRef !== null;
+  // Report before paint so the hosted chat cannot cover the inline body.
+  useLayoutEffect(() => {
+    if (type !== "chat") return;
+    reportChatRemoteDeletionState(instanceId, covered);
+    return () => reportChatRemoteDeletionState(instanceId, false);
+  }, [type, instanceId, covered]);
+  useChatTileCopySurface({
+    epicId,
+    chatId: activeTab.id,
+    hostId: activeTab.hostId,
+    instanceId,
+    ownerTag: openedChatOwnerUserId(activeTab) ?? undefined,
+    enabled: type === "chat",
+    hidden,
+    ref: publishedFallbackRef,
+  });
 }
 
 function useInlineChatAnswer(

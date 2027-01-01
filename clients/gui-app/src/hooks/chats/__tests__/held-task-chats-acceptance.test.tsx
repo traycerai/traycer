@@ -65,6 +65,7 @@ import {
 } from "@/components/task-bots/task-panel/use-task-bots";
 import { useEpicSyncChatRecords } from "@/hooks/chats/use-epic-chat-records";
 import { useRequestedChat } from "@/hooks/chats/use-chat-lookups";
+import { useAnnotationRoute } from "@/hooks/browser/use-annotation-route";
 import { useHoldTaskChats } from "@/hooks/chats/use-hold-task-chats";
 import { useWholeChatListConfirmation } from "@/hooks/chats/use-whole-chat-list-confirmation";
 import { wholeChatListDemand } from "@/hooks/chats/use-whole-chat-list-demand";
@@ -73,6 +74,7 @@ import { useEpicActivityStatus } from "@/hooks/epic/use-epic-activity-status";
 import { useEpicStore } from "@/hooks/use-epic-store";
 import { latestCreatedConversationOwnerForHost } from "@/hooks/worktree/use-latest-conversation-workspace-seed";
 import { useAgentStatuses } from "@/hooks/factory-dashboard/use-agent-statuses";
+import { useTaskAgentName } from "@/hooks/factory-dashboard/use-task-agent-name";
 import {
   listAnswer,
   LOOKUP_EPIC_ID as EPIC_ID,
@@ -112,6 +114,10 @@ import {
   __setAgentActivityStateForTests,
 } from "@/stores/agent-activity-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  recordFocusedChat,
+  useLastFocusedChatStore,
+} from "@/stores/chat/last-focused-chat-store";
 import { permissionRequest } from "@/stores/chats/__tests__/request-test-support";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenedStoreForTest } from "@/stores/epics/open-epic/test-support/open-store-for-test";
@@ -548,6 +554,23 @@ function Dashboard(): ReactNode {
   );
 }
 
+function BrowserRecipient(props: {
+  readonly driver: string | null;
+}): ReactNode {
+  const route = useAnnotationRoute({
+    epicId: EPIC_ID,
+    tileInstanceId: "browser-tile",
+    browserHostId: LOOKUP_HOST_ID,
+    driverChatId: props.driver,
+  });
+  return <Read name="browser-recipient" value={route.defaultChatId} />;
+}
+
+function DashboardEditor(): ReactNode {
+  const name = useTaskAgentName("editor-worker");
+  return <Read name="dashboard-editor" value={name} />;
+}
+
 /** The task's list, the owner of its reads by id, and every reader. */
 function Confirmation(props: { readonly record: () => void }): ReactNode {
   const { ready, canConfirm } = useWholeChatListConfirmation(true);
@@ -627,6 +650,7 @@ interface Run {
   readonly readById: () => string[];
   readonly setSettledLocal: (local: boolean) => void;
   readonly openConfirmation: (confirm: () => void) => void;
+  readonly showReader: (reader: ReactNode) => void;
 }
 
 function open(scenario: Scenario, list: "whole" | "short"): Run {
@@ -665,6 +689,7 @@ function open(scenario: Scenario, list: "whole" | "short"): Run {
   const surface = (
     settledLocal: boolean,
     confirm: (() => void) | undefined,
+    reader: ReactNode,
   ) => (
     <QueryClientProvider client={queryClient}>
       <EpicSessionContext.Provider value={session}>
@@ -682,13 +707,14 @@ function open(scenario: Scenario, list: "whole" | "short"): Run {
                 confirm={confirm}
                 compareInventory={scenario.compareInventory === true}
               />
+              {reader}
             </SettledLocalNotificationFeedContext.Provider>
           </SharedTaskHostsContext.Provider>
         </EpicSessionHostClientContext.Provider>
       </EpicSessionContext.Provider>
     </QueryClientProvider>
   );
-  const view = render(surface(false, undefined));
+  const view = render(surface(false, undefined, null));
   return {
     session,
     computer,
@@ -697,8 +723,9 @@ function open(scenario: Scenario, list: "whole" | "short"): Run {
       computer.requests.flatMap((params) =>
         params.select?.kind === "ids" ? params.select.ids : [],
       ),
-    setSettledLocal: (local) => view.rerender(surface(local, undefined)),
-    openConfirmation: (confirm) => view.rerender(surface(false, confirm)),
+    setSettledLocal: (local) => view.rerender(surface(local, undefined, null)),
+    openConfirmation: (confirm) => view.rerender(surface(false, confirm, null)),
+    showReader: (reader) => view.rerender(surface(false, undefined, reader)),
   };
 }
 
@@ -710,6 +737,7 @@ function close(): void {
   useCloudNotificationsStore.getState().reset();
   __resetAgentActivityStoreForTests();
   useEpicCanvasStore.setState(useEpicCanvasStore.getInitialState(), true);
+  useLastFocusedChatStore.setState({ chatIdByEpicId: {} });
   resetNegotiatedManifests();
   noteRecordStream(LOOKUP_HOST_ID, false, false);
   act(() => useAuthStore.getState().setSignedOut());
@@ -1124,6 +1152,102 @@ describe("a task read from a list without its workers", () => {
       select: { kind: "without-agents" },
     });
     expect(run.readById()).toEqual(["w", "w"]);
+  });
+
+  it.each([1, 3])(
+    "reads a previously absent worker after a covered short snapshot at revision %i",
+    async (revision) => {
+      noteRecordStream(LOOKUP_HOST_ID, true, true);
+      const run = open(
+        { ...QUIET, chats: [bot()], working: ["w"], turn: ["w"] },
+        "short",
+      );
+      await waitFor(() => {
+        expect(chatLookupVerdict(run.session, "w", LOOKUP_HOST_ID)).toBe(
+          "absent",
+        );
+      });
+      const listedBot = bot();
+      run.computer.list = () => ({
+        kind: "snapshot",
+        appliedSelect: "without-agents",
+        publicationRedirectRevision: null,
+        listStamp: { epoch: "short", revision, touchRevision: 0 },
+        chats: [listedBot],
+      });
+      run.computer.answer = () => rowsAnswer({ chats: [worker("w", "bot")] });
+      await act(() => queryClient.invalidateQueries());
+      await waitFor(() => expect(run.held()).toEqual(["bot", "w"]));
+      expect(run.readById()).toEqual(["w", "w"]);
+    },
+  );
+
+  it("keeps the stopped browser driver's worker chain when the list goes short", async () => {
+    const run = open(
+      {
+        ...QUIET,
+        chats: [
+          bot(),
+          lookupRow("other-bot", { chatKind: "bot" }),
+          worker("parent-worker", "bot"),
+          worker("browser-driver", "parent-worker"),
+        ],
+      },
+      "short",
+    );
+    const demand = wholeChatListDemand(run.session.store);
+    await waitFor(() => expect(run.held()).toEqual(["bot", "other-bot"]));
+    let release: () => void = () => undefined;
+    act(() => {
+      release = demand.acquire();
+      recordFocusedChat(EPIC_ID, "other-bot");
+    });
+    await waitFor(() => expect(run.held()).toContain("idle"));
+    run.showReader(<BrowserRecipient driver="browser-driver" />);
+    expect(readings()["read:browser-recipient"]).toBe('"bot"');
+    run.showReader(<BrowserRecipient driver={null} />);
+
+    act(release);
+    await waitFor(() => {
+      expect(run.held()).toEqual([
+        "bot",
+        "browser-driver",
+        "other-bot",
+        "parent-worker",
+      ]);
+      expect(readings()["read:browser-recipient"]).toBe('"bot"');
+    });
+    run.showReader(null);
+    expect(
+      run.computer.requests.filter(({ select }) => select === undefined),
+    ).toHaveLength(1);
+  });
+
+  it("reads an archived worker named as a dashboard editor", async () => {
+    const run = open(
+      {
+        ...QUIET,
+        chats: [
+          bot(),
+          {
+            ...worker("editor-worker", "bot"),
+            title: "Chart editor",
+            archived: true,
+            archivedAt: 4,
+          },
+        ],
+      },
+      "short",
+    );
+    await waitFor(() => expect(run.held()).toEqual(["bot"]));
+    run.showReader(<DashboardEditor />);
+    await waitFor(() => {
+      expect(readings()["read:dashboard-editor"]).toBe('"Chart editor"');
+    });
+    expect(run.readById()).toEqual(["editor-worker"]);
+    expect(
+      run.computer.requests.filter(({ select }) => select === undefined),
+    ).toHaveLength(0);
   });
 
   it("reads a chat the viewer cannot see once, and shows nothing of it", async () => {

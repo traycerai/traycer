@@ -32,7 +32,7 @@ import {
   useRequestedChat,
   type RequestedChat,
 } from "@/hooks/chats/use-chat-lookups";
-import { useContinuedChatFirstId } from "@/hooks/chats/use-continued-chat";
+import { useExplicitContinuedChat } from "@/hooks/chats/use-continued-chat";
 import { useLoadDeadline } from "@/hooks/host/use-load-deadline";
 import { CHAT_ANSWER_WAIT_MS } from "@/lib/chats/chat-answer-wait";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -293,6 +293,7 @@ function useRestoredRouteFocus(
   handle: OpenEpicStoreHandle,
   epicId: string,
   routeFocus: string | undefined,
+  focusedAt: number | undefined,
 ): {
   readonly namedFocus: string | undefined;
   readonly focusArtifactId: string | undefined;
@@ -300,9 +301,12 @@ function useRestoredRouteFocus(
   readonly firstIdWaiting: boolean;
 } {
   const namedFocus = restoredFocus(epicId, routeFocus);
-  const { firstId, waiting } = useContinuedChatFirstId(
+  const { firstId, waiting } = useExplicitContinuedChat(
     handle,
     namedFocus ?? null,
+    namedFocus !== undefined &&
+      focusedAt !== undefined &&
+      hasChatLinkRequest({ epicId, chatId: namedFocus, focusedAt }),
   );
   return {
     namedFocus,
@@ -371,6 +375,7 @@ export function useEpicRouteSynchronization(
     handle,
     epicId,
     routeFocus,
+    focusedAt,
   );
   const persistedFocus = restoredFocus(epicId, useEpicLastFocusedArtifactId());
   const records = useEpicArtifactRecords();
@@ -419,10 +424,27 @@ export function useEpicRouteSynchronization(
     intent.poolChats,
     viewerUserId,
   );
+  const namedPoolChats = useStore(
+    handle.store,
+    useShallow((state) =>
+      !poolServesTask || focusArtifactId === undefined
+        ? []
+        : Object.values(state.chatRecordRefs.byKey).flatMap((ref) =>
+            ref.chatId === focusArtifactId &&
+            ref.poolRow !== undefined &&
+            !ref.pendingMove
+              ? [ref.poolRow]
+              : [],
+          ),
+    ),
+  );
   const chatDeletions = useCloudChatDeletions();
   const poolLanding = useMemo(() => {
     if (!poolServesTask) return null;
-    const poolRows = filterDeletedCloudChats(poolChats ?? [], chatDeletions);
+    const poolRows = filterDeletedCloudChats(
+      uniteTaskChats(namedPoolChats, poolChats ?? []),
+      chatDeletions,
+    );
     const armRows = filterDeletedCloudChats(armChats, chatDeletions);
     const epicState = handle.store.getState();
     const candidates = autoOpenCandidates(
@@ -450,6 +472,7 @@ export function useEpicRouteSynchronization(
   }, [
     poolServesTask,
     poolChats,
+    namedPoolChats,
     armChats,
     armChatsSettled,
     chatDeletions,
@@ -518,12 +541,6 @@ export function useEpicRouteSynchronization(
     cloudChatList,
     poolServesTask,
     poolChats,
-  });
-  const tellMissingLinkedChat = useMissingLinkedChatNotice({
-    chatListsAnswered,
-    firstIdWaiting,
-    cloudChats,
-    poolServesTask,
   });
   // A chat a member creates on a team host is environment-owned, so its row
   // reaches this client only as the arm's published cloud row - never as a
@@ -730,22 +747,30 @@ export function useEpicRouteSynchronization(
     lastReturnSeq,
   });
 
-  const awaitsRequestedChat = useRequestedChat(
-    handle,
-    requestedChatOf({
-      epicId,
-      focusArtifactId,
-      focusedAt,
-      requestKey: focusRequestKey,
-      requestRetired: focusRequestRetired,
-      returnSeq: focusRequestRestored ? lastReturnSeq : null,
-      chatRecordsAnswered: chatRecordListAuthoritative,
-      artifactsAnswered:
-        snapshotLoaded && !landingIndex.requestedArtifactPending,
-      records: landingRecords,
-      sessionHostId: handle.hostId,
-    }),
-  );
+  const { waiting: awaitsRequestedChat, unanswered: requestedChatUnanswered } =
+    useRequestedChat(
+      handle,
+      requestedChatOf({
+        epicId,
+        focusArtifactId,
+        focusedAt,
+        requestKey: focusRequestKey,
+        requestRetired: focusRequestRetired,
+        returnSeq: focusRequestRestored ? lastReturnSeq : null,
+        chatRecordsAnswered: chatRecordListAuthoritative,
+        artifactsAnswered:
+          snapshotLoaded && !landingIndex.requestedArtifactPending,
+        records: landingRecords,
+        sessionHostId: handle.hostId,
+      }),
+    );
+  const tellMissingLinkedChat = useMissingLinkedChatNotice({
+    chatListsAnswered,
+    firstIdWaiting,
+    requestedChatUnanswered,
+    cloudChats,
+    poolServesTask,
+  });
   // The bare id or the public id's answer, less an optional request no chat
   // answers. A public-id request is never optional.
   const requestedArtifactId = awaitedFocusArtifactId({
@@ -3198,6 +3223,7 @@ function requestChatLists(args: {
  */
 function useMissingLinkedChatNotice(args: {
   readonly firstIdWaiting: boolean;
+  readonly requestedChatUnanswered: boolean;
   readonly chatListsAnswered: boolean;
   readonly cloudChats: {
     readonly isEnabled: boolean;
@@ -3213,7 +3239,14 @@ function useMissingLinkedChatNotice(args: {
   chatId: string | undefined,
   focusedAt: number | undefined,
 ) => void {
-  const { chatListsAnswered, firstIdWaiting, poolServesTask } = args;
+  const {
+    chatListsAnswered,
+    firstIdWaiting,
+    poolServesTask,
+    requestedChatUnanswered,
+  } = args;
+  const waitingForRecord =
+    firstIdWaiting || (poolServesTask && requestedChatUnanswered);
   const { isEnabled, dataUpdatedAt, errorUpdatedAt, refetch } = args.cloudChats;
   const readAt =
     isEnabled && !poolServesTask
@@ -3223,7 +3256,7 @@ function useMissingLinkedChatNotice(args: {
   return useCallback(
     (epicId, chatId, focusedAt) => {
       // A chat named by its second id is missing only once that lookup is over.
-      if (!chatListsAnswered || firstIdWaiting) return;
+      if (!chatListsAnswered || waitingForRecord) return;
       if (chatId === undefined || focusedAt === undefined) return;
       const request = { epicId, chatId, focusedAt };
       if (!hasChatLinkRequest(request)) return;
@@ -3238,7 +3271,7 @@ function useMissingLinkedChatNotice(args: {
         "This chat couldn't be found in the task. Try the link again.",
       );
     },
-    [chatListsAnswered, firstIdWaiting, readAt, refetch],
+    [chatListsAnswered, waitingForRecord, readAt, refetch],
   );
 }
 

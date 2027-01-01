@@ -3,6 +3,8 @@ import type { WorktreeBindingOwnerKind } from "@traycer/protocol/host/worktree-s
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { useHostClient, type HostRpcRegistry } from "@/lib/host";
 import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
+import { useHostMethodSchemaVersion } from "@/hooks/host/use-host-supports-method";
+import { CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR } from "@traycer/protocol/host/epic/chat-records";
 import { useWorktreeGetBinding } from "@/hooks/worktree/use-worktree-get-binding-query";
 import {
   useActiveEpicHandle,
@@ -131,17 +133,15 @@ function useLatestWorkspaceOwner(input: {
   readonly owner: ConversationWorkspaceOwner | null;
   readonly awaitingInventory: boolean;
 } {
-  const { epicId, projection, seedHostId } = input;
-  const store = useActiveEpicHandle(epicId)?.store ?? null;
+  const { projection, seedHostId } = input;
+  const { store, whole, needsInventory } = useWorkspaceSeedInventory(input);
   const [held, setHeld] = useState<{
     readonly store: typeof store;
     readonly hostId: string | null;
     readonly owner: ConversationWorkspaceOwner | null;
   } | null>(null);
   const prepared = held?.store === store && held.hostId === seedHostId;
-  const whole = projection !== null && hasWholeChatList(projection);
-  const awaitingInventory =
-    store !== null && seedHostId !== null && !prepared && !whole;
+  const awaitingInventory = needsInventory && !prepared;
   useRequireWholeChatListFor(store, awaitingInventory);
   const ownerNow = useMemo(
     () =>
@@ -161,6 +161,33 @@ function useLatestWorkspaceOwner(input: {
     owner: ownerNow,
     awaitingInventory:
       awaitingInventory && projection?.chatRecordListFailed !== true,
+  };
+}
+
+/** An omitted worker can supply the newest workspace on the chosen computer. */
+function useWorkspaceSeedInventory(input: {
+  readonly epicId: string | null;
+  readonly projection: OpenEpicState | null;
+  readonly seedHostId: string | null;
+}) {
+  const { epicId, projection, seedHostId } = input;
+  const handle = useActiveEpicHandle(epicId);
+  const store = handle?.store ?? null;
+  const version = useHostMethodSchemaVersion(
+    handle?.hostId ?? null,
+    "epic.listChatRecords",
+  );
+  const whole = projection !== null && hasWholeChatList(projection);
+  const canBeShort =
+    projection?.chatRecordListWithoutAgents === true ||
+    (projection?.chatRecordListAuthoritative !== true &&
+      version?.major === 1 &&
+      version.minor >= CHAT_RECORD_WITHOUT_AGENTS_LIST_MINOR);
+  return {
+    store,
+    whole,
+    needsInventory:
+      store !== null && seedHostId !== null && !whole && canBeShort,
   };
 }
 

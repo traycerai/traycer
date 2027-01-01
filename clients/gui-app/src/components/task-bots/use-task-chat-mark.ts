@@ -12,6 +12,7 @@ import type {
   ChatAppearanceMark,
 } from "@traycer/protocol/host/epic/chat-appearance";
 import type { CloudChatSummaryV16 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { useHoldChatForSession } from "@/hooks/chats/use-chat-lookups";
 import { chatRow } from "@/components/task-bots/chat-rows";
 import {
   sameTaskChatHost,
@@ -977,6 +978,11 @@ export function useResolvedTaskChatMark(
   handle: OpenEpicStoreHandle | null,
   chat: TaskChatTabIdentity,
 ): ResolvedTaskChatMark | null {
+  useHoldChatForSession(
+    handle,
+    chat.chatId || null,
+    chat.hostId ?? handle?.hostId ?? null,
+  );
   return useAnsweredTaskChatMark(handle, chat, null) ?? null;
 }
 

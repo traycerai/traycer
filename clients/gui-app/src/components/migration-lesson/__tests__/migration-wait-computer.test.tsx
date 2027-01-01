@@ -1,3 +1,4 @@
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   act,
@@ -10,10 +11,7 @@ import {
 import { listCloudChatsResponseV17Schema } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { ChatDuringMigration } from "@traycer/protocol/host/epic/chats-during-migration";
 import type { CloudChatSummaryV17 } from "@traycer/protocol/host/epic/cloud-chat-kind";
-import {
-  recordNegotiatedHostMethods,
-  resetNegotiatedManifests,
-} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { resetNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { BASE_COMPUTER_METHODS } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import type { ComputerChatsResponse } from "@/components/migration-lesson/test-support/lesson-task-rig";
@@ -251,10 +249,11 @@ async function openWait(options: {
   readonly answer: (() => Promise<ComputerChatsResponse>) | undefined;
   readonly serverAnswer: (() => Promise<CloudListResponse>) | undefined;
 }): Promise<OpenedTask> {
-  recordNegotiatedHostMethods(HOST_ID, [
-    ...BASE_COMPUTER_METHODS,
-    "epic.listChatsDuringMigration",
-  ]);
+  recordWholeChatListFixture(
+    HOST_ID,
+    [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+    17,
+  );
   const task = await openTask({
     ...defaultTask(),
     epicId: TASK_ID,
@@ -332,10 +331,11 @@ afterEach(() => {
 
 describe("migration wait computer chats", () => {
   it("asks once when expected arrives after a wordless first frame in the same epoch", async () => {
-    recordNegotiatedHostMethods(HOST_ID, [
-      ...BASE_COMPUTER_METHODS,
-      "epic.listChatsDuringMigration",
-    ]);
+    recordWholeChatListFixture(
+      HOST_ID,
+      [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+      17,
+    );
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,
@@ -527,10 +527,11 @@ describe("migration wait computer chats", () => {
   });
 
   it("keeps roles but hides numbers while an older server list is being reread", async () => {
-    recordNegotiatedHostMethods(HOST_ID, [
-      ...BASE_COMPUTER_METHODS,
-      "epic.listChatsDuringMigration",
-    ]);
+    recordWholeChatListFixture(
+      HOST_ID,
+      [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+      17,
+    );
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,
@@ -1384,10 +1385,11 @@ describe("migration wait computer chats", () => {
     expect(sideRows("Before")).toHaveLength(0);
 
     act(() =>
-      recordNegotiatedHostMethods(HOST_ID, [
-        ...BASE_COMPUTER_METHODS,
-        "epic.listChatsDuringMigration",
-      ]),
+      recordWholeChatListFixture(
+        HOST_ID,
+        [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+        17,
+      ),
     );
     await waitFor(() => expect(task.computerChatsCalls()).toBe(1));
     await waitForRows(1);
@@ -1399,7 +1401,7 @@ describe("migration wait computer chats", () => {
 
   it("asks the computer only when its method was negotiated", async () => {
     resetNegotiatedManifests();
-    recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS);
+    recordWholeChatListFixture(HOST_ID, BASE_COMPUTER_METHODS, 17);
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,
@@ -1693,7 +1695,7 @@ describe("migration wait computer chats", () => {
     });
     await waitForRows(2);
     resetNegotiatedManifests();
-    recordNegotiatedHostMethods(HOST_ID, BASE_COMPUTER_METHODS);
+    recordWholeChatListFixture(HOST_ID, BASE_COMPUTER_METHODS, 17);
     await task.drop();
     await task.reconnectFrame(
       parsed({
@@ -1761,10 +1763,11 @@ describe("migration wait computer chats", () => {
         title: "Local bot",
       }),
     ];
-    recordNegotiatedHostMethods(HOST_ID, [
-      ...BASE_COMPUTER_METHODS,
-      "epic.listChatsDuringMigration",
-    ]);
+    recordWholeChatListFixture(
+      HOST_ID,
+      [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+      17,
+    );
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,
@@ -2045,10 +2048,11 @@ describe("migration wait computer chats", () => {
     const task = await openWait({ ...EMPTY_WAIT_OPTIONS, computer: old });
     await waitForRows(1);
     expect(sideNames("Before")).toEqual(["Former computer chat"]);
-    recordNegotiatedHostMethods(otherHostId, [
-      ...BASE_COMPUTER_METHODS,
-      "epic.listChatsDuringMigration",
-    ]);
+    recordWholeChatListFixture(
+      otherHostId,
+      [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+      17,
+    );
     task.setComputerChatsAnswer(() => next.promise);
     await act(() => handleHostIds.set(task.rig.handle, otherHostId));
     await task.reconnect({ state: "expected" }, NEXT_EPOCH);
@@ -2089,10 +2093,11 @@ describe("migration wait computer chats", () => {
       answer: () => first.promise,
     });
     expect(task.computerChatsCalls()).toBe(1);
-    recordNegotiatedHostMethods(otherHostId, [
-      ...BASE_COMPUTER_METHODS,
-      "epic.listChatsDuringMigration",
-    ]);
+    recordWholeChatListFixture(
+      otherHostId,
+      [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+      17,
+    );
     task.setComputerChatsAnswer(() => second.promise);
     await act(() => handleHostIds.set(task.rig.handle, otherHostId));
     await task.reconnect({ state: "expected" }, NEXT_EPOCH);
@@ -2275,10 +2280,11 @@ describe("migration wait computer chats", () => {
       title: "Local bot",
     });
     const pendingList = deferred<ListResponse>();
-    recordNegotiatedHostMethods(HOST_ID, [
-      ...BASE_COMPUTER_METHODS,
-      "epic.listChatsDuringMigration",
-    ]);
+    recordWholeChatListFixture(
+      HOST_ID,
+      [...BASE_COMPUTER_METHODS, "epic.listChatsDuringMigration"],
+      17,
+    );
     const task = await openTask({
       ...defaultTask(),
       epicId: TASK_ID,

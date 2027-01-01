@@ -55,6 +55,7 @@ function addRow(byId: Membership["byId"], row: ChatRowIdentity): void {
 export function replaceShortChatList(
   store: ChatStore,
   rows: readonly ChatRowIdentity[] | null,
+  issuedAtSeq: number | null,
 ): void {
   if (rows === null) {
     byStore.delete(store);
@@ -65,9 +66,40 @@ export function replaceShortChatList(
     const { ownerUserId, originHostId, chatId } = row;
     addRow(byId, { ownerUserId, originHostId, chatId });
   }
+  const refs = store.getState().chatRecordRefs;
+  if (issuedAtSeq !== null && refs.seq > issuedAtSeq) {
+    for (const [id, group] of byId) {
+      for (const key of group.keys()) {
+        if (
+          Object.hasOwn(refs.removedAt, key) &&
+          refs.removedAt[key].seq > issuedAtSeq &&
+          !Object.hasOwn(refs.byKey, key)
+        )
+          group.delete(key);
+      }
+      if (group.size === 0) byId.delete(id);
+    }
+    const newer = Object.values(refs.byKey)
+      .filter(
+        ({ deltaSeq, frameChatKind }) =>
+          deltaSeq !== null &&
+          deltaSeq > issuedAtSeq &&
+          frameChatKind !== undefined,
+      )
+      .sort((a, b) => (a.deltaSeq ?? 0) - (b.deltaSeq ?? 0));
+    for (const ref of newer) {
+      if (ref.frameChatKind === "agent") byId.delete(ref.chatId);
+      else
+        addRow(byId, {
+          chatId: ref.chatId,
+          ownerUserId: ref.ownerUserId,
+          originHostId: ref.hostId,
+        });
+    }
+  }
   byStore.set(store, {
     byId,
-    viewerGeneration: store.getState().chatRecordRefs.viewerGeneration,
+    viewerGeneration: refs.viewerGeneration,
   });
 }
 

@@ -550,7 +550,7 @@ function WorkerRowMenuItems(
   },
 ): ReactNode {
   const named = useMemo(() => new Set([props.chatId]), [props.chatId]);
-  useHoldChatsWithAncestors(named);
+  useHoldChatsWithAncestors(named, true);
   const { epicId, chatId, canMutate, manage, onGone } = props;
   const { inTurn, entries } = useRowManageEntries(props, NO_SHARING);
   const own = useEpicStore(

@@ -14,6 +14,10 @@ import { chatProjection } from "@/components/chat/__tests__/agent-reference-chip
 import { sideChatSlashCommands } from "@/lib/chats/side-chat-command";
 import type { WorkspaceEntry } from "@/lib/composer/types";
 import { createAppQueryClient } from "@/lib/query-client";
+import {
+  __resetAgentActivityStoreForTests,
+  __setAgentActivityStateForTests,
+} from "@/stores/agent-activity-store";
 import type { MentionFlowStep } from "@/lib/composer/mentions";
 import type { UseEpicMentionEntriesParams } from "@/hooks/composer/use-epic-mention-entries";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -385,6 +389,7 @@ function openEpicHandleHolding(
 
 afterEach(() => {
   cleanup();
+  __resetAgentActivityStoreForTests();
   queryClient.clear();
   mentionDirectory.data = [];
   stableMocks.epicMentionRequests.length = 0;
@@ -686,6 +691,11 @@ describe("useMentionItems mounted publication", () => {
       const ids = () => picker.getState().items.map((item) => item.id);
       expect(ids()).not.toContain(id);
       act(() => picker.getState().closeSession(1));
+      __setAgentActivityStateForTests(
+        { [epicId]: { working: ["worker"], turn: ["worker"] } },
+        "cloud",
+        "connected",
+      );
       const bot = localChat("bot", "Bot", { chatKind: "bot" });
       const worker = localChat("worker", "Worker", {
         chatKind: "agent",
@@ -754,10 +764,24 @@ describe("useMentionItems mounted publication", () => {
         parentId: "bot-a",
         createdAt: 3,
       }),
+      localChat("worker-idle", "Idle worker", {
+        chatKind: "agent",
+        parentId: "bot-a",
+      }),
+      localChat("worker-archived", "Archived worker", {
+        chatKind: "agent",
+        parentId: "bot-a",
+        archivedAt: 40,
+      }),
     ];
 
-    it("offers the task's workers as a group, without its bots", async () => {
+    it("offers the task's active workers as a group", async () => {
       epicHandleMock.handle = openEpicHandleHolding(TASK_CHATS, []);
+      __setAgentActivityStateForTests(
+        { "epic-1": { working: ["worker-1"], turn: ["worker-1"] } },
+        "cloud",
+        "connected",
+      );
       const pickerStore = createComposerPickerStore();
       openMention(pickerStore, 1, "");
       renderMentionItems(pickerStore, "epic-1");
@@ -775,6 +799,65 @@ describe("useMentionItems mounted publication", () => {
         ]);
       });
     });
+
+    it.each([
+      ["Idle worker", "worker-idle"],
+      ["Archived worker", "worker-archived"],
+    ])(
+      "omits %s from exact title search even while its row is held",
+      (query, workerId) => {
+        epicHandleMock.handle = openEpicHandleHolding(TASK_CHATS, []);
+        const pickerStore = createComposerPickerStore();
+        openMention(pickerStore, 1, query);
+        renderMentionItems(pickerStore, "epic-1");
+        expect(pickerStore.getState().items.map(({ id }) => id)).not.toContain(
+          `chat:epic-1:${workerId}`,
+        );
+      },
+    );
+
+    it.each([false, true])(
+      "ranks active workers by run time, including in title search (search=%s)",
+      async (search) => {
+        epicHandleMock.handle = openEpicHandleHolding(
+          [
+            localChat("worker-old", "Worker Oak", {
+              chatKind: "agent",
+              updatedAt: 400,
+            }),
+            localChat("worker-recent", "Worker Ash", {
+              chatKind: "agent",
+              updatedAt: 300,
+            }),
+          ],
+          [],
+        );
+        const working = ["worker-old", "worker-recent"];
+        __setAgentActivityStateForTests(
+          {
+            "epic-1": {
+              working,
+              turn: working,
+              since: { "worker-old": 10, "worker-recent": 20 },
+            },
+          },
+          "cloud",
+          "connected",
+        );
+        const pickerStore = createComposerPickerStore();
+        openMention(pickerStore, 1, search ? "worker" : "");
+        if (!search) pickerStore.getState().setStep(WORKERS_STEP);
+        renderMentionItems(pickerStore, "epic-1");
+        await waitFor(() => {
+          expect(
+            pickerStore
+              .getState()
+              .items.map(({ id }) => id)
+              .filter((id) => id.startsWith("chat:")),
+          ).toEqual(["chat:epic-1:worker-recent", "chat:epic-1:worker-old"]);
+        });
+      },
+    );
 
     it("finds an archived bot by its name at the root", async () => {
       epicHandleMock.handle = openEpicHandleHolding(TASK_CHATS, []);

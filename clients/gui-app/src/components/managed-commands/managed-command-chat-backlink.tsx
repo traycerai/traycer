@@ -3,7 +3,7 @@ import { MessageSquare } from "lucide-react";
 import { v4 as uuidv4 } from "uuid";
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { displayTitle } from "@/lib/display-title";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useEpicTileNavigation } from "@/hooks/epic/use-epic-tile-navigation";
 import { modifiersFromMouseEvent } from "@/lib/canvas/tile-open/intent";
 import { makeOpenableNodeRef } from "@/stores/epics/canvas/types";
@@ -30,9 +30,7 @@ export function ManagedCommandChatBacklink(
   props: ManagedCommandChatBacklinkProps,
 ) {
   const { chatId, tabId } = props;
-  const chat = useEpicStore((state) =>
-    Object.hasOwn(state.chats.byId, chatId) ? state.chats.byId[chatId] : null,
-  );
+  const chat = useNamedChat(chatId, true);
   const titleKind = useChatTitleKind(chatId);
   const { openTile } = useEpicTileNavigation();
 

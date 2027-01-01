@@ -54,10 +54,19 @@ export function useHoldChats(chatIds: ReadonlySet<string>): void {
 /** Holds one chat of the mounted session while this is mounted; `null` for none. */
 export function useHoldChat(chatId: string | null): void {
   const handle = useMaybeOpenEpicHandle();
+  useHoldChatForSession(handle, chatId, handle?.hostId ?? null);
+}
+
+/** A surface such as the inbox can name a chat in another open task. */
+export function useHoldChatForSession(
+  session: ChatLookupSession | null,
+  chatId: string | null,
+  hostId: string | null,
+): void {
   useEffect(() => {
-    if (handle === null || chatId === null) return;
-    return ensureChatsHeld(handle, [chatId], handle.hostId);
-  }, [handle, chatId]);
+    if (session === null || chatId === null || hostId === null) return;
+    return ensureChatsHeld(session, [chatId], hostId);
+  }, [session, chatId, hostId]);
 }
 
 function useChatLookups<T extends string | null>(
@@ -79,6 +88,16 @@ export function useChatGoneFact(chatId: string): ChatGoneFact | null {
   const handle = useMaybeOpenEpicHandle();
   return useChatLookups(handle, () =>
     handle === null ? null : chatGoneFact(handle, chatId),
+  );
+}
+
+/** What the current task has answered about this named chat. */
+export function useChatLookupVerdict(chatId: string | null): ChatLookupVerdict {
+  const handle = useMaybeOpenEpicHandle();
+  return useChatLookups(handle, () =>
+    handle === null || chatId === null
+      ? "unknown"
+      : chatLookupVerdictSince(handle, chatId, handle.hostId, 0),
   );
 }
 
@@ -117,7 +136,7 @@ const NO_REQUEST: RequestedChat = {
 export function useRequestedChat(
   session: ChatLookupSession,
   request: RequestedChat | null,
-): boolean {
+): { readonly waiting: boolean; readonly unanswered: boolean } {
   const { key, chatId, hostId, optional } = request ?? NO_REQUEST;
   const [wait, setWait] = useState(() => beginWait(key));
   const { since } = wait;
@@ -144,7 +163,14 @@ export function useRequestedChat(
     );
     return () => clearTimeout(timer);
   }, [waiting, key]);
-  return waiting;
+  return {
+    waiting,
+    unanswered:
+      chatId !== null &&
+      (verdict === "unknown" ||
+        verdict === "undecided" ||
+        verdict === "failed"),
+  };
 }
 
 interface RequestedChatWait {

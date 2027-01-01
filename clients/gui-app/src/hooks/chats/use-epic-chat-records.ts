@@ -10,6 +10,7 @@ import type { StoreApi } from "zustand";
 import type { SchemaVersion } from "@traycer/protocol/framework/index";
 import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { poolChatSummaryOf } from "@/lib/chats/pool-chat-record-summary";
 import { useShortListTaskHostEvidence } from "@/hooks/epic/use-epic-node-host-ids";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
@@ -31,12 +32,14 @@ import {
 } from "@/lib/chats/ensure-chats-held";
 import {
   nextRecordObservation,
+  noteRecordListPositionLost,
   recordListPositionGeneration,
 } from "@/lib/chats/record-stream-coverage";
 import {
   useRequireWholeChatList,
   useWholeChatListDemandEpoch,
   wholeChatListDemand,
+  type WholeChatListDemand,
 } from "@/hooks/chats/use-whole-chat-list-demand";
 import { useSettledLocalNotificationFeed } from "@/lib/notifications/notification-feed-mode";
 import {
@@ -459,26 +462,6 @@ function applyChatRecordAnswer(
   return true;
 }
 
-// Match the computer's listCloudChats projection. Only a known unwritten
-// thread with a parent and no anchor evidence can state that it has no
-// anchor. Older rows may leave either fact unknown.
-function poolAnchorMessageId(
-  row: ChatRecordSummaryV116,
-): string | null | undefined {
-  if (row.anchorMessageId !== undefined) return row.anchorMessageId;
-  if (
-    row.firstMessageAt === null &&
-    row.chatKind === "thread" &&
-    row.threadOf !== undefined &&
-    (row.external
-      ? row.threadOf === row.parentChatId
-      : Boolean(row.parentChatId)) &&
-    row.anchorAt === undefined
-  )
-    return null;
-  return undefined;
-}
-
 /**
  * Feeds the epic session's record table from the host's chat registry.
  *
@@ -859,10 +842,16 @@ export function useEpicSyncChatRecords(
 
   const refetchOnGap = useCallback(
     (gap: RecordListRevision | number) => {
+      if (store !== null && readWithoutAgents()) {
+        // A short snapshot can still land its unaffected rows. Withdraw its
+        // position and let the next regular poll repair the gap.
+        noteRecordListPositionLost(store);
+        return;
+      }
       recovery?.noteGap(gap);
       void refetchOnEdge.current?.();
     },
-    [recovery],
+    [readWithoutAgents, recovery, store],
   );
   useRecordListStreamStamp(epicId, stamp, refetchOnGap, chatDeltaIncompleteSeq);
 
@@ -895,38 +884,18 @@ export function useEpicSyncChatRecords(
       answeredForEarlierRows(answer, refsViewerGeneration)
     )
       return null;
-    return answer.chats.map((row): CloudChatSummaryV14 => ({
-      chatKind: row.chatKind,
-      threadOf: row.threadOf,
-      oldHistory: row.oldHistory,
-      firstMessageAt: row.firstMessageAt,
-      anchorMessageId: poolAnchorMessageId(row),
-      identity: {
-        taskId: epicId,
-        chatId: row.chatId,
-        ownerUserId: row.ownerUserId,
-      },
-      creatorUserId:
-        row.starterUserId === "system" ? undefined : row.starterUserId,
-      ownerHostId: row.originHostId,
-      createdAt: row.createdAt,
-      visibility: row.visibility,
-      title: row.title,
-      isTitleEditedByUser: row.isTitleEditedByUser,
-      parentChatId: row.parentChatId,
-      isArchived: row.archived,
-      runSettingsSummary: row.runSettingsSummary,
-      metadataUpdatedAt: row.updatedAt,
-      headSha256: row.head?.headSha256 ?? null,
-      publishedAt: row.head?.publishedAt ?? null,
-      throughRecordSeq: row.head?.throughRecordSeq ?? null,
-      isOwnedByViewer: isChatVisibleToUser(
-        row.origin,
-        row.ownerUserId,
-        viewerUserId,
-        viewerUserId,
+    return answer.chats.map((row) =>
+      poolChatSummaryOf(
+        epicId,
+        row,
+        isChatVisibleToUser(
+          row.origin,
+          row.ownerUserId,
+          viewerUserId,
+          viewerUserId,
+        ),
       ),
-    }));
+    );
   }, [
     answer,
     epicId,
@@ -999,13 +968,17 @@ export function useEpicSyncChatRecords(
       )
         return;
       const beside = rowsBesideList(session, answer.chats, answer.listRequest);
+      const overtaken =
+        answer.chats !== null && shortFrameAheadOf(answer, store) !== null;
+      const tookSnapshot = applyChatRecordAnswer(state, answer, beside);
+      const short = answer.listRequest?.withoutAgents === true;
       if (answer.chats !== null) {
         replaceShortChatList(
           store,
-          answer.listRequest?.withoutAgents === true ? answer.chats : null,
+          short ? answer.chats : null,
+          overtaken ? answer.refsIssuedAtSeq : null,
         );
       }
-      const tookSnapshot = applyChatRecordAnswer(state, answer, beside);
       const positionGeneration = answer.listRequest?.positionGeneration ?? 0;
       const facts = stampFacts(answer.snapshotFacts, positionGeneration);
       // The worker can still fence out a row. The dispatch counters keep
@@ -1014,18 +987,13 @@ export function useEpicSyncChatRecords(
         stampAfterAnswer(
           answer,
           stamp.snapshotFacts() === facts ? stamp.read() : null,
-          tookSnapshot,
+          tookSnapshot && !overtaken,
         ),
         answer.snapshotIncompleteSeqAtDispatch,
         answer.refsViewerGenerationAtDispatch,
         facts,
       );
-      if (answer.statusCycleAtDispatch !== null) {
-        state.noteChatRecordListCycle(
-          answer.statusCycleAtDispatch,
-          demand.confirmationOpen() ? answer.answerSequence : 0,
-        );
-      }
+      noteWholeListAnswer(state, demand, answer, tookSnapshot && !short);
       if (poolChats !== null) {
         store.setState({ poolChatList: { viewerUserId, chats: poolChats } });
       }
@@ -1042,12 +1010,6 @@ export function useEpicSyncChatRecords(
       answeredForEarlierRows(answer, readRefsViewerGeneration()) ||
       !forCurrentSelection(answer.listRequest)
     ) {
-      void refetchOnEdge.current?.();
-      return;
-    }
-    const latestFrame = shortFrameAheadOf(answer, handle.store);
-    if (latestFrame !== null) {
-      recovery?.noteGap(latestFrame);
       void refetchOnEdge.current?.();
       return;
     }
@@ -1075,6 +1037,23 @@ export function useEpicSyncChatRecords(
   ]);
 
   return poolChats;
+}
+
+function noteWholeListAnswer(
+  state: OpenEpicState,
+  demand: WholeChatListDemand,
+  answer: ChatRecordListAnswer,
+  tookWhole: boolean,
+): void {
+  if (answer.statusCycleAtDispatch !== null) {
+    state.noteChatRecordListCycle(
+      answer.statusCycleAtDispatch,
+      demand.confirmationOpen() ? answer.answerSequence : 0,
+    );
+  }
+  if (tookWhole && answer.listRequest !== null) {
+    demand.noteAnsweredAt(answer.listRequest.sentAt);
+  }
 }
 
 function noteAppliedList(

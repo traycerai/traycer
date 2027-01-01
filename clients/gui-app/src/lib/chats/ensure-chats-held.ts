@@ -833,7 +833,7 @@ export function shortWorkerDeltaIsHeld(
   if (delta.kind === "remove" && reader.inFlight?.ids.includes(row.chatId)) {
     reader.inFlight.removed.add(key);
   }
-  return wanted && (held || delta.kind === "remove");
+  return held || (wanted && delta.kind === "remove");
 }
 
 function rearmUnlistedRead(reader: ChatLookupReader, chatId: string): void {
@@ -863,7 +863,13 @@ export function noteShortWorkerUpsert(
   row: ChatRowIdentity,
 ): void {
   const reader = readersByStore.get(session.store);
-  if (reader !== undefined) noteUnlisted(reader, [row], new Set());
+  if (reader === undefined) return;
+  const key = rowKey(row);
+  noteUnlisted(
+    reader,
+    [row],
+    reader.unlisted.get(key)?.readById === true ? new Set([key]) : new Set(),
+  );
 }
 
 /** Holds a chat the person asks to open, renewing a failed or deferred read. */
@@ -966,7 +972,7 @@ export function noteChatListAnswered(
     stamp === null ? null : JSON.stringify([stamp.epoch, stamp.revision]);
   const moved = position !== null && reader.listPosition !== position;
   const uncovered = recordStreamEpoch(session.hostId, shortList) === null;
-  if (shortList && uncovered) queueWantedAbsent(reader);
+  if (shortList && (kept !== null || uncovered)) queueWantedAbsent(reader);
   releaseLookupDebts(reader);
   if (kept !== null) {
     reader.listsTaken += 1;

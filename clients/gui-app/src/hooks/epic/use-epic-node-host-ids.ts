@@ -1,8 +1,15 @@
 import { useEffect, useMemo } from "react";
+import { queryOptions, skipToken, useQuery } from "@tanstack/react-query";
 import { createSelector } from "reselect";
+import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useTaskHostsView } from "@/hooks/epic/use-task-hosts-view";
 import { isLocalHomedEpicHandle } from "@/lib/epic-selectors";
+import {
+  cloudChatListQueryKey,
+  type CachedCloudChatList,
+} from "@/lib/chats/cloud-chat-list-cache";
 import { parseHostIdStamp, stampHostIds } from "@/lib/host/host-id-stamp";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { OpenEpicState } from "@/stores/epics/open-epic/store";
@@ -38,16 +45,33 @@ export function useShortListTaskHostEvidence(epicId: string): void {
   const summary = useTaskHostsView(
     withoutAgents && !locallyHomed ? epicId : "",
   );
+  const viewerUserId = useCloudChatViewerId();
+  const hostId = useEpicSessionHostId();
+  const { data: cloud } = useQuery(
+    queryOptions<CachedCloudChatList>({
+      queryKey: cloudChatListQueryKey({ hostId, viewerUserId, taskId: epicId }),
+      queryFn: skipToken,
+    }),
+  );
   const stamp = useMemo(() => {
     if (!withoutAgents) return null;
     if (locallyHomed) return stampHostIds([handle?.hostId ?? null]);
     if (summary.kind !== "hosts") return null;
-    return stampHostIds(
-      summary.hosts
-        .filter(({ sandboxEnd }) => sandboxEnd === null)
-        .map(({ hostId }) => hostId),
+    const ownedCloudHosts = new Set(
+      cloud?.chats
+        .filter((row) => row.isOwnedByViewer)
+        .map((row) => row.ownerHostId),
     );
-  }, [handle, locallyHomed, summary, withoutAgents]);
+    return stampHostIds(
+      summary.hosts.flatMap(({ hostId, principal, sandboxEnd }) =>
+        sandboxEnd === null &&
+        ((principal.kind === "user" && principal.id === viewerUserId) ||
+          ownedCloudHosts.has(hostId))
+          ? [hostId]
+          : [],
+      ),
+    );
+  }, [cloud, handle, locallyHomed, summary, viewerUserId, withoutAgents]);
 
   useEffect(() => {
     if (handle === null) return;

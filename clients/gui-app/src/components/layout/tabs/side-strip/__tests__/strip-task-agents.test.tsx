@@ -146,6 +146,34 @@ describe("useStripTaskAgents", () => {
     ]);
   });
 
+  it("orders running workers by run start even after an older one is touched", () => {
+    warmEpic("epic-run-order", [
+      chatProjection("old-run", { updatedAt: 400 }),
+      chatProjection("new-run", { updatedAt: 300 }),
+    ]);
+    const working = ["old-run", "new-run"];
+    __setAgentActivityStateForTests(
+      {
+        "epic-run-order": {
+          working,
+          turn: working,
+          since: { "old-run": 10, "new-run": 20 },
+        },
+      },
+      "cloud",
+      "connected",
+    );
+    const { result } = renderHook(() => useStripTaskAgents("epic-run-order"), {
+      wrapper: wrapperOf({}),
+    });
+    expect(
+      result.current.agents.map(({ id, since }) => ({ id, since })),
+    ).toEqual([
+      { id: "new-run", since: 20 },
+      { id: "old-run", since: 10 },
+    ]);
+  });
+
   it("lists a bot once for its running worker, under the bot's name", () => {
     warmEpic("epic-worker", [
       chatProjection("bot", { title: "Builder", updatedAt: 10 }),

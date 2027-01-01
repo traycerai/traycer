@@ -13,6 +13,7 @@ import {
   type ArtifactPageSession,
 } from "@/stores/epics/artifact-index/artifact-page-session";
 import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
+import { poolChatSummaryOf } from "@/lib/chats/pool-chat-record-summary";
 import { checkedPlacing, type CheckedPlacing } from "./runtime/held-deletion";
 import { statePlacing } from "./runtime/worker/own-body-edits";
 import type {
@@ -8525,6 +8526,8 @@ export function createOpenEpicStore(
             writeStatePatch(endedRowsPatch(ended));
             const current = get();
             const { chatRecordRefs } = current;
+            const viewer =
+              useAuthStore.getState().contextMetadata?.userId ?? null;
             writeStatePatch({
               ...mainThreadRowsPatch(current, read, null),
               chatRecordRefs: read.reduce(
@@ -8536,6 +8539,21 @@ export function createOpenEpicStore(
                         {
                           ...row,
                           ownerEpoch,
+                          ...(hostId === POOL_HOST_ID &&
+                          evidence?.outdated.has(row.chatId) === false
+                            ? {
+                                poolRow: poolChatSummaryOf(
+                                  epicId,
+                                  row,
+                                  isChatVisibleToUser(
+                                    row.origin,
+                                    row.ownerUserId,
+                                    viewer,
+                                    viewer,
+                                  ),
+                                ),
+                              }
+                            : {}),
                           evictionObservedAt:
                             evidence?.outdated.has(row.chatId) === false
                               ? evidence.requestedAt
@@ -8594,6 +8612,7 @@ export function createOpenEpicStore(
                       refs,
                       {
                         ...delta.record,
+                        frameChatKind: delta.record.chatKind ?? null,
                         evictionObservedAt:
                           "evicted" in delta.record &&
                           delta.record.evicted !== undefined

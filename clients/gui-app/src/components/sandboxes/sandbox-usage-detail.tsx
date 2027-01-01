@@ -51,7 +51,7 @@ import { buildUsageSeriesScale } from "@/lib/usage-analytics/usage-series-scale"
 import { lastNCalendarDays } from "@/lib/usage-analytics/day-window";
 import { formatCpuPercent } from "@/lib/resources/format-resource-usage";
 import { formatMemoryBytesOrUnavailable } from "@/lib/resources/memory-metric";
-import { useMaybeEpicStore } from "@/hooks/use-epic-store";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import type { StreamRuntimeBinding } from "@/lib/host/stream-runtime-context";
 import type {
   GuestResourceSnapshotWire,
@@ -836,15 +836,11 @@ function SandboxProcessOwner(props: {
   readonly epicId: string;
 }): ReactNode {
   const { row, epicId } = props;
-  const title = useMaybeEpicStore(
-    (state) =>
-      row.owner.epicId === epicId &&
-      row.owner.kind === "chat" &&
-      Object.hasOwn(state.chats.byId, row.owner.ownerId)
-        ? state.chats.byId[row.owner.ownerId].title
-        : null,
-    null,
-  );
+  const chatId =
+    row.owner.epicId === epicId && row.owner.kind === "chat"
+      ? row.owner.ownerId
+      : null;
+  const title = useNamedChat(chatId, false)?.title ?? null;
   // Read only for a chat of the task this store holds, as the title is.
   const chatKind = useChatTitleKind(
     row.owner.epicId === epicId && row.owner.kind === "chat"

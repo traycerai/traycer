@@ -603,7 +603,7 @@ vi.mock("@/hooks/epic/use-epic-session-host-id", () => ({
 // What the host says of an id the task does not list; only "chat-second" is
 // ever a second id here.
 vi.mock("@/hooks/chats/use-continued-chat", () => ({
-  useContinuedChatFirstId: (_handle: unknown, chatId: string | null) =>
+  useExplicitContinuedChat: (_handle: unknown, chatId: string | null) =>
     chatId === "chat-second"
       ? testState.continuedChat
       : { firstId: null, waiting: false },
@@ -3969,6 +3969,84 @@ describe("useEpicRouteSynchronization", () => {
       told.mockRestore();
     }
   });
+
+  it.each([false, true])(
+    "opens a teammate's named worker after a quiet pool poll (archived=%s)",
+    async (archived) => {
+      const told = vi.spyOn(chatLinkMissingToast, "info");
+      try {
+        await withRealCanvas("Pool task", async ({ tabId, mount }) => {
+          testState.useRealResolver = true;
+          testState.poolConfigured = true;
+          testState.sessionHostId = POOL_HOST_ID;
+          testState.chatRecordListAuthoritative = true;
+          const ordinary = [savedCloudRow("theirs-1", false)];
+          const worker = {
+            ...savedCloudRow("teammate-worker", false),
+            chatKind: "agent" as const,
+            isArchived: archived,
+          };
+          const refKey = chatRecordKey(
+            worker.identity.ownerUserId,
+            worker.ownerHostId,
+            worker.identity.chatId,
+          );
+          testState.openEpicState = {
+            ...testState.openEpicState,
+            poolChatList: {
+              viewerUserId: testState.viewerUserId,
+              chats: ordinary,
+            },
+            chatRecordRefs: {
+              byKey: {
+                [refKey]: {
+                  ownerUserId: worker.identity.ownerUserId,
+                  hostId: worker.ownerHostId,
+                  chatId: worker.identity.chatId,
+                  title: worker.title ?? "",
+                  ownerEpoch: 0,
+                  publicId: null,
+                  pendingMove: false,
+                  listedHarnessId: null,
+                  runSettingsSummary: null,
+                  deltaSeq: 1,
+                  poolRow: worker,
+                },
+              },
+            },
+          };
+          const initial = routeIntent(tabId, undefined, undefined);
+          const hook = mount({ ...initial, poolChats: ordinary });
+          hook.rerender({ ...initial, poolChats: null });
+          const focusedAt = 906;
+          markChatLinkRequest({
+            epicId: EPIC_ID,
+            chatId: worker.identity.chatId,
+            focusedAt,
+          });
+          hook.rerender({
+            ...initial,
+            focusArtifactId: worker.identity.chatId,
+            focusedAt,
+            poolChats: null,
+          });
+          await waitFor(() => {
+            expect(openedTileRefs()).toContainEqual(
+              expect.objectContaining({
+                id: worker.identity.chatId,
+                type: "chat",
+                ownerUserId: worker.identity.ownerUserId,
+                hostId: worker.ownerHostId,
+              }),
+            );
+          });
+          expect(told).not.toHaveBeenCalled();
+        });
+      } finally {
+        told.mockRestore();
+      }
+    },
+  );
 
   it("lands on a spec once the pool answers with no chat records", async () => {
     await withRealCanvas("Pool-served task", async ({ tabId, mount }) => {

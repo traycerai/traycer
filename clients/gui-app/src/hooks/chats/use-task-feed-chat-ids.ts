@@ -18,6 +18,31 @@ interface TaskChatNotice {
 
 const NO_NOTICES: readonly TaskChatNotice[] = [];
 
+/** The run, unread failure or open request that puts each chat in an active list. */
+export function useActiveTaskChatTimes(
+  taskId: string | null,
+  visible: boolean,
+): ReadonlyMap<string, number | null> {
+  const epicId = visible ? taskId : null;
+  const activity = useEpicAgentActivityWithFleetCarry(epicId);
+  const notices = useTaskChatNotices(epicId);
+  return useMemo(() => {
+    const times = new Map<string, number | null>();
+    for (const id of [
+      ...activity.working,
+      ...activity.turn,
+      ...(activity.awaitingReplies ?? []),
+    ]) {
+      times.set(id, activity.since?.get(id) ?? null);
+    }
+    for (const { chatId, activeAt } of notices) {
+      if (activeAt !== null && activeAt >= (times.get(chatId) ?? 0))
+        times.set(chatId, activeAt);
+    }
+    return times;
+  }, [activity, notices]);
+}
+
 export function useTaskChatNotices(
   epicId: string | null,
 ): readonly TaskChatNotice[] {

@@ -1,3 +1,4 @@
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 /**
  * The park-then-show cache-reuse defect.
  *
@@ -217,6 +218,7 @@ function createFixture(): Fixture {
 let fixture: Fixture;
 
 beforeEach(() => {
+  recordWholeChatListFixture(HOST_ID, null, 17);
   useAuthStore.setState({
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },
   });

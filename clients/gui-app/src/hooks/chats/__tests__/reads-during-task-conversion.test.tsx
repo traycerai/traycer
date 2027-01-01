@@ -1,3 +1,4 @@
+import { recordWholeChatListFixture } from "@/lib/bots-in-tasks/test-support/negotiated-methods";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -195,6 +196,7 @@ function createFixture(): Fixture {
 let fixture: Fixture;
 
 beforeEach(() => {
+  recordWholeChatListFixture(HOST_ID, null, 17);
   vi.useFakeTimers();
   useAuthStore.setState({
     contextMetadata: { userId: VIEWER_ID, username: VIEWER_ID },

@@ -52,7 +52,7 @@ import {
   type PipTarget,
 } from "@/lib/browser-view/pip/pip-store";
 import { cn } from "@/lib/utils";
-import { useEpicChatRecords } from "@/lib/epic-selectors";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { makeBrowserSessionTileRef } from "@/stores/epics/canvas/tile-schema/browser-tile";
@@ -564,7 +564,6 @@ function usePipTargetMeta(
   readonly hostLabel: string | null;
   readonly available: boolean;
 } {
-  const chats = useEpicChatRecords();
   const canvasHostId = useCanvasHostId();
   const hostEntry = useHostDirectoryEntry(target?.hostId ?? "");
   const session =
@@ -573,8 +572,7 @@ function usePipTargetMeta(
       : findPipSession(items, target.hostId, target.sessionId);
   const tab = session?.tabs.find((item) => item.tabId === target?.tabId);
   const driverChatId = tab?.drivenBy.at(-1)?.chatId ?? null;
-  const agentName =
-    chats.find((chat) => chat.id === driverChatId)?.title ?? null;
+  const agentName = useNamedChat(driverChatId, false)?.title ?? null;
   const hostLabel = resolvePipHostLabel(
     target,
     canvasHostId,

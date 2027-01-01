@@ -20,6 +20,7 @@ import {
   type RecipientsState,
 } from "@/components/task-bots/recipients";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
 import { useStableValue } from "@/hooks/ui/use-stable-value";
@@ -107,6 +108,7 @@ export function useAnnotationRoute(input: {
     input.tileInstanceId,
     input.driverChatId,
   );
+  useNamedChat(lastDriverChatId, true);
   const route = useMemo((): AnnotationRoute => {
     const recipients = taskRecipients(
       task,

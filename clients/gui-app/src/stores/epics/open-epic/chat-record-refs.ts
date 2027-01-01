@@ -1,4 +1,8 @@
-import type { ChatRecordWatermark } from "@traycer/protocol/host/epic/chat-records";
+import type {
+  ChatRecordSummaryV116,
+  ChatRecordWatermark,
+} from "@traycer/protocol/host/epic/chat-records";
+import type { CloudChatSummaryV14 } from "@traycer/protocol/host/epic/cloud-chat-kind";
 import type { GuiHarnessId } from "@traycer/protocol/persistence/epic/schemas";
 import { knownHarnessId } from "@/lib/chat/sender-display";
 import type { ChatRowIdentity } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
@@ -49,6 +53,10 @@ export interface ChatRecordRef {
   readonly deltaSeq: number | null;
   /** When a stream frame or accepted read last stated eviction for this copy. */
   readonly evictionSeq?: number | null;
+  /** A routeable pool answer read by ID alongside the snapshot. */
+  readonly poolRow?: CloudChatSummaryV14;
+  /** The membership fact stated by a readable stream frame. */
+  readonly frameChatKind?: ChatRecordSummaryV116["chatKind"] | null;
 }
 
 export interface ChatRecordRefRemoval {
@@ -79,6 +87,8 @@ export interface ChatRecordRefRow {
   readonly pendingMove: boolean;
   readonly runSettingsSummary: string | null;
   readonly evictionObservedAt?: number | undefined;
+  readonly poolRow?: CloudChatSummaryV14;
+  readonly frameChatKind?: ChatRecordSummaryV116["chatKind"] | null;
 }
 
 export interface ChatRecordRefRemovalInput {
@@ -115,6 +125,10 @@ function refOf(
         : knownHarnessId(row.runSettingsSummary),
     runSettingsSummary: row.runSettingsSummary,
     ...sequences,
+    ...(row.poolRow === undefined ? {} : { poolRow: row.poolRow }),
+    ...(row.frameChatKind === undefined
+      ? {}
+      : { frameChatKind: row.frameChatKind }),
   };
 }
 

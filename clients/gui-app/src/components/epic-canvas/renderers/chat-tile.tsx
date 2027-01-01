@@ -553,7 +553,6 @@ import {
   CourierTeamChatContext,
   CourierTeammateChatContext,
 } from "@/components/courier/courier-thread-context";
-import { useReopenContinuedChatTab } from "@/hooks/chats/use-continued-chat";
 import { useChatOwnerAdmits } from "@/hooks/chats/use-chat-owner-admits";
 import {
   useBackgroundTranscript,
@@ -1160,12 +1159,6 @@ function copyOwnerKnown(owner: TileChatOwner): boolean {
  * Keyed by the chat and occurrence so a different tile starts its own wait.
  */
 export function ChatTile(props: ChatTileProps) {
-  useReopenContinuedChatTab({
-    chatId: props.node.id,
-    viewTabId: props.viewTabId,
-    paneId: props.tileId,
-    instanceId: props.node.instanceId,
-  });
   return (
     <ChatTileForChat
       key={JSON.stringify([props.node.id, props.node.instanceId])}

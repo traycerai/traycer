@@ -14,9 +14,8 @@ import { courierPersonName } from "@/components/courier/courier-reply-quote";
 import type { CourierThreadMarks } from "@/components/courier/courier-thread-marks";
 import { PersonAvatar } from "@/components/identity/person-avatar";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
-import { chatRow } from "@/components/task-bots/chat-rows";
 import { usePersonIdentityResolver } from "@/hooks/identity/use-person-identity";
-import { useEpicStore } from "@/hooks/use-epic-store";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { cn } from "@/lib/utils";
 import type { ChatMessage } from "@/stores/composer/chat-store";
 
@@ -212,12 +211,8 @@ function CourierChatNameLine(props: {
 }
 
 function CourierChatName(props: { readonly chatId: string }): ReactNode {
-  const chat = useEpicStore((state) => chatRow(state.chats.byId, props.chatId));
-  const parent = useEpicStore((state) =>
-    chat?.threadOf === undefined || chat.threadOf.length === 0
-      ? null
-      : chatRow(state.chats.byId, chat.threadOf),
-  );
+  const chat = useNamedChat(props.chatId, true);
+  const parent = useNamedChat(chat?.threadOf ?? null, false);
   const kind = useChatTitleKind(props.chatId);
   const name = courierPeerName(
     props.chatId,
@@ -284,11 +279,7 @@ export function CourierBotColumn(props: {
 function CourierBotFace(): ReactNode {
   const scope = useCourierChatScope();
   const botChatId = scope?.botChatId ?? null;
-  const appearance = useEpicStore((state) =>
-    botChatId === null
-      ? null
-      : (chatRow(state.chats.byId, botChatId)?.appearance ?? null),
-  );
+  const appearance = useNamedChat(botChatId, false)?.appearance ?? null;
   if (scope === null || botChatId === null) return null;
   return (
     <>

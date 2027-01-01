@@ -11,6 +11,7 @@ import { useCourierQuoteColor } from "@/components/courier/use-courier-quote-col
 import { TaskChatMark } from "@/components/task-bots/task-chat-mark-icon";
 import { Button } from "@/components/ui/button";
 import { useMentionNamesInText } from "@/hooks/composer/use-mention-names-in-text";
+import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useMaybeEpicStore } from "@/hooks/use-epic-store";
 import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
@@ -126,6 +127,7 @@ export function CourierReplyCard(props: {
 export function CourierReplyAuthorMark(props: {
   readonly chatId: string;
 }): ReactNode {
+  useNamedChat(props.chatId, true);
   const botChatId = useMaybeEpicStore((s) => {
     if (!Object.hasOwn(s.chats.byId, props.chatId)) return null;
     const chat = s.chats.byId[props.chatId];
