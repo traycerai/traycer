@@ -377,7 +377,7 @@ beforeEach(() => {
   setSystemTabModalApi(systemTabModalApiFixture(() => undefined));
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
 });
 
@@ -392,7 +392,7 @@ afterEach(() => {
   setSystemTabModalApi(null);
   useSandboxFailedRowRetryStore.setState({
     byAccountAndRow: {},
-    fallbackAttempts: {},
+    knownAttempts: {},
   });
   clearSandboxFailedRowRetryStorage();
 });
@@ -441,6 +441,7 @@ describe("<SandboxRowActions />", () => {
     pod: null,
     configuration: { kind: "personal" },
     credits: { kind: "personal" },
+    payerLost: false,
     unreachable: false,
     frozenOffersAddCredits: false,
     settingsFailed: false,
@@ -780,6 +781,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -859,6 +861,7 @@ describe("<SandboxRowActions />", () => {
           configuration={{ kind: "personal" }}
           credits={{ kind: "personal" }}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -907,6 +910,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -949,6 +953,7 @@ describe("<SandboxRowActions />", () => {
           configuration={{ kind: "personal" }}
           credits={{ kind: "personal" }}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -978,6 +983,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1026,6 +1032,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1059,6 +1066,7 @@ describe("<SandboxRowActions />", () => {
           configuration={{ kind: "personal" }}
           credits={{ kind: "personal" }}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -1110,6 +1118,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1271,6 +1280,7 @@ describe("<SandboxRowActions />", () => {
           configuration={configuration}
           credits={configuration}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={false}
@@ -1746,6 +1756,7 @@ describe("<SandboxRowActions />", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -1790,6 +1801,7 @@ describe("<SandboxRowActions /> a sandbox whose settings did not apply", () => {
         configuration={{ kind: "personal" }}
         credits={{ kind: "personal" }}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={settingsFailed}
@@ -1994,6 +2006,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
         configuration={TEAM}
         credits={TEAM}
         unreachable={false}
+        payerLost={false}
         frozenOffersAddCredits={false}
         now={Date.now()}
         settingsFailed={false}
@@ -2033,6 +2046,7 @@ describe("<SandboxRowActions /> a team pod's row", () => {
           configuration={TEAM}
           credits={TEAM}
           unreachable={false}
+          payerLost={false}
           frozenOffersAddCredits={false}
           now={Date.now()}
           settingsFailed={settingsFailed}

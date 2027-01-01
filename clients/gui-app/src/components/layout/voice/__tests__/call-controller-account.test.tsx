@@ -1,5 +1,7 @@
 import {
+  callbacksOf,
   CALL,
+  SETTINGS,
   chat,
   dial,
   dialLive,
@@ -16,7 +18,17 @@ import {
   tearDownCall,
   world,
 } from "./call-controller-harness";
-import { act } from "@testing-library/react";
+import { create } from "zustand";
+import { QueryClientProvider } from "@tanstack/react-query";
+import {
+  installPayers,
+  atlas,
+  birch,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import { useComposerHarnessMemoryStore } from "@/stores/composer/composer-harness-memory-store";
+import { act, renderHook } from "@testing-library/react";
+import { useShownPayer } from "@/hooks/traycer-accounts/use-shown-payer";
+import { __getChatSessionRegistryForTests } from "@/lib/registries/chat-session-registry";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { VoiceSessionMintFetchResult } from "@traycer-clients/shared/host-client/voice-sessions";
 import { createAuthenticatedUserFixture } from "@traycer-clients/shared/test-fixtures/authenticated-user";
@@ -24,6 +36,25 @@ import type { ExternalSession } from "@/lib/auth/auth-service";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
+
+const useRoster = create(() => ({ ready: false }));
+vi.mock(
+  "@/hooks/providers/use-providers-list-query",
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import("@/hooks/providers/use-providers-list-query")
+    >()),
+    useProvidersListForClient: (
+      _client: unknown,
+      { enabled }: { enabled: boolean },
+    ) => ({
+      data:
+        useRoster().ready && enabled
+          ? { providers: [], traycerProfileScope: "personal-and-seats" }
+          : undefined,
+    }),
+  }),
+);
 
 function call() {
   return useVoiceSessionStore.getState();
@@ -71,6 +102,123 @@ function holdMint(): () => Promise<void> {
 
 beforeEach(setUpCall);
 afterEach(tearDownCall);
+
+describe("words on the chat's paying account", () => {
+  beforeEach(() => {
+    installPayers(CALL.hostId, birch);
+    useComposerHarnessMemoryStore
+      .getState()
+      .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+  });
+  afterEach(() => {
+    useRoster.setState({ ready: false });
+  });
+  it("holds words for the list and then sends on the remembered team", async () => {
+    const server = chat(CALL.chatId);
+    server.settings = { ...SETTINGS, harnessId: "traycer", profileId: null };
+    await dialLive(CALL);
+    await say("wait for Atlas");
+    expect(sentMessages(server)).toEqual([]);
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
+    act(() => useRoster.setState({ ready: true }));
+    await settle();
+    expect(sentTexts(server)).toEqual(["wait for Atlas"]);
+    expect(sentMessages(server)).toMatchObject([
+      { settings: { profileId: "traycer:team:team-a" }, accountContext: atlas },
+    ]);
+  });
+  it.each([
+    "only the call open",
+    "a background view still waiting for accounts",
+  ])("continues held speech on the new default with %s", async (view) => {
+    const server = chat(CALL.chatId);
+    server.settings = { ...SETTINGS, harnessId: "traycer", profileId: null };
+    server.spokenSendSupported = true;
+    useRoster.setState({ ready: true });
+    await dialLive(CALL);
+    act(() =>
+      callbacksOf(server).onConnectionStatus(
+        "reconnecting",
+        null,
+        null,
+        "held",
+      ),
+    );
+    await say("deploy it");
+    // Ending the call saves its last words. The next call is the only view with an answer.
+    await endCall();
+    expect(sentMessages(server)).toEqual([]);
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([
+      {
+        spoken: true,
+        settings: { profileId: "traycer:team:team-a" },
+        accountContext: atlas,
+      },
+    ]);
+    if (view !== "only the call open") {
+      const handle = __getChatSessionRegistryForTests().peek(
+        CALL.epicId,
+        CALL.chatId,
+        CALL.hostId,
+      );
+      if (!handle) throw new Error("missing held conversation");
+      renderHook(
+        () =>
+          useShownPayer({
+            handle,
+            hostId: CALL.hostId,
+            client: null,
+            resting: undefined,
+            active: false,
+          }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={world().queryClient}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
+    }
+    await dialLive(CALL);
+    act(() =>
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", "traycer:team:team-b"),
+    );
+    act(() =>
+      callbacksOf(server).onConnectionStatus("open", null, null, "continued"),
+    );
+    expect(sentTexts(server)).toEqual(["deploy it"]);
+    expect(sentMessages(server)).toMatchObject([
+      { settings: { profileId: "traycer:team:team-b" }, accountContext: birch },
+    ]);
+  });
+  it("keeps words on an unavailable chat account as Not sent", async () => {
+    const server = chat(CALL.chatId);
+    server.settings = {
+      ...SETTINGS,
+      harnessId: "traycer",
+      profileId: "traycer:team:missing",
+    };
+    useRoster.setState({ ready: true });
+    await dialLive(CALL);
+    await say("keep this here");
+    expect(sentMessages(server)).toEqual([]);
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([
+      {
+        chatId: CALL.chatId,
+        spoken: true,
+        settings: { profileId: "traycer:team:missing" },
+        content: { content: [{ content: [{ text: "keep this here" }] }] },
+      },
+    ]);
+  });
+});
 
 describe("whose call it is", () => {
   it("ends as account when another account signs in, sending none of its words and ending nothing under that account", async () => {

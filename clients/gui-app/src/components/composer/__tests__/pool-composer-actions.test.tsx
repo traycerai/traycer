@@ -57,6 +57,12 @@ import {
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
 import { useSelectionAuthorityStore } from "@/stores/host/selection-authority-store";
+import {
+  chooseAcme,
+  ACME_ACCOUNT,
+  memberWithoutPersonalCredits,
+} from "@/hooks/sandboxes/__tests__/sandbox-payer-fixture";
+import { useAccountContextStore } from "@/stores/auth/account-context-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { sandboxQueryKeys } from "@/lib/query-keys";
 import { bindAccountPreferences } from "@/lib/persist/preference-storage";
@@ -99,6 +105,7 @@ const harness = vi.hoisted(() => {
     createInput: null as SandboxCreateRequest | null,
     user: null as AuthenticatedUser | null,
     catalogue: null as SandboxCatalogue | null,
+    loading: false,
     scope: vi.fn<(epicId: string | null) => TaskSandboxScope>(),
     refetchCatalogue: vi.fn<() => Promise<{ data: SandboxCatalogue }>>(),
     entry: null as HostDirectoryEntry | null,
@@ -219,7 +226,7 @@ vi.mock("@/hooks/auth/use-auth-user-query", () => ({
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
   useSandboxCatalogue: () => ({
     data: harness.catalogue ?? undefined,
-    isError: harness.catalogue === null,
+    isError: harness.catalogue === null && !harness.loading,
     refetch: harness.refetchCatalogue,
   }),
 }));
@@ -361,6 +368,7 @@ function renderActionsWithOrigin(
         <PoolComposerActions
           epicId={epicId}
           surfaceKey={epicId === null ? "landing-test" : `task:${epicId}`}
+          chatAccount={null}
           place={harness.place}
           watchPlacement={null}
           originatingChatHostId={options.originatingChatHostId}
@@ -433,6 +441,7 @@ beforeEach(() => {
   harness.closeTransport.mockClear();
   harness.place.mockReset();
   harness.refetchCatalogue.mockReset();
+  harness.loading = false;
   harness.user = testUser();
   harness.catalogue = readinessCatalogue({
     warm: 0,
@@ -522,6 +531,13 @@ afterEach(() => {
 });
 
 function acceptCreate(wakeBudgetMs: number | undefined): void {
+  acceptPaidCreate(wakeBudgetMs, undefined);
+}
+
+function acceptPaidCreate(
+  wakeBudgetMs: number | undefined,
+  payerTeamId: string | undefined,
+): void {
   harness.createSandbox.mockImplementationOnce((input) => {
     harness.events.push("create");
     harness.createInput = input;
@@ -534,6 +550,7 @@ function acceptCreate(wakeBudgetMs: number | undefined): void {
           id: SANDBOX_ID,
           hostId: NEW_HOST_ID,
           state: "creating",
+          ...(payerTeamId === undefined ? {} : { payerTeamId }),
           ...(wakeBudgetMs === undefined ? {} : { wakeBudgetMs }),
         }),
       },
@@ -655,14 +672,63 @@ function pressTeamWithFakeTimers(): void {
 }
 
 describe("PoolComposerActions", () => {
+  it.each([true, false])(
+    "names who pays on each enabled split menu row, loading: %s",
+    async (loading) => {
+      chooseAcme();
+      harness.catalogue = null;
+      harness.loading = loading;
+      renderActions("epic");
+      fireEvent.pointerDown(
+        screen.getByRole("button", { name: "Host: none selected" }),
+        { button: 0 },
+      );
+      const rows = await screen.findAllByRole("menuitem");
+      expect(rows).toHaveLength(2);
+      for (const item of rows) {
+        expect(item.getAttribute("aria-disabled") === "true").toBe(loading);
+        if (loading) {
+          expect(item.textContent).toContain("Loading sizes and regions…");
+          expect(item.textContent).not.toMatch(/paid by|uses .*credits/i);
+        } else
+          expect(item.textContent).toContain(
+            "Sizes and regions couldn't be loaded. " +
+              (item.textContent.includes("Personal")
+                ? "Paid by Acme."
+                : "Uses acme's credits."),
+          );
+      }
+    },
+  );
+
+  it("sends an immediate personal sandbox create to Acme even with no personal credits", async () => {
+    chooseAcme();
+    harness.user = memberWithoutPersonalCredits();
+    renderActions(null);
+    expect(
+      screen.getByText("Paid by Acme").closest('[aria-hidden="true"],.sr-only'),
+    ).toBeNull();
+    await pressStart();
+    expect(harness.createInput).toMatchObject({
+      environmentId: null,
+      accountContext: ACME_ACCOUNT,
+    });
+  });
+
   it("creates Personal from the real split-button control without attaching a task", async () => {
     renderActions("epic-personal");
 
+    expect(
+      screen
+        .getByText("Uses your credits")
+        .closest('[aria-hidden="true"],.sr-only'),
+    ).toBeNull();
     await pressStart();
 
     expect(harness.events).toEqual(["create"]);
     expect(harness.createInput).toMatchObject({
       environmentId: null,
+      accountContext: { type: "PERSONAL" },
       os: "linux",
       cpus: 2,
       memoryMb: 4096,
@@ -976,33 +1042,56 @@ describe("PoolComposerActions", () => {
     reopened.unmount();
   });
 
-  it("keeps an accepted Personal start pending across reopen until its listed sandbox serves", async () => {
-    vi.useFakeTimers();
-    acceptCreate(undefined);
-    const first = renderActions("epic-new-chat");
+  it.each([
+    [
+      ACME_ACCOUNT,
+      undefined,
+      "Acme couldn't be confirmed as the payer. This sandbox uses your credits.",
+    ],
+    [
+      { type: "PERSONAL" },
+      ACME_ACCOUNT.teamId,
+      "Your account couldn't be confirmed as the payer. This sandbox uses Acme's credits.",
+    ],
+    [{ type: "PERSONAL" }, undefined, null],
+  ] as const)(
+    "keeps one pending start across reopen for %j answered with %s",
+    async (accountContext, answered, warning) => {
+      vi.useFakeTimers();
+      chooseAcme();
+      useAccountContextStore.setState({ accountContext });
+      acceptPaidCreate(undefined, answered);
+      const first = renderActions("epic-new-chat");
 
-    await pressStart();
-    await advanceClock(0);
-    expect(harness.directoryListeners.size).toBe(1);
-    first.unmount();
+      await pressStart();
+      await advanceClock(0);
+      expect(harness.directoryListeners.size).toBe(1);
+      first.unmount();
 
-    const reopened = renderActions("epic-new-chat");
-    const start = screen.getByRole("button", { name: "Start a sandbox" });
-    expect(start.matches(":disabled")).toBe(true);
-    fireEvent.click(start);
-    expect(harness.createSandbox).toHaveBeenCalledTimes(1);
+      const reopened = renderActions("epic-new-chat");
+      const start = screen.getByRole("button", { name: "Start a sandbox" });
+      expect(start.matches(":disabled")).toBe(true);
+      fireEvent.click(start);
+      expect(harness.createSandbox).toHaveBeenCalledTimes(1);
 
-    await changeFixture(() =>
-      publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
-    );
-    await advanceClock(0);
-    expect(harness.openTransport).toHaveBeenCalledTimes(1);
-    act(personalSandboxReady);
-    await advanceClock(0);
-    expect(start.matches(":disabled")).toBe(false);
-    expect(harness.toastError).not.toHaveBeenCalled();
-    reopened.unmount();
-  });
+      await changeFixture(() =>
+        publishSandbox(sandboxHostEntry(NEW_HOST_ID, null)),
+      );
+      await advanceClock(0);
+      expect(harness.openTransport).toHaveBeenCalledTimes(1);
+      act(personalSandboxReady);
+      await advanceClock(0);
+      expect(start.matches(":disabled")).toBe(false);
+      expect(harness.createInput?.accountContext).toEqual(accountContext);
+      if (warning === null) expect(harness.toastWarning).not.toHaveBeenCalled();
+      else
+        expect(harness.toastWarning).toHaveBeenCalledExactlyOnceWith(warning, {
+          id: `sandbox-payer-unconfirmed:${SANDBOX_ID}`,
+        });
+      expect(harness.toastError).not.toHaveBeenCalled();
+      reopened.unmount();
+    },
+  );
 
   it("lets a different task start independently while another task's create is pending", async () => {
     const create = Promise.withResolvers<SandboxCreateFetchResult>();
@@ -1085,6 +1174,7 @@ describe("PoolComposerActions", () => {
   );
 
   it("quotes the saved team shape and sends the same shape on the low-credit row", async () => {
+    chooseAcme();
     harness.defaults.mockImplementation((key) =>
       key === "team-1"
         ? {
@@ -1120,6 +1210,7 @@ describe("PoolComposerActions", () => {
         destroyAfterRestingMinutes: 0,
       }),
     );
+    expect(harness.createInput).not.toHaveProperty("accountContext");
   });
 
   it.each([
@@ -1267,6 +1358,7 @@ describe("PoolComposerActions", () => {
               <PoolComposerActions
                 epicId={epicId}
                 surfaceKey={surfaceKey}
+                chatAccount={null}
                 place={harness.place}
                 watchPlacement={null}
                 releaseNamedHostOnConnect={null}
@@ -1421,6 +1513,8 @@ describe("PoolComposerActions", () => {
         NEW_HOST_ID,
       ),
     );
+    expect(harness.createInput?.accountContext).toBeUndefined();
+    expect(harness.toastWarning).not.toHaveBeenCalled();
     expect(harness.place).not.toHaveBeenCalled();
 
     await changeFixture(() => teamSandboxReady(true));

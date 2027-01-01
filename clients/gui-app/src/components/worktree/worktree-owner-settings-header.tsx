@@ -18,6 +18,7 @@ import {
   useGuiHarnessModelsWarmup,
 } from "@/hooks/harnesses/use-gui-harness-catalog";
 import { useProvidersListForClient } from "@/hooks/providers/use-providers-list-query";
+import { useTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { useChatById } from "@/lib/epic-selectors";
 
 interface SettingsSegment {
@@ -106,14 +107,23 @@ export function WorktreeOwnerSettingsHeader(props: {
     enabled: false,
     subscribed: true,
   });
+  const accounts = useTraycerAccounts({
+    hostId: props.hostId,
+    list: providersList.data,
+    staged: undefined,
+    resting: undefined,
+  });
   if (chatSettings === null) return null;
   const view = deriveOwnerSettingsHeader({
     settings: chatSettings,
     harnesses: catalog.harnesses,
-    profiles: harnessProfiles(
-      providersList.data?.providers ?? null,
-      subjectHarnessId,
-    ),
+    profiles:
+      subjectHarnessId === "traycer" && accounts.kind === "listed"
+        ? accounts.rows
+        : harnessProfiles(
+            providersList.data?.providers ?? null,
+            subjectHarnessId,
+          ),
   });
   return (
     <OwnerSettingsHeaderRows view={view} updatedAt={chat?.updatedAt ?? null} />

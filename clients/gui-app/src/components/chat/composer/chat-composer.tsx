@@ -246,9 +246,10 @@ import {
   type ProviderReauthReason,
 } from "./use-provider-reauth-gate";
 import {
-  useComposerPackGate,
+  useAgentPackGate,
   type ComposerPackGate,
 } from "@/components/home/hooks/use-composer-pack-gate";
+import { traycerAccountHint } from "@/lib/traycer-accounts/traycer-account-hint";
 import { NewBotNotice } from "@/components/epic-canvas/sidebar/new-bot-pack-failure";
 import { useProfileRateLimitSwitchPrompt } from "./use-profile-rate-limit-switch-prompt";
 import { useRefreshProvidersListOnTurn } from "@/hooks/providers/use-refresh-providers-list-on-turn";
@@ -688,7 +689,7 @@ type ChatComposerToolbarInput = Pick<
   readonly hostClient: HostClient<HostRpcRegistry> | null;
   readonly hostId: string | null;
   readonly focused: boolean;
-  readonly resting: boolean;
+  readonly restingSandbox: ChatBoxSandbox | null;
   readonly awaitsAccess: boolean;
   readonly previewSettings: boolean;
 };
@@ -787,7 +788,8 @@ function useChatComposerToolbar(input: ChatComposerToolbarInput): {
       ultracodeCarried:
         input.ultracodeProtocolSupported && settingsWriteSupported,
       stagedSurfaceKey: null,
-      sendsToRestingSandbox: input.resting,
+      sendsToRestingSandbox: input.restingSandbox !== null,
+      restingConfiguration: input.restingSandbox?.configuration,
       defaultsSignedOutAccount: input.defaultsSignedOutAccount,
     },
   );
@@ -1229,7 +1231,7 @@ function ChatComposerImpl(
     hostClient,
     hostId: tabHostId,
     focused,
-    resting,
+    restingSandbox,
     awaitsAccess,
   });
   const { deferPrestart, handleUserInput } = useChatComposerPrestart({
@@ -1263,7 +1265,8 @@ function ChatComposerImpl(
     restingSandbox,
     onCancelMessage: cancelMessage,
   });
-  const packGate = useComposerPackGate(
+  const accountHint = useStore(toolbarStore, traycerAccountHint);
+  const packGate = useAgentPackGate(
     toolbarStore,
     { hostId: tabHostId, client: runHostClient },
     harnessId,
@@ -1294,6 +1297,7 @@ function ChatComposerImpl(
       profileMissing: reauthGate.reason === "profile_missing",
       packPreparingHint: agentRunGate.hint,
       packBlocked: agentRunGate.blocked,
+      accountHint,
       profileDisabled: profileEligibility.disabled,
       defaultAccountReady,
       sendDisabled,
@@ -2340,6 +2344,7 @@ function resolveSendBlock(args: {
   readonly profileMissing: boolean;
   readonly packPreparingHint: string | null;
   readonly packBlocked: boolean;
+  readonly accountHint: string | null;
   readonly profileDisabled: boolean;
   readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
@@ -2356,7 +2361,8 @@ function resolveSendBlock(args: {
     args.sendDisabled === true ||
     args.profileDisabled ||
     args.profileMissing ||
-    args.packBlocked;
+    args.packBlocked ||
+    args.accountHint !== null;
   return {
     sendBlocked,
     sendBlockedHint: resolveSendBlockedHint(args),
@@ -2375,6 +2381,7 @@ function resolveSendBlockedHint(args: {
   readonly profileMissing: boolean;
   readonly profileDisabled: boolean;
   readonly packPreparingHint: string | null;
+  readonly accountHint: string | null;
   readonly defaultAccountReady: boolean;
   readonly sendDisabled: boolean | undefined;
   readonly sendDisabledHint: string | null | undefined;
@@ -2387,7 +2394,10 @@ function resolveSendBlockedHint(args: {
   if (args.profileMissing) return MISSING_PROFILE_MESSAGE;
   if (args.packPreparingHint !== null) return args.packPreparingHint;
   if (args.sendDisabled === true) return args.sendDisabledHint ?? null;
-  return args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT;
+  return (
+    args.accountHint ??
+    (args.defaultAccountReady ? null : ACCOUNTS_LOADING_HINT)
+  );
 }
 
 /**

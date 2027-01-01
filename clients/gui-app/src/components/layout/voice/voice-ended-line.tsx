@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { X } from "lucide-react";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
-import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import { useCallBillingUrl } from "@/hooks/auth/use-platform-billing-url";
 import { useVoiceMicrophoneSettingsMutation } from "@/hooks/voice/use-voice-session-mutations";
 import { useOpenLink } from "@/lib/links/open-link";
 import {
@@ -53,7 +53,7 @@ export function VoiceOutcomeLine(): ReactNode {
 }
 
 function GetCreditsButton(): ReactNode {
-  const billingUrl = usePlatformBillingUrl();
+  const billingUrl = useCallBillingUrl();
   const openLink = useOpenLink();
   return (
     <Button

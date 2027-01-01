@@ -715,6 +715,7 @@ const driver: SendDriver = {
           restartConfirmed: false,
         },
         { type: "user", userId: OWNER_ID },
+        HOST_ID,
         () => true,
       ),
     ];

@@ -1185,7 +1185,8 @@ is not usual: **Adding**, **Removing**, **Waiting** or **Build failed**.
 Above the list, a strip answers what is awake and what it costs (an empty
 Personal list that cost nothing today has none): **Awake now**; **Costing**, the
 awake rows' price ranges added up, over **{cost} today** and, on a team, **Team
-usage and credits**; and **Awake with nothing running**, whose **Review**
+usage and credits** (neither figure on Personal counts a sandbox a team pays
+for); and **Awake with nothing running**, whose **Review**
 filters the list to those rows. **Costing** reads **from {sum}** when an awake
 row has no known price, and **—** over **Billed by the hour while awake** when
 none has one. Awake means one thing on the page (`sandboxRowAwake`): awake,
@@ -1291,7 +1292,9 @@ on a resting row inside its warning lead. After a failed setup, **Retry
 applying** (or **Repair setup** on an older host) leads. Where available,
 **Suspend** comes just before **Stop**, followed by **Choose another host**.
 A frozen row leads with **Add credits** for whoever can add them and
-**Resume** for everyone else. A row waiting for a machine offers only
+**Resume** for everyone else. A resting sandbox whose team no longer pays, since
+the person left it, says so and leads with **Change who pays…** in place of
+what would start it. A row waiting for a machine offers only
 **Cancel**. While an action is in flight the row names it and **⋯** opens
 nothing. One that failed reads **Couldn't {verb}**, and **Retry {verb}** leads
 the menu, while the sandbox rests in the state it was pressed from, or was
@@ -1307,7 +1310,8 @@ from a row's menu returns focus to that row's **⋯** when it closes without the
 row leaving, one opened by the fix in its fold-out returns it to the row, and
 the one from **More in Hosts** returns it to that link. A state with nothing to
 offer has no **⋯**. Keep states who pays while it is awake (you, or the team)
-once.
+once, and for a sandbox of the person's own that a team pays for, the team and
+that it pays for running time and storage.
 
 A team pod's row reads **{name} (Pod {n})**, numbered from the environment's pod
 list; when that label is another row's too, or the pod list does not name the
@@ -3872,17 +3876,33 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   - **Traycer subscription + credits.** The Traycer provider detail leads with a
     `TraycerSubscriptionSection` card (always visible, not gated by the
     enable/disable toggle since it is account- not binary-level) showing the
-    signed-in user's **Credit breakdown**: a consumed/total bar per bucket -
-    **Plan**, **Bonus**, **Bundle** - matching the VS Code
-    extension's wording (`getCreditBreakdown`; "Bundle" is what older copy called
-    pay-as-you-go). There is no tier badge and no Trial badge (feedback: "badge
-    is not needed, just show plan, bonus and credits"); the tier chip lives on
-    the header popover's account cards instead. Each bar is shown only when that
-    bucket's total > 0; amounts
+    signed-in user's **credit left** (`CreditLeftView`, also on Account ▸
+    Credits): one total and up to three lines that add up to it - **Only for
+    model use**, **Only for sandboxes**, **For anything** - each with what it is
+    made of and when that ends or starts again. A line with nothing left is not
+    shown. On a team account it is the reader's own share, **With your seat**
+    and **Your budget**, over the same lines for **The team's shared credit**,
+    which every member sees. authn computes the amounts (`creditLeft` and
+    `teamCreditLeft` on the user record) and
+    `@traycer/protocol/auth/credit-left` holds the words, shared with the web
+    dashboard. The header popover's account cards show the small version
+    (`CreditLeftSummary`): one number, highlighted when it runs low as a whole,
+    and a line under it only when one kind of use is low or trial credit is
+    about to end. While one of these is on screen the record is read again just
+    after a part of it ends or starts again (`useRefreshCreditsAtChange`).
+    Account ▸ Credits also reads it again with the offers, and shows
+    "Updating…" for the total until a claimed offer is counted in it, about 10
+    seconds at most (`useCreditsWithOffers`). When the record carries neither
+    field, the two cards show a consumed/total bar per bucket instead -
+    **Plan**, **Bonus**, **Bundle**, each only when that bucket's total > 0 -
+    and Account ▸ Credits shows the same bars for a team, and for the personal
+    account what is left outside offers. There is no
+    tier badge and no Trial badge (feedback: "badge is not needed"); the tier
+    chip lives on the header popover's account cards instead. Amounts
     are `$`-denominated. Credit-based vs rate-limit-based is decided by
     `usesCreditView`: a credit-based status (`isCreditBasedPricing` - FREE and
     the V3 plans), or any plan whose
-    server payload carries `totalPlanCredits > 0`, shows the credit breakdown. No
+    server payload carries `totalPlanCredits > 0`, shows the credit left. No
     client clock is involved, so legacy plans switch when the server grants them
     plan credits. **Legacy / v2 (usage-limit) plans without plan credits** instead render a **Usage limit** section with the
     recharge rate ("New artifact every N minutes", from `rechargeRateSeconds`)
@@ -3907,15 +3927,17 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       nothing to buy. The heading is **Usage**, the "Manage subscription" link
       is gone (Refresh stays, labelled "Refresh usage"), and the card's own
       state lines say "usage" rather than "subscription". The account picker,
-      the Plan/Bonus/Bundle bars and the legacy rate-limit view are all
-      unchanged except for denomination: `creditMeterDetail`
-      (`traycer-subscription-views.tsx`) drops the `$` there and states the
-      same reading as `C / T credits` (no spelled-out percent - the bar
+      the credit left, the Plan/Bonus/Bundle bars and the legacy rate-limit
+      view are all unchanged except for denomination: `formatCreditAmount`
+      names the unit there instead of the `$`, an offer whose name or
+      description names a price goes without it (`offerWords`), and
+      `creditMeterDetail`
+      (`traycer-subscription-views.tsx`) states a bar's reading as
+      `C / T credits` (no spelled-out percent - the bar
       directly below is already the ratio). Artifact rows are untouched -
       they were never money. The branch is the BUILD flag, never the viewport
       hook: a narrow desktop window is still a desktop and keeps its billing.
-      The shared body is what the header popover's Traycer tab renders too, so
-      the phone's popover gets the currency-free amounts for free; that
+      The header popover's Traycer tab follows the same rule; that
       popover's own plan-tier chip is hidden on the same flag
       (`rate-limit-popover.tsx`).
   - **Traycer OpenCode binary selection.** Traycer's built-in harness runs
@@ -6126,8 +6148,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   (Computer, Sandbox, or Team machine, or Host when the kind is unknown) is a
   tag on the name row. The fact line is the sandbox state word, or the health
   label when there is no sandbox or that word yields to health; **Out of
-  credits** when the sandbox is frozen; platform · architecture · version
-  when any of those is known; the work fact (a named breakdown with the
+  credits** when the sandbox is frozen, or **The team no longer pays** when it
+  is frozen because the person left the team that paid; platform ·
+  architecture · version when any of those is known; the work fact (a named breakdown with the
   trailing "working" dropped, otherwise Idle or Busy); a health detail when
   the host is not live, or when it needs an update; this computer's lifecycle
   line; and the cost. A team sandbox's header cost is the rate only. A
@@ -6147,7 +6170,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   CLI-floor remedies stay on Overview.
 
   Exceptions sit under the tab bar, on every tab: offline, update required, settings failure,
-  out of credits with whose credits ran out and the removal date, withdrawal and update progress.
+  out of credits with whose credits ran out (for a sandbox of the person's own
+  that a team pays for, only which team pays) and the removal date, withdrawal and update progress.
   The Environment row is a sentence plus a Move button, not a select. On a
   computer it is `HostEnvironmentSection`: **Move to Personal…** while the
   host is local, **Move to…** while it is on Personal. Both call
@@ -6157,7 +6181,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   which still offers **Move to…**. A sandbox draws the row with no Move
   button. There is no Remote access row and no Name row; the host header
   keeps the name.
-  Out of credits sits beside a frozen sandbox's lifecycle state. The separate
+  Out of credits, or The team no longer pays, sits beside a frozen sandbox's lifecycle state. The separate
   Runs line is gone.
 
   The six host tools are Overview, Updates, Ports, Simulators, Data and
@@ -6248,7 +6272,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
   long.", or the Secrets page's "Sandboxes only: …". An older host keeps the
   line, and so does a computer that holds no secrets and names none it lacks.
   Costs holds the awake rate and the storage rate and, for a
-  personal sandbox, today's charge
+  personal sandbox, who pays, today's charge
   and the ledger. A team's sandbox keeps the rate lines and skips the
   ledger.
 
@@ -7274,7 +7298,12 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       computer does not report it, so it has no row, and nor has an agent's
       sandbox known only from a cached list) and, on a sandbox, **Cost**
       (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
-      a team's sandbox with no price has no row). An unknown is said as unknown: "Not known while offline", "Not known
+      a team's sandbox with no price has no row). The open ledger names who
+      pays for one of the person's own sandboxes, **You** or **{team}, for
+      running time and storage**, with **Change who pays**
+      (`hosts/sandbox-payer-row.tsx`), off while the sandbox runs. A sandbox a
+      team pays for shows no balance, since the person's own does not pay for
+      it. An unknown is said as unknown: "Not known while offline", "Not known
       yet" for a cost only the ledger can say, "Not
       reported" for an older host, "Couldn't be read"; only a sandbox at rest
       is "None".

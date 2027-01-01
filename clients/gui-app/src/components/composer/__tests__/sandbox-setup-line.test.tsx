@@ -86,6 +86,7 @@ function facts(smallerShapeAffordable: boolean): SandboxSetupLineFacts {
     sandboxResting: false,
     sandboxWakeRefusalMessage: null,
     terminalOnly: false,
+    credits: { kind: "personal" },
   };
 }
 
@@ -150,7 +151,7 @@ function mountRefusal(
       stage={refused(configuration, failure)}
       name="api-refactor"
       harnessId="traycer"
-      facts={facts(smallerShapeAffordable)}
+      facts={{ ...facts(smallerShapeAffordable), credits: configuration }}
       actions={actions}
     />,
   );
@@ -345,7 +346,7 @@ describe("SandboxSetupLine's refusal for credits", () => {
             },
           }}
           name="api-refactor"
-          facts={facts(false)}
+          facts={{ ...facts(false), credits: configuration }}
           actions={ACTIONS}
         />,
       );
