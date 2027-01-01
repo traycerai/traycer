@@ -9,15 +9,12 @@ import {
 } from "./mcp-server-dialog-test-support";
 import { createElement } from "react";
 import {
-  configure,
   fireEvent,
-  getConfig,
   render,
   screen,
   within,
   type RenderResult,
 } from "@testing-library/react";
-import { afterEach, beforeEach } from "vitest";
 import type {
   EnvironmentTransportAnswer,
   EnvironmentTransportRequest,
@@ -51,19 +48,6 @@ export const SAVED_ID = "770e8400-e29b-41d4-a716-446655440200";
 export const ADDRESS = "https://api.acme.test/mcp";
 /** Made up, and put together here so the secret scan sees no whole key. */
 export const KEY = ["sk", "acme", "83hd72ks91"].join("-");
-
-// Testing Library's waits give up after one second. The page makes several reads
-// before it shows a button, and a test worker can stand still for most of that.
-// A page that never loads still fails, under the test's own limit.
-const ELEMENT_WAIT_MS = 15_000;
-const elementWait = { priorMs: getConfig().asyncUtilTimeout };
-beforeEach(() => {
-  elementWait.priorMs = getConfig().asyncUtilTimeout;
-  configure({ asyncUtilTimeout: ELEMENT_WAIT_MS });
-});
-afterEach(() => {
-  configure({ asyncUtilTimeout: elementWait.priorMs });
-});
 
 type Answer = EnvironmentTransportAnswer | Promise<EnvironmentTransportAnswer>;
 type Body = Record<string, unknown>;

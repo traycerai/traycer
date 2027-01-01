@@ -597,6 +597,7 @@ describe("WorktreeDeleteBatchStreamClient error tail", () => {
         {
           holders: undefined,
           code: undefined,
+          inside: undefined,
           errorTail: "error: unable to unlink",
         },
       ],
@@ -698,6 +699,105 @@ describe("WorktreeDeleteBatchStreamClient held continuity", () => {
       status: "reconnecting",
       continuity: null,
     });
+    batch.close();
+  });
+});
+
+describe("WorktreeDeleteBatchStreamClient worktrees inside", () => {
+  const consent = { path: "/wt/a/inner", mayLose: false };
+
+  it.each([
+    {
+      consents: "a yes to an inner worktree",
+      minor: 5,
+      allowInside: [consent],
+    },
+    { consents: "stopOwners alone", minor: 1, allowInside: [] },
+  ])(
+    "asks a host for at least 1.$minor with $consents",
+    ({ minor, allowInside }) => {
+      const { factory } = makeStubSocketFactory();
+      const client = makeStubSocketStreamClient(factory);
+      const pinned = vi.spyOn(client, "subscribeAtVersion");
+      const batch = new WorktreeDeleteBatchStreamClient({
+        wsStreamClient: client,
+        commandId: COMMAND_ID,
+        source: "settings",
+        targets: [
+          {
+            worktreePath: "/wt/a",
+            scripts: null,
+            stopOwners: true,
+            allowInside,
+          },
+        ],
+        callbacks: NOOP_CALLBACKS,
+      });
+
+      expect(pinned).toHaveBeenCalledWith(
+        "worktree.deleteBatchByPath",
+        { major: 1, minor },
+        expect.objectContaining({ mode: "start" }),
+      );
+      batch.close();
+    },
+  );
+
+  it("sets no floor without a consent", () => {
+    const { factory } = makeStubSocketFactory();
+    const client = makeStubSocketStreamClient(factory);
+    const pinned = vi.spyOn(client, "subscribeAtVersion");
+
+    openBatchClient(client).close();
+
+    expect(pinned).not.toHaveBeenCalled();
+  });
+
+  it("hands the worktrees inside a refused target to the callback", () => {
+    const { factory, sockets } = makeStubSocketFactory();
+    const client = makeStubSocketStreamClient(factory);
+    const onTargetFailed = vi.fn();
+    const batch = new WorktreeDeleteBatchStreamClient({
+      wsStreamClient: client,
+      commandId: COMMAND_ID,
+      source: "settings",
+      targets: [{ worktreePath: "/wt/a", scripts: null, stopOwners: false }],
+      callbacks: { ...NOOP_CALLBACKS, onTargetFailed },
+    });
+    completeHandshake(sockets[0]);
+    const inside = {
+      worktrees: [
+        {
+          ...consent,
+          knownToGit: true,
+          locked: false,
+          commitsStay: true,
+          uncommittedFiles: 0,
+        },
+      ],
+      agentsStopped: false,
+      teardownRan: false,
+    };
+
+    sockets[0].fireText({
+      kind: "target.failed",
+      worktreePath: "/wt/a",
+      reason: "another one is inside",
+      code: "WORKTREE_INSIDE",
+      inside,
+      hasBinaryPayload: false,
+    });
+
+    expect(onTargetFailed).toHaveBeenCalledWith(
+      "/wt/a",
+      "another one is inside",
+      {
+        holders: undefined,
+        code: "WORKTREE_INSIDE",
+        inside,
+        errorTail: undefined,
+      },
+    );
     batch.close();
   });
 });

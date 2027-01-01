@@ -422,6 +422,31 @@ export function classifyLaunchctlPrintResult(
 }
 
 /**
+ * Parse a complete `launchctl print-disabled` listing into label -> disabled.
+ * `null` when any part of it is not understood: a label missing from the
+ * listing means "enabled" only when the whole listing was read.
+ */
+export function parseLaunchctlDisabledServices(
+  output: string,
+): ReadonlyMap<string, boolean> | null {
+  const body = /^disabled services\s*=\s*\{([\s\S]*)\}$/u.exec(
+    output.trim(),
+  )?.[1];
+  if (body === undefined) return null;
+  const entries = new Map<string, boolean>();
+  for (const line of body.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = /^"([^"]+)"\s*=>\s*(disabled|enabled|true|false)$/u.exec(
+      line.trim(),
+    );
+    const key = entry?.[1];
+    if (entry === null || key === undefined || entries.has(key)) return null;
+    entries.set(key, entry[2] === "disabled" || entry[2] === "true");
+  }
+  return entries;
+}
+
+/**
  * Locale-tolerant "service not found" class. Exact strings across macOS
  * 13–26 remain unknown-pending-live-probe; we match the English stems
  * used by today's CLI plus a few observed variants without inventing

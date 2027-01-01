@@ -1,6 +1,7 @@
 /**
- * A queued message's edit open while the host begins or drops its row, for
- * the `chat-tile-queue-edit-row-starts-draft` and `chat-tile-queue-edit-row-leaves`
+ * A queued message's edit open while the host begins or drops its row, or while
+ * a pencil is pressed, for the `chat-tile-queue-edit-row-starts-draft`,
+ * `chat-tile-queue-edit-row-leaves` and `chat-tile-queue-edit-pencil-during-edit`
  * suites. They mount the tile through `chat-tile-queue-edit-harness.tsx`.
  */
 import { act, screen, waitFor } from "@testing-library/react";

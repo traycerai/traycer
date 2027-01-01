@@ -2345,8 +2345,8 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       speaks meanwhile, and so does the call.
   - **Agents** (anchor `general-agents`, `data-testid="settings-general-agents"`):
     Prevent sleep while running, When you quit Traycer, Worktree branch prefix,
-    Agent feedback, Ask before archiving a bot and Ask before deleting a bot. The
-    first four were four groups of one setting each (Running
+    Agent feedback, Ask before archiving a bot, Ask before deleting a bot and Ask
+    before deleting a worktree inside another one. The first four were four groups of one setting each (Running
     agents, When you quit Traycer, Worktrees, Experimental), which drew four
     headings and four borders around four settings. The rule now is the one
     under "Page shapes": a group holds at least two rows. Each row gates
@@ -2404,9 +2404,15 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       Worktrees heading; with the heading gone the label names worktrees
       itself.
     - **Ask before archiving a bot** and **Ask before deleting a bot**
-      (`ask-before-bot-leaves-row.tsx`, store `bot-rules-list-store.ts`): the
+      (`ask-before-row.tsx`, store `bot-rules-list-store.ts`): the
       way back from "Don't ask again" in those two windows. On by default, and
       kept for each person on this device.
+    - **Ask before deleting a worktree inside another one** (the same row and
+      store): the way back from "always allow" in the window of
+      `worktree-inside-delete-dialog.tsx`. Off, the Worktrees page deletes the
+      inner ones with the outer one without asking, even when work in them
+      would be lost. Sweep, deleting a Task and automatic cleanup never read it
+      and leave such a worktree in place.
   - **Beta** (anchor `general-beta`): one row, **Tracy** (anchor
     `general-tracy`, `tracyEnabled` in `useSettingsStore`, per device, off by
     default). Off, her row is drawn only while a tab of hers is open

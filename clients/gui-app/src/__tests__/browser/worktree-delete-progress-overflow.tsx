@@ -56,7 +56,8 @@ function failedRecord(index: number): WorktreeDeleteRunRecord {
       declined: null,
       error: "git worktree remove failed",
       errorTail,
-      pendingBusyHolders: null,
+      consent: { stopOwners: false, allowInside: [] },
+      question: null,
     },
   };
 }
@@ -70,6 +71,7 @@ const summary: WorktreeDeleteProgressSummary = {
   scopeKeys: runs.map((record) => record.key),
   total: FAILED_COUNT,
   deleted: 0,
+  deletedInside: [],
   failed: FAILED_COUNT,
   active: 0,
   declinedKind: null,

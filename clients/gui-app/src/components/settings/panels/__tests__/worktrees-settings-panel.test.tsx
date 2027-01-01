@@ -22,6 +22,9 @@ import type { WorktreeBusyHolder } from "@traycer/protocol/framework/worktree-bu
 import type {
   WorktreeDeleteBatchOutputChannel,
   WorktreeDeleteBatchPhase,
+  WorktreeInside,
+  WorktreeInsideConsent,
+  WorktreeInsideRefusal,
 } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import type { FatalErrorDetails } from "@traycer/protocol/framework/ws-protocol";
 import type { WorktreeDeleteBatchStreamCallbacks } from "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client";
@@ -43,6 +46,7 @@ import {
   __resetWorktreeDeleteRunForTests,
   clearSettledWorktreeDeleteSuccessesForHostIfQuiescent,
   summarizeWorktreeDeleteRuns,
+  NO_WORKTREE_DELETE_CONSENT,
   useWorktreeDeleteRun,
 } from "@/components/settings/panels/use-worktree-delete-run";
 import { hostQueryKeys } from "@/lib/query-keys";
@@ -63,6 +67,16 @@ import {
   ConfigurationSourceContext,
   type ConfigurationRole,
 } from "@/components/settings/environment/configuration-source";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import {
+  botConfirmSkipped,
+  setBotConfirmSkipped,
+  useBotRulesListStore,
+} from "@/stores/task-bots/bot-rules-list-store";
 import { teamConfigSource } from "@/components/settings/panels/__tests__/team-config-source-fixture";
 
 // The delete is a stream: mock the wrapper so a test can drive server frames
@@ -87,6 +101,8 @@ interface PerTargetCallbacks {
     holders: ReadonlyArray<WorktreeBusyHolder> | undefined,
     code: "WORKTREE_BUSY" | undefined,
   ) => void;
+  /** Refused because other worktrees are inside this one. */
+  readonly onInside: (refusal: WorktreeInsideRefusal) => void;
 }
 
 const streamMock = vi.hoisted(() => ({
@@ -104,6 +120,7 @@ const streamMock = vi.hoisted(() => ({
   closeCount: 0,
   commandCount: 0,
   stopOwnersByPath: new Map<string, boolean>(),
+  allowInsideByPath: new Map<string, readonly WorktreeInsideConsent[]>(),
 }));
 
 // Capture the confirm-time "dropped rows" toast so its class-summarized copy can
@@ -122,6 +139,19 @@ vi.mock("sonner", () => ({
     },
   },
 }));
+
+// `null` is the panel without a host runtime, as most of these tests run it. A
+// test about signing out mounts a binding over a real `AuthService`.
+const runtimeMock = vi.hoisted(
+  (): { binding: RealSignInBinding["binding"] | null } => ({ binding: null }),
+);
+vi.mock("@/lib/host/runtime", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
+  return {
+    ...actual,
+    useHostBinding: () => runtimeMock.binding ?? actual.useHostBinding(),
+  };
+});
 
 const routerMock = vi.hoisted(() => ({ navigate: vi.fn() }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -222,6 +252,7 @@ vi.mock(
           readonly worktreePath: string;
           readonly scripts: WorktreeEntryScripts | null;
           readonly stopOwners: boolean;
+          readonly allowInside: readonly WorktreeInsideConsent[];
         }>;
         readonly callbacks: WorktreeDeleteBatchStreamCallbacks;
       }) {
@@ -237,6 +268,10 @@ vi.mock(
           streamMock.stopOwnersByPath.set(
             target.worktreePath,
             target.stopOwners,
+          );
+          streamMock.allowInsideByPath.set(
+            target.worktreePath,
+            target.allowInside,
           );
         });
 
@@ -274,8 +309,22 @@ vi.mock(
               options.callbacks.onTargetFailed(path, reason, {
                 holders,
                 code: code === "WORKTREE_BUSY" ? code : undefined,
+                inside: undefined,
                 errorTail: undefined,
               });
+              settleTarget(path, false);
+            },
+            onInside: (inside) => {
+              options.callbacks.onTargetFailed(
+                path,
+                `Another Git worktree is inside this one: ${inside.worktrees[0].path}.`,
+                {
+                  holders: undefined,
+                  code: "WORKTREE_INSIDE",
+                  inside,
+                  errorTail: undefined,
+                },
+              );
               settleTarget(path, false);
             },
           };
@@ -888,6 +937,7 @@ describe("WorktreesList delete flow", () => {
     streamMock.closeCount = 0;
     streamMock.commandCount = 0;
     streamMock.stopOwnersByPath.clear();
+    streamMock.allowInsideByPath.clear();
     toastMock.messages = [];
   });
 
@@ -2101,6 +2151,7 @@ describe("WorktreesList delete flow", () => {
         {
           holders: undefined,
           code: undefined,
+          inside: undefined,
           errorTail: "error: unable to unlink '/wt/dirty/file'",
         },
       );
@@ -2666,6 +2717,7 @@ describe("WorktreesList delete flow", () => {
         {
           holders: undefined,
           code: undefined,
+          inside: undefined,
           errorTail: "error: unable to unlink '/wt/clean/file'",
         },
       );
@@ -2768,7 +2820,7 @@ describe("WorktreesList delete flow", () => {
     fireEvent.pointerDown(pressed);
     const target = entry({ worktreePath: "/wt/clean", branch: "feat-clean" });
     act(() => {
-      sameHost.result.current.start(target, null, false);
+      sameHost.result.current.start(target, null, NO_WORKTREE_DELETE_CONSENT);
       callbacksFor("/wt/clean").onFailed(
         "In use again",
         BUSY_HOLDERS,
@@ -2792,7 +2844,9 @@ describe("WorktreesList delete flow", () => {
         ),
       );
       const target = entry({ worktreePath: "/wt/other", branch: "other" });
-      act(() => other.result.current.start(target, null, false));
+      act(() =>
+        other.result.current.start(target, null, NO_WORKTREE_DELETE_CONSENT),
+      );
       act(() => other.result.current.background());
 
       const stop = pressDirty("/wt/clean");
@@ -3278,6 +3332,382 @@ describe("WorktreesList delete flow", () => {
     fireEvent.click(screen.getByTestId("worktree-delete-progress-dismiss"));
     expect(screen.queryByText("1/2 deleted, 1 failed")).toBeNull();
     expect(screen.queryByTestId("worktree-delete-progress-dismiss")).toBeNull();
+  });
+  describe("a worktree with another one inside", () => {
+    const INNER: WorktreeInside = {
+      path: "/wt/clean/.claude/worktrees/fix-tax",
+      knownToGit: true,
+      locked: false,
+      commitsStay: true,
+      uncommittedFiles: 0,
+      mayLose: false,
+    };
+    const LOSSY: WorktreeInside = {
+      path: "/wt/clean/.claude/worktrees/lossy",
+      knownToGit: true,
+      locked: true,
+      commitsStay: false,
+      uncommittedFiles: 2,
+      mayLose: true,
+    };
+    const QUESTION = "Delete worktree feat-clean and the one inside it?";
+
+    beforeEach(() => {
+      useAuthStore.setState({
+        contextMetadata: { userId: "viewer", username: "viewer" },
+      });
+    });
+    afterEach(() => {
+      useBotRulesListStore.setState({ skipped: {} });
+      useAuthStore.setState({ contextMetadata: null });
+    });
+
+    const NOTHING_BEGUN = { agentsStopped: false, teardownRan: false };
+
+    function refuseInside(
+      worktrees: WorktreeInside[],
+      begun: typeof NOTHING_BEGUN,
+    ): void {
+      act(() => {
+        callbacksFor("/wt/clean").onInside({ worktrees, ...begun });
+      });
+    }
+
+    function deleteClean(): void {
+      renderDefault();
+      confirmDelete("feat-clean");
+    }
+
+    const sentAllowInside = () => streamMock.allowInsideByPath.get("/wt/clean");
+
+    it.each([
+      "Delete both",
+      "Delete both and always allow",
+      "Stop all & delete",
+    ])("%s leaves unedited scripts for the host to read", (button) => {
+      deleteClean();
+      expect(streamMock.scriptsByPath.get("/wt/clean")).toBeNull();
+      answerDeleteQuestion(button);
+      expect(streamMock.scriptsByPath.get("/wt/clean")).toBeNull();
+    });
+
+    function answerDeleteQuestion(button: string): void {
+      if (button === "Stop all & delete") {
+        act(() => {
+          callbacksFor("/wt/clean").onFailed(
+            "Worktree is in use",
+            BUSY_HOLDERS,
+            "WORKTREE_BUSY",
+          );
+        });
+      } else {
+        refuseInside([INNER], NOTHING_BEGUN);
+      }
+      fireEvent.click(screen.getByRole("button", { name: button }));
+      expect(streamMock.commandCount).toBe(2);
+    }
+
+    it.each([
+      "Delete both",
+      "Delete both and always allow",
+      "Stop all & delete",
+    ])("%s keeps scripts edited in the review window", async (button) => {
+      vi.useFakeTimers();
+      renderDefault();
+      const row = screen
+        .getByText("feat-clean")
+        .closest('[data-testid="worktree-row"]');
+      if (!(row instanceof HTMLElement)) throw new Error("Missing clean row");
+      fireEvent.click(
+        within(row).getByRole("button", { name: "Manage script" }),
+      );
+      const dialog = within(
+        screen.getByTestId("worktree-script-review-dialog"),
+      );
+      fireEvent.change(dialog.getByLabelText("Teardown script (Default)"), {
+        target: { value: "bun run cleanup:reviewed" },
+      });
+      fireEvent.click(dialog.getByRole("button", { name: "Save" }));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(650);
+      });
+      confirmDelete("feat-clean");
+      const reviewed = streamMock.scriptsByPath.get("/wt/clean");
+      expect(reviewed?.teardown.default).toBe("bun run cleanup:reviewed");
+      answerDeleteQuestion(button);
+      expect(streamMock.scriptsByPath.get("/wt/clean")).toEqual(reviewed);
+    });
+
+    it("names each worktree inside and what would be lost with it", () => {
+      deleteClean();
+      refuseInside(
+        [
+          INNER,
+          LOSSY,
+          { ...INNER, path: "/wt/clean/gone", knownToGit: false },
+          { ...INNER, path: "/wt/clean/uncounted", uncommittedFiles: null },
+        ],
+        NOTHING_BEGUN,
+      );
+
+      const question = screen.getByRole("dialog", {
+        name: "Delete worktree feat-clean and the 4 inside it?",
+      });
+      expect(
+        within(question)
+          .getAllByRole("listitem")
+          .map((item) => Array.from(item.children, (line) => line.textContent)),
+      ).toEqual([
+        [INNER.path, "No uncommitted files. Its branch stays."],
+        [
+          LOSSY.path,
+          "2 uncommitted files will be lost.",
+          "Commits that exist only here will be lost.",
+          "It is locked.",
+        ],
+        [
+          "/wt/clean/gone",
+          "Git no longer knows this worktree. All its files will be lost.",
+        ],
+        [
+          "/wt/clean/uncounted",
+          "Its uncommitted files couldn't be counted. They will be lost.",
+        ],
+      ]);
+      within(question).getByRole("button", { name: "Delete all 5" });
+      expect(screen.queryByTestId("worktree-delete-error")).toBeNull();
+    });
+
+    it.each([
+      { press: "Cancel", sent: [], commands: 1, stops: false },
+      {
+        press: "Delete both",
+        sent: [{ path: INNER.path, mayLose: false }],
+        commands: 2,
+        stops: false,
+      },
+      {
+        press: "Delete both and always allow",
+        sent: [{ path: INNER.path, mayLose: true }],
+        commands: 2,
+        stops: true,
+      },
+    ])(
+      "$press sends what it says, and turns the question off: $stops",
+      ({ press, sent, commands, stops }) => {
+        deleteClean();
+        refuseInside([INNER], NOTHING_BEGUN);
+
+        fireEvent.click(screen.getByRole("button", { name: press }));
+
+        expect(streamMock.commandCount).toBe(commands);
+        expect(sentAllowInside()).toEqual(sent);
+        expect(botConfirmSkipped("viewer", "inner-worktrees")).toBe(stops);
+        expect(screen.queryByRole("dialog", { name: QUESTION })).toBeNull();
+      },
+    );
+
+    it("keeps the yes to stopping agents on the resend after the second question", () => {
+      deleteClean();
+      act(() => {
+        callbacksFor("/wt/clean").onFailed(
+          "Worktree is in use",
+          BUSY_HOLDERS,
+          "WORKTREE_BUSY",
+        );
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Stop all & delete" }),
+      );
+      refuseInside([INNER], NOTHING_BEGUN);
+      fireEvent.click(screen.getByRole("button", { name: "Delete both" }));
+
+      expect(streamMock.commandCount).toBe(3);
+      expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(true);
+      expect(sentAllowInside()).toEqual([{ path: INNER.path, mayLose: false }]);
+    });
+
+    it.each([
+      {
+        stopped: false,
+        ran: true,
+        said: "Another worktree is inside this one, so it is deleted too. Its teardown script has already run.",
+      },
+      {
+        stopped: true,
+        ran: false,
+        said: "Another worktree is inside this one, so it is deleted too. What was working in this worktree was stopped.",
+      },
+    ])(
+      "says what was already done: agents stopped $stopped, script ran $ran",
+      ({ stopped, ran, said }) => {
+        deleteClean();
+
+        refuseInside([INNER], { agentsStopped: stopped, teardownRan: ran });
+
+        screen.getByText(said);
+      },
+    );
+
+    it("resends by itself once per press when always allowed, also when work would be lost", () => {
+      setBotConfirmSkipped("viewer", "inner-worktrees", true);
+      deleteClean();
+
+      refuseInside([INNER, LOSSY], NOTHING_BEGUN);
+
+      expect(screen.queryByRole("dialog", { name: /inside it/ })).toBeNull();
+      expect(streamMock.commandCount).toBe(2);
+      expect(sentAllowInside()).toEqual([
+        { path: INNER.path, mayLose: true },
+        { path: LOSSY.path, mayLose: true },
+      ]);
+
+      refuseInside([{ ...INNER, path: "/wt/clean/new" }], {
+        agentsStopped: true,
+        teardownRan: true,
+      });
+
+      expect(streamMock.commandCount).toBe(2);
+      expect(screen.queryByRole("dialog", { name: /inside it/ })).toBeNull();
+      expect(screen.getByTestId("worktree-delete-error").textContent).toBe(
+        "Nothing was deleted, because a new worktree appeared inside this one. What was working in this worktree was stopped. Its teardown script has already run. Delete it again to remove them all.",
+      );
+    });
+
+    it("still asks about working agents first when always allowed", () => {
+      setBotConfirmSkipped("viewer", "inner-worktrees", true);
+      deleteClean();
+      act(() => {
+        callbacksFor("/wt/clean").onFailed(
+          "Worktree is in use",
+          BUSY_HOLDERS,
+          "WORKTREE_BUSY",
+        );
+      });
+      screen.getByRole("dialog", { name: "Delete worktree feat-clean?" });
+      expect(streamMock.commandCount).toBe(1);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Stop all & delete" }),
+      );
+      refuseInside([INNER], NOTHING_BEGUN);
+
+      expect(streamMock.commandCount).toBe(3);
+      expect(streamMock.stopOwnersByPath.get("/wt/clean")).toBe(true);
+      expect(sentAllowInside()).toEqual([{ path: INNER.path, mayLose: true }]);
+    });
+
+    it.each([
+      {
+        choice: "another person turned it off",
+        arrange: () => {
+          setBotConfirmSkipped("someone-else", "inner-worktrees", true);
+        },
+      },
+      {
+        choice: "the person turned it on again",
+        arrange: () => {
+          setBotConfirmSkipped("viewer", "inner-worktrees", true);
+          setBotConfirmSkipped("viewer", "inner-worktrees", false);
+        },
+      },
+      {
+        choice: "nobody is signed in",
+        arrange: () => {
+          setBotConfirmSkipped("viewer", "inner-worktrees", true);
+          useAuthStore.setState({ contextMetadata: null });
+        },
+      },
+    ])("asks when $choice", ({ arrange }) => {
+      arrange();
+      deleteClean();
+
+      refuseInside([INNER], NOTHING_BEGUN);
+
+      screen.getByRole("dialog", { name: QUESTION });
+      expect(streamMock.commandCount).toBe(1);
+    });
+
+    describe("after the sign-in of the press ended", () => {
+      let signIn: RealSignInBinding | null = null;
+
+      afterEach(() => {
+        runtimeMock.binding = null;
+        signIn?.dispose();
+        signIn = null;
+        vi.unstubAllGlobals();
+      });
+
+      it.each([
+        { then: "the person signs out", alwaysAllow: ["user-a"] },
+        { then: "another person signs in", alwaysAllow: [] },
+        {
+          then: "someone who always allows signs in",
+          alwaysAllow: ["user-b"],
+        },
+      ])(
+        "resends and asks nothing when $then",
+        async ({ then, alwaysAllow }) => {
+          signIn = await createRealSignInBinding();
+          runtimeMock.binding = signIn.binding;
+          for (const user of alwaysAllow) {
+            setBotConfirmSkipped(user, "inner-worktrees", true);
+          }
+          deleteClean();
+
+          const current = signIn;
+          await act(async () => {
+            if (then === "the person signs out") await current.auth.signOut();
+            else await current.switchTo("user-b");
+          });
+          refuseInside([INNER], NOTHING_BEGUN);
+
+          expect(streamMock.commandCount).toBe(1);
+          expect(
+            screen.queryByRole("dialog", { name: /inside it/ }),
+          ).toBeNull();
+          expect(screen.getByTestId("worktree-delete-error").textContent).toBe(
+            "Nothing was deleted, because you signed out before this delete finished.",
+          );
+        },
+      );
+    });
+
+    it.each([
+      {
+        inside: [INNER],
+        press: "Delete both",
+        said: "feat-clean and the worktree inside it were removed:",
+      },
+      {
+        inside: [INNER, LOSSY, { ...INNER, path: "/wt/clean/third" }],
+        press: "Delete all 4",
+        said: "feat-clean and the 3 worktrees inside it were removed:",
+      },
+    ])("lists what went along once done: $said", ({ inside, press, said }) => {
+      deleteClean();
+      refuseInside(inside, NOTHING_BEGUN);
+      fireEvent.click(screen.getByRole("button", { name: press }));
+
+      act(() => callbacksFor("/wt/clean").onComplete(true));
+
+      screen.getByText("Worktrees deleted");
+      screen.getByText(said);
+      for (const { path } of inside) screen.getByText(path);
+    });
+
+    it("names what went along in the line of a delete run in the background", () => {
+      deleteClean();
+      refuseInside([INNER], NOTHING_BEGUN);
+      fireEvent.click(screen.getByRole("button", { name: "Delete both" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Run in background" }),
+      );
+
+      act(() => callbacksFor("/wt/clean").onComplete(true));
+
+      screen.getByText("1/1 deleted, plus the one inside: fix-tax");
+    });
   });
 });
 

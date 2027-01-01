@@ -88,12 +88,12 @@ const LINEAR: ListeningWords = {
   title: "Linear",
   levels: {
     everything: "All comments",
-    replies: "Every reply",
+    replies: "People’s replies",
     mentions: "Mentions and replies",
   },
   threadLevels: {
     everything: "All comments",
-    replies: "Every reply",
+    replies: "People’s replies",
     mentions: "Mentions only",
   },
   unset: "Mentions and replies",

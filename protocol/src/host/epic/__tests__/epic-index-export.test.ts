@@ -3,10 +3,13 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import { EPIC_INDEX_EXPORT_WINDOW } from "@traycer/protocol/host/epic/index-export";
 import { EPIC_INDEX_PIN_FRAME_TARGET_BYTES } from "@traycer/protocol/host/epic/index-subscribe";
 
-const line = hostStreamRpcRegistry["epic.index.exportSelection"][1].versions[0];
-const openRequest = line.contract.openRequestSchema;
-const serverFrame = line.contract.serverFrameSchema;
-const clientFrame = line.contract.clientFrameSchema;
+const line = hostStreamRpcRegistry["epic.index.exportSelection"][1];
+const {
+  openRequestSchema: openRequest,
+  serverFrameSchema: serverFrame,
+  clientFrameSchema: clientFrame,
+} = line.versions[0].contract;
+const savedTextFrame = line.versions[1].contract.serverFrameSchema;
 
 const text = { hasBinaryPayload: false, authorityEpoch: "epoch-1" } as const;
 const clientText = { hasBinaryPayload: false } as const;
@@ -21,10 +24,20 @@ const entryFrame = {
 } as const;
 
 describe("epic.index.exportSelection", () => {
-  it("resolves through the host stream registry at 1.0", () => {
+  it("advertises @1.1 and retains @1.0", () => {
+    expect(line.latestMinor).toBe(1);
+    expect(Object.keys(line.versions)).toEqual(["0", "1"]);
+  });
+
+  it("accepts true, false, or no saved-text answer in a @1.1 entry", () => {
+    expect(savedTextFrame.parse(entryFrame)).toStrictEqual(entryFrame);
+    for (const hasSavedText of [true, false]) {
+      const frame = { ...entryFrame, hasSavedText };
+      expect(savedTextFrame.parse(frame)).toStrictEqual(frame);
+    }
     expect(
-      hostStreamRpcRegistry["epic.index.exportSelection"][1].latestMinor,
-    ).toBe(0);
+      savedTextFrame.safeParse({ ...entryFrame, hasSavedText: null }).success,
+    ).toBe(false);
   });
 
   it("opens on the whole task or on a selection of levels and picks", () => {

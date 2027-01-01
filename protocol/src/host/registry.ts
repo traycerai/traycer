@@ -1315,7 +1315,10 @@ import {
   epicStateSubscribeV22,
 } from "@traycer/protocol/host/epic/state-subscribe";
 import { epicIndexSubscribeV10 } from "@traycer/protocol/host/epic/index-subscribe";
-import { epicIndexExportSelectionV10 } from "@traycer/protocol/host/epic/index-export";
+import {
+  epicIndexExportSelectionV10,
+  epicIndexExportSelectionV11,
+} from "@traycer/protocol/host/epic/index-export";
 import {
   epicStatusSubscribeV10,
   epicStatusSubscribeV11,
@@ -1734,6 +1737,7 @@ import {
   worktreeDeleteBatchByPathStreamV12,
   worktreeDeleteBatchByPathStreamV13,
   worktreeDeleteBatchByPathStreamV14,
+  worktreeDeleteBatchByPathStreamV15,
 } from "@traycer/protocol/host/worktree-delete-batch-stream";
 import {
   worktreeDeleteByPathStreamV10,
@@ -17919,9 +17923,10 @@ const HOST_STREAM_RPC_REGISTRY_CORE_DEFINITION = {
   // that serves `epic.index.subscribe`.
   "epic.index.exportSelection": {
     1: {
-      latestMinor: 0,
+      latestMinor: 1,
       versions: {
         0: { contract: epicIndexExportSelectionV10 },
+        1: { contract: epicIndexExportSelectionV11 },
       },
     },
   },
@@ -18688,7 +18693,7 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
   // which is what makes fallback safe for a destructive operation.
   "worktree.deleteBatchByPath": {
     1: {
-      latestMinor: 4,
+      latestMinor: 5,
       versions: {
         0: {
           contract: worktreeDeleteBatchByPathStreamV10,
@@ -18704,6 +18709,9 @@ const HOST_STREAM_RPC_REGISTRY_FEATURE_DEFINITION = {
         },
         4: {
           contract: worktreeDeleteBatchByPathStreamV14,
+        },
+        5: {
+          contract: worktreeDeleteBatchByPathStreamV15,
         },
       },
     },
