@@ -62,6 +62,10 @@ describe("check-web-build", () => {
       "a stylesheet's link to a source map",
       { "app-assets/b.css": "a{}/*# sourceMappingURL=b.css.map */" },
     ],
+    [
+      "a sibling rule for any element",
+      { "app-assets/b.css": ".prose :where(h2+*){margin-top:0}" },
+    ],
   ])("fails a build that holds %s and names the file", (_name, extra) => {
     const run = check({ ...CLEAN, ...extra });
     expect(run.status).toBe(1);

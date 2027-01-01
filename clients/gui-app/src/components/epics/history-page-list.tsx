@@ -1,5 +1,7 @@
 import {
+  startTransition,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -16,6 +18,8 @@ import { useSampledNow } from "@/lib/relative-time";
 
 const EMPTY_WORKTREES: readonly WorktreeHostEntryV12[] = [];
 const NO_LABELS: ReadonlyArray<string> = [];
+/** More than any window shows at once. */
+const FIRST_ROWS = 40;
 
 /**
  * History's tasks under their headings: deleted tasks whose edits are kept,
@@ -34,7 +38,9 @@ export function HistoryPageList(props: {
   const { list } = props;
   // Show more projects all pages again. Keep each memoized row's item
   // while all its fields, including permissions and nested labels, agree.
-  const ordinaryItems = useStableItems(props.ordinaryItems, jsonValuesEqual);
+  const everyItem = useStableItems(props.ordinaryItems, jsonValuesEqual);
+  const drawsAll = useDrawsAllRows(everyItem.length);
+  const ordinaryItems = drawsAll ? everyItem : everyItem.slice(0, FIRST_ROWS);
   const preservedItems = useStableItems(props.preservedItems, jsonValuesEqual);
 
   // These actions close over the current page and selection. Even a row
@@ -119,4 +125,17 @@ export function HistoryPageList(props: {
       )}
     </div>
   );
+}
+
+/**
+ * Hundreds of rows take long enough to draw that the press which opens History
+ * seems to do nothing. The ones in sight come first, and the rest right after
+ * them, in work that input can interrupt.
+ */
+function useDrawsAllRows(count: number): boolean {
+  const [drawsAll, setDrawsAll] = useState(count <= FIRST_ROWS);
+  useEffect(() => {
+    startTransition(() => setDrawsAll(true));
+  }, []);
+  return drawsAll;
 }

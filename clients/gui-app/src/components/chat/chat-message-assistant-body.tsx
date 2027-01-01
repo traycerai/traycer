@@ -374,9 +374,11 @@ function turnPartView(
 /**
  * A run of history rows (settled requests, activity groups) reads as one
  * list: two such rows side by side sit 2px apart, not the turn's gap.
+ * `:has()` alone would match any element, and a sibling rule that may match any
+ * element makes the browser restyle the whole page with every popup.
  */
 const HISTORY_RUN =
-  "[&>:is([data-activity-group],:has(>[data-request-line]))+:is([data-activity-group],:has(>[data-request-line]))]:-mt-1.5";
+  "[&>:is([data-activity-group],[data-block-id]:has(>[data-request-line]))+:is([data-activity-group],[data-block-id]:has(>[data-request-line]))]:-mt-1.5";
 
 function assistantTurnClassName(courierSkin: boolean): string {
   return courierSkin
