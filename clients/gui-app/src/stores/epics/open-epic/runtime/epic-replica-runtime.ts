@@ -812,13 +812,13 @@ export function createEpicReplicaRuntime(
           ? captureQueuedWriteProof(command.intent)
           : null;
         if (!records.stampWriteCommand(command)) return false;
-        const view = recordsSink.read().artifactDeleteView;
         if (
-          view !== null &&
           command.intent.kind === "delete-artifact" &&
           !isGuardedArtifactDelete(command.intent)
         ) {
-          queuedDeleteViews.set(command.commandId, view.id);
+          const view = artifactDeleteViewIdAtPress();
+          if (view !== undefined)
+            queuedDeleteViews.set(command.commandId, view);
         }
         if (onPool) {
           unsentPoolCommands.add(command.commandId);
@@ -1128,6 +1128,16 @@ export function createEpicReplicaRuntime(
         via: "authoritative-projection",
       };
     }
+  }
+
+  function artifactDeleteViewIdAtPress(): string | undefined {
+    // A task can keep drawing its old rows through a reset. Attach presses to
+    // that view until the worker accepts new records, so they cannot send.
+    return (
+      recordsSink.read().artifactDeleteView?.id ??
+      laneArm.retiredArtifactDeleteViewId() ??
+      undefined
+    );
   }
 
   function queuedDeleteViewHolds(
@@ -1900,6 +1910,13 @@ export function createEpicReplicaRuntime(
         records.applyLaneState(slices);
       });
     },
+    onArtifactDeleteViewRetired: onPool
+      ? undefined
+      : () => {
+          const state = recordsSink.read();
+          if (state.artifactDeleteView !== null)
+            recordsSink.publish({ ...state, artifactDeleteView: null });
+        },
     onStateLeadSnapshot: (authorityEpoch, resumed, wholeList) => {
       if (taskFenced) return;
       // Carried writes need the full records answer requested above.
@@ -1913,20 +1930,18 @@ export function createEpicReplicaRuntime(
           delivery.publish({ artifactMembershipNeedsSnapshot });
         }
         if (!wholeList) failArtifactMembership();
-        if (!resumed) {
-          const deleteViewId = laneArm.artifactDeleteViewId();
-          const previous = recordsSink.read();
-          if (deleteViewId !== null || previous.artifactDeleteView !== null) {
-            recordsSink.publish({
-              ...previous,
-              artifactDeleteView:
-                deleteViewId === null
-                  ? null
-                  : { id: deleteViewId, pendingCommandIds: [] },
-            });
-          }
-          records.publishLaneSnapshotLoaded();
+        const deleteViewId = laneArm.artifactDeleteViewId();
+        const previous = recordsSink.read();
+        if (deleteViewId !== (previous.artifactDeleteView?.id ?? null)) {
+          recordsSink.publish({
+            ...previous,
+            artifactDeleteView:
+              deleteViewId === null
+                ? null
+                : { id: deleteViewId, pendingCommandIds: [] },
+          });
         }
+        if (!resumed) records.publishLaneSnapshotLoaded();
         recordsAuthority = authorityEpoch;
         if (hasUsedState2Records && !laneArm.requiresMatchedArtifactMode())
           legacyRecordsAuthority = authorityEpoch;
@@ -2271,6 +2286,7 @@ export function createEpicReplicaRuntime(
         });
     }
     delivery.batch(() => {
+      laneArm.retireArtifactDeleteView();
       publishArtifactRecordMode(null);
       records.overlay.interruptWriteSend();
       if (outcome !== "replace") abandonUnsentAdoptions();
@@ -2619,6 +2635,7 @@ export function createEpicReplicaRuntime(
     awaitingFreshLaneSupport = !servesConnectionLanes();
     delivery.batch(() => {
       // Subscribers may act on the index before the deferred close runs.
+      laneArm.retireArtifactDeleteView();
       publishArtifactRecordMode(null);
       applyLaneTransportStatus({
         kind: "transport-status",
@@ -2853,7 +2870,7 @@ export function createEpicReplicaRuntime(
         intent.kind === "delete-artifact" &&
         !isGuardedArtifactDelete(intent)
       ) {
-        const view = recordsSink.read().artifactDeleteView?.id;
+        const view = artifactDeleteViewIdAtPress();
         const { artifactDeleteView: pressedView, ...deleteIntent } = intent;
         if (pressedView !== undefined && pressedView !== view) return null;
         // Share an outcome only within the snapshot that showed the row.

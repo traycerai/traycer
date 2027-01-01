@@ -38,6 +38,7 @@ import {
   laterStateSnapshot,
   openOn,
   openRecordsWorkerWith,
+  resumeState,
   stateSnapshot,
   statusSnapshot,
   type RecordsWorker,
@@ -150,8 +151,12 @@ describe("a whole-list task that turns paged while its status is down", () => {
 
   it.each([
     {
-      name: "refuses replay of a sent Delete when paged records replace the whole list",
+      name: "refuses replay of a sent Delete before the paged snapshot arrives",
       scenario: "replacement",
+    },
+    {
+      name: "replays a sent Delete after resuming the same records view",
+      scenario: "same-view",
     },
     {
       name: "expires a lost keyed Delete while the computer stays offline",
@@ -170,8 +175,16 @@ describe("a whole-list task that turns paged while its status is down", () => {
       scenario: "second-press",
     },
     {
+      name: "refuses a second Delete before the paged snapshot arrives",
+      scenario: "second-press-before-replacement",
+    },
+    {
       name: "refuses an unsent Delete after its originating session is discarded",
       scenario: "discarded",
+    },
+    {
+      name: "refuses an unsent Delete after its records worker detaches",
+      scenario: "worker-detached",
     },
     {
       name: "sends after a long delay before the first handoff in an unchanged view",
@@ -186,7 +199,11 @@ describe("a whole-list task that turns paged while its status is down", () => {
     const heldRetryReply = Promise.withResolvers<void>();
     const replayChecked = Promise.withResolvers<boolean>();
     const queuesSecondDelete =
-      scenario === "second-press" || scenario === "discarded";
+      scenario === "second-press" ||
+      scenario === "second-press-before-replacement" ||
+      scenario === "discarded" ||
+      scenario === "worker-detached";
+    const checksReplay = scenario === "replacement" || scenario === "same-view";
     const droppedSend = (replaySafetyFromKey: boolean) =>
       new RetryableTransportError({
         code: "RPC_ERROR",
@@ -343,7 +360,7 @@ describe("a whole-list task that turns paged while its status is down", () => {
       await worker.flush();
       const pressView = handle.store.getState().artifactDeleteView?.id;
       expect(pressView).toBeTruthy();
-      if (scenario !== "replacement") {
+      if (!checksReplay) {
         worker.setDelivery("sync");
         vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       }
@@ -376,6 +393,47 @@ describe("a whole-list task that turns paged while its status is down", () => {
       await receivedFirstDelete.promise;
       expect(keys()).toEqual([commandId]);
 
+      const flushProjection = async (): Promise<void> => {
+        if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+        else await worker.flush();
+      };
+      const openPagedBeforeSnapshot = async () => {
+        status.emitStatus("reconnecting", null);
+        await flushProjection();
+        openOn(status, 1, 4);
+        status.emitFrame(
+          { ...statusSnapshot(OTHER, "state2Index1"), securityEpoch: 2 },
+          null,
+        );
+        await flushProjection();
+        const paged = recording
+          .opened()
+          .findLast((lane) => lane.method === RECORDS);
+        if (paged === undefined || paged === records)
+          throw new Error("expected a replacement records lane");
+        expect(records.closeCount()).toBe(1);
+        openOn(paged, 2, 0);
+        await flushProjection();
+        return paged;
+      };
+
+      const expectUnsent = async (id: string, endView: () => Promise<void>) => {
+        const send = handle.store.getState().writeCommandSend(id);
+        if (send === null) throw new Error("expected a retained send");
+        await endView();
+        heldRetryReply.resolve();
+        const outcome = await send;
+        expect(keys()).toEqual([commandId, commandId]);
+        expect(outcome).toMatchObject({
+          ok: false,
+          mayHaveRun: false,
+          failure: {
+            kind: "rejected",
+            resolution: { kind: "abandoned" },
+          },
+        });
+      };
+
       const checkSecondPress = async (): Promise<void> => {
         const state = (id: string) =>
           handle.store
@@ -403,26 +461,33 @@ describe("a whole-list task that turns paged while its status is down", () => {
         expect(keys()).toEqual([commandId, commandId]);
 
         if (scenario === "discarded") {
-          const send = handle.store.getState().writeCommandSend(secondId);
-          if (send === null) throw new Error("expected a retained send");
-          handle.dispose();
-          expect(handle.store.getState().writeSessionEnded).toBe(true);
-          expect(handle.store.getState().artifactDeleteView?.id).toBe(
-            pressView,
-          );
-
-          // Disposing this task does not dispose the window's shared host client.
-          heldRetryReply.resolve();
-          const outcome = await send;
-          expect(keys()).toEqual([commandId, commandId]);
-          expect(outcome).toMatchObject({
-            ok: false,
-            mayHaveRun: false,
-            failure: {
-              kind: "rejected",
-              resolution: { kind: "abandoned" },
-            },
+          await expectUnsent(secondId, () => {
+            // Disposing this task does not dispose the window's shared host client.
+            handle.dispose();
+            expect(handle.store.getState().writeSessionEnded).toBe(true);
+            expect(handle.store.getState().artifactDeleteView?.id).toBe(
+              pressView,
+            );
+            return Promise.resolve();
           });
+          return;
+        }
+        if (scenario === "second-press-before-replacement") {
+          await expectUnsent(secondId, async () => {
+            await openPagedBeforeSnapshot();
+          });
+          expect(handle.store.getState().artifactDeleteView).toBeNull();
+          return;
+        }
+        if (scenario === "worker-detached") {
+          await expectUnsent(secondId, () => {
+            const runtime = worker.composedRuntime();
+            if (runtime === null) throw new Error("expected an active worker");
+            runtime.detachTransport();
+            expect(handle.store.getState().writeSessionEnded).toBe(false);
+            return flushProjection();
+          });
+          expect(handle.store.getState().artifactDeleteView).toBeNull();
           return;
         }
 
@@ -464,7 +529,7 @@ describe("a whole-list task that turns paged while its status is down", () => {
         return;
       }
 
-      if (scenario !== "replacement") {
+      const checkExpiry = async (): Promise<void> => {
         const command = () =>
           handle.store
             .getState()
@@ -517,37 +582,54 @@ describe("a whole-list task that turns paged while its status is down", () => {
           ).toMatchObject({ state: "committed" });
           expect(writes()).toEqual(["epic.deleteArtifact", "epic.updateTitle"]);
         }
+      };
+
+      if (!checksReplay) {
+        await checkExpiry();
         return;
       }
 
-      loseReply.resolve();
-      await retryStarted.promise;
+      const checkReplay = async (): Promise<void> => {
+        const send = handle.store.getState().writeCommandSend(commandId);
+        if (send === null) throw new Error("expected a retained send");
+        loseReply.resolve();
+        await retryStarted.promise;
+        if (scenario === "same-view") {
+          records.emitStatus("reconnecting", null);
+          await flushProjection();
+          openOn(records, 1, 7);
+          resumeState(records, EPOCH, 4);
+          await flushProjection();
+          expect(handle.store.getState().artifactDeleteView?.id).toBe(
+            pressView,
+          );
 
-      status.emitStatus("reconnecting", null);
-      await worker.flush();
-      openOn(status, 1, 4);
-      status.emitFrame(
-        { ...statusSnapshot(OTHER, "state2Index1"), securityEpoch: 2 },
-        null,
-      );
-      await worker.flush();
-      const paged = recording
-        .opened()
-        .findLast((lane) => lane.method === RECORDS);
-      if (paged === undefined || paged === records)
-        throw new Error("expected a replacement records lane");
-      openOn(paged, 2, 0);
-      paged.emitFrame(stateSnapshot(OTHER, "Paged task"), null);
-      await worker.flush();
-      expect(handle.store.getState().artifactRecordMode).toMatchObject({
-        pair: "state2Index1",
-        authorityEpoch: OTHER,
-      });
+          retry.resolve();
+          expect(await replayChecked.promise).toBe(true);
+          expect(await send).toMatchObject({ ok: true, deleted: true });
+          expect(keys()).toEqual([commandId, commandId]);
+          return;
+        }
 
-      retry.resolve();
-      expect(await replayChecked.promise).toBe(false);
-      expect(keys()).toEqual([commandId]);
-      expect(handle.store.getState().artifactDeleteView).toBeNull();
+        const paged = await openPagedBeforeSnapshot();
+        retry.resolve();
+        expect(await replayChecked.promise).toBe(false);
+        expect(await send).toMatchObject({
+          ok: false,
+          mayHaveRun: true,
+          failure: { kind: "unknown-outcome" },
+        });
+        expect(keys()).toEqual([commandId]);
+        expect(handle.store.getState().artifactDeleteView).toBeNull();
+
+        paged.emitFrame(stateSnapshot(OTHER, "Paged task"), null);
+        await flushProjection();
+        expect(handle.store.getState().artifactRecordMode).toMatchObject({
+          pair: "state2Index1",
+          authorityEpoch: OTHER,
+        });
+      };
+      await checkReplay();
     } finally {
       loseReply.resolve();
       retry.resolve();
