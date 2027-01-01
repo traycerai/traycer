@@ -1777,10 +1777,13 @@ export function admitTerminalPress(
     !jsonValuesEqual(saved.target, stage.target)
   )
     return "declined";
+  // An earlier press's failure can ask for a fresh key. It says nothing of this
+  // one, whose own account pays.
   useStagedSandboxStore.getState().report(press.surfaceKey, {
     clientRequestId: saved.clientRequestId,
     keptCreateRequestId: saved.clientRequestId,
     createAccount: saved.createAccount,
+    failure: null,
   });
   return savedForPayerShown(saved, stage) ? "adopted" : "shown";
 }

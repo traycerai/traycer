@@ -295,7 +295,9 @@ describe("a terminal press on the Start Page window surface", () => {
   function draftTerminal(kind: string) {
     signIn();
     chooseAcme();
-    if (kind !== "legacy" && kind !== "matching")
+    const personalWins = kind === "replaced by Personal";
+    const replaced = kind === "replaced" || personalWins;
+    if (kind !== "legacy" && kind !== "matching" && !personalWins)
       useAccountContextStore.setState({
         accountContext: { type: "PERSONAL" },
       });
@@ -307,12 +309,17 @@ describe("a terminal press on the Start Page window surface", () => {
     useLandingDraftStore.setState({ activeDraftId: anchor });
     const target = { ...PERSONAL_NEW, name: "kept-box" };
     const saved = { userId: "user-a", target, clientRequestId: "original" };
-    const valid = { ...saved, createAccount: ACME_ACCOUNT };
+    const valid = {
+      ...saved,
+      createAccount: personalWins
+        ? ({ type: "PERSONAL" } as const)
+        : ACME_ACCOUNT,
+    };
     const key = recordMapStorageKey(
       persistKey(STORE_KEYS.stagedSandboxSend),
       `terminal-request:user-a:${anchor}`,
     );
-    const bad = kind === "broken" || kind === "replaced";
+    const bad = kind === "broken" || replaced;
     const readable = kind === "legacy" ? saved : valid;
     const record = bad
       ? { ...saved, createAccount: { type: "TEAM" } }
@@ -354,7 +361,18 @@ describe("a terminal press on the Start Page window surface", () => {
       expect(ask.kind).toBe("taken");
       await Promise.all(runs);
     };
-    return { auth, open, locks, valid, key, surface, raw, anchor, saved };
+    return {
+      auth,
+      open,
+      locks,
+      valid,
+      key,
+      surface,
+      raw,
+      anchor,
+      saved,
+      replaced,
+    };
   }
 
   it.each([
@@ -364,12 +382,23 @@ describe("a terminal press on the Start Page window surface", () => {
     "legacy",
     "broken",
     "replaced",
+    "replaced by Personal",
   ])(
     "opens a terminal on the active draft with a saved request (%s)",
     async (kind) => {
-      const { auth, open, locks, valid, key, surface, raw, anchor, saved } =
-        draftTerminal(kind);
-      if (kind === "replaced") {
+      const {
+        auth,
+        open,
+        locks,
+        valid,
+        key,
+        surface,
+        raw,
+        anchor,
+        saved,
+        replaced,
+      } = draftTerminal(kind);
+      if (replaced) {
         const write = locks.pauseNext((name) => name === `traycer:${key}`);
         const pending = open();
         await Promise.race([
@@ -383,7 +412,6 @@ describe("a terminal press on the Start Page window surface", () => {
         await pending;
         expect(auth.requests).toEqual([]);
         expect(readTerminalRequest("user-a", anchor)).toEqual(valid);
-        return;
       }
       await open();
       if (kind === "unreadable key") {
@@ -392,9 +420,12 @@ describe("a terminal press on the Start Page window surface", () => {
         expect(localStorage.getItem(key)).toBe(raw);
         return;
       }
-      if (kind === "Acme" || kind === "legacy") {
+      if (replaced || kind === "Acme" || kind === "legacy") {
         expect(auth.requests).toEqual([]);
-        const credits = kind === "legacy" ? "your" : "Acme's";
+        const credits =
+          kind === "legacy" || valid.createAccount.type === "PERSONAL"
+            ? "your"
+            : "Acme's";
         expect(readStagedSandbox(surface)?.failure).toMatchObject({
           message: `This sandbox was already requested and uses ${credits} credits. Open the terminal again to start it.`,
         });
@@ -402,7 +433,7 @@ describe("a terminal press on the Start Page window surface", () => {
       }
       expect(auth.requests).toHaveLength(1);
       const bad = kind === "broken";
-      const accountContext = bad ? { type: "PERSONAL" } : ACME_ACCOUNT;
+      const accountContext = bad ? { type: "PERSONAL" } : valid.createAccount;
       if (kind === "legacy")
         expect(auth.requests[0].accountContext).toBeUndefined();
       else expect(auth.requests[0].accountContext).toEqual(accountContext);
