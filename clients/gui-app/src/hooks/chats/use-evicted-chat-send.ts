@@ -1,3 +1,4 @@
+import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
 import { agentOf, readKeptPicks } from "@/stores/composer/kept-picks-store";
 import { queueEditOpenForChat } from "@/stores/worktree/worktree-intent-staging-store";
 import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
@@ -8,7 +9,6 @@ import {
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { ChatDraftAddress } from "@/lib/drafts/chat-draft-address";
 import {
-  moveToUnsentMessages,
   readUnsentMessage,
   useUnsentMessageStore,
 } from "@/stores/chats/unsent-message-store";
@@ -48,7 +48,6 @@ import {
 } from "@/lib/toast/chat-error-notice-toast";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
-  HOST_OWNER_CHANGED_MESSAGE,
   hostOwnerAtPress,
   hostOwnerChanged,
   type HostOwnerRead,
@@ -349,7 +348,7 @@ function keepNotSent(
   send: ParkedEvictedSend,
 ): boolean {
   const { row, input } = send;
-  const saved = moveToUnsentMessages({
+  const saved = keepHeldBackMessage({
     ...address,
     userId: row.sender.type === "user" ? row.sender.userId : null,
     messageId: row.messageId,
@@ -363,7 +362,6 @@ function keepNotSent(
     deliveryPolicy: input.deliveryPolicy,
     worktreeIntent: row.restoreWorktreeIntent,
     sentAt: row.timestamp,
-    reason: HOST_OWNER_CHANGED_MESSAGE,
   });
   if (!saved) return false;
   finishReconnectDraft(input.restore);

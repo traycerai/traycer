@@ -2,7 +2,15 @@
  * A message its computer's transport still holds when that computer gets
  * another owner: the writer drops it and the person has it back.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import {
   awaitHostHandoff,
   hostDispatchIsCurrent,
@@ -25,13 +33,14 @@ import {
   useWorktreeIntentStagingStore,
   worktreeStagingKeyString,
 } from "@/stores/worktree/worktree-intent-staging-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   createLegacyChatSessionHarness,
   emitLegacySnapshot,
   type LegacyChatSessionHarness,
 } from "./chat-session-test-support";
-import { CONTENT, SETTINGS } from "./reaction-store-harness";
+import { CONTENT, REACTION_CONTENT, SETTINGS } from "./reaction-store-harness";
 
 const ADDRESS = {
   epicId: "task",
@@ -51,6 +60,14 @@ vi.mock("@/lib/reportable-error-toast", async (importOriginal) => ({
   reportableWarningToast: (line: string) => void shown.lines.push(line),
 }));
 
+const sandboxOwned = vi.hoisted(() => new Set<string>());
+vi.mock("@/lib/sandboxes/pending-sandbox-send", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/sandboxes/pending-sandbox-send")
+  >()),
+  pendingSandboxMessageOwnsAction: (id: string) => sandboxOwned.has(id),
+}));
+
 let chat: LegacyChatSessionHarness;
 const state = () => chat.handle.store.getState();
 const kept = () =>
@@ -59,6 +76,7 @@ const kept = () =>
   );
 
 beforeEach(() => {
+  vi.useFakeTimers();
   shown.lines.length = 0;
   installFreshIndexedDb();
   installHostDirectoryRows([PERSONAL]);
@@ -73,7 +91,9 @@ afterEach(() => {
   chat.handle.dispose();
   useWorktreeIntentStagingStore.getState().resetForTests();
   useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+  useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
   resetHostDirectoryRows();
+  vi.useRealTimers();
 });
 
 const SENDER = { type: "user", userId: ADDRESS.userId } as const;
@@ -150,7 +170,7 @@ const stagedFolder = () =>
     worktreeStagingKeyString(STAGING_KEY)
   ];
 
-const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+const settle = () => vi.advanceTimersByTimeAsync(0);
 
 describe.each([
   { kind: "typed", send: () => sendTyped(false) },
@@ -207,6 +227,117 @@ describe.each([
     expect(kept()).toEqual([]);
   });
 });
+
+describe("a message held back while its box can't take it", () => {
+  const NOT_SENT = { content: CONTENT, settings: SETTINGS, reason: LINE };
+
+  async function heldBack(sends: number): Promise<void> {
+    const frames = Array.from({ length: sends }, () => {
+      sendTyped(false);
+      return held();
+    });
+    installHostDirectoryRows([TEAM]);
+    expect(frames.map(write)).toEqual(frames.map(() => false));
+    await settle();
+  }
+
+  it("stays in the chat as not sent when a newer draft has the box", async () => {
+    await heldBack(1);
+    const returned = state().failedSendRestoration;
+    if (returned === null) throw new Error("Expected the message back");
+    state().stateFailedSendRestoration(returned.clientActionId);
+
+    expect(kept()).toEqual([NOT_SENT]);
+    expect(state().failedSendRestoration).toBeNull();
+    expect(state().errorNotices).toEqual([]);
+    expect(state().lastCopyPrompts).toEqual({});
+  });
+
+  it("is in one place only once its box took it", async () => {
+    await heldBack(1);
+    const returned = state().failedSendRestoration;
+    if (returned === null) throw new Error("Expected the message back");
+    state().ackFailedSendRestoration(returned.clientActionId);
+    chat.handle.dispose();
+    expect(kept()).toEqual([]);
+  });
+
+  it("stays in the chat as not sent when another one is on its way to the box", async () => {
+    await heldBack(2);
+    expect(state().failedSendRestoration?.content).toEqual(CONTENT);
+    expect(kept()).toEqual([NOT_SENT]);
+    expect(state().pendingActions).toEqual({});
+    expect(state().errorNotices).toEqual([]);
+  });
+
+  it("is left to the sandbox send that still holds it", async () => {
+    sendTyped(false);
+    const typed = held();
+    sendSeeded(undefined);
+    const opening = held();
+    sandboxOwned.add("send-opening");
+    onTestFinished(() => sandboxOwned.clear());
+    installHostDirectoryRows([TEAM]);
+    expect([typed, opening].map(write)).toEqual([false, false]);
+    await settle();
+
+    expect(kept()).toEqual([]);
+    expect(Object.keys(state().lastCopyPrompts)).toEqual(["send-opening"]);
+    state().ackFailedSendRestoration(
+      state().failedSendRestoration?.clientActionId ?? "",
+    );
+    chat.handle.dispose();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("is left to that sandbox send too when it is the one on its way to the box", async () => {
+    sendSeeded(undefined);
+    const opening = held();
+    sandboxOwned.add("send-opening");
+    onTestFinished(() => sandboxOwned.clear());
+    installHostDirectoryRows([TEAM]);
+    expect(write(opening)).toBe(false);
+    await settle();
+    expect(state().failedSendRestoration?.clientActionId).toBe("send-opening");
+
+    chat.handle.dispose();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(kept()).toEqual([]);
+  });
+
+  it("stays in the chat as not sent when the chat closes first", async () => {
+    await heldBack(1);
+    chat.handle.dispose();
+    expect(kept()).toEqual([NOT_SENT]);
+  });
+});
+
+it.each([TEAM, PERSONAL])(
+  "ends a reaction the writer still holds only for a new owner, and gives nothing back",
+  async (row) => {
+    state().sendMessage({
+      content: sendable(REACTION_CONTENT),
+      sender: SENDER,
+      settings: SETTINGS,
+      attachments: [],
+      deliveryPolicy: "auto",
+      restore: null,
+    });
+    const frame = held();
+    installHostDirectoryRows([row]);
+    expect(write(frame)).toBe(row === PERSONAL);
+    await settle();
+
+    expect(Object.keys(state().pendingActions)).toHaveLength(
+      row === PERSONAL ? 1 : 0,
+    );
+    expect(state().failedSendRestoration).toBeNull();
+    expect(kept()).toEqual([]);
+    expect(shown.lines).toEqual([]);
+  },
+);
 
 it("writes an opening message that was saved without an owner", () => {
   installHostDirectoryRows([TEAM]);
@@ -369,9 +500,6 @@ describe("words said on a call that the writer still holds", () => {
 });
 
 describe("a message sent again, whose first copy may have arrived", () => {
-  beforeEach(() => vi.useFakeTimers());
-  afterEach(() => vi.useRealTimers());
-
   async function retried(
     pressedBy: HostOwnerRead | null | undefined,
   ): Promise<ChatSubscribeClientFrame> {

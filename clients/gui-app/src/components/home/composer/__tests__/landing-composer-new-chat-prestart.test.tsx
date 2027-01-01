@@ -24,6 +24,7 @@ import {
 import { closeAllNewChatPrestarts } from "@/lib/epics/new-chat-prestart";
 import { deferred } from "@/components/home/__tests__/use-landing-composer-actions.fixture";
 import { sendDraftOnceReady } from "@/hooks/composer/use-send-once-ready";
+import { pressedHost } from "@/lib/host/host-owner";
 import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 
 const { createEpic, host } = sharedComposerMocks();
@@ -202,7 +203,7 @@ describe("a message the Start page composer was asked to send", () => {
       const editor = await screen.findByTestId("composer-editor");
       // The button is drawn anew, and marked off in ARIA, while it says why.
       const send = () => screen.getByRole("button", { name: "Send" });
-      act(() => sendDraftOnceReady(draftId, "full_access"));
+      act(() => sendDraftOnceReady(draftId, "full_access", pressedHost(null)));
       expect(send().getAttribute("aria-disabled")).toBe("true");
 
       await change(editor);

@@ -388,6 +388,7 @@ export class PendingTask {
     | (SentTask & {
         readonly request: SendableEpicCreate;
         readonly check: () => Promise<EpicExistenceVerdict>;
+        readonly firstAttempt: DraftSubmissionAttempt;
       })
     | null = null;
   /** The last task whose create certainly made nothing, its ids free again. */
@@ -623,6 +624,7 @@ export class PendingTask {
       content: attempt.content,
       hostId: view.hostId,
       ids: reservation.ids,
+      firstAttempt: attempt,
     };
     this.settleRetryStop(reservation.ids);
     return this.issued.request;
@@ -765,6 +767,15 @@ export class PendingTask {
     if (this.view.getState() === null) return;
     this.giveBack(this.sharesIssuedRecord());
     this.hide();
+  }
+
+  /** Whether `attempt` repeats an earlier create that may have made its task. */
+  repeatsUnanswered(attempt: DraftSubmissionAttempt): boolean {
+    return (
+      this.attempt === attempt &&
+      this.sharesIssuedRecord() &&
+      this.issued?.firstAttempt !== attempt
+    );
   }
 
   /** A Retry under a lost create's ids shares that create's record. */

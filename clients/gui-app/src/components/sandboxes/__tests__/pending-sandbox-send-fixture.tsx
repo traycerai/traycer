@@ -458,7 +458,10 @@ const mocks = vi.hoisted(() => ({
   createChatDeferred: null as Promise<CreateChatResponseV12> | null,
   /** Holds every pending-send create, then answers each with its own chat. */
   createChatGate: null as Promise<void> | null,
-  beforeCreateIssue: null as (() => Promise<void>) | null,
+  /** Waits in the queue. May ask, as the queue does, whether it still goes. */
+  beforeCreateIssue: null as
+    | ((issueCurrent: () => boolean) => Promise<void>)
+    | null,
   /** Simulates a `missing-attachment-bytes` re-upload window before redispatch. */
   createChatMissingAttachmentRetry: null as Promise<void> | null,
   createChatRefusal: null as CreateChatResponseV12["refusal"] | null,
@@ -927,6 +930,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
     mutateAsync: ({
       request: input,
       issueCurrent,
+      onLeft,
     }: PendingChatMutationInput) => {
       const recordIssue = () => {
         if (issueCurrent?.(client as never) === false) {
@@ -943,19 +947,23 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
           input,
           issueGuarded: issueCurrent !== null,
         });
+        onLeft?.(true);
       };
       if (mocks.beforeCreateIssue !== null)
-        return mocks.beforeCreateIssue().then(() => {
-          recordIssue();
-          if (mocks.createChatError !== null) throw mocks.createChatError;
-          return { chatId: input.chatId, initialTurnStarted: true };
-        });
+        return mocks
+          .beforeCreateIssue(() => issueCurrent?.(client as never) !== false)
+          .then(() => {
+            recordIssue();
+            if (mocks.createChatError !== null) throw mocks.createChatError;
+            return { chatId: input.chatId, initialTurnStarted: true };
+          });
       mocks.wire.push("epic.createChat");
       mocks.createChatCalls.push({
         clientHostId: client === null ? null : client.hostId,
         input,
         issueGuarded: issueCurrent !== null,
       });
+      onLeft?.(true);
       if (mocks.createChatError !== null) {
         return Promise.reject(mocks.createChatError);
       }
@@ -963,6 +971,7 @@ vi.mock("@/hooks/epic/use-epic-chat-mutations", () => ({
       if (mocks.createChatMissingAttachmentRetry !== null) {
         const retryGate = mocks.createChatMissingAttachmentRetry;
         mocks.createChatMissingAttachmentRetry = null;
+        onLeft?.(false);
         return retryGate.then(() => {
           recordIssue();
           return {

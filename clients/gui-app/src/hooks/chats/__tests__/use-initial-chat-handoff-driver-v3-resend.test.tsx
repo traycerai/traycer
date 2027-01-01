@@ -154,6 +154,7 @@ const hostSpine = vi.hoisted(() => ({
 /** Main's hand-back of a refused send, when a case stands one in. */
 const mainHandBack = vi.hoisted(() => ({
   current: null as MainDraftHandBack | null,
+  settle: vi.fn((handBack: MainDraftHandBack) => handBack),
 }));
 
 /** Main's release of a desktop draft take, and a composer that refuses a restore. */
@@ -187,8 +188,9 @@ vi.mock("@/lib/persist/landing-sends-port", async (importOriginal) => {
     peekMainDraftHandBack: (messageId: string | null, actionId: string) =>
       mainHandBack.current ?? actual.peekMainDraftHandBack(messageId, actionId),
     consumeMainDraftHandBack: (messageId: string | null, actionId: string) =>
-      mainHandBack.current ??
-      actual.consumeMainDraftHandBack(messageId, actionId),
+      mainHandBack.current !== null
+        ? mainHandBack.settle(mainHandBack.current)
+        : actual.consumeMainDraftHandBack(messageId, actionId),
   };
 });
 
@@ -1362,6 +1364,35 @@ describe("initial-chat-handoff driver: a refused opening's follow-ups and Main's
     ]);
     expect(handle.store.getState().failedSendRestoration).toBeNull();
     expect(selectFollowUps()).toEqual([]);
+  });
+
+  it("lets the session read where Main left the prompt before that is settled", () => {
+    const handle = refuseOpeningWithFollowUps();
+    useInitialChatHandoffStore
+      .getState()
+      .attachFollowUps(SCOPE, CHAT_ID, "msg-1", []);
+    mainHandBack.settle.mockClear();
+    mainHandBack.current = {
+      outcome: "slot",
+      returnedTo: {
+        address: { kind: "chat-composer", key: "another-slot" },
+        draftId: "returned",
+      },
+      holdsReturn: true,
+    };
+    const state = vi.fn(() => {
+      expect(mainHandBack.settle).not.toHaveBeenCalled();
+      handle.store.setState({ failedSendRestoration: null });
+    });
+    handle.store.setState({ stateFailedSendRestoration: state });
+    mountDriver(handle, () => false);
+
+    act(() => {
+      handle.store.setState({ failedSendRestoration: REFUSED });
+    });
+
+    expect(state).toHaveBeenCalledOnce();
+    expect(mainHandBack.settle).toHaveBeenCalledOnce();
   });
 
   it("acknowledges nothing and writes nothing twice while the handoff will not release the follow-ups, then settles once it does", async () => {

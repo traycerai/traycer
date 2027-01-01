@@ -2,7 +2,7 @@ import { useEffect, useEffectEvent } from "react";
 import { create, useStore } from "zustand";
 import type { PermissionMode } from "@/components/home/data/landing-options";
 import type { ComposerDictation } from "@/hooks/composer/use-composer-dictation";
-import { pressedHost, type PressedHost } from "@/lib/host/host-owner";
+import type { PressedHost } from "@/lib/host/host-owner";
 import { stoppedForNewOwner } from "@/lib/host/host-owner-notice";
 import type { ComposerToolbarStore } from "@/stores/composer/composer-toolbar-store";
 
@@ -43,9 +43,8 @@ export function hasPendingDictation({
 export function sendDraftOnceReady(
   draftId: string,
   permission: PermissionMode,
-  hostId: string,
+  host: PressedHost,
 ): void {
-  const host = pressedHost(hostId);
   useAskedSends.setState(
     (asked) =>
       new Map(asked).set(draftId, { permission, askedAt: Date.now(), host }),
@@ -75,7 +74,7 @@ export function useSendOnceReady(input: {
   readonly ready: boolean;
   /** Whether the person is dictating into this box. */
   readonly dictating: boolean;
-  readonly send: () => void;
+  readonly send: (pressedFor: PressedHost) => void;
 }): void {
   const { dictating, draftId, ready, toolbarStore } = input;
   const asked = useAskedSends((state) =>
@@ -104,6 +103,6 @@ export function useSendOnceReady(input: {
       if (toolbarStore.getState().permission === asked.permission) return;
     }
     forgetAskedSend(draftId);
-    send();
+    send(asked.host);
   }, [asked, dictating, draftId, permission, ready, toolbarStore]);
 }

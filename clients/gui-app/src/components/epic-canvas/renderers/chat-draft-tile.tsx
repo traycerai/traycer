@@ -3,6 +3,7 @@ import {
   hostOwnerChanged,
   pressedHost,
   pressedHostOwner,
+  type PressedHost,
 } from "@/lib/host/host-owner";
 import { heldBackForNewOwner } from "@/lib/host/host-owner-notice";
 import {
@@ -2667,12 +2668,11 @@ function DraftEditor(props: {
     local.show(next);
     setExpanded(false);
   };
-  const submit = () => {
+  const submit = (pressedFor: PressedHost) => {
     if (!canSubmit) return;
     const release = slot.take("send");
     if (!release) return;
     const press = takePress();
-    const pressedFor = pressedHost(activeHostId);
     // A retry goes to its first press's host: a pin on another is for a later bot.
     const usesTaskPin = chosenBy === "rule" && rule?.taskPin === activeHostId;
     const releaseTaskPin = usesTaskPin ? capturedTaskPin(epicId) : null;
@@ -2902,6 +2902,7 @@ function DraftEditor(props: {
         release();
       });
   };
+  const pressSubmit = () => submit(pressedHost(activeHostId));
   useSendOnceReady({
     draftId: draft.id,
     toolbarStore,
@@ -2959,7 +2960,7 @@ function DraftEditor(props: {
       draft={draft}
       settingsPending={settingsPending}
       problem={problem}
-      retry={isMobile ? () => phoneLandingPress(submit) : submit}
+      retry={isMobile ? () => phoneLandingPress(pressSubmit) : pressSubmit}
       canRetry={canSubmit}
       pending={pending}
       retryMove={draft.transfer !== null ? transferRecovery.move : null}
@@ -3080,7 +3081,7 @@ function DraftEditor(props: {
         terminalLoginSurface={null}
         onSubmit={() => {
           if (!sent) {
-            if (canSendOpening) submit();
+            if (canSendOpening) pressSubmit();
             return;
           }
           setSendingFollowUps((count) => count + 1);

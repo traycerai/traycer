@@ -8391,7 +8391,9 @@ describe("a send whose message carries images, delivered on its sandbox", () => 
     const sibling = modal.getState().draftPatchesByEpicId["epic-1"];
     if (!sibling?.draftId) throw new Error("Missing occupied draft");
     expect(
-      usePendingSandboxSendStore.getState().beginReturn(SEND_ID, false, null),
+      usePendingSandboxSendStore
+        .getState()
+        .beginReturn(SEND_ID, false, null, false),
     ).toBe(true);
     const key = "@user-1/epic-1";
     const field = "draftPatchesByEpicId";

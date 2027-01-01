@@ -3,6 +3,11 @@ import {
   appendPromptQualification,
   buildUnrecordedPromptHandoff,
 } from "@/lib/drafts/unrecorded-prompt-handoff";
+import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
+import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
+import { stagedSandboxOwnerChanged } from "@/lib/sandboxes/sandbox-owner-change";
+import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import { dropUnsentMessages } from "@/stores/chats/unsent-message-store";
 import { appendImageAttachmentAtoms } from "@/lib/composer/image-atoms";
 import { pendingLandingDisplayMatches } from "@/lib/composer/composer-display-plain-text";
 import { stripBase64ImageNodes } from "@/lib/composer/strip-base64-image-nodes";
@@ -22,6 +27,7 @@ import {
 } from "@/stores/chats/chat-queue-reconciler";
 import {
   partitionSweptIntent,
+  queueEditOpenForChat,
   stagedWorktreeIntentDiffersFrom,
   type WorktreeStagingKey,
 } from "@/stores/worktree/worktree-intent-staging-store";
@@ -2690,7 +2696,7 @@ function returnPendingChat(
     desktopCapture &&
     !usePendingSandboxSendStore
       .getState()
-      .beginReturn(send.id, saveInDrafts, destination)
+      .beginReturn(send.id, saveInDrafts, destination, false)
   )
     return { kind: "none" };
   const returned = restorePendingMessage(
@@ -2731,7 +2737,7 @@ function queueCaptureReturn(
   if (
     usePendingSandboxSendStore
       .getState()
-      .beginReturn(send.id, saveInDrafts, destination) &&
+      .beginReturn(send.id, saveInDrafts, destination, false) &&
     send.returnRequested === undefined
   )
     void resumePendingSandboxMessageReturn(send.id).catch(() => undefined);
@@ -3350,11 +3356,20 @@ async function returnBoundMessage(
     : pendingSandboxRecoveryDraftId(`message:${id}`);
   const recovering =
     phoneId !== null && phoneComposerReturnPending(send, plan.address, phoneId);
+  const inChat = heldBackInChat(send);
   const toDraft =
     !recovering &&
-    boundMessageNeedsSavedDraft(send, saveInDrafts, plan.occupied);
+    (boundMessageNeedsSavedDraft(send, saveInDrafts, plan.occupied) ||
+      (inChat &&
+        queueEditOpenForChat(
+          boundMessageHostId(send),
+          send.epicId,
+          request.chatId,
+        )));
   if (
-    !usePendingSandboxSendStore.getState().beginReturn(id, toDraft, requested)
+    !usePendingSandboxSendStore
+      .getState()
+      .beginReturn(id, toDraft, requested, inChat)
   )
     return { kind: "dispatching" };
   // The decision recorded when the withdrawal began, this one's or an
@@ -3368,6 +3383,7 @@ async function returnBoundMessage(
   }
   return completeBoundMessage(send, request, plan, {
     toDraft,
+    inChat,
     destination,
     reason,
   });
@@ -3379,9 +3395,15 @@ async function completeBoundMessage(
   plan: BoundComposerReturn,
   {
     toDraft,
+    inChat,
     destination,
     reason,
-  }: { toDraft: boolean; destination: ReturnedSandbox | null; reason: string },
+  }: {
+    toDraft: boolean;
+    inChat: boolean;
+    destination: ReturnedSandbox | null;
+    reason: string;
+  },
 ): Promise<ReturnedPendingSandboxSend> {
   const { id } = send;
   const { outcome: prepared } = prepareDesktopSandboxDraftReturn(
@@ -3395,6 +3417,10 @@ async function completeBoundMessage(
     return { kind: "none" };
   }
   let returned: ReturnedPendingSandboxSend;
+  if (toDraft && inChat) {
+    keepBoundMessageInChat(send, request, prepared === "slot");
+    return { kind: "none" };
+  }
   if (toDraft) {
     const draftId = await stashPendingMessage(send, destination, {
       content: send.content,
@@ -3433,6 +3459,69 @@ async function completeBoundMessage(
     return { kind: "none" };
   recordCancelledSandboxSend(send, returned);
   return returned;
+}
+
+/**
+ * Whether `send` came back for its sandbox's new owner, to a chat still there.
+ * A return recorded for Drafts or for the chat is never decided again.
+ */
+function heldBackInChat(send: PendingSandboxSend): boolean {
+  const { returnRequested } = send;
+  return (
+    send.ended !== true &&
+    send.userId !== null &&
+    boundMessageHostId(send) !== null &&
+    (returnRequested?.inChat === true ||
+      (returnRequested?.saveInDrafts !== true &&
+        stagedSandboxOwnerChanged(
+          readStagedSandbox(pendingSendSurfaceKey(send.id)) ??
+            send.stopStage ??
+            null,
+        )))
+  );
+}
+
+/**
+ * Leaves a message its chat's box can't take in that chat as "Not sent", and
+ * ends its send. `alreadyBack`: the desktop's main process has put it back.
+ */
+function keepBoundMessageInChat(
+  send: PendingSandboxSend,
+  request: Extract<PendingSandboxSendRequest, { kind: "message" }>,
+  alreadyBack: boolean,
+): void {
+  const { settings, userId } = send;
+  const hostId = boundMessageHostId(send);
+  if (alreadyBack) endPendingSandboxSend(send.id);
+  if (
+    alreadyBack ||
+    userId === null ||
+    hostId === null ||
+    !boundReturnCurrent(send)
+  )
+    return;
+  const messageId = pendingSandboxSendMessageId(send.id);
+  const kept = keepHeldBackMessage({
+    messageId,
+    userId,
+    hostId,
+    epicId: send.epicId,
+    chatId: request.chatId,
+    content: send.content,
+    restoreContent: send.restoreContent ?? send.content,
+    browserAnnotations: request.browserAnnotations ?? [],
+    sender: { type: "user", userId },
+    settings,
+    accountContext: readMessageAccount(settings, hostId),
+    sentFromHostId: readLocalHostIdSnapshot(),
+    deliveryPolicy: request.deliveryPolicy ?? "auto",
+    worktreeIntent: request.worktreeIntent ?? null,
+    sentAt: send.createdAt,
+  });
+  if (!kept) return;
+  if (finishDesktopSandboxDraftReturn(send.id, userId))
+    endPendingSandboxSend(send.id);
+  else dropUnsentMessages([messageId]);
 }
 
 async function stashPendingMessage(
@@ -3804,7 +3893,7 @@ async function preserveOccupiedTask(
     if (
       !usePendingSandboxSendStore
         .getState()
-        .beginReturn(send.id, true, destination)
+        .beginReturn(send.id, true, destination, false)
     )
       return { kind: "none" };
     return saveCapturedLandingDraft(send, records, destination);
@@ -4074,7 +4163,7 @@ function restorePendingMessage(
     if (
       !usePendingSandboxSendStore
         .getState()
-        .beginReturn(send.id, false, destination)
+        .beginReturn(send.id, false, destination, false)
     )
       return null;
     void resumePendingSandboxMessageReturn(send.id).catch(() => undefined);

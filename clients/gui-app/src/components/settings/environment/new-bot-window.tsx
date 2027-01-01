@@ -43,6 +43,8 @@ import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
 import { isEditableRole } from "@/lib/epic-permissions";
+import { pressedHost, type PressedHost } from "@/lib/host/host-owner";
+import { useHostBinding } from "@/lib/host/runtime";
 import { DEFAULT_HISTORY_SEARCH } from "@/lib/history-search";
 import { cn } from "@/lib/utils";
 import { useSettingsStore } from "@/stores/settings/settings-store";
@@ -451,7 +453,9 @@ function TaskMessageStep(props: {
   const { asking, taskId, step } = props;
   const navigate = useNavigate();
   const status = useHeldTaskStatus();
-  const [asked, setAsked] = useState(false);
+  const directory = useHostBinding()?.directory;
+  /** Every computer's owner at the press, which the send waits with. */
+  const [asked, setAsked] = useState<readonly PressedHost[] | null>(null);
   const [failed, setFailed] = useState(false);
   const { take, holder } = useWriteSlot<"send">();
   const drawn = useRef(false);
@@ -462,41 +466,46 @@ function TaskMessageStep(props: {
     };
   }, []);
   const late = useLoadDeadline(
-    asked && status === "pending" ? taskId : null,
+    asked !== null && status === "pending" ? taskId : null,
     HELD_TASK_DEADLINE_MS,
   );
-  if (asked && asking) setAsked(false);
-  if (asked && (status === "failed" || late)) {
-    setAsked(false);
+  if (asked !== null && asking) setAsked(null);
+  if (asked !== null && (status === "failed" || late)) {
+    setAsked(null);
     setFailed(true);
   }
   const wanted = useEffectEvent(() => drawn.current && !asking);
   const send = useEffectEvent((): void => {
     const release = take("send");
     if (release === null) return;
-    void sendNewBotInTask(navigate, taskId, step, wanted)
+    void sendNewBotInTask(navigate, taskId, step, {
+      wanted,
+      hosts: asked ?? [],
+    })
       .then((didSend) => {
         if (didSend) step.onSent();
       })
       .catch(() => setFailed(true))
       .finally(() => {
-        setAsked(false);
+        setAsked(null);
         release();
       });
   });
   // The task's own bots say which computer the new one starts on.
-  const start = asked && !asking && status === "ready";
+  const start = asked !== null && !asking && status === "ready";
   useEffect(() => {
     if (start) send();
   }, [start]);
   return (
     <MessageForm
       step={step}
-      sending={asked || holder !== null}
+      sending={asked !== null || holder !== null}
       failed={failed}
       onSend={() => {
         setFailed(false);
-        setAsked(true);
+        setAsked(
+          (directory?.snapshot() ?? []).map((host) => pressedHost(host.hostId)),
+        );
       }}
     />
   );

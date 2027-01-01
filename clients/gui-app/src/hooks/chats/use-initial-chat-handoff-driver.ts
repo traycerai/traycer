@@ -1,3 +1,4 @@
+import { keepHeldBackMessage } from "@/lib/chats/held-back-message";
 import {
   requireAccountStorageLock,
   supportsExclusiveDraftWrites,
@@ -119,10 +120,7 @@ import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import { jsonValuesEqual } from "@/lib/json-values-equal";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
-import {
-  moveToUnsentMessages,
-  type UnsentMessage,
-} from "@/stores/chats/unsent-message-store";
+import { type UnsentMessage } from "@/stores/chats/unsent-message-store";
 
 /**
  * Single owner for the chat-tile's initial-chat handoff lifecycle.
@@ -912,7 +910,7 @@ function keepFollowUpsNotSent(
       type: "doc",
       content: plainTextParagraphs(item.text),
     };
-    return !moveToUnsentMessages({
+    return !keepHeldBackMessage({
       ...followUpRun(item, handoff),
       ...chat,
       epicId: handoff.epicId,
@@ -925,7 +923,6 @@ function keepFollowUpsNotSent(
       deliveryPolicy: item.deliveryPolicy ?? "after_turn",
       worktreeIntent: null,
       sentAt: Date.now(),
-      reason: HOST_OWNER_CHANGED_MESSAGE,
     });
   });
   return notSaved === -1 ? run : run.slice(0, notSaved);
@@ -1657,20 +1654,17 @@ function restoreRefusedComposerDraft(
   }
   writtenRefusedSends.delete(key);
   if (claim !== null) acknowledgeDesktopDraftRestore(claim);
-  consumeMainDraftHandBack(messageId, clientActionId);
-  if (handBack?.outcome === "cleared") {
+  if (handBack?.outcome === "cleared")
     // Cleared on purpose: nothing went back, and nothing is said.
     input.state.ackRetainedRejectedSend(clientActionId);
-    return;
-  }
-  if (written === "kept" || handedBack === "elsewhere") {
+  else if (written === "kept" || handedBack === "elsewhere")
     // A newer draft or an active queue edit keeps the composer, or main holds
     // the prompt in a slot this composer does not show. Either way the
     // prompt stays in its recovery notice rather than being called restored.
     input.state.stateFailedSendRestoration(clientActionId);
-    return;
-  }
-  input.state.ackFailedSendRestoration(clientActionId);
+  else input.state.ackFailedSendRestoration(clientActionId);
+  // Last: the session reads it to know where main left the prompt.
+  consumeMainDraftHandBack(messageId, clientActionId);
 }
 
 /**

@@ -1,12 +1,13 @@
+import { heldBackAnswer } from "@/lib/chats/held-back-message";
 import {
   hostOwnerAtPress,
+  hostOwnerChanged,
   pressedHostOwner,
   type HostOwnerRead,
   type PressedHost,
 } from "@/lib/host/host-owner";
 import {
   heldBackForNewOwner,
-  stoppedForNewOwner,
   tellHostOwnerChanged,
 } from "@/lib/host/host-owner-notice";
 import {
@@ -1704,15 +1705,28 @@ export function useLandingComposerActions(
         attempt,
         args.accountContext,
       );
+      /** Says what a Send held back for a new owner is; whether nothing of it left. */
+      const heldBackUnsent = (): boolean => {
+        const answer = heldBackAnswer({
+          hasWords: true,
+          mayHaveArrived: runtime.pendingTask.repeatsUnanswered(attempt),
+        });
+        args.said?.();
+        if (answer === "return") tellHostOwnerChanged();
+        else runtime.pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
+        return answer === "return";
+      };
       // The folded chat is bound to a device for life. `activeHostId` is the
       // composer's re-validated placement host (see the input's `hostId`), so
       // there is no "no active device" arm left here - a missing/unusable
       // placement was already refused inline before this ran.
-      if (
-        refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId) ||
-        stoppedForNewOwner(args.hostOwner, activeHostId)
-      ) {
+      if (refuseWorkspaceOfAnotherHost(workspaceContext, activeHostId)) {
         args.said?.();
+        draftRuntimeRegistry.complete(attempt);
+        return;
+      }
+      if (hostOwnerChanged(args.hostOwner, activeHostId)) {
+        heldBackUnsent();
         draftRuntimeRegistry.complete(attempt);
         return;
       }
@@ -2051,10 +2065,7 @@ export function useLandingComposerActions(
           if (!finish()) return;
           if (sameSendingAccount() && !clearPassed()) {
             keepUnsentLandingContent(attempt);
-            runtime.pendingTask.pendingIntent(
-              attempt,
-              "Couldn’t confirm task creation. Retry to check.",
-            );
+            runtime.pendingTask.pendingIntent(attempt, CREATE_UNCONFIRMED);
           }
           discardRetiredLandingEpic({ epicId, chatId });
           draftRuntimeRegistry.complete(attempt);
@@ -2161,8 +2172,8 @@ export function useLandingComposerActions(
             draftRuntimeRegistry.complete(attempt);
             return false;
           }
-          if (stoppedForNewOwner(args.hostOwner, activeHostId)) {
-            args.said?.();
+          if (hostOwnerChanged(args.hostOwner, activeHostId)) {
+            heldBackUnsent();
             finish();
             draftRuntimeRegistry.complete(attempt);
             return false;
@@ -2267,6 +2278,16 @@ export function useLandingComposerActions(
                 discardRetiredLandingEpic({ epicId, chatId });
                 draftRuntimeRegistry.complete(attempt);
               }
+            };
+            const giveBackHeld = (): void => {
+              if (!heldBackUnsent()) {
+                keepUnanswered();
+                return;
+              }
+              runtime.pendingTask.madeNothing(attempt);
+              keepUnsentLandingContent(attempt);
+              dropModelStandIn(chatId);
+              stopUnissued(null);
             };
             const ordinarySendCurrent = (): boolean => {
               const lifetime = workspaceContext.draftLifetime;
@@ -2678,13 +2699,7 @@ export function useLandingComposerActions(
               .catch((error: unknown) => {
                 if (finished) return;
                 if (heldBackForNewOwner(error, args.hostOwner, activeHostId)) {
-                  runtime.pendingTask.madeNothing(attempt);
-                  keepUnsentLandingContent(attempt);
-                  dropModelStandIn(chatId);
-                  stopUnissued(() => {
-                    args.said?.();
-                    tellHostOwnerChanged();
-                  });
+                  giveBackHeld();
                   return;
                 }
                 if (unansweredOpening(error)) {
@@ -5015,6 +5030,8 @@ function refuseTeamOwner(
   });
   return message === null ? null : { message };
 }
+
+const CREATE_UNCONFIRMED = "Couldn’t confirm task creation. Retry to check.";
 
 const UNKNOWN_HOST_OWNER: IntroHostOwner = { kind: "unknown" };
 

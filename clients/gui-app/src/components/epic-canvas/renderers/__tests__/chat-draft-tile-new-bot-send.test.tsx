@@ -39,6 +39,7 @@ import {
   docOfDeviceFiles,
 } from "@/lib/composer/__tests__/file-computer-fixtures";
 import { sendDraftOnceReady } from "@/hooks/composer/use-send-once-ready";
+import { pressedHost } from "@/lib/host/host-owner";
 import { useComposerRunSettingsStore } from "@/stores/composer/composer-run-settings-store";
 import {
   newBotSurfaceKey,
@@ -599,7 +600,7 @@ describe("ChatDraftTile New bot draft", () => {
         (composerBody().workspaceDisabledHint?.startsWith("Preparing") ??
           false),
     );
-    act(() => sendDraftOnceReady(draft.id, "full_access"));
+    act(() => sendDraftOnceReady(draft.id, "full_access", pressedHost(null)));
 
     await userEvent.type(screen.getByTestId("composer-editor"), " now");
     claudePack = { status: "installed" };
@@ -651,7 +652,7 @@ describe("ChatDraftTile New bot draft", () => {
         (composerBody().workspaceDisabledHint?.startsWith("Preparing") ??
           false),
     );
-    act(() => sendDraftOnceReady(draft.id, "full_access"));
+    act(() => sendDraftOnceReady(draft.id, "full_access", pressedHost(null)));
 
     act(() =>
       useDictationSeam.setState({

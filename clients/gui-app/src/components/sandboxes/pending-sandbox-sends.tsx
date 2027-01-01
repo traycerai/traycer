@@ -1,3 +1,4 @@
+import { heldBackAnswer } from "@/lib/chats/held-back-message";
 import { tellHostOwnerChanged } from "@/lib/host/host-owner-notice";
 import {
   stagedSandboxOwner,
@@ -2519,7 +2520,7 @@ function useAdmission(row: SandboxSummary | null) {
 /** Confirming settings episode per send id on this page only; cleared when the claim ends. */
 const confirmedClaimEpisodes = new Map<string, string>();
 
-/** Claims this window let a transport ask for, so their arrival is not known; cleared with the claim. */
+/** Claims of which something left this window, so their arrival is not known; cleared with the claim. */
 const mayHaveIssued = new Set<string>();
 
 usePendingSandboxSendStore.subscribe((next, prev) => {
@@ -3239,18 +3240,39 @@ function sendOwnerChanged(id: string): boolean {
   );
 }
 
-/** Asked as a create leaves: no create goes to a sandbox's new owner. */
-function mayIssueForOwner(id: string): boolean {
-  if (sendOwnerChanged(id)) return false;
-  mayHaveIssued.add(id);
-  return true;
+/**
+ * {@link createSandboxChat} for the sandbox's owner at the press. Its claim
+ * counts as issued once the create is handed over, not while it is queued.
+ */
+async function createForOwner(
+  send: PendingSandboxSend,
+  input: CreateChatMutationInput,
+  createChat: CreateChatAsync,
+  issueCurrent: NonNullable<PendingChatMutationInput["issueCurrent"]>,
+): Promise<CreateChatResponseV17> {
+  const create = { left: false };
+  try {
+    return await createSandboxChat(send, input, createChat, {
+      issueCurrent: (executing) =>
+        issueCurrent(executing) &&
+        (send.request.kind === "fork" || !sendOwnerChanged(send.id)),
+      onLeft: (left) => {
+        create.left = left;
+      },
+    });
+  } finally {
+    if (create.left) mayHaveIssued.add(send.id);
+  }
 }
 
-function stoppedForOwnerUnissued(send: PendingSandboxSend): boolean {
+/** Whether a send its sandbox's new owner stopped is known to be unsent. */
+function heldBackUnsent(send: PendingSandboxSend): boolean {
   return (
-    send.request.kind !== "fork" &&
     sendOwnerChanged(send.id) &&
-    claimNeverIssued(send)
+    heldBackAnswer({
+      hasWords: send.request.kind !== "fork",
+      mayHaveArrived: !claimNeverIssued(send),
+    }) === "return"
   );
 }
 
@@ -3714,7 +3736,7 @@ function PendingCreateDispatchDriver(props: {
           return runPendingDispatch(send, dispatch, {
             environment: policy.environment,
             create: (current) =>
-              createSandboxChat(
+              createForOwner(
                 send,
                 dispatch.input,
                 createChatAsync,
@@ -3722,8 +3744,7 @@ function PendingCreateDispatchDriver(props: {
                   executing === client &&
                   sendsAsQueueOwner(executing, send.userId) &&
                   current() &&
-                  settingsReadyNow() &&
-                  (send.request.kind === "fork" || mayIssueForOwner(send.id)),
+                  settingsReadyNow(),
               ),
             register: () => registerDispatchHandoff(send, dispatch),
             refuse: () => refusePendingDispatch(send, dispatch),
@@ -3731,8 +3752,7 @@ function PendingCreateDispatchDriver(props: {
               finishDispatchUi(send, dispatch, response, navigateNestedFocus),
             refusal: pendingDispatchRefusal,
             fail: (error, boundary) => {
-              if (stoppedForOwnerUnissued(send))
-                refusePendingDispatch(send, dispatch);
+              if (heldBackUnsent(send)) refusePendingDispatch(send, dispatch);
               else
                 handlePendingDispatchFailure(send, dispatch, error, boundary);
             },
@@ -4102,7 +4122,7 @@ function MarkedPendingDispatchDriver(props: {
           },
           recordCurrent: reservation,
           create: (issueCurrent) =>
-            createSandboxChat(
+            createForOwner(
               send,
               dispatch.input,
               createChatAsync,
@@ -4110,14 +4130,13 @@ function MarkedPendingDispatchDriver(props: {
                 executing === captured &&
                 clientCurrent() &&
                 captured.getActiveHostId() === dispatch.input.hostId &&
-                issueCurrent() &&
-                mayIssueForOwner(send.id),
+                issueCurrent(),
             ),
           register: () => registerDispatchHandoff(send, dispatch),
           finish: (response) =>
             finishDispatchUi(send, dispatch, response, navigateNestedFocus),
           refusal: (error) =>
-            stoppedForOwnerUnissued(send) || pendingDispatchRefusal(error),
+            heldBackUnsent(send) || pendingDispatchRefusal(error),
           reportRefusal: (error, reportNotSent) => {
             if (reportNotSent) reportMarkedDispatchNotSent(send, dispatch);
             if (error !== null) sayPendingDispatchRefusal(send, error);
@@ -4336,7 +4355,7 @@ function PendingMessageDispatchSession(props: {
     )
       return;
     if (sendOwnerChanged(send.id)) {
-      if (claimNeverIssued(send)) {
+      if (heldBackUnsent(send)) {
         refusePendingDispatch(send, dispatch);
         returnForNewOwner(send.id);
       } else
@@ -4875,7 +4894,7 @@ async function createSandboxChat(
   send: PendingSandboxSend,
   input: CreateChatMutationInput,
   createChat: CreateChatAsync,
-  issueCurrent: PendingChatMutationInput["issueCurrent"],
+  watch: Omit<PendingChatMutationInput, "request">,
 ): Promise<CreateChatResponseV17> {
   const { initialMessage, hostId, epicId, chatId } = input;
   const accountId = send.userId;
@@ -4885,7 +4904,7 @@ async function createSandboxChat(
     initialMessage === undefined ||
     initialMessage === null
   )
-    return createChat({ request: input, issueCurrent });
+    return createChat({ request: input, ...watch });
   const scope =
     accountId === null ? null : { hostId, epicId, chatId, accountId };
   const { messageId } = initialMessage;
@@ -4905,7 +4924,7 @@ async function createSandboxChat(
   )
     throw new Error("Draft send association was not saved");
 
-  const response = await createChat({ request: input, issueCurrent });
+  const response = await createChat({ request: input, ...watch });
   // The host has answered. A draft receipt that fails now stays owed to main;
   // it must not read as a failed create, which would offer Retry.
   try {

@@ -1,11 +1,23 @@
 /** Start-page sends whose computer changes owner while they wait. */
 import "../../../../__tests__/test-browser-apis";
 import {
+  defaultToolbar,
   editorHandleForPrompt,
   imageStoreMocks,
 } from "./use-landing-composer-actions.fixture";
 import { act, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import { recordNegotiatedHostManifest } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
+import { draftRuntimeRegistry } from "@/stores/home/draft-runtime-registry";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
@@ -175,6 +187,90 @@ describe("home Send while its computer changes owner", () => {
     ])("is created when the owner is $owner", async ({ row }) => {
       const creates = await sendAcross(row);
       await waitFor(() => expect(creates()).toBe(before + 1));
+      expect(shown.lines).toEqual([]);
+    });
+  });
+
+  describe("again, after the first create's answer was lost", () => {
+    const DRAFT_ID = "draft-repeat";
+
+    async function repeatAcross(after: typeof PERSONAL) {
+      let creates = 0;
+      const host = createAccountHost({
+        "drafts.putBlob": () => ({ ok: true }),
+        "epic.create": () => {
+          creates += 1;
+          if (creates === 1)
+            throw new HostRpcError({
+              code: "E_IDEMPOTENCY_OUTCOME_UNKNOWN",
+              message: "The outcome is unknown.",
+              requestId: "lost-answer",
+              method: "epic.create",
+              fatalDetails: null,
+            });
+          return { roomInfo: null, task: null };
+        },
+      });
+      host.signIn("user-a");
+      const { view, sendDraft, settled } = mountLanding(host);
+      recordNegotiatedHostManifest(host.hostId, {
+        "epic.create": { major: 1, minor: 7 },
+      });
+      const editor = imageEditor(false);
+      const content = editor.getJSON();
+      const drafts = useLandingDraftStore.getState();
+      drafts.createDraftWithId(DRAFT_ID, null);
+      drafts.setDraftContent(DRAFT_ID, content, null);
+      const runtime = draftRuntimeRegistry.attach(DRAFT_ID);
+      if (runtime === null) throw new Error("Expected the draft's runtime");
+      onTestFinished(() => draftRuntimeRegistry.detachRuntime(runtime));
+      const press = () => {
+        act(() => {
+          expect(
+            view.result.current.beginTask({
+              runtime,
+              content,
+              hostId: host.hostId,
+              toolbar: defaultToolbar(),
+              slashCatalog: null,
+            }),
+          ).toBe(true);
+        });
+        sendDraft(editor, DRAFT_ID);
+      };
+      const ended = (times: number) =>
+        waitFor(() => expect(settled).toHaveBeenCalledTimes(times));
+
+      const first = holdImageRead(0, IMAGE_BYTES);
+      press();
+      await act(() => ended(1));
+      expect(creates).toBe(1);
+      first.release();
+
+      const again = holdImageRead(1, IMAGE_BYTES);
+      press();
+      await again.started;
+      installHostDirectoryRows([after]);
+      await act(async () => {
+        again.release();
+        await ended(2);
+      });
+      return { creates: () => creates, view: runtime.pendingTask.view };
+    }
+
+    it("is not sent, and is not called unsent: the first may have made the task", async () => {
+      const { creates, view } = await repeatAcross(TEAM);
+      expect(creates()).toBe(1);
+      expect(shown.lines).toEqual([]);
+      expect(view.getState()).toMatchObject({
+        failed: true,
+        deliveryError: "Couldn’t confirm task creation. Retry to check.",
+      });
+    });
+
+    it("is sent when the owner is the same", async () => {
+      const { creates } = await repeatAcross(PERSONAL);
+      expect(creates()).toBe(2);
       expect(shown.lines).toEqual([]);
     });
   });

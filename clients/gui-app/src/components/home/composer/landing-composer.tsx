@@ -4369,7 +4369,8 @@ function ComputerLandingComposer(
     toolbarStore,
     ready: canSubmit,
     dictating,
-    send: () => void handleSubmit(undefined, undefined),
+    send: (host) =>
+      void handleSubmit(undefined, { ...captureManualAuthority(true), host }),
   });
 
   useLayoutEffect(() => {

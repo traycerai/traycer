@@ -208,6 +208,7 @@ function markedInput(input: {
 }): PendingChatMutationInput {
   return {
     request: createRequest(),
+    onLeft: null,
     issueCurrent: (executing) => {
       input.checked.push(executing);
       return (
@@ -404,6 +405,7 @@ describe("useEpicCreateChatForPendingSandbox issue fence over the real transport
     const actual = await requestBytesOf(pendingHook.send, legacy, {
       request: createRequest(),
       issueCurrent: null,
+      onLeft: null,
     });
 
     expect(actual).toBe(expected);

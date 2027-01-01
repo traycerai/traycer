@@ -795,6 +795,7 @@ export function useChatMessageActions(
     readonly sessionId: string;
     readonly revision: number;
     readonly press: WritePress;
+    readonly hostOwner: HostOwnerRead | null;
   } | null>(null);
   /** See `LiveInlineEdit`: the authority for what a send would carry. */
   const liveInlineEditRef = useRef<LiveInlineEdit | null>(null);
@@ -1114,7 +1115,11 @@ export function useChatMessageActions(
   const editImagePrepFlight = useRef<string | null>(null);
 
   const performEditSubmit = useCallback(
-    (revertFileChanges: boolean, revertArtifacts: boolean) => {
+    (
+      revertFileChanges: boolean,
+      revertArtifacts: boolean,
+      hostOwner: HostOwnerRead | null,
+    ) => {
       // Always dismiss the modal first - if any guard below bails (the inline
       // edit was invalidated by an incoming snapshot, etc.) the modal must not
       // be left open with dead buttons.
@@ -1129,7 +1134,6 @@ export function useChatMessageActions(
       }
       // The account this Save is made as, taken at the press before any wait.
       const press = takeWritePress();
-      const hostOwner = hostOwnerAtPress(tabHostId);
       // The images this editor was SEEDED with are the sent message's own, so
       // the epic already holds them and they travel as bare hashes exactly as
       // they always have. Only what the user added since is this client's to
@@ -1346,47 +1350,56 @@ export function useChatMessageActions(
     ],
   );
 
-  const submitInlineEdit = useCallback(() => {
-    if (activeInlineEdit === null) return;
-    if (!canSaveEdit) return;
-    if (userMessageSenderForProfile(profile) === null) return;
-    if (revertScopeLoading) {
-      const live = currentLiveInlineEdit();
-      if (live === null) return;
-      // The last press counts: an earlier one may be another account's, or
-      // have been made on another text.
-      awaitingScopeRef.current = {
-        sessionId: live.sessionId,
-        revision: live.revision,
-        press: takeWritePress(),
-      };
-      return;
-    }
-    // Editing a previous message with reversible edits below it - or a history
-    // this side cannot see the bottom of - prompts for a revert first;
-    // otherwise submit straight through. See `editSubmitNeedsRevertPrompt`.
-    //
-    // Null only when there is no active edit, which the guard above already
-    // returned on - the memo is keyed by the same value.
-    if (revertScope === null) return;
-    if (editSubmitNeedsRevertPrompt(revertScope)) {
-      dispatchUi({ type: "setRevertOnEditOpen", open: true });
-      return;
-    }
-    performEditSubmit(false, true);
-  }, [
-    activeInlineEdit,
-    canSaveEdit,
-    currentLiveInlineEdit,
-    dispatchUi,
-    performEditSubmit,
-    profile,
-    revertScope,
-    revertScopeLoading,
-    takeWritePress,
-  ]);
+  const submitInlineEditFor = useCallback(
+    (hostOwner: HostOwnerRead | null) => {
+      if (activeInlineEdit === null) return;
+      if (!canSaveEdit) return;
+      if (userMessageSenderForProfile(profile) === null) return;
+      if (revertScopeLoading) {
+        const live = currentLiveInlineEdit();
+        if (live === null) return;
+        // The last press counts: an earlier one may be another account's, or
+        // have been made on another text.
+        awaitingScopeRef.current = {
+          sessionId: live.sessionId,
+          revision: live.revision,
+          press: takeWritePress(),
+          hostOwner,
+        };
+        return;
+      }
+      // Editing a previous message with reversible edits below it - or a history
+      // this side cannot see the bottom of - prompts for a revert first;
+      // otherwise submit straight through. See `editSubmitNeedsRevertPrompt`.
+      //
+      // Null only when there is no active edit, which the guard above already
+      // returned on - the memo is keyed by the same value.
+      if (revertScope === null) return;
+      if (editSubmitNeedsRevertPrompt(revertScope)) {
+        dispatchUi({ type: "setRevertOnEditOpen", open: true });
+        return;
+      }
+      performEditSubmit(false, true, hostOwner);
+    },
+    [
+      activeInlineEdit,
+      canSaveEdit,
+      currentLiveInlineEdit,
+      dispatchUi,
+      performEditSubmit,
+      profile,
+      revertScope,
+      revertScopeLoading,
+      takeWritePress,
+    ],
+  );
+  const submitInlineEdit = useCallback(
+    () => submitInlineEditFor(hostOwnerAtPress(tabHostId)),
+    [submitInlineEditFor, tabHostId],
+  );
   // Finishes a Send that waited: for the edit it was pressed on, while that is
-  // still open with the same text, and as the account that pressed it. The
+  // still open with the same text, as the account that pressed it, and for the
+  // computer's owner at the press. The
   // editor takes text meanwhile, and a half-written one must not go out by
   // itself. It waits on while sending does. Once the chat's messages can no
   // longer be changed it is given up: sent after the turn that began, it would
@@ -1403,14 +1416,16 @@ export function useChatMessageActions(
     if (activeInlineEdit?.sessionId !== awaiting.sessionId) return;
     if (currentLiveInlineEdit()?.revision !== awaiting.revision) return;
     if (writePressEnded(awaiting.press)) return;
-    submitInlineEdit();
+    if (stoppedForNewOwner(awaiting.hostOwner, tabHostId)) return;
+    submitInlineEditFor(awaiting.hostOwner);
   }, [
     activeInlineEdit,
     canModifyMessages,
     currentLiveInlineEdit,
     revertScopeLoading,
     sendWaits,
-    submitInlineEdit,
+    submitInlineEditFor,
+    tabHostId,
   ]);
 
   const deleteMessageSuffix = useCallback(
@@ -1657,8 +1672,9 @@ export function useChatMessageActions(
       revertArtifacts: input.revertOnEditRevertArtifacts,
       onRevertArtifactsChange: handleRevertArtifactsChange,
       onRevert: (revertArtifacts: boolean) =>
-        performEditSubmit(true, revertArtifacts),
-      onDontRevert: () => performEditSubmit(false, true),
+        performEditSubmit(true, revertArtifacts, hostOwnerAtPress(tabHostId)),
+      onDontRevert: () =>
+        performEditSubmit(false, true, hostOwnerAtPress(tabHostId)),
       artifactCount: revertOnEditArtifactCount,
       queuedCount: input.queuedCount,
     },

@@ -34,7 +34,16 @@ import {
   onTestFinished,
   vi,
 } from "vitest";
+import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import {
+  resumePendingSandboxMessageReturn,
+  returnPendingSandboxMessage,
+} from "@/lib/sandboxes/pending-sandbox-send";
+import {
+  readStagedSandbox,
+  useStagedSandboxStore,
+} from "@/stores/composer/staged-sandbox-store";
 import { sandboxSummaryFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import {
   MESSAGE_CONTENT,
@@ -46,9 +55,23 @@ import {
   sandboxHostEntry,
   sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
-import { readComposerDraftSnapshot } from "@/stores/composer/composer-draft-store";
+import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
+import {
+  readComposerDraftSnapshot,
+  useComposerDraftStore,
+} from "@/stores/composer/composer-draft-store";
+import {
+  closeQueueEditStaging,
+  openQueueEditStaging,
+  queueEditStagingKey,
+} from "@/stores/worktree/worktree-intent-staging-store";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useNewConversationModalStore } from "@/stores/epics/new-conversation-modal-store";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+import {
+  pendingSendSurfaceKey,
+  type PendingSandboxSend,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 
 const shown = vi.hoisted(() => ({ lines: [] as string[] }));
 vi.mock("@/lib/reportable-error-toast", async (importOriginal) => ({
@@ -56,10 +79,32 @@ vi.mock("@/lib/reportable-error-toast", async (importOriginal) => ({
   reportableWarningToast: (line: string) => void shown.lines.push(line),
 }));
 
+const saving = vi.hoisted(() => ({ refused: false, tries: 0 }));
+vi.mock("@/stores/chats/unsent-message-store", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/stores/chats/unsent-message-store")
+    >();
+  return {
+    ...actual,
+    moveToUnsentMessages: (
+      message: Parameters<typeof actual.moveToUnsentMessages>[0],
+    ) => {
+      saving.tries++;
+      return !saving.refused && actual.moveToUnsentMessages(message);
+    },
+  };
+});
+
 const PERSONAL = sandboxHostEntry(SANDBOX_HOST, null);
 const TEAM = sandboxHostEntry(SANDBOX_HOST, { id: "team-1", name: "Team" });
 const UNREADABLE = sandboxHostEntryWithoutOwner(SANDBOX_HOST);
 const CHAT = { epicId: "epic-1", chatId: "existing-chat" };
+
+const QUEUE_EDIT = queueEditStagingKey(SANDBOX_HOST, CHAT.epicId, CHAT.chatId, {
+  queueItemId: "queued-1",
+  sessionId: "edit-1",
+});
 
 const waiting = () => usePendingSandboxSendStore.getState().sends[SEND_ID];
 const newChatDraft = () =>
@@ -67,9 +112,13 @@ const newChatDraft = () =>
 
 beforeEach(() => {
   shown.lines.length = 0;
+  saving.tries = 0;
   installHostDirectoryRows([PERSONAL]);
 });
-afterEach(() => resetHostDirectoryRows());
+afterEach(() => {
+  useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+  resetHostDirectoryRows();
+});
 
 describe("a new chat's message", () => {
   beforeEach(() => {
@@ -126,6 +175,94 @@ describe("a new chat's message", () => {
     await waitForCreateChats(1);
   });
 
+  it.each([
+    { owner: "another", row: TEAM, creates: 0 },
+    { owner: "the same", row: PERSONAL, creates: 1 },
+  ])(
+    "asked for and still queued, is known to be unsent under $owner owner",
+    async ({ row, creates }) => {
+      const queued = Promise.withResolvers<void>();
+      const asked: boolean[] = [];
+      mocks.beforeCreateIssue = (issueCurrent) => {
+        // The queue asks once, and again as it hands the create over.
+        asked.push(issueCurrent());
+        return queued.promise;
+      };
+      waitsForItsAgent();
+      act(() => answerHost(SANDBOX_HOST, CODEX_READY));
+      await waitFor(() => expect(asked).toEqual([true]));
+      act(() => {
+        installHostDirectoryRows([row]);
+        queued.resolve();
+      });
+      await waitFor(() =>
+        expect(
+          createChatCalls().length > 0 ||
+            !Object.hasOwn(
+              usePendingSandboxSendStore.getState().sends,
+              SEND_ID,
+            ),
+        ).toBe(true),
+      );
+
+      expect(createChatCalls()).toHaveLength(creates);
+      expect(newChatDraft()?.content ?? null).toEqual(
+        creates === 0 ? MESSAGE_CONTENT : null,
+      );
+      expect(shown.lines).toEqual(
+        creates === 0 ? [HOST_OWNER_CHANGED_MESSAGE] : [],
+      );
+    },
+  );
+
+  it("is known to be unsent when its checked create fails before any transport takes it", async () => {
+    const queued = Promise.withResolvers<void>();
+    const asked: boolean[] = [];
+    mocks.beforeCreateIssue = (issueCurrent) => {
+      asked.push(issueCurrent());
+      return queued.promise;
+    };
+    waitsForItsAgent();
+    act(() => answerHost(SANDBOX_HOST, CODEX_READY));
+    await waitFor(() => expect(asked).toEqual([true]));
+    act(() => {
+      installHostDirectoryRows([TEAM]);
+      queued.reject(
+        new HostRpcError({
+          code: "RPC_ERROR",
+          message: "The connection closed before the request was sent.",
+          requestId: "not-sent",
+          method: "epic.createChat",
+          fatalDetails: null,
+        }),
+      );
+    });
+
+    await waitFor(() =>
+      expect(newChatDraft()?.content ?? null).toEqual(MESSAGE_CONTENT),
+    );
+    expect(createChatCalls()).toEqual([]);
+    expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+  });
+
+  it("is known to be unsent when the host made nothing of it and its second try is stopped", async () => {
+    const upload = Promise.withResolvers<void>();
+    mocks.createChatMissingAttachmentRetry = upload.promise;
+    waitsForItsAgent();
+    act(() => answerHost(SANDBOX_HOST, CODEX_READY));
+    await waitForCreateChats(1);
+    act(() => {
+      installHostDirectoryRows([TEAM]);
+      upload.resolve();
+    });
+
+    await waitFor(() =>
+      expect(newChatDraft()?.content ?? null).toEqual(MESSAGE_CONTENT),
+    );
+    expect(createChatCalls()).toHaveLength(1);
+    expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
+  });
+
   it("stays unconfirmed, with today's words, when its create may have arrived", async () => {
     mocks.createChatError = new Error("The reply was lost.");
     waitsForItsAgent();
@@ -156,7 +293,7 @@ describe("a message for a chat whose sandbox is waking", () => {
     onTestFinished(await installLocksAndHydrateComposer());
   });
 
-  function waitsInChat(): void {
+  function seedsInChat(returnRequested: PendingSandboxSend["returnRequested"]) {
     const row = sandboxSummaryFixture({
       id: SANDBOX_ID,
       hostId: SANDBOX_HOST,
@@ -168,8 +305,18 @@ describe("a message for a chat whose sandbox is waking", () => {
     seed({
       ...SEEDED,
       target: RESUME_TARGET,
-      send: { request: { kind: "message", chatId: CHAT.chatId } },
+      send: {
+        request: { kind: "message", chatId: CHAT.chatId },
+        ...(returnRequested === undefined ? {} : { returnRequested }),
+      },
     });
+    return row;
+  }
+
+  function waitsInChat(
+    returnRequested: PendingSandboxSend["returnRequested"],
+  ): void {
+    const row = seedsInChat(returnRequested);
     mocks.wake.mockResolvedValue({ kind: "awake" });
     answerSandboxRows([row], Date.now() + 60_000);
     mocks.listSandboxes.mockResolvedValue(listAnswers([row]));
@@ -178,7 +325,7 @@ describe("a message for a chat whose sandbox is waking", () => {
   }
 
   it("goes back to the chat's box, and says why once", async () => {
-    waitsInChat();
+    waitsInChat(undefined);
     act(() => {
       installHostDirectoryRows([TEAM]);
       answerHost(SANDBOX_HOST, CODEX_READY);
@@ -191,8 +338,140 @@ describe("a message for a chat whose sandbox is waking", () => {
     expect(shown.lines).toEqual([HOST_OWNER_CHANGED_MESSAGE]);
   });
 
+  const TYPED = {
+    type: "doc",
+    content: [
+      { type: "paragraph", content: [{ type: "text", text: "typed since" }] },
+    ],
+  };
+  it.each([
+    {
+      box: "holds another draft",
+      take: () =>
+        useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null),
+      holds: TYPED,
+    },
+    {
+      box: "has a queued message open",
+      take: () => openQueueEditStaging(QUEUE_EDIT),
+      holds: readComposerDraftSnapshot(CHAT).content,
+    },
+  ])("stays in the chat as not sent when its box $box", async (box) => {
+    onTestFinished(() => closeQueueEditStaging(QUEUE_EDIT));
+    waitsInChat(undefined);
+    box.take();
+    act(() => {
+      installHostDirectoryRows([TEAM]);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+    });
+    await waitFor(() => expect(waiting()).toBeUndefined());
+
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([
+      {
+        ...CHAT,
+        content: MESSAGE_CONTENT,
+        settings: PICKED_SETTINGS,
+        reason: HOST_OWNER_CHANGED_MESSAGE,
+      },
+    ]);
+    expect(readComposerDraftSnapshot(CHAT).content).toEqual(box.holds);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+    expect(shown.lines).toEqual([]);
+  });
+
+  it("still stays in the chat when it is finished later, with no owner to read", async () => {
+    waitsInChat(undefined);
+    useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
+    saving.refused = true;
+    onTestFinished(() => {
+      saving.refused = false;
+    });
+    act(() => {
+      installHostDirectoryRows([TEAM]);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+    });
+    await waitFor(() => expect(saving.tries).toBeGreaterThan(0));
+    expect(waiting().content).toEqual(MESSAGE_CONTENT);
+
+    saving.refused = false;
+    act(() => installHostDirectoryRows([UNREADABLE]));
+    await act(() => resumePendingSandboxMessageReturn(SEND_ID));
+
+    expect(waiting()).toBeUndefined();
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toMatchObject([
+      { content: MESSAGE_CONTENT, reason: HOST_OWNER_CHANGED_MESSAGE },
+    ]);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("records that it belongs in the chat before it goes to a free box", async () => {
+    const recorded: unknown[] = [];
+    waitsInChat(undefined);
+    onTestFinished(
+      usePendingSandboxSendStore.subscribe(({ sends }) => {
+        if (Object.hasOwn(sends, SEND_ID))
+          recorded.push(sends[SEND_ID].returnRequested);
+      }),
+    );
+    act(() => {
+      installHostDirectoryRows([TEAM]);
+      answerHost(SANDBOX_HOST, CODEX_READY);
+    });
+    await waitFor(() => expect(waiting()).toBeUndefined());
+    expect(recorded).toContainEqual(
+      expect.objectContaining({ saveInDrafts: false, inChat: true }),
+    );
+  });
+
+  it("stays in the chat when its box was taken before it got there, with no owner to read", async () => {
+    installHostDirectoryRows([UNREADABLE]);
+    useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
+    waitsInChat({ saveInDrafts: false, inChat: true, destination: null });
+
+    await waitFor(() => expect(waiting()).toBeUndefined());
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toHaveLength(1);
+    expect(readComposerDraftSnapshot(CHAT).content).toEqual(TYPED);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("stays in the chat when it was stopped and only the saved stop names its sandbox", async () => {
+    seedsInChat(undefined);
+    const stopStage = readStagedSandbox(pendingSendSurfaceKey(SEND_ID));
+    if (stopStage === null) throw new Error("the stage is missing");
+    usePendingSandboxSendStore.setState(({ sends }) => ({
+      sends: {
+        ...sends,
+        [SEND_ID]: { ...sends[SEND_ID], stopRequested: true, stopStage },
+      },
+    }));
+    useStagedSandboxStore.setState(useStagedSandboxStore.getInitialState());
+    installHostDirectoryRows([TEAM]);
+    await returnPendingSandboxMessage(SEND_ID, true, false);
+
+    expect(waiting()).toBeUndefined();
+    expect(
+      Object.values(useUnsentMessageStore.getState().messages),
+    ).toHaveLength(1);
+    expect(useLandingDraftStore.getState().drafts).toEqual([]);
+  });
+
+  it("goes to Drafts when that was asked for before the owner changed", async () => {
+    installHostDirectoryRows([TEAM]);
+    waitsInChat({ saveInDrafts: true, destination: null });
+
+    await waitFor(() => expect(waiting()).toBeUndefined());
+    expect(useLandingDraftStore.getState().drafts).toHaveLength(1);
+    expect(useUnsentMessageStore.getState().messages).toEqual({});
+  });
+
   it("keeps waiting to go when the owner is the same", async () => {
-    waitsInChat();
+    waitsInChat(undefined);
     act(() => {
       installHostDirectoryRows([PERSONAL]);
       answerHost(SANDBOX_HOST, CODEX_READY);
@@ -222,7 +501,7 @@ describe("a message for a chat whose sandbox is waking", () => {
         session.handle.dispose();
       });
       installHostDirectoryRows([UNREADABLE]);
-      waitsInChat();
+      waitsInChat(undefined);
       session.openAsOwner();
       act(() => answerHost(SANDBOX_HOST, CODEX_READY));
       await waitFor(() => expect(session.sent).toHaveLength(1));

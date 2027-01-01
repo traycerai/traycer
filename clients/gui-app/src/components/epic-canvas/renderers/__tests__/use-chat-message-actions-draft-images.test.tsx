@@ -23,7 +23,16 @@
  */
 import type { ReactNode } from "react";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toast } from "sonner";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import type {
@@ -743,10 +752,17 @@ describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
       installHostDirectoryRows([sandboxHostEntry("host-1", null)]);
       const read = Promise.withResolvers<Uint8Array>();
       resolveMocks.resolveDraftImageBytes.mockReturnValue(read.promise);
-      const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => ({
-        clientActionId: "ca-1",
-        messageId: "m-1",
-      }));
+      // The Save ends by sending, or by saying why it did not.
+      const ended = Promise.withResolvers<void>();
+      const told = vi.spyOn(toast, "warning").mockImplementation(() => {
+        ended.resolve();
+        return "told";
+      });
+      onTestFinished(() => told.mockRestore());
+      const editUserMessage = vi.fn<ChatActions["editUserMessage"]>(() => {
+        ended.resolve();
+        return { clientActionId: "ca-1", messageId: "m-1" };
+      });
       const dispatchUi = vi.fn<(action: ChatTileUiAction) => void>();
       const { result } = renderHook(
         () =>
@@ -767,9 +783,8 @@ describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
       installHostDirectoryRows([sandboxHostEntry("host-1", team)]);
       await act(async () => {
         read.resolve(IMAGE_BYTES);
-        await read.promise;
+        await ended.promise;
       });
-      await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
 
       expect(editUserMessage).toHaveBeenCalledTimes(sends);
       // Nothing closes the editor, so the text typed there stays.

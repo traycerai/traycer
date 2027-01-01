@@ -28,7 +28,10 @@ import type {
   UpdateChatRunSettingsResponse,
 } from "@traycer/protocol/host/epic/unary-schemas";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
-import { guardHostDispatch } from "@traycer/protocol/host-transport/dispatch-lifetime";
+import {
+  guardHostDispatch,
+  onHostHandoff,
+} from "@traycer/protocol/host-transport/dispatch-lifetime";
 import {
   HostMethodVersionUnsatisfiedError,
   HostRequestAbortedError,
@@ -165,7 +168,6 @@ export function useEpicSendChatDraft(
 ) {
   const current = (request: SendChatDraftRequest) =>
     client?.getActiveHostId() === request.hostId &&
-    !hostOwnerChanged(request.hostOwner, request.hostId) &&
     sendsAsQueueOwner(client, userId);
   return useHostMutation<
     HostRpcRegistry,
@@ -191,7 +193,12 @@ export function useEpicSendChatDraft(
       return wire;
     },
     dispatchSignalFor: (request) =>
-      guardHostDispatch(AbortSignal.any([]), () => current(request)),
+      guardHostDispatch(
+        AbortSignal.any([]),
+        () =>
+          current(request) &&
+          !hostOwnerChanged(request.hostOwner, request.hostId),
+      ),
     options: { mutationKey: epicMutationKeys.createChat(), retry: false },
   });
 }
@@ -263,6 +270,11 @@ export interface PendingChatMutationInput {
   readonly issueCurrent:
     | ((executing: HostClient<HostRpcRegistry> | null) => boolean)
     | null;
+  /**
+   * Told `true` each time a transport takes the create, which may run from
+   * then on, and `false` when the host answers that it made nothing of it.
+   */
+  readonly onLeft: ((left: boolean) => void) | null;
 }
 
 interface CreateChatDispatchInput extends PendingChatMutationInput {
@@ -454,6 +466,7 @@ export function useEpicCreateChatForHostClient(
     const { expectedViewerUserId, cloneDispatchGuard } = request;
     return {
       request,
+      onLeft: null,
       issueCurrent:
         expectedViewerUserId === undefined && cloneDispatchGuard === undefined
           ? null
@@ -576,7 +589,10 @@ function useCreateChatForClient<TVariables>(
       if (response.refusal?.kind !== "missing-attachment-bytes") {
         return response;
       }
+      tellNothingMade(input);
       const finish = (result: typeof response): typeof response => {
+        if (result.refusal?.kind === "missing-attachment-bytes")
+          tellNothingMade(input);
         if (
           result.refusal?.kind === "missing-attachment-bytes" &&
           !ownerAway(input.expectedOwnerUserId) &&
@@ -621,10 +637,14 @@ function useCreateChatForClient<TVariables>(
     // written, for the first send and for the redispatch above. The create
     // carries no signal of its own, so the check rides a fresh one.
     dispatchSignalFor: (variables) => {
-      const { issueCurrent } = dispatchInput(variables);
-      return issueCurrent === null
-        ? undefined
-        : guardHostDispatch(AbortSignal.any([]), () => issueCurrent(client));
+      const { issueCurrent, onLeft } = dispatchInput(variables);
+      if (issueCurrent === null) return undefined;
+      const signal = guardHostDispatch(AbortSignal.any([]), () =>
+        issueCurrent(client),
+      );
+      return onLeft === null
+        ? signal
+        : onHostHandoff(signal, () => onLeft(true));
     },
     options: {
       mutationKey: epicMutationKeys.createChat(),
@@ -753,6 +773,10 @@ function useCreateChatForClient<TVariables>(
       },
     },
   });
+}
+
+function tellNothingMade(input: PendingChatMutationInput): void {
+  input.onLeft?.(false);
 }
 
 /**

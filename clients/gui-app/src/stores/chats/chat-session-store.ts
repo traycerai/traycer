@@ -47,6 +47,8 @@ import {
   currentDesktopClearRevision,
   type AccountWriteLifetime,
 } from "@/lib/persist/preference-storage";
+import { heldBackAnswer } from "@/lib/chats/held-back-message";
+import { pendingSandboxMessageOwnsAction } from "@/lib/sandboxes/pending-sandbox-send";
 import { personReactionOfContent } from "@traycer/protocol/host/courier/person-reaction";
 import {
   acknowledgeDesktopDraftRestore,
@@ -6391,6 +6393,8 @@ function buildChatSessionStore(
   /** Gives back a message no transport has taken; set with the store. */
   let returnToPresser: (pending: PendingChatAction) => void = () => undefined;
   let withdrawForNewOwner: () => void = () => undefined;
+  /** The send held back for a new owner whose text is on its way to the box. */
+  let heldBackSend: PendingChatAction | null = null;
   let unsubscribeHostOwner: (() => void) | null = null;
 
   const guardedActionFrame = (
@@ -9254,7 +9258,7 @@ function buildChatSessionStore(
      */
     const keepUnsent = (
       send: Omit<UnsentMessage, "userId" | "hostId" | "epicId" | "chatId">,
-    ): void => {
+    ): boolean => {
       const saved = keepUnsentMessage({
         ...send,
         userId: options.userId,
@@ -9263,6 +9267,7 @@ function buildChatSessionStore(
         chatId: options.chatId,
       });
       if (saved) observeDesktopChatDraftSends(chatDraftScope, [send.messageId]);
+      return saved;
     };
 
     /** {@link settingsPaidNow}, as an open view of this chat shows who pays. */
@@ -9357,9 +9362,9 @@ function buildChatSessionStore(
     const keepUnsentSend = (
       send: PendingChatAction,
       reason: string | null,
-    ): void => {
+    ): boolean => {
       const message = recoverableSend(send, reason);
-      if (message !== null) keepUnsent(message);
+      return message !== null && keepUnsent(message);
     };
 
     /** The same for one that may have arrived: Retry asks under its own id. */
@@ -16874,13 +16879,15 @@ function buildChatSessionStore(
       // A prompt the host's delivery view names is recorded, not lost: the view
       // hands it back itself, so stashing it would be a second copy.
       const delivery = state.messageDelivery;
+      // A held sandbox send is its own copy, and returns by itself.
+      const restoration = state.failedSendRestoration;
       for (const source of unrecordedPromptSources({
-        restoration: messageDeliveryNames(
-          delivery,
-          state.failedSendRestoration?.messageId ?? null,
-        )
-          ? null
-          : state.failedSendRestoration,
+        restoration:
+          restoration === null ||
+          messageDeliveryNames(delivery, restoration.messageId) ||
+          pendingSandboxMessageOwnsAction(restoration.clientActionId)
+            ? null
+            : restoration,
         actions: Object.values(state.pendingActions).filter(
           (action) =>
             !(
@@ -16894,7 +16901,9 @@ function buildChatSessionStore(
         ),
         // Delivery can remove text-only entries. Keep annotated entries even
         // after delivery because the notice never showed their sidecars.
-        lastCopies: Object.values(state.lastCopyPrompts),
+        lastCopies: Object.values(state.lastCopyPrompts).filter(
+          (copy) => !pendingSandboxMessageOwnsAction(copy.clientActionId),
+        ),
         chatNoun: chatNounNow(),
         // An edit to a queued prompt still in custody: not handed back, and
         // not yet answered for both frames, so this store is the only holder
@@ -17384,12 +17393,17 @@ function buildChatSessionStore(
     /**
      * A message whose computer changed owner before any transport took it. A
      * typed one goes back as a refused send does. Words said on a call, and a
-     * message sent once before, stay in the chat as "Not sent"; the latter may
-     * have arrived, so it does not say why.
+     * message behind another one on its way back, stay in the chat as "Not
+     * sent".
      */
-    returnToPresser = (pending) => {
-      const { clientActionId, messageId, restore } = pending;
-      if (get().pendingActions[clientActionId] !== pending) return;
+    returnToPresser = (held) => {
+      const { clientActionId, messageId, restore } = held;
+      // An opening message holds its words in `restore` alone.
+      const pending = {
+        ...held,
+        wireContent: held.wireContent ?? restore?.content ?? null,
+      };
+      if (get().pendingActions[clientActionId] !== held) return;
       const stagingKey: WorktreeStagingKey = {
         surface: "owner",
         hostId: options.hostId,
@@ -17411,27 +17425,31 @@ function buildChatSessionStore(
         tellHostOwnerChanged();
         return;
       }
-      if (pending.spoken === true || pending.resent === true) {
-        if (pending.resent === true) keepUnconfirmed(pending);
-        else keepUnsentSend(pending, HOST_OWNER_CHANGED_MESSAGE);
+      const slotTaken = restorationSlotHeldByOther(
+        get().failedSendRestoration,
+        clientActionId,
+      );
+      // A held sandbox send is its own copy, and returns by itself.
+      const sandboxOwned = pendingSandboxMessageOwnsAction(clientActionId);
+      const answer = heldBackAnswer({
+        hasWords: restore !== null || pending.spoken === true,
+        mayHaveArrived: pending.resent === true,
+      });
+      const recovery =
+        answer !== "return" ||
+        pending.spoken === true ||
+        (slotTaken && !sandboxOwned)
+          ? null
+          : recoveryOf(pending, messageId, restore, HOST_OWNER_CHANGED_MESSAGE);
+      if (recovery === null) {
+        if (answer === "unconfirmed") keepUnconfirmed(pending);
+        if (answer === "return")
+          keepUnsentSend(pending, HOST_OWNER_CHANGED_MESSAGE);
         retireUnsentAction(set, clientActionId);
         return;
       }
-      // An opening message holds its words in `restore` alone.
-      const recovery = recoveryOf(
-        {
-          ...pending,
-          wireContent: pending.wireContent ?? restore?.content ?? null,
-        },
-        messageId,
-        restore,
-        HOST_OWNER_CHANGED_MESSAGE,
-      );
-      if (recovery === null) return;
-      if (
-        !restorationSlotHeldByOther(get().failedSendRestoration, clientActionId)
-      )
-        putFoldersBack();
+      if (!slotTaken) putFoldersBack();
+      if (!sandboxOwned) heldBackSend = pending;
       set((state) => ({
         hashOnlyRecoveries: {
           ...state.hashOnlyRecoveries,
@@ -17440,6 +17458,52 @@ function buildChatSessionStore(
       }));
       retireUnsentAction(set, clientActionId);
       abandonHashOnlyRecovery(recovery, HOST_OWNER_CHANGED_MESSAGE, false);
+      keepDisplacedInChat(clientActionId);
+    };
+
+    /**
+     * Settles a message whose box a newer draft has on the desktop at once:
+     * the app's own recovery of a displaced draft would put it in Drafts.
+     */
+    const keepDisplacedInChat = (clientActionId: string): void => {
+      const returned = get().failedSendRestoration;
+      if (
+        returned?.clientActionId === clientActionId &&
+        returned.mainDisplaced === true &&
+        keepReturnedInChat()
+      )
+        releaseStagingRevisionFor(clientActionId);
+    };
+
+    /**
+     * Keeps the returned message in the chat as "Not sent" when it was held
+     * back for a new owner and its message box did not take it. The desktop's
+     * main process may have put it back itself: that is then its one copy.
+     */
+    const keepReturnedInChat = (): boolean => {
+      const restoration = get().failedSendRestoration;
+      if (restoration === null) return false;
+      const { clientActionId, messageId } = restoration;
+      const pending = heldBackSend;
+      if (pending?.clientActionId !== clientActionId) return false;
+      const handBack = peekMainDraftHandBack(messageId, clientActionId);
+      if (
+        handBack === null ||
+        (handBack.outcome === "slot" && handBack.returnedTo === null)
+      ) {
+        const saved = keepUnsentSend(pending, HOST_OWNER_CHANGED_MESSAGE);
+        if (restoration.mainDisplaced === true) {
+          if (!saved) {
+            // Main's copy is the only saved one, and is recovered as today.
+            if (messageId !== null) dropUnsentMessages([messageId]);
+            return false;
+          }
+          finishDesktopDisplacedDraftReturn(chatDraftScope, clientActionId);
+        }
+      } else if (handBack.outcome !== "cleared") tellHostOwnerChanged();
+      heldBackSend = null;
+      set({ failedSendRestoration: null });
+      return true;
     };
 
     /** A write can wait in the relay after its check. Withdraw it there too. */
@@ -23144,6 +23208,11 @@ function buildChatSessionStore(
         // not prevent. Scoped by the revision the hand-back left: if anything
         // has touched the slot since, this is a no-op.
         releaseStagingRevisionFor(clientActionId);
+        if (
+          get().failedSendRestoration?.clientActionId === clientActionId &&
+          keepReturnedInChat()
+        )
+          return;
         set((state) => {
           const restoration = state.failedSendRestoration;
           if (restoration?.clientActionId !== clientActionId) return {};
@@ -23207,6 +23276,8 @@ function buildChatSessionStore(
       ackFailedSendRestoration: (clientActionId) => {
         // The composer TOOK the prompt, so its binding stays staged with it.
         stagingRevisionByRestoredAction.delete(clientActionId);
+        if (heldBackSend?.clientActionId === clientActionId)
+          heldBackSend = null;
         const droppedFolders = stageAdoptedQueueEditFolders(clientActionId);
         set((state) => {
           const restoration = state.failedSendRestoration;
@@ -23483,6 +23554,7 @@ function buildChatSessionStore(
         // prompts to Drafts. Skip this during identity teardown to keep the
         // next account from seeing them.
         if (!identityTeardownInProgress) {
+          keepReturnedInChat();
           handOffUnrecordedPromptToStash();
           keepUnrecordedSpeech();
         }

@@ -1,7 +1,15 @@
 import { useReducer, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
@@ -37,6 +45,11 @@ import { heldComposerContents } from "@/lib/composer/composer-content-image-root
 import { messageFiles } from "@/lib/composer/message-files";
 import { HostRuntimeContext } from "@/lib/host/runtime";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import {
+  installHostDirectoryRows,
+  resetHostDirectoryRows,
+  sandboxHostEntry,
+} from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   hydratedRecords,
@@ -285,6 +298,27 @@ describe("Save pressed while Detailed's rows are on their way", () => {
 
     expect(edit.editUserMessage).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { owner: "has changed", team: { id: "team-1", name: "Team" }, sends: 0 },
+    { owner: "is the same", team: null, sends: 1 },
+  ])(
+    "sends $sends edits when the computer's owner $owner by then",
+    ({ team, sends }) => {
+      onTestFinished(resetHostDirectoryRows);
+      installHostDirectoryRows([sandboxHostEntry("host-1", null)]);
+      const edit = focusedEdit(NO_FILES);
+
+      edit.save();
+      installHostDirectoryRows([sandboxHostEntry("host-1", team)]);
+      edit.load();
+
+      expect(edit.editUserMessage).toHaveBeenCalledTimes(sends);
+      // The next press is for the owner there is now.
+      edit.save();
+      expect(edit.editUserMessage).toHaveBeenCalledTimes(sends + 1);
+    },
+  );
 
   it("sends once for the account that presses again after a change", async () => {
     const edit = focusedEdit(NO_FILES);
