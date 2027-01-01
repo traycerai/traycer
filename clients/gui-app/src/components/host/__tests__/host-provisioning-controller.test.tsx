@@ -337,61 +337,80 @@ describe("HostProvisioningController - staged wait and localHostState derivation
     expect(queryClient.getQueryData(key)).toBeNull();
   });
 
-  it("drops a removal's late result when a host came up before it", async () => {
-    let answer: (result: TraycerUninstallResult) => void = () => undefined;
-    const management: IHostManagement = {
-      ...makeHostManagement(() =>
-        Promise.reject(new Error("must not run in this test")),
-      ),
-      uninstallTraycer: () =>
-        new Promise((resolve) => {
-          answer = resolve;
-        }),
-    };
-    const host = new MockRunnerHost({
-      signInUrl: "https://auth.traycer.invalid/sign-in",
-      authnBaseUrl: "http://localhost:5005",
-      localHost: null,
-      hosts: [],
-      workspaceFolderPickerPaths: undefined,
-      hasLocalHost: undefined,
-      traycerCli: undefined,
-      hostManagement: management,
-    });
-    const { queryClient } = mountProvisioningLifecycle(host);
-    const { result } = renderHook(() => useRunnerUninstallTraycer(), {
-      wrapper: ({ children }) => (
-        <QueryClientProvider client={queryClient}>
-          <RunnerHostProvider runnerHost={host}>{children}</RunnerHostProvider>
-        </QueryClientProvider>
-      ),
-    });
-    const removed: TraycerUninstallResult = {
-      kind: "removed",
-      removedHost: true,
-      deregisteredService: true,
-      removedLoginItem: true,
-      serviceRegistrationRetained: null,
-      serviceWarning: null,
-    };
-    const key = runnerQueryKeys.traycerRemoved(management);
+  it.each([
+    {
+      meanwhile: "a host came up and still runs",
+      snapshots: [validSnapshot],
+      saved: { removedByUser: true },
+      kept: false,
+    },
+    {
+      meanwhile: "the removal stopped a host that had just come up",
+      snapshots: [validSnapshot, null],
+      saved: { removedByUser: true },
+      kept: true,
+    },
+    {
+      meanwhile: "another window's Reinstall cleared it",
+      snapshots: [],
+      saved: { removedByUser: false },
+      kept: false,
+    },
+  ])(
+    "keeps a removal's late result ($kept) when $meanwhile",
+    async ({ snapshots, saved, kept }) => {
+      const removed: TraycerUninstallResult = {
+        kind: "removed",
+        removedHost: true,
+        deregisteredService: true,
+        removedLoginItem: true,
+        serviceRegistrationRetained: null,
+        serviceWarning: null,
+      };
+      let answer: () => void = () => undefined;
+      const management: IHostManagement = {
+        ...makeHostManagement(() =>
+          Promise.reject(new Error("must not run in this test")),
+        ),
+        getRemovalState: () => Promise.resolve(saved),
+        uninstallTraycer: () =>
+          new Promise((resolve) => {
+            answer = () => resolve(removed);
+          }),
+      };
+      const host = new MockRunnerHost({
+        signInUrl: "https://auth.traycer.invalid/sign-in",
+        authnBaseUrl: "http://localhost:5005",
+        localHost: null,
+        hosts: [],
+        workspaceFolderPickerPaths: undefined,
+        hasLocalHost: undefined,
+        traycerCli: undefined,
+        hostManagement: management,
+      });
+      const { queryClient } = mountProvisioningLifecycle(host);
+      const { result } = renderHook(() => useRunnerUninstallTraycer(), {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={queryClient}>
+            <RunnerHostProvider runnerHost={host}>
+              {children}
+            </RunnerHostProvider>
+          </QueryClientProvider>
+        ),
+      });
 
-    const late = result.current.mutateAsync();
-    await act(() => Promise.resolve());
-    act(() => {
-      host.setLocalHost(validSnapshot);
-    });
-    answer(removed);
-    await act(() => late);
-    expect(queryClient.getQueryData(key)).toBeNull();
+      const removal = result.current.mutateAsync();
+      await act(() => Promise.resolve());
+      for (const snapshot of snapshots) act(() => host.setLocalHost(snapshot));
+      answer();
+      await act(() => removal);
 
-    // The same snapshot still standing is no newer start.
-    const next = result.current.mutateAsync();
-    await act(() => Promise.resolve());
-    answer(removed);
-    await act(() => next);
-    expect(queryClient.getQueryData(key)).toEqual(removed);
-  });
+      expect(
+        queryClient.getQueryData(runnerQueryKeys.traycerRemoved(management)) ??
+          null,
+      ).toEqual(kept ? removed : null);
+    },
+  );
 
   it("derives ready immediately when the initial snapshot has both URLs", async () => {
     const { readLifecycle } = mountProvisioningLifecycle(

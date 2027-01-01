@@ -6,8 +6,10 @@ import {
 } from "@tanstack/react-query";
 import type {
   IHostManagement,
+  IRunnerHost,
   TraycerUninstallResult,
 } from "@traycer-clients/shared/platform/runner-host";
+import { readLocalHostSnapshot } from "@/components/settings/panels/host-settings-panel-hooks";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
 import { toastHostRepairDeclined } from "@/lib/host-restart-toast";
@@ -27,7 +29,8 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
   Error,
   void
 > {
-  const { hostManagement } = useRunnerHost();
+  const runnerHost = useRunnerHost();
+  const { hostManagement } = runnerHost;
   const queryClient = useQueryClient();
   return useMutation<TraycerUninstallResult, Error, void, number>({
     mutationKey: runnerMutationKeys.uninstallTraycer(),
@@ -39,26 +42,30 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
       }
       return hostManagement.uninstallTraycer();
     },
-    // A Reinstall or a host that comes up writes this entry too. One that did
-    // so while the removal was still answering is newer than its result.
     onMutate: () =>
       hostManagement === null ? 0 : removedWrites(queryClient, hostManagement),
     // `declined` is main's refusal - a host started in a terminal, another
     // Traycer process holding the lock - and it removed NOTHING (not even the
     // removed-by-user mark), so it is a notice with main's own words rather
     // than a failure, and the row stays on Remove Traycer.
-    onSuccess: (result, _input, writesBefore) => {
+    onSuccess: async (result, _input, writesBefore) => {
       if (result.kind === "declined") {
         toastHostRepairDeclined("Remove Traycer", result.message);
-      } else if (
-        hostManagement !== null &&
-        removedWrites(queryClient, hostManagement) === writesBefore
-      ) {
-        queryClient.setQueryData(
-          runnerQueryKeys.traycerRemoved(hostManagement),
-          result,
-        );
+        return;
       }
+      if (hostManagement === null) return;
+      // The desktop can answer well after the removal ended. A Reinstall since
+      // then, here or in another window, cleared the saved removal.
+      const saved = await hostManagement.getRemovalState().catch(() => null);
+      if (saved?.removedByUser === false) return;
+      // A host that came up since the click and still runs is newer too. One
+      // that is gone again is the one this removal stopped.
+      const cameUp = removedWrites(queryClient, hostManagement) > writesBefore;
+      if (cameUp && hostRuns(runnerHost)) return;
+      queryClient.setQueryData(
+        runnerQueryKeys.traycerRemoved(hostManagement),
+        result,
+      );
     },
     onSettled: () => {
       if (hostManagement !== null)
@@ -71,6 +78,12 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
   });
 }
 
+function hostRuns(runnerHost: IRunnerHost): boolean {
+  const snapshot = readLocalHostSnapshot(runnerHost);
+  return snapshot !== null && snapshot.websocketUrl.length > 0;
+}
+
+/** Moves each time a host comes up here, or a Reinstall clears the removal. */
 function removedWrites(
   queryClient: QueryClient,
   management: IHostManagement,

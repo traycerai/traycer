@@ -83,18 +83,28 @@ function buildManagement(
 ): IHostManagement {
   const notImplemented = (name: string) => () =>
     Promise.reject(new Error(`${name} must not run in this test`));
+  let saved: HostRemovalState = { removedByUser: false };
   return {
     getHostControllerStatus: notImplemented("getHostControllerStatus"),
     convergeReady: notImplemented("convergeReady"),
-    getRemovalState: () => Promise.resolve({ removedByUser: false }),
+    getRemovalState: () => Promise.resolve(saved),
     applyStaged: notImplemented("applyStaged"),
     activateInstalled: notImplemented("activateInstalled"),
     installVersion: notImplemented("installVersion"),
     uninstallHost: notImplemented("uninstallHost"),
     restartHost: notImplemented("restartHost"),
     checkTraycerRemoval: () => Promise.resolve({ kind: "stopped" }),
-    uninstallTraycer,
-    clearRemoval: () => Promise.resolve(),
+    uninstallTraycer: async () => {
+      const result = await uninstallTraycer();
+      if (result.kind === "incomplete")
+        saved = { removedByUser: true, removalIncomplete: true };
+      if (result.kind === "removed") saved = { removedByUser: true };
+      return result;
+    },
+    clearRemoval: () => {
+      saved = { removedByUser: false };
+      return Promise.resolve();
+    },
     getHostLogs: notImplemented("getHostLogs"),
     runDoctor: notImplemented("runDoctor"),
     availableVersions: notImplemented("availableVersions"),
@@ -497,24 +507,18 @@ describe("What a removal left, after leaving the page and coming back", () => {
       left: { serviceRegistrationRetained: true, serviceWarning: null },
     },
   ])("keeps $title until Reinstall", async ({ title, kind, left }) => {
-    let saved: HostRemovalState = { removedByUser: false };
     const { leaveAndReturn } = renderDangerZone({
       admittedAs: null,
       management: {
-        ...buildManagement(() => {
-          saved =
-            kind === "incomplete"
-              ? { removedByUser: true, removalIncomplete: true }
-              : { removedByUser: true };
-          return Promise.resolve({
+        ...buildManagement(() =>
+          Promise.resolve({
             kind,
             removedHost: true,
             deregisteredService: false,
             removedLoginItem: true,
             ...left,
-          });
-        }),
-        getRemovalState: () => Promise.resolve(saved),
+          }),
+        ),
         // Still installing: what the removal left is over before this ends.
         convergeReady: () => new Promise(() => undefined),
       },

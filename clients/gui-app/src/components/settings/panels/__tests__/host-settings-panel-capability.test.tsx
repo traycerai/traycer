@@ -222,6 +222,7 @@ describe("Removing Traycer on an account without computers", () => {
       hostManagement: buildOverviewManagement({
         installedRecord: () =>
           Promise.resolve(installed ? makeInstalledRecord("2.0.0") : null),
+        getRemovalState: () => Promise.resolve({ removedByUser: !installed }),
         checkTraycerRemoval: () => Promise.resolve({ kind: "stopped" }),
         uninstallTraycer: () => {
           installed = false;
