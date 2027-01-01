@@ -1,7 +1,10 @@
+import { useCallback, useSyncExternalStore } from "react";
+import { ScopedRegisteredHosts } from "@/lib/host/scoped-registered-hosts";
 import { listQueryRead, listOnMount, listOnFocus } from "@/lib/list-reads";
 import {
   queryOptions,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
@@ -60,7 +63,9 @@ function registeredHostsQueryOptions(
         // authoritative empty state the panels render.
         throw new Error("Host registry refused a still-current credential.");
       }
-      return response;
+      if (response === null) return null;
+      const view = auth.nativeHostListings?.directoryFor?.(response);
+      return view ? new ScopedRegisteredHosts(response, view) : response;
     },
     enabled,
     refetchInterval: enabled ? pollMs : false,
@@ -83,7 +88,29 @@ export function useRegisteredHosts(): UseQueryResult<RegisteredHostList | null> 
   const auth = binding === null ? null : binding.auth;
   const signedIn = useAuthStore((s) => s.status === "signed-in");
   const userId = useAuthStore((s) => s.contextMetadata?.userId ?? null);
-  return useQuery(registeredHostsQueryOptions(auth, userId, signedIn, false));
+  const client = useQueryClient();
+  const options = registeredHostsQueryOptions(auth, userId, signedIn, false);
+  const native = auth?.nativeHostListings?.directoryFor !== undefined;
+  const directory = binding?.directory;
+  useSyncExternalStore(
+    useCallback(
+      (notify) => {
+        if (!native || !directory) return () => undefined;
+        const stop = directory.onChange(notify);
+        return () => stop.dispose();
+      },
+      [directory, native],
+    ),
+    () => {
+      const cached = client.getQueryData(options.queryKey);
+      return cached instanceof ScopedRegisteredHosts ? cached.snapshot() : null;
+    },
+  );
+  return useQuery({
+    ...options,
+    select: (data) =>
+      data instanceof ScopedRegisteredHosts ? data.snapshot() : data,
+  });
 }
 
 /**

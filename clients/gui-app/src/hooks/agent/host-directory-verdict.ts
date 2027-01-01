@@ -69,42 +69,10 @@ export function hostDirectoryVerdict(input: {
     };
   }
   const entry = directory.find((e) => e.hostId === hostId);
-  // Nobody has said what computers this account has, so a missing one is
-  // neither starting nor gone. The directory keeps asking until it knows.
-  if (listingUnsettled && entry === undefined) {
-    return {
-      status: "checking",
-      hostLabel: UNNAMED_HOST_LABEL,
-      unavailability: null,
-      basis: "directory",
-      hostKind: "unknown",
-    };
-  }
-  // An empty directory cannot yet establish reachability.
-  if (directory.length === 0) {
-    return {
-      status: "host-starting",
-      hostLabel: UNNAMED_HOST_LABEL,
-      unavailability: null,
-      basis: "directory",
-      hostKind: "unknown",
-    };
-  }
-  if (entry === undefined) {
-    // A bound host the directory does not list at all: a machine that left
-    // the account, or a past identity's. `unknown` rather than `remote` -
-    // there is no entry to read a kind off, and inferring one from "it is
-    // not the local host" would be a guess dressed as a fact.
-    return {
-      status: "unreachable",
-      hostLabel: UNNAMED_HOST_LABEL,
-      unavailability: "offline",
-      basis: "directory",
-      hostKind: "unknown",
-    };
-  }
+  if (entry === undefined)
+    return missingHostVerdict(directory, listingUnsettled);
   // A local row without its endpoint represents a host still starting.
-  if (isLocalHostBootingEntry(entry)) {
+  if (!entry.withheld && isLocalHostBootingEntry(entry)) {
     return {
       status: "host-starting",
       hostLabel: hostNameFromLabel(entry.label, hostId),
@@ -140,14 +108,10 @@ export function hostDirectoryVerdict(input: {
     };
   }
   if (unavailability === "indeterminate") {
-    // The cloud could not read liveness. That is not evidence, and the cost
-    // of guessing is asymmetric: guessing "dead" replaces a working chat
-    // with a Clone offer and fires a terminal-closed notification, while
-    // guessing "alive" costs a dial that fails recoverably. Fall through to
-    // the live render path, exactly as the no-directory arm above does for
-    // the same reason.
+    // Unknown liveness permits a recovery dial on an admitted route. A
+    // withheld label has no such route. Neither proves a terminal closed.
     return {
-      status: "reachable",
+      status: entry.withheld ? "checking" : "reachable",
       hostLabel,
       unavailability: null,
       basis: "directory",
@@ -162,5 +126,32 @@ export function hostDirectoryVerdict(input: {
     unavailability,
     basis: "directory",
     hostKind,
+  };
+}
+
+function missingHostVerdict(
+  directory: readonly HostDirectoryEntry[],
+  listingUnsettled: boolean,
+): HostReachability {
+  // A retained label alone gives no more evidence than an empty directory.
+  if (listingUnsettled || directory.every((row) => row.withheld)) {
+    return {
+      status: listingUnsettled ? "checking" : "host-starting",
+      hostLabel: UNNAMED_HOST_LABEL,
+      unavailability: null,
+      basis: "directory",
+      hostKind: "unknown",
+    };
+  }
+  // A bound host the directory does not list at all: a machine that left
+  // the account, or a past identity's. `unknown` rather than `remote` -
+  // there is no entry to read a kind off, and inferring one from "it is
+  // not the local host" would be a guess dressed as a fact.
+  return {
+    status: "unreachable",
+    hostLabel: UNNAMED_HOST_LABEL,
+    unavailability: "offline",
+    basis: "directory",
+    hostKind: "unknown",
   };
 }

@@ -1,3 +1,7 @@
+import { coldDirectory } from "@/lib/host/test-support/cold-directory";
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
+import type { RemoteHostFetcher } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { getHostBindingSnapshot } from "@/lib/host/runtime";
 import {
   afterEach,
   beforeEach,
@@ -233,6 +237,7 @@ function installAuthFetch(): () => void {
 }
 
 interface MountOptions {
+  readonly fetchDirectory?: RemoteHostFetcher;
   readonly getTaskContexts: (
     params: GetTaskContextsRequest,
   ) => Promise<GetTaskContextsResponse> | GetTaskContextsResponse;
@@ -371,7 +376,7 @@ function mountReconciler(options: MountOptions): MountedReconciler {
           messengerFactory={messengerFactory}
           invalidator={null}
           requestId={null}
-          remoteFetcher={remoteFetcher}
+          remoteFetcher={options.fetchDirectory ?? remoteFetcher}
           fallback={<div data-testid="runtime-fallback">runtime loading</div>}
         >
           <HostCompatibilityProvider>
@@ -914,6 +919,85 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
     queryClient.clear();
   });
 
+  const runSettings: ChatRunSettings = {
+    ultracode: false,
+    harnessId: "codex",
+    model: "remembered-model",
+    permissionMode: "supervised",
+    reasoningEffort: null,
+    serviceTier: null,
+    agentMode: "regular",
+    profileId: null,
+  };
+  function rememberRunSettings() {
+    useComposerRunSettingsStore
+      .getState()
+      .setEpicRunSettings(
+        LOCAL_HOME_EPIC_ID,
+        localSnapshot.hostId,
+        runSettings,
+        1,
+      );
+  }
+
+  it("retains the restored tab and settings on a cold partial listing until absence is proven", async () => {
+    onTestFinished(clearHostKeyPinStore);
+    const listing = coldDirectory(localSnapshot.hostId, SECOND_HOST.hostId);
+    recordNegotiatedHostMethods(localSnapshot.hostId, [
+      "host.status",
+      "epic.getTaskContexts",
+    ]);
+    useEpicCanvasStore
+      .getState()
+      .openEpicTab(LOCAL_HOME_EPIC_ID, "Remote home");
+    rememberRunSettings();
+    const local = vi.fn((hostId: string) =>
+      completeListTasksResponse(
+        hostId === SECOND_HOST.hostId
+          ? [localHomedListTasksRow(LOCAL_HOME_EPIC_ID)]
+          : [],
+      ),
+    );
+    const mounted = mountReconciler({
+      getTaskContexts: () => ({
+        tasks: { [LOCAL_HOME_EPIC_ID]: { status: "confirmed-absent" } },
+      }),
+      listTasksByHost: local,
+      fetchDirectory: listing.fetch,
+    });
+    const { queryClient } = mounted;
+    await waitFor(() => {
+      expect(queriesSettled(queryClient, reconcileQueryKeys(queryClient))).toBe(
+        true,
+      );
+      expect(queryClient.isFetching()).toBe(0);
+    });
+    const directory = getHostBindingSnapshot()?.directory;
+    if (!directory) throw new Error("Expected the mounted directory");
+    expect(directory.awaitsFirstListing()).toBe(false);
+    expect(directory.completeHostIds()).toBeNull();
+    expect(directory.snapshot().map((row) => row.hostId)).toEqual([
+      localSnapshot.hostId,
+    ]);
+    mounted.setReconcilerMounted(true);
+    expect(collectOpenEpicIds()).toContain(LOCAL_HOME_EPIC_ID);
+    expect(local).not.toHaveBeenCalled();
+    expect(
+      useComposerRunSettingsStore
+        .getState()
+        .getEpicRunSettings(LOCAL_HOME_EPIC_ID, localSnapshot.hostId),
+    ).toEqual(runSettings);
+    listing.removeBlocked();
+    await act(async () => {
+      await directory.refresh();
+    });
+    await waitFor(() =>
+      expect(collectOpenEpicIds()).not.toContain(LOCAL_HOME_EPIC_ID),
+    );
+    expect(local.mock.calls.map(([id]) => id)).toEqual([localSnapshot.hostId]);
+    queryClient.clear();
+  });
+
   it("waits for the stale host query to include every computer before probing a cloud-absent task", async () => {
     setMobileApp(true);
     onTestFinished(() => setMobileApp(false));
@@ -925,24 +1009,7 @@ describe("EpicTabExistenceReconciler local-homed durable protection", () => {
     useEpicCanvasStore
       .getState()
       .openEpicTab(LOCAL_HOME_EPIC_ID, "Remote home");
-    const runSettings: ChatRunSettings = {
-      ultracode: false,
-      harnessId: "codex",
-      model: "remembered-model",
-      permissionMode: "supervised",
-      reasoningEffort: null,
-      serviceTier: null,
-      agentMode: "regular",
-      profileId: null,
-    };
-    useComposerRunSettingsStore
-      .getState()
-      .setEpicRunSettings(
-        LOCAL_HOME_EPIC_ID,
-        localSnapshot.hostId,
-        runSettings,
-        1,
-      );
+    rememberRunSettings();
 
     const cloudAbsence = Promise.withResolvers<GetTaskContextsResponse>();
     const getTaskContexts = vi.fn(() => cloudAbsence.promise);

@@ -495,18 +495,28 @@ function sameRemoteKeyIdentity(
   if (
     isRemoteHostDirectoryEntry(a) &&
     isRemoteHostDirectoryEntry(b) &&
+    a.registrationRevision === b.registrationRevision &&
     a.publicKey === b.publicKey &&
     a.pqPublicKey === b.pqPublicKey
   ) {
     return true;
   }
-  return remoteKeyIdentityOf(a) === remoteKeyIdentityOf(b);
+  return remoteRegistrationIdentity(a) === remoteRegistrationIdentity(b);
 }
 
-function remoteKeyIdentityOf(entry: HostDirectoryEntry): string | null {
-  return isRemoteHostDirectoryEntry(entry)
-    ? admittedHostKeyIdentity(entry.hostId, entry.publicKey, entry.pqPublicKey)
-    : null;
+/** A re-enrollment can return to identical bytes between observations. */
+export function remoteRegistrationIdentity(
+  entry: HostDirectoryEntry,
+): string | null {
+  if (!isRemoteHostDirectoryEntry(entry)) return null;
+  const keys = admittedHostKeyIdentity(
+    entry.hostId,
+    entry.publicKey,
+    entry.pqPublicKey,
+  );
+  return entry.registrationRevision === undefined
+    ? keys
+    : entry.registrationRevision + ":" + keys;
 }
 
 function sandboxStateKeyOf(entry: HostDirectoryEntry): string | null {

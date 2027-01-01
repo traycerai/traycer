@@ -1,4 +1,7 @@
-import type { HostConnectivity } from "@traycer/protocol/host/host-status";
+import type {
+  HostConnectivity,
+  HostListItem,
+} from "@traycer/protocol/host/host-status";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 
@@ -67,3 +70,21 @@ export function stoppingSandboxEntry(
 ): HostDirectoryEntry {
   return sandboxEntryIn(entry, "stopping");
 }
+
+export const registeredHost: HostListItem = {
+  hostId: "team-host",
+  displayName: "Team host",
+  platform: "macOS",
+  kind: "personal",
+  publicKey: "a".repeat(64),
+  createdAt: "2026-01-01T00:00:00.000Z",
+  updatePolicy: "manual",
+  status: {
+    connectivity: "connectable",
+    viewerReachability: "ok",
+    clientCloud: "ok",
+    updateState: "current",
+    appVersion: "1.5.0",
+    lastSeenAt: null,
+  },
+};
