@@ -270,7 +270,7 @@ describe("AD5: Follow or Import", () => {
       role: "editor" as const,
       skills: [scanned("deploy", {})],
       imported: false,
-      why: /only an admin/i,
+      why: /only an admin or editor/i,
     },
     {
       who: "an admin where a skill of it is imported",

@@ -56,7 +56,7 @@ afterEach(() => {
 
 const VIEWER_LOCK = "Only admins and editors change this.";
 /** On what no editor may change either. */
-const ADMINS_ONLY = "Only admins change this.";
+const ADMINS_ONLY = "Only admins and editors change this.";
 
 /** A skill made here, in use at `v2` after `v1`, with `fields` overriding what a case is about. */
 function notes(fields: Partial<ListedSkill>): ListedSkill {
@@ -230,7 +230,7 @@ describe("the Skills page for a viewer of the team", () => {
     const dialog = await openSkill(user, "notes");
 
     expect(await tooltipOf(appliesToOf(dialog))).toBe(
-      "Only admins change this.",
+      "Only admins and editors change this.",
     );
   });
 

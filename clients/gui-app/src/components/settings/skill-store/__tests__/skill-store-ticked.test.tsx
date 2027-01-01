@@ -280,7 +280,7 @@ describe("the skills that are ticked", () => {
         await screen.findByRole("dialog", { name: "Delete 2 skills?" }),
       ).getByText(/^Agents stop using/).textContent,
     ).toBe(
-      "Agents stop using handover and releases. handover goes for everyone in traycerai. Where an admin has to approve first, one is asked.",
+      "Agents stop using handover and releases. handover goes for everyone in traycerai. Where an admin or editor has to approve first, one is asked.",
     );
   });
 

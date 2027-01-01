@@ -796,7 +796,9 @@ describe("Restore this version for a member", () => {
     });
 
     expect(restore.getAttribute("aria-disabled")).toBe("true");
-    expect(await tooltipOf(restore)).toBe("Only admins change this.");
+    expect(await tooltipOf(restore)).toBe(
+      "Only admins and editors change this.",
+    );
     await user.click(restore);
     expect(shell.writes()).toEqual([]);
   });
