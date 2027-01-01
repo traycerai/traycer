@@ -1076,11 +1076,7 @@ export function placeInOtherView(
   // The key of a turn's later part ends in the block it starts with.
   const read = reading?.blockId ?? anchorMessageId.slice(owner.length + 1);
   const { segments } = shown[at];
-  const startsAt = segments.findIndex((segment) => startsPart(segment, read));
-  const readAt =
-    startsAt !== -1
-      ? startsAt
-      : segments.findIndex((segment) => segmentContainsBlockId(segment, read));
+  const readAt = segmentIndexOf(segments, read);
   const block =
     nearestIn(message.segments, segments, readAt) ??
     message.segments.at(isBelow ? 0 : -1);
@@ -1109,6 +1105,17 @@ export function placeInOtherView(
       rowWidth: 0,
     },
   };
+}
+
+/** The segment that `blockId` names, or else the first with that block in it. */
+function segmentIndexOf(
+  segments: ChatMessageModel["segments"],
+  blockId: string,
+): number {
+  const named = segments.findIndex((segment) => startsPart(segment, blockId));
+  return named !== -1
+    ? named
+    : segments.findIndex((segment) => segmentContainsBlockId(segment, blockId));
 }
 
 /**

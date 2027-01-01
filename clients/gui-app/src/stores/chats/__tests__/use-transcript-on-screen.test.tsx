@@ -383,9 +383,13 @@ describe("useTranscriptOnScreen", () => {
       vi.useFakeTimers();
       const { before, after, result } = takenOver();
 
-      act(() => vi.advanceTimersByTime(9_000));
+      act(() => {
+        vi.advanceTimersByTime(9_000);
+      });
       expect(result.current.session).toBe(before.handle.store);
-      act(() => vi.advanceTimersByTime(2_000));
+      act(() => {
+        vi.advanceTimersByTime(2_000);
+      });
 
       expect(result.current.session).toBe(after.handle.store);
       expect(result.current.loaded).toBe(false);

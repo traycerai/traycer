@@ -201,7 +201,7 @@ export function useTranscriptOnScreen(
       : (views?.storeOf(index) ?? handle.store);
   });
   const loaded = index !== next || nextLoaded || session !== nextSession;
-  const standsIn = usePreviousStands(drawn, handle) && !loaded;
+  const standsIn = usePreviousStands(drawn, handle, loaded);
   useStandInEnd(standsIn, handle, session, setDrawn);
   if (standsIn)
     return {
@@ -216,20 +216,23 @@ export function useTranscriptOnScreen(
 }
 
 /**
- * Whether what is on screen is the same chat for the same account, read from
- * the session before `handle`, and both may be shown. It stands in only for a
+ * Whether what is on screen stays until `handle` has `loaded` its rows: it is
+ * the same chat for the same account, read from the session before, and both
+ * may be shown. It stands in only for a
  * session that has answered: the tile goes to one that has not when it gives
  * the other up.
  */
 function usePreviousStands(
   drawn: DrawnTranscript,
   handle: ChatSessionStoreHandle,
+  loaded: boolean,
 ): boolean {
   const before = drawn.handle;
   const answered = useStore(handle.store, hasReadableContent);
   const readable = useStore(before.store, hasReadableContent);
   const held = useStore(drawn.session, (state) => state.snapshotLoaded);
   return (
+    !loaded &&
     before !== handle &&
     drawn.loaded &&
     held &&
