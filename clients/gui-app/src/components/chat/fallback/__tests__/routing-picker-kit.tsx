@@ -308,6 +308,8 @@ export const kit = {
     } | null;
   },
   mutationFails: false,
+  // `epic.updateChatProfile`: the account a Traycer chat is moved to.
+  updateChatProfile: vi.fn<(request: unknown) => Promise<unknown>>(),
   deferResponses: false,
   pendingResponses: [] as Array<() => void>,
   // What the two publishers received.
@@ -344,6 +346,8 @@ export function resetKit(): void {
   kit.mutations = [];
   kit.mutationResult = { outcome: "applied", detail: null };
   kit.mutationFails = false;
+  kit.updateChatProfile.mockReset();
+  kit.updateChatProfile.mockResolvedValue({ updated: true });
   kit.deferResponses = false;
   kit.pendingResponses = [];
   kit.confirmed = [];
@@ -812,6 +816,17 @@ export function hostScopedMutationModule() {
         isPending: pending,
       };
     },
+  };
+}
+
+/** `@/hooks/epic/use-epic-chat-mutations`: the chat's account write. */
+export function epicChatMutationsModule<T extends object>(actual: T) {
+  return {
+    ...actual,
+    useEpicUpdateChatProfile: () => ({
+      mutateAsync: kit.updateChatProfile,
+      isPending: false,
+    }),
   };
 }
 

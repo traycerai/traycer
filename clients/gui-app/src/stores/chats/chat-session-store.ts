@@ -392,7 +392,10 @@ import type {
 } from "@/stores/chats/stream-flush-coordinator";
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { accountContextsEqual } from "@/stores/auth/account-context-store";
-import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import {
+  readMessageAccount,
+  settingsOnChatAccount,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import { readLocalHostIdSnapshot } from "@/lib/host/local-host-id-snapshot";
 import type { AccountContext } from "@traycer/protocol/common/schemas";
 import {
@@ -8683,6 +8686,10 @@ function buildChatSessionStore(
       }
       const message = readUnsentMessage(messageId);
       if (message === null) return false;
+      const settings = settingsOnChatAccount(
+        message.settings,
+        live.chat?.settings ?? null,
+      );
       const sent = dispatchMessage({
         originalSentAt: message.sentAt,
         clientActionId: message.unconfirmedActionId ?? uuidv4(),
@@ -8693,7 +8700,7 @@ function buildChatSessionStore(
           ...message.browserAnnotations,
         ],
         sender: message.sender,
-        settings: message.settings,
+        settings,
         deliveryPolicy: message.deliveryPolicy,
         ...(message.spoken === true
           ? { spoken: true, restore: null }
@@ -8703,7 +8710,10 @@ function buildChatSessionStore(
                 browserAnnotations: message.browserAnnotations,
               },
             }),
-        accountContext: message.accountContext,
+        accountContext:
+          settings === message.settings
+            ? message.accountContext
+            : readMessageAccount(settings, options.hostId),
         sentFromHostId: message.sentFromHostId,
         worktreeIntent: unsentFolders(message, options.hostId),
         resent,

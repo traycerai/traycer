@@ -14,6 +14,7 @@ import {
 } from "@/lib/composer/message-files";
 import { buildAttachmentsFromJSONContent } from "@/lib/composer/tiptap-json-content";
 import { reinlineRefusedSendContent } from "@/lib/drafts/draft-image-retry-content";
+import { settingsOnChatAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   chatSendSettled,
   type ChatSessionState,
@@ -218,10 +219,13 @@ export function useUnsentSends(
         const finish = (restored: ComposerDraftRestore) => {
           if (restored !== "restored") return restored !== "refused";
           // A draft already there keeps the model it was being written for.
-          if (wasEmpty)
-            handle.store
-              .getState()
-              .setCurrentComposerSettings(message.settings);
+          if (wasEmpty) {
+            const { chat, setCurrentComposerSettings } =
+              handle.store.getState();
+            setCurrentComposerSettings(
+              settingsOnChatAccount(message.settings, chat?.settings ?? null),
+            );
+          }
           const folders = unsentFolders(message, hostId);
           if (folders !== null) {
             const key: WorktreeStagingKey = {

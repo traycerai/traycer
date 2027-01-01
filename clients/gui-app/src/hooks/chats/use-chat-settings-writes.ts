@@ -7,8 +7,10 @@ import {
   useEpicUpdateChatRunSettings,
 } from "@/hooks/epic/use-epic-chat-mutations";
 import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
+import { moveOwnWaitingMessages } from "@/lib/chats/waiting-messages-account";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   useKeptPicksStore,
@@ -129,6 +131,61 @@ export function useChatSettingsWrites(input: {
     [],
   );
   return { persist, changeAccount, accountChangeRefusal };
+}
+
+/**
+ * Puts an open chat on the account `target` names, for an action the computer
+ * takes only on the account the chat is on. The box and the person's waiting
+ * messages follow. `null` where that account pays already, else resolves with
+ * why it was refused, or `null` once it pays.
+ */
+export function useMoveChatToAccount(input: {
+  readonly handle: ChatSessionStoreHandle | null;
+  readonly epicId: string;
+  readonly chatId: string;
+}): {
+  readonly moving: boolean;
+  readonly moveTo: (
+    target: ChatRunSettings,
+  ) => Promise<HostRpcError | null> | null;
+} {
+  const { handle, epicId, chatId } = input;
+  const { mutateAsync: writeAccount, isPending: moving } =
+    useEpicUpdateChatProfile();
+  const moveTo = useCallback(
+    (target: ChatRunSettings): Promise<HostRpcError | null> | null => {
+      const held = handle?.store.getState().chat?.settings ?? null;
+      if (handle === null || held === null || !leavesAccount(held, target))
+        return null;
+      const { profileId } = target;
+      return writeAccount({ epicId, chatId, profileId }).then(
+        () => {
+          followAccount(handle.store, { ...held, profileId });
+          return null;
+        },
+        (error: HostRpcError) => error,
+      );
+    },
+    [chatId, epicId, handle, writeAccount],
+  );
+  return { moving, moveTo };
+}
+
+function followAccount(
+  store: ChatSessionStoreHandle["store"],
+  paid: ChatRunSettings,
+): void {
+  const { profileId } = paid;
+  noteTaken(store, paid);
+  const { currentComposerSettings: shown, setCurrentComposerSettings } =
+    store.getState();
+  if (shown?.harnessId === "traycer")
+    setCurrentComposerSettings({ ...shown, profileId });
+  moveOwnWaitingMessages(store, {
+    viewerUserId: useAuthStore.getState().profile?.userId ?? null,
+    profileId,
+    exceptQueueItemId: null,
+  });
 }
 
 function leavesAccount(held: ChatRunSettings, next: ChatRunSettings): boolean {

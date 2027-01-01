@@ -17,6 +17,7 @@ import type {
 import type { GuiHarnessId } from "@traycer/protocol/host/index";
 import type { GuiAgentModelOption } from "@traycer/protocol/host/agent/gui/unary-schemas";
 import { guiHarnessIdSchema } from "@traycer/protocol/host/agent/shared";
+import { accountForTraycerProfileId } from "@traycer/protocol/host/traycer-account-profile";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
 import {
   ORDERED_PROVIDERS,
@@ -43,6 +44,8 @@ import { useHostQueries } from "@/hooks/host/use-host-queries";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
 import { useReactiveHostReadiness } from "@/hooks/host/use-reactive-host-readiness";
 import type { HostRpcRegistry } from "@/lib/host";
+import { traycerAccountLabel } from "@/lib/traycer-accounts/traycer-accounts";
+import { useAuthStore } from "@/stores/auth/auth-store";
 
 /**
  * How much of a profile id stands in for a label that cannot be resolved.
@@ -264,6 +267,7 @@ export function useFollowedFallbackProfileLabels(
 function useProfileLabelResolver(
   data: AccountsList | undefined,
 ): FallbackProfileLabelResolver {
+  const teams = useAuthStore((state) => state.shareableTeams);
   // Built once per providers read rather than per chip: a menu resolves one
   // label per row, and re-walking every provider's profile array for each of
   // them is the accidental O(rows x profiles) the memo exists to avoid.
@@ -277,11 +281,14 @@ function useProfileLabelResolver(
 
   return useMemo(
     () =>
-      (profileId: string | null): string =>
-        profileId === null
-          ? LOCAL_SIGN_IN_LABEL
-          : resolveFallbackProfileLabel(byId, profileId),
-    [byId],
+      (profileId: string | null): string => {
+        if (profileId === null) return LOCAL_SIGN_IN_LABEL;
+        const payer = accountForTraycerProfileId(profileId);
+        return payer === null
+          ? resolveFallbackProfileLabel(byId, profileId)
+          : traycerAccountLabel(payer, teams);
+      },
+    [byId, teams],
   );
 }
 

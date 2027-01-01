@@ -26,6 +26,7 @@ import {
   type SteerRestartRefusal,
 } from "@/stores/chats/chat-session-store";
 import { queueItemsInFlight } from "@/stores/chats/queue-edit-custody";
+import { moveOwnWaitingMessages } from "@/lib/chats/waiting-messages-account";
 import {
   decideSteerSettings,
   type AgentSwitch,
@@ -55,7 +56,6 @@ import {
 import { blobHashesFromContent } from "@/lib/drafts/draft-write-codec";
 import type { QueueEditFollowUpReplacement } from "@/stores/chats/queue-edit-custody";
 import { queuedPromptHasBegun } from "@/stores/chats/chat-effective-queue";
-import { isOptimisticQueuedItem } from "@/stores/chats/optimistic-queue";
 import { sameJsonContent } from "@/stores/home/landing-draft-content";
 import { appendBelow } from "@/components/chat/quote/append-quote-to-draft";
 import {
@@ -1242,19 +1242,14 @@ export function useChatQueueActions(
         void changeAccount(settings, currentComposerSettings.profileId).then(
           (pays) => {
             if (!pays) return;
-            const { queue, currentComposerSettings: latest } =
-              handle.store.getState();
-            for (const item of queue.items) {
-              if (
-                item.queueItemId !== activeEditingQueueItemId &&
-                waitsOnAnotherAccount(item, viewerUserId, profileId)
-              )
-                chatActions.queueSettingsUpdate(item.queueItemId, {
-                  ...item.settings,
-                  profileId,
-                });
-            }
-            mirrorToQueue(latest ?? settings);
+            moveOwnWaitingMessages(handle.store, {
+              viewerUserId,
+              profileId,
+              exceptQueueItemId: activeEditingQueueItemId,
+            });
+            mirrorToQueue(
+              handle.store.getState().currentComposerSettings ?? settings,
+            );
           },
         );
       } else {
@@ -1349,26 +1344,6 @@ export function useChatQueueActions(
             onRestart: confirmSteerRestart,
           },
   };
-}
-
-/**
- * Whether `item` is a waiting message of the person's own that Traycer would
- * charge to another account than `profileId`.
- */
-function waitsOnAnotherAccount(
-  item: OpenChatQueuedItem,
-  viewerUserId: string | null,
-  profileId: string | null,
-): item is OpenChatQueuedPromptItem {
-  return (
-    item.kind === "prompt" &&
-    item.sender.type === "user" &&
-    item.sender.userId === viewerUserId &&
-    (item.status === "pending" || item.status === "paused") &&
-    !isOptimisticQueuedItem(item) &&
-    item.settings.harnessId === "traycer" &&
-    item.settings.profileId !== profileId
-  );
 }
 
 /**

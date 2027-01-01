@@ -181,6 +181,38 @@ export function settingsOnShownAccount(
   }
 }
 
+/** `settings` of a message for a chat on `chat`: the account the chat names pays. */
+export function settingsOnChatAccount(
+  settings: ChatRunSettings,
+  chat: ChatRunSettings | null,
+): ChatRunSettings {
+  return settings.harnessId === "traycer" &&
+    chat !== null &&
+    namedTraycerAccount(chat) !== null &&
+    settings.profileId !== chat.profileId
+    ? { ...settings, profileId: chat.profileId }
+    : settings;
+}
+
+/** `accounts` where a chat cannot leave the one `settings` name. */
+export function onlyNamedAccount(
+  accounts: TraycerAccounts,
+  settings: ChatRunSettings,
+): TraycerAccounts {
+  const { profileId } = settings;
+  if (
+    accounts.kind !== "listed" ||
+    profileId === null ||
+    namedTraycerAccount(settings) === null
+  )
+    return accounts;
+  return {
+    kind: "listed",
+    rows: accounts.rows.filter((row) => row.profileId === profileId),
+    defaultId: profileId,
+  };
+}
+
 function readNamesTraycerAccounts(hostId: string | null): boolean | null {
   return namesTraycerAccounts(
     hostId === null
