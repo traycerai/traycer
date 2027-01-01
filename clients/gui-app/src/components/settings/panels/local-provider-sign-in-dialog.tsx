@@ -210,12 +210,10 @@ function LocalProviderBrowserLogin(
     started.current = true;
     startOnMount();
   }, []);
-  // However this goes away, the computer ends the sign-in it was waiting for.
+  // Only the last holder to leave ends a shared sign-in.
   // One that worked closes the dialog while its state still reads `waiting`.
   const releaseWhenGone = useEffectEvent(() => {
-    const pending =
-      flow.state.kind === "starting" || flow.state.kind === "waiting";
-    if (pending && !signedInRef.current) flow.cancel();
+    if (!signedInRef.current) flow.releaseOnClose();
   });
   const mountedRef = useRef(false);
   useEffect(() => {

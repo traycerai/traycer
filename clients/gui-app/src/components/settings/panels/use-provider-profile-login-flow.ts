@@ -675,6 +675,8 @@ export interface ProviderProfileLoginFlow {
     readonly antigravityMethod?: AntigravityLoginMethod | null;
   }) => void;
   readonly cancel: () => void;
+  /** A dismissed dialog gives up its hold even during a code exchange. */
+  readonly releaseOnClose: () => void;
   /** Never starts a sign-in. */
   readonly retryListRead: () => void;
   readonly listRereadPending: boolean;
@@ -1912,6 +1914,11 @@ export function useProviderDestinationLoginFlow(
     state,
   ]);
 
+  const releaseOnClose = useCallback((): void => {
+    if (state.kind === "waiting") cancelProfile(state.profileId);
+    else if (state.kind === "starting") cancel();
+  }, [cancel, cancelProfile, state]);
+
   const submitCode = useCallback(
     (code: string): void => {
       // `state.profileId` may be `null` in the ambient reauth case - the
@@ -2003,6 +2010,7 @@ export function useProviderDestinationLoginFlow(
         : null,
     start,
     cancel,
+    releaseOnClose,
     retryListRead,
     listRereadPending,
     cancelPending: cancelLogin.isPending,

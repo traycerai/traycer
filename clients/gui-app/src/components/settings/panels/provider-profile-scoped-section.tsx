@@ -8,6 +8,7 @@ import {
   type ProviderProfile,
 } from "@traycer/protocol/host/provider-schemas";
 import { providerSupportsManagedProfiles } from "@traycer/protocol/host/provider-profile-inheritance";
+import { providerSupportsTerminalLogin } from "@/components/providers/provider-signin-availability";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ReportIssueAction } from "@/components/report-issue/report-issue-action";
@@ -718,6 +719,7 @@ function SelectedProfileRow(props: {
  */
 function offersAddProfile(state: ProviderCliState): boolean {
   return (
+    providerSupportsTerminalLogin(state.loginCapability) ||
     (state.loginCapability?.oauthArgs ?? null) === null ||
     providerSupportsManagedProfiles(state.providerId)
   );
