@@ -1,4 +1,4 @@
-import { readStopIntent } from "../../host/stop-intent";
+import { readStopIntent, writeStopIntent } from "../../host/stop-intent";
 import { stubHome } from "../../../../../scripts/test-home";
 import { spawn, type ChildProcess } from "node:child_process";
 import {
@@ -18,8 +18,17 @@ import {
   readUpdateAttemptRecord,
   readHostUpdateLastAttempt,
 } from "@traycer-clients/shared/host-update";
-import { hostHomeDir, hostInstallDir, hostStagedDir } from "../../store/paths";
+import {
+  hostHomeDir,
+  hostInstallDir,
+  hostPidMetadataPath,
+  hostStagedDir,
+} from "../../store/paths";
 import { currentInstallArch } from "../../installer/install";
+import { readProcessStartIdentity } from "@traycer-clients/shared/host-lock/process-identity";
+import { createMacosController } from "../../service/platforms/macos";
+import { serviceLabelFor } from "../../service/label";
+import { withBoundedWaitProgress } from "../../runner/bounded-wait-progress";
 import {
   readHostInstallRecord,
   writeHostInstallRecord,
@@ -31,6 +40,16 @@ import {
 import type { HostInstallRecord } from "../../manifest/host-install";
 import type { HostStagedRecord } from "../../manifest/host-staged";
 
+vi.mock("../../internal/host-rpc", async (original) => ({
+  ...(await original<typeof import("../../internal/host-rpc")>()),
+  callHostUpdateRpcAtEndpoint: async (method: string) => {
+    if (method === "lifecycle.claimShutdown")
+      return { granted: { token: "update-token" } };
+    if (method === "lifecycle.commitShutdown")
+      await rm(hostPidMetadataPath(ENVIRONMENT));
+    throw new Error("shutdown connection closed");
+  },
+}));
 const ENVIRONMENT = "production";
 const OLD_BYTES = "old host image";
 const STAGED_BYTES = "new host image";
@@ -204,6 +223,105 @@ afterEach(async () => {
 describe.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
   "host apply - process death at the macOS bytes-only swap boundary",
   () => {
+    it("waits for the published host to exit after a restart answer is lost, even after pid metadata disappears", async () => {
+      const host = spawn("bun", ["-e", "setInterval(() => {}, 1000)"], {
+        env: { ...process.env, HOME: home, USERPROFILE: home },
+        stdio: "ignore",
+      });
+      children.push(host);
+      await new Promise<void>((resolve, reject) => {
+        host.once("spawn", resolve);
+        host.once("error", reject);
+      });
+      const pid = host.pid;
+      if (pid === undefined) throw new Error("host fixture did not spawn");
+      const startIdentity = readProcessStartIdentity(pid);
+      if (startIdentity === null)
+        throw new Error("host fixture start identity is unavailable");
+      await writeFile(
+        hostPidMetadataPath(ENVIRONMENT),
+        JSON.stringify({
+          pid,
+          hostId: "host-test",
+          version: "1.7.0",
+          websocketUrl: "ws://127.0.0.1:58036/rpc",
+          startedAt: "2026-01-01T00:00:00.000Z",
+          processStartIdentity: startIdentity,
+        }),
+      );
+      const label = serviceLabelFor(ENVIRONMENT);
+      const events: string[] = [];
+      const answers: Array<number | "unknown"> = [
+        4242,
+        4242,
+        4242,
+        "unknown",
+        4242,
+        0,
+      ];
+      const manager = createMacosController(async (_command, args) => {
+        if (args[0] === "kickstart") {
+          if (answers.length === 0) events.push("started");
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        const answer = answers.shift();
+        if (answer === "unknown")
+          return { stdout: "", stderr: "timeout", exitCode: -1 };
+        return {
+          stdout:
+            "managed_by = com.apple.xpc.ServiceManagement\n" +
+            (answer
+              ? `state = running\npid = ${answer}\n`
+              : "state = waiting\n"),
+          stderr: "",
+          exitCode: 0,
+        };
+      });
+      const waiting = Promise.withResolvers<void>();
+      const stopping = withBoundedWaitProgress(
+        ({ message }) => {
+          if (message === "waiting for the host to exit") waiting.resolve();
+        },
+        () =>
+          manager.stopForRestart(label, {
+            shutdownMode: "require-cooperative",
+            restartForUpdate: true,
+            expectedShutdownHost: { pid, startIdentity },
+            force: false,
+            stagedUpdate: true,
+            onBeforeCooperativeCommit: async () => {
+              await writeStopIntent(ENVIRONMENT, "restart");
+              return undefined;
+            },
+          }),
+      );
+      await waitFor(
+        Promise.race([
+          waiting.promise,
+          stopping.then(() => {
+            throw new Error("returned before host exit");
+          }),
+        ]),
+        "published host exit wait",
+      );
+      await expect(
+        readFile(hostPidMetadataPath(ENVIRONMENT)),
+      ).rejects.toMatchObject({ code: "ENOENT" });
+      expect(host.exitCode).toBeNull();
+      expect(await readStopIntent(ENVIRONMENT)).toMatchObject({
+        reason: "restart",
+      });
+      const exited = new Promise<void>((resolve) => {
+        host.once("exit", () => resolve());
+      });
+      host.kill("SIGTERM");
+      await waitFor(exited, "delayed host exit");
+      const stop = await waitFor(stopping, "lost commit reply");
+      expect(stop.cooperativeExit).toBe(true);
+      await manager.relaunchAfterRestart(label, stop);
+      expect(events).toEqual(["started"]);
+    });
+
     // A restart asks a supervisor from 1.3.0 to exit 77. Older ones exit 0.
     // Only launchd can supply the relaunch itself after the command dies.
     for (const version of ["1.2.0", "1.7.0"]) {

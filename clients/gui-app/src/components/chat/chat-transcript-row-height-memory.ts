@@ -61,18 +61,15 @@ import {
  *
  * The row table is capped and evicts oldest-first, so a long session cannot
  * grow it without limit; losing an entry costs one estimated placement, never
- * correctness. A remembered height can also go stale if a row's body is
- * rewritten (an edit, a regenerate) - the row is re-fetched and remeasured on
- * its next hydration, and until then a stale MEASURED height is still much
- * closer than the byte estimate it replaced, so this deliberately does not
- * carry an invalidation channel for it.
+ * correctness. A remembered height goes stale when a row's body is rewritten
+ * (an edit, a regenerate) or when the layout changes, and is replaced when the
+ * list next reports the row. Until then it is used as it is, because an old
+ * height is usually closer than the estimate. The list reports only heights
+ * that CHANGE, so an old height is also the exact one for every row that was
+ * drawn again and kept its height.
  *
- * LAYOUT BASIS is the staleness that does get a channel, because it fails the
- * argument that excuses the others: a rewritten body makes one entry a little
- * wrong, while a resize or a type-size change makes every entry wrong at once
- * and in the same direction, and the surviving number is no longer "closer than
- * the estimate" - a height measured in a narrow tile, or at a smaller font, is
- * arbitrarily far from the same row's height in a wide one. See
+ * What is fitted FROM heights is stricter: the scale factors, the average and
+ * the ceiling use only rows measured whole under the current layout. See
  * {@link ChatTranscriptRowHeightMemory.observeLayoutBasis}.
  *
  * Nothing here is React state. Heights are hints consumed at mount, so a
@@ -99,16 +96,22 @@ const MIN_CALIBRATION_SAMPLES = 4;
 const CALIBRATION_MIN_FACTOR = 0.0001;
 const CALIBRATION_MAX_FACTOR = 10;
 
+interface RememberedPart {
+  readonly height: number;
+  /** The layout it was measured under, as counted by the memory. */
+  readonly layout: number;
+}
+
 interface RememberedRow {
   /**
-   * The sum of the row's measured parts in px. It is exact only once every
-   * slot in `partCount` has reported; until then missing slots are estimated. A
+   * The sum of the row's measured parts in px, whichever layout each was
+   * measured under. Slots that have never reported are estimated. A
    * long assistant turn is drawn as several list items and the placeholder
    * that later stands in for its ordinal stands in for all of them at once.
    */
   height: number;
   /**
-   * Last measured height per list item, keyed by the part's INDEX in the row.
+   * Last measurement per list item, keyed by the part's INDEX in the row.
    * One entry at 0 for a row drawn whole.
    *
    * The index rather than the list key, so the set can be reconciled against
@@ -118,10 +121,11 @@ interface RememberedRow {
    * entry would linger and hold the remembered total, the pooled role factor
    * and every placeholder calibrated from them as tall as the turn used to be.
    */
-  readonly parts: Map<number, number>;
+  readonly parts: Map<number, RememberedPart>;
   partCount: number;
   /**
-   * The complete row's calibration contribution, or `null` while partial.
+   * The row's calibration contribution. Counted only while every part is
+   * measured under the current layout.
    *
    * Keep the original byte estimate to withdraw the sample if a growing turn
    * becomes partial, even when its skeleton entry is no longer at that ordinal.
@@ -167,9 +171,9 @@ export interface ChatTranscriptRowHeightMemory {
    */
   observeSkeleton(skeleton: readonly (RowSkeletonEntry | undefined)[]): void;
   /**
-   * Width and font size both change wrapping. Discard heights and calibration
-   * when either changes. Visible rows are measured again during resize, so
-   * the main cost is losing stale offscreen measurements.
+   * Width and font size both change wrapping. When either changes, calibration,
+   * average and ceiling start again, and no row counts in them until all its
+   * parts are measured under the new layout. The heights themselves are kept.
    *
    * The FIRST call only records the basis. LegendList measures inside its own
    * layout effect, which runs BEFORE the effect that reports it, so the
@@ -180,7 +184,7 @@ export interface ChatTranscriptRowHeightMemory {
    * ## Width is not the only thing a height was measured under
    *
    * A font change can reflow rows at the same width. Report both together
-   * so simultaneous changes clear measurements only once.
+   * so simultaneous changes count as one.
    */
   observeLayoutBasis(basis: RowHeightLayoutBasis): void;
   /**
@@ -217,20 +221,27 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
   const rows = new Map<string, RememberedRow>();
   const byRole = new Map<RowSkeletonEntry["role"], RoleCalibration>();
   let skeleton: readonly (RowSkeletonEntry | undefined)[] = [];
-  /** Only complete rows contribute to the unknown-row average. */
+  /** Counts layout changes, to tell which one a part was measured under. */
+  let layout = 0;
+  /** Only rows that are current contribute to the unknown-row average. */
   let heightTotal = 0;
   let measuredRowCount = 0;
-  /** High-water mark for complete rows on the current layout basis. */
+  /** High-water mark for current rows. */
   let tallestMeasured = 0;
   /** Null until the first valid layout basis is reported. */
   let layoutBasis: RowHeightLayoutBasis | null = null;
 
+  /** Whether every part of the row is measured under the current layout. */
+  const isCurrent = (row: RememberedRow): boolean => {
+    if (row.parts.size !== row.partCount) return false;
+    for (const part of row.parts.values()) {
+      if (part.layout !== layout) return false;
+    }
+    return true;
+  };
+
   const sample = (entry: RowSkeletonEntry, remembered: RememberedRow): void => {
-    if (
-      remembered.sample !== null ||
-      remembered.parts.size !== remembered.partCount
-    )
-      return;
+    if (remembered.sample !== null || !isCurrent(remembered)) return;
     const estimated = rawPlaceholderRowHeight(entry.byteLength);
     remembered.sample = { role: entry.role, estimated };
     const bucket = byRole.get(entry.role) ?? {
@@ -249,7 +260,7 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
     const oldest = rows.keys().next();
     if (oldest.done === true) return;
     const dropped = rows.get(oldest.value);
-    if (dropped !== undefined && dropped.parts.size === dropped.partCount) {
+    if (dropped !== undefined && isCurrent(dropped)) {
       heightTotal -= dropped.height;
       measuredRowCount -= 1;
     }
@@ -311,8 +322,8 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
         return;
       }
       layoutBasis = basis;
-      // Invalidate heights, calibration, averages and the ceiling together.
-      rows.clear();
+      // Calibration, average and ceiling start again together.
+      layout += 1;
       byRole.clear();
       heightTotal = 0;
       measuredRowCount = 0;
@@ -331,28 +342,33 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
       if (!Number.isFinite(height) || height <= 0) return;
       const remembered: RememberedRow = rows.get(rowId) ?? {
         height: 0,
-        parts: new Map<number, number>(),
+        parts: new Map<number, RememberedPart>(),
         partCount,
         sample: null,
       };
-      const wasComplete = remembered.parts.size === remembered.partCount;
+      const wasCurrent = isCurrent(remembered);
       const previousHeight = remembered.height;
-      if (wasComplete) {
+      if (wasCurrent) {
         heightTotal -= previousHeight;
         measuredRowCount -= 1;
+      } else {
+        // A layout change already took its sample out of the sums.
+        remembered.sample = null;
+        // Old heights are evicted before those measured since the change.
+        rows.delete(rowId);
       }
       remembered.partCount = partCount;
-      remembered.parts.set(partIndex, height);
+      remembered.parts.set(partIndex, { height, layout });
       // A rewrite can drop slots without those removed parts reporting again.
       for (const index of remembered.parts.keys()) {
         if (index >= partCount) remembered.parts.delete(index);
       }
       remembered.height = 0;
-      for (const partHeight of remembered.parts.values()) {
-        remembered.height += partHeight;
+      for (const part of remembered.parts.values()) {
+        remembered.height += part.height;
       }
-      const complete = remembered.parts.size === partCount;
-      if (complete) {
+      const current = isCurrent(remembered);
+      if (current) {
         heightTotal += remembered.height;
         measuredRowCount += 1;
         tallestMeasured = Math.max(tallestMeasured, remembered.height);
@@ -363,7 +379,7 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
       if (previousSample !== null) {
         const bucket = byRole.get(previousSample.role);
         if (bucket !== undefined) {
-          if (complete) {
+          if (current) {
             bucket.measured += remembered.height - previousHeight;
           } else {
             bucket.measured -= previousHeight;
@@ -371,7 +387,7 @@ export function createChatTranscriptRowHeightMemory(): ChatTranscriptRowHeightMe
             bucket.count -= 1;
           }
         }
-        if (!complete) remembered.sample = null;
+        if (!current) remembered.sample = null;
       }
       rows.set(rowId, remembered);
       evictOldest();

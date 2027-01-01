@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { z } from "zod";
 import {
   attemptIdentityOf,
   decideAttemptClaim,
@@ -225,12 +228,14 @@ export interface DesktopStagedApply {
   readonly noService: boolean;
   readonly force: boolean;
   readonly respectHold: boolean;
+  readonly resumeManualAttempt?: string;
   readonly acceptStoreFormatLoss: boolean;
 }
 
 export type RunStagedHostApply = (
   capability: UpdateMutationCapability,
   cooperativeResume: boolean,
+  manualWait: boolean,
 ) => Promise<ApplyHostOutcome>;
 
 /**
@@ -253,6 +258,16 @@ export function runDesktopStagedApply(
         const installGeneration =
           installed === null ? null : encodeInstallGeneration(installed);
         const previous = context.activeAttempt;
+        const manualWait = previous?.trigger === "manual";
+        if (
+          staged.resumeManualAttempt !== undefined &&
+          (!manualWait || previous.attemptId !== staged.resumeManualAttempt)
+        ) {
+          return {
+            outcome: "no-op" as const,
+            installedVersion: installed?.version ?? "",
+          };
+        }
         if (
           previous !== null &&
           ((staged.respectHold &&
@@ -280,14 +295,37 @@ export function runDesktopStagedApply(
           previous !== null && process.platform === "darwin" && !staged.force;
         let outcome: ApplyHostOutcome;
         try {
-          outcome = await apply(capability, cooperativeResume);
+          outcome = await apply(capability, cooperativeResume, manualWait);
         } catch (err) {
           if (
             !(err instanceof CliError) ||
             err.code !== CLI_ERROR_CODES.HOST_BUSY
           )
             throw err;
-          if (cooperativeResume) {
+          if (
+            !staged.respectHold &&
+            previous?.trigger === "automatic" &&
+            installGeneration !== null
+          ) {
+            const confirmation = await commitCliExecutorAttemptMutation(
+              capability,
+              options,
+              {
+                kind: "confirm-park",
+                expected: attemptIdentityOf(previous),
+                continuation: "resume-apply",
+                installGeneration,
+                nowIso: new Date().toISOString(),
+              },
+            );
+            if (confirmation.kind !== "committed")
+              throw nonterminalCliAttemptError(
+                options.reason,
+                "yield",
+                previous,
+              );
+          }
+          if (cooperativeResume && staged.respectHold) {
             throw nonterminalCliAttemptError(options.reason, "yield", previous);
           }
           if (
@@ -388,6 +426,37 @@ export async function parkStagedApply(
   });
 }
 
+// A remote Update now uses the automatic CLI trigger. The host retains
+// its choice even after the service has cleared the answered request.
+async function requestedByHost(
+  home: string,
+  park: HostUpdateAttemptRecord,
+): Promise<boolean> {
+  try {
+    const raw: unknown = JSON.parse(
+      await readFile(join(home, "update-latest-answer.json"), "utf8"),
+    );
+    const { choice } = z
+      .object({
+        version: z.literal(1),
+        choice: z.object({
+          request: z
+            .string()
+            .regex(/^latest:[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i),
+          targetVersion: z.string(),
+          attemptId: z.string().min(1).nullable(),
+        }),
+      })
+      .parse(raw);
+    return (
+      choice.targetVersion === park.targetVersion &&
+      (choice.attemptId === null || choice.attemptId === park.attemptId)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function retireLocalActivationPark(
   environment: WithCliAttemptExecutorOptions["environment"],
   expected: HostUpdateAttemptIdentity,
@@ -397,7 +466,9 @@ export function retireLocalActivationPark(
   const options = {
     environment,
     reason: "host-update-defer",
-    waitMs: 0,
+    // A reader can briefly hold either lock without claiming the update.
+    // Wait for it, then compare the original position under both locks.
+    waitMs: mode === "automatic-apply" ? 30_000 : 0,
     pollIntervalMs: 100,
   };
   return withCliAttemptExecutor(options, (capability, context) =>
@@ -410,7 +481,11 @@ export function retireLocalActivationPark(
         if (
           mode === "automatic-apply" &&
           (context.activeAttempt?.trigger !== "automatic" ||
-            context.activeAttempt.phase !== "waiting-for-work")
+            context.activeAttempt.phase !== "waiting-for-work" ||
+            (await requestedByHost(
+              hostHomeDir(environment),
+              context.activeAttempt,
+            )))
         )
           return null;
         const installed = await readHostInstallRecord(environment);

@@ -93,31 +93,121 @@ describe("the JSON report", () => {
 });
 
 describe("budgetProblems", () => {
-  const tests = reportedTests(REPORT);
-
   it("names a test over budget", () => {
-    expect(budgetProblems(tests, {})).toEqual([
+    expect(budgetProblems(REPORT, {}, {})).toEqual([
       "21.0 s, over the 20 s budget: browser-tests/a.spec.ts › group › retried",
     ]);
   });
 
   it("lets an allowlisted test through", () => {
     expect(
-      budgetProblems(tests, {
-        "browser-tests/a.spec.ts › group › retried": "the pause is the claim",
-      }),
+      budgetProblems(
+        REPORT,
+        {
+          "browser-tests/a.spec.ts › group › retried": "the pause is the claim",
+        },
+        {},
+      ),
     ).toEqual([]);
   });
 
   it("fails an entry whose file ran without it, and ignores another shard's", () => {
     expect(
-      budgetProblems(tests, {
-        "browser-tests/a.spec.ts › group › retried": "the pause is the claim",
-        "browser-tests/a.spec.ts › gone": "the pause is the claim",
-        "browser-tests/b.spec.ts › elsewhere": "the pause is the claim",
-      }),
+      budgetProblems(
+        REPORT,
+        {
+          "browser-tests/a.spec.ts › group › retried": "the pause is the claim",
+          "browser-tests/a.spec.ts › gone": "the pause is the claim",
+          "browser-tests/b.spec.ts › elsewhere": "the pause is the claim",
+        },
+        {},
+      ),
     ).toEqual([
       "allowlisted, but no such test ran: browser-tests/a.spec.ts › gone",
     ]);
+  });
+
+  describe("on a runner that is slower than usual", () => {
+    const usual = {
+      "browser-tests/a.spec.ts": 10,
+      "browser-tests/b.spec.ts": 10,
+      "browser-tests/c.spec.ts": 10,
+      "browser-tests/d.spec.ts": 10,
+      "browser-tests/e.spec.ts": 10,
+    };
+    const shard = (seconds: Readonly<Record<string, number>>): JsonReport => ({
+      suites: Object.entries(seconds).map(([file, taken]) => ({
+        title: file,
+        specs: [
+          {
+            title: "only",
+            file,
+            tests: [
+              { results: [{ status: "passed", duration: taken * 1_000 }] },
+            ],
+          },
+        ],
+      })),
+    });
+
+    it("lets a test take longer by as much as the other files did", () => {
+      const slow = { "b.spec.ts": 15, "c.spec.ts": 15, "d.spec.ts": 15 };
+      expect(
+        budgetProblems(shard({ "a.spec.ts": 29, ...slow }), {}, usual),
+      ).toEqual([]);
+      expect(
+        budgetProblems(shard({ "a.spec.ts": 31, ...slow }), {}, usual),
+      ).toEqual([
+        "31.0 s, over the 30 s budget of this slow runner: browser-tests/a.spec.ts › only",
+      ]);
+    });
+
+    it("stretches the limit to 36 s at most", () => {
+      const slowest = { "b.spec.ts": 20, "c.spec.ts": 20, "d.spec.ts": 20 };
+      expect(
+        budgetProblems(shard({ "a.spec.ts": 36, ...slowest }), {}, usual),
+      ).toEqual([]);
+      expect(
+        budgetProblems(shard({ "a.spec.ts": 37, ...slowest }), {}, usual),
+      ).toEqual([
+        "37.0 s, over the 36 s budget of this slow runner: browser-tests/a.spec.ts › only",
+      ]);
+    });
+
+    it.each([
+      ["the other files took their usual time", [10, 10, 10]],
+      ["they took a little longer, as on any runner", [13, 13, 13]],
+      ["the runner was fast", [5, 5, 5]],
+      // Counting the slow file itself, or the upper middle one, would say 1.5.
+      ["only half of them took longer", [10, 10, 15, 15]],
+    ])("keeps 20 s where %s", (_, others) => {
+      const names = ["b.spec.ts", "c.spec.ts", "d.spec.ts", "e.spec.ts"];
+      expect(
+        budgetProblems(
+          shard({
+            "a.spec.ts": 21,
+            ...Object.fromEntries(
+              others.map((seconds, index) => [names[index], seconds]),
+            ),
+          }),
+          {},
+          usual,
+        ),
+      ).toEqual([
+        "21.0 s, over the 20 s budget: browser-tests/a.spec.ts › only",
+      ]);
+    });
+
+    it("keeps 20 s where too few files have a recorded time", () => {
+      expect(
+        budgetProblems(
+          shard({ "a.spec.ts": 21, "b.spec.ts": 19, "new.spec.ts": 19 }),
+          {},
+          usual,
+        ),
+      ).toEqual([
+        "21.0 s, over the 20 s budget: browser-tests/a.spec.ts › only",
+      ]);
+    });
   });
 });

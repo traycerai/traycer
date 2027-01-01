@@ -1,8 +1,9 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { writeFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  updateAttemptLockPath,
   acquireUpdateAttemptLock,
   attemptIdentityOf,
   commitAttemptMutation,
@@ -10,6 +11,10 @@ import {
   type HostUpdateAttemptClaimBaseline,
   type HostUpdateAttemptIdentity,
 } from "@traycer-clients/shared/host-update";
+import {
+  acquireLock,
+  __setBusyWaitObserverForTest,
+} from "@traycer-clients/shared/host-lock/cross-process-lock";
 import { encodeInstallGeneration } from "@traycer-clients/shared/host-version/install-generation";
 import type { HostInstallRecord } from "../../manifest/host-install";
 
@@ -176,6 +181,7 @@ async function claimPark(
   identity: HostUpdateAttemptIdentity,
   claim: HostUpdateAttemptClaimBaseline,
 ): Promise<HostUpdateAttemptIdentity> {
+  const activation = claim.stageFingerprint === null;
   const acquired = await acquireUpdateAttemptLock({
     hostHomeDir: fixture.hostHome,
     reason: "claim-activation-park",
@@ -191,13 +197,13 @@ async function claimPark(
       intent: {
         kind: "resume",
         request: {
-          targetVersion: TARGET_VERSION,
-          trigger: "manual",
-          action: "activate",
+          targetVersion: activation ? TARGET_VERSION : "1.8.0",
+          trigger: activation ? "manual" : "automatic",
+          action: activation ? "activate" : "continue",
           expected: identity,
           newAttemptId: "unused-new-attempt-id",
           initialPhase: "preparing",
-          initialContinuation: "activate",
+          initialContinuation: activation ? "activate" : null,
           claim,
           nowIso: "2026-01-01T00:00:02.000Z",
         },
@@ -245,6 +251,86 @@ describe("host activation-defer command", () => {
       });
     },
   );
+
+  it.each([
+    ["the chosen wait", "activation-debt-attempt", "1.8.0", "moved"],
+    ["a choice before the host learned its attempt", null, "1.8.0", "moved"],
+    ["a newer release", "activation-debt-attempt", "1.7.1", "cancelled"],
+    ["a different attempt", "other", "1.8.0", "cancelled"],
+  ] as const)(
+    "switching off after a remote Update now sees %s",
+    async (_label, attemptId, targetVersion, outcome) => {
+      const parked = await seedPark("resume-apply", "automatic");
+      await writeFile(
+        join(fixture.hostHome, "update-latest-answer.json"),
+        JSON.stringify({
+          version: 1,
+          request: null,
+          choice: {
+            request: "latest:00000000-0000-4000-8000-000000000001",
+            targetVersion,
+            attemptId,
+          },
+        }),
+      );
+      await expect(
+        buildHostActivationDeferCommand(
+          parked.identity,
+          parked.installGeneration,
+          "automatic-apply",
+        )(commandContext()),
+      ).resolves.toMatchObject({ data: { outcome } });
+    },
+  );
+
+  it("withdraws the same automatic wait when a reader briefly holds the lock", async () => {
+    const parked = await seedPark("resume-apply", "automatic");
+    const lockPath = updateAttemptLockPath(fixture.hostHome);
+    const reader = await acquireLock({
+      lockPath,
+      reason: "read-park",
+      waitMs: 0,
+      pollIntervalMs: 10,
+    });
+    if (reader.kind !== "acquired") throw new Error("reader lock unavailable");
+    let released: Promise<void> | undefined;
+    __setBusyWaitObserverForTest((path) => {
+      if (path === lockPath) released ??= reader.handle.release();
+    });
+    try {
+      await expect(
+        buildHostActivationDeferCommand(
+          parked.identity,
+          parked.installGeneration,
+          "automatic-apply",
+        )(commandContext()),
+      ).resolves.toMatchObject({ data: { outcome: "cancelled" } });
+      expect(released).toBeDefined();
+      expect(await readUpdateAttemptRecord(fixture.hostHome)).toMatchObject({
+        kind: "valid",
+        value: { phase: "superseded" },
+      });
+    } finally {
+      __setBusyWaitObserverForTest(null);
+      await (released ?? reader.handle.release());
+    }
+  });
+
+  it("leaves an automatic wait that an executor has already claimed alone", async () => {
+    const parked = await seedPark("resume-apply", "automatic");
+    const claimed = await claimPark(parked.identity, parked.claim);
+    await expect(
+      buildHostActivationDeferCommand(
+        parked.identity,
+        parked.installGeneration,
+        "automatic-apply",
+      )(commandContext()),
+    ).resolves.toMatchObject({ data: { outcome: "moved" } });
+    expect(await readUpdateAttemptRecord(fixture.hostHome)).toMatchObject({
+      kind: "valid",
+      value: { ...claimed, execution: "active" },
+    });
+  });
 
   it("cancels the exact still-parked activation identity", async () => {
     const parked = await seedPark("activate", "manual");

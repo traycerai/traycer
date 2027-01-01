@@ -124,6 +124,7 @@ function hostWasRunningBefore(priorState: ServiceState): boolean {
 //     stays installed and the operator is steered toward
 //     `traycer host doctor`.
 export interface ServiceInstallLifecycleState {
+  macSwapAction?: "start-installed" | "leave-running";
   priorState: ServiceState;
   stoppedBeforeSwap: boolean;
   // `install` (manifest rewrite + re-register) for CLI-owned registrations -

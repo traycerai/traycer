@@ -1573,6 +1573,12 @@ function registerHostCommands(program: Command): void {
       )
       .addOption(
         new Option(
+          "--resume-manual-attempt <id>",
+          "Internal: only resume this explicit staged update at launch",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
           "--respect-hold",
           "Internal: for an implicit (launch/reconcile) apply - no-op instead of applying when the installed host is the deliberately-held install instance and is still viable (a held build the registry has yanked is applied over), re-checked under the CLI lock",
         ).hideHelp(),
@@ -1613,6 +1619,9 @@ function registerHostCommands(program: Command): void {
           ? { desktopStagedTarget: opts.desktopStagedTarget }
           : {}),
         respectHold: opts.respectHold === true,
+        ...(typeof opts.resumeManualAttempt === "string"
+          ? { resumeManualAttempt: opts.resumeManualAttempt }
+          : {}),
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       }),

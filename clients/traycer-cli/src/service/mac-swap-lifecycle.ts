@@ -48,7 +48,10 @@ export function createMacSwapLifecycle(options: {
       },
       beforeSwap: async () => {
         const host = await options.admission.admit();
-        if (host === null) return;
+        if (typeof host === "string") {
+          filesOnly.macSwapAction = host;
+          return;
+        }
         restart = createServiceInstallLifecycle({
           environment: options.environment,
           command: options.command,
