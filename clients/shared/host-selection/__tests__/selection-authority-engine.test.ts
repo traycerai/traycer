@@ -954,6 +954,52 @@ describe("SelectionAuthorityEngineImpl - death aggregation", () => {
     },
   );
 
+  it("a session announced before its host answered counts after a final stop only once the answer names a new instance", () => {
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct-1",
+      clock: createFakeAuthorityClock(0),
+    });
+    const { engine } = authority;
+    const attach = engine.attach(
+      "A",
+      attachRequest(engine.allocateAttachSeq("A"), []),
+    );
+    if (!attach.ok) throw new Error("expected the window to attach");
+    const establish = (
+      sessionId: string,
+      hostInstanceId: string | undefined,
+    ): string | undefined => {
+      engine.ingestEvidence("A", attach.incarnationId, {
+        kind: "session",
+        hostId: "H",
+        sessionId,
+        transition: "established",
+        transportKind: "remote-relay",
+        ...(hostInstanceId === undefined ? {} : { hostInstanceId }),
+        at: 1,
+      });
+      return findLease(engine.snapshot().leases, "H")?.status;
+    };
+    expect(establish("early", undefined)).toBe("ready");
+    expect(establish("early", "instance-a")).toBe("ready");
+    engine.ingestEvidence("A", attach.incarnationId, {
+      kind: "final-stop",
+      hostId: "H",
+      hostInstanceId: "instance-a",
+      at: 2,
+    });
+    // The stop reaches the session by the name its host gave it.
+    expect(findLease(engine.snapshot().leases, "H")?.status).toBe("dead");
+    expect(establish("next", undefined)).toBe("dead");
+    expect(establish("next", "instance-b")).toBe("ready");
+    authority.dispose();
+  });
+
   it("SEAM: two windows contributing one refusal each is the same evidence as one window contributing two", () => {
     const clock = createFakeAuthorityClock(0);
     const twoWindow = createTestAuthority({

@@ -23,6 +23,7 @@ import {
   HOST_STATUS_LIVENESS_PROBE,
   RemoteSession,
   type IRemoteSession,
+  type KeptHostHello,
   type SignInBudgetedGrantProvider,
   type DialSequence,
 } from "./remote-session";
@@ -132,6 +133,8 @@ export interface CreateRemoteTransportOptions<
   readonly takesOwnDeleteVerdict?: boolean;
   /** `RemoteSessionOptions.readsProfileRefusalCodes`: absent where no consumer reads a profile refusal by its code. */
   readonly readsProfileRefusalCodes?: boolean;
+  /** `RemoteSessionOptions.keptHello`: absent where nothing outlives the session to keep it in. */
+  readonly keptHello?: KeptHostHello | null;
   readonly onState: HostTokenStateSink;
   /**
    * Whether this client currently holds a CLOUD capability - a session the
@@ -743,6 +746,7 @@ export function createRemoteHostTransport<
               hostVersionInflatesFrames(entry.remoteStatus.appVersion)
             );
           },
+          keptHello: options.keptHello,
           takeOpenHostToken: (grant) => {
             const opening = openingTokens.get(grant) ?? null;
             openingTokens.delete(grant);
