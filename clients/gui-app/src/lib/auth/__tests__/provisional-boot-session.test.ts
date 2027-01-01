@@ -852,6 +852,34 @@ describe("AuthService provisional boot session", () => {
   });
 
   describe("C - what happens after the verdict", () => {
+    it.each([
+      { session: "unverified", cached: false },
+      { session: "provisional", cached: true },
+    ])(
+      "$session desktop session retries within 30 s after a long outage without a wake event",
+      async ({ cached }) => {
+        vi.useFakeTimers();
+        const { service, host } = makeService();
+        await signInStoredCredentials(host, "user-1", "persisted-token");
+        if (cached) seedSnapshot(host, validSnapshotEnvelope("user-1", "FREE"));
+        restoreFetch();
+        restoreFetch = installFetch(() => status(503));
+
+        const started = service.startWithMainSession(unverifiedMainSession);
+        await vi.advanceTimersByTimeAsync(10 * 60_000);
+        await started;
+        expect(useAuthStore.getState().status).toBe(
+          cached ? "signed-in" : "unverified",
+        );
+        expect(service.currentSubscriptionStatus()).toBeNull();
+
+        restoreFetch();
+        restoreFetch = installFetch(() => okWithUser("user-1", "PRO"));
+        await vi.advanceTimersByTimeAsync(30_000);
+        expect(service.currentSubscriptionStatus()).toBe("PRO");
+      },
+    );
+
     it("C13: a network-error verdict leaves the provisional session live with entitlement unknown, and a later successful revalidation commits it without a second announcement", async () => {
       vi.useFakeTimers();
       const { service, host } = makeService();
