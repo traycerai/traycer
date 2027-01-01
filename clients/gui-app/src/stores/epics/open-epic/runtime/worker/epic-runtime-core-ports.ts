@@ -263,6 +263,9 @@ function readPendingChatCreation(value: unknown): PendingChatCreation | null {
     parentChatId,
     title,
     ownerUserId,
+    ...(Reflect.get(value, "confirmedHere") === true
+      ? { confirmedHere: true }
+      : {}),
     ...(thread === undefined ? {} : { thread }),
     ...(harnessId === undefined ? {} : { harnessId }),
   };
