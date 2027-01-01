@@ -10,6 +10,13 @@ class FakeOpener extends EventEmitter {
     if (type === "mouseDown") {
       this.emit("before-mouse-event", {}, { type, button: "left" });
     }
+    if (type === "keyDown" || type === "rawKeyDown") {
+      this.emit(
+        "before-input-event",
+        {},
+        { type: "keyDown", key: "Enter", isAutoRepeat: false },
+      );
+    }
     this.emit("input-event", {}, { type });
   }
 }
@@ -143,6 +150,32 @@ describe("trackBrowserViewPopupGesture", () => {
     expect(gesture.consume()).toBe(false);
   });
 
+  it.each(["Enter", " "])("counts an accepted frame key once (%j)", (key) => {
+    const opener = new FakeOpener();
+    const gesture = trackBrowserViewPopupGesture(opener, () => 1000);
+    const down = { type: "keyDown", key, isAutoRepeat: false };
+    opener.emit("before-input-event", {}, down);
+    expect(gesture.peek()).toBe(false);
+    expect(gesture.consume()).toBe(true);
+    opener.emit("before-input-event", {}, { ...down, isAutoRepeat: true });
+    opener.emit("input-event", {}, { type: "rawKeyDown" });
+    opener.emit("before-input-event", {}, { ...down, type: "keyUp" });
+    expect(gesture.consume()).toBe(false);
+  });
+
+  it("ignores shortcut modifiers and a key taken by the app", () => {
+    const opener = new FakeOpener();
+    const gesture = trackBrowserViewPopupGesture(opener, () => 1000);
+    const down = { type: "keyDown", isAutoRepeat: false };
+    opener.emit("before-input-event", {}, { ...down, key: "Control" });
+    opener.emit(
+      "before-input-event",
+      { defaultPrevented: true },
+      { ...down, key: "l", control: true },
+    );
+    expect(gesture.consume()).toBe(false);
+  });
+
   it("is single-use: one click cannot open two popups", () => {
     const now = 1_000;
     const opener = new FakeOpener();
@@ -163,6 +196,7 @@ describe("trackBrowserViewPopupGesture", () => {
     const opener = new FakeOpener();
     const gesture = trackBrowserViewPopupGesture(opener, () => 1_000);
     opener.gesture("rawKeyDown");
+    expect(gesture.peek()).toBe(true);
     expect(gesture.consume()).toBe(true);
     opener.gesture("char");
     expect(gesture.consume()).toBe(false);

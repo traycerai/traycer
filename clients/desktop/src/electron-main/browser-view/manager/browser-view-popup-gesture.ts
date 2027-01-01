@@ -1,3 +1,5 @@
+import type { Input } from "electron";
+import { isActivationKey } from "./browser-view-chords";
 import { originalMouseEvent } from "./browser-view-mouse-aim";
 
 /** GSI opens its popup after async work but still inside this window of a click. */
@@ -43,6 +45,7 @@ export function trackBrowserViewPopupGesture(
     at: number;
     canHandOff: boolean;
     button?: string;
+    keyboard?: boolean;
     live?: () => boolean;
   } | null = null;
   let touching = false;
@@ -98,10 +101,22 @@ export function trackBrowserViewPopupGesture(
         gesture = { at: now(), canHandOff: true };
       touching = tapping = false;
     } else if (input.type === "keyDown" || input.type === "rawKeyDown") {
-      gesture = { at: now(), canHandOff: true };
+      if (gesture?.keyboard) gesture.canHandOff = true;
     }
   };
   const listeners = {
+    // Runs after app shortcuts. A frame may never send the later input-event.
+    "before-input-event": (
+      event: { readonly defaultPrevented: boolean },
+      input: Input,
+    ) => {
+      if (
+        !event.defaultPrevented &&
+        !input.isAutoRepeat &&
+        isActivationKey(input)
+      )
+        gesture = { at: now(), keyboard: true, canHandOff: false };
+    },
     "input-event": onInput,
     "before-mouse-event": onMouse,
     "did-navigate": clear,

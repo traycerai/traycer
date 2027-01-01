@@ -30,6 +30,7 @@ import {
 } from "./browser-view-agent-focus";
 import type { BrowserViewAnnotationHost } from "./browser-view-annotation-host";
 import {
+  isActivationKey,
   isBareModifierKey,
   type BrowserViewChords,
   type BrowserViewKeyInput,
@@ -52,10 +53,7 @@ import type {
   BrowserViewTakeoverTrigger,
 } from "./browser-view-native-capture";
 import type { BrowserViewPopups } from "./browser-view-popups";
-import {
-  isActivationKey,
-  type BrowserViewUserActivation,
-} from "./browser-view-user-activation";
+import type { BrowserViewUserActivation } from "./browser-view-user-activation";
 
 /** Chromium's `net::ERR_ABORTED`: the navigation was cancelled, not refused. */
 const ERR_ABORTED = -3;
@@ -553,7 +551,7 @@ export class BrowserViewEntryFactory {
     for (const [event, handler] of Object.entries(entry.listeners)) {
       webContents.on(event, handler);
     }
-    // Observe mouse presses after the input guards can prevent them.
+    // Observe presses after the input guards can prevent them.
     this.popups.installGuestGesture(webContents);
     this.entries.register(entry);
     log.info("[browser-view] view created", {

@@ -1,6 +1,4 @@
-import type { Input } from "electron";
 import type { BrowserCdpCommand } from "@traycer/protocol/host/browser/cdp-contracts";
-import { isBareModifierKey } from "./browser-view-chords";
 import type { BrowserViewEntry } from "./browser-view-entry";
 import { BROWSER_VIEW_POPUP_GESTURE_WINDOW_MS } from "./browser-view-popup-gesture";
 
@@ -207,12 +205,4 @@ export function cdpCommandDrivesGuest(command: BrowserCdpCommand): boolean {
     default:
       return true;
   }
-}
-
-export function isActivationKey(input: Input): boolean {
-  return (
-    input.type === "keyDown" &&
-    input.key !== "Escape" &&
-    !isBareModifierKey(input.key)
-  );
 }
