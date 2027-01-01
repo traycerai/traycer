@@ -576,12 +576,24 @@ function WorkspaceFileTileLive(props: {
   const supportsWrite = useHostSupportsMethod(tabHostId, "workspace.writeFile");
   const userId = useAuthStore((state) => state.contextMetadata?.userId ?? null);
   const queryClient = useQueryClient();
-  const query = useWorkspaceReadFile(
-    tabHostClient,
-    node.workspacePath,
-    node.filePath,
-    undefined,
+  const editIdentity = useMemo(
+    () => ({
+      userId,
+      hostId: tabHostId,
+      workspacePath: node.workspacePath,
+      filePath: node.filePath,
+    }),
+    [node.filePath, node.workspacePath, tabHostId, userId],
   );
+  const query = useWorkspaceReadFile(tabHostClient, editIdentity);
+  const isCurrentRead = query.data?.isCurrentRead;
+  const refetch = query.refetch;
+  const acceptDiskRead = useCallback(() => {
+    if (isCurrentRead?.() !== false) return true;
+    // A detached writer can finish without a mounted tile to invalidate the read.
+    void refetch({ cancelRefetch: false });
+    return false;
+  }, [isCurrentRead, refetch]);
   const rawContent = readFileContent(query.data);
   const payloadError = readFilePayloadError(query.data);
   const displayError = readFileDisplayError(
@@ -610,15 +622,6 @@ function WorkspaceFileTileLive(props: {
   );
   const [viewMode, setViewMode] = useState<WorkspaceFileViewMode>("source");
   const { wordWrap, setWordWrap } = useWorkspaceFileWordWrap();
-  const editIdentity = useMemo(
-    () => ({
-      userId,
-      hostId: tabHostId,
-      workspacePath: node.workspacePath,
-      filePath: node.filePath,
-    }),
-    [node.filePath, node.workspacePath, tabHostId, userId],
-  );
   const editSurfaceId = `${props.viewTabId}:workspace-file:${node.instanceId}`;
   // A later payload error must never yank ownership away from a surface that
   // already owns this file's runtime (an active or dirty draft) - only gate
@@ -649,6 +652,7 @@ function WorkspaceFileTileLive(props: {
     client: tabHostClient,
     identity: editIdentity,
     diskContent: sessionDiskContent,
+    acceptDiskRead,
     surfaceId: editSurfaceId,
     autoAttach: editEnabled,
   });
@@ -683,7 +687,11 @@ function WorkspaceFileTileLive(props: {
   // `validatedContent`) here would make the very first edit silently rewrite
   // every CRLF/lone-CR line ending in the file. Only a read-only projection
   // (markdown preview, find) may normalize - never what's rendered/seeded.
-  const renderedContent = editSession.state?.draftContent ?? validatedContent;
+  const renderedContent = workspaceFileDisplayContent(
+    editSession.state,
+    validatedContent,
+    isCurrentRead,
+  );
   // Find offsets are computed against this normalized copy so CRLF/lone-CR
   // don't throw off the match position, but it is never rendered or fed to
   // Diffs - see `renderedContent` above. Memoized: `normalizeWorkspaceFileContent`
@@ -1110,6 +1118,17 @@ function WorkspaceFileSettingsMenu(props: {
         </div>
       </PopoverContent>
     </Popover>
+  );
+}
+
+function workspaceFileDisplayContent(
+  session: { readonly draftContent: string } | null,
+  diskContent: string | null,
+  isCurrentRead: (() => boolean) | undefined,
+): string | null {
+  // While a reopened tab waits for a fresh read, never paint the obsolete seed.
+  return (
+    session?.draftContent ?? (isCurrentRead?.() === false ? null : diskContent)
   );
 }
 

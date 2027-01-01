@@ -193,18 +193,6 @@ export function useGitDiffEditing(
     stage: args.file.stage,
     deleted: args.file.status === "deleted",
   });
-  const contentsQuery = useGitGetFileContentsQuery({
-    client: args.client,
-    hostId: args.hostId,
-    runningDir: args.runningDir,
-    filePath: args.file.path,
-    previousPath: args.file.previousPath,
-    stage: args.file.stage,
-    enabled: false,
-  });
-  const [hydration, setHydration] = useState<GitDiffHydration | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [staleIdentity, setStaleIdentity] = useState<string | null>(null);
   const identity = useMemo(
     () => ({
       userId,
@@ -214,6 +202,16 @@ export function useGitDiffEditing(
     }),
     [args.file.path, args.hostId, args.runningDir, userId],
   );
+  const contentsQuery = useGitGetFileContentsQuery({
+    client: args.client,
+    identity,
+    previousPath: args.file.previousPath,
+    stage: args.file.stage,
+    enabled: false,
+  });
+  const [hydration, setHydration] = useState<GitDiffHydration | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [staleIdentity, setStaleIdentity] = useState<string | null>(null);
   const identityKey = useMemo(() => fileEditIdentityKey(identity), [identity]);
   const refetchContents = contentsQuery.refetch;
   const loadDiffFiles = useCallback<FileDiffContentsLoader>(
@@ -259,6 +257,12 @@ export function useGitDiffEditing(
     fileSession.runtime?.releaseOwnership(args.surfaceId);
   }, [active, args.isActive, args.surfaceId, fileSession.runtime]);
 
+  const beginRef = useRef<{
+    readonly identityKey: string;
+    readonly begin: (
+      request: DiffEditActivationRequest,
+    ) => Promise<DiffEditActivationResult>;
+  } | null>(null);
   const begin = useCallback(
     async (
       request: DiffEditActivationRequest,
@@ -279,19 +283,26 @@ export function useGitDiffEditing(
       }
       const contents = validated.contents;
       const content = contents.worktreeFile.contents;
+      const revision = await fileContentRevision(content);
+      if (!request.isCurrent()) return { kind: "rejected" };
+      // A detached save can finish during the read, editor preload or hash.
+      // Restart with the latest diff only when this read predates that save.
+      if (result.data?.isCurrentRead?.() === false) {
+        if (beginRef.current?.identityKey !== identityKey)
+          return { kind: "rejected" };
+        return beginRef.current.begin(request);
+      }
       // Use disk keeps the attachment. Another tile may close during the
       // read, so let refreshCleanDisk check live ownership before hydration.
       const { runtime, state } = fileSession;
-      if (runtime && state && state.baselineContent !== content) {
-        const revision = await fileContentRevision(content);
-        if (!request.isCurrent()) return { kind: "rejected" };
-        if (
-          runtime.store.getState().contentRevision === state.contentRevision
-        ) {
-          runtime.refreshCleanDisk({ content, revision }, null);
-        }
+      if (
+        runtime &&
+        state &&
+        runtime.store.getState().contentRevision === state.contentRevision
+      ) {
+        runtime.refreshCleanDisk({ content, revision }, null);
       }
-      const cacheKey = fileEditIdentityKey(identity);
+      const cacheKey = identityKey;
       setHydration({
         ignoreWhitespace: args.ignoreWhitespace === true,
         oldFile:
@@ -303,7 +314,7 @@ export function useGitDiffEditing(
         pinnedDiff: args.currentDiff,
       });
       setStaleIdentity(null);
-      return fileSession.activate(request, content);
+      return fileSession.activate(request, { content, revision });
     },
     [
       args.currentComparisonIdentity,
@@ -313,14 +324,13 @@ export function useGitDiffEditing(
       canOfferEdit,
       contentsQuery,
       fileSession,
-      identity,
+      identityKey,
     ],
   );
 
-  const beginRef = useRef(begin);
   useLayoutEffect(() => {
-    beginRef.current = begin;
-  }, [begin]);
+    beginRef.current = { begin, identityKey };
+  }, [begin, identityKey]);
   const resumeAttemptRef = useRef<string | null>(null);
   const hasCurrentDiff = args.currentDiff !== null;
   useEffect(() => {
@@ -357,7 +367,7 @@ export function useGitDiffEditing(
     // chunk load failure) would otherwise surface as an unhandled promise
     // rejection, and `resumeAttemptRef` would stay pinned to this content
     // revision forever, permanently skipping the automatic resume for it.
-    void beginRef.current(request).catch((error: unknown) => {
+    void beginRef.current?.begin(request).catch((error: unknown) => {
       if (resumeAttemptRef.current === attemptKey) {
         resumeAttemptRef.current = null;
       }

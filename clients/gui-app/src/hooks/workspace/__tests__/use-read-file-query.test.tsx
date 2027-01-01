@@ -75,7 +75,13 @@ function mount(
   Wrapper: (props: { readonly children: ReactNode }) => ReactNode,
 ) {
   return renderHook(
-    () => useWorkspaceReadFile(client, "/work/repo", "src/index.ts", undefined),
+    () =>
+      useWorkspaceReadFile(client, {
+        workspacePath: "/work/repo",
+        filePath: "src/index.ts",
+        hostId: mockLocalHostEntry.hostId,
+        userId: null,
+      }),
     { wrapper: Wrapper },
   ).result;
 }
