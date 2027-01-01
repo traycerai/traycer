@@ -1,8 +1,11 @@
 /**
- * `bun --preload` fault for a real CLI process: one admission-record
- * persistence step fails with ENOSPC, as on a full volume. Every other file
+ * `bun --preload` fault for a real CLI process: one admission or command write
+ * fails with a full disk or quota. Every other file
  * operation is real. `ADMISSION_ENOSPC_ARM` picks the fault:
  *
+ * - `lock-write`: the admission lock holder cannot be written.
+ * - `lock-link`: publishing the lock hits a quota.
+ * - `command`: the config write after admission runs out of space.
  * - `initial`: the one admission waits on.
  * - `late`: the one that adds the start identity after admission. The
  *   command's own write under the data root is held until the failed atomic
@@ -15,7 +18,7 @@
  *   owned admission mutex fails with a path-bearing ENOSPC.
  * - `unlock-only`: record persistence succeeds, then owned mutex unlink fails.
  *
- * The marker file records that the rename was reached, what the CLI handed to
+ * The marker file records which operation failed, what the CLI handed to
  * Sentry and, for `late`, the bootstrap folder at the time of the held write.
  */
 import * as Sentry from "@sentry/node";
@@ -30,15 +33,16 @@ if (marker === undefined) {
 }
 const arm = process.env.ADMISSION_ENOSPC_ARM;
 if (
+  arm !== "command" &&
+  arm !== "lock-write" &&
+  arm !== "lock-link" &&
   arm !== "initial" &&
   arm !== "initial-unlock" &&
   arm !== "unlock-only" &&
   arm !== "late" &&
   arm !== "directory-sync"
 ) {
-  throw new Error(
-    "ADMISSION_ENOSPC_ARM must be initial, initial-unlock, unlock-only, late or directory-sync",
-  );
+  throw new Error("Unknown ADMISSION_ENOSPC_ARM");
 }
 
 const note = (line: string): void => {
@@ -61,6 +65,12 @@ const failureSettled = new Promise<void>((resolve) => {
 });
 
 const rename = async (from: string, to: string): Promise<void> => {
+  if (arm === "command" && to.endsWith("config.json")) {
+    note("command");
+    throw Object.assign(new Error(`ENOSPC: rename '${from}'`), {
+      code: "ENOSPC",
+    });
+  }
   if (/[/\\]admission-[0-9a-f-]{36}\.json$/u.test(to)) {
     bootstrapDir = dirname(to);
     publishes += 1;
@@ -90,13 +100,36 @@ const rename = async (from: string, to: string): Promise<void> => {
   }
 };
 
+const link: typeof realFs.link = async (from, to) => {
+  if (arm === "lock-link" && String(to).endsWith("admission.lock")) {
+    note("link");
+    const errno = process.platform === "darwin" ? -69 : -122;
+    const code = `Unknown system error ${String(errno)}`;
+    throw Object.assign(new Error(`${code}: link '${String(from)}'`), {
+      code,
+      errno,
+    });
+  }
+  return realFs.link(from, to);
+};
+
 const open: typeof realFs.open = (...args) => {
   const path = String(args[0]);
   return realFs.open(...args).then((handle) => {
-    if (arm !== "directory-sync" || path !== bootstrapDir) return handle;
+    const lockWrite = arm === "lock-write" && path.includes("admission.lock.");
+    if (!lockWrite && (arm !== "directory-sync" || path !== bootstrapDir))
+      return handle;
     return new Proxy(handle, {
       get(target, property) {
-        if (property === "sync") {
+        if (lockWrite && property === "writeFile") {
+          return async (): Promise<void> => {
+            note("write");
+            throw Object.assign(new Error(`ENOSPC: write '${path}'`), {
+              code: "ENOSPC",
+            });
+          };
+        }
+        if (!lockWrite && property === "sync") {
           return async (): Promise<void> => {
             if (!directorySyncFailed) {
               directorySyncFailed = true;
@@ -144,15 +177,19 @@ const rm: typeof realFs.rm = async (path, options) => {
 
 mock.module("node:fs/promises", () => ({
   ...realFs,
+  link,
   open,
   rename,
   rm,
   unlink,
-  default: { ...realFs, open, rename, rm, unlink },
+  default: { ...realFs, link, open, rename, rm, unlink },
 }));
 
 mock.module("@sentry/node", () => ({
   ...realSentry,
+  // Exercise the reporting path even without a DSN in this child.
+  getClient: () => ({}),
+  addBreadcrumb: () => undefined,
   captureException: (error: unknown): string => {
     note(`capture ${String(error)}`);
     return "";

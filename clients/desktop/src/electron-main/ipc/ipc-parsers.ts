@@ -721,6 +721,14 @@ export function parseSandboxPatchRequest(value: unknown): SandboxPatchRequest {
   }
   const obj = value as Record<string, unknown>;
   const request: SandboxPatchRequest = {
+    ...(obj.renewRestingMinutes === undefined
+      ? {}
+      : {
+          renewRestingMinutes: requireNonNegativeInteger(
+            obj.renewRestingMinutes,
+            "patchSandbox.request.renewRestingMinutes",
+          ),
+        }),
     ...(obj.hideDiskWarningForStopId === undefined
       ? {}
       : {

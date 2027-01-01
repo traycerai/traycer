@@ -37,6 +37,28 @@ export {
   type TargetComputer,
 } from "./task-move-facts";
 
+export type MovePlaceLabel =
+  | { readonly kind: "team" | "personal" | "person"; readonly name: string }
+  | { readonly kind: "loading" };
+
+export function teamPlace(
+  name: string | null | undefined,
+): MovePlaceLabel | null {
+  if (name === undefined) return { kind: "loading" };
+  return name ? { kind: "team", name } : null;
+}
+
+export function personalMovePlace(
+  userId: string,
+  viewerId: string,
+  names: ReadonlyMap<string, string>,
+): MovePlaceLabel | null {
+  if (!userId) return null;
+  if (userId === viewerId) return { kind: "personal", name: "Personal" };
+  const name = names.get(userId);
+  return name ? { kind: "person", name } : null;
+}
+
 export interface TargetOption {
   readonly hostId: string;
   readonly label: string;
@@ -112,7 +134,6 @@ export interface MoveOverview {
   readonly setup: TaskMoveSetupModel;
   readonly choicesLeft: number;
   readonly blockers: ReadonlyArray<string>;
-  readonly moveLabel: string;
   /** Captured safe names for post-move setup persistence when starting the move. */
   readonly setupSnapshot: CapturedMoveSetupSnapshot;
   /** Draft plan sent to `/api/tasks/move/preview`, or `null` when no destination computer exists. */
@@ -158,7 +179,6 @@ function targetDotKind(
 interface DestinationMeta {
   readonly person: boolean;
   readonly computers: string;
-  readonly moveLabel: string;
   readonly governanceLine: string;
 }
 
@@ -168,14 +188,12 @@ function destinationOf(inputs: MoveFacts): DestinationMeta {
     return {
       person: true,
       computers: "your computers",
-      moveLabel: "Accept and move",
       governanceLine: "Only you can move it out.",
     };
   }
   return {
     person: false,
     computers: `${team}'s computers`,
-    moveLabel: `Move to ${team}`,
     governanceLine: `Only an admin in ${team} can move it out.`,
   };
 }
@@ -853,7 +871,6 @@ function formatMoveOverview(facts: MoveFacts): MoveOverview {
     choicesLeft: facts.ready.missing.filter((item) => item.kind === "choice")
       .length,
     blockers: blockersOf(facts, destination, moving),
-    moveLabel: destination.moveLabel,
     setupSnapshot,
     draftPlan,
     plan: facts.ready.plan,

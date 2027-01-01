@@ -11,7 +11,11 @@ import {
   errorFromUnknown,
   type ILogger,
 } from "./logger";
-import { CLI_ERROR_CODES, type CliError } from "./runner/errors";
+import {
+  CLI_ERROR_CODES,
+  diskFullCliError,
+  type CliError,
+} from "./runner/errors";
 import {
   finishAfterProcessFatal,
   finishAndExit,
@@ -259,23 +263,7 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
         ? null
         : await options.refuseBeforeAdmission();
     if (refusal !== null) {
-      if (argvRequestsJson(program)) {
-        writeStdout(
-          `${JSON.stringify({
-            type: "result",
-            status: "error",
-            error: {
-              code: refusal.code,
-              message: refusal.message,
-              details: refusal.details,
-            },
-            timestamp: new Date().toISOString(),
-          })}\n`,
-        );
-      } else {
-        writeStderr(`error: ${refusal.message} [code=${refusal.code}]\n`);
-      }
-      await finishAndExit(refusal.exitCode);
+      await finishRefusal(program, refusal);
       return;
     }
     installProcessFailureHandlers(entryLogger);
@@ -412,6 +400,11 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
         await finishAndExit(err.exitCode || 1);
       }
     } else {
+      const refusal = diskFullCliError(err);
+      if (refusal !== null) {
+        await finishRefusal(program, refusal);
+        return;
+      }
       const error = errorFromUnknown(err);
       entryLogger.error(
         "CLI entrypoint failed outside Commander",
@@ -439,6 +432,29 @@ export async function runCliEntry(options: CliEntryOptions): Promise<void> {
       await finishAndExit(1);
     }
   }
+}
+
+async function finishRefusal(
+  program: Command,
+  refusal: CliError,
+): Promise<void> {
+  if (argvRequestsJson(program)) {
+    writeStdout(
+      `${JSON.stringify({
+        type: "result",
+        status: "error",
+        error: {
+          code: refusal.code,
+          message: refusal.message,
+          details: refusal.details,
+        },
+        timestamp: new Date().toISOString(),
+      })}\n`,
+    );
+  } else {
+    writeStderr(`error: ${refusal.message} [code=${refusal.code}]\n`);
+  }
+  await finishAndExit(refusal.exitCode);
 }
 
 let fatalExitInProgress = false;

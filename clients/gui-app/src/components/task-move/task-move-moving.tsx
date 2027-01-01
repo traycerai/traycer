@@ -4,6 +4,11 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { Dialog as DialogPrimitive } from "radix-ui";
+import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
+import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
+import { XIcon } from "lucide-react";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   useContext,
   useEffect,
@@ -15,19 +20,14 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { useShallow } from "zustand/react/shallow";
-import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
-import { useInertEpicShell } from "@/components/epic-canvas/dialogs/use-inert-epic-shell";
-import { useBlockingLayerClaim } from "@/components/layout/shell/blocking-layer-claim";
+import type {
+  TaskMove,
+  TaskMovePlace,
+} from "@traycer/protocol/host/epic/task-move-cloud";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
-import { BackdropDimSource } from "@/components/ui/backdrop-dim-source";
 import { Button } from "@/components/ui/button";
-import {
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { DialogDescription } from "@/components/ui/dialog";
 import { invalidateTaskLists } from "@/hooks/chats/use-chat-continue-here";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
@@ -44,10 +44,15 @@ import {
   useTaskMoveSurroundings,
   type ChatMoveHostLineage,
   type MovedChatTabRecords,
+  type TaskMoveProgressContext,
 } from "@/hooks/task-move/use-task-move-progress";
+import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { useEpicParked } from "@/lib/epics/epic-parking";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import {
+  personalMovePlace,
+  teamPlace,
+  type MovePlaceLabel,
   taskMoveRefusalSentence,
   taskMoveRequestRefusalSentence,
 } from "@/lib/task-move/task-move-overview";
@@ -71,6 +76,13 @@ import {
 } from "@/stores/task-move/task-move-dialog-store";
 import { tellMoveOnce } from "@/stores/task-move/task-move-told-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import {
+  MoveRoute,
+  MoveStrip,
+  TaskMoveFrame,
+  moveDialogSize,
+  type TaskMoveRoute,
+} from "./task-move-frame";
 import { TaskMoveRequestBarView } from "./task-move-request";
 
 /** Every read a moved chat's old owner or computer shows. */
@@ -108,6 +120,8 @@ function WorkingDots(): ReactNode {
 }
 
 export function TaskMoveMovingView(props: {
+  readonly taskTitle: string;
+  readonly route: TaskMoveRoute;
   readonly taskId: string;
   readonly model: TaskMoveMovingModel;
   readonly slowLines: ReadonlyArray<string>;
@@ -119,9 +133,39 @@ export function TaskMoveMovingView(props: {
   const percent =
     model.total === 0 ? 0 : Math.round((100 * model.moved) / model.total);
   return (
-    <>
-      <DialogHeader>
-        <DialogTitle>{model.title}</DialogTitle>
+    <TaskMoveSurfaceLayer onHide={model.undoing ? null : actions.onHide}>
+      <TaskMoveFrame
+        title={`Move “${props.taskTitle}”`}
+        subtitle={<MoveRoute {...props.route} />}
+        bodyTestId="task-move-moving"
+        strip={
+          <MoveStrip>{model.finishing ? "Finishing the move" : null}</MoveStrip>
+        }
+        footer={
+          <>
+            {model.canCancel || model.undoing ? (
+              <Button
+                type="button"
+                variant="muted"
+                disabled={model.undoing || props.cancelling}
+                onClick={actions.onCancel}
+                data-testid="task-move-cancel"
+              >
+                {props.cancelling ? <WorkingDots /> : null}
+                <span>Cancel move</span>
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              disabled={model.undoing}
+              onClick={actions.onHide}
+            >
+              Hide
+            </Button>
+          </>
+        }
+      >
         <DialogDescription
           className="flex items-center gap-2"
           role={model.undoing ? "status" : undefined}
@@ -129,11 +173,6 @@ export function TaskMoveMovingView(props: {
           {model.undoing ? <WorkingDots /> : null}
           {model.description}
         </DialogDescription>
-      </DialogHeader>
-      <div
-        className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4"
-        data-testid="task-move-moving"
-      >
         <div className="flex flex-col gap-1.5">
           <div
             aria-hidden
@@ -201,53 +240,25 @@ export function TaskMoveMovingView(props: {
             {line}
           </p>
         ))}
-      </div>
-      <DialogFooter className="items-center sm:justify-start">
-        {model.canCancel || model.undoing ? (
-          <Button
-            type="button"
-            variant="muted"
-            size="sm"
-            disabled={model.undoing || props.cancelling}
-            onClick={actions.onCancel}
-            data-testid="task-move-cancel"
-          >
-            {props.cancelling ? <WorkingDots /> : null}
-            Cancel move
-          </Button>
-        ) : null}
-        {model.finishing ? (
-          <p className="text-ui-xs text-muted-foreground">Finishing the move</p>
-        ) : null}
-        <span className="flex-1" />
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={model.undoing}
-          onClick={actions.onHide}
-        >
-          Hide
-        </Button>
-      </DialogFooter>
-    </>
+      </TaskMoveFrame>
+    </TaskMoveSurfaceLayer>
   );
 }
 
-/**
- * The blocking box over the task's surface only: the rest of the app stays
- * usable, and the task's shell beside it is inert while it shows.
- */
+/** Only the task behind progress is inert. Other tasks remain usable. */
 export function TaskMoveSurfaceLayer(props: {
   readonly children: ReactNode;
+  readonly onHide: (() => void) | null;
 }): ReactNode {
-  const layerRef = useRef<HTMLDivElement | null>(null);
+  const layerRef = useRef<HTMLDivElement>(null);
   useInertEpicShell(layerRef, true);
   useBlockingLayerClaim(true);
+  const phone = useIsMobileViewport();
   return (
     <DialogPrimitive.Root open modal={false}>
       <div
         ref={layerRef}
+        data-overlay-scope="task"
         data-testid="task-move-layer"
         className="absolute inset-0 isolate z-40"
       >
@@ -261,19 +272,44 @@ export function TaskMoveSurfaceLayer(props: {
         </div>
         <DialogPrimitive.Content
           data-layout="banded"
-          data-close-button="false"
+          data-fills-screen={phone || undefined}
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            if (event.currentTarget instanceof HTMLElement) {
-              event.currentTarget.focus();
+            layerRef.current
+              ?.querySelector<HTMLElement>('[data-slot="dialog-title"]')
+              ?.focus();
+          }}
+          onEscapeKeyDown={(event) => {
+            const { target } = event;
+            if (
+              target === document.body ||
+              (target instanceof Node && layerRef.current?.contains(target))
+            ) {
+              event.preventDefault();
+              props.onHide?.();
             }
           }}
-          onEscapeKeyDown={(event) => event.preventDefault()}
           onPointerDownOutside={(event) => event.preventDefault()}
           onInteractOutside={(event) => event.preventDefault()}
-          className="group/dialog-content absolute top-1/2 left-1/2 z-10 flex max-h-[min(85%,48rem)] w-[min(92%,40rem)] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden rounded-xl bg-popover text-ui-sm text-popover-foreground shadow-2xl ring-1 ring-foreground/10 outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95"
+          className={cn(
+            "group/dialog-content absolute top-1/2 left-1/2 z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden bg-popover text-ui-sm text-popover-foreground outline-none data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95",
+            phone
+              ? "size-full"
+              : [moveDialogSize, "rounded-xl ring-1 ring-foreground/10"],
+          )}
         >
           {props.children}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            className="absolute top-3 right-3"
+            aria-label="Close"
+            disabled={props.onHide === null}
+            onClick={props.onHide ?? undefined}
+          >
+            <XIcon />
+          </Button>
         </DialogPrimitive.Content>
       </div>
     </DialogPrimitive.Root>
@@ -422,6 +458,13 @@ export function TaskMoveLayer(props: { readonly epicId: string }): ReactNode {
       epicId={epicId}
       move={move}
       movingModel={movingModel}
+      route={{
+        from: progressPlace(move.from, surroundings),
+        to:
+          move.to.kind === "team" && started?.moveId === move.moveId
+            ? { kind: "team", name: surroundings.toName }
+            : progressPlace(move.to, surroundings),
+      }}
       surroundings={surroundings}
     />
   );
@@ -431,22 +474,39 @@ function TaskMoveActiveSurface(props: {
   readonly epicId: string;
   readonly move: TaskMove;
   readonly movingModel: TaskMoveMovingModel;
+  readonly route: TaskMoveRoute;
   readonly surroundings: TaskMoveSurroundings;
 }): ReactNode {
   const moving = useMovingActions(props.epicId, props.move, props.surroundings);
   const slow = useSlowMoveSteps(props.move);
+  const taskTitle = useRegisteredEpicTitle(props.epicId);
   return (
-    <TaskMoveSurfaceLayer>
-      <TaskMoveMovingView
-        taskId={props.epicId}
-        model={props.movingModel}
-        slowLines={taskMoveSlowLines(props.move, props.surroundings, slow)}
-        cancelling={moving.cancelling}
-        stoppingChatId={moving.stoppingChatId}
-        actions={moving.actions}
-      />
-    </TaskMoveSurfaceLayer>
+    <TaskMoveMovingView
+      taskTitle={taskTitle ?? "this task"}
+      route={props.route}
+      taskId={props.epicId}
+      model={props.movingModel}
+      slowLines={taskMoveSlowLines(props.move, props.surroundings, slow)}
+      cancelling={moving.cancelling}
+      stoppingChatId={moving.stoppingChatId}
+      actions={moving.actions}
+    />
   );
+}
+
+function progressPlace(
+  place: TaskMovePlace,
+  surroundings: TaskMoveProgressContext,
+): MovePlaceLabel | null {
+  if (place.kind === "unknown") return null;
+  const { names, viewer } = surroundings;
+  if (place.kind === "personal")
+    return (
+      personalMovePlace(place.userId, viewer.userId, names) ??
+      (surroundings.loadingPeople ? { kind: "loading" } : null)
+    );
+  const name = names.get(place.environmentId);
+  return teamPlace(name ?? (surroundings.loadingTeams ? undefined : null));
 }
 
 const SLOW_STEP_MS = 2 * 60 * 1000;

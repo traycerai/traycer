@@ -130,6 +130,11 @@ export const ROUTED_PREFERENCE_KEYS: readonly RoutedPreferenceKey[] = [
     members: "seen",
   },
   {
+    key: "traycer-gui-app:failed-repositories-told",
+    scope: "device",
+    members: "seen",
+  },
+  {
     key: "traycer-gui-app:composer-mirror-line-seen",
     scope: "device",
     members: "seen",

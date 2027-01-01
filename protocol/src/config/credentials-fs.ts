@@ -1,3 +1,4 @@
+import { isDiskFullError } from "./disk-full";
 import { randomUUID } from "node:crypto";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { rename, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -22,11 +23,6 @@ export function errorCode(error: unknown): string | null {
   if (error === null || typeof error !== "object") return null;
   const code = Reflect.get(error, "code");
   return typeof code === "string" ? code : null;
-}
-
-export function isDiskFullError(error: unknown): boolean {
-  const code = errorCode(error);
-  return code === "ENOSPC" || code === "EDQUOT";
 }
 
 export interface CredentialsWriteContext {

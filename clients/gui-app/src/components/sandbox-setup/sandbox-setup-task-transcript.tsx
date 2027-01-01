@@ -12,6 +12,7 @@ import {
   useChatSandboxTarget,
   useSandboxSetupData,
 } from "@/hooks/sandbox-setup/use-sandbox-setup-reads";
+import { useFailedRepositoryToasts } from "@/hooks/sandbox-setup/use-failed-repository-toasts";
 import { useSandboxSetupSubscription } from "@/hooks/sandbox-setup/use-sandbox-setup-subscription";
 import {
   sandboxSetupRepositoryKey,
@@ -50,6 +51,7 @@ export function SandboxSetupTaskTranscript(
     target !== null,
   );
   const task = subscription.lastEvent?.state;
+  useFailedRepositoryToasts(hostId, task?.failedRepositories);
   const data = useSandboxSetupData(
     task === undefined || task === null ? null : target,
   );

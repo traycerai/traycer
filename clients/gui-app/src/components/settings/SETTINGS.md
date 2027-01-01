@@ -842,12 +842,27 @@ name, endpoint route and active byte counters inline with wrapping rows.
 
 ## Team configuration sources
 
-The Environment default stays unresolved until the window's own computer is
-listed and its status has answered. The picker shows a spinner, and every
-Environment page waits without mounting its editors. Failed host lists reuse
-`HostScopeGate`; failed status reads show the existing settings read error and
-Retry. An answered host keeps its Local or Personal default. A window with no
-host (Traycer cloud serves, or the desktop's own computer is off) waits until
+With nothing picked, the Environment default waits for the window's own
+computer to be listed and answer its status read. The picker spins and no
+Environment page mounts its editors. The Hosts update notice takes precedence,
+then a failed status read shows the usual error and Retry.
+
+While that computer's host is unavailable, every waiting Environment page on
+desktop offers **Start Traycer** once the startup wait expires. A recorded
+removal offers **Reinstall Traycer** under “You removed Traycer from this
+computer” or, for an unfinished removal, “Removing Traycer from this computer
+didn't finish”. If clearing the removal fails, the app shows a toast and
+offers Reinstall again. When the host lists fail and there is no host row,
+the list notice and its retry stay above the card.
+
+The pressed button keeps its name and shows a spinner until the attempt ends. A
+failed start shows the reason and **Try again**. Both outlast leaving and
+reopening Settings. A settled error in this window clears once the host
+answers, or when it stops again. A host that is back but busy keeps it. An
+attempt still in progress can report a failure after that. Once the host
+runs, the page waits for its status to determine the Local or Personal default.
+
+A window with no target or serving computer waits until
 Personal's host list has answered, so it never opens on Personal and then
 moves. Any host on Personal, computer or sandbox, keeps Personal. When none
 is, the account's computers still run their own settings, so it opens on the

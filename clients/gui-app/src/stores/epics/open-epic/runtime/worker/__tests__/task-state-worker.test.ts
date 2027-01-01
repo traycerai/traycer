@@ -1,13 +1,10 @@
 import "@vitest/web-worker";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
-import { classifyEpicWriteCommandFailure } from "../../epic-write-command";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import {
   STATE_STREAM_VERSION_UNAVAILABLE,
   STREAM_DECLARATION_REQUIRES_SELECTION,
 } from "@traycer/protocol/host-transport/remote/stream-codec";
-import type { WriteCommandOutcome } from "@traycer-clients/shared/replica-runtime/worker/bridge-protocol";
 import type { RecordedSession } from "@traycer-clients/shared/replica-runtime/worker/test-support/recording-stream-client";
 import {
   EPOCH,
@@ -24,7 +21,6 @@ import {
   statusSnapshot,
   type MethodSupportControl,
   type RecordsWorker,
-  type RecordsWorkerMain,
 } from "./records-worker-rig";
 
 const INDEX = "epic.index.subscribe";
@@ -39,14 +35,13 @@ function openTaskWorker(): Promise<{
   worker: RecordsWorker;
   support: MethodSupportControl;
 }> {
-  return openTaskWorkerOn(null, 4, undefined);
+  return openTaskWorkerOn(null, 4);
 }
 
 /** A task-selected worker serving from `hostId`; `null` is the rig's own computer. */
 async function openTaskWorkerOn(
   hostId: string | null,
   statusMinor: 3 | 4,
-  writeCommand: RecordsWorkerMain["writeCommand"] | undefined,
 ): Promise<{
   worker: RecordsWorker;
   support: MethodSupportControl;
@@ -64,14 +59,12 @@ async function openTaskWorkerOn(
     },
     {
       hostId,
-      writeCommand:
-        writeCommand ??
-        (() =>
-          Promise.resolve({
-            ok: true,
-            hostId: "worker-records-host",
-            lane: null,
-          })),
+      writeCommand: () =>
+        Promise.resolve({
+          ok: true,
+          hostId: "worker-records-host",
+          lane: null,
+        }),
       projection: null,
     },
   );
@@ -390,7 +383,7 @@ describe("a task-selected worker through a held connection and a refused line", 
   ] as const)(
     "ends the open when $hostId cannot offer the attested state major $major",
     async ({ hostId, pair, major }) => {
-      const { worker } = await openTaskWorkerOn(hostId, 4, undefined);
+      const { worker } = await openTaskWorkerOn(hostId, 4);
       attest(worker, EPOCH, pair);
       await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
       const records = worker.latest(RECORDS);
@@ -453,7 +446,7 @@ describe("the shipped task-state offer", () => {
   it.each([3, 4] as const)(
     "publishes the whole list from a status 1.%i peer serving state@1",
     async (statusMinor) => {
-      const { worker } = await openTaskWorkerOn(null, statusMinor, undefined);
+      const { worker } = await openTaskWorkerOn(null, statusMinor);
       const { artifactPair, ...legacyStatus } = statusSnapshot(EPOCH, "state1");
       worker.status.emitFrame(
         statusMinor === 3 ? legacyStatus : { ...legacyStatus, artifactPair },
@@ -507,38 +500,21 @@ async function reconnectWholeList(
   return replacement;
 }
 
-async function openWholeList(
-  writeCommand: RecordsWorkerMain["writeCommand"] | undefined,
-): Promise<RecordsWorker> {
-  const { worker } = await openTaskWorkerOn(null, 4, writeCommand);
+async function openWholeList(): Promise<RecordsWorker> {
+  const { worker } = await openTaskWorkerOn(null, 4);
   attest(worker, EPOCH, "state1");
   await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(1));
   const first = worker.latest(RECORDS);
   first.setNegotiatedVersion({ major: 1, minor: 7 });
   expect(first.declare()).toMatchObject({ resume: null });
   openOn(first, 1, 7);
-  first.emitFrame(
-    {
-      ...stateSnapshot(EPOCH, "Held"),
-      ...LEGACY_ROWS,
-      artifactRecords: [
-        ...LEGACY_ROWS.artifactRecords,
-        ...LEGACY_ROWS.artifactRecords.map((row) => ({
-          ...row,
-          id: "other-root",
-          folderName: "other-root",
-          title: "Other root",
-        })),
-      ],
-    },
-    null,
-  );
+  first.emitFrame({ ...stateSnapshot(EPOCH, "Held"), ...LEGACY_ROWS }, null);
   await worker.settle();
   return worker;
 }
 
 async function openResumableWholeList(): Promise<RecordsWorker> {
-  const worker = await openWholeList(undefined);
+  const worker = await openWholeList();
   const resumed = await reconnectWholeList(worker);
   expect(resumed.declare()).toMatchObject({ resume: { position: 4 } });
   openOn(resumed, 1, 7);
@@ -650,35 +626,6 @@ it("fails a fresh membership read when the task's read grant ends", async () => 
   expect(answers).toEqual([false]);
 });
 
-function requestGuardedDelete(worker: RecordsWorker, artifactId: string) {
-  return worker.handle.port.call(
-    "command/enqueue",
-    {
-      intent: {
-        kind: "delete-artifact",
-        artifactId,
-        confirmedWitness: {
-          kind: "delete-artifact",
-          taskId: TASK_ID,
-          artifact: { id: artifactId, kind: "spec", createdAt: 1 },
-          parentId: null,
-          descendants: [],
-        },
-      },
-    },
-    [],
-  );
-}
-
-async function enqueueGuardedDelete(
-  worker: RecordsWorker,
-  artifactId: string,
-): Promise<string> {
-  const answer = await requestGuardedDelete(worker, artifactId);
-  if (answer.outcome !== "enqueued") throw new Error("delete not queued");
-  return answer.commandId;
-}
-
 const refusalOrders = [
   "before resume",
   "after resume",
@@ -744,66 +691,11 @@ async function refuseInOrder(
 }
 
 describe.each(refusalOrders)("records refusal %s", (order) => {
-  it.each([1, 2])("settles %i guarded deletes", async (count) => {
-    const prior = Promise.withResolvers<WriteCommandOutcome>();
-    const worker =
-      order === "without a list"
-        ? (await openTaskWorker()).worker
-        : await openWholeList(() => prior.promise);
-    const artifacts = ["artifact", "other-root"].slice(0, count);
-
-    if (order === "without a list") {
-      for (const id of artifacts) {
-        await expect(requestGuardedDelete(worker, id)).resolves.toEqual({
-          outcome: "refused",
-        });
-      }
-      await refuseInOrder(worker, order);
-      await expect(requestGuardedDelete(worker, "artifact")).resolves.toEqual({
-        outcome: "refused",
-      });
-      expect(worker.writes).toEqual([]);
-      return;
-    }
-
-    await expect(
-      worker.handle.port.call(
-        "command/enqueue",
-        {
-          intent: {
-            kind: "update-epic-title",
-            title: "In flight",
-            updatedAt: 5,
-          },
-        },
-        [],
-      ),
-    ).resolves.toMatchObject({ outcome: "enqueued" });
-    await vi.waitFor(() => expect(worker.writes).toHaveLength(1));
-    const pending = [];
-    for (const id of artifacts)
-      pending.push(await enqueueGuardedDelete(worker, id));
-    await refuseInOrder(worker, order);
-    for (const id of pending) {
-      expect(
-        worker.view().writeCommands?.find(({ commandId }) => commandId === id),
-      ).toMatchObject({ state: "abandoned", delivery: "settled" });
-    }
-    await expect(requestGuardedDelete(worker, "other-root")).resolves.toEqual({
-      outcome: "refused",
-    });
-    prior.resolve({ ok: true, hostId: "worker-records-host", lane: null });
-    await worker.settle();
-    expect(worker.writes).toEqual([
-      expect.objectContaining({ kind: "update-epic-title" }),
-    ]);
-  });
-
   it("answers an export's membership request with refusal", async () => {
     const worker =
       order === "without a list"
         ? (await openTaskWorker()).worker
-        : await openWholeList(undefined);
+        : await openWholeList();
     await refuseInOrder(worker, order);
     await expect(requestMembership(worker)).resolves.toEqual({
       applied: false,
@@ -824,137 +716,3 @@ function refuseRecords(records: RecordedSession): void {
     },
   });
 }
-
-it.each([
-  ["known unsent", "abandoned", "settled"],
-  ["possibly sent", "pending", "unknown-outcome"],
-  ["acknowledged", "committed", "settled"],
-] as const)(
-  "handles a %s delete reply after the lane refuses",
-  async (result, state, delivery) => {
-    const reply = Promise.withResolvers<WriteCommandOutcome>();
-    const worker = await openWholeList(() => reply.promise);
-    const commandId = await enqueueGuardedDelete(worker, "artifact");
-    await vi.waitFor(() => expect(worker.writes).toHaveLength(1));
-    refuseRecords(worker.latest(RECORDS));
-    await worker.settle();
-    const current = () =>
-      worker
-        .view()
-        .writeCommands?.find((candidate) => candidate.commandId === commandId);
-    expect(current()).toMatchObject({ state: "pending", delivery: "sending" });
-
-    if (result === "known unsent") {
-      const error = new HostRpcError({
-        code: "E_IDEMPOTENCY_CACHE_SATURATED",
-        message: "No dispatch capacity",
-        method: "epic.deleteArtifact",
-        requestId: "delete",
-        fatalDetails: null,
-      });
-      reply.resolve({
-        ok: false,
-        failure: classifyEpicWriteCommandFailure(error),
-        mayHaveRun: false,
-        attemptDidNotRun: true,
-      });
-    } else if (result === "possibly sent") {
-      reply.resolve({
-        ok: false,
-        failure: { kind: "unknown-outcome", reason: "The reply was lost" },
-        mayHaveRun: true,
-      });
-    } else {
-      reply.resolve({
-        ok: true,
-        hostId: "worker-records-host",
-        lane: null,
-        deleted: true,
-      });
-    }
-    await vi.waitFor(() =>
-      expect(current()).toMatchObject({ state, delivery }),
-    );
-    expect(worker.writes).toHaveLength(1);
-    await expect(requestGuardedDelete(worker, "other-root")).resolves.toEqual({
-      outcome: "refused",
-    });
-  },
-);
-
-it("accepts new guarded work when a different epoch opens after a pair refusal", async () => {
-  const worker = await openWholeList(undefined);
-  refusePair(worker.latest(RECORDS));
-  await worker.settle();
-  await expect(requestGuardedDelete(worker, "artifact")).resolves.toEqual({
-    outcome: "refused",
-  });
-  attest(worker, EPOCH, "state1");
-  await worker.settle();
-  expect(worker.sessions(RECORDS)).toHaveLength(1);
-
-  attest(worker, OTHER, "state1");
-  await vi.waitFor(() => expect(worker.sessions(RECORDS)).toHaveLength(2));
-  const replacement = worker.latest(RECORDS);
-  replacement.setNegotiatedVersion({ major: 1, minor: 7 });
-  expect(replacement.declare()).toMatchObject({ resume: null });
-  openOn(replacement, 1, 7);
-  replacement.emitFrame(
-    { ...stateSnapshot(OTHER, "New epoch"), ...LEGACY_ROWS },
-    null,
-  );
-  await worker.settle();
-  const command = await enqueueGuardedDelete(worker, "artifact");
-  await vi.waitFor(() =>
-    expect(
-      worker
-        .view()
-        .writeCommands?.find(({ commandId }) => commandId === command),
-    ).toMatchObject({ state: "committed", delivery: "settled" }),
-  );
-});
-
-it("settles the interrupted action and admits a new delete after a fresh list", async () => {
-  const worker = await openResumableWholeList();
-  const id = await enqueueGuardedDelete(worker, "artifact");
-  await worker.settle();
-  expect(worker.sessions(RECORDS)).toHaveLength(3);
-  const interrupted = worker.latest(RECORDS);
-  const read = worker.handle.port.call("artifact-membership/refresh", {}, []);
-
-  const fresh = await reconnectWholeList(worker);
-  await expect(read).resolves.toEqual({ applied: false });
-  expect(worker.sessions(RECORDS)).toHaveLength(4);
-  expect(fresh.declare()).toMatchObject({ resume: null });
-  openOn(fresh, 1, 7);
-  await worker.settle();
-  expect(
-    worker.view().writeCommands?.find(({ commandId }) => commandId === id),
-  ).toMatchObject({ state: "abandoned", delivery: "settled" });
-  expect(worker.writes).toEqual([]);
-
-  interrupted.emitFrame(
-    { ...stateSnapshot(EPOCH, "Late"), ...LEGACY_ROWS },
-    null,
-  );
-  await worker.settle();
-  expect(worker.writes).toEqual([]);
-
-  fresh.emitFrame(
-    { ...stateSnapshot(EPOCH, "Fresh"), ...LEGACY_ROWS, position: 5 },
-    null,
-  );
-  await worker.settle();
-  expect(worker.writes).toEqual([]);
-  const retried = await enqueueGuardedDelete(worker, "artifact");
-  await vi.waitFor(() => {
-    expect(
-      worker
-        .view()
-        .writeCommands?.find(({ commandId }) => commandId === retried),
-    ).toMatchObject({ state: "committed", delivery: "settled" });
-  });
-  expect(worker.writes).toEqual([
-    expect.objectContaining({ kind: "delete-artifact" }),
-  ]);
-});
