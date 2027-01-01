@@ -7,6 +7,7 @@ import {
   changeStartPageOpening,
   useOpeningSendStore,
 } from "@/stores/sandboxes/opening-send-store";
+import { setWebApp } from "@/lib/mobile-app";
 import { act, fireEvent, screen } from "@testing-library/react";
 import { it, expect, vi, onTestFinished } from "vitest";
 import { createEpicRequestSchemaV15 } from "@traycer/protocol/host/epic/unary-schemas";
@@ -146,6 +147,51 @@ it("offers a dismissed installation Retry again when the pack blocks Send", asyn
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(pack.retry).toHaveBeenCalledTimes(1);
   expect(host.submittedHost).not.toHaveBeenCalled();
+});
+
+const away = vi.hoisted(() => ({ speaks: false }));
+vi.mock("@/lib/composer/away-computer-notice", async (original) => ({
+  ...(await original<typeof import("@/lib/composer/away-computer-notice")>()),
+  awayComputerNotice: () =>
+    away.speaks
+      ? { kind: "mirror", message: "Laptop is offline.", action: null }
+      : null,
+}));
+it("says one thing on the website while a first send has had no answer", async ({
+  signal,
+}) => {
+  setWebApp(true);
+  away.speaks = true;
+  const draft = await handOffDraft(signal, "codex");
+  host.companyModels = "luna";
+  draft.answerProviders("company");
+  const row = savedOpening(draft.id);
+  const { handoffs } = useInitialChatHandoffStore.getState();
+  const { byDraftId } = useOpeningSendStore.getState();
+  onTestFinished(() => {
+    setWebApp(false);
+    away.speaks = false;
+    useInitialChatHandoffStore.setState({ handoffs });
+    useOpeningSendStore.setState({ byDraftId });
+  });
+  expect(screen.getByText("Laptop is offline.")).toBeDefined();
+  act(() => {
+    recordStartPageOpening({
+      draftId: draft.id,
+      content: TYPED,
+      settings: PICK,
+      createdAt: 1,
+    });
+    changeStartPageOpening(draft.id, {
+      phase: {
+        kind: "unanswered",
+        task: { ...row, chatId: "chat", hostId: "guest-awake" },
+      },
+    });
+    useInitialChatHandoffStore.setState({ handoffs: { [row.key]: row } });
+  });
+  expect(screen.getAllByTestId("composer-host-notice")).toHaveLength(1);
+  expect(screen.queryByText("Laptop is offline.")).toBeNull();
 });
 
 it("dismisses Retry in the unanswered transcript itself", async ({

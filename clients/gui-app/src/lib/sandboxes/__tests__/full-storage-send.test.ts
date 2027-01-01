@@ -13,6 +13,12 @@ import {
   type FakeWebLocks,
 } from "@/lib/persist/test-support/fake-web-locks";
 import { handPendingSandboxSend } from "@/lib/sandboxes/pending-sandbox-send";
+import { recordMapStorageKey } from "@/lib/persist/keys";
+import { createPendingStageStorage } from "@/lib/sandboxes/pending-stage-storage";
+import {
+  pendingSendSurfaceKey,
+  usePendingSandboxSendStore,
+} from "@/stores/sandboxes/pending-sandbox-send-store";
 import {
   readStagedSandbox,
   useStagedSandboxStore,
@@ -25,7 +31,7 @@ import {
   signIn,
   USER,
 } from "@/stores/home/__tests__/full-storage.fixture";
-import { usePendingSandboxSendStore } from "@/stores/sandboxes/pending-sandbox-send-store";
+
 import { PICKED_SETTINGS } from "./pending-send-fixtures";
 
 const SURFACE = "landing:window-1";
@@ -100,3 +106,42 @@ it.each([0, 400, 1_000, 2_000])(
     expect(usePendingSandboxSendStore.getState().sends[id].text).toBe(MESSAGE);
   },
 );
+
+it("reads every staged sandbox back when a repair does not fit", async () => {
+  // Only the stages of waiting sends are saved.
+  const one = pendingSendSurfaceKey("one");
+  const other = pendingSendSurfaceKey("two");
+  useStagedSandboxStore.getState().stage(one, TARGET);
+  useStagedSandboxStore.getState().stage(other, {
+    ...TARGET,
+    hostId: "other-host",
+    sandboxId: "sandbox-2",
+  });
+  const storage = createPendingStageStorage();
+  const name = useStagedSandboxStore.persist.getOptions().name ?? "";
+  // A payer this build cannot read on a create: the read repairs that record,
+  // and the repair says why, which is longer than what was there.
+  const key = recordMapStorageKey(name, one);
+  const saved = JSON.parse(window.localStorage.getItem(key) ?? "") as object;
+  window.localStorage.setItem(
+    key,
+    JSON.stringify({
+      ...saved,
+      target: {
+        kind: "new",
+        configuration: { kind: "personal" },
+        shape: null,
+        name: "",
+        wakeString: null,
+      },
+      clientRequestId: null,
+      pressedAccount: 1,
+    }),
+  );
+  fillStorage();
+
+  const read = await storage.getItem(name);
+
+  expect(read).toContain(JSON.stringify(one));
+  expect(read).toContain(JSON.stringify(other));
+});

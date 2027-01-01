@@ -524,7 +524,7 @@ describe("a New task draft on a computer", () => {
       const page = renderHook(() => {
         const placement = useComposerPlacement(null, id);
         const { shown } = useAwayComputerNotice(
-          { shown: null, dismiss: null },
+          { shown: null, dismiss: null, anotherSpeaks: false },
           placement,
           { id, namedHostId: null },
           // The notice reads a computer's directory entry.

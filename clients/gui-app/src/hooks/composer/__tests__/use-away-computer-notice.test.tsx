@@ -57,7 +57,7 @@ describe("useAwayComputerNotice", () => {
       renderHook(() => {
         renders += 1;
         return useAwayComputerNotice(
-          { shown: null, dismiss: null },
+          { shown: null, dismiss: null, anotherSpeaks: false },
           PLACEMENT,
           { id: null, namedHostId: null },
           [],

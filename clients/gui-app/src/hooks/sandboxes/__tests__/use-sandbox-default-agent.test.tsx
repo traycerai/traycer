@@ -12,7 +12,7 @@ const world = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/sandboxes/use-on-team-sandbox", () => ({
-  useSandboxHostPayer: () =>
+  useSandboxHostConfiguration: () =>
     world.payer === null ? undefined : { kind: world.payer },
 }));
 vi.mock("@/hooks/environment/use-addressed-environment", () => ({

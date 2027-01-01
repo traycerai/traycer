@@ -480,6 +480,18 @@ function failedPackKey(
     : null;
 }
 
+/**
+ * A pack's failure, a first send and a create still unconfirmed each say their
+ * own piece, outside the notice slot.
+ */
+function speaksOutsideNotice(
+  source: string | undefined,
+  failure: object | null,
+  chat: SentStartPage | null,
+): boolean {
+  return source === "pack" || failure !== null || chat !== null;
+}
+
 function useLandingNotices(input: {
   readonly actions: LandingComposerActions;
   readonly runtime: DraftRuntime | null;
@@ -547,6 +559,7 @@ function useLandingNotices(input: {
         </Button>
       ) : null,
     pack: order.source === "pack" ? pack : null,
+    anotherSpeaks: speaksOutsideNotice(order.source, failure, input.chat),
     line: transcript ? (
       <ComposerHostNotice
         notice={opening.notice}
@@ -2684,6 +2697,7 @@ function ComputerLandingComposer(
     blockedSend,
     pack,
     line,
+    anotherSpeaks,
     dismiss: dismissNotice,
     onDismiss,
     raise: raiseHostNotice,
@@ -2742,7 +2756,7 @@ function ComputerLandingComposer(
 
   // The website alone adds its away-computer notice where nothing else speaks.
   const notice = useAwayComputerNotice(
-    { shown, dismiss: onDismiss },
+    { shown, dismiss: onDismiss, anotherSpeaks },
     placement,
     { id: draftId, namedHostId: props.namedHostId },
     hostOptions,

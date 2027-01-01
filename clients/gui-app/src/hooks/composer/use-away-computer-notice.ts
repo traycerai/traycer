@@ -28,6 +28,8 @@ export function useAwayComputerNotice(
   raised: {
     readonly shown: ComposerHostNoticeState | null | undefined;
     readonly dismiss: (() => void) | null;
+    /** The page already reports something outside the slot. */
+    readonly anotherSpeaks: boolean;
   },
   { pin, target }: ComposerPlacement,
   draft: { readonly id: string | null; readonly namedHostId: string | null },
@@ -54,7 +56,7 @@ export function useAwayComputerNotice(
   );
   const noHostAnswers = useNoHostAnswersLeftToPage();
   const spoken = raised.shown ?? null;
-  const showAway = spoken === null && isWebApp();
+  const showAway = spoken === null && !raised.anotherSpeaks && isWebApp();
   const olderHostIds = useOlderTraycerHostIds(
     showAway ? hosts.map((host) => host.hostId) : [],
   );
