@@ -245,6 +245,16 @@ export const GENERAL = defineSettingsSection("general", {
     availableWhen: alwaysAvailable,
     keywords: ["delete", "remove", "confirm", "don't ask again"],
   },
+  askBeforeDeletingInnerWorktrees: {
+    kind: "row",
+    group: "agents",
+    search: { anchor: "general-ask-before-deleting-inner-worktrees" },
+    label: "Ask before deleting a worktree inside another one",
+    description:
+      "When off, deleting a worktree in Settings also deletes the ones inside it, even when work in them would be lost.",
+    availableWhen: alwaysAvailable,
+    keywords: ["delete", "nested", "confirm", "always allow"],
+  },
   closeMigrationWindowWhenDone: {
     kind: "row",
     group: "agents",

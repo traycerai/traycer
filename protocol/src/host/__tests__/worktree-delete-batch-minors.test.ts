@@ -3,11 +3,14 @@ import { hostStreamRpcRegistry } from "@traycer/protocol/host/index";
 import {
   worktreeDeleteBatchByPathOpenRequestSchema,
   worktreeDeleteBatchByPathOpenRequestSchemaV11,
+  worktreeDeleteBatchByPathOpenRequestSchemaV13,
+  worktreeDeleteBatchByPathOpenRequestSchemaV15,
   worktreeDeleteBatchByPathServerFrameSchema,
   worktreeDeleteBatchByPathServerFrameSchemaV11,
   worktreeDeleteBatchByPathServerFrameSchemaV12,
   worktreeDeleteBatchByPathServerFrameSchemaV13,
   worktreeDeleteBatchByPathServerFrameSchemaV14,
+  worktreeDeleteBatchByPathServerFrameSchemaV15,
   WORKTREE_DELETE_ERROR_TAIL_MAX_BYTES,
   WORKTREE_DELETE_ERROR_TAIL_MAX_LINES,
 } from "@traycer/protocol/host/worktree-delete-batch-stream";
@@ -33,9 +36,15 @@ const holderWithChatTier = {
 describe("worktree.deleteBatchByPath@1.1", () => {
   it("is registered alongside the frozen 1.0 contract", () => {
     const registry = hostStreamRpcRegistry["worktree.deleteBatchByPath"];
-    expect(registry[1].latestMinor).toBe(4);
+    expect(registry[1].latestMinor).toBe(5);
     expect(registry[1].versions[4].contract.serverFrameSchema).toBe(
       worktreeDeleteBatchByPathServerFrameSchemaV14,
+    );
+    expect(registry[1].versions[5].contract.openRequestSchema).toBe(
+      worktreeDeleteBatchByPathOpenRequestSchemaV15,
+    );
+    expect(registry[1].versions[5].contract.serverFrameSchema).toBe(
+      worktreeDeleteBatchByPathServerFrameSchemaV15,
     );
     expect(registry[1].versions[0].contract.schemaVersion).toEqual({
       major: 1,
@@ -482,5 +491,62 @@ describe("worktree.deleteBatchByPath@1.4 error tail", () => {
         expect(schema.parse(frame)).not.toHaveProperty("errorTail");
       }
     }
+  });
+});
+
+describe("worktree.deleteBatchByPath@1.5", () => {
+  const consent = { path: "/wt/inner", mayLose: false };
+  const request = (target: object) => ({
+    mode: "start",
+    commandId,
+    source: "settings",
+    targets: [{ worktreePath: "/wt", scripts: null, ...target }],
+  });
+
+  it("carries the yes per inner path, none by default", () => {
+    expect(
+      worktreeDeleteBatchByPathOpenRequestSchemaV15.parse(request({})),
+    ).toMatchObject({ targets: [{ allowInside: [] }] });
+    expect(
+      worktreeDeleteBatchByPathOpenRequestSchemaV15.parse(
+        request({ allowInside: [consent] }),
+      ),
+    ).toMatchObject({ targets: [{ allowInside: [consent] }] });
+    const older = worktreeDeleteBatchByPathOpenRequestSchemaV13.parse(
+      request({ allowInside: [consent] }),
+    );
+    expect(older).not.toHaveProperty(["targets", 0, "allowInside"]);
+  });
+
+  it("names the worktrees inside a refusal, which 1.4 doesn't see", () => {
+    const inside = {
+      worktrees: [
+        {
+          path: "/wt/inner",
+          knownToGit: true,
+          locked: false,
+          commitsStay: true,
+          uncommittedFiles: null,
+          mayLose: true,
+        },
+      ],
+      agentsStopped: true,
+      teardownRan: false,
+    };
+    const frame = {
+      kind: "target.failed",
+      worktreePath: "/wt",
+      reason: "another one is inside",
+      code: "WORKTREE_INSIDE",
+      inside,
+      hasBinaryPayload: false,
+    };
+
+    expect(
+      worktreeDeleteBatchByPathServerFrameSchemaV15.parse(frame),
+    ).toMatchObject({ code: "WORKTREE_INSIDE", inside });
+    const older = worktreeDeleteBatchByPathServerFrameSchemaV14.parse(frame);
+    expect(older).not.toHaveProperty("inside");
+    expect(older).toMatchObject({ reason: frame.reason, code: undefined });
   });
 });

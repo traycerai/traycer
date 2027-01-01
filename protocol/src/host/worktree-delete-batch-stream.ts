@@ -4,6 +4,8 @@
  * details on `target.failed` while keeping the released `@1.0` schemas frozen.
  * `@1.3` adds the decline kind on `target.complete`.
  * `@1.4` adds an optional bounded error tail on unsuccessful targets.
+ * `@1.5` lets a target be deleted together with the worktrees inside it, and
+ * names those on `target.failed` while nobody has agreed to that.
  *
  * Added rather than growing `worktree.deleteByPath@1.0`, whose request and
  * frames are released and frozen. The two differ in ownership, not in
@@ -584,6 +586,158 @@ export type WorktreeDeleteBatchByPathServerFrameV14 = z.infer<
   typeof worktreeDeleteBatchByPathServerFrameSchemaV14
 >;
 
+/**
+ * One allowed worktree inside the target. `path` is the string the host sent
+ * and is compared as it is. `mayLose: false` means nothing in it would be
+ * lost when the yes was given, so the host asks again if that has changed.
+ */
+export const worktreeInsideConsentSchema = lazySchema(() =>
+  z.object({
+    path: z.string().min(1),
+    mayLose: z.boolean(),
+  }),
+);
+export type WorktreeInsideConsent = z.infer<typeof worktreeInsideConsentSchema>;
+
+/**
+ * `@1.5` target. Without `allowInside` a target with another worktree inside
+ * it is refused, which is also what every older request gets.
+ */
+export const worktreeDeleteBatchTargetSchemaV15 = lazySchema(() =>
+  worktreeDeleteBatchTargetSchemaV11.extend({
+    allowInside: z.array(worktreeInsideConsentSchema).default([]),
+  }),
+);
+export type WorktreeDeleteBatchTargetV15 = z.infer<
+  typeof worktreeDeleteBatchTargetSchemaV15
+>;
+
+export const worktreeDeleteBatchByPathOpenRequestSchemaV15 = lazySchema(() =>
+  z.discriminatedUnion("mode", [
+    z.object({
+      mode: z.literal("start"),
+      commandId: commandIdSchema,
+      source: worktreeDeletionSourceSchema,
+      epicId: z.string().min(1).optional(),
+      targets: z
+        .array(worktreeDeleteBatchTargetSchemaV15)
+        .refine(
+          (targets) =>
+            new Set(targets.map((target) => target.worktreePath)).size ===
+            targets.length,
+          { message: "targets must have unique worktreePath values" },
+        ),
+    }),
+    z.object({
+      mode: z.literal("observe"),
+      commandId: commandIdSchema,
+    }),
+  ]),
+);
+export type WorktreeDeleteBatchByPathOpenRequestV15 = z.infer<
+  typeof worktreeDeleteBatchByPathOpenRequestSchemaV15
+>;
+
+/** A worktree inside the target, and what would be lost with it. */
+export const worktreeInsideSchema = lazySchema(() =>
+  z.object({
+    path: z.string().min(1),
+    /** Whether Git still knows it. If not, nothing below could be read. */
+    knownToGit: z.boolean(),
+    locked: z.boolean(),
+    /**
+     * Whether its commits stay after the delete: it is on a branch, it holds
+     * no submodule's repository, and its own isn't deleted with the target.
+     */
+    commitsStay: z.boolean(),
+    /** `null` when they could not be counted. */
+    uncommittedFiles: z.number().int().nonnegative().nullable(),
+    /** The host's own answer over all of the above. */
+    mayLose: z.boolean(),
+  }),
+);
+export type WorktreeInside = z.infer<typeof worktreeInsideSchema>;
+
+export const worktreeInsideRefusalSchema = lazySchema(() =>
+  z.object({
+    worktrees: z.array(worktreeInsideSchema).min(1),
+    /** Whether the refused delete had already stopped work in the target. */
+    agentsStopped: z.boolean(),
+    /** Whether the target's teardown script had already run. */
+    teardownRan: z.boolean(),
+  }),
+);
+export type WorktreeInsideRefusal = z.infer<typeof worktreeInsideRefusalSchema>;
+
+/**
+ * `@1.5` names the worktrees inside a refused target. A refusal without the
+ * list (too many of them, or a shape this build does not know) still carries
+ * its `reason`.
+ */
+export const worktreeDeleteBatchByPathServerFrameSchemaV15 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    z.object({
+      kind: z.literal("target.started"),
+      worktreePath: z.string().min(1),
+      hasTeardown: z.boolean(),
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({
+      kind: z.literal("target.phase"),
+      worktreePath: z.string().min(1),
+      phase: worktreeDeleteBatchPhaseSchema,
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({
+      kind: z.literal("target.output"),
+      worktreePath: z.string().min(1),
+      channel: worktreeDeleteBatchOutputChannelSchema,
+      chunk: z.string(),
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({
+      kind: z.literal("target.complete"),
+      worktreePath: z.string().min(1),
+      deleted: z.boolean(),
+      declined: worktreeDeleteDeclinedKindSchema.optional().catch(undefined),
+      errorTail: worktreeDeleteErrorTailSchema,
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({
+      kind: z.literal("target.failed"),
+      worktreePath: z.string().min(1),
+      reason: z.string(),
+      errorTail: worktreeDeleteErrorTailSchema,
+      holders: worktreeBusyHoldersWireFieldSchema,
+      inside: worktreeInsideRefusalSchema.optional().catch(undefined),
+      code: z
+        .enum(["WORKTREE_BUSY", "WORKTREE_INSIDE"])
+        .optional()
+        .catch(undefined),
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({
+      kind: z.literal("command.complete"),
+      requestedCount: z.number().int().nonnegative(),
+      deletedCount: z.number().int().nonnegative(),
+      failedCount: z.number().int().nonnegative(),
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({
+      kind: z.literal("command.failed"),
+      reason: z.string(),
+      hasBinaryPayload: z.literal(false),
+    }),
+    z.object({
+      kind: z.literal("pong"),
+      hasBinaryPayload: z.literal(false),
+    }),
+  ]),
+);
+export type WorktreeDeleteBatchByPathServerFrameV15 = z.infer<
+  typeof worktreeDeleteBatchByPathServerFrameSchemaV15
+>;
+
 export const worktreeDeleteBatchByPathClientFrameSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     z.object({
@@ -633,5 +787,13 @@ export const worktreeDeleteBatchByPathStreamV14 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 4 } as const,
   openRequestSchema: worktreeDeleteBatchByPathOpenRequestSchemaV13,
   serverFrameSchema: worktreeDeleteBatchByPathServerFrameSchemaV14,
+  clientFrameSchema: worktreeDeleteBatchByPathClientFrameSchema,
+});
+
+export const worktreeDeleteBatchByPathStreamV15 = defineStreamRpcContract({
+  method: "worktree.deleteBatchByPath",
+  schemaVersion: { major: 1, minor: 5 } as const,
+  openRequestSchema: worktreeDeleteBatchByPathOpenRequestSchemaV15,
+  serverFrameSchema: worktreeDeleteBatchByPathServerFrameSchemaV15,
   clientFrameSchema: worktreeDeleteBatchByPathClientFrameSchema,
 });

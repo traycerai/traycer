@@ -514,12 +514,20 @@ describe("GeneralSettingsPanel", () => {
   it.each([
     { window: "archive" as const, name: "Ask before archiving a bot" },
     { window: "delete" as const, name: "Ask before deleting a bot" },
+    {
+      window: "inner-worktrees" as const,
+      name: "Ask before deleting a worktree inside another one",
+    },
   ])(
     "brings the $window window back for this person only, and stores it",
     async ({ window: asks, name }) => {
-      const other = asks === "archive" ? "delete" : "archive";
+      const others = (["archive", "delete", "inner-worktrees"] as const).filter(
+        (other) => other !== asks,
+      );
       setBotConfirmSkipped("owner-test", asks, true);
-      setBotConfirmSkipped("owner-test", other, true);
+      for (const other of others) {
+        setBotConfirmSkipped("owner-test", other, true);
+      }
       setBotConfirmSkipped("someone-else", asks, true);
       onTestFinished(() => {
         useBotRulesListStore.setState({ skipped: {} });
@@ -533,7 +541,9 @@ describe("GeneralSettingsPanel", () => {
       await useBotRulesListStore.persist.rehydrate();
       expect(toggle.getAttribute("aria-checked")).toBe("true");
       expect(botConfirmSkipped("owner-test", asks)).toBe(false);
-      expect(botConfirmSkipped("owner-test", other)).toBe(true);
+      for (const other of others) {
+        expect(botConfirmSkipped("owner-test", other)).toBe(true);
+      }
       expect(botConfirmSkipped("someone-else", asks)).toBe(true);
 
       fireEvent.click(toggle);

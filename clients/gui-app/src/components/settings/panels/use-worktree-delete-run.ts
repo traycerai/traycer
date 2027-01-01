@@ -6,8 +6,13 @@ import type {
   WorktreeDeleteBatchOutputChannel,
   WorktreeDeleteBatchPhase,
   WorktreeDeleteDeclinedKind,
+  WorktreeInsideConsent,
+  WorktreeInsideRefusal,
 } from "@traycer/protocol/host/worktree-delete-batch-stream";
-import { worktreeDeleteDeclineMessage } from "@traycer-clients/shared/worktree/worktree-delete-decline-copy";
+import {
+  worktreeDeleteBegunMessage,
+  worktreeDeleteDeclineMessage,
+} from "@traycer-clients/shared/worktree/worktree-delete-decline-copy";
 import type { WorktreeHostEntry } from "@traycer/protocol/host/index";
 import type { WorktreeEntryScripts } from "@traycer/protocol/host/worktree-schemas";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
@@ -15,13 +20,32 @@ import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/h
 import { WorktreeDeleteBatchStreamClient } from "@traycer-clients/shared/host-transport/worktree-delete-batch-stream-client";
 import type { DurableStreamTransport } from "@/lib/host/durable-stream-transport";
 import { openOwnedDurableStreamClient } from "@/lib/host/owned-durable-stream-client";
-import { useWritePress } from "@/hooks/use-write-press";
+import { useWritePress, writePressEnded } from "@/hooks/use-write-press";
+import { folderName } from "@/components/worktree/worktree-pr-metadata-model";
 import type { WorktreeDeleteStreamOpener } from "@/lib/host/use-worktree-delete-stream-transport";
 import {
   Analytics,
   AnalyticsEvent,
   analyticsBlockerFromError,
 } from "@/lib/analytics";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { botConfirmSkipped } from "@/stores/task-bots/bot-rules-list-store";
+
+/** What a person has agreed to for one worktree. */
+export interface WorktreeDeleteConsent {
+  readonly stopOwners: boolean;
+  readonly allowInside: readonly WorktreeInsideConsent[];
+}
+
+export const NO_WORKTREE_DELETE_CONSENT: WorktreeDeleteConsent = {
+  stopOwners: false,
+  allowInside: [],
+};
+
+/** A refusal that the person can answer with one more consent. */
+export type WorktreeDeleteQuestion =
+  | { readonly kind: "busy"; readonly holders: readonly WorktreeBusyHolder[] }
+  | { readonly kind: "inside"; readonly refusal: WorktreeInsideRefusal };
 
 export interface LogSegment {
   /** Monotonic per-run id (append-only), so React keys are stable. */
@@ -46,12 +70,13 @@ export interface WorktreeDeleteRunState {
   readonly error: string | null;
   /** Bounded, scrubbed failure detail from a @1.4 batch stream. */
   readonly errorTail?: string;
+  /** What this attempt was sent with. An answer to `question` adds to it. */
+  readonly consent: WorktreeDeleteConsent;
   /**
-   * Typed `WORKTREE_BUSY` inventory from a 1.1 refusal. Non-null means the
-   * GUI should confirm stop-and-delete instead of showing the generic error.
-   * `null` is the old-host path (prose reason only).
+   * Non-null means the GUI should ask this instead of showing the generic
+   * error. `null` is also the old-host path (prose reason only).
    */
-  readonly pendingBusyHolders: readonly WorktreeBusyHolder[] | null;
+  readonly question: WorktreeDeleteQuestion | null;
 }
 
 const INITIAL_RUN: WorktreeDeleteRunState = {
@@ -62,7 +87,8 @@ const INITIAL_RUN: WorktreeDeleteRunState = {
   deleted: false,
   declined: null,
   error: null,
-  pendingBusyHolders: null,
+  consent: NO_WORKTREE_DELETE_CONSENT,
+  question: null,
 };
 
 const QUEUED_RUN: WorktreeDeleteRunState = {
@@ -98,6 +124,8 @@ export interface WorktreeDeleteProgressSummary {
   readonly scopeKeys: readonly string[];
   readonly total: number;
   readonly deleted: number;
+  /** Folder names of worktrees that went along, inside a deleted one. */
+  readonly deletedInside: readonly string[];
   readonly failed: number;
   readonly active: number;
   /**
@@ -144,10 +172,7 @@ interface WorktreeDeleteRunStore {
   ) => void;
   readonly clear: (key: string) => void;
   readonly clearAll: () => void;
-  readonly setPendingBusyHolders: (
-    key: string,
-    holders: readonly WorktreeBusyHolder[],
-  ) => void;
+  readonly setQuestion: (key: string, question: WorktreeDeleteQuestion) => void;
 }
 
 const useWorktreeDeleteRunStore = create<WorktreeDeleteRunStore>((set) => ({
@@ -194,7 +219,7 @@ const useWorktreeDeleteRunStore = create<WorktreeDeleteRunStore>((set) => ({
           declined: deleted ? null : declined,
           errorTail: deleted ? undefined : errorTail,
           activePhase: null,
-          pendingBusyHolders: null,
+          question: null,
         },
       };
       return {
@@ -240,7 +265,7 @@ const useWorktreeDeleteRunStore = create<WorktreeDeleteRunStore>((set) => ({
                   status: "failed",
                   error,
                   errorTail,
-                  pendingBusyHolders: null,
+                  question: null,
                 },
               }
             : candidate,
@@ -358,7 +383,7 @@ const useWorktreeDeleteRunStore = create<WorktreeDeleteRunStore>((set) => ({
       ),
     ),
   clearAll: () => set({ runs: [], foregroundByHost: new Map() }),
-  setPendingBusyHolders: (key, holders) =>
+  setQuestion: (key, question) =>
     set((state) => {
       const record = state.runs.find((candidate) => candidate.key === key);
       if (record === undefined) return state;
@@ -370,7 +395,7 @@ const useWorktreeDeleteRunStore = create<WorktreeDeleteRunStore>((set) => ({
                 run: {
                   ...candidate.run,
                   status: "failed",
-                  pendingBusyHolders: holders,
+                  question,
                   error: null,
                   activePhase: null,
                 },
@@ -421,7 +446,7 @@ export function useWorktreeDeleteRun(
   readonly start: (
     target: WorktreeHostEntry,
     scripts: WorktreeEntryScripts | null,
-    stopOwners: boolean,
+    consent: WorktreeDeleteConsent,
   ) => void;
   readonly startBatchBackgrounded: (
     targets: ReadonlyArray<WorktreeHostEntry>,
@@ -458,7 +483,7 @@ export function useWorktreeDeleteRun(
     visibleRuns.find(
       (record) => record.key === foregroundKey && shouldShowProgress(record),
     ) ??
-    pendingBusyOffer(visibleRuns, hostId, foregroundKey) ??
+    pendingQuestion(visibleRuns, hostId, foregroundKey) ??
     null;
 
   const background = useCallback(() => {
@@ -488,13 +513,15 @@ export function useWorktreeDeleteRun(
       // `onSettledRef` would otherwise rebind to the newly-selected host).
       // The action's stream opens on this press: it does not open once its
       // sign-in ended.
+      const pressed = press();
       startWorktreeDeleteCommand({
         hostId,
         batchKey,
         backgrounded,
         targets,
         begin,
-        openStreamTransport: openStreamTransport(press()),
+        openStreamTransport: openStreamTransport(pressed),
+        signInEnded: () => writePressEnded(pressed),
         onSettled: onSettledRef.current,
       });
     },
@@ -504,9 +531,13 @@ export function useWorktreeDeleteRun(
     (
       target: WorktreeHostEntry,
       scripts: WorktreeEntryScripts | null,
-      stopOwners: boolean,
+      consent: WorktreeDeleteConsent,
     ) => {
-      startDelete([{ target, scripts, stopOwners }], false, null);
+      startDelete(
+        [{ target, scripts, consent, mayAnswerItself: true }],
+        false,
+        null,
+      );
     },
     [startDelete],
   );
@@ -519,7 +550,8 @@ export function useWorktreeDeleteRun(
         targets.map((target) => ({
           target,
           scripts: scriptsByPath.get(target.worktreePath) ?? null,
-          stopOwners: false,
+          consent: NO_WORKTREE_DELETE_CONSENT,
+          mayAnswerItself: true,
         })),
         true,
         nextWorktreeDeleteBatchKey(hostId),
@@ -565,7 +597,12 @@ export function __resetWorktreeDeleteRunForTests(): void {
 interface WorktreeDeleteRequestTarget {
   readonly target: WorktreeHostEntry;
   readonly scripts: WorktreeEntryScripts | null;
-  readonly stopOwners: boolean;
+  readonly consent: WorktreeDeleteConsent;
+  /**
+   * False once the app has answered for the person: a teardown script that
+   * makes a new worktree every time would otherwise run again and again.
+   */
+  readonly mayAnswerItself: boolean;
 }
 
 interface StartWorktreeDeleteCommandInput {
@@ -582,20 +619,56 @@ interface StartWorktreeDeleteCommandInput {
     readonly backgrounded: boolean;
   }) => void;
   readonly openStreamTransport: (hostId: string) => DurableStreamTransport;
+  readonly signInEnded: () => boolean;
   readonly onSettled: () => void;
 }
 
-function shouldOfferForceDelete(
-  stopOwners: boolean,
+/** The host's own text names folders and tells the person to move them. */
+function unansweredInsideMessage(
+  refusal: WorktreeInsideRefusal,
+  signInEnded: boolean,
+): string {
+  const begun = worktreeDeleteBegunMessage(refusal);
+  return signInEnded
+    ? `Nothing was deleted, because you signed out before this delete finished.${begun}`
+    : `Nothing was deleted, because a new worktree appeared inside this one.${begun} Delete it again to remove them all.`;
+}
+
+function questionOf(
+  consent: WorktreeDeleteConsent,
   holders: readonly WorktreeBusyHolder[] | undefined,
-  code: "WORKTREE_BUSY" | "WORKTREE_HOLDERS_CHANGED" | undefined,
-): holders is readonly WorktreeBusyHolder[] {
-  return (
-    !stopOwners &&
-    holders !== undefined &&
-    holders.length > 0 &&
-    code !== "WORKTREE_HOLDERS_CHANGED"
-  );
+  inside: WorktreeInsideRefusal | undefined,
+): WorktreeDeleteQuestion | null {
+  if (inside !== undefined) return { kind: "inside", refusal: inside };
+  if (consent.stopOwners || holders === undefined || holders.length === 0)
+    return null;
+  return { kind: "busy", holders };
+}
+
+/**
+ * The consent of the refused attempt, with a yes to its question added.
+ * `always`: the yes also holds if more would be lost than the host just said.
+ */
+export function consentWithAnswer(
+  consent: WorktreeDeleteConsent,
+  question: WorktreeDeleteQuestion,
+  always: boolean,
+): WorktreeDeleteConsent {
+  if (question.kind === "busy") return { ...consent, stopOwners: true };
+  return {
+    ...consent,
+    allowInside: question.refusal.worktrees.map(({ path, mayLose }) => ({
+      path,
+      mayLose: always || mayLose,
+    })),
+  };
+}
+
+/** Read only while the press's sign-in holds, so it is the presser's choice. */
+function alwaysAllowed(question: WorktreeDeleteQuestion): boolean {
+  if (question.kind !== "inside") return false;
+  const viewerId = useAuthStore.getState().contextMetadata?.userId ?? null;
+  return viewerId !== null && botConfirmSkipped(viewerId, "inner-worktrees");
 }
 
 /**
@@ -626,7 +699,7 @@ function startWorktreeDeleteCommand(
       hostId: input.hostId,
       batchKey: input.batchKey,
       target: item.target,
-      run: QUEUED_RUN,
+      run: { ...QUEUED_RUN, consent: item.consent },
       backgrounded: input.backgrounded,
     });
   });
@@ -681,7 +754,8 @@ function startWorktreeDeleteCommand(
           targets: batchTargets.map((item) => ({
             worktreePath: item.target.worktreePath,
             scripts: item.scripts,
-            stopOwners: item.stopOwners,
+            stopOwners: item.consent.stopOwners,
+            allowInside: [...item.consent.allowInside],
           })),
           callbacks: {
             onTargetStarted: (worktreePath, hasTeardown) =>
@@ -719,25 +793,54 @@ function startWorktreeDeleteCommand(
             onTargetFailed: (
               worktreePath,
               reason,
-              { holders, code, errorTail },
+              { holders, inside, errorTail },
             ) => {
               const key = keyFor(worktreePath);
               const item = batchTargets.find(
                 (candidate) => candidate.target.worktreePath === worktreePath,
               );
+              // Whoever signed in since can't answer for the person who pressed.
+              const ended = input.signInEnded();
+              const question =
+                item === undefined || ended
+                  ? null
+                  : questionOf(item.consent, holders, inside);
+              const always = question !== null && alwaysAllowed(question);
               if (
                 item !== undefined &&
-                shouldOfferForceDelete(item.stopOwners, holders, code)
+                question !== null &&
+                (!always || item.mayAnswerItself)
               ) {
-                useWorktreeDeleteRunStore
-                  .getState()
-                  .setPendingBusyHolders(key, holders);
                 releaseTarget(worktreePath);
+                const { runs, setQuestion } =
+                  useWorktreeDeleteRunStore.getState();
+                const record = runs.find((candidate) => candidate.key === key);
+                if (record === undefined || !always) {
+                  setQuestion(key, question);
+                  return;
+                }
+                startWorktreeDeleteCommand({
+                  ...input,
+                  backgrounded: record.backgrounded,
+                  targets: [
+                    {
+                      ...item,
+                      consent: consentWithAnswer(item.consent, question, true),
+                      mayAnswerItself: false,
+                    },
+                  ],
+                });
                 return;
               }
               useWorktreeDeleteRunStore
                 .getState()
-                .failRun(key, reason, errorTail);
+                .failRun(
+                  key,
+                  inside === undefined
+                    ? reason
+                    : unansweredInsideMessage(inside, ended),
+                  errorTail,
+                );
               releaseTarget(worktreePath);
             },
             // Terminal for the command. Anything still open here is a target
@@ -854,12 +957,18 @@ export function clearSettledWorktreeDeleteSuccessesForHostIfQuiescent(
  * Detail line shared by the in-panel progress strip and the app-wide progress
  * toast so the two surfaces cannot drift (e.g. one pluralizing "failed"). Reads
  * "2/5 deleted" or "2/5 deleted, 1 failed", followed by the reason when every
- * failure was declined for the same one.
+ * failure was declined for the same one. Worktrees that went along are named
+ * apart, because the counts cover only the ones the person picked.
  */
 export function worktreeDeleteProgressDetail(
   summary: WorktreeDeleteProgressSummary,
 ): string {
-  const base = `${summary.deleted}/${summary.total} deleted`;
+  const inside = summary.deletedInside;
+  const base = `${summary.deleted}/${summary.total} deleted${
+    inside.length === 0
+      ? ""
+      : `, plus ${inside.length === 1 ? "the one" : `the ${inside.length}`} inside: ${inside.join(", ")}`
+  }`;
   if (summary.failed === 0) return base;
   const counts = `${base}, ${summary.failed} failed`;
   if (summary.declinedKind === null) return counts;
@@ -885,19 +994,22 @@ function summarizeProgress(
     ...new Set(scopedRuns.map((record) => progressGroupKey(record))),
   ];
   const total = scopedRuns.length;
-  const deleted = scopedRuns.filter(
+  const deletedRuns = scopedRuns.filter(
     (record) => record.run.status === "complete" && record.run.deleted,
-  ).length;
+  );
+  const deleted = deletedRuns.length;
   const failed = scopedRuns.filter(
     (record) =>
-      (record.run.status === "failed" &&
-        record.run.pendingBusyHolders === null) ||
+      (record.run.status === "failed" && record.run.question === null) ||
       (record.run.status === "complete" && !record.run.deleted),
   ).length;
   return {
     scopeKeys,
     total,
     deleted,
+    deletedInside: deletedRuns.flatMap(({ run }) =>
+      run.consent.allowInside.map(({ path }) => folderName(path)),
+    ),
     failed,
     active: Math.max(0, total - deleted - failed),
     declinedKind: sharedDeclinedKind(scopedRuns, failed),
@@ -999,7 +1111,7 @@ function showDeleteResult(
   record: WorktreeDeleteRunRecord,
 ) {
   const { hostId, key } = record;
-  const pending = pendingBusyOffer(
+  const pending = pendingQuestion(
     state.runs,
     hostId,
     state.foregroundByHost.get(hostId),
@@ -1026,15 +1138,14 @@ function retainRuns(
   return { runs, foregroundByHost };
 }
 
-function pendingBusyOffer(
+function pendingQuestion(
   runs: readonly WorktreeDeleteRunRecord[],
   hostId: string,
   foregroundKey: string | undefined,
 ): WorktreeDeleteRunRecord | undefined {
   let first: WorktreeDeleteRunRecord | undefined;
   for (const record of runs) {
-    if (record.hostId !== hostId || record.run.pendingBusyHolders === null)
-      continue;
+    if (record.hostId !== hostId || record.run.question === null) continue;
     if (record.key === foregroundKey) return record;
     first ??= record;
   }

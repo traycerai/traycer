@@ -8,17 +8,18 @@ import {
   selectBotConfirmSkipped,
   setBotConfirmSkipped,
   useBotRulesListStore,
-  type BotLeaveWindow,
+  type ConfirmWindow,
 } from "@/stores/task-bots/bot-rules-list-store";
 
 const SETTINGS = {
   archive: "askBeforeArchivingBot",
   delete: "askBeforeDeletingBot",
+  "inner-worktrees": "askBeforeDeletingInnerWorktrees",
 } as const;
 
-/** Whether one bot window asks first: the way back from "Don't ask again". */
-export function AskBeforeBotLeavesRow(props: {
-  readonly window: BotLeaveWindow;
+/** Whether one window asks first: the way back from "Don't ask again". */
+export function AskBeforeRow(props: {
+  readonly window: ConfirmWindow;
 }): ReactNode {
   const { window } = props;
   const viewerId = useAuthStore(

@@ -29,6 +29,9 @@ const NEVER_REACHED_HOST_REASON =
   "Couldn't reach the host to start the deletion.";
 const STREAM_OPEN_FAILED_REASON = "Couldn't open the deletion stream.";
 const SIGN_IN_ENDED_REASON = "The sign-in ended before the deletion was sent.";
+/** Only Settings can show what would be lost, so nothing here asks. */
+const WORKTREE_INSIDE_REASON =
+  "Left in place because another worktree is inside it. To delete both, open Settings, Worktrees.";
 
 /**
  * Why a stream that never opened left its paths in place. An opener refuses
@@ -206,8 +209,11 @@ function runCleanupCommand(
                 deleted
                   ? settleTargetRemoved(worktreePath)
                   : settleTargetFailed(worktreePath, DECLINED_REASON),
-              onTargetFailed: (worktreePath, reason) =>
-                settleTargetFailed(worktreePath, reason),
+              onTargetFailed: (worktreePath, reason, { inside }) =>
+                settleTargetFailed(
+                  worktreePath,
+                  inside === undefined ? reason : WORKTREE_INSIDE_REASON,
+                ),
               // Terminal for the command. Anything still pending is a target
               // the host settled while this client was away - it does not
               // replay per-target frames to a late observer.
@@ -316,7 +322,14 @@ export function worktreeCleanupFailureDetail(
   failed: ReadonlyArray<WorktreeCleanupFailure>,
 ): string | null {
   if (failed.length === 0) return null;
-  if (failed.length > MAX_LISTED_FAILURE_REASONS) return null;
+  if (failed.length > MAX_LISTED_FAILURE_REASONS) {
+    const left = failed.filter(
+      ({ reason }) => reason === WORKTREE_INSIDE_REASON,
+    ).length;
+    return left === 0
+      ? null
+      : `${left} left in place because another worktree is inside. To delete ${left === 1 ? "it" : "them"}, open Settings, Worktrees.`;
+  }
   return failed
     .map((failure) => `${failure.worktreePath}: ${failure.reason}`)
     .join(" · ");
