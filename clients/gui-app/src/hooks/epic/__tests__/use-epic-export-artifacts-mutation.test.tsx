@@ -1,9 +1,11 @@
+import { toastSavedFile } from "@/lib/files/saved-file-toast";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { WHOLE_LIST_MODE } from "@/stores/epics/open-epic/test-support/whole-list-mode";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { createElement } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
 
 vi.mock("sonner", () => ({
@@ -114,6 +116,7 @@ describe("useEpicRecoveryExportArtifacts", () => {
     artifactRecords.current = {};
     pauseReason.current = null;
     vi.mocked(toast.warning).mockReset();
+    vi.mocked(toastSavedFile).mockClear();
     artifactTree.current = { rootIds: [], childrenByParent: {}, nodeById: {} };
     saveBlobToDiskWithAdmission.mockReset();
     saveBlobToDiskWithAdmission.mockResolvedValue(null);
@@ -411,6 +414,58 @@ describe("useEpicRecoveryExportArtifacts", () => {
         includeNested: true,
       }),
     ).rejects.toThrow("“Ticket”, nested under “Spec”, is still loading.");
+  });
+
+  it("keeps a recovered file and omitted titles out of notifications after the viewer leaves and returns", async () => {
+    const previousProfile = useAuthStore.getState().profile;
+    const profile = {
+      userId: "recovery-owner",
+      userName: "Viewer",
+      email: "viewer@example.com",
+    };
+    useAuthStore.setState({ profile });
+    onTestFinished(() => useAuthStore.setState({ profile: previousProfile }));
+
+    pauseReason.current = "access-revoked";
+    getArtifactFragment.mockImplementation((id: string) =>
+      id === "omitted" ? null : new Y.Doc().getXmlFragment("body"),
+    );
+    const requested = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<{ name: string; path: string }>();
+    saveBlobToDiskWithAdmission.mockImplementationOnce(() => {
+      requested.resolve();
+      return saved.promise;
+    });
+    const { result } = renderHook(() => useEpicRecoveryExportArtifacts(), {
+      wrapper: makeWrapper(),
+    });
+
+    const completed = result.current.mutateAsync({
+      artifacts: [
+        { id: "survivor", title: "Recovered document" },
+        { id: "omitted", title: "Private omitted title" },
+      ],
+      format: "markdown",
+      archive: true,
+      archiveTitle: "Private archive",
+      includeNested: false,
+    });
+    await requested.promise;
+    useAuthStore.setState({ profile: { ...profile, userId: "other-viewer" } });
+    useAuthStore.setState({ profile });
+    const file = {
+      name: "Private archive.zip",
+      path: "/exports/Private archive.zip",
+    };
+    saved.resolve(file);
+
+    await expect(completed).resolves.toMatchObject({
+      saved: file,
+      leftOut: ["Private omitted title"],
+    });
+    expect(toastSavedFile).not.toHaveBeenCalled();
+    expect(toast.warning).not.toHaveBeenCalled();
+    expect(track).not.toHaveBeenCalled();
   });
 
   describe.each(["access-revoked", "orphaned-local-edits-after-cloud-delete"])(
