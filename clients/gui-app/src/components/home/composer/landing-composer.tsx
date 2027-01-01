@@ -1209,6 +1209,8 @@ interface CreatingAdmission {
     | "refused"
     | "explained"
     | "placing";
+  /** When the person pressed, for the create's timing line. */
+  readonly pressedAt: number;
 }
 
 interface ManualSendAuthority extends StagedSendScope {
@@ -3025,7 +3027,7 @@ function ComputerLandingComposer(
       });
 
       // Check the selected model and credits before creating or waking the sandbox.
-      const pressedAt = sandboxTimingNow();
+      const pressedAt = admission?.pressedAt ?? sandboxTimingNow();
       const run = async (): Promise<boolean> => {
         try {
           if (!stillCurrent()) return changed();
@@ -3663,6 +3665,31 @@ function ComputerLandingComposer(
     ],
   );
 
+  // A press that goes on answers for the draft from here: a check still out
+  // from an earlier one sends and says nothing. One already handing the
+  // message over cannot be taken back.
+  const retireOlderCheck = useCallback(() => {
+    const older = creatingAdmission.current;
+    if (older === null || older.outcome === "placing") return;
+    creatingAdmission.current = null;
+    stagedSubmitAttempt.current = null;
+  }, []);
+
+  /** Whether this press goes on to a send, taking over from an earlier one. */
+  const takesOver = useCallback(
+    (
+      call: LandingCallSubmission | undefined,
+      stage: StagedSandbox | null,
+    ): boolean => {
+      // A Call starts nothing on a staged sandbox, so it takes over nothing.
+      if (call !== undefined && stage !== null && stage.phase !== "handoff")
+        return false;
+      retireOlderCheck();
+      return true;
+    },
+    [retireOlderCheck],
+  );
+
   const holdAccountPress = useCallback(
     (
       hostId: string,
@@ -3713,6 +3740,7 @@ function ComputerLandingComposer(
         profile: confirmedGuestProfile(toolbarStore.getState(), guestProviders),
       };
       setWaiting(true);
+      retireOlderCheck();
       return true;
     },
     [
@@ -3720,6 +3748,7 @@ function ComputerLandingComposer(
       guestProviders,
       owner,
       pressRef,
+      retireOlderCheck,
       runtime,
       setWaiting,
       toolbarStore,
@@ -3752,8 +3781,6 @@ function ComputerLandingComposer(
       const previous = creatingAdmission.current;
       if (previous?.outcome === "placing") return false;
       const cancels = personCancelCount(composerSurfaceKey);
-      // A newer press can supersede an outstanding read, never an issue.
-      if (previous?.outcome === "checking") stagedSubmitAttempt.current = null;
       const pressedSource = original.stagedSource ?? null;
       if (
         pressedSource !== null &&
@@ -3794,9 +3821,11 @@ function ComputerLandingComposer(
           pressedToolbar.selection.profileId &&
         early() &&
         !held();
+      const pressedAt = sandboxTimingNow();
       const attempt = (authority: ManualSendAuthority): CreatingAdmission => {
         const pass: CreatingAdmission = {
           authority,
+          pressedAt,
           outcome: "intro",
           reports: () => creatingAdmission.current === pass && sameDraft(),
         };
@@ -3913,13 +3942,13 @@ function ComputerLandingComposer(
         const held = holdAccountPress(heldPick.hostId, authority, call, stage);
         return call === undefined ? false : held;
       }
+      if (!takesOver(call, stage)) return false;
       if (stage === null)
         return resolvedHostId === null
           ? sendWithDeadline(null, true, authority, call)
           : sendBoundDraft(authority, call);
       if (stage.phase === "handoff")
         return sendWithDeadline(null, true, authority, call);
-      if (call !== undefined) return false;
       const early = preparingDraft(stage)
         ? captureStagedSend(composerSurfaceKey, stage)
         : null;
@@ -3969,6 +3998,7 @@ function ComputerLandingComposer(
       sendBoundDraft,
       sendWhileCreating,
       draftSendPending,
+      takesOver,
       admitThenSend,
       captureManualAuthority,
       takeDraftStart,

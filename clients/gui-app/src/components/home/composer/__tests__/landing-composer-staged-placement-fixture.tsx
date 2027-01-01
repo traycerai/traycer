@@ -200,6 +200,16 @@ type AdmissionChange =
   | "permission"
   | "settings"
   | "account"
+  | "model"
+  | "harness"
+  | "chosenAccount"
+  | "reasoning"
+  | "speed"
+  | "ultracode"
+  | "movedAccount"
+  | "heldAccount"
+  | "cancelThenSend"
+  | "otherHostThenSend"
   | "edit"
   | "editor"
   | "pin"
@@ -231,6 +241,37 @@ export function sendWhileCreating(
   return runStagedSend("accepted", signal, during);
 }
 
+const OTHER_ACCOUNT = "other-profile";
+
+/** The picks a press holds, each changed after it. */
+const PICKS = new Set<AdmissionChange>([
+  "permission",
+  "settings",
+  "account",
+  "model",
+  "harness",
+  "chosenAccount",
+  "reasoning",
+  "speed",
+  "ultracode",
+  "heldAccount",
+]);
+
+/** The changes after which the person presses Send again. */
+const PRESSED_AGAIN = new Set<AdmissionChange | null>([
+  "newer",
+  "cancelThenSend",
+  "otherHostThenSend",
+]);
+
+/** The changes after which the second check sends the first press's message. */
+const SENT_ON_SECOND_CHECK = new Set<AdmissionChange | null>([
+  "pin",
+  "edit",
+  "editor",
+  "catalog",
+]);
+
 /** The changes after which a second check of the press runs. */
 const CHECKED_TWICE = new Set<AdmissionChange | null>([
   "secondChange",
@@ -240,6 +281,7 @@ const CHECKED_TWICE = new Set<AdmissionChange | null>([
   "editor",
   "edit",
   "catalog",
+  "cancelThenSend",
 ]);
 
 const runStagedSend = async (
@@ -931,7 +973,7 @@ const runStagedSend = async (
       null;
     let submitCalls = 0;
     const { presses, launches } =
-      PRESSES[during === "newer" ? "afterSupersededPress" : outcome];
+      PRESSES[PRESSED_AGAIN.has(during) ? "afterSupersededPress" : outcome];
     let submittedPromise: Promise<unknown> | null = null;
     type SubmitTerminal =
       | { readonly kind: "resolved"; readonly value: unknown }
@@ -972,6 +1014,13 @@ const runStagedSend = async (
     const acrossBalance = new Set<AdmissionChange | null>([
       "settings",
       "account",
+      "model",
+      "harness",
+      "chosenAccount",
+      "reasoning",
+      "speed",
+      "ultracode",
+      "heldAccount",
       "provider",
       "caret",
     ]).has(during);
@@ -985,8 +1034,9 @@ const runStagedSend = async (
     /** One admission per check, and one owner read where that is what is held. */
     const expectChecks = () => {
       const count = CHECKED_TWICE.has(during) ? 2 : 1;
-      expect(admissions).toBe(count);
-      if (!acrossBalance) expect(ownerReadsForCreate).toBe(count);
+      // Soft, so a wrong send still finishes its create and reports these.
+      expect.soft(admissions, "checks that ran").toBe(count);
+      if (!acrossBalance) expect.soft(ownerReadsForCreate).toBe(count);
     };
     const holdAdmission = (
       actions: LandingComposerActions,
@@ -1019,11 +1069,13 @@ const runStagedSend = async (
         admitIntroDraft: (sendingDraftId, sandbox) => {
           admissions += 1;
           const admitted = actions.admitIntroDraft(sendingDraftId, sandbox);
-          if (
-            admissions !== 2 ||
-            (outcome !== "afterSupersededPress" && during !== "newer")
-          )
-            return admitted;
+          const holdsFirst = during === "heldAccount" && admissions === 1;
+          const holdsSecond =
+            admissions === 2 &&
+            (outcome === "afterSupersededPress" ||
+              during === "newer" ||
+              during === "otherHostThenSend");
+          if (!holdsFirst && !holdsSecond) return admitted;
           releaseBeforeDrain.push(() =>
             releaseAdmission.reject(
               new Error("Admission cancelled during teardown"),
@@ -1506,6 +1558,7 @@ const runStagedSend = async (
       content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],
     };
     let healedEffort: string | null = null;
+    let changedAt = 0;
     const changeDuringAdmission = (event: AdmissionChange) => {
       const runtime = draftRuntimeRegistry.getOrHydrate(draftId);
       if (!runtime) throw new Error("missing source runtime");
@@ -1571,6 +1624,61 @@ const runStagedSend = async (
           useStagedSandboxStore.getState().cancel(SURFACE);
         },
         permission: changePermission,
+        model: () => {
+          before.setSelection({
+            ...before.values.selection,
+            modelSlug: "another-model",
+          });
+        },
+        harness: () => {
+          before.setSelection({
+            ...before.values.selection,
+            harnessId: "codex",
+          });
+        },
+        chosenAccount: () => {
+          before.setSelection({
+            ...before.values.selection,
+            profileId: harness.WORK_PROFILE,
+          });
+        },
+        reasoning: () => {
+          before.setReasoning(before.reasoning === "high" ? "low" : "high");
+        },
+        speed: () => {
+          before.setServiceTier("fast");
+        },
+        ultracode: () => {
+          before.setUltracode(true);
+        },
+        // The provider's default account changes under an unchanged press.
+        movedAccount: () => {
+          if (before.catalog.hostId === null) throw new Error("no host");
+          before.setDefaultAccount({
+            harnessId: before.values.selection.harnessId,
+            hostId: before.catalog.hostId,
+            profileId: OTHER_ACCOUNT,
+          });
+          clearPin();
+        },
+        heldAccount: () => {
+          before.setSelection({
+            ...before.values.selection,
+            profileId: harness.WORK_PROFILE,
+          });
+        },
+        cancelThenSend: () => {
+          stageStore.cancelStagedSandboxByPerson(SURFACE);
+        },
+        // The setup line's "Choose another host". This computer's terminal
+        // login is signed out, so the person picks the other account too.
+        otherHostThenSend: () => {
+          before.setSelection({
+            ...before.values.selection,
+            profileId: harness.WORK_PROFILE,
+          });
+          void useStagedSandboxStore.getState().pick(SURFACE, null, hostId);
+        },
         settings: () => {
           useLandingDraftStore.getState().setDraftSettings(draftId, {
             ...EMPTY_TERMINAL,
@@ -1621,6 +1729,7 @@ const runStagedSend = async (
           runtime.applyHostDocument(TYPED, { from: 1, to: 1 }, true);
         },
       };
+      changedAt = timing.sandboxTimingNow();
       act(apply[event]);
       const changed = toolbar.getState().values;
       if (event === "catalog") {
@@ -1634,6 +1743,12 @@ const runStagedSend = async (
         expect(changed.selection.profileId).not.toBe(
           before.values.selection.profileId,
         );
+      if (PICKS.has(event)) expect(changed).not.toEqual(before.values);
+      if (event === "movedAccount") {
+        expect(changed).toEqual(before.values);
+        expect(before.selection.profileId).toBe(harness.WORK_PROFILE);
+        expect(toolbar.getState().selection.profileId).toBe(OTHER_ACCOUNT);
+      }
       if (event === "pin") expect(host.composerHostId).toBe(hostId);
       const after = runtime.store.getState().contentRevision;
       if (event === "differentHost")
@@ -1647,6 +1762,11 @@ const runStagedSend = async (
     );
     const prepare = vi.spyOn(preparation, "prepareDesktopLandingSource");
     testSpies.push(() => prepare.mockRestore());
+    const timing = await load(
+      import("@/lib/sandboxes/sandbox-delivery-timing"),
+    );
+    const timingStarted = vi.spyOn(timing, "beginSandboxCreateTiming");
+    testSpies.push(() => timingStarted.mockRestore());
     const { toast } = await load(import("sonner"));
     const spyFailureToast = () => {
       const spy = vi.spyOn(toast, "error");
@@ -1695,8 +1815,22 @@ const runStagedSend = async (
         releaseAdmission.resolve();
         return;
       }
+      // The second Send, with the first press's check still out.
+      if (during === "cancelThenSend") {
+        clickSend();
+        await observe(submitTerminal.promise);
+        releaseOwner.resolve();
+        return;
+      }
+      if (during === "otherHostThenSend") {
+        clickSend();
+        await expectAnotherCheck();
+        releaseOwner.resolve();
+        return;
+      }
       if (acrossBalance) releaseBalance.resolve();
       else releaseOwner.resolve();
+      if (during === "heldAccount") releaseAdmission.resolve();
       if (during === "secondChange" || during === "cancel") {
         await expectAnotherCheck();
         if (during === "cancel")
@@ -1712,11 +1846,19 @@ const runStagedSend = async (
         const button = screen.getByRole("button", { name: buttonName });
         if (!during) fireEvent.click(button);
         else {
+          // An account nobody chose follows the provider's default.
+          if (during === "movedAccount")
+            act(() => {
+              harness.toolbar().getState().setAccountChosen(false);
+            });
           clickSend();
           expect(submitCalls).toBe(1);
+          const checkHeld = acrossBalance
+            ? balanceStarted.promise
+            : ownerHeld.promise;
           await wait(
             Promise.race([
-              acrossBalance ? balanceStarted.promise : ownerHeld.promise,
+              during === "heldAccount" ? admissionHeld.promise : checkHeld,
               submitTerminal.promise.then(() => {
                 throw new Error("Send settled before the admission read");
               }),
@@ -1729,6 +1871,8 @@ const runStagedSend = async (
             1,
           );
           changeDuringAdmission(during);
+          // A new destination offers Send again before it can be pressed.
+          if (during === "otherHostThenSend") await wait(earlyStartReady());
           await act(async () => {
             await finishAdmission();
             await observe(submitTerminal.promise);
@@ -1773,7 +1917,9 @@ const runStagedSend = async (
           return true;
         }
         if (
+          !PICKS.has(during) &&
           ![
+            "movedAccount",
             "busy",
             "strip",
             "differentHost",
@@ -1793,7 +1939,12 @@ const runStagedSend = async (
           ).toBe(true);
           return false;
         }
-        expect(terminal.value).toBe(false);
+        expect
+          .soft(terminal.value, "a press that no longer stands is not sent")
+          .toBe(false);
+        // A wrong send finishes its create first, so the failure above is
+        // reported as itself and not as a teardown that timed out.
+        if (terminal.value === true) return false;
         expectChecks();
         if (during === "busy") expect(prepare).toHaveReturnedWith(null);
         else if (during !== "strip") expect(prepare).not.toHaveBeenCalled();
@@ -1841,6 +1992,14 @@ const runStagedSend = async (
         );
         return true;
       };
+      // The newer press is still under way, and is the one that answers.
+      if (during === "otherHostThenSend") {
+        expect(terminal.value).toBe(false);
+        expect(screen.queryByTestId("composer-host-notice")).toBeNull();
+        // Both presses were admitted; only the first reads a sandbox owner.
+        expect(admissions).toBe(2);
+        return false;
+      }
       if (refused()) return false;
       expect(terminal.value).toBe(true);
       expect(submittedPromise).not.toBeNull();
@@ -1974,6 +2133,15 @@ const runStagedSend = async (
       if (during) {
         const pending = pendingStore.readPendingSandboxSend(pendingId);
         expect(pending?.epicConfirmed).toBe(true);
+        if (SENT_ON_SECOND_CHECK.has(during))
+          expect
+            .soft(
+              timingStarted.mock.calls[0]?.[1],
+              "timed from the person's press, not the second check",
+            )
+            .toBeLessThanOrEqual(changedAt);
+        if (during === "cancelThenSend")
+          expect(screen.queryByTestId("composer-host-notice")).toBeNull();
         if (healedEffort !== null)
           expect(pending?.settings).toMatchObject({
             reasoningEffort: healedEffort,
