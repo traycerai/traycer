@@ -927,6 +927,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
         epicId: EPIC_ID,
         artifactId: "spec-c",
+        artifactDeleteView: null,
       });
     });
 
@@ -980,6 +981,7 @@ describe("sidebar navigation boundary (back/forward regression fixes)", () => {
       expect(testState.deleteArtifactMutateAsync).toHaveBeenCalledWith({
         epicId: EPIC_ID,
         artifactId: "spec-c",
+        artifactDeleteView: null,
       });
     });
 
