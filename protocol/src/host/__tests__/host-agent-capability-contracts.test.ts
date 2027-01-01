@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { negotiatedVersionMeetsRequirement } from "@traycer/protocol/host-transport/remote/rpc-types";
 import {
   SERVES_EVERY_INSTALLED_MAJOR,
   splitConnectionManifest,
@@ -8,7 +9,11 @@ import {
   prepareRequestPayload,
   decodeResponsePayload,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
-import { hostRpcRegistry } from "@traycer/protocol/host/index";
+import {
+  HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION,
+  HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION,
+  hostRpcRegistry,
+} from "@traycer/protocol/host/index";
 import { RELEASED_FLOOR_METHOD_NAMES } from "@traycer/protocol/host/released-floor";
 import { agentArchiveV10 } from "@traycer/protocol/host/agent/archive";
 import {
@@ -20,6 +25,7 @@ import {
   HOST_FILE_TRANSFER_MAX_BATCH_READS,
   HOST_FILE_TRANSFER_MAX_DIGEST_BYTES,
   HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH,
+  hostAgentCreateFromRemoteSenderV14,
   hostAgentCreateFromRemoteSenderV13,
   hostFileCopyCancelV10,
   hostFileCopyFailureSchema,
@@ -71,7 +77,7 @@ const NEW_METHODS = [
   hostFileTransferReadChunkV10.method,
   hostFileTransferReadV10.method,
   hostFileTransferCloseV10.method,
-  hostAgentCreateFromRemoteSenderV13.method,
+  hostAgentCreateFromRemoteSenderV14.method,
   browserReplRunCellV10.method,
   browserReplReleaseRealmV10.method,
   browserReplStopCellV10.method,
@@ -813,7 +819,7 @@ describe("host-agent capability contracts", () => {
       ).toBe(false);
     });
 
-    it("carries a named service tier, and is the contract the registry serves at 1.3", () => {
+    it("retains the 1.3 worker contract while serving 1.4", () => {
       const baseRequest = {
         ...CREATE_FIELDS,
         senderFacts: GUI_SENDER_FACTS,
@@ -832,13 +838,97 @@ describe("host-agent capability contracts", () => {
         }).serviceTier,
       ).toBeNull();
       expect(
-        hostRpcRegistry["host.agent.createFromRemoteSender"][1].latestMinor,
-      ).toBe(3);
-      expect(
         hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[3]
           .contract,
       ).toBe(hostAgentCreateFromRemoteSenderV13);
+      expect(
+        hostRpcRegistry["host.agent.createFromRemoteSender"][1].latestMinor,
+      ).toBe(4);
+      expect(
+        hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[4]
+          .contract,
+      ).toBe(hostAgentCreateFromRemoteSenderV14);
     });
+
+    it.each([
+      ["omitted", undefined],
+      ["null", null],
+      ["description", { description: "A focused helper" }],
+    ] as const)("accepts the 1.4 bot value when %s", (_label, bot) => {
+      const request = {
+        ...CREATE_FIELDS,
+        senderFacts: GUI_SENDER_FACTS,
+        workspaceIntent: null,
+        ...(bot === undefined ? {} : { bot }),
+      };
+      expect(
+        hostAgentCreateFromRemoteSenderV14.requestSchema.parse(request),
+      ).toEqual(request);
+    });
+
+    it.each([
+      [3, 3, 3],
+      [3, 4, 3],
+      [4, 3, 3],
+      [4, 4, 4],
+    ] as const)(
+      "projects worker calls from 1.%i to 1.%i on 1.%i",
+      (from, to, minor) => {
+        const method = hostAgentCreateFromRemoteSenderV14.method;
+        const registry = hostRpcRegistry[method];
+        const client = { major: 1, minor: from };
+        const receiver = { major: 1, minor: to } as const;
+        const request = {
+          ...CREATE_FIELDS,
+          senderFacts: GUI_SENDER_FACTS,
+          workspaceIntent: null,
+        };
+        const { onWireVersion, onWirePayload } = prepareRequestPayload(
+          registry,
+          client,
+          receiver,
+          request,
+          "request-1",
+          method,
+        );
+        expect(onWireVersion).toEqual({ major: 1, minor });
+        expect(
+          negotiatedVersionMeetsRequirement(
+            onWireVersion,
+            HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION,
+          ),
+        ).toBe(true);
+        expect(
+          negotiatedVersionMeetsRequirement(
+            onWireVersion,
+            HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION,
+          ),
+        ).toBe(minor === 4);
+        expect(
+          upgradeRequestToVersion(
+            registry,
+            { major: 1, minor },
+            receiver,
+            onWirePayload,
+          ),
+        ).toEqual(request);
+        const reply = {
+          agentId: "child-1",
+          warnings: [],
+          admission: { status: "pending" },
+        };
+        expect(
+          decodeResponsePayload(
+            registry,
+            client,
+            onWireVersion,
+            reply,
+            "request-1",
+            method,
+          ),
+        ).toEqual(reply);
+      },
+    );
 
     it("takes a TUI sender's launch tuple and refuses a GUI-only harness there", () => {
       const parsed = hostAgentCreateFromRemoteSenderV13.requestSchema.parse({
@@ -921,6 +1011,34 @@ describe("host-agent capability contracts", () => {
         metadataUpdatedAt: 1_700_000_000_500,
         head: null,
       } as const;
+      it("round-trips optional creator metadata on admitted records", () => {
+        const record = {
+          ...CREATED_RECORD,
+          description: "A focused helper",
+          creatorUserId: "user-1",
+        } as const;
+        expect(
+          hostAgentCreateFromRemoteSenderV14.responseSchema.parse({
+            agentId: "child-1",
+            warnings: [],
+            admission: { status: "admitted", record },
+          }).admission,
+        ).toEqual({ status: "admitted", record });
+        expect(
+          hostAgentCreateFromRemoteSenderV14.responseSchema.parse({
+            agentId: "child-1",
+            warnings: [],
+            admission: {
+              status: "admitted",
+              record: { ...record, description: null, creatorUserId: null },
+            },
+          }).admission,
+        ).toMatchObject({
+          status: "admitted",
+          record: { description: null, creatorUserId: null },
+        });
+      });
+
       it("parses an admitted reply with its record and a pending reply", () => {
         const schema = hostAgentCreateFromRemoteSenderV13.responseSchema;
         expect(
