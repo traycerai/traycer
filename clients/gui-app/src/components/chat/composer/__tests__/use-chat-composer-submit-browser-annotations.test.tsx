@@ -27,6 +27,14 @@ import {
 } from "@/stores/composer/composer-draft-store";
 import type { BrowserAnnotationSource } from "@traycer/protocol/persistence/epic/schemas";
 import { epic1Chat } from "@/lib/drafts/__tests__/epic-1-chat";
+import {
+  CANVAS_COMMENT,
+  PAY_BUTTON,
+} from "@/lib/comments/__tests__/attached-comment-test-support";
+import {
+  rememberAttachedCommentRevision,
+  rememberAttachedCommentTid,
+} from "@/stores/comments/attached-comment-revision-store";
 
 /** Flat test overrides: the browser source's fields sit beside the record's own. */
 type BrowserRecordOverrides = Partial<
@@ -964,5 +972,66 @@ describe("useChatComposerSubmit: a refusal at the live re-check is logged", () =
       );
     });
     expect(submit).not.toHaveBeenCalled();
+  });
+});
+
+describe("a canvas comment whose element is given an id", () => {
+  /** A comment as it waits in the input, its element having had no id. */
+  function attach(taskId: string, annotationId: string) {
+    const comment = {
+      ...CANVAS_COMMENT,
+      annotationId,
+      elements: [{ ...PAY_BUTTON, tid: null }],
+    };
+    rememberAttachedCommentRevision(annotationId, "sha-commented");
+    useComposerDraftStore
+      .getState()
+      .addBrowserAnnotation(epic1Chat(taskId), comment);
+    return comment;
+  }
+
+  async function send(taskId: string) {
+    const submit = vi.fn((_input: ChatComposerSubmitInput) => true);
+    const { result } = mountSubmit({
+      taskId,
+      editor: fakeEditor(TYPED_DOC),
+      imagesUnsupported: false,
+      onSubmitMessage: submit,
+    });
+    act(() => {
+      result.current.submitDraft("enter");
+    });
+    await waitFor(() => expect(submit).toHaveBeenCalledOnce());
+    return submit.mock.calls[0][0];
+  }
+
+  const commentsLeft = (taskId: string) =>
+    selectComposerDraft(
+      useComposerDraftStore.getState().drafts,
+      epic1Chat(taskId),
+    )?.browserAnnotations ?? [];
+
+  it("is sent with the id once it is known, and leaves the input", async () => {
+    const taskId = "chat-comment-given-id";
+    const comment = attach(taskId, "comment-given-id");
+    rememberAttachedCommentTid(comment.annotationId, "tid-given");
+
+    const input = await send(taskId);
+
+    expect(input.attachments).toContainEqual({
+      ...comment,
+      elements: [{ ...PAY_BUTTON, tid: "tid-given" }],
+    });
+    expect(commentsLeft(taskId)).toEqual([]);
+  });
+
+  it("is sent without one before it is known", async () => {
+    const taskId = "chat-comment-no-id-yet";
+    const comment = attach(taskId, "comment-no-id-yet");
+
+    const input = await send(taskId);
+
+    expect(input.attachments).toContainEqual(comment);
+    expect(commentsLeft(taskId)).toEqual([]);
   });
 });

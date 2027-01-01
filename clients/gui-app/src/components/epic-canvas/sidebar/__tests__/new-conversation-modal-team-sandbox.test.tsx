@@ -82,6 +82,11 @@ import {
   NewConversationModalHost,
 } from "../new-conversation-modal";
 import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
+import { attachedElement } from "@/components/canvas-artifact/__tests__/canvas-edit-test-support";
+import {
+  rememberAttachedCommentRevision,
+  rememberAttachedCommentTid,
+} from "@/stores/comments/attached-comment-revision-store";
 import {
   readNewConversationAnnotations,
   setNewConversationAnnotations,
@@ -1772,6 +1777,43 @@ describe("new-conversation modal's send on a staged sandbox", () => {
     });
     expect(readNewConversationAnnotations("epic-1")).toEqual([]);
     expect(testState.createChat).not.toHaveBeenCalled();
+  });
+
+  it("queues a card for a new sandbox with the id its element got after it was attached", async () => {
+    const capture: BrowserAnnotationRecord = {
+      kind: "browser-annotation",
+      annotationId: "capture-given-id",
+      source: {
+        kind: "canvas",
+        artifactId: "artifact-1",
+        artifactTitle: "Wiring",
+        boardPath: "start.html",
+        canvasPage: null,
+      },
+      capturedAt: 1,
+      comment: "Check this element",
+      counts: { elements: 1, regions: 0, strokes: 0 },
+      elements: [attachedElement({})],
+      imageFileName: null,
+      imageHash: null,
+      droppedElementCount: 0,
+    };
+    rememberAttachedCommentRevision(capture.annotationId, "sha-commented");
+    rememberAttachedCommentTid(capture.annotationId, "tid-given");
+    await renderSignedInModal(null);
+    act(() => {
+      setNewConversationAnnotations("epic-1", "modal-user", [capture]);
+      useStagedSandboxStore.getState().stage(SANDBOX_SURFACE, NEW_SANDBOX);
+    });
+    act(() => testState.bodySubmit?.());
+
+    await waitFor(() => expect(testState.onSubmitted).toHaveBeenCalledOnce());
+    expect(onlyPendingSend().request).toMatchObject({
+      browserAnnotations: [
+        { ...capture, elements: [attachedElement({ tid: "tid-given" })] },
+      ],
+    });
+    expect(readNewConversationAnnotations("epic-1")).toEqual([]);
   });
 
   it("keeps the typed command document beside the submitted chip on a staged send", async () => {
