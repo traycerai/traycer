@@ -17,6 +17,29 @@ import {
 /** Called when a press ends, with whether it was accepted. */
 export type SettlePress = (accepted: boolean) => void;
 
+/**
+ * A late worktree refusal can settle the press before the tooltip mounts,
+ * or afterwards. Only this press waits for its own tooltip's answer.
+ */
+export function worktreeHintForPress() {
+  let opened: boolean | null = false;
+  let waiting: SettlePress | undefined;
+  return {
+    requested: () => {
+      opened = null;
+      return (shown: boolean) => {
+        opened = shown;
+        waiting?.(shown);
+        waiting = undefined;
+      };
+    },
+    settle(answer: SettlePress) {
+      if (opened === null) waiting = answer;
+      else answer(opened);
+    },
+  };
+}
+
 /** Whether anything has told the person about a press since it was made. */
 export interface CountedHostNotice {
   readonly raise: (notice: ComposerHostNoticeState | null) => void;

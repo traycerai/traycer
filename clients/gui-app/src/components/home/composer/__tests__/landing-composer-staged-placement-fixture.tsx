@@ -212,6 +212,7 @@ type AdmissionChange =
   | "cancelThenSendEdited"
   | "cancelThenSendHeld"
   | "otherHostThenSend"
+  | "otherHostWorktree"
   | "edit"
   | "editor"
   | "pin"
@@ -268,6 +269,7 @@ const PRESSED_AGAIN = new Set<AdmissionChange | null>([
   "cancelThenSendEdited",
   "cancelThenSendHeld",
   "otherHostThenSend",
+  "otherHostWorktree",
 ]);
 
 /** The changes after which the second check sends the first press's message. */
@@ -975,6 +977,16 @@ const runStagedSend = async (
     const actionsModule = await load(
       import("@/components/home/hooks/use-landing-composer-actions"),
     );
+    const { useWorktreeIntentStagingStore } = await load(
+      import("@/stores/worktree/worktree-intent-staging-store"),
+    );
+    const worktreePath = "/workspace";
+    const worktreeKey = () => ({
+      surface: "landing" as const,
+      hostId,
+      draftId,
+    });
+    let suspendedAtBegin = false;
     const actualActions = actionsModule.useLandingComposerActions;
     let actionCalls = 0;
     let actionObservation: { desktop: boolean; handCalled: boolean } | null =
@@ -1110,6 +1122,17 @@ const runStagedSend = async (
         return {
           ...actions,
           ...holdAdmission(actions),
+          beginTask: (input) => {
+            if (during === "otherHostWorktree") {
+              expect(input.hostId).toBe(hostId);
+              expect(input.runtime.draftId).toBe(draftId);
+              useWorktreeIntentStagingStore
+                .getState()
+                .setSuspendedWorkspacePaths(worktreeKey(), [worktreePath]);
+              suspendedAtBegin = true;
+            }
+            return actions.beginTask(input);
+          },
           startTaskOnStagedSandbox: (args) => {
             let handCalled = false;
             const result = actions.startTaskOnStagedSandbox({
@@ -1588,6 +1611,14 @@ const runStagedSend = async (
       const clearPin = () => {
         useSurfaceHostSelectionStore.getState().setSelection(SURFACE, null);
       };
+      // Choose another host and a signed-in profile on that computer.
+      const chooseHost = () => {
+        before.setSelection({
+          ...before.values.selection,
+          profileId: harness.WORK_PROFILE,
+        });
+        void useStagedSandboxStore.getState().pick(SURFACE, null, hostId);
+      };
       const apply: Record<AdmissionChange, () => void> = {
         newer: () => {
           expect(ownerReadsForCreate).toBe(1);
@@ -1694,14 +1725,26 @@ const runStagedSend = async (
         cancelThenSendEdited: () => {
           stageStore.cancelStagedSandboxByPerson(SURFACE);
         },
-        // The setup line's "Choose another host". This computer's terminal
-        // login is signed out, so the person picks the other account too.
-        otherHostThenSend: () => {
-          before.setSelection({
-            ...before.values.selection,
-            profileId: harness.WORK_PROFILE,
+        otherHostThenSend: chooseHost,
+        otherHostWorktree: () => {
+          chooseHost();
+          useWorktreeIntentStagingStore.getState().stageIntent(worktreeKey(), {
+            entries: [
+              {
+                kind: "worktree",
+                scripts: null,
+                workspacePath: worktreePath,
+                repoIdentifier: null,
+                isPrimary: true,
+                branch: {
+                  type: "new",
+                  name: "feature",
+                  source: "main",
+                  carryUncommittedChanges: false,
+                },
+              },
+            ],
           });
-          void useStagedSandboxStore.getState().pick(SURFACE, null, hostId);
         },
         settings: () => {
           useLandingDraftStore.getState().setDraftSettings(draftId, {
@@ -1840,6 +1883,14 @@ const runStagedSend = async (
         return;
       }
       // The second Send, with the first press's check still out.
+      if (during === "otherHostWorktree") {
+        clickSend();
+        expect(suspendedAtBegin).toBe(true);
+        expect(await pressResults[1]).toBe(false);
+        releaseOwner.resolve();
+        expect(await pressResults[0]).toBe(false);
+        return;
+      }
       if (during === "cancelThenSendHeld") {
         clickSend();
         expect(await pressResults[1]).toBe(false);
@@ -1927,7 +1978,8 @@ const runStagedSend = async (
           );
           changeDuringAdmission(during);
           // A new destination offers Send again before it can be pressed.
-          if (during === "otherHostThenSend") await wait(earlyStartReady());
+          if (during === "otherHostThenSend" || during === "otherHostWorktree")
+            await wait(earlyStartReady());
           await act(async () => {
             await finishAdmission();
             await observe(submitTerminal.promise);
@@ -2055,6 +2107,30 @@ const runStagedSend = async (
         );
         return true;
       };
+      if (during === "otherHostWorktree") {
+        const answers = screen
+          .getAllByRole("status")
+          .filter(
+            (node) =>
+              node.textContent ===
+              "Checking whether the worktree is available.",
+          );
+        expect(answers).toHaveLength(1);
+        expect(
+          screen.queryByTestId("composer-host-notice")?.textContent,
+        ).toBeUndefined();
+        expect(earlyFailureToast).not.toHaveBeenCalled();
+        expect(actionCalls).toBe(0);
+        expect(
+          requester
+            .requestCompletions()
+            .filter(({ method }) => method === "epic.create"),
+        ).toHaveLength(0);
+        expect(
+          draftRuntimeRegistry.getOrHydrate(draftId)?.store.getState().content,
+        ).toEqual(TYPED);
+        return false;
+      }
       // The newer press answers with its own refusal, and with nothing else.
       if (during === "otherHostThenSend") {
         const notices = screen.getAllByTestId("composer-host-notice");

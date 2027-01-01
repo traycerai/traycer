@@ -23,6 +23,7 @@ import {
 import {
   useCountedHostNotice,
   useTakeOverAnswer,
+  worktreeHintForPress,
   type SettlePress,
 } from "./landing-send-answer";
 import { shallow } from "zustand/vanilla/shallow";
@@ -1227,6 +1228,7 @@ interface CreatingAdmission {
 }
 
 interface ManualSendAuthority extends StagedSendScope {
+  readonly worktreeWait?: () => (shown: boolean) => void;
   readonly stopDeadline?: number | null;
   readonly press: WritePress;
   readonly current: () => boolean;
@@ -3272,6 +3274,7 @@ function ComputerLandingComposer(
           toolbar,
           owner,
           settled,
+          worktreeWait: scope?.worktreeWait,
           said: noteSaid,
         });
         // Nothing was created when a refusal comes back - the draft, its content
@@ -3699,6 +3702,7 @@ function ComputerLandingComposer(
             hostId: resolvedHostId,
             toolbar: liveSubmitToolbar(toolbarStore),
             slashCatalog: pickerStore.getState().knownSlashCommands,
+            worktreeWait: authority.worktreeWait,
             said: noteSaid,
           })
         )
@@ -3756,14 +3760,25 @@ function ComputerLandingComposer(
     (
       authority: ManualSendAuthority,
       call: LandingCallSubmission | undefined,
-    ): SettlePress => {
+    ): { authority: ManualSendAuthority; settle: SettlePress } => {
       const older = creatingAdmission.current;
-      if (older === null || older.outcome === "placing") return () => undefined;
+      const unchanged = { authority, settle: () => undefined };
+      if (older === null || older.outcome === "placing") return unchanged;
       creatingAdmission.current = null;
       stagedSubmitAttempt.current = null;
       answeringRef.current = null;
       // A Call reports its own end.
-      return call === undefined ? answerTakeOver(authority) : () => undefined;
+      if (call !== undefined) return unchanged;
+      const hint = worktreeHintForPress();
+      const next = { ...authority, worktreeWait: hint.requested };
+      const answer = answerTakeOver(next);
+      return {
+        authority: next,
+        settle: (accepted) => {
+          if (accepted) answer(true);
+          else hint.settle(answer);
+        },
+      };
     },
     [answerTakeOver],
   );
@@ -3806,11 +3821,11 @@ function ComputerLandingComposer(
         editorRef.current?.getEditorIncarnation() === editor &&
         findLandingDraft(source.draftId)?.workspace === draftWorkspace &&
         shallow(intent, read(intent.team));
-      const settle = retireOlderCheck(authority, call);
+      const next = retireOlderCheck(authority, call);
       pressRef.current = {
-        ...authority,
+        ...next.authority,
         call,
-        settle,
+        settle: next.settle,
         waitUntil: Date.now() + ACCOUNT_PROBE_WAIT_MS,
         current,
         intent,
@@ -4088,8 +4103,8 @@ function ComputerLandingComposer(
       // A Call starts nothing on a staged sandbox, so it takes over nothing.
       if (call !== undefined && stage !== null && stage.phase !== "handoff")
         return false;
-      const settle = retireOlderCheck(authority, call);
-      const result = routeSend(call, authority, stage);
+      const { authority: next, settle } = retireOlderCheck(authority, call);
+      const result = routeSend(call, next, stage);
       // A refusal known now is said now, in the press's own turn.
       if (typeof result === "boolean") settle(result);
       else
@@ -4210,12 +4225,16 @@ function ComputerLandingComposer(
   // The tooltip mounts with the reason. Ask once after that render, and
   // never replay a refusal when switching back to this computer.
   const showWorktreeWait = useEffectEvent(() => {
-    if (
-      actions.worktreeRefusal?.hostId === resolvedHostId &&
-      actions.worktreeRefusal.draftId === draftId &&
+    const refusal = actions.worktreeRefusal;
+    if (!refusal) return;
+    const hint =
+      refusal.hostId === resolvedHostId &&
+      refusal.draftId === draftId &&
       sendHint === WORKTREE_WAIT_HINT
-    )
-      sendNotice.current?.open();
+        ? sendNotice.current
+        : null;
+    hint?.open();
+    refusal.answered?.(hint !== null);
   });
   useLayoutEffect(() => {
     if (actions.worktreeRefusal) showWorktreeWait();

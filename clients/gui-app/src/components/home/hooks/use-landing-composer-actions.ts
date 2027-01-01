@@ -321,6 +321,8 @@ import type {
 } from "./landing-sandbox-send-handoff";
 
 export interface LandingComposerSubmitArgs {
+  /** The button can answer only after the reason mounts. */
+  readonly worktreeWait?: (() => (shown: boolean) => void) | undefined;
   /** Called where a toast tells the person how this Send ended. */
   readonly said?: (() => void) | undefined;
   /** The caller-owned draft; null creates one before the exact attempt starts. */
@@ -406,6 +408,8 @@ function startablePreparedSubmission(
 
 /** A press of Send, before its admission. */
 export interface LandingTaskBeginArgs {
+  /** The button can answer only after the reason mounts. */
+  readonly worktreeWait?: (() => (shown: boolean) => void) | undefined;
   /** Called where a toast tells the person how this Send ended. */
   readonly said?: (() => void) | undefined;
   readonly stopDeadline?: number | null;
@@ -456,10 +460,11 @@ export interface LandingStagedSandboxTaskArgs {
  */
 export interface LandingComposerActions {
   /** One press refused after the worktree changed since the button rendered. */
-  readonly worktreeRefusal: Pick<
-    LandingWorkspaceContext,
-    "hostId" | "draftId"
-  > | null;
+  readonly worktreeRefusal:
+    | (Pick<LandingWorkspaceContext, "hostId" | "draftId"> & {
+        readonly answered?: ((shown: boolean) => void) | undefined;
+      })
+    | null;
   readonly retryingActionId: string | null;
   readonly retryOpening: (handoff: InitialChatHandoff) => Promise<void>;
   readonly resolveOwnerForCreate: (
@@ -3488,6 +3493,7 @@ export function useLandingComposerActions(
       );
       if (workspaceContext.worktreeIntentSuspended) {
         setWorktreeRefusal({
+          answered: args.worktreeWait?.(),
           hostId: workspaceContext.hostId,
           draftId: workspaceContext.draftId,
         });
@@ -4093,7 +4099,11 @@ export function useLandingComposerActions(
         hostId,
       );
       if (workspace.worktreeIntentSuspended) {
-        setWorktreeRefusal({ hostId, draftId: runtime.draftId });
+        setWorktreeRefusal({
+          hostId,
+          draftId: runtime.draftId,
+          answered: input.worktreeWait?.(),
+        });
         return false;
       }
       const launch: NewChatLaunch = {

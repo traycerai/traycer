@@ -18,3 +18,7 @@ it("shows only Checking while the Send after Cancel may still go through", ({
 it("leaves the answer to a Send pressed after choosing another host", ({
   signal,
 }) => sendWhileCreating("otherHostThenSend", signal));
+
+it("answers only with the worktree hint when the new host suspends the choice at Send", ({
+  signal,
+}) => sendWhileCreating("otherHostWorktree", signal));
