@@ -1306,6 +1306,40 @@ describe("a task read from a list without its workers", () => {
     ).toHaveLength(1);
   });
 
+  it("does not send browser annotations to the last composer while the starter is still out", async () => {
+    const run = open(
+      {
+        ...QUIET,
+        chats: [
+          bot(),
+          lookupRow("other-bot", { chatKind: "bot" }),
+          worker("parent-worker", "bot"),
+          worker("browser-driver", "parent-worker"),
+        ],
+      },
+      "short",
+    );
+    await waitFor(() => expect(run.held()).toEqual(["bot", "other-bot"]));
+    const parent = Promise.withResolvers<void>();
+    const answer = run.computer.answer;
+    run.computer.answer = async (ids) => {
+      if (ids.includes("parent-worker")) await parent.promise;
+      return answer(ids);
+    };
+    act(() => recordFocusedChat(EPIC_ID, "other-bot"));
+    run.showReader(<BrowserRecipient driver="browser-driver" />);
+    try {
+      expect(readings()["read:browser-recipient"]).toBe("null");
+      await waitFor(() => expect(run.readById()).toContain("parent-worker"));
+      expect(readings()["read:browser-recipient"]).toBe("null");
+    } finally {
+      parent.resolve();
+    }
+    await waitFor(() =>
+      expect(readings()["read:browser-recipient"]).toBe(JSON.stringify("bot")),
+    );
+  });
+
   it("reads an archived worker named as a dashboard editor", async () => {
     const run = open(
       {

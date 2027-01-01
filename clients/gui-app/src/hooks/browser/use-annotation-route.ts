@@ -12,7 +12,7 @@ import type {
 } from "@traycer-clients/shared/platform/browser-annotation";
 import type { BrowserViewTileKey } from "@traycer-clients/shared/platform/browser-view";
 import {
-  botBehindChat,
+  recipientAncestor,
   preferredRecipient,
   recipientsInBotOrder,
   taskRecipients,
@@ -20,6 +20,7 @@ import {
   type RecipientsState,
 } from "@/components/task-bots/recipients";
 import { useLastUsedChatId } from "@/components/task-bots/use-send-to-recipients";
+import { useChatLookupVerdict } from "@/hooks/chats/use-chat-lookups";
 import { useNamedChat } from "@/hooks/chats/use-hold-task-chats";
 import { useEpicSessionHostId } from "@/hooks/epic/use-epic-session-host-id";
 import { useTaskBotOrder } from "@/hooks/organization/organization-bot-orders";
@@ -45,7 +46,12 @@ export type AnnotationRoute = Omit<
  * none, and the tile reads its route there too. With no session nobody can
  * receive, so it holds nothing.
  */
-const noTask = create<RecipientsState>()(() => ({
+interface AnnotationTaskState extends RecipientsState {
+  readonly chatRecordListWithoutAgents: boolean;
+}
+
+const noTask = create<AnnotationTaskState>()(() => ({
+  chatRecordListWithoutAgents: false,
   epicId: "",
   chats: EMPTY_CHATS_SLICE,
   chatMigration: EMPTY_CHAT_MIGRATION_SLICE,
@@ -96,7 +102,8 @@ export function useAnnotationRoute(input: {
   );
   const task = useStore(
     useMaybeOpenEpicHandle()?.store ?? noTask,
-    useShallow((state: RecipientsState): RecipientsState => ({
+    useShallow((state): AnnotationTaskState => ({
+      chatRecordListWithoutAgents: state.chatRecordListWithoutAgents === true,
       epicId: state.epicId,
       chats: state.chats,
       chatMigration: state.chatMigration,
@@ -109,17 +116,26 @@ export function useAnnotationRoute(input: {
     input.driverChatId,
   );
   useNamedChat(lastDriverChatId, true);
+  const ancestor = useMemo(
+    () => recipientAncestor(task, lastDriverChatId),
+    [task, lastDriverChatId],
+  );
+  const waitingForDriver = useAnnotationRecipientPending(
+    task.chatRecordListWithoutAgents ? ancestor.missingChatId : null,
+  );
   const route = useMemo((): AnnotationRoute => {
     const recipients = taskRecipients(
       task,
       sessionHostId,
       input.browserHostId,
     ).filter((recipient) => recipient.canReceive);
-    const sendTo = preferredRecipient(recipients, [
-      lastDriverChatId,
-      lastDriverChatId === null ? null : botBehindChat(task, lastDriverChatId),
-      lastUsedChatId,
-    ]);
+    const sendTo = waitingForDriver
+      ? recipients.find(({ chatId }) => chatId === lastDriverChatId)
+      : preferredRecipient(recipients, [
+          lastDriverChatId,
+          ancestor.recipientId,
+          lastUsedChatId,
+        ]);
     return {
       targets: [
         ...recipientsInBotOrder(recipients, order).map((recipient) =>
@@ -147,6 +163,8 @@ export function useAnnotationRoute(input: {
     };
   }, [
     input.browserHostId,
+    ancestor.recipientId,
+    waitingForDriver,
     drafts,
     lastDriverChatId,
     lastUsedChatId,
@@ -158,6 +176,15 @@ export function useAnnotationRoute(input: {
   // chats and this route. The page rebuilds its list, closing it, on every
   // route it is sent, so only a route that says something new may reach it.
   return useStableValue(route, jsonValuesEqual);
+}
+
+/** Leave implicit Send unset while the named driver or its starter is being read. */
+function useAnnotationRecipientPending(chatId: string | null): boolean {
+  const verdict = useChatLookupVerdict(chatId);
+  return (
+    chatId !== null &&
+    (verdict === "unknown" || verdict === "undecided" || verdict === "failed")
+  );
 }
 
 /**

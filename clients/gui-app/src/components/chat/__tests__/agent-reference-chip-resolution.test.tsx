@@ -42,6 +42,8 @@ import {
   signedInViewerId,
   streamedChatRecord,
 } from "@/components/chat/__tests__/agent-reference-chip-support";
+import { resolveAgentReference } from "@/components/chat/agent-reference-resolution";
+import { listedChatRowsOf } from "@/components/chat/use-listed-chat-rows";
 import { readChatOpenExpectation } from "@/lib/chats/chat-open-expectations";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { type OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
@@ -102,11 +104,26 @@ describe("a storage prefix with a short list", () => {
   it.each([false, true])(
     "keeps the ambiguous prefix plain (host connected=%s)",
     async (online) => {
-      const handle = openEpicListing({ chats: [CHAT_A] });
+      const bot = { ...CHAT_A, chatKind: "bot" as const };
+      const worker = {
+        ...CHAT_A,
+        chatKind: "agent" as const,
+        id: omittedWorkerId,
+        title: "Idle worker",
+      };
+      const whole = openEpicListing({ chats: [bot, worker] });
+      statePublicIds(whole, [
+        { chatId: bot.id, publicId: PUBLIC_A },
+        { chatId: worker.id, publicId: "unrelated-worker-public-id" },
+      ]);
+      expect(
+        resolveAgentReference({
+          referenceId: prefix,
+          chats: listedChatRowsOf(whole.store.getState()),
+        }).kind,
+      ).toBe("tie");
+      const handle = openEpicListing({ chats: [bot] });
       handle.store.setState({ chatRecordListWithoutAgents: true });
-      // The idle worker is the second match. Its row is deliberately absent
-      // from the short list and its distinct public id cannot resolve the tie.
-      expect(omittedWorkerId).not.toBe(CHAT_A_ID);
       answerReference("none", {});
       setHostReady(online);
 

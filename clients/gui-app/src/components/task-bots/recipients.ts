@@ -126,20 +126,39 @@ export function botBehindChat(
   state: Pick<OpenEpicState, "chats" | "chatMigration">,
   chatId: string,
 ): string | null {
-  const seen = new Set<string>([chatId]);
+  return recipientAncestor(state, chatId).recipientId;
+}
+
+/** The nearest recipient and the first missing chat in the route to it. */
+export function recipientAncestor(
+  state: Pick<OpenEpicState, "chats" | "chatMigration">,
+  chatId: string | null,
+): {
+  readonly recipientId: string | null;
+  readonly missingChatId: string | null;
+} {
+  const none = { recipientId: null, missingChatId: null };
+  if (chatId === null) return none;
+  const seen = new Set([chatId]);
   let chat = chatRow(state.chats.byId, chatId);
-  while (chat !== null) {
+  if (chat === null) return { ...none, missingChatId: chatId };
+  for (;;) {
     const aboveId = threadParentId(chat) ?? chat.parentId;
-    if (aboveId === null || seen.has(aboveId)) return null;
+    if (aboveId === null || seen.has(aboveId)) return none;
     seen.add(aboveId);
-    chat = chatRow(state.chats.byId, aboveId);
-    if (chat === null) return null;
-    const list = taskPanelChatList(state, aboveId);
-    if (list === "bots" || (list === "threads" && threadWritten(chat))) {
-      return aboveId;
+    const above = chatRow(state.chats.byId, aboveId);
+    if (above === null) {
+      const artifactParent =
+        chat.parentKind === "artifact" ||
+        chat.parentKind === "deleted-artifact";
+      return artifactParent ? none : { ...none, missingChatId: aboveId };
     }
+    const list = taskPanelChatList(state, aboveId);
+    if (list === "bots" || (list === "threads" && threadWritten(above))) {
+      return { ...none, recipientId: aboveId };
+    }
+    chat = above;
   }
-  return null;
 }
 
 /**
