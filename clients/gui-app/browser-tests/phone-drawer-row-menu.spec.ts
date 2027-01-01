@@ -248,30 +248,29 @@ async function expectDialogButtonReachable(
 ): Promise<void> {
   await expect(dialog).toBeVisible();
   await expect(button).toBeVisible();
+  await expect(button).toBeEnabled();
   const state = await button.evaluate((element) => {
     const bounds = element.getBoundingClientRect();
     const target = document.elementFromPoint(
       bounds.left + bounds.width / 2,
       bounds.top + bounds.height / 2,
     );
-    const dialogElement = element.closest<HTMLElement>(
-      '[role="dialog"], [role="alertdialog"]',
-    );
+    const dialogBounds = element
+      .closest('[role="dialog"], [role="alertdialog"]')
+      ?.getBoundingClientRect();
     return {
       hasInertAncestor: element.closest("[inert]") !== null,
-      endsInsideDialog:
-        dialogElement !== null &&
-        bounds.right <= dialogElement.getBoundingClientRect().right,
-      hitInsideDialog:
-        dialogElement !== null &&
-        target !== null &&
-        dialogElement.contains(target),
+      insideDialog:
+        dialogBounds !== undefined &&
+        bounds.left >= dialogBounds.left &&
+        bounds.right <= dialogBounds.right,
+      hit: target !== null && element.contains(target),
     };
   });
   expect(state).toEqual({
     hasInertAncestor: false,
-    endsInsideDialog: true,
-    hitInsideDialog: true,
+    insideDialog: true,
+    hit: true,
   });
 }
 
@@ -783,6 +782,14 @@ test.describe("phone drawer task row menu", () => {
         const reviewConfirm = reviewDialog.getByRole("button", {
           name: "Confirm and remove 1 worktree",
         });
+        await expectDialogButtonReachable(reviewDialog, reviewConfirm);
+
+        // The narrowest phone with the largest interface text.
+        await page.setViewportSize({ width: 320, height: 568 });
+        await page.evaluate(() => {
+          document.documentElement.style.fontSize = "20px";
+        });
+        await nextFrames(page, 2);
         await expectDialogButtonReachable(reviewDialog, reviewConfirm);
       });
     }

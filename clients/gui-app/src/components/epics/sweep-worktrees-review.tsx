@@ -196,7 +196,7 @@ export function SweepWorktreesReview(props: {
         >
           Back
         </Button>
-        <div className="ml-auto flex flex-wrap justify-end gap-2">
+        <div className="ml-auto flex min-w-0 flex-wrap justify-end gap-2">
           <Button
             type="button"
             variant="ghost"
@@ -210,6 +210,7 @@ export function SweepWorktreesReview(props: {
             type="button"
             variant="destructive"
             size="sm"
+            className="max-sm:h-auto max-sm:min-h-7 max-sm:max-w-full max-sm:whitespace-normal"
             onClick={props.onConfirm}
             data-testid="sweep-worktrees-confirm"
           >
