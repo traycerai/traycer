@@ -1,5 +1,10 @@
+import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
 import { ACCOUNTS_LOADING_HINT } from "@/hooks/providers/use-signed-out-terminal-default-account";
-import { namedTraycerAccount } from "@/lib/traycer-accounts/traycer-accounts";
+import {
+  namedTraycerAccount,
+  settingsOnShownAccount,
+  type TraycerAccounts,
+} from "@/lib/traycer-accounts/traycer-accounts";
 import type { ComposerToolbarState } from "@/stores/composer/composer-toolbar-store";
 
 export const CHOOSE_ANOTHER_ACCOUNT_HINT =
@@ -29,17 +34,33 @@ export function traycerAccountHint(
   const accounts = catalog.traycerAccounts;
   if (selection.harnessId !== "traycer" || accounts === undefined) return null;
   const { profileId } = selection;
-  switch (accounts.kind) {
-    case "older":
-      return profileId === null ? null : OLDER_COMPUTER_ACCOUNT_HINT;
-    case "pending":
-      return namedTraycerAccount(state.values.selection) === null ||
-        (catalog.defaultsSignedOutAccount === true && !state.accountChosen)
-        ? ACCOUNTS_LOADING_HINT
-        : null;
-    case "listed":
-      return accounts.rows.some((row) => row.profileId === profileId)
-        ? null
-        : CHOOSE_ANOTHER_ACCOUNT_HINT;
-  }
+  if (accounts.kind !== "pending") return unusableHint(profileId, accounts);
+  return namedTraycerAccount(state.values.selection) === null ||
+    (catalog.defaultsSignedOutAccount === true && !state.accountChosen)
+    ? ACCOUNTS_LOADING_HINT
+    : null;
+}
+
+/** {@link traycerAccountHint} for a message sent past the message box. */
+export function messageAccountHint(
+  settings: ChatRunSettings,
+  accounts: TraycerAccounts,
+): string | null {
+  if (settings.harnessId !== "traycer") return null;
+  const shown = settingsOnShownAccount(settings, accounts);
+  if (shown === null) return ACCOUNTS_LOADING_HINT;
+  return accounts.kind === "pending"
+    ? null
+    : unusableHint(shown.profileId, accounts);
+}
+
+function unusableHint(
+  profileId: string | null,
+  accounts: Exclude<TraycerAccounts, { readonly kind: "pending" }>,
+): string | null {
+  if (accounts.kind === "older")
+    return profileId === null ? null : OLDER_COMPUTER_ACCOUNT_HINT;
+  return accounts.rows.some((row) => row.profileId === profileId)
+    ? null
+    : CHOOSE_ANOTHER_ACCOUNT_HINT;
 }

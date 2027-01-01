@@ -413,6 +413,7 @@ import {
   threadForkWorktreeIntent,
   visibleWorktreeIntent,
 } from "@/lib/worktree/fork-workspace-seed";
+import { useShownPayer } from "@/hooks/traycer-accounts/use-shown-payer";
 import { readMessageAccount } from "@/lib/traycer-accounts/traycer-accounts";
 import {
   useChatById,
@@ -7875,14 +7876,31 @@ function useChatTileSessionViewModel(
       state.autoPermissionModeProtocolSupported,
     ],
   );
+  const payer = useShownPayer({
+    hostId: activeHostId,
+    client: tabHostClient,
+    resting: props.restingSandbox?.configuration,
+    active:
+      ownSends &&
+      shownOnce &&
+      (currentComposerSettings.harnessId === "traycer" ||
+        chatSettingsSeed?.harnessId === "traycer"),
+  });
   const nextStepSettings = useMemo(
-    () => clampForTileSend(currentComposerSettings),
-    [clampForTileSend, currentComposerSettings],
+    () =>
+      clampForTileSend(
+        payer.onShownAccount(currentComposerSettings) ??
+          currentComposerSettings,
+      ),
+    [clampForTileSend, currentComposerSettings, payer],
   );
   // "Send now" on a waiting message is no new message of the person's.
   const sendNowSettings = useMemo(
-    () => clampForTileSend(keptPicks.withoutPress),
-    [clampForTileSend, keptPicks.withoutPress],
+    () =>
+      clampForTileSend(
+        payer.onShownAccount(keptPicks.withoutPress) ?? keptPicks.withoutPress,
+      ),
+    [clampForTileSend, keptPicks.withoutPress, payer],
   );
   const editSettings = nextStepSettings;
   const sandboxSend = useSandboxSendRefusal({
@@ -7900,6 +7918,7 @@ function useChatTileSessionViewModel(
     sandboxSend,
     agentInstall,
     accountChangeRefusal,
+    accountRefusal: payer.accountRefusal(nextStepSettings),
   });
   const { refusal: sendWaitsRefusal } = sendWait;
   const { refusal: sendNowInstallRefusal, drawn: sendNowInstall } =
@@ -7910,12 +7929,19 @@ function useChatTileSessionViewModel(
     sendNow: sendNowInstall,
     onMoved: drawInstallsAgain,
   };
+  const sendNowAccountRefusal = payer.accountRefusal(sendNowSettings);
   const sendNowRefusal = useCallback(
     () =>
       sandboxSendRefusalNow() ??
       accountChangeRefusal() ??
+      sendNowAccountRefusal ??
       sendNowInstallRefusal(),
-    [accountChangeRefusal, sandboxSendRefusalNow, sendNowInstallRefusal],
+    [
+      accountChangeRefusal,
+      sandboxSendRefusalNow,
+      sendNowAccountRefusal,
+      sendNowInstallRefusal,
+    ],
   );
   const { harnessId: commandsHarnessId, profileId: commandsProfileId } =
     currentComposerSettings;
@@ -8541,7 +8567,7 @@ function useChatTileSessionViewModel(
     (
       message: UnsentMessage,
       content: SendableContent,
-      dispatch: (content: SendableContent) => boolean,
+      dispatch: () => boolean,
     ): boolean | Promise<boolean> =>
       submitThroughRebindGate({
         submit: {
@@ -8559,7 +8585,7 @@ function useChatTileSessionViewModel(
           !personWriteBlockedNow() &&
           evictedSendAccessDisposition(handle.store.getState()) === "allow" &&
           !reconnectChatClosed(handle.store.getState()) &&
-          dispatch(content),
+          dispatch(),
         refusal: NO_LIVE_SEND_REFUSAL,
         folders: {
           kind: "unsent",
@@ -8627,6 +8653,7 @@ function useChatTileSessionViewModel(
     draftTarget: restoreDraftTarget,
     isQueueEditOpen,
     accountChangeRefusal,
+    payer,
     supplyFiles: supplyUnsentFiles,
     send: sendUnsent,
   });
@@ -9415,6 +9442,7 @@ function useChatTileSessionViewModel(
     viewerUserId: profile === null ? null : profile.userId,
     hostId: handle.servingHostId ?? chatHostId,
     settings: chatSettingsSeed,
+    payer,
     canSend: canAct && canSendOnceReady,
     sendWaitsRefusal,
     chatActions,
@@ -10864,10 +10892,10 @@ const AGENT_MODEL_LOADING =
   "The agent's model is loading — try again in a moment.";
 
 /**
- * Whether a message of the tile's own has to wait: for the chat's sandbox, its
- * change of account, the model of a kept agent or the agent's install. `reason` is what a button says
- * meanwhile, `null` where there is nothing to say; `refusal` answers it as of
- * the call.
+ * Whether a message of the tile's own has to wait: for the chat's sandbox, the
+ * account that pays, the model of a kept agent or the agent's install. `reason`
+ * is what a button says meanwhile, `null` where there is nothing to say;
+ * `refusal` answers it as of the call.
  */
 function useTileSendWait(input: {
   readonly keptPicks: {
@@ -10880,12 +10908,15 @@ function useTileSendWait(input: {
   };
   readonly agentInstall: ChatAgentInstall;
   readonly accountChangeRefusal: ChatSettingsWrites["accountChangeRefusal"];
+  /** Why the account the message goes out on cannot pay for it yet. */
+  readonly accountRefusal: string | null;
 }): {
   readonly waits: boolean;
   readonly reason: string | null;
   readonly refusal: () => string | null;
 } {
   const { sandboxSend, agentInstall, accountChangeRefusal } = input;
+  const { accountRefusal } = input;
   const { chat, agentModelUnresolved } = input.keptPicks;
   const { refusalNow: sandboxRefusal } = sandboxSend;
   const { refusal: installRefusal } = agentInstall;
@@ -10893,13 +10924,21 @@ function useTileSendWait(input: {
     () =>
       sandboxRefusal() ??
       accountChangeRefusal() ??
+      accountRefusal ??
       (readKeptPicks(chat)?.agent?.model === ""
         ? AGENT_MODEL_LOADING
         : installRefusal()),
-    [accountChangeRefusal, chat, installRefusal, sandboxRefusal],
+    [
+      accountChangeRefusal,
+      accountRefusal,
+      chat,
+      installRefusal,
+      sandboxRefusal,
+    ],
   );
   const reason =
     sandboxSend.refusal ??
+    accountRefusal ??
     (agentModelUnresolved ? AGENT_MODEL_LOADING : agentInstall.reason);
   return {
     waits: reason !== null || agentInstall.installing,

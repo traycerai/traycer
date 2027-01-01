@@ -393,6 +393,7 @@ import type {
 import { useWorktreeIntentMemoryStore } from "@/stores/worktree/worktree-intent-memory-store";
 import { accountContextsEqual } from "@/stores/auth/account-context-store";
 import {
+  leavesPayerOpen,
   readMessageAccount,
   settingsOnChatAccount,
   TRAYCER_ACCOUNT_MISMATCH_CODE,
@@ -3116,8 +3117,12 @@ export interface ChatSessionState extends ChatEventFacts {
     action:
       | {
           readonly kind: "retry";
+          /** `settings`: what it goes out on, the account that pays named. */
           readonly prepare: (
-            dispatch: (content: SendableContent) => boolean,
+            dispatch: (
+              content: SendableContent,
+              settings: ChatRunSettings,
+            ) => boolean,
             message: UnsentMessage,
           ) => boolean | Promise<boolean>;
         }
@@ -8678,6 +8683,7 @@ function buildChatSessionStore(
     const sendUnsent = (
       messageId: string,
       content: SendableContent,
+      settings: ChatRunSettings,
       resent: boolean,
     ): boolean => {
       const live = get();
@@ -8701,10 +8707,6 @@ function buildChatSessionStore(
       }
       const message = readUnsentMessage(messageId);
       if (message === null) return false;
-      const settings = settingsOnChatAccount(
-        message.settings,
-        live.chat?.settings ?? null,
-      );
       const sent = dispatchMessage({
         originalSentAt: message.sentAt,
         clientActionId: message.unconfirmedActionId ?? uuidv4(),
@@ -8726,7 +8728,7 @@ function buildChatSessionStore(
               },
             }),
         accountContext:
-          settings === message.settings
+          settings.profileId === message.settings.profileId
             ? message.accountContext
             : readMessageAccount(settings, options.hostId),
         sentFromHostId: message.sentFromHostId,
@@ -8815,7 +8817,8 @@ function buildChatSessionStore(
         if (action.kind === "retry") {
           if (saved?.editing) return false;
           return action.prepare(
-            (content) => current() && sendUnsent(messageId, content, true),
+            (content, settings) =>
+              current() && sendUnsent(messageId, content, settings, true),
             offer,
           );
         }
@@ -8880,7 +8883,10 @@ function buildChatSessionStore(
      * What was said while the chat was away, by message id: until the
      * connection it now has delivers its snapshot, or a held one goes on.
      */
-    const spokenWhileAway = new Map<string, SendableContent>();
+    const spokenWhileAway = new Map<
+      string,
+      Pick<SendChatSessionMessageInput, "content" | "settings">
+    >();
     const keepSpokenMessage = (input: SendChatSessionMessageInput): void => {
       const messageId = uuidv4();
       keepUnsent({
@@ -8900,12 +8906,16 @@ function buildChatSessionStore(
       });
       const { transcriptBaselineEpoch, connectionEpoch } = get();
       if (!canSendAction(get) || transcriptBaselineEpoch !== connectionEpoch) {
-        spokenWhileAway.set(messageId, input.content);
+        spokenWhileAway.set(messageId, input);
       }
     };
     const sendSpokenWhileAway = (): void => {
-      for (const [messageId, content] of spokenWhileAway) {
-        sendUnsent(messageId, content, false);
+      const chat = get().chat?.settings ?? null;
+      for (const [messageId, said] of spokenWhileAway) {
+        const settings = settingsOnChatAccount(said.settings, chat);
+        // Said before who pays was known: it stays for the person to retry.
+        if (!leavesPayerOpen(settings, options.hostId))
+          sendUnsent(messageId, said.content, settings, false);
       }
       spokenWhileAway.clear();
     };

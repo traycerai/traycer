@@ -246,6 +246,18 @@ function readNamesTraycerAccounts(hostId: string | null): boolean | null {
   );
 }
 
+/** Whether a message on `settings` leaves who pays to a computer that is told. */
+export function leavesPayerOpen(
+  settings: ChatRunSettings,
+  hostId: string | null,
+): boolean {
+  return (
+    settings.harnessId === "traycer" &&
+    settings.profileId === null &&
+    readNamesTraycerAccounts(hostId) !== false
+  );
+}
+
 /** {@link defaultTraycerAccount} at a press. */
 export function readDefaultTraycerAccount(): AccountContext {
   const { status, shareableTeams } = useAuthStore.getState();

@@ -1,5 +1,7 @@
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { shownPayer } from "@/lib/traycer-accounts/shown-payer";
+import { PENDING_TRAYCER_ACCOUNTS } from "@/lib/traycer-accounts/traycer-accounts";
 import { renderHook } from "@testing-library/react";
 import { expect, onTestFinished } from "vitest";
 import { useStore } from "zustand";
@@ -71,11 +73,10 @@ export async function controls(
       draftTarget: plainRestoreTarget(address.epicId, address.chatId),
       isQueueEditOpen: () => false,
       accountChangeRefusal: () => null,
+      payer: shownPayer(PENDING_TRAYCER_ACCOUNTS),
       supplyFiles: () => Promise.resolve({ kind: "supplied", files: NO_FILES }),
-      send: (_message, content, dispatch) =>
-        consent
-          ? consent.then((allowed) => allowed && dispatch(content))
-          : dispatch(content),
+      send: (_message, _content, dispatch) =>
+        consent ? consent.then((allowed) => allowed && dispatch()) : dispatch(),
     })?.get(id);
   });
   return {

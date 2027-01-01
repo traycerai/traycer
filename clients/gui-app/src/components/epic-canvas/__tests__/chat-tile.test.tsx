@@ -1,4 +1,8 @@
 import {
+  keepUnsentMessage,
+  useUnsentMessageStore,
+} from "@/stores/chats/unsent-message-store";
+import {
   CHAT_ADDRESS,
   CHAT_ARTIFACT,
   CHAT_TILE_TAB_ID,
@@ -12,6 +16,7 @@ import {
   NEXT_CONVERSATION_TAB_ID,
   PENDING_DRAFT_CONTENT,
   PERSONAL_SANDBOX_ENVIRONMENT,
+  queuedBeforeFirstTurn,
   QUEUED_CONTENT,
   QUEUED_SETTINGS,
   READ_ON_ITS_HOST,
@@ -87,6 +92,10 @@ import {
   poolSkeletonChunk,
   poolWindowedSnapshot,
   prepareShortChat,
+  openHydratedChat,
+  harnessCatalogRow,
+  harnessCatalogTestState,
+  modelCatalogRow,
   publishChatStarter,
   publishCollaboratorQueryError,
   publishPoolDirectoryChange,
@@ -152,6 +161,7 @@ import * as backgroundTranscriptModule from "@/hooks/chats/use-background-transc
 import * as chatCloneModule from "@/components/epic-canvas/renderers/use-chat-clone-on-host-switch";
 import * as chatMessagesModule from "@/components/chat/chat-messages";
 import { toast } from "sonner";
+import userEvent from "@testing-library/user-event";
 import { createReferenceHostClient } from "@/components/chat/__tests__/agent-reference-chip-support";
 import { AgentFocusRequestEffects } from "@/components/epic-canvas/hooks/use-agent-focus-request";
 import { useEpicRouteSynchronization } from "@/components/epic-canvas/hooks/use-epic-route-synchronization";
@@ -363,7 +373,15 @@ import { getFocusedComposerControls } from "@/lib/commands/composer-controls-reg
 import { registerInitialChatHandoff } from "@/stores/epics/initial-chat-handoff-store";
 import { CHAT_SUBSCRIBE_PERSON_REACTION_HOST_MINOR } from "@traycer/protocol/host/agent/gui/chat-frame-compat";
 import { botSend, opening } from "./chat-tile-courier-reactions-fixtures";
-import { recordNegotiatedHostMethods } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
+import {
+  installPayers,
+  atlas,
+  birch,
+} from "@/lib/traycer-accounts/__tests__/paying-accounts";
+import {
+  recordNegotiatedHostManifest,
+  recordNegotiatedHostMethods,
+} from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import {
   recordNegotiatedStreamMethodVersions,
   resetNegotiatedStreamVersions,
@@ -427,6 +445,257 @@ import { drawQueueAsRows } from "./queue-rows-test-support";
 describe("<ChatTile />", () => {
   installChatTileSuiteHooks();
   beforeEach(drawQueueAsRows);
+
+  describe("the account shown for sends outside the message box", () => {
+    it.each(["loading", "missing"] as const)(
+      "checks the shown payer before Send now when accounts are %s",
+      async (account) => {
+        const { askBeforeEndingTurn } = useSettingsStore.getState();
+        onTestFinished(() => {
+          useSettingsStore.setState({ askBeforeEndingTurn });
+        });
+        useSettingsStore.setState({ askBeforeEndingTurn: false });
+        const settings = traycerSettings(account);
+        const waiting = {
+          ...queuedBeforeFirstTurn,
+          settings,
+          accountContext: birch,
+        };
+        await openHydratedChat({
+          settings,
+          queueItems: [waiting],
+          messages: [hostUserMessage()],
+        });
+        await waitForChatTileLoaded();
+        act(() =>
+          chatHarness.callbacks().onTurnStateChanged({
+            kind: "turnStateChanged",
+            hasBinaryPayload: false,
+            epicId: EPIC_ID,
+            chatId: CHAT_ARTIFACT.id,
+            runStatus: "running",
+            activeTurn: { ...runningActiveTurn(), ...settings },
+          }),
+        );
+        const edits = () =>
+          chatHarness.sent.filter(
+            (frame) =>
+              frame.kind === "queueSteerNow" ||
+              frame.kind === "queueSettingsUpdate",
+          );
+        const press = () =>
+          fireEvent.click(getButtonByAriaLabel("Steer queued message now"));
+        const before = toastTexts().length;
+        press();
+        expect(edits()).toEqual([]);
+        expect(toastTexts().slice(before)).toEqual([
+          account === "loading"
+            ? "Loading accounts"
+            : "Choose another account to continue.",
+        ]);
+        if (account === "missing") return;
+        act(() => composerProvidersTestState.publish([]));
+        fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
+        const payer = await screen.findByRole("button", {
+          name: "Paid by: Atlas",
+        });
+        fireEvent.keyDown(payer, { key: "Escape" });
+        press();
+        expect(edits()).toMatchObject([
+          {
+            kind: "queueSteerNow",
+            queueItemId: waiting.queueItemId,
+            newSettings: { profileId: "traycer:team:team-a" },
+          },
+        ]);
+      },
+    );
+
+    it.each(["Next step", "Implement", "Send edit"])(
+      "%s waits for the account and sends its name and stamp",
+      async (action) => {
+        const press = await openAction(action, "loading");
+        await refused(press, "Loading accounts");
+        act(() => composerProvidersTestState.publish([]));
+        await press();
+        expect(messages()).toMatchObject([
+          {
+            kind: action === "Send edit" ? "editUserMessage" : "send",
+            settings: {
+              harnessId: "traycer",
+              profileId: "traycer:team:team-a",
+            },
+            accountContext: atlas,
+          },
+        ]);
+      },
+    );
+    it.each(["Next step", "Implement", "Send edit"])(
+      "%s refuses an unavailable payer",
+      async (action) => {
+        const press = await openAction(action, "missing");
+        await refused(press, "Choose another account to continue.");
+      },
+    );
+    it.each(["Next step", "Implement", "Send edit"])(
+      "%s uses the Settings stamp alone on 10.25",
+      async (action) => {
+        const press = await openAction(action, "older");
+        await press();
+        expect(messages()).toMatchObject([
+          {
+            kind: action === "Send edit" ? "editUserMessage" : "send",
+            settings: { harnessId: "traycer", profileId: null },
+            accountContext: birch,
+          },
+        ]);
+      },
+    );
+
+    function messages() {
+      return chatHarness.sent.filter(
+        (f) => f.kind === "send" || f.kind === "editUserMessage",
+      );
+    }
+    async function refused(press: () => Promise<void>, reason: string) {
+      const before = toastTexts().length;
+      await press();
+      expect(messages()).toEqual([]);
+      expect(toastTexts().slice(before)).toEqual([reason]);
+    }
+
+    it("holds Send again while an account pick is on its way to the computer", async () => {
+      const settings = {
+        ...traycerSettings("ready"),
+        profileId: "traycer:team:team-a",
+      };
+      onTestFinished(() => {
+        useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
+      });
+      const requested = Promise.withResolvers<void>();
+      const answer = Promise.withResolvers<{ updated: boolean }>();
+      workspaceRpcTestState.answerProfileWrite = () => {
+        requested.resolve();
+        return answer.promise;
+      };
+      onTestFinished(() => {
+        workspaceRpcTestState.answerProfileWrite = null;
+      });
+      keepUnsentMessage({
+        messageId: "unsent",
+        userId: "owner-1",
+        hostId: HOST_ID,
+        epicId: EPIC_ID,
+        chatId: CHAT_ARTIFACT.id,
+        content: QUEUED_CONTENT,
+        restoreContent: QUEUED_CONTENT,
+        browserAnnotations: [],
+        sender: { type: "user", userId: "owner-1" },
+        settings,
+        accountContext: atlas,
+        sentFromHostId: null,
+        deliveryPolicy: "auto",
+        worktreeIntent: null,
+        sentAt: 1,
+        reason: null,
+      });
+      await openHydratedChat({
+        settings,
+        queueItems: [],
+        messages: [hostUserMessage()],
+      });
+      await waitForChatTileLoaded();
+      fireEvent.click(screen.getByRole("button", { name: /^traycer-live/ }));
+      fireEvent.keyDown(
+        await screen.findByRole("button", { name: "Paid by: Atlas" }),
+        { key: "Enter" },
+      );
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Birch" }));
+      await requested.promise;
+      try {
+        const before = toastTexts().length;
+        fireEvent.click(screen.getByRole("button", { name: "Send again" }));
+        expect(toastTexts().slice(before)).toEqual([
+          "The account is changing. Try again in a moment.",
+        ]);
+        expect(messages()).toEqual([]);
+      } finally {
+        await act(async () => {
+          answer.resolve({ updated: true });
+          await answer.promise;
+        });
+      }
+      expect(__chainCountForTests()).toBe(0);
+    });
+
+    function traycerSettings(
+      account: "loading" | "missing" | "older" | "ready",
+    ) {
+      prepareShortChat();
+      setCourierDetailedView(CHAT_ARTIFACT.id, true);
+      installPayers(HOST_ID, birch);
+      useComposerHarnessMemoryStore
+        .getState()
+        .recordExplicitProfilePick("traycer", "traycer:team:team-a");
+      if (account === "older")
+        recordNegotiatedHostManifest(HOST_ID, {
+          "providers.list": { major: 10, minor: 25 },
+        });
+      else
+        composerProvidersTestState.traycerProfileScope = "personal-and-seats";
+      if (account === "loading" || account === "older")
+        composerProvidersTestState.providers = null;
+      harnessCatalogTestState.harnesses = [
+        ...harnessCatalogTestState.harnesses,
+        {
+          ...harnessCatalogRow({
+            id: "traycer",
+            supportedPermissionModes: ["supervised"],
+          }),
+          models: [modelCatalogRow("traycer", "traycer-live")],
+        },
+      ];
+      const settings: ChatRunSettings = {
+        ...SESSION_SETTINGS,
+        harnessId: "traycer",
+        model: "traycer-live",
+        permissionMode: "supervised",
+        profileId: account === "missing" ? "traycer:team:missing" : null,
+      };
+      return settings;
+    }
+    async function openAction(
+      action: string,
+      account: "loading" | "missing" | "older",
+    ) {
+      const settings = traycerSettings(account);
+      const messages = [hostUserMessage()];
+      if (action !== "Send edit")
+        messages.push(
+          action === "Implement"
+            ? planAssistantMessage()
+            : nextStepsAssistantMessage(),
+        );
+      await openHydratedChat({ settings, queueItems: [], messages });
+      await waitForChatTileLoaded();
+      if (action === "Send edit") {
+        fireEvent.click(getButtonByAriaLabel("Edit message"));
+        pasteInlineEditText(" updated");
+      }
+      function button() {
+        if (action === "Send edit") return getButtonByAriaLabel(action);
+        if (action === "Implement")
+          return screen.getByRole("button", { name: action });
+        return getButtonContainingText("/implementation-validation all");
+      }
+      const user = userEvent.setup({
+        advanceTimers: (delay) => {
+          vi.advanceTimersByTime(delay);
+        },
+      });
+      return () => user.click(button());
+    }
+  });
 
   let pendingTabShellMounts = 0;
 
