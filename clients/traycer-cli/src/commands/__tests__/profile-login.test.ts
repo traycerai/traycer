@@ -5043,7 +5043,7 @@ describe("profile login devin (ambient)", () => {
     expect(result.human).toBe("The sign-in did not complete.");
   });
 
-  it("prints Devin's reason when its browser wait expires", async () => {
+  it("reports the timeout without changing the structured refusal", async () => {
     scenario.awaitLogin = () =>
       Promise.resolve(
         awaitResult({
@@ -5055,9 +5055,12 @@ describe("profile login devin (ambient)", () => {
     const result = await runDevinLogin(makeIo(false));
 
     expect(result.exitCode).toBe(1);
-    expect(result.human).toBe(
-      "devin (Devin) refused the sign-in: Authentication timed out",
-    );
+    expect(result.human).toBe("The sign-in timed out.");
+    expect(result.data).toEqual({
+      providerId: "devin",
+      status: "refused",
+      refusal: { reason: "Authentication timed out", actionUrl: null },
+    });
   });
 
   it.each([null, "https://signin.example.test/approve"])(

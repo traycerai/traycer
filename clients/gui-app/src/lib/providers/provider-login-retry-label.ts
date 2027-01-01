@@ -1,3 +1,4 @@
+import { providerLoginTimedOut } from "@traycer-clients/shared/providers/provider-login-timeout";
 import type { ProviderLoginRefusal } from "@traycer/protocol/host/provider-schemas";
 
 /**
@@ -9,5 +10,6 @@ export function providerLoginRetryLabel(
   refusal: ProviderLoginRefusal | null,
   otherwise: string,
 ): string {
-  return refusal === null ? otherwise : "Try another account";
+  if (refusal === null) return otherwise;
+  return providerLoginTimedOut(refusal) ? "Sign in" : "Try another account";
 }

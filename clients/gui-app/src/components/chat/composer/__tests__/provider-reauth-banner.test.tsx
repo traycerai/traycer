@@ -4206,15 +4206,24 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     }
   });
 
-  it("shows Devin's timeout and the usual retry for a provider error", async () => {
+  it("offers a fresh sign-in after a timeout without blaming the account", async () => {
     renderDevinBanner();
     await refuseWith({ reason: "Authentication timed out", actionUrl: null });
 
-    expect(screen.getByText("Devin turned down this sign-in.")).toBeDefined();
-    expect(screen.getByText("Authentication timed out")).toBeDefined();
-    expect(
-      screen.getByRole("button", { name: "Try another account" }),
-    ).toBeDefined();
+    expect(screen.getByText("The sign-in timed out.")).toBeDefined();
+    expect(screen.queryByText(/turned down this sign-in/)).toBeNull();
+    expect(screen.queryByText("Authentication timed out")).toBeNull();
+    await clickAuthenticate();
+    expect(mocks.startLoginMutate).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a provider's own failure even when it mentions a timeout", async () => {
+    renderAntigravityBanner();
+    const reason = "The connection timed out while checking your account.";
+    await refuseWith({ reason, actionUrl: null });
+
+    expect(screen.getByText(reason)).toBeDefined();
+    expect(screen.queryByText("The sign-in timed out.")).toBeNull();
   });
 
   it("says which provider refused, gives its reason, and offers Verify account and 'Try another account'", async () => {

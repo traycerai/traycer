@@ -119,18 +119,15 @@ describe("a sign-in on a computer, while its dialog waits", () => {
     });
   });
 
-  it("shows Devin's reason and a retry when its browser wait expires", async () => {
+  it("offers Sign in again when the browser wait expires", async () => {
     const { dialog, refuse } = await openSignInDialog("devin");
 
     refuse("Authentication timed out");
 
     const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toBe("The sign-in timed out.");
     expect(
-      within(alert).getByText("Devin turned down this sign-in."),
-    ).toBeDefined();
-    expect(within(alert).getByText("Authentication timed out")).toBeDefined();
-    expect(
-      within(dialog).getByRole("button", { name: "Try again" }),
+      within(dialog).getByRole("button", { name: "Sign in" }),
     ).toBeDefined();
   });
 

@@ -56,7 +56,7 @@ it.each(["starting", "waiting"])(
         return timeout.promise.then(() => undefined);
       });
       list("unchecked");
-      expect(screen.getByText("Authentication timed out")).toBeDefined();
+      expect(screen.getByText("The sign-in timed out.")).toBeDefined();
       const offer = phase === "starting" ? "fallback-return" : "rate-limit";
       if (offer === "fallback-return") list("switch-back");
       else {
@@ -66,7 +66,7 @@ it.each(["starting", "waiting"])(
       expect(screen.getByText(offer)).toBeDefined();
       advisory.mockReturnValue(null);
       list("unchecked");
-      expect(screen.queryByText("Authentication timed out")).toBeNull();
+      expect(screen.queryByText("The sign-in timed out.")).toBeNull();
       expect(start).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
