@@ -6088,16 +6088,6 @@ export class HostController {
           );
           let staged = await readDesktopHostStagedRecord(this.layout, null);
           const installedBelowFloor = await this.hasPublishedBelowFloorHost();
-          // Finishing a background mutation can start another eligibility
-          // check during the reads above. Its temporary null is not a verdict.
-          // Join it before entering the mutation lane, where it could block.
-          while (
-            trigger === "manual" &&
-            this.eligibleStage === null &&
-            this.stageLatestInFlight !== null
-          ) {
-            await this.stageLatest();
-          }
           // `host download --automatic` refuses incomparable `local-*` installs
           // (`host install --from`) so background updates never clobber a local
           // build. When the user explicitly clicks "Update now" on a below-floor
