@@ -35,6 +35,7 @@ import {
   projectedHtmlArtifactSelection,
   useEpicHtmlArtifactVersion,
   type HtmlArtifactVersionState,
+  type LiveHtmlBundle,
 } from "@/hooks/epic/use-epic-html-artifact-version";
 import {
   useEpicFileArtifactVersion,
@@ -441,12 +442,23 @@ function useCapturedVersion(
   );
 }
 
+/** An html artifact as the task's index has it. */
+interface IndexedPage {
+  readonly content: IndexArtifactContent | null;
+  readonly served: ServedHead | null;
+  /** Whether the pin's live answer is what `served` shows. */
+  readonly answered: boolean;
+  readonly live: LiveHtmlBundle | null;
+  /** Told whether the tile draws Latest; see `useLatestThroughGap`. */
+  readonly settle: (latest: boolean) => void;
+}
+
 /**
  * An html artifact on a task read through the index lane: its head, mount
  * folder and entry page from one content pin answer, read through the task
  * session's requester.
  */
-function useIndexedPage(node: EpicArtifactRef) {
+function useIndexedPage(node: EpicArtifactRef): IndexedPage {
   const content = useDisplayedIndexArtifactContent(node.id);
   const head = shownHeadOf(content);
   const served = useServedHead(content, head);
@@ -474,6 +486,72 @@ function useIndexedPage(node: EpicArtifactRef) {
   return { content, served, answered, live, settle: gap.settle };
 }
 
+/** An html artifact's current version, by the way of reading that is drawn. */
+interface HtmlHead {
+  readonly recorded: RecordedArtifact | null;
+  readonly index: IndexedPage;
+  readonly byIndex: boolean;
+  /** Whether it is known to be an html artifact, whose history is listed. */
+  readonly html: boolean;
+  readonly live: LiveHtmlBundle | null;
+  readonly readSpan: ArtifactReadSpan;
+}
+
+function useHtmlHead(
+  node: EpicArtifactRef,
+  tabReadSpan: ArtifactReadSpan,
+): HtmlHead {
+  const handOver = useIndexHandOver();
+  const recorded = useRecordedArtifact(node.id, handOver.keepsRecords);
+  const recordedLive = projectedHtmlArtifactSelection(
+    recorded?.artifact ?? null,
+  );
+  const index = useIndexedPage(node);
+  const byIndex = handOver.settle({
+    indexAnswered: indexTakesOver(index.content, "html"),
+    recordsShow: recordedLive !== null,
+  });
+  return {
+    recorded,
+    index,
+    byIndex,
+    html: byIndex || recorded !== null,
+    live: byIndex ? index.live : recordedLive,
+    readSpan: (byIndex ? index.served?.readSpan : null) ?? tabReadSpan,
+  };
+}
+
+/**
+ * The files of the version on show, and the folder its links check. A version
+ * keyed under an outer folder mounts there, but its links check the artifact's
+ * own folder, and one whose folders no longer meet it opens none.
+ */
+function useHtmlPage(
+  { recorded, index, byIndex }: HtmlHead,
+  { manifest, entryPath, selectedVersion }: HtmlArtifactVersionState,
+  tabReadSpan: ArtifactReadSpan,
+): {
+  readonly page: ServedHead | null;
+  readonly mountedAt: { readonly treePath: string | null } | null;
+} {
+  const recordedPage = useMemo(
+    () => recordedServedPage(recorded, { manifest, entryPath }, tabReadSpan),
+    [recorded, manifest, entryPath, tabReadSpan],
+  );
+  const captured = useCapturedVersion(
+    selectedVersion,
+    rowOf(index.content),
+    tabReadSpan,
+  );
+  if (byIndex && selectedVersion !== null)
+    return {
+      page: captured,
+      mountedAt: captured && { treePath: captured.placedAt },
+    };
+  const page = byIndex ? index.served : recordedPage;
+  return { page, mountedAt: page && { treePath: page.treePath } };
+}
+
 /** What an html tile draws, or what it says where there is no page to draw. */
 type DrawnPage =
   | { readonly instead: ReactNode }
@@ -494,43 +572,24 @@ function HtmlTile(props: {
   const sessionHostId = useEpicSessionHostId();
   const tabHostId = useTabHostId();
   const tabReadSpan = useTabHostReadSpan(epicId);
-  const handOver = useIndexHandOver();
-  const recorded = useRecordedArtifact(node.id, handOver.keepsRecords);
-  const recordedLive = projectedHtmlArtifactSelection(
-    recorded?.artifact ?? null,
-  );
-  const index = useIndexedPage(node);
-  const byIndex = handOver.settle({
-    indexAnswered: indexTakesOver(index.content, "html"),
-    recordsShow: recordedLive !== null,
-  });
-  useEpicArtifactBodyLease(byIndex || recorded !== null ? node.id : null);
+  const head = useHtmlHead(node, tabReadSpan);
+  const { recorded, index, byIndex } = head;
+  useEpicArtifactBodyLease(head.html ? node.id : null);
   const version = useEpicHtmlArtifactVersion({
     epicId,
     node,
-    html: byIndex || recorded !== null,
-    live: byIndex ? index.live : recordedLive,
-    readers: {
-      captured: tabReadSpan,
-      live: (byIndex ? index.served?.readSpan : null) ?? tabReadSpan,
-    },
+    html: head.html,
+    live: head.live,
+    readers: { captured: tabReadSpan, live: head.readSpan },
   });
-  const selected = version.selectedVersion;
-  const latest = selected === null;
+  const latest = version.selectedVersion === null;
   index.settle(byIndex && latest);
   const resolveOutsideReference = useStableOutsideReferenceResolver(
     byIndex || recorded === null ? NO_PROJECTED_ARTIFACTS : recorded.artifacts,
     epicId,
     outsideLookupFor(latest, !byIndex || index.answered),
   );
-  const recordedPage = useMemo(
-    () => recordedServedPage(recorded, version, tabReadSpan),
-    [recorded, version.manifest, version.entryPath, tabReadSpan],
-  );
-  const row = rowOf(index.content);
-  const captured = useCapturedVersion(selected, row, tabReadSpan);
-  const indexedPage = latest ? index.served : captured;
-  const page = byIndex ? indexedPage : recordedPage;
+  const { page, mountedAt } = useHtmlPage(head, version, tabReadSpan);
   const source = useMemo(
     (): ArtifactSource | null =>
       page === null
@@ -546,17 +605,7 @@ function HtmlTile(props: {
           },
     [page, node.id, resolveOutsideReference],
   );
-  // A version keyed under an outer folder mounts there; its links check the
-  // artifact's own folder, and one whose folders no longer meet it opens none.
-  const pagePlacement = useIndexPagePlacement(
-    node.id,
-    page === null
-      ? null
-      : {
-          treePath:
-            byIndex && captured !== null ? captured.placedAt : page.treePath,
-        },
-  );
+  const pagePlacement = useIndexPagePlacement(node.id, mountedAt);
   const drawn = byIndex
     ? indexedDrawing(index.content, source)
     : recordedDrawing(recorded, source);

@@ -78,12 +78,10 @@ export function useArtifactTabAnswer(
     projectionDisplaysArtifactRecords,
     projectionDisplaysArtifactRecords(null),
   );
-  const recorded = (protection.projectedArtifact ?? null) !== null;
-  const staysDrawn = useObjectTabStaysDrawn(
-    tab,
-    projected && !recorded && pin === null ? "gone" : pin,
-    recorded,
-  );
+  const staysDrawn = useObjectTabStaysDrawn(tab, pin, {
+    shown: projected,
+    artifact: protection.projectedArtifact ?? null,
+  });
   const whileLoading =
     protection.isPendingCreate ||
     protection.bodyHeld ||
@@ -193,26 +191,30 @@ function holdsHandoff(
 }
 
 /**
- * Whether a page, canvas or file drawn from the task's records (`recorded`) or
- * confirmed by its index stays drawn until the index answers. A task opens on
+ * Whether a page, canvas or file drawn from the task's `records` or confirmed
+ * by its index stays drawn until the index answers. A task opens on
  * the records it saved, and one that moves to another computer gets a new
  * index: that index has yet to say anything about the tab, so its tile keeps
- * what it shows and waits by itself. Records without the artifact (`gone`) end
- * it. A document's body is held by its own record instead.
+ * what it shows and waits by itself. Records on show without the artifact
+ * end it. A document's body is held by its own record instead.
  */
 function useObjectTabStaysDrawn(
   tab: TabIdentity,
-  pin: AnsweredPinState | "gone" | null,
-  recorded: boolean,
+  pin: AnsweredPinState | null,
+  records: {
+    readonly shown: boolean;
+    readonly artifact: ArtifactTabProtection["projectedArtifact"] | null;
+  },
 ): boolean {
   const userId = useAuthStore(accountUserId);
   const readable = useMaybeEpicStore(taskIsReadable, false);
   const [drawn, setDrawn] = useState<DrawnObjectTab | null>(null);
+  const recorded = records.artifact !== null;
   const holds =
     readable &&
     isEpicArtifactKind(tab.type) &&
     !isMarkdownArtifactKind(tab.type) &&
-    (pin === null || pin === "live");
+    (pin === null ? recorded || !records.shown : pin === "live");
   const own =
     holds &&
     drawn !== null &&
