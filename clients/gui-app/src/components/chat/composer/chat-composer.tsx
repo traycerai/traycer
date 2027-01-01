@@ -209,6 +209,7 @@ import {
   type TextOnlyAllowListProps,
 } from "./text-only-allow-list";
 import { ChatComposerBannerPortalContext } from "./chat-composer-banner-portal-context";
+import { ModelStandInNotice } from "@/components/chat/composer/model-stand-in-notice";
 import {
   ComposerHostNotice,
   type ComposerHostNoticeState,
@@ -1826,6 +1827,11 @@ function ChatComposerImpl(
             hostId={tabHostId}
             harnessId={harnessId}
             pack={packGate.pack}
+          />
+          <ModelStandInNotice
+            chatId={taskId}
+            client={runHostClient}
+            toolbarStore={toolbarStore}
           />
           <SandboxAgentRefusalNotice
             notice={agentRunGate.refusal}

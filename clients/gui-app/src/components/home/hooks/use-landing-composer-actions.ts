@@ -51,6 +51,10 @@ import type { WorktreeBindingSelectorRowV12 } from "@traycer/protocol/host/workt
 import { SANDBOX_DISK_FULL_LINE } from "@traycer/protocol/host/agent/gui/sandbox-refusal-copy";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-store";
+import {
+  dropModelStandIn,
+  recordModelStandIn,
+} from "@/stores/composer/model-stand-in-store";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
 import {
@@ -550,6 +554,7 @@ function settleRetiredCreateResponse(input: {
     input.recordConfirmedDelivery();
   }
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     runtime.pendingTask.refused(
       attempt,
       response.refusal.kind,
@@ -588,6 +593,7 @@ function settleUncommittedLiveCreateResponse(input: {
     clientActionId,
   } = input;
   if (response.refusal !== undefined) {
+    dropModelStandIn(chatId);
     if (response.refusal.kind === "mismatch") {
       keepUnsentLandingContent(attempt);
       useInitialChatHandoffStore
@@ -2281,6 +2287,7 @@ export function useLandingComposerActions(
             // until this exact runtime's create reports success. Last-run memory is
             // keyed by the host the chat is created on (`activeHostId`, resolved
             // and null-guarded above).
+            recordModelStandIn(chatId, settings, toolbar.historyOverride);
             const lastRunSettings = { ...settings, ...toolbar.historyOverride };
             applyAccountWrite(workspaceContext.lifetime, () => {
               const preferences = useComposerRunSettingsStore.getState();
@@ -4587,6 +4594,7 @@ function settleUnlandedLandingEpic(
 ): void {
   keepUnsentLandingContent(attempt);
   discardRetiredLandingEpic(input);
+  dropModelStandIn(input.chatId);
   useInitialChatHandoffStore
     .getState()
     .markFailed(
