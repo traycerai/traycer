@@ -110,6 +110,14 @@ internal repository's staging train and promotion.
 How the gate works and how a new workflow carries it:
 [`.github/AGENTS.md`](.github/AGENTS.md).
 
+## Pull request descriptions
+
+A pull request is checked again at release, by using the app, and that check
+reads the description to learn what the change was meant to do. Fill the
+template's `## Decisions` section when the change holds a choice a reader
+would otherwise have to guess: what you chose, why, and what you considered
+and left out. Delete the section for a small fix.
+
 ## Non-negotiable
 
 **Protocol** — `@traycer/protocol` uses per-method `{ major, minor }` RPC versions
