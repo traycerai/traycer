@@ -307,6 +307,38 @@ describe("AssistantMessageBody autonomous resume rendering", () => {
     expect(screen.queryByTestId("assistant-elapsed-footer")).toBeNull();
   });
 
+  it("keeps the silent resume ending below a connector warning", () => {
+    render(
+      <AssistantMessageBody
+        turnId={null}
+        {...bodyProps({
+          segments: [
+            {
+              kind: "provider_notice",
+              id: "missing",
+              noticeKind: "harness_message",
+              status: "completed",
+              title: "Connector unavailable",
+              message: null,
+              connectorMark: { name: "traycer_a2a", catalogueId: null },
+              tone: "info",
+              details: [],
+              receipt: null,
+              parentId: null,
+            },
+            AUTONOMOUS_RESUME_SEGMENT,
+          ],
+          elapsedStartedAt: 3_000,
+          turnHasOnlyAutonomousResumeSegments: true,
+          completedAt: 8_000,
+        })}
+      />,
+    );
+    expect(screen.getByTestId("background-event-ending").textContent).toBe(
+      "No reply · 5s",
+    );
+  });
+
   it("does not infer a silent resume from one autonomous-resume-only slice", () => {
     render(
       <AssistantMessageBody
