@@ -63,7 +63,10 @@ export interface SpawnEvidence {
 }
 
 export interface SpawnEvidenceReader {
-  collect(environment: Environment | undefined): Promise<SpawnEvidence | null>;
+  collect(
+    environment: Environment | undefined,
+    mode: "ordinary" | "late",
+  ): Promise<SpawnEvidence | null>;
 }
 
 export interface SpawnEvidenceFileDeps {
@@ -584,7 +587,7 @@ export function createSpawnEvidenceReader(
 ): SpawnEvidenceReader {
   const markerReader = createPostBaselineMarkerReader(baseline.log);
   return {
-    collect: async (environment): Promise<SpawnEvidence | null> => {
+    collect: async (environment, mode): Promise<SpawnEvidence | null> => {
       const markers = await markerReader.read();
       const terminal = findPostBaselineTerminalMarker(markers);
       if (terminal !== null) {
@@ -596,24 +599,28 @@ export function createSpawnEvidenceReader(
         };
       }
       const starting = findPostBaselineStartingMarker(markers);
+      // A late starting marker alone is inconclusive. Do not let it hide
+      // the fresh host PID published just after it.
+      if (starting === null || mode === "late") {
+        const pid = await hasPostBaselinePidMetadata(
+          baseline.pidMetadata,
+          environment,
+        );
+        if (pid.evidence && pid.metadata !== null) {
+          return {
+            kind: "pid-metadata",
+            reason: `pid metadata published (pid=${pid.metadata.pid})`,
+            marker: null,
+            pid: pid.metadata.pid,
+          };
+        }
+      }
       if (starting !== null) {
         return {
           kind: "starting-marker",
           reason: "post-baseline starting marker",
           marker: starting,
           pid: null,
-        };
-      }
-      const pid = await hasPostBaselinePidMetadata(
-        baseline.pidMetadata,
-        environment,
-      );
-      if (pid.evidence && pid.metadata !== null) {
-        return {
-          kind: "pid-metadata",
-          reason: `pid metadata published (pid=${pid.metadata.pid})`,
-          marker: null,
-          pid: pid.metadata.pid,
         };
       }
       return null;

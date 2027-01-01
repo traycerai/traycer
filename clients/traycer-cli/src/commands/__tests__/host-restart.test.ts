@@ -1469,10 +1469,10 @@ describe("buildHostRestartCommand", () => {
             binding.listening &&
             (fault !== "successor during diagnostic" || diagnostics > 0)
               ? {
-                  kind: "starting-marker",
-                  reason: "fixture task started",
+                  kind: "pid-metadata",
+                  reason: "fixture successor published",
                   marker: null,
-                  pid: null,
+                  pid: process.pid + 1,
                 }
               : null,
         }),

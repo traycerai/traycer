@@ -1,4 +1,8 @@
-import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
+import {
+  WindowsStartEvidenceTimeout,
+  windowsLaunchVerdict,
+  windowsSpawnFailure,
+} from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
@@ -2823,7 +2827,10 @@ async function runTaskAndVerifyStart(
   if (definition !== null) {
     const successorObserved = async (): Promise<boolean> => {
       try {
-        const evidence = await evidenceReader.collect(label.environment);
+        const evidence = await evidenceReader.collect(
+          label.environment,
+          "ordinary",
+        );
         return evidence !== null && evidence.kind !== "terminal-marker";
       } catch (cause) {
         if (isServiceMutationAuthorityError(cause)) throw cause;
@@ -2917,19 +2924,39 @@ async function runTaskAndVerifyStart(
   const verifyTimeoutMs = startEvidenceDeps.verifyTimeoutMs;
   const deadline = Date.now() + verifyTimeoutMs;
   let lastRunResult: string | null;
+  let starting = false;
+  const observed = async (mode: "ordinary" | "late"): Promise<boolean> => {
+    const verdict = windowsLaunchVerdict(
+      await evidenceReader.collect(label.environment, mode),
+    );
+    if (verdict === "failed-to-spawn") {
+      // No child can acknowledge this attempt. Do not wait for a grant
+      // timeout or turn the known failure into a second demand.
+      withdrawServiceSpawnEdge();
+      throw windowsSpawnFailure();
+    }
+    if (verdict === "starting") {
+      starting = true;
+      // Keep the pre-existing poll contract. Neither additional read can
+      // turn this pre-spawn progress marker into a successful launch.
+      return mode === "ordinary";
+    }
+    return verdict === "launched";
+  };
   try {
-    for (;;) {
-      if ((await evidenceReader.collect(label.environment)) !== null) return;
+    while (Date.now() < deadline) {
+      if (await observed("ordinary")) return;
       const remaining = deadline - Date.now();
       if (remaining <= 0) break;
       await startEvidenceDeps.sleep(
         Math.min(startEvidenceDeps.verifyPollMs, remaining),
       );
     }
+    if (await observed("late")) return;
     // The diagnostic query can itself take seconds. Keep the original
     // baseline and check for progress once more before declaring a timeout.
     lastRunResult = await readTaskLastRunResult(taskName, run);
-    if ((await evidenceReader.collect(label.environment)) !== null) return;
+    if (await observed("late")) return;
   } catch (cause) {
     throw markRegistrationCommitted(cause);
   }
@@ -2939,6 +2966,7 @@ async function runTaskAndVerifyStart(
     lastRunResult,
     verifyTimeoutMs,
   );
+  if (starting) timeout.evidence = "starting";
   // Only the restart facade has no registration or recovery work remaining
   // after this call. A positive acknowledgement can complete that spawn.
   if (

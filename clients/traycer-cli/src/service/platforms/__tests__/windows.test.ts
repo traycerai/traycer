@@ -5833,10 +5833,10 @@ describe("Windows startService post-/Run spawn verification", () => {
             now < at
               ? null
               : {
-                  kind: "starting-marker",
-                  reason: "post-baseline starting marker",
+                  kind: "pid-metadata",
+                  reason: "fresh host PID",
                   marker: null,
-                  pid: null,
+                  pid: 456,
                 },
         }),
         verifyTimeoutMs: 15_000,

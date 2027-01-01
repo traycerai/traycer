@@ -5,6 +5,8 @@ import {
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
   recordWindowsRestartTimeout,
+  SpawnAcknowledgementTimeoutError,
+  isUnacknowledgedSpawn,
   isUnreportedSpawnEdgeRefusal,
   refusedSpawnEdgeError,
   runWithLeaseAtServiceSpawnEdge,
@@ -310,6 +312,28 @@ describe("runWithLeaseAtServiceSpawnEdge", () => {
       expect(waitForSpawn).toHaveBeenCalledOnce();
     },
   );
+
+  it("does not retry a Windows spawn failure learned from the grant wait", async () => {
+    const timeout = new WindowsStartEvidenceTimeout("task", "0", 15_000);
+    const lease = makeLease();
+    lease.waitForSpawnMock.mockImplementation(async () => {
+      const expired = new SpawnAcknowledgementTimeoutError();
+      expired.attachProof("absent");
+      expired.attachSupervisorEvidence("none", "failed-to-spawn");
+      throw expired;
+    });
+    const result = await runWithLeaseAtServiceSpawnEdge(
+      async () => lease,
+      async () => {
+        await atServiceSpawnEdge();
+        recordWindowsRestartTimeout(timeout);
+        throw timeout;
+      },
+    ).catch((error: unknown) => error);
+    expect(result).toMatchObject({ details: { reason: "failed-to-spawn" } });
+    expect(isUnacknowledgedSpawn(result)).toBe(false);
+    expect(lease.cancelMock).toHaveBeenCalledOnce();
+  });
 
   it("a markRegistrationCommitted error after an edge: waitForSpawn runs, then the same error is rethrown", async () => {
     const lease = makeLease();

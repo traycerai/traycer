@@ -770,7 +770,10 @@ function fakeManagedRelauncher(): FakeRelauncherHandle {
 
 const STOPPED: RestartStop = { forcedRecycle: false };
 
-async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
+async function runRelauncher(
+  controller: Parameters<typeof relaunchHostAfterRestartWithAttempt>[3],
+  stopped: RestartStop,
+) {
   const admitted = await withUpdateContender(
     {
       hostHomeDir: hostHomeDir(ENVIRONMENT),
@@ -798,6 +801,144 @@ async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
 }
 
 describe("the restart/update relaunch leg", () => {
+  it.each([
+    ["poll", "starting", true],
+    ["poll", "failed-to-spawn", false],
+    ["deadline", "failed-to-spawn", false],
+    ["query", "failed-to-spawn", false],
+    ["deadline", "starting", false],
+    ["query", "starting", false],
+    ["query", "pid", true],
+    ["query", "exited", true],
+    ["query", "crashed", true],
+    ["query", "killed", true],
+  ] as const)(
+    "checks a legacy supervisor at %s with %s",
+    async (when, phase, started) => {
+      const windows = await import("../../service/platforms/windows");
+      const { spawn } = await import("node:child_process");
+      const { writeBootstrapMarker } = await import("../bootstrap-log");
+      const { captureSpawnEvidenceBaseline, createSpawnEvidenceReader } =
+        await import("../spawn-evidence");
+      const cli = { command: "C:\\Traycer\\traycer.exe", args: [] };
+      const sid = "S-1-5-21-100-200-300-1001";
+      const xml = windows.buildScheduledTaskXml(
+        { label: LABEL, cli, windowsBootRunLevel: null },
+        sid,
+        true,
+      );
+      windows.setWindowsTaskUserSidReaderForTests(() => sid);
+      windows.setWindowsTaskHiddenProbeForTests(async () => false);
+      windows.setWindowsDefinitionDepsForTests({
+        queryTaskXml: async () => ({ kind: "xml", xml }),
+        resolveCli: async () => cli,
+        predictCli: async () => cli,
+      });
+      let now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      let elapsed = 0;
+      let demands = 0;
+      let queries = 0;
+      const publish = async () => {
+        const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+        const consumed = await consumeHostStartAdoption(
+          ENVIRONMENT,
+          LABEL.id,
+          nonce,
+        );
+        if (consumed.kind !== "grant") throw new Error("expected a grant");
+        const fields = {
+          attemptId: "old-supervisor",
+          supervisorPid: process.pid,
+          bundle: "unavailable",
+          shell: undefined,
+          args: undefined,
+          exitCode: undefined,
+          signal: undefined,
+          error: undefined,
+          exitMeaning: undefined,
+          report: undefined,
+          stderrTail: undefined,
+        };
+        await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        // The old supervisor wrote its own PID even when spawn returned no child PID.
+        if (phase === "failed-to-spawn" || phase === "starting") {
+          const child = spawn(join(osHome.current, "missing-executable"), [], {
+            stdio: "ignore",
+          });
+          const failure = new Promise<NodeJS.ErrnoException>((resolve) =>
+            child.once("error", resolve),
+          );
+          expect(child.pid).toBeUndefined();
+          expect((await failure).code).toBe("ENOENT");
+        }
+        await writeFile(
+          join(hostHomeDir(ENVIRONMENT), `.host-start-adoption.${nonce}.ack`),
+          JSON.stringify({ version: 2, nonce, childPid: process.pid }),
+        );
+        await consumed.grant.abandon();
+        if (phase === "pid") await writeLivePidMetadata();
+        else if (phase !== "starting")
+          await writeBootstrapMarker(ENVIRONMENT, phase, fields);
+      };
+      windows.setWindowsStartEvidenceDepsForTests({
+        captureBaseline: captureSpawnEvidenceBaseline,
+        createEvidenceReader: createSpawnEvidenceReader,
+        verifyTimeoutMs: 15_000,
+        verifyPollMs: 250,
+        sleep: async (ms) => {
+          elapsed += ms;
+          now += ms;
+          if (when === "deadline" && elapsed === 15_000) {
+            now -= 100;
+            await publish();
+            now += 100;
+          }
+        },
+      });
+      const controller = windows.createWindowsController(
+        async (_command, args) => {
+          if (args[0] === "/Run") {
+            demands++;
+            if (when === "poll") await publish();
+          }
+          if (args.includes("/V")) {
+            queries++;
+            if (when === "query") await publish();
+          }
+          return { stdout: "3", stderr: "", exitCode: 0 };
+        },
+        { now: () => now * 1000 },
+      );
+      try {
+        const result = runRelauncher(controller, STOPPED);
+        if (started) await expect(result).resolves.toEqual({ kind: "started" });
+        else if (phase === "failed-to-spawn")
+          await expect(result).rejects.toMatchObject({
+            code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
+            details: { reason: "failed-to-spawn", registrationCommitted: true },
+          });
+        else
+          await expect(result).rejects.toMatchObject({
+            evidence: "starting",
+            grant: "acknowledged",
+          });
+        expect(demands).toBe(1);
+        expect(queries).toBe(
+          when === "query" || (when === "deadline" && phase === "starting")
+            ? 1
+            : 0,
+        );
+      } finally {
+        clock.mockRestore();
+        windows.setWindowsStartEvidenceDepsForTests(null);
+        windows.setWindowsDefinitionDepsForTests(null);
+        windows.setWindowsTaskHiddenProbeForTests(null);
+        windows.setWindowsTaskUserSidReaderForTests(null);
+      }
+    },
+  );
+
   it.each([
     ["win32", "failed spawn"],
     ["win32", "spawn then exit"],

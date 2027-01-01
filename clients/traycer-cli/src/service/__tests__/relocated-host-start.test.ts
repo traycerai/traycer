@@ -464,7 +464,19 @@ async function appendMarker(root: string, phase: string): Promise<void> {
 describe.skipIf(process.platform === "win32")(
   "a relocated start the status does not read as running",
   () => {
-    it.each(["exited", "crashed", "killed", "failed-to-spawn"])(
+    it("reports the specific Windows failure when no child was created", async () => {
+      const { passed } = await activationFolders();
+      installBootTask(passed);
+      installScheduler(() => appendMarker(passed, "failed-to-spawn"));
+      await expect(
+        startRelocatedHost(label, passed, () => undefined),
+      ).rejects.toMatchObject({
+        code: "E_SERVICE_CONTROL_FAILED",
+        details: { reason: "failed-to-spawn" },
+      });
+      expect(demands).toEqual([["/Run", "/TN", taskName]]);
+    });
+    it.each(["exited", "crashed", "killed"])(
       "is a failed start when the host left a %s marker while starting",
       async (phase) => {
         const { passed } = await activationFolders();
