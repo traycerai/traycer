@@ -15,6 +15,7 @@ import {
   useBotAllPlacesQuery,
   type BotPlacesPages,
 } from "@/hooks/bot-connectors/use-bot-places";
+import { ALL_SCOPE } from "@/hooks/bot-triggers/bot-trigger-model";
 import { useBotEditorSheet } from "@/hooks/ui/use-bot-editor-sheet";
 import { useRefetchOnWindowFocus } from "@/hooks/use-refetch-on-window-focus";
 import { cn } from "@/lib/utils";
@@ -29,11 +30,41 @@ import {
 import { usePlaceLevelLines } from "../listening/place-level-lines";
 import { ListeningRow } from "../listening/listening-row";
 import { PlacesStatus } from "../listening/places-status";
+import type {
+  GithubChosenReach,
+  GithubMenuAccount,
+} from "./github-repositories-menu";
 
 interface ConversationsProps {
   readonly bot: ConnectorBotKey;
   /** The levels show, and cannot be changed. */
   readonly locked: boolean;
+}
+
+/** Place rows carry GitHub's global repository id but no installation key. */
+function chosenRepositories(
+  reach: GithubChosenReach,
+  accounts: readonly GithubMenuAccount[],
+): (row: ConnectorPlaceRow) => boolean {
+  if (reach.kind === "everywhere") return () => true;
+  const installs = new Map(
+    accounts.map(({ installKey, account }) => [
+      account.toLowerCase(),
+      installKey,
+    ]),
+  );
+  return ({ place, name }) => {
+    const owner = /^([^/]+)\/[^/]+$/.exec(name)?.[1]?.toLowerCase();
+    const install = owner === undefined ? undefined : installs.get(owner);
+    return reach.repositories.some(({ scopeKey, installKey }) => {
+      if (scopeKey === ALL_SCOPE)
+        return owner === undefined || install === installKey;
+      // A transfer keeps the repository id, but the new owner needs its own pick.
+      return (
+        scopeKey === place && (install === undefined || install === installKey)
+      );
+    });
+  };
 }
 
 /**
@@ -42,6 +73,8 @@ interface ConversationsProps {
  */
 export function GithubConversations(
   props: ConversationsProps & {
+    readonly reach: GithubChosenReach;
+    readonly accounts: readonly GithubMenuAccount[];
     /** The person came back from all of them. */
     readonly returned: boolean;
     readonly onAll: () => void;
@@ -54,7 +87,12 @@ export function GithubConversations(
     page: first,
     failure,
     others,
-  } = usePlaceLevelLines(bot, "github", locked, new Set());
+  } = usePlaceLevelLines(
+    bot,
+    "github",
+    locked,
+    chosenRepositories(props.reach, props.accounts),
+  );
   if (!first) return failure;
   const count = first.counts.threads;
   if (count === 0 && lines.size === 0) return null;
