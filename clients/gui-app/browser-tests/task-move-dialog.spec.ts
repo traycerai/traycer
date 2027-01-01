@@ -62,6 +62,60 @@ test("a saved-copy answer enables Move on the review", async ({ page }) => {
   );
 });
 
+for (const viewport of [
+  { width: 390, height: 420 },
+  { width: 390, height: 350 },
+  { width: 667, height: 320 },
+]) {
+  test(`the saved-copy tick and permanent warning fit at ${viewport.width} × ${viewport.height} with large text`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport);
+    const dialog = await open(page, "review-outdated");
+    await page.addStyleTag({ content: "html {font-size: 20px !important}" });
+    await nextFrames(page, 3);
+    const strip = dialog.locator('[data-slot="task-move-strip"]');
+    const footer = dialog.locator('[data-slot="dialog-footer"]');
+    const readOnly = strip
+      .locator("p")
+      .filter({ hasText: /Earlier bot changes/ });
+    const warningScroll = strip.locator('[data-slot="move-warning-scroll"]');
+    const savedCopy = strip.getByRole("checkbox", {
+      name: /Move .* as saved on/,
+    });
+    const foot = await footer.boundingBox();
+    const note = await readOnly.boundingBox();
+    if (!foot || !note) throw new Error("missing review footer or warning");
+    expect(foot.y + foot.height).toBeCloseTo(viewport.height, 0);
+    expect(note.y + note.height).toBeLessThanOrEqual(foot.y);
+    expect(
+      await warningScroll.evaluate((el) => el.clientHeight),
+    ).toBeGreaterThanOrEqual(40);
+    await savedCopy.click();
+    await expect(savedCopy).toBeChecked();
+    await expect(savedCopy).toBeInViewport({ ratio: 1 });
+    expect(await footer.boundingBox()).toEqual(foot);
+  });
+}
+
+test("private worker and running command warnings scroll into view", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 350 });
+  const dialog = await open(page, "review-rich");
+  await page.addStyleTag({ content: "html {font-size:20px !important}" });
+  await nextFrames(page, 3);
+  const area = dialog.locator('[data-slot="move-warning-scroll"]');
+  await expect(area).toHaveAttribute("tabindex", "0");
+  for (const warning of [
+    area.getByText(/private chats? of/),
+    area.getByText(/Running commands stop/),
+  ]) {
+    await warning.evaluate((el) => el.scrollIntoView({ block: "start" }));
+    await expect(warning).toBeInViewport({ ratio: 0.5 });
+  }
+});
+
 test("the setup disclosure names what will need setup and links to Slack", async ({
   page,
 }) => {
@@ -454,8 +508,16 @@ test("the review can scroll from the keyboard and the margin arrow clears at the
   const cue = body.locator("..").locator(":scope > svg");
   await expect(body).toHaveAttribute("tabindex", "0");
   await expect(cue).toBeVisible();
+  const edge = dialog.locator('[data-slot="task-move-strip"]');
+  const normalBorder = await dialog
+    .locator('[data-slot="dialog-footer"]')
+    .evaluate((el) => getComputedStyle(el).borderTopColor);
+  const muted = await edge.evaluate((el) => getComputedStyle(el).color);
+  expect(muted).not.toBe(normalBorder);
+  await expect(edge).toHaveCSS("border-top-color", muted);
   await body.press("End");
   await expect(cue).toBeHidden();
+  await expect(edge).toHaveCSS("border-top-color", normalBorder);
   expect(
     await body.evaluate(
       (el) => el.scrollHeight - el.clientHeight - el.scrollTop,

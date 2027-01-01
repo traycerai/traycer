@@ -62,6 +62,21 @@ function principalLabel(
   return `${first ? "Everyone" : "everyone"} in ${name}${size}${role}`;
 }
 
+function principalNames(
+  rows: readonly Principal[],
+  names: readonly string[],
+): ReactNode {
+  if (
+    names.length === 3 &&
+    rows.some((row) => row.kind === "person" && row.viewer)
+  )
+    return listWords(names);
+  const noun = rows.some((row) => row.kind === "team")
+    ? "people and teams"
+    : "people";
+  return <Names names={names} count={`${String(names.length)} ${noun}`} />;
+}
+
 function principals(
   side: Side,
   field: "owners" | "readers" | "canMove",
@@ -80,15 +95,7 @@ function principals(
   const names = rows.map((row, i) =>
     principalLabel(row, i === 0, field === "readers", now),
   );
-  if (
-    names.length === 3 &&
-    rows.some((row) => row.kind === "person" && row.viewer)
-  )
-    return listWords(names);
-  const noun = rows.some((row) => row.kind === "team")
-    ? "people and teams"
-    : "people";
-  return <Names names={names} count={`${String(names.length)} ${noun}`} />;
+  return principalNames(rows, names);
 }
 
 function AccessChanges({ facts }: { readonly facts: MoveFacts }): ReactNode {
@@ -106,9 +113,7 @@ function AccessChanges({ facts }: { readonly facts: MoveFacts }): ReactNode {
           return index === 0 ? "Others" : "others";
       }
     }) ?? [];
-  const both =
-    inBothTeams?.map((member) => principalLabel(member, false, false, false)) ??
-    [];
+  const both = inBothTeams ?? [];
   const origin = lossTeam ? ` in ${lossTeam}` : "";
   const noun = losses?.every((loss) => loss.kind === "person")
     ? "people" + origin
@@ -118,7 +123,10 @@ function AccessChanges({ facts }: { readonly facts: MoveFacts }): ReactNode {
       {both.length > 0 && (
         <div>
           In both teams ·{" "}
-          <Names names={both} count={`${String(both.length)} people`} />
+          {principalNames(
+            both,
+            both.map((member) => principalLabel(member, false, false, false)),
+          )}
         </div>
       )}
       {lost.length > 0 && (

@@ -665,29 +665,24 @@ function fateOf(
   return { kind: "current" };
 }
 
-function offlineChoice(
-  hostId: string,
-  answer: "sync" | "leave" | null,
+function savedCopyBlocker(
   problems: readonly ChatProblem[],
-  members: readonly MoveChat[],
-): MoveTree["offline"] {
-  const disabledBy =
+): ChatProblem | null {
+  return (
     problems.find((p) => p.reason === "no-synced-copy") ??
     problems.find((p) => p.reason === "kind-unsettled") ??
     problems.find((p) => p.reason !== "on-target-computer") ??
-    null;
-  return { hostId, answer, disabledBy, publishedAt: savedDate(members) };
+    null
+  );
 }
 
 function answerForCopy(
   choice: OfflineAnswer | undefined,
   copyKey: string,
-  problems: readonly ChatProblem[],
+  disabledBy: ChatProblem | null,
 ): "sync" | "leave" | null {
   if (choice === "leave") return choice;
-  return choice?.copyKey === copyKey && !problems.some(isSyncProblem)
-    ? "sync"
-    : null;
+  return disabledBy === null && choice?.copyKey === copyKey ? "sync" : null;
 }
 
 function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
@@ -754,10 +749,18 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
       }),
     ]);
     const choice = choices.offline[root.chatId];
-    const answer = asks ? answerForCopy(choice, copyKey, problems) : undefined;
-    const offline =
+    const disabledBy = asks ? savedCopyBlocker(problems) : null;
+    const answer = asks
+      ? answerForCopy(choice, copyKey, disabledBy)
+      : undefined;
+    const offline: MoveTree["offline"] =
       off && answer !== undefined
-        ? offlineChoice(off.hostId, answer, problems, members)
+        ? {
+            hostId: off.hostId,
+            answer,
+            disabledBy,
+            publishedAt: savedDate(members),
+          }
         : null;
     const copy =
       asks ||
@@ -850,12 +853,6 @@ function workOf(inputs: MoveInputs): ComputerWork[] {
   return work;
 }
 
-function isSyncProblem(problem: ChatProblem): boolean {
-  return (
-    problem.reason === "no-synced-copy" || problem.reason === "kind-unsettled"
-  );
-}
-
 function readiness(
   inputs: MoveInputs,
   proposed: readonly MoveTree[],
@@ -874,14 +871,11 @@ function readiness(
     missing.push({ kind: "owner-clash", chatId });
   for (const tree of proposed) {
     const { offline } = tree;
-    if (
-      offline !== null &&
-      (offline.answer === null || offline.disabledBy !== null)
-    )
+    if (offline?.answer === null)
       missing.push({ kind: "choice", root: tree.root });
     for (const problem of tree.problems) {
       // The unanswered radio already explains why the copy cannot be selected.
-      if (offline?.answer === null && isSyncProblem(problem)) continue;
+      if (offline?.disabledBy === problem) continue;
       missing.push({ kind: "chat", problem });
     }
   }

@@ -279,9 +279,9 @@ export function MoveStrip(props: {
       data-slot="task-move-strip"
       id={props.id}
       className={cn(
-        "max-h-[calc((100%-8.75rem-var(--move-inset,0px))*0.4)] shrink-0 text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground",
+        "shrink-0 text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground",
         props.pinned
-          ? "flex flex-col gap-1 border-t px-5 pt-2.5 pb-3 @min-[31rem]:px-6 [@media(max-height:38rem)]:has-[[role=checkbox]]:py-1.5"
+          ? "flex flex-col gap-1 border-t px-5 pt-2.5 pb-3 @min-[31rem]:px-6 @max-[18rem]:px-2 [@media(27rem<height<=38rem)]:has-[[role=checkbox]]:py-1.5 [@media(max-height:27rem)]:gap-0.5 [@media(max-height:27rem)]:py-0.5"
           : "overflow-y-auto overscroll-contain",
       )}
     >

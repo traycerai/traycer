@@ -1,3 +1,15 @@
+[data-slot="task-move-strip"] {
+  --move-space: calc(100% - 8.75rem - var(--move-inset, 0px));
+  --strip-limit: calc(var(--move-space) * 0.4);
+  max-height: var(--strip-limit);
+}
+
+/* In a short review, allow room for the read-only note and a scrollable
+   warning while keeping at least one line of Details available. */
+[data-slot="task-move-strip"]:has(> [data-slot="move-warning-scroll"]) {
+  max-height: max(var(--strip-limit), min(8rem, var(--move-space) - 2.25rem));
+}
+
 @supports (animation-timeline: scroll()) and (timeline-scope: --move-content) {
   [data-slot="task-move-frame"] {
     timeline-scope: --move-content;
@@ -12,6 +24,7 @@
     animation-timeline: --move-content;
   }
 
+  [data-slot="task-move-strip"],
   [data-slot="task-move-strip"] > div,
   [data-slot="task-move-frame"]:not(
       :has([data-slot="task-move-strip"] > div:not(:empty))

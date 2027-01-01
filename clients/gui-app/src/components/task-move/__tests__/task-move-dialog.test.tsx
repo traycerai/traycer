@@ -426,8 +426,14 @@ describe("task move review", () => {
     );
   });
 
-  it.each(["date", "unavailable"] as const)(
-    "clears an offline sync answer after a copy change (%s)",
+  it.each([
+    "date",
+    "unavailable",
+    "repair-open",
+    "quarantined",
+    "transfer-open",
+  ] as const)(
+    "keeps an offline sync answer cleared after a copy change (%s)",
     async (change) => {
       const preview = INPUTS.preview;
       if (!preview) throw new Error("expected preview");
@@ -460,6 +466,7 @@ describe("task move review", () => {
           </QueryClientProvider>,
         );
       } else {
+        const reason = change === "unavailable" ? "no-synced-copy" : change;
         const refresh = async () => {
           await act(async () => {
             await queryClient.invalidateQueries({
@@ -471,7 +478,7 @@ describe("task move review", () => {
           ...original,
           preview: {
             ...preview,
-            blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+            blockingChats: [{ chatId: "c-pool", reason }],
           },
         };
         await refresh();
