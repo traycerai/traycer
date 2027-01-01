@@ -1,3 +1,5 @@
+import { warnUnconfirmedCreateSettings } from "@/lib/sandboxes/created-sandbox-payer";
+import { stagedSandboxCreateRequest } from "@traycer-clients/shared/sandboxes/staged-sandbox-request";
 import {
   mountTestSelectionAuthority,
   type SelectionAuthorityFixture,
@@ -984,6 +986,41 @@ describe("PoolComposerActions", () => {
     expect(screen.getByRole("menu").classList.contains("min-w-0")).toBe(true);
     expect(screen.getByRole("menu").classList.contains("min-w-32")).toBe(false);
   });
+
+  it.each([undefined, 720, 1440])(
+    "reports a program period ignored on Create only when unconfirmed (%s)",
+    (minutes) => {
+      const request = stagedSandboxCreateRequest(
+        {
+          os: "linux",
+          cpus: 2,
+          memoryMb: 4096,
+          diskMb: null,
+          region: "us-east",
+          idleMinutes: 30,
+          destroyAfterRestingMinutes: null,
+          keepProgramsMinutes: 1440,
+        },
+        "build",
+        null,
+        null,
+        "one-create",
+        undefined,
+      );
+      expect(request.keepProgramsMinutes).toBe(1440);
+      const row = sandboxSummaryFixture({
+        state: "awake",
+        ...(minutes === undefined ? {} : { keepProgramsMinutes: minutes }),
+      });
+      warnUnconfirmedCreateSettings(request, row);
+      if (minutes === 1440) expect(harness.toastWarning).not.toHaveBeenCalled();
+      else
+        expect(harness.toastWarning).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining("paused programs"),
+          { id: `sandbox-programs-unconfirmed:${row.id}` },
+        );
+    },
+  );
 
   it("keeps a pending create in progress when the same composer closes and reopens", async () => {
     const create = Promise.withResolvers<SandboxCreateFetchResult>();

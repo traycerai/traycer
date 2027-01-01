@@ -288,11 +288,6 @@ export function createEpicSessionHandle(
       const mode = created.store.getState().artifactRecordMode;
       const writeAuthority =
         mode?.pair === "state2Read1" ? mode.authorityEpoch : null;
-      // The worker checks the captured witness independently of the list view.
-      const hasDeleteWitness =
-        narrowed.kind === "delete-artifact" &&
-        narrowed.confirmedWitness !== undefined &&
-        narrowed.confirmedWitness !== null;
       // The dispatch sends only as `userId`, the account that queued it.
       const send = dispatchEpicWriteCommand(
         {
@@ -307,8 +302,7 @@ export function createEpicSessionHandle(
               !state.writeSessionEnded &&
               !state.accessLost &&
               state.epicDeleted === null &&
-              (hasDeleteWitness ||
-                state.artifactDeleteView?.id === deleteViewId) &&
+              state.artifactDeleteView?.id === deleteViewId &&
               (deleteViewId !== undefined || !hasHandedOff)
             );
           },

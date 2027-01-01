@@ -2041,22 +2041,24 @@ export function sandboxGiveAnotherLabel(
 
 // ── Period inputs ───────────────────────────────────────────────────────────
 
-/** The two periods a sandbox has: idle before it suspends, asleep before it is destroyed. */
-export type SandboxPeriodKind = "idle" | "resting";
+/** Independent timers for suspension, saved programs and removal. */
+export type SandboxPeriodKind = "idle" | "programs" | "resting";
 
 export const SANDBOX_PERIOD_LABEL: Record<SandboxPeriodKind, string> = {
   idle: "Suspend when idle for",
+  programs: "Keep paused programs for",
   resting: "Destroy when asleep for",
 };
 
 export type SandboxPeriodUnit = "minutes" | "hours" | "days" | "never";
 
-/** The units each period is entered in: only the second may be never. */
+/** The units each period is entered in: only removal may be never. */
 export const SANDBOX_PERIOD_UNITS: Record<
   SandboxPeriodKind,
   readonly SandboxPeriodUnit[]
 > = {
   idle: ["minutes", "hours", "days"],
+  programs: ["hours", "days"],
   resting: ["minutes", "hours", "days", "never"],
 };
 
@@ -2102,6 +2104,26 @@ export function sandboxPeriodMinutes(draft: SandboxPeriodDraft): number | null {
   if (!/^\d+$/.test(text)) return Number.NaN;
   const minutes = Number(text) * SANDBOX_PERIOD_UNIT_MINUTES[draft.unit];
   return minutes > 0 && Number.isSafeInteger(minutes) ? minutes : Number.NaN;
+}
+
+/** Keep a value previously set in whole minutes readable without rounding it. */
+export function programDraft(minutes: number | undefined): SandboxPeriodDraft {
+  const value = minutes ?? 720;
+  return value % 60 === 0
+    ? { value: String(value / 60), unit: "hours" }
+    : sandboxPeriodDraft(value);
+}
+
+export function programRefusal(
+  draft: SandboxPeriodDraft,
+  maximum: number,
+): string | null {
+  const minutes = sandboxPeriodMinutes(draft);
+  if (minutes === null || !Number.isFinite(minutes))
+    return "Enter a whole number.";
+  if (minutes < 720) return "At least 12 hours.";
+  if (minutes > maximum) return `At most ${sandboxPeriodLabel(maximum)}.`;
+  return null;
 }
 
 /** Why a draft is refused, or `null` when it may be saved. */

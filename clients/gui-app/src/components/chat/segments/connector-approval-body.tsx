@@ -58,7 +58,7 @@ export function ConnectorApprovalBody(props: {
   const reason = card.reason?.text ?? "";
   const question =
     call.question ??
-    `${bot ? `Let ${bot} use` : "Use"} ${call.service}: ${call.tool}?`;
+    `${bot ? `Let ${bot} use` : "Use"} ${call.service}${call.tool ? `: ${call.tool}` : ""}?`;
   return (
     <>
       {call.question === null ? null : (
