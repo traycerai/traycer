@@ -24,7 +24,9 @@ import { fakeDurableStreamTransports } from "@/lib/host/test-support/fake-durabl
 import { hostRpcSchedulingPolicy } from "@/lib/host-rpc-policy/host-method-policy-table";
 import { __setEpicRuntimeWorkerFactoryForTests } from "@/lib/registries/epic-runtime-worker-factory-slot";
 import { createEpicSessionHandle } from "@/lib/registries/epic-session-handle-factory";
+import { ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS } from "@/lib/artifacts/artifact-delete-replay";
 import { createProxiedInProcessEpicRuntimeWorker } from "../../../test-support/in-process-epic-runtime-worker";
+import { UNCONFIRMED_WRITE_EXPIRY } from "../../epic-write-command";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EPOCH,
@@ -148,13 +150,21 @@ describe("a whole-list task that turns paged while its status is down", () => {
   it.each([
     {
       name: "refuses replay of a sent Delete when paged records replace the whole list",
-      redrive: false,
+      scenario: "replacement",
     },
     {
-      name: "refuses a queue re-drive of a Delete whose keyed send may have run",
-      redrive: true,
+      name: "expires a lost keyed Delete while the computer stays offline",
+      scenario: "offline",
     },
-  ])("$name", async ({ redrive }) => {
+    {
+      name: "unblocks the next write at the first Delete deadline with its reply still held",
+      scenario: "held-reply",
+    },
+    {
+      name: "expires immediately when a late replay is refused",
+      scenario: "late-replay",
+    },
+  ] as const)("$name", async ({ scenario }) => {
     const receivedFirstDelete = Promise.withResolvers<void>();
     const loseReply = Promise.withResolvers<void>();
     const retryStarted = Promise.withResolvers<void>();
@@ -165,6 +175,13 @@ describe("a whole-list task that turns paged while its status is down", () => {
       host.calls
         .filter((call) => call.method === "epic.deleteArtifact")
         .map((call) => call.idempotencyKey);
+    const writes = () =>
+      host.calls
+        .map(({ method }) => method)
+        .filter(
+          (method) =>
+            method === "epic.deleteArtifact" || method === "epic.updateTitle",
+        );
     const host = new MockHostMessenger({
       registry: hostRpcRegistry,
       requestId: () => "delete-request",
@@ -184,6 +201,7 @@ describe("a whole-list task that turns paged while its status is down", () => {
           }
           return { deleted: true, committedSeq: null };
         },
+        "epic.updateTitle": () => ({ updated: true }),
       },
     });
     // The socket checks authority at handoff, including a dial for a replay.
@@ -227,7 +245,10 @@ describe("a whole-list task that turns paged while its status is down", () => {
       findHostById: (id) => (id === computer.hostId ? computer : null),
       messenger: createRetryingMessenger(transport, {
         ...DEFAULT_TRANSPORT_RETRY_POLICY,
-        maxRetries: redrive ? 0 : DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries,
+        maxRetries:
+          scenario === "offline"
+            ? 0
+            : DEFAULT_TRANSPORT_RETRY_POLICY.maxRetries,
         sleep: () => {
           retryStarted.resolve();
           return retry.promise;
@@ -293,6 +314,11 @@ describe("a whole-list task that turns paged while its status is down", () => {
       await worker.flush();
       const pressView = handle.store.getState().artifactDeleteView?.id;
       expect(pressView).toBeTruthy();
+      if (scenario !== "replacement") {
+        worker.setDelivery("sync");
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      }
+      const firstSend = Date.now();
       const commandId = await handle.store.getState().enqueueWriteCommand({
         kind: "delete-artifact",
         artifactId: "artifact",
@@ -301,30 +327,59 @@ describe("a whole-list task that turns paged while its status is down", () => {
       await receivedFirstDelete.promise;
       expect(keys()).toEqual([commandId]);
 
-      if (redrive) {
+      if (scenario !== "replacement") {
         const command = () =>
           handle.store
             .getState()
             .writeCommands.find((entry) => entry.commandId === commandId);
-        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-        await vi.advanceTimersByTimeAsync(29_000);
-        loseReply.resolve();
-        await vi.advanceTimersByTimeAsync(0);
+        const timeout = ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS;
+        let behind: string | null = null;
+        if (scenario === "held-reply") {
+          behind = await handle.store.getState().enqueueWriteCommand({
+            kind: "update-epic-title",
+            title: "Independent write",
+            updatedAt: Date.now(),
+          });
+          expect(behind).toBeTruthy();
+          expect(writes()).toEqual(["epic.deleteArtifact"]);
+        }
+
+        await vi.advanceTimersByTimeAsync(timeout - 1_000);
+        if (scenario === "offline") {
+          status.emitStatus("reconnecting", null);
+          loseReply.resolve();
+          await vi.advanceTimersByTimeAsync(0);
+          expect(command()).toMatchObject({
+            attempts: 1,
+            mayHaveRun: true,
+            state: "pending",
+          });
+        } else if (scenario === "late-replay") {
+          loseReply.resolve();
+          await retryStarted.promise;
+          vi.setSystemTime(firstSend + timeout + 1_000);
+          retry.resolve();
+          expect(await replayChecked.promise).toBe(false);
+        }
+        expect(command()).toMatchObject({ state: "pending" });
+        await vi.advanceTimersByTimeAsync(
+          scenario === "late-replay" ? 2 : 1_002,
+        );
         expect(command()).toMatchObject({
           attempts: 1,
-          delivery: "queued",
           mayHaveRun: true,
-        });
-
-        // The queue's own re-drive is due two seconds after the failure.
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(command()).toMatchObject({
-          attempts: 2,
-          mayHaveRun: true,
-          delivery: "unknown-outcome",
+          state: "superseded",
+          resolution: { via: UNCONFIRMED_WRITE_EXPIRY },
         });
         expect(keys()).toEqual([commandId]);
-        expect(handle.store.getState().artifactDeleteView?.id).toBe(pressView);
+        if (behind !== null) {
+          expect(
+            handle.store
+              .getState()
+              .writeCommands.find((entry) => entry.commandId === behind),
+          ).toMatchObject({ state: "committed" });
+          expect(writes()).toEqual(["epic.deleteArtifact", "epic.updateTitle"]);
+        }
         return;
       }
 
@@ -363,7 +418,7 @@ describe("a whole-list task that turns paged while its status is down", () => {
       client.dispose();
       queries.clear();
       __setEpicRuntimeWorkerFactoryForTests(null);
-      if (redrive) vi.useRealTimers();
+      if (scenario !== "replacement") vi.useRealTimers();
     }
   });
 });

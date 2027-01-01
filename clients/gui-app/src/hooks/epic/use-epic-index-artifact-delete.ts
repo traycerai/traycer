@@ -144,7 +144,7 @@ export function useEpicIndexArtifactDelete(
         const signal =
           hostId === POOL_HOST_ID
             ? dispatch
-            : limitArtifactDeleteReplay(dispatch, undefined);
+            : limitArtifactDeleteReplay(dispatch, undefined, undefined);
         const { deleted, committedSeq } = await mutation.mutateAsync({
           epicId: session.epicId,
           artifactId,

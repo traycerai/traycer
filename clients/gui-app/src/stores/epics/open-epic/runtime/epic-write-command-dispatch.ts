@@ -53,6 +53,11 @@ export interface EpicWriteCommandDispatchOptions {
   readonly lane?: LaneWriteSend;
   /** Whether a computer Delete still has the records view from its press. */
   readonly canReplayDelete?: () => boolean;
+  /** Stop waiting when the original computer Delete's reply window ends. */
+  readonly deleteReplyDeadline?: {
+    readonly signal: AbortSignal;
+    readonly onFirstHandoff: (remainingMs: () => number) => void;
+  };
 }
 
 /** What one attempt of a lane write asks of, and tells, its session. */
@@ -101,8 +106,9 @@ function keyedRequest(
   requester: HostRequester<HostRpcRegistry>,
   commandId: string,
   dispatchSignal: AbortSignal | undefined,
+  signal: AbortSignal | undefined,
 ): SendRequest {
-  if (dispatchSignal === undefined) {
+  if (dispatchSignal === undefined && signal === undefined) {
     return (method, params) =>
       requester.requestWithIdempotencyKey(method, params, commandId);
   }
@@ -111,7 +117,7 @@ function keyedRequest(
       idempotencyKey: commandId,
       responseTimeoutMs: null,
       requiredHostMethodVersion: null,
-      signal: undefined,
+      signal,
       dispatchSignal,
     });
 }
@@ -152,7 +158,7 @@ export function dispatchEpicWriteCommand(
   ) {
     return Promise.reject(new EpicWriteCommandTransportUnavailableError());
   }
-  const { lane, canReplayDelete } = options;
+  const { lane, canReplayDelete, deleteReplyDeadline } = options;
   const fence = lane === undefined ? null : fenceOn(lane);
   const dispatchSignal =
     hostId !== POOL_HOST_ID &&
@@ -161,11 +167,17 @@ export function dispatchEpicWriteCommand(
       ? limitArtifactDeleteReplay(
           fence?.signal ?? new AbortController().signal,
           canReplayDelete,
+          deleteReplyDeadline?.onFirstHandoff,
         )
       : fence?.signal;
   return send(
     options.epicId,
-    keyedRequest(requester, commandId, dispatchSignal),
+    keyedRequest(
+      requester,
+      commandId,
+      dispatchSignal,
+      deleteReplyDeadline?.signal,
+    ),
     intent,
   ).then(
     ({ deleted, updated, committedSeq }) => ({

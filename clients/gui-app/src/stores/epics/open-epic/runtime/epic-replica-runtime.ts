@@ -832,7 +832,10 @@ export function createEpicReplicaRuntime(
         const { commandId, intent } = command;
         abandonDependentsOf(commandId);
         if (intent.kind === "delete-artifact") {
-          armQueuedDeleteExpiry(command);
+          armQueuedDeleteExpiry(
+            command,
+            ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
+          );
         }
         records.overlay.markUnknownOutcome(commandId);
       },
@@ -896,33 +899,30 @@ export function createEpicReplicaRuntime(
     queuedDeleteExpiries.delete(commandId);
   }
 
-  function armQueuedDeleteExpiry({
-    commandId,
-    attempts,
-  }: CommandRecord<EpicWriteCommandIntent>): void {
+  function armQueuedDeleteExpiry(
+    { commandId, attempts }: CommandRecord<EpicWriteCommandIntent>,
+    remainingMs: number,
+  ): void {
     if (queuedDeleteExpiries.has(commandId)) return;
     // The overlay can retain a landed stamp for later entries on the same
     // artifact. Those entries cannot send until this unknown attempt ends.
-    const timer = environment.scheduler.schedule(
-      ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
-      () => {
-        if (queuedDeleteExpiries.get(commandId) !== timer) return;
-        queuedDeleteExpiries.delete(commandId);
-        const current = commandQueue
-          .pending()
-          .find((command) => command.commandId === commandId);
-        if (
-          current?.delivery !== "unknown-outcome" ||
-          current.attempts !== attempts
-        )
-          return;
-        commandQueue.resolve(commandId, {
-          kind: "superseded",
-          observedAtMs: environment.clock.now(),
-          via: UNCONFIRMED_WRITE_EXPIRY,
-        });
-      },
-    );
+    const timer = environment.scheduler.schedule(remainingMs, () => {
+      if (queuedDeleteExpiries.get(commandId) !== timer) return;
+      queuedDeleteExpiries.delete(commandId);
+      const current = commandQueue
+        .pending()
+        .find((command) => command.commandId === commandId);
+      if (
+        current?.delivery !== "unknown-outcome" ||
+        current.attempts !== attempts
+      )
+        return;
+      commandQueue.resolve(commandId, {
+        kind: "superseded",
+        observedAtMs: environment.clock.now(),
+        via: UNCONFIRMED_WRITE_EXPIRY,
+      });
+    });
     queuedDeleteExpiries.set(commandId, timer);
   }
 
@@ -1080,6 +1080,16 @@ export function createEpicReplicaRuntime(
         {
           fieldValues: laneOutcomes.fieldValues(command),
           deleteViewId: queuedDeleteViews.get(command.commandId),
+          onDeleteExpiry: ({ wallDeadlineMs, remainingMs }) => {
+            if (intent.kind !== "delete-artifact") return;
+            armQueuedDeleteExpiry(
+              command,
+              Math.max(
+                0,
+                Math.min(remainingMs, wallDeadlineMs - environment.clock.now()),
+              ),
+            );
+          },
         },
       );
       // Before the queue publishes the commit this returns.

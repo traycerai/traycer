@@ -5,6 +5,7 @@ import type {
 } from "@traycer-clients/shared/replica-runtime";
 import { commandOwesWork } from "@traycer-clients/shared/replica-runtime";
 import type {
+  ArtifactDeleteReplyExpiry,
   LaneArtifactIdentity,
   LaneReplySighting,
   WriteCommandSendContext,
@@ -640,7 +641,9 @@ export interface EpicWriteCommandSender {
     commandId: string,
     intent: EpicWriteCommandIntent,
     attempt: number,
-    context: WriteCommandSendContext,
+    context: WriteCommandSendContext & {
+      readonly onDeleteExpiry: (expiry: ArtifactDeleteReplyExpiry) => void;
+    },
   ): Promise<EpicWriteCommandSent>;
 }
 
