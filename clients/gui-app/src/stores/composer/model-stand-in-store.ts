@@ -5,6 +5,12 @@ import type { RunHistoryOverride } from "@/stores/composer/composer-toolbar-stor
 
 const MODEL_STAND_IN_CAP = 200;
 
+/** What a send ran on, and the person's own pick where that stood in for it. */
+export interface SentRun {
+  readonly sent: ChatRunSettings;
+  readonly picked: RunHistoryOverride | undefined;
+}
+
 /** The model a chat was sent on because its account lacks the chosen one. */
 export interface ModelStandIn {
   readonly harnessId: ChatRunSettings["harnessId"];
@@ -70,7 +76,7 @@ export function recordModelStandIn(
     dropModelStandIn(chatId);
 }
 
-export function keepModelStandIn(chatId: string, standIn: ModelStandIn): void {
+function keepModelStandIn(chatId: string, standIn: ModelStandIn): void {
   useModelStandInStore.setState(({ byChatId }) => {
     const held = Object.hasOwn(byChatId, chatId) ? byChatId[chatId] : null;
     const dismissed =
@@ -119,7 +125,7 @@ export function standInCovers(
   );
 }
 
-export function modelStandInOf(
+function modelStandInOf(
   sent: ChatRunSettings,
   picked: RunHistoryOverride | undefined,
 ): ModelStandIn | null {

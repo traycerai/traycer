@@ -2347,8 +2347,8 @@ function DraftSandboxLine(props: {
   );
 }
 
-/** What the settings shown replace, for the draft's first Send. */
-function replacedPick(
+/** What the draft's first Send runs on, and what that replaces. */
+function firstSendRun(
   toolbar: ComposerToolbarStoreState,
   settingsPending: boolean,
 ) {
@@ -2356,7 +2356,10 @@ function replacedPick(
   if (settingsPending) return { showsAnotherPick: false };
   return {
     showsAnotherPick: showsAnotherPick(toolbar),
-    picked: runHistoryOverride(toolbar),
+    run: {
+      sent: buildChatRunSettings(toolbar),
+      picked: runHistoryOverride(toolbar),
+    },
   };
 }
 
@@ -2748,7 +2751,7 @@ function DraftEditor(props: {
       await sendChatDraft(current, {
         content: written,
         settings,
-        ...replacedPick(toolbarState, settingsPending),
+        ...firstSendRun(toolbarState, settingsPending),
         threadIsAway: place.away,
         workspaceMode: sendWorkspaceMode,
         worktreeIntent: sendWorktreeIntent,

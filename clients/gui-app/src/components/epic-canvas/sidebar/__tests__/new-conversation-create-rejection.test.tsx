@@ -93,6 +93,7 @@ const testState = vi.hoisted(() => ({
   installEditor: null as (() => void) | null,
   /** Shows "sonnet" in place of the person's own pick, "opus". */
   showStandIn: null as (() => void) | null,
+  resetToolbar: null as (() => void) | null,
   // The directory's LOCAL host id - the machine typing, deliberately
   // distinct from `PLACEMENT_TARGET`/`HOST_ID` (the target host the chat is
   // created on) below.
@@ -383,6 +384,9 @@ vi.mock("@/components/home/hooks/use-composer-toolbar-store", async () => {
       },
     }));
   };
+  testState.resetToolbar = () => {
+    store.setState(store.getInitialState(), true);
+  };
   return { useComposerToolbarStore: () => store };
 });
 
@@ -610,6 +614,7 @@ afterEach(() => {
   useNewConversationModalStore.getState().resetForTests();
   useInitialChatHandoffStore.getState().resetForTests();
   useModelStandInStore.setState({ byChatId: {} });
+  testState.resetToolbar?.();
 });
 
 describe("new-conversation modal: a rejected create leaves no live pending tab", () => {
