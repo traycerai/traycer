@@ -21,7 +21,11 @@ import {
   buildPreMoveSetup,
   type DestinationSecretsRead,
 } from "@/lib/task-move/task-move-dependencies";
-import { INPUTS } from "@/lib/task-move/__tests__/task-move-fixtures";
+import {
+  INPUTS,
+  MINI,
+  LAPTOP,
+} from "@/lib/task-move/__tests__/task-move-fixtures";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { TaskMoveSetupDetailsView } from "../task-move-views";
 
@@ -316,6 +320,224 @@ describe("task move review", () => {
         ?.privateTicked.has("c-scratch"),
     ).toBe(true);
   });
+
+  it("uses the resolved team name in Details and the saved setup record", async () => {
+    const user = userEvent.setup();
+    if (!harness.inputs) throw new Error("expected loaded inputs");
+    harness.inputs = { ...harness.inputs, teamName: "the team" };
+    render(reviewDialog());
+    useTaskMoveDialogStore.getState().openOverview({
+      taskId: "task-1",
+      taskTitle: "Checkout latency",
+      environmentId: INPUTS.environmentId,
+      teamName: "org-id-raw",
+    });
+    await user.click(await screen.findByRole("button", { name: "Details" }));
+    expect
+      .soft(screen.getByTestId("task-move-crumb").textContent)
+      .toBe("Move to the team");
+    expect
+      .soft(screen.getByRole("dialog").textContent)
+      .toContain("against the team");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    const start = screen.getByTestId("task-move-start");
+    await waitFor(() => expect(start).toHaveProperty("disabled", false));
+    await user.click(start);
+    const [record] = useTaskMoveSetupStore.getState().records.values();
+    expect(record.destinationLabel).toBe("the team");
+  });
+
+  it("lowercases a missing reader name inside the access list", async () => {
+    harness.inputs = {
+      ...INPUTS,
+      targets: [],
+      collaborators: {
+        ownerTeam: null,
+        teams: [],
+        flatRows: [],
+        directUsers: [INPUTS.viewerUserId, "unknown"].map((userId) => ({
+          key: userId,
+          userId,
+          displayName: userId,
+          email: "",
+          handle: "",
+          avatarUrl: null,
+          role: "owner" as const,
+          accessSource: "direct-user" as const,
+          teamId: null,
+          teamName: null,
+        })),
+      },
+    };
+    mount();
+    const blocker = await screen.findByTestId("task-move-blocker");
+    expect(blocker.textContent).toContain("You and a member");
+  });
+
+  const clashCases = [
+    // ID, my bot, offline, answer, expected way out
+    ["root", "shared", "mine", null, "privacy"],
+    ["root", "shared", "other", null, "privacy"],
+    ["root", "shared", "both", null, "privacy"],
+    ["root", "shared", "neither", null, "privacy"],
+    ["root", "shared", "mine", "sync", "privacy"],
+    ["root", "shared", "mine", "leave", "privacy"],
+    ["worker", "shared", "mine", null, "leave"],
+    ["worker", "shared", "other", null, "leave"],
+    ["worker", "shared", "both", null, "leave"],
+    ["worker", "shared", "mine", "sync", "leave"],
+    ["worker", "shared", "neither", null, "privacy"],
+    ["worker", "ticked", "neither", null, "untick"],
+    ["worker", "unticked", "neither", null, "ready"],
+    ["held", "unticked", "neither", null, "support"],
+    ["held", "ticked", "neither", null, "support"],
+    ["target", "shared", "mine", null, "leave"],
+  ] as const;
+
+  type ClashCase = (typeof clashCases)[number];
+
+  function mountClash(
+    collision: ClashCase[0],
+    visibility: ClashCase[1],
+    offline: ClashCase[2],
+    answer: ClashCase[3],
+  ) {
+    const preview = INPUTS.preview;
+    if (!preview) throw new Error("expected a preview");
+    const mine = {
+      ...INPUTS.chats[0],
+      title: "My bot",
+      isPrivate: visibility !== "shared",
+      hostId: offline === "mine" || offline === "both" ? MINI : LAPTOP,
+    };
+    const other = {
+      ...INPUTS.chats[1],
+      title: "Other bot",
+      ownerUserId: collision === "target" ? INPUTS.environmentId : "user-priya",
+      chatId: collision === "worker" ? INPUTS.chats[1].chatId : mine.chatId,
+      hostId: offline === "other" || offline === "both" ? MINI : LAPTOP,
+    };
+    const roots = [mine, other];
+    const chats =
+      collision !== "worker"
+        ? roots
+        : roots.flatMap((root) => [
+            root,
+            {
+              ...root,
+              chatId: "worker",
+              title: root.title + " helper",
+              parentChatId: root.chatId,
+              chatKind: "agent" as const,
+            },
+          ]);
+    const chatId = collision === "worker" ? "worker" : mine.chatId;
+    harness.inputs = {
+      ...INPUTS,
+      chats,
+      preview: {
+        ...preview,
+        blockingChats:
+          visibility === "unticked" && collision === "worker"
+            ? []
+            : [{ chatId, reason: "owner-clash" }],
+      },
+    };
+    useTaskMoveDialogStore
+      .getState()
+      .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
+        ...INITIAL_MOVE_CHOICES,
+        privateTicked: new Set(visibility === "ticked" ? [mine.chatId] : []),
+        offline: answer ? { [mine.chatId]: answer } : {},
+      });
+    mount();
+    return { mine, other, preview };
+  }
+
+  function expectStartedPlan(leaveChatIds: string[]) {
+    const [call] =
+      harness.taskMove.mock.calls.find(([request]) => request.op === "start") ??
+      [];
+    if (call?.op !== "start") throw new Error("move did not start");
+    expect(call.body.plan).toMatchObject({ leaveChatIds, privateChatIds: [] });
+  }
+
+  it.each(clashCases)(
+    "%s ID, %s, %s offline, answer %s leads to %s",
+    async (...row) => {
+      const [collision, visibility, offline, answer, remedy] = row;
+      const user = userEvent.setup();
+      const { mine, other, preview } = mountClash(
+        collision,
+        visibility,
+        offline,
+        answer,
+      );
+      if (!harness.inputs) throw new Error("expected loaded inputs");
+      if (
+        (collision === "root" && answer) ||
+        (collision === "held" && visibility === "ticked")
+      ) {
+        await user.click(
+          await screen.findByRole("button", { name: "Take it back" }),
+        );
+      }
+      if (remedy === "privacy") {
+        await screen.findByText("Only one My bot can move");
+        expect(screen.getByText("Make yours private")).toBeTruthy();
+        expect(screen.queryByRole("radio")).toBeNull();
+        return;
+      }
+      if (remedy === "support") {
+        await screen.findByText("A chat can’t move");
+        expect(
+          screen.getByRole("button", { name: "Contact support" }),
+        ).toBeTruthy();
+        return;
+      }
+      const start = () => screen.getByTestId("task-move-start");
+      if (remedy === "untick") {
+        await user.click(
+          await screen.findByRole("button", { name: "Share some" }),
+        );
+        await screen.findByText(
+          "A worker chat can’t move because its identity is already in use.",
+        );
+        harness.inputs = { ...harness.inputs, preview };
+        await user.click(screen.getByRole("checkbox", { name: /My bot/ }));
+      }
+      if (remedy === "leave") {
+        const sync = { name: /Move last synced copy/ };
+        const message = collision === "worker" ? "A worker chat" : "My bot";
+        await screen.findAllByText(
+          message + " can’t move because its identity is already in use.",
+        );
+        for (const radio of screen.getAllByRole("radio", sync))
+          expect(radio).toHaveProperty("disabled", true);
+        expect(start()).toHaveProperty("disabled", true);
+        harness.inputs = { ...harness.inputs, preview };
+        await user.click(
+          screen.getAllByRole("radio", { name: /Leave with me/ })[0],
+        );
+        if (offline === "both") {
+          await waitFor(() =>
+            expect(screen.getAllByRole("radio", sync)[1]).toHaveProperty(
+              "disabled",
+              false,
+            ),
+          );
+          await user.click(screen.getAllByRole("radio", sync)[1]);
+        }
+      }
+      await waitFor(() => expect(start()).toHaveProperty("disabled", false));
+      await user.click(start());
+      expectStartedPlan(
+        remedy === "leave"
+          ? [offline === "other" ? other.chatId : mine.chatId]
+          : [],
+      );
+    },
+  );
 
   it("lets a selected private bot be unticked after the preview blocks it and its worker", async () => {
     const user = userEvent.setup();

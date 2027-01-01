@@ -307,7 +307,15 @@ type Fate =
     }
   | { readonly kind: "already-at-target" };
 
+type IdentityClash = {
+  readonly reason: "owner-clash";
+  /** Several owners may have a worker with the reported ID. */
+  readonly chat: MoveChat | null;
+};
+
 interface MoveTree extends ChatTree {
+  readonly canStay: boolean;
+  readonly clash: IdentityClash | null;
   readonly ownerName: string | null;
   readonly fate: Fate;
   readonly privateChildren: number;
@@ -315,10 +323,7 @@ interface MoveTree extends ChatTree {
   readonly offline: {
     readonly hostId: string;
     readonly answer: "sync" | "leave" | null;
-    readonly disabledBy:
-      | ChatProblem
-      | { readonly reason: "owner-clash"; readonly chat: MoveChat }
-      | null;
+    readonly disabledBy: ChatProblem | IdentityClash | null;
   } | null;
 }
 
@@ -393,8 +398,6 @@ export interface MoveFacts {
   readonly after: Side;
   readonly access: Access;
   readonly trees: readonly MoveTree[];
-  /** Includes private chats the viewer cannot select. */
-  readonly clashingIds: ReadonlySet<string>;
   /** The preview also counts private chats the viewer cannot list. */
   readonly otherPrivateChats: number | null;
   readonly work: readonly ComputerWork[];
@@ -660,13 +663,13 @@ function offlineChoice(
   hostId: string,
   answer: "sync" | "leave" | null,
   problems: readonly ChatProblem[],
-  held: MoveChat | undefined,
+  clash: IdentityClash | null,
 ): MoveTree["offline"] {
   const disabledBy =
     problems.find((p) => p.reason === "no-synced-copy") ??
     problems.find((p) => p.reason === "kind-unsettled") ??
     problems.find((p) => p.reason !== "on-target-computer") ??
-    (held ? { reason: "owner-clash" as const, chat: held } : null);
+    clash;
   return { hostId, answer, disabledBy };
 }
 
@@ -690,14 +693,14 @@ function resolveBlockers(
     }
   }
   const problems = new Map<MoveChat, ChatProblem[]>();
-  const held = new Set<MoveChat>();
+  const clashes = new Map<string, IdentityClash>();
   const unresolved: Missing[] = [];
   for (const blocker of blockers) {
     const chat = candidates.get(blocker.chatId);
     if (chat === undefined) {
       unresolved.push({ kind: "unmatched" });
     } else if (!isTreeBlocker(blocker)) {
-      if (chat) held.add(chat);
+      clashes.set(blocker.chatId, { reason: "owner-clash", chat });
     } else if (chat === null) {
       unresolved.push({ kind: "ambiguous" });
     } else {
@@ -706,7 +709,18 @@ function resolveBlockers(
       problems.set(chat, rows);
     }
   }
-  return { problems, held, unresolved };
+  return { problems, candidates, clashes, unresolved };
+}
+
+function firstClash(
+  members: readonly MoveChat[],
+  clashes: ReadonlyMap<string, IdentityClash>,
+): IdentityClash | null {
+  for (const chat of members) {
+    const clash = clashes.get(chat.chatId);
+    if (clash) return clash;
+  }
+  return null;
 }
 
 function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
@@ -745,18 +759,16 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
     const problems = members.flatMap(
       (chat) => resolved.problems.get(chat) ?? [],
     );
+    const clash = firstClash(members, resolved.clashes);
+    // A Leave answer names only a root ID. It cannot distinguish owners.
+    const uniqueRoot = resolved.candidates.get(root.chatId) === root;
     const off = members.find(isOff);
     const wanted = selected(root);
     const asks = wanted && offIds.has(root.chatId);
     const answer = asks ? (choices.offline[root.chatId] ?? null) : undefined;
     const offline =
       off && answer !== undefined
-        ? offlineChoice(
-            off.hostId,
-            answer,
-            problems,
-            members.find((chat) => resolved.held.has(chat)),
-          )
+        ? offlineChoice(off.hostId, answer, problems, uniqueRoot ? clash : null)
         : null;
     const copy =
       asks ||
@@ -768,6 +780,8 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
       root,
       members,
       problems,
+      clash,
+      canStay: root.isPrivate || (offline !== null && uniqueRoot),
       fate: atTarget
         ? { kind: "already-at-target" }
         : fateOf(members, requested, answer, problems),
@@ -778,7 +792,11 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices) {
         : members.filter((chat) => chat.isPrivate).length,
     };
   });
-  return { trees: reviewed, unresolved: resolved.unresolved };
+  return {
+    trees: reviewed,
+    unresolved: resolved.unresolved,
+    clashes: resolved.clashes,
+  };
 }
 
 function workOf(
@@ -957,7 +975,7 @@ export function buildMoveOverview(
 ): MoveFacts {
   const target = pickTarget(inputs.targets, choices.targetHostId);
   const personal = inputs.direction === "team-to-person";
-  const { trees, unresolved } = reviewTrees(inputs, choices);
+  const { trees, unresolved, clashes } = reviewTrees(inputs, choices);
   const proposed = trees.filter(inMovePreview);
   const moving = proposed.flatMap((tree) => tree.members);
   const movingHosts = new Set(moving.map((chat) => chat.hostId));
@@ -991,16 +1009,11 @@ export function buildMoveOverview(
           confirmed.flatMap((tree) => tree.members),
         );
   const evaluated = evaluatedPreview(inputs.preview);
-  const clashingIds = new Set(
-    inputs.preview?.blockingChats
-      .filter((problem) => problem.reason === "owner-clash")
-      .map((problem) => problem.chatId),
-  );
   // Private and saved IDs are in moving. Leave still names an ID even when
   // its only visible tree stays behind.
   const selected = new Set(moving.map((chat) => chat.chatId));
   for (const id of draftPlan?.leaveChatIds ?? []) selected.add(id);
-  const selectedClashes = [...clashingIds].filter((id) => selected.has(id));
+  const selectedClashes = [...clashes.keys()].filter((id) => selected.has(id));
   const payer = personal ? "personal" : "team";
   const ownStaying = trees
     .filter(
@@ -1013,7 +1026,6 @@ export function buildMoveOverview(
     sourceEnvironmentId: inputs.sourceEnvironmentId,
     ...sidesOf({ ...inputs, preview: evaluated }, trees, target),
     trees,
-    clashingIds,
     otherPrivateChats:
       evaluated === null || selectedClashes.length > 0
         ? null

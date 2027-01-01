@@ -40,6 +40,7 @@ import {
   type TaskMoveReads,
 } from "@/hooks/task-move/use-task-move-reads";
 import { useAcceptedRequest } from "@/hooks/task-move/use-task-move-request";
+import { MEMBERS } from "@/components/settings/environment/members-page.definitions";
 import { useTaskMoveNavigation } from "@/hooks/task-move/use-task-move-navigation";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
 import { displayPersonName } from "@/lib/identity/person-name";
@@ -748,7 +749,7 @@ function TaskMoveOverviewDialog(props: {
   }, [mutate, reason, isPending, reset]);
   const cancel = useTaskMoveSendMutation((answer) => {
     if (answer.kind === "refused")
-      toast.error(taskMoveRefusalSentence(answer.code, target.teamName));
+      toast.error(taskMoveRefusalSentence(answer.code, reads.inputs.teamName));
     else checkAgain();
   });
   // Refresh live destination connectors and preview on return from Settings or browser OAuth.
@@ -775,7 +776,7 @@ function TaskMoveOverviewDialog(props: {
         moveId,
         destinationKind: toPerson ? "personal" : "team",
         destinationEnvironmentId: target.environmentId,
-        destinationLabel: target.teamName,
+        destinationLabel: reads.inputs.teamName,
         targetHostId: shownOverview.target.hostId,
         targetHostLabel: shownOverview.target.label,
         targetIsSandbox: shownOverview.target.sandbox,
@@ -880,9 +881,9 @@ function TaskMoveOverviewDialog(props: {
       <TaskMoveSetupDetailsView
         taskId={target.taskId}
         breadcrumbLabel={
-          toPerson ? "Move to Personal" : `Move to ${target.teamName}`
+          toPerson ? "Move to Personal" : `Move to ${reads.inputs.teamName}`
         }
-        destinationLabel={target.teamName}
+        destinationLabel={reads.inputs.teamName}
         setup={shownOverview.setup}
         rechecking={reads.recheckingSources || previewQuery.isFetching}
         taskTitle={taskTitle}
@@ -1065,7 +1066,12 @@ function BlockedDialog(props: {
       );
     if (action === "Connect a computer") {
       if (team !== null) {
-        if (navigateToSettingsAnchor("members", "team-computers"))
+        if (
+          navigateToSettingsAnchor(
+            "members",
+            MEMBERS.definitions.computers.anchor,
+          )
+        )
           review.onClose();
         return;
       }

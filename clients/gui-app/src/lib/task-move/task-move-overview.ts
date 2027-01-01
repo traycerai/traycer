@@ -611,12 +611,9 @@ function buildPrivateOverview(
       const ticked =
         inMovePreview(tree) ||
         (tree.fate.kind === "stays" && tree.fate.reason === "choice");
-      const clash = members.find((chat) => facts.clashingIds.has(chat.chatId));
+      const { clash } = tree;
       const reasons: string[] = [];
-      if (clash)
-        reasons.push(
-          `${clash.title} can’t move because its identity is already in use.`,
-        );
+      if (clash) reasons.push(identityExplanation(clash.chat));
       if (large)
         reasons.push(
           `${large.chat.title} has ${formatSize(large.historyBytes)} of messages. Its history is too large to move.`,
@@ -653,6 +650,10 @@ function computerSubOf(
   return null;
 }
 
+function identityExplanation(chat: MoveChat | null): string {
+  return `${chat?.title ?? "A worker chat"} can’t move because its identity is already in use.`;
+}
+
 function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
   const labels = new Map(
     facts.work.map((source) => [source.hostId, source.label]),
@@ -662,16 +663,17 @@ function buildOfflineChoices(facts: MoveFacts): OfflineChoiceItem[] {
     const { disabledBy, answer, hostId } = offline;
     let syncDisabledReason: string | null = null;
     if (disabledBy !== null) {
-      const label = labels.get(disabledBy.chat.hostId) ?? "a computer";
+      const computer = (chat: MoveChat) =>
+        labels.get(chat.hostId) ?? "a computer";
       switch (disabledBy.reason) {
         case "owner-clash":
-          syncDisabledReason = `${disabledBy.chat.title} can’t move because its identity is already in use.`;
+          syncDisabledReason = identityExplanation(disabledBy.chat);
           break;
         case "no-synced-copy":
-          syncDisabledReason = `No synced copy on cloud — turn ${label} on, or leave with you.`;
+          syncDisabledReason = `No synced copy on cloud — turn ${computer(disabledBy.chat)} on, or leave with you.`;
           break;
         case "kind-unsettled":
-          syncDisabledReason = `Still syncing from ${label} — turn it on, or leave with you.`;
+          syncDisabledReason = `Still syncing from ${computer(disabledBy.chat)} — turn it on, or leave with you.`;
           break;
         case "too-large":
           syncDisabledReason = `${disabledBy.chat.title} has too much history to move.`;

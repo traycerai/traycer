@@ -15,6 +15,7 @@ import {
 import { useTeamComputers } from "@/hooks/auth/use-team-computers";
 import { AddComputerDialog } from "./add-computer-dialog";
 import { TeamComputerClaimDialog } from "./team-computer-claim-dialog";
+import { MEMBERS } from "@/components/settings/environment/members-page.definitions";
 import { Button } from "@/components/ui/button";
 
 export function TeamComputersSection(props: {
@@ -85,12 +86,14 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
   }
   return (
     <section
-      aria-label="Computers"
-      data-settings-anchor="team-computers"
+      aria-label={MEMBERS.definitions.computers.label}
+      data-settings-anchor={MEMBERS.definitions.computers.anchor}
       className="flex min-w-0 flex-col gap-4 border-t border-border pt-5"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-ui-base font-medium">Computers</h2>
+        <h2 className="text-ui-base font-medium">
+          {MEMBERS.definitions.computers.label}
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"

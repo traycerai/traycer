@@ -229,7 +229,7 @@ function tooMany(facts: MoveFacts): MoveReason {
       ? `${count.toLocaleString("en-US")} chats would move: ${(count - TASK_MOVE_MAX_ITEMS).toLocaleString("en-US")} too many`
       : "";
   const required = trees
-    .filter((tree) => !canStay(tree))
+    .filter((tree) => !tree.canStay)
     .reduce((sum, tree) => sum + tree.members.length, 0);
   if (count > TASK_MOVE_MAX_ITEMS && required <= TASK_MOVE_MAX_ITEMS)
     return {
@@ -253,10 +253,6 @@ function tooMany(facts: MoveFacts): MoveReason {
       ),
     ),
   };
-}
-
-function canStay(tree: Tree): boolean {
-  return tree.root.isPrivate || tree.offline !== null;
 }
 
 const tryAgain = way(
@@ -317,7 +313,7 @@ function clash(
   // A choice applies to the entire bot, including every clashing worker.
   // Leave at most one required tree for a duplicate, none for a held ID.
   const duplicate = active.length > 1;
-  const required = active.filter((item) => !canStay(item));
+  const required = active.filter((item) => !item.canStay);
   if (!required.length || (duplicate && required.length === 1)) return null;
   return blocked(
     "owner-clash",
@@ -546,7 +542,7 @@ function firstChatReason(
   for (const item of facts.ready.missing) {
     if (item.kind !== "chat") continue;
     const { tree, problem } = item;
-    if (problem.reason !== "on-target-computer" && canStay(tree)) continue;
+    if (problem.reason !== "on-target-computer" && tree.canStay) continue;
     if (!first || chatOrder[problem.reason] < chatOrder[first.problem.reason])
       first = item;
   }

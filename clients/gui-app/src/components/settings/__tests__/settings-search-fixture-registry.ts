@@ -162,6 +162,16 @@ const NO_BRIDGES: SettingsAvailabilityContext = {
 };
 
 export const SETTINGS_SEARCH_FIXTURES = [
+  {
+    section: "members",
+    hostScope: "connecting",
+    shells: [
+      {
+        name: "a picked team and a host still connecting",
+        context: { ...NO_BRIDGES, runnerHost: createFakeRunnerHost({}) },
+      },
+    ],
+  },
   // The checklist's always-on cards (start a task, install) own anchors and
   // render with and without a runner host, which is what these two shells
   // assert. Credits is gated on a staged sandbox, so it contributes to the

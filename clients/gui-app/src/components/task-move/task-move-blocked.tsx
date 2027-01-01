@@ -35,9 +35,9 @@ function CurrentTask({
             : team;
         }
         if (person.userId === viewer) return "You";
-        return person.name === person.userId
-          ? "A member"
-          : (displayPersonName(person.name) ?? "A member");
+        const name =
+          person.name === person.userId ? null : displayPersonName(person.name);
+        return name ?? (index === 0 ? "A member" : "a member");
       }),
     );
   const computers = listWords(
