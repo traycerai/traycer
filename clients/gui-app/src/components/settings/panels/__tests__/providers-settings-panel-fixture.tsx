@@ -751,17 +751,17 @@ vi.mock("@/hooks/providers/use-providers-submit-login-code-mutation", () => {
     readCode: () => string,
     clearCodeInput: () => void,
   ) => ({
-    mutate: (
-      variables: SubmitLoginCodeVariables,
-      options: SubmitLoginCodeOptions,
-    ) => {
-      providerMocks.submitLoginCodeVariables(variables);
-      providerMocks.submitLoginCodeMutate(
-        { ...variables, code: readCode() },
-        options,
-      );
-      clearCodeInput();
-    },
+    mutateAsync: (variables: SubmitLoginCodeVariables) =>
+      new Promise<Parameters<SubmitLoginCodeOptions["onSuccess"]>[0]>(
+        (resolve, reject) => {
+          providerMocks.submitLoginCodeVariables(variables);
+          providerMocks.submitLoginCodeMutate(
+            { ...variables, code: readCode() },
+            { onSuccess: resolve, onError: reject },
+          );
+          clearCodeInput();
+        },
+      ),
     isPending: providerMocks.submitLoginCodePending,
     isSuccess: providerMocks.submitLoginCodeSuccess,
     data: providerMocks.submitLoginCodeData,

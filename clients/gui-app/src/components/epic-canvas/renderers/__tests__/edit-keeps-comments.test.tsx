@@ -19,6 +19,7 @@ import {
 import { useChatMessageActions } from "@/components/epic-canvas/renderers/use-chat-message-actions";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { HostReachability } from "@/hooks/agent/use-host-reachability";
 import type { ChatActions } from "@/hooks/chats/use-chat-actions";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { CANVAS_COMMENT } from "@/lib/comments/__tests__/attached-comment-test-support";
@@ -54,7 +55,24 @@ vi.mock("@/components/chat/composer/picker/use-composer-picker-items", () => ({
   useComposerPickerItems: () => undefined,
 }));
 
-afterEach(cleanup);
+const host = vi.hoisted(() => ({ name: null as string | null }));
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
+  useHostReachability: (): HostReachability => ({
+    status: host.name === null ? "checking" : "reachable",
+    hostLabel: host.name ?? "",
+    unavailability: null,
+    basis: "directory",
+    hostKind: "local",
+  }),
+}));
+
+afterEach(() => {
+  cleanup();
+  host.name = null;
+});
 
 const COMMENTS: ReadonlyArray<BrowserAnnotationRecord> = [1, 2].map(
   (number) => ({
@@ -252,6 +270,41 @@ it("edits as before on a host that keeps no comments", () => {
     2,
   );
   expect(edit.sent()?.keptAnnotationIds).toBeNull();
+});
+
+const LOSES_COMMENTS = /^Sending this removes the comments\./;
+
+it.each([
+  { name: "Study PC", on: "Study PC" },
+  { name: null, on: "the chat's computer" },
+])(
+  "says that the comments go unless Traycer is updated on $on",
+  ({ name, on }) => {
+    host.name = name;
+
+    openEdit({ message: sentMessage(WORDS), supported: () => false });
+
+    expect(screen.getByText(LOSES_COMMENTS).textContent).toBe(
+      `Sending this removes the comments. To keep them, update Traycer on ${on}.`,
+    );
+  },
+);
+
+it.each([
+  {
+    edited: "a message whose comments stay",
+    supported: true,
+    comments: COMMENTS,
+  },
+  { edited: "a message without comments", supported: false, comments: [] },
+])("says nothing of it for $edited", ({ supported, comments }) => {
+  openEdit({
+    message: { ...sentMessage(WORDS), browserAnnotations: comments },
+    supported: () => supported,
+  });
+
+  expect(screen.getByRole("button", { name: "Send edit" })).toBeTruthy();
+  expect(screen.queryByText(LOSES_COMMENTS)).toBeNull();
 });
 
 it("holds the edit when the host stops keeping comments before it is sent", () => {

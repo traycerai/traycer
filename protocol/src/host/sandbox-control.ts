@@ -1140,6 +1140,9 @@ export interface SandboxCreateRequest {
   readonly accountContext?: AccountContext;
 }
 
+/** The server stores resting periods in signed INT columns. */
+export const MAX_SANDBOX_PERIOD_MINUTES = 2_147_483_647;
+
 /**
  * `PATCH /api/sandboxes/:id` body: rename the row, change its idle and
  * resting periods, and change who pays for it. Each `null` leaves that
@@ -1147,6 +1150,8 @@ export interface SandboxCreateRequest {
  * the save. The answer is `200 { sandbox }`, or `sandbox_not_found`.
  */
 export interface SandboxPatchRequest {
+  /** A person's renewal of a resting agent sandbox. Sent alone, 0 means Never. Only 204 confirms it. */
+  readonly renewRestingMinutes?: number;
   /** Sent alone with null settings. Only 204 confirms dismissal. */
   readonly hideDiskWarningForStopId?: string;
   /** 1 to 191 characters, or `null` to keep the name. */
@@ -1169,6 +1174,12 @@ export interface SandboxPatchRequest {
 export const sandboxPatchRequestSchema: z.ZodType<SandboxPatchRequest> =
   lazySchema(() =>
     z.object({
+      renewRestingMinutes: z
+        .number()
+        .int()
+        .nonnegative()
+        .max(MAX_SANDBOX_PERIOD_MINUTES)
+        .optional(),
       hideDiskWarningForStopId: z.string().min(1).max(191).optional(),
       displayName: z.string().min(1).max(191).nullable(),
       idleMinutes: z.number().int().min(2).nullable(),

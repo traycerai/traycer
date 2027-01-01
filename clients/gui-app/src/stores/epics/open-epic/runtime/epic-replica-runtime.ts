@@ -773,7 +773,14 @@ export function createEpicReplicaRuntime(
   let poolReplacementWriteEvidence:
     | readonly PoolReplacementWriteEvidence[]
     | null = null;
-  const queuedDeleteExpiries = new Map<string, RuntimeTimer>();
+  const queuedDeleteExpiries = new Map<
+    string,
+    {
+      readonly timer: RuntimeTimer;
+      readonly attempts: number;
+      readonly wallDeadlineMs: number | null;
+    }
+  >();
   // View scope is local to this queue and never follows an adopted command.
   const queuedDeleteViews = new Map<string, string>();
   const commandQueue: CommandQueue<EpicWriteCommandIntent> =
@@ -835,6 +842,7 @@ export function createEpicReplicaRuntime(
           armQueuedDeleteExpiry(
             command,
             ARTIFACT_DELETE_UNKNOWN_OUTCOME_TIMEOUT_MS,
+            null,
           );
         }
         records.overlay.markUnknownOutcome(commandId);
@@ -895,35 +903,39 @@ export function createEpicReplicaRuntime(
     });
 
   function cancelQueuedDeleteExpiry(commandId: string): void {
-    queuedDeleteExpiries.get(commandId)?.cancel();
+    queuedDeleteExpiries.get(commandId)?.timer.cancel();
     queuedDeleteExpiries.delete(commandId);
+  }
+
+  function expireUnknownDelete(commandId: string, attempts: number): void {
+    const current = commandQueue
+      .pending()
+      .find((command) => command.commandId === commandId);
+    if (
+      current?.delivery !== "unknown-outcome" ||
+      current.attempts !== attempts
+    )
+      return;
+    commandQueue.resolve(commandId, {
+      kind: "superseded",
+      observedAtMs: environment.clock.now(),
+      via: UNCONFIRMED_WRITE_EXPIRY,
+    });
   }
 
   function armQueuedDeleteExpiry(
     { commandId, attempts }: CommandRecord<EpicWriteCommandIntent>,
     remainingMs: number,
+    wallDeadlineMs: number | null,
   ): void {
     if (queuedDeleteExpiries.has(commandId)) return;
-    // The overlay can retain a landed stamp for later entries on the same
-    // artifact. Those entries cannot send until this unknown attempt ends.
+    // The queue holds later entries until this unknown attempt ends.
     const timer = environment.scheduler.schedule(remainingMs, () => {
-      if (queuedDeleteExpiries.get(commandId) !== timer) return;
+      if (queuedDeleteExpiries.get(commandId)?.timer !== timer) return;
       queuedDeleteExpiries.delete(commandId);
-      const current = commandQueue
-        .pending()
-        .find((command) => command.commandId === commandId);
-      if (
-        current?.delivery !== "unknown-outcome" ||
-        current.attempts !== attempts
-      )
-        return;
-      commandQueue.resolve(commandId, {
-        kind: "superseded",
-        observedAtMs: environment.clock.now(),
-        via: UNCONFIRMED_WRITE_EXPIRY,
-      });
+      expireUnknownDelete(commandId, attempts);
     });
-    queuedDeleteExpiries.set(commandId, timer);
+    queuedDeleteExpiries.set(commandId, { timer, attempts, wallDeadlineMs });
   }
 
   function writableCommandHostId(): string | null {
@@ -1088,6 +1100,7 @@ export function createEpicReplicaRuntime(
                 0,
                 Math.min(remainingMs, wallDeadlineMs - environment.clock.now()),
               ),
+              wallDeadlineMs,
             );
           },
         },
@@ -1721,7 +1734,14 @@ export function createEpicReplicaRuntime(
     if (!control.facts.hasFreshRootSnapshotForOpenCycle()) return;
     if (installedArm === "lanes" && !control.facts.isWritableRole()) return;
     tier.flushAllPending();
-    if (canSendWithArtifactRecords()) commandQueue.retryPending();
+    if (!canSendWithArtifactRecords()) return;
+    // A suspended worker can still be waiting on its relative timer.
+    const now = environment.clock.now();
+    for (const [commandId, expiry] of queuedDeleteExpiries) {
+      if (expiry.wallDeadlineMs !== null && expiry.wallDeadlineMs <= now)
+        expireUnknownDelete(commandId, expiry.attempts);
+    }
+    commandQueue.retryPending();
   }
 
   function hasCurrentArtifactRecords(): boolean {
@@ -3267,7 +3287,7 @@ export function createEpicReplicaRuntime(
       unsubscribeLaneSupport = null;
       unsubscribeCommandQueue();
       laneOutcomes.dispose();
-      for (const timer of queuedDeleteExpiries.values()) timer.cancel();
+      for (const { timer } of queuedDeleteExpiries.values()) timer.cancel();
       queuedDeleteExpiries.clear();
       queuedDeleteViews.clear();
       commandQueue.dispose();

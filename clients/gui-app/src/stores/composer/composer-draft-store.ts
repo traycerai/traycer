@@ -70,6 +70,12 @@ import {
   type DesktopDraftDelivery,
   type MainDraftHandBack,
 } from "@/lib/persist/landing-sends-port";
+import { preferenceStorage } from "@/lib/persist/preference-storage";
+import {
+  forgetSentCanvas,
+  onSentCanvasEnd,
+  sentCanvas,
+} from "@/lib/persist/sent-canvas";
 import { deserializedEntries } from "@/lib/persist/serialized-entries";
 import {
   draftsServedByMainProcess,
@@ -142,6 +148,7 @@ import {
 import {
   type CanvasAnnotationsByDraft,
   canvasDraftKey,
+  pickedCanvas,
   desktopCanvasAnnotationImageHashes,
   nativeWindowId,
   persistWindowCanvasAnnotations,
@@ -588,6 +595,35 @@ function savedWindowAnnotations(
     persistedState.canvasByWindow,
     draftHome.windowId,
     owner,
+  );
+}
+
+/** What of `saved` belongs in the boxes: nothing that left one with a message. */
+function boxedAnnotations(
+  saved: CanvasAnnotationsByDraft,
+  drafts: Partial<Record<string, DraftState>>,
+): CanvasAnnotationsByDraft {
+  if (sentCanvas.size === 0) return saved;
+  return pickedCanvas(
+    saved,
+    (id, key) =>
+      !sentCanvas.has(id) ||
+      drafts[key]?.browserAnnotations.some(
+        ({ annotationId }) => annotationId === id,
+      ) === true,
+  );
+}
+
+/** This window's saved annotations that `ids` has, its own writes included. */
+function savedAnnotationsOf(
+  owner: string,
+  ids: ReadonlySet<string> | ReadonlyMap<string, string>,
+): CanvasAnnotationsByDraft {
+  if (ids.size === 0) return {};
+  const record: unknown = preferenceStorage.getRecord(COMPOSER_DRAFTS_KEY);
+  return pickedCanvas(
+    savedWindowAnnotations(isRecord(record) ? record.state : null, owner),
+    (id) => ids.has(id),
   );
 }
 
@@ -1126,6 +1162,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
       removeBrowserAnnotation: (address, annotationId) => {
         const key = writableChatDraftKey(address);
         if (key === null) return;
+        forgetSentCanvas(annotationId);
         set((state) => {
           const current = ensureDraft(state.drafts, key);
           const next = current.browserAnnotations.filter(
@@ -1375,6 +1412,7 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
             state.drafts,
             draftHome.windowId,
             owner,
+            savedAnnotationsOf(owner, sentCanvas),
           );
         }
         return {
@@ -1410,7 +1448,10 @@ export const useComposerDraftStore = create<ComposerDraftStore>()(
         if (phoneStorage?.keepUnsaved()) return currentState;
         maybeClaimDesktopComposerDrafts(persistedState, owner);
         const scopedState = scopePersistedComposerState(persistedState, owner);
-        const windowAnnotations = savedWindowAnnotations(persistedState, owner);
+        const windowAnnotations = boxedAnnotations(
+          savedWindowAnnotations(persistedState, owner),
+          currentState.drafts,
+        );
         if (
           !hasDraftMap(scopedState) &&
           Object.keys(windowAnnotations).length === 0
@@ -2154,6 +2195,7 @@ export function persistClaimedCanvas(
     { [key]: extras },
     windowId,
     claim.accountId,
+    savedAnnotationsOf(claim.accountId, sentCanvas),
   )[windowId];
   if (Object.hasOwn(cards, stamped)) {
     sendDraftFieldEdits(COMPOSER_DRAFTS_KEY, [
@@ -2239,6 +2281,38 @@ function projectDraftRow(key: string, row: DraftState | undefined): void {
     });
   });
 }
+
+onSentCanvasEnd((ids, arrived) => {
+  // A write keeps what is in a box or on its way, so it drops these.
+  if (arrived) return useComposerDraftStore.setState((state) => state);
+  const owner = currentDraftOwner();
+  if (owner === null) return;
+  // Still saved, so putting them back in their boxes writes nothing.
+  projectRoutedStore(COMPOSER_DRAFTS_KEY, () => {
+    useComposerDraftStore.setState((state) => {
+      const drafts = { ...state.drafts };
+      for (const [key, records = []] of Object.entries(
+        savedAnnotationsOf(owner, ids),
+      )) {
+        const current = ensureDraft(drafts, key);
+        const browserAnnotations = mergeBrowserAnnotationRecords(
+          records,
+          current.browserAnnotations,
+        );
+        if (browserAnnotations.length > current.browserAnnotations.length) {
+          const next = {
+            ...current,
+            browserAnnotations,
+            revision: current.revision + 1,
+          };
+          drafts[key] = next;
+          carryUnansweredEdit(current, next);
+        }
+      }
+      return { drafts };
+    });
+  });
+});
 
 function withPreservedPendingBase64Images(
   incoming: DraftState,
@@ -2457,6 +2531,13 @@ export function noteUnansweredComposerSave(edit: DraftState): void {
       edit,
       displaced: edit[TYPED_ON] !== undefined,
     });
+}
+
+/** Text whose save failed stays protected when comments come back beside it. */
+function carryUnansweredEdit(from: DraftState, to: DraftState): void {
+  const failed = unansweredSaves.get(from.content);
+  if (failed?.edit.revision === from.revision)
+    unansweredSaves.set(to.content, { ...failed, edit: to });
 }
 
 function keepUnansweredEdit(

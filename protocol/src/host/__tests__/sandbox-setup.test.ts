@@ -28,6 +28,7 @@ import {
   sandboxSetupRecordTaskStartedV10,
   sandboxSetupSubscribeV10,
   sandboxSetupSubscribeV11,
+  sandboxSetupSubscribeV12,
 } from "../sandbox-setup";
 import {
   contentBlockSchema,
@@ -247,6 +248,43 @@ describe("sandbox setup task subscription", () => {
         },
       }),
     ).toStrictEqual(sandboxSetupTaskFrames.linkedOffer);
+  });
+
+  it("keeps the failed repositories on the minor the registry serves", () => {
+    const frame = {
+      kind: "task",
+      hasBinaryPayload: false,
+      state: {
+        cards: [],
+        selected: null,
+        failedRepositories: [
+          {
+            failureId: "a1b2c3".repeat(8),
+            repository: sandboxSetupRepository,
+            reason: "interrupted",
+          },
+        ],
+      },
+    };
+    const line = hostStreamRpcRegistry["sandboxSetup.subscribe"][1];
+
+    expect(
+      line.versions[line.latestMinor].contract.serverFrameSchema.parse(frame),
+    ).toStrictEqual(frame);
+  });
+
+  it("reads a frame from a host that sends no failure list as having none", () => {
+    expect(
+      sandboxSetupSubscribeV12.serverFrameSchema.parse(
+        sandboxSetupTaskFrames.offer,
+      ),
+    ).toStrictEqual({
+      ...sandboxSetupTaskFrames.offer,
+      state: {
+        ...sandboxSetupTaskFrames.offer.state,
+        failedRepositories: [],
+      },
+    });
   });
 
   it("still requires the switch list on 1.0", () => {

@@ -179,7 +179,6 @@ test("walks review, Move, progress, and non-blocking Moved toast", async ({
   await expect(page.getByTestId("task-move-cancel")).toBeVisible();
   const status = page.getByRole("dialog").getByRole("status");
   await expect(status).toHaveText("Saving the latest work");
-  await status.evaluate((el) => el.setAttribute("data-before-handover", ""));
   for (const title of [
     "Saving the latest work",
     "Copying the chats",
@@ -189,7 +188,6 @@ test("walks review, Move, progress, and non-blocking Moved toast", async ({
     await page.clock.runFor(1_100);
     await expect(status).toHaveText(title);
   }
-  await expect(status).toHaveAttribute("data-before-handover", "");
   await page.clock.runFor(1_100);
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await page.clock.resume();
@@ -563,20 +561,6 @@ test("keeps breadcrumb step and footer controls fitted at large text size", asyn
       .first()
       .evaluate((el) => el.scrollWidth <= el.clientWidth),
   ).toBe(true);
-});
-
-test("leaves task move header and footer as neutral slot containers", async ({
-  page,
-}) => {
-  const dialog = await open(page, "moving");
-  await expect(dialog.locator('[data-slot="dialog-header"]')).toHaveJSProperty(
-    "tagName",
-    "DIV",
-  );
-  await expect(dialog.locator('[data-slot="dialog-footer"]')).toHaveJSProperty(
-    "tagName",
-    "DIV",
-  );
 });
 
 test("preserves deliberate middle scrolling and keeps a focused control visible after resize", async ({

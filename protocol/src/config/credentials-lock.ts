@@ -1,3 +1,4 @@
+import { isDiskFullError } from "./disk-full";
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -12,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname } from "node:path";
-import { credentialsWrite, errorCode, isDiskFullError } from "./credentials-fs";
+import { credentialsWrite, errorCode } from "./credentials-fs";
 import { probeProcessLivenessAsync } from "./process-liveness";
 
 /**

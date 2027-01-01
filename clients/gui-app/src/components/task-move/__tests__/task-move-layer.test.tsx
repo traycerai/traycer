@@ -100,6 +100,7 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
 }));
 vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
+  readCloudChatViewerId: () => "user-me",
 }));
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -296,6 +297,8 @@ describe("task move progress layer", () => {
     const client = new QueryClient();
     const view = render(tree(client, true));
     await act(() => vi.advanceTimersByTimeAsync(250));
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Saving the latest work");
     const cancel = screen.getByRole("button", { name: "Cancel move" });
     cancel.focus();
     harness.move = baseMove({
@@ -321,6 +324,8 @@ describe("task move progress layer", () => {
     harness.move = { ...harness.move, state: "committed" };
     view.rerender(tree(client, true));
     expect(screen.queryByRole("button", { name: "Cancel move" })).toBeNull();
+    expect(screen.getByRole("status")).toBe(status);
+    expect(status.textContent).toBe("Handing over to Acme");
     expect(document.activeElement).toBe(
       screen.getByRole("heading", { level: 2 }),
     );

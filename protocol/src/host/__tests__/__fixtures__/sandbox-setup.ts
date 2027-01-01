@@ -1,7 +1,7 @@
 import type {
   SandboxSetupRecordTaskStartedRequest,
   SandboxSetupSubscribeOpenRequest,
-  SandboxSetupSubscribeServerFrame,
+  SandboxSetupSubscribeServerFrameV11,
   SandboxSetupTaskCard,
 } from "../../sandbox-setup";
 import type { ConnectionManifest } from "@traycer/protocol/framework/index";
@@ -64,6 +64,7 @@ export const sandboxSetupReviewCardWithUnknownAuthorFields = {
   setupChat: { epicId: sandboxSetupEpicId, chatId: "author-only-chat-id" },
 };
 
+/** As a 1.1 host sends them. */
 export const sandboxSetupTaskFrames = {
   unavailable: {
     kind: "task",
@@ -93,7 +94,7 @@ export const sandboxSetupTaskFrames = {
     hasBinaryPayload: false,
     state: { cards: [sandboxSetupReviewCard], selected: null },
   },
-} satisfies Record<string, SandboxSetupSubscribeServerFrame>;
+} satisfies Record<string, SandboxSetupSubscribeServerFrameV11>;
 
 export const sandboxSetupRecordTaskStartedRequest = {
   epicId: sandboxSetupEpicId,
