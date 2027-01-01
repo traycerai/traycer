@@ -346,6 +346,10 @@ function emitAccessState(next: {
   });
 }
 
+// The driver exists before fonts load and the chat subscribes. In the
+// two-chat fixture a prewarmed sibling can subscribe first.
+const deliveredSnapshots = new Set<string>();
+
 function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
   const other = chatId === OTHER_ID;
   const long = !other && options.has("long");
@@ -494,6 +498,7 @@ function sendSnapshot(callbacks: ChatStreamCallbacks, chatId: string): void {
     },
   };
   deliverSnapshot(callbacks, frame);
+  deliveredSnapshots.add(chatId);
 }
 
 function deliverSnapshot(
@@ -1511,7 +1516,9 @@ void waitForAppFonts(document.fonts, APP_FONT_WAIT_LIMIT_MS).then(() => {
 });
 
 window.__unlabelledClosed = {
-  ready: true,
+  get ready() {
+    return deliveredSnapshots.has(options.has("sibling") ? OTHER_ID : CHAT_ID);
+  },
   answer: (result) => {
     setResult(result);
     if (result.kindlessAreUpdating === true) {

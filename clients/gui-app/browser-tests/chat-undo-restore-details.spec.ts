@@ -58,6 +58,7 @@ async function openDetails(page: Page, count: number): Promise<Details> {
 async function openChat(page: Page, options: string): Promise<void> {
   await page.clock.install();
   await page.goto(fixture("chat-unlabelled-closed") + options);
+  await page.waitForFunction(() => window.__unlabelledClosed?.ready);
   if (options === SECOND_CHAT) {
     await expect(page.getByText("The previous conversation")).toBeVisible();
     await switchChats(page);
