@@ -36,6 +36,7 @@ import {
   pageHeaders,
   type PageHeaders,
 } from "./scripts/page-headers";
+import { joinedStartFiles } from "./scripts/start-files";
 import {
   resolveWebEnvironment,
   shippedConfig,
@@ -56,6 +57,17 @@ const sharedRoot = resolve(clientsRoot, "shared");
 const protocolRoot = resolve(clientsRoot, "..", "protocol");
 const htmlSourceRoot = resolve(clientsRoot, "..", "packages", "html-source");
 const outDir = resolve(webRoot, "dist");
+
+/** What a browser always loads, in the order it does (`joinedStartFiles`). */
+export const START_ROOTS: ReadonlyArray<string> = [
+  resolve(webRoot, "src", "index.html"),
+  resolve(webRoot, "src", "app.tsx"),
+  // The task page, which the app warms as soon as it is idle.
+  ...[
+    "epic-tabs/epic-surface.tsx",
+    "epic-canvas/surface-host/hosted-chat-surfaces.tsx",
+  ].map((file) => resolve(guiAppRoot, "src", "components", file)),
+];
 
 async function devConfig(
   crashReports: CrashReportBuild,
@@ -229,6 +241,13 @@ export default defineConfig(async ({ command, isPreview }) => {
       pdfjsAssets(webPdfjsAssetDir(pdfjsVersion)),
       sandboxAssets(),
       unicodeLicense(),
+      // The development build trades the page's speed for its own.
+      bundledDevelopment
+        ? null
+        : joinedStartFiles({
+            base: resolve(clientsRoot, ".."),
+            roots: START_ROOTS,
+          }),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).
       asciiOnlyOutput(),

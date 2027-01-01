@@ -4,8 +4,9 @@
 // what the bundler left in.
 //
 //   node scripts/check-web-build.mjs <folder>
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { readWebStart } from "../clients/web/scripts/web-start.mjs";
 
 /** Text no file may hold, and what finding it means. */
 const FORBIDDEN_TEXT = [
@@ -26,6 +27,13 @@ const FORBIDDEN_FILE = "keys/iap-service-account.json";
 const SPLIT_ROUTE_FILE = /^app-assets\/settings\.[^/]+\.js$/;
 /** The comment a bundler ends a file with when it wrote a source map. */
 const SOURCE_MAP_LINK = /[#@]\s*sourceMappingURL=\S+\s*(?:\*\/)?\s*$/;
+
+/**
+ * What may load before the first screen, for everyone, on every new release.
+ * `node scripts/start-size.mjs dist` in `clients/web` prints what does.
+ */
+const MOST_START_FILES = 200;
+const MOST_START_BYTES = 16_500_000;
 
 const [root] = process.argv.slice(2);
 if (root === undefined) {
@@ -72,6 +80,25 @@ files.forEach((file, index) => {
     }
   }
 });
+
+if (names.includes("index.html")) {
+  const { first, app } = readWebStart(root);
+  const start = [...first, ...app];
+  const bytes = start.reduce(
+    (sum, name) => sum + statSync(join(root, name)).size,
+    0,
+  );
+  if (start.length > MOST_START_FILES) {
+    problems.push(
+      `${start.length} files load before the first screen, more than ${MOST_START_FILES}: see clients/web/scripts/start-files.ts`,
+    );
+  }
+  if (bytes > MOST_START_BYTES) {
+    problems.push(
+      `${bytes} bytes load before the first screen, more than ${MOST_START_BYTES}: load a part that is not on it when it opens, as clients/gui-app/src/components/late-parts.ts does`,
+    );
+  }
+}
 
 if (problems.length > 0) {
   console.error(`The web build may not ship:\n- ${problems.join("\n- ")}`);

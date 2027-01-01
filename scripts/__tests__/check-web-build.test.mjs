@@ -18,8 +18,14 @@ function check(files) {
   return spawnSync(process.execPath, [SCRIPT, folder], { encoding: "utf8" });
 }
 
+function page(imports) {
+  return `<!doctype html><script type="importmap">${JSON.stringify({ imports })}</script><script type="module" src="/app-assets/index.js"></script>`;
+}
+
 const CLEAN = {
-  "index.html": "<!doctype html>",
+  "index.html": page({}),
+  "app-assets/index.js": 'import("./app.js")',
+  "app-assets/app.js": "1",
   "sandbox/index.html": "<!doctype html>",
   "page-headers.json": '{"paths":[],"default":{}}',
   "app-assets/a.js": "1",
@@ -85,4 +91,35 @@ describe("check-web-build", () => {
       expect(run.stderr).toContain(`${missing} is missing`);
     },
   );
+
+  it("fails a build whose app needs too many files to start", () => {
+    const parts = Array.from({ length: 200 }, (_, index) => `part-${index}.js`);
+    const run = check({
+      ...CLEAN,
+      "app-assets/app.js": parts.map((part) => `import"./${part}";`).join(""),
+      ...Object.fromEntries(parts.map((part) => [`app-assets/${part}`, "1"])),
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("203 files load before the first screen");
+  });
+
+  it("fails a build whose app is too large to start, by the page's file map", () => {
+    const run = check({
+      ...CLEAN,
+      "index.html": page({ "/app-assets/big.js": "/app-assets/big-a1b2.js" }),
+      "app-assets/app.js": 'import"./big.js";',
+      "app-assets/big-a1b2.js": " ".repeat(17_000_000),
+    });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("bytes load before the first screen");
+  });
+
+  it("counts nothing that only loads later", () => {
+    const run = check({
+      ...CLEAN,
+      "app-assets/app.js": 'import("./big.js");',
+      "app-assets/big.js": " ".repeat(17_000_000),
+    });
+    expect(run.status).toBe(0);
+  });
 });
