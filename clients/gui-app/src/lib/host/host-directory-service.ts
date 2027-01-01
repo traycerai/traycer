@@ -44,6 +44,10 @@ import {
 } from "@/lib/dom/document-visibility";
 import { startVisibleInterval } from "@/lib/dom/visible-interval";
 import { onWakeReconnect } from "@/lib/host/wake-reconnect";
+import {
+  beginListingRead,
+  installRemoteDialMarks,
+} from "@/lib/perf/remote-connect-marks";
 
 /**
  * Keep the background GET /api/v3/hosts interval in step with desktop's
@@ -145,6 +149,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   /** `IRunnerHost.hasLocalHost`, fixed for the life of the shell. */
   private readonly hasLocalHost: boolean;
   private remoteEntries: readonly HostDirectoryEntry[] = [];
+  /** The computers the last listing showed dialable, for its timing mark. */
+  private listedDialable = new Set<string>();
   private stopPqSignals: (() => void) | null = null;
   private snapshotCache: {
     readonly local: LocalHostDirectoryEntry | null;
@@ -318,6 +324,8 @@ export class HostDirectoryService implements IHostDirectoryService {
   private readEventWaiters: Array<() => void> = [];
 
   constructor(options: HostDirectoryServiceOptions) {
+    // Installed with the directory: no computer is dialled before it is listed.
+    installRemoteDialMarks();
     this.runnerHost = options.runnerHost;
     this.poolEntry = poolHostDirectoryEntry(options.runnerHost.poolBaseUrl);
     this.hasLocalHost = options.runnerHost.hasLocalHost;
@@ -1204,6 +1212,7 @@ export class HostDirectoryService implements IHostDirectoryService {
   ): Promise<readonly HostDirectoryEntry[]> {
     // Pass the era down to the fetcher. Commit checks cannot detect a valid
     // answer fetched with the wrong account's credential.
+    const listingRead = beginListingRead(read);
     const outcome = await this.fetchRemoteOutcome(era, read);
     if (this.discardsOutcome(era, outcome)) {
       listActivity.count(
@@ -1235,6 +1244,11 @@ export class HostDirectoryService implements IHostDirectoryService {
       listed ? [...outcome.entries] : [],
       era.identity,
       startedAt,
+    );
+    this.listedDialable = listingRead.finish(
+      this.listedDialable,
+      this.remoteEntries,
+      this.lastKnownLocalHostId,
     );
     // Track both directions. `signed-out` clears rows without a listing, so
     // keeping the flag would report zero hosts when the count is unknown.
@@ -1485,6 +1499,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       },
     );
     this.remoteEntries = [];
+    this.listedDialable.clear();
     this.rowsAreRemembered = false;
     this.lastCommitIdentity = null;
     this.hasObservedRemoteListing = false;
