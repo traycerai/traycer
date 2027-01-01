@@ -733,6 +733,53 @@ describe("HostProvisioningController - removed-by-user latch", () => {
     expect(convergeReady).toHaveBeenLastCalledWith(false);
   });
 
+  it("reinstall() is not undone by a removal read that began before the press", async () => {
+    const convergeReady = vi.fn((): Promise<MutationOutcome<ConvergeReadyOk>> =>
+      Promise.resolve({
+        kind: "failed",
+        message: "The installer could not write to the folder.",
+        errorCode: null,
+      }),
+    );
+    const removedRead = Promise.withResolvers<{ removedByUser: boolean }>();
+    const getRemovalState = vi.fn(() => removedRead.promise);
+    const management: IHostManagement = {
+      ...makeHostManagement(convergeReady),
+      getRemovalState,
+      clearRemoval: () => Promise.resolve(),
+    };
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: management,
+    });
+    const { queryClient, readLifecycle } = mountProvisioningLifecycle(host);
+    await waitFor(() => expect(getRemovalState).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      readLifecycle()?.provisioning.reinstall();
+    });
+    expect(readLifecycle()?.provisioning.recoveryInFlight).toBe("reinstall");
+    await waitFor(() => {
+      expect(readLifecycle()?.provisioning.error).not.toBeNull();
+    });
+    await act(async () => {
+      removedRead.resolve({ removedByUser: true });
+      await removedRead.promise;
+    });
+
+    expect(readLifecycle()?.provisioning.recoveryInFlight).toBeNull();
+    expect(readLifecycle()?.provisioning.removed).toBe(false);
+    expect(
+      queryClient.getQueryData(runnerQueryKeys.hostRemovalState(management)),
+    ).toEqual({ removedByUser: false });
+  });
+
   // Kills: dropping the `clearRemoval()` rejection handler in `reinstall()`,
   // or leaving `removed`/its cache mirror on the optimistic `false` after a
   // failed clear - the arm most likely to rot silently, since the happy path

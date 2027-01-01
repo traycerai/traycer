@@ -17,6 +17,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/mock-host-directory";
@@ -277,8 +278,13 @@ async function mountRecovery(input: {
   };
 }
 
-const busyButton = () =>
-  screen.getByRole<HTMLButtonElement>("button", { name: "Starting Traycer…" });
+function expectBusy(name: string) {
+  const button = screen.getByRole<HTMLButtonElement>("button", { name });
+  expect(button.disabled).toBe(true);
+  expect(
+    within(button).getByTestId("settings-start-traycer-pending"),
+  ).toBeTruthy();
+}
 const reinstall = () =>
   screen.getByRole<HTMLButtonElement>("button", { name: "Reinstall Traycer" });
 const startButton = () =>
@@ -317,13 +323,9 @@ describe("Settings waiting for this computer's first environment status", () => 
         FAST_WAIT,
       ),
     );
-    await waitFor(() => {
-      expect(
-        screen.queryByRole("button", { name: "Reinstall Traycer" }),
-      ).toBeNull();
-    }, FAST_WAIT);
+    await waitFor(() => expectBusy("Reinstall Traycer"), FAST_WAIT);
     page.clear.resolve();
-    await screen.findByRole("button", { name: "Reinstall Traycer" }, FAST_WAIT);
+    await waitFor(() => expect(reinstall().disabled).toBe(false), FAST_WAIT);
     expect(
       screen.getByText("Removing Traycer from this computer didn't finish"),
     ).toBeTruthy();
@@ -371,12 +373,16 @@ describe("Settings waiting for this computer's first environment status", () => 
     expect(page.status).not.toHaveBeenCalled();
     expect(page.convergeReady).not.toHaveBeenCalled();
     fireEvent.click(reinstall());
+    page.show(false);
+    page.show(true);
+    expectBusy("Reinstall Traycer");
+    expect(page.convergeReady).not.toHaveBeenCalled();
     page.clear.resolve();
     await waitFor(
       () => expect(page.convergeReady).toHaveBeenCalledExactlyOnceWith(false),
       FAST_WAIT,
     );
-    await waitFor(() => expect(busyButton().disabled).toBe(true), FAST_WAIT);
+    await waitFor(() => expectBusy("Reinstall Traycer"), FAST_WAIT);
     page.converge.resolve();
     await page.start();
     expect(screen.getByTestId("environment-source-loading")).toBeTruthy();
@@ -414,7 +420,7 @@ describe("Settings waiting for this computer's first environment status", () => 
       () => expect(page.convergeReady).toHaveBeenCalledExactlyOnceWith(false),
       FAST_WAIT,
     );
-    await waitFor(() => expect(busyButton().disabled).toBe(true), FAST_WAIT);
+    await waitFor(() => expectBusy("Start Traycer"), FAST_WAIT);
     page.converge.resolve();
     await page.start();
     expectNoRemoteHostControls();
@@ -441,6 +447,7 @@ describe("Settings waiting for this computer's first environment status", () => 
       () => expect(page.convergeReady).toHaveBeenCalledExactlyOnceWith(false),
       FAST_WAIT,
     );
+    await waitFor(() => expectBusy("Try again"), FAST_WAIT);
     page.converge.resolve();
     await page.start();
     page.gate.resolve();
@@ -524,7 +531,7 @@ describe("Settings waiting for this computer's first environment status", () => 
       });
       vi.useRealTimers();
       fireEvent.click(startButton());
-      await waitFor(() => expect(busyButton().disabled).toBe(true), FAST_WAIT);
+      await waitFor(() => expectBusy("Start Traycer"), FAST_WAIT);
       // The service returns and stops before a route opens. A failed
       // status read would take precedence over the startup wait.
       if (settled === "after") {
@@ -587,16 +594,13 @@ describe("Settings waiting for this computer's first environment status", () => 
         FAST_WAIT,
       );
       if (brief) {
-        await waitFor(
-          () => expect(busyButton().disabled).toBe(true),
-          FAST_WAIT,
-        );
+        await waitFor(() => expectBusy("Reinstall Traycer"), FAST_WAIT);
         await page.start();
         act(() => {
           page.stop();
           page.show(true);
         });
-        expect(busyButton().disabled).toBe(true);
+        expectBusy("Reinstall Traycer");
         page.show(false);
       }
       page.converge.resolve();

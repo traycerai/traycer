@@ -3,9 +3,9 @@ import {
   useHostReadinessController,
   type DefaultHostReadinessPresentation,
 } from "@/components/layout/host-readiness-controller-context";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { Button } from "@/components/ui/button";
 import { useRunnerHostRemovalStateQuery } from "@/hooks/runner/use-runner-host-removal-state-query";
-import { HOST_PROGRESS_IDLE_HEADING } from "@/lib/host/host-progress-copy";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
 import { useRunnerHost } from "@/providers/use-runner-host";
 import { useQueryClient } from "@tanstack/react-query";
@@ -209,11 +209,18 @@ function OwnComputerWait(props: {
         <Button
           type="button"
           size="sm"
-          disabled={host.provisioning}
-          aria-busy={host.provisioning}
+          disabled={action.busy}
+          aria-busy={action.busy}
           onClick={host.removed ? host.reinstall : host.retryProvisioning}
         >
           {action.label}
+          {action.busy ? (
+            <AgentSpinningDots
+              className={undefined}
+              testId="settings-start-traycer-pending"
+              variant={undefined}
+            />
+          ) : null}
         </Button>
       }
     />
@@ -227,15 +234,34 @@ function OwnComputerWait(props: {
   );
 }
 
+const RECOVERY_LABELS = {
+  start: "Start Traycer",
+  retry: "Try again",
+  reinstall: "Reinstall Traycer",
+} as const;
+
 function recoveryAction(
   host: DefaultHostReadinessPresentation,
   checkingRemoval: boolean,
 ) {
-  if (host.provisioning)
-    return { label: HOST_PROGRESS_IDLE_HEADING, detail: null };
-  if (host.removed) return { label: "Reinstall Traycer", detail: null };
+  if (host.provisioning || host.recoveryInFlight !== null) {
+    return {
+      label: RECOVERY_LABELS[host.recoveryInFlight ?? "start"],
+      detail: null,
+      busy: true,
+    };
+  }
+  if (host.removed) {
+    return { label: RECOVERY_LABELS.reinstall, detail: null, busy: false };
+  }
   const failure = host.ensureFailure ?? host.provisioningError;
-  if (failure !== null) return { label: "Try again", detail: failure.message };
+  if (failure !== null) {
+    return {
+      label: RECOVERY_LABELS.retry,
+      detail: failure.message,
+      busy: false,
+    };
+  }
   if (host.stage === "loading" || checkingRemoval) return null;
-  return { label: "Start Traycer", detail: null };
+  return { label: RECOVERY_LABELS.start, detail: null, busy: false };
 }

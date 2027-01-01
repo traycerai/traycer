@@ -59,6 +59,9 @@ import {
  *    exactly when a wait resolves.
  */
 
+/** The press a surface keeps naming until the attempt it began has settled. */
+export type HostRecoveryAction = "start" | "retry" | "reinstall";
+
 type HostSetupReason = "launch" | "recovery" | "reinstall" | "update";
 
 // Best-effort setup telemetry around the `convergeReady` mutation. Emitted
@@ -207,6 +210,11 @@ export interface HostProvisioning {
   /** The first removal read is in flight. A read that failed is not pending. */
   readonly removalPending: boolean;
   readonly canManageHost: boolean;
+  /**
+   * The pressed recovery, from the press until its attempt settles. Unlike
+   * `isProvisioning` it covers Reinstall clearing the saved removal first.
+   */
+  readonly recoveryInFlight: HostRecoveryAction | null;
   readonly retry: () => void;
   // Forced update: re-run convergeReady with `force`, skipping the busy
   // check, to reinstall + restart onto this build (can end in-progress work).
@@ -254,6 +262,8 @@ function useHostProvisioning(args: {
   const attemptedRef = useRef(false);
   const [inBusyKeepFlow, setInBusyKeepFlow] = useState(false);
   const [removed, setRemoved] = useState(false);
+  const [recoveryInFlight, setRecoveryInFlight] =
+    useState<HostRecoveryAction | null>(null);
   const canProvision = args.enabled && runnerHost.hostManagement !== null;
   const hasManagement = runnerHost.hostManagement !== null;
   const { mutate, reset } = convergeReady;
@@ -324,6 +334,7 @@ function useHostProvisioning(args: {
   const markBusyKeep = useCallback(
     (result: MutationOutcome<ConvergeReadyOk>): void => {
       setInBusyKeepFlow(result.kind === "busy");
+      setRecoveryInFlight(null);
       // Any non-error settle means the attempt did not fail: nothing to
       // report, and nothing to leak into a later unrelated failure's report.
       setFailedProgress(null);
@@ -355,7 +366,11 @@ function useHostProvisioning(args: {
   // Only `onSuccess` transitions the busy-keep latch; an error leaves it
   // untouched (see markBusyKeep).
   const run = useCallback(
-    (force: boolean, reason: HostSetupReason): void => {
+    (
+      force: boolean,
+      reason: HostSetupReason,
+      recovery: HostRecoveryAction | null,
+    ): void => {
       // New attempt: drop the previous attempt's failure snapshot, and record
       // which lane identity belongs to the past so this attempt's failure can
       // only ever report progress the new attempt actually produced.
@@ -367,12 +382,14 @@ function useHostProvisioning(args: {
               runnerQueryKeys.hostControllerStatus(management),
             )?.mutation?.startedAt ?? null);
       setFailedProgress(null);
+      setRecoveryInFlight(recovery);
       resetOnTransitionRef.current = null;
       reset();
       mutate(
         { force },
         hostSetupAnalyticsCallbacks(reason, markBusyKeep, () => {
           resetOnTransitionRef.current = reset;
+          setRecoveryInFlight(null);
           captureFailedProgress();
         }),
       );
@@ -400,15 +417,19 @@ function useHostProvisioning(args: {
     const removalKey = runnerQueryKeys.hostRemovalState(management);
     const previous = queryClient.getQueryData<HostRemovalState>(removalKey);
     setRemoved(false);
+    setRecoveryInFlight("reinstall");
+    // A read begun before this press would put the removal back.
+    void queryClient.cancelQueries({ queryKey: removalKey });
     queryClient.setQueryData(removalKey, { removedByUser: false });
     void management.clearRemoval().then(
-      () => run(false, "reinstall"),
+      () => run(false, "reinstall", "reinstall"),
       (error: unknown) => {
         // The sentinel couldn't be cleared, so convergeReady would just
         // short-circuit back to the removed outcome. Restore the removed
         // surface instead of flashing a spinner through a wasted round-trip;
         // the user can retry Reinstall.
         setRemoved(true);
+        setRecoveryInFlight(null);
         queryClient.setQueryData(
           removalKey,
           previous ?? { removedByUser: true },
@@ -450,8 +471,15 @@ function useHostProvisioning(args: {
       ? mutationLane.progress
       : null;
 
-  const retry = useCallback(() => run(false, "recovery"), [run]);
-  const force = useCallback(() => run(true, "update"), [run]);
+  const ensureFailure = hasManagement
+    ? settledEnsureFailure(statusQuery.data, convergeReady.isPending)
+    : null;
+  const failed = ensureFailure !== null || convergeReady.error !== null;
+  const retry = useCallback(
+    () => run(false, "recovery", failed ? "retry" : "start"),
+    [failed, run],
+  );
+  const force = useCallback(() => run(true, "update", null), [run]);
 
   // Stable identity: this object is threaded through `HostProvisioningLifecycle`
   // into the readiness controller's memos. Returning a fresh literal (with
@@ -464,9 +492,7 @@ function useHostProvisioning(args: {
       // even when the busy host is ready.
       isProvisioning: hasManagement && convergeReady.isPending,
       error: hasManagement ? convergeReady.error : null,
-      ensureFailure: hasManagement
-        ? settledEnsureFailure(statusQuery.data, convergeReady.isPending)
-        : null,
+      ensureFailure,
       progress,
       lastProgress: hasManagement ? failedProgress : null,
       hostBusy: hasManagement && inBusyKeepFlow,
@@ -474,6 +500,7 @@ function useHostProvisioning(args: {
       removalChecked: hasManagement && removalState.data !== undefined,
       removalPending: hasManagement && removalState.isLoading,
       canManageHost: hasManagement,
+      recoveryInFlight: hasManagement ? recoveryInFlight : null,
       retry,
       force,
       reinstall,
@@ -481,13 +508,14 @@ function useHostProvisioning(args: {
     [
       convergeReady.error,
       convergeReady.isPending,
-      statusQuery.data,
+      ensureFailure,
       failedProgress,
       force,
       hasManagement,
       inBusyKeepFlow,
       isRemoved,
       progress,
+      recoveryInFlight,
       removalState.data,
       removalState.isLoading,
       reinstall,

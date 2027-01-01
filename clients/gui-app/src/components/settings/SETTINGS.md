@@ -849,8 +849,9 @@ didn't finish”. If clearing the removal fails, the app shows a toast and
 offers Reinstall again. When the host lists fail and there is no host row,
 the list notice and its retry stay above the card.
 
-The button is busy while the host starts. A failed start shows the reason and
-**Try again** even after leaving and reopening Settings. A change between
+The pressed button keeps its name and shows a spinner until the attempt ends. A
+failed start shows the reason and **Try again**. Both outlast leaving and
+reopening Settings. A change between
 ready and unavailable clears a settled error from this window. An attempt
 still in progress can report a failure after that change. Once the host
 runs, the page waits for its status to determine the Local or Personal default.
