@@ -1,5 +1,7 @@
 import { withRouter } from "@/__tests__/connector-router";
 import {
+  ALL_METHODS,
+  handlers,
   authnWritesSince,
   openConnectorAuthorization,
 } from "./environment-mcp-servers-test-support";
@@ -21,11 +23,17 @@ import { EnvironmentMcpServersPage } from "@/components/settings/environment/env
 import { ConfigurationSourceContext } from "@/components/settings/environment/configuration-source";
 import type { EnvironmentMcpServerDeclaration } from "@traycer/protocol/host/environment/configuration-contracts";
 import {
+  CONNECTOR_SERVICES_PATH,
   MCP_SERVERS_PATH,
   SELECTED_TOOLS_SERVER_ID,
   confirmDisconnect,
 } from "./environment-connectors-support";
-import { poolSource } from "./team-configuration-test-support";
+import { negotiateMethods } from "./mcp-skills-test-support";
+import {
+  authnAnswer,
+  mountSignedInTeamPage,
+  poolSource,
+} from "./team-configuration-test-support";
 import { mountConnectorReturns } from "./connector-return-runtime-test-support";
 import {
   catalogueEntryById,
@@ -111,6 +119,57 @@ function progressOf(button: HTMLElement) {
 }
 
 describe("Connected catalogue rows", () => {
+  it.each(["no computer", "no provider"])(
+    "shows no tools for a connected service when %s can list them",
+    async (missing) => {
+      const { name, url } = catalogueEntryById("notion");
+      const server = serverDeclaration(
+        SELECTED_TOOLS_SERVER_ID,
+        "notion",
+        url,
+        {
+          key: "notion",
+          revision: 1,
+          toolToggles: {},
+          offFor: [],
+        },
+      );
+      negotiateMethods(ALL_METHODS);
+      const harness = mountSignedInTeamPage(poolSource("editor"), {
+        ...handlers({
+          servers: () => [server],
+          hostServers: [],
+          providers: missing === "no provider" ? [] : ["codex"],
+        }),
+        ...(missing === "no computer"
+          ? { "environment.host.list": () => ({ hosts: [] }) }
+          : {}),
+      });
+      harness.cloudResponses.set(`GET ${MCP_SERVERS_PATH}`, () =>
+        authnAnswer(200, { servers: [connectedOAuthAuthnServer(server)] }),
+      );
+      harness.cloudResponses.set(`GET ${CONNECTOR_SERVICES_PATH}`, () =>
+        authnAnswer(200, {
+          connectors: [connectedToolsService("notion", server.serverId)],
+        }),
+      );
+      render(<EnvironmentMcpServersPage />, { wrapper: withRouter(harness) });
+      await waitForOffer(() =>
+        expect(standingOf(connectorNamed(name))).toBe("Connected"),
+      );
+      await settled(harness);
+      await press(name, "Tools");
+      await settled(harness);
+      const panel = within(screen.getByRole("group", { name: "Tools" }));
+      expect(standingOf(connectorNamed(name))).toBe("Connected");
+      expect(harness.paramsOf("providers.list").length > 0).toBe(
+        missing === "no provider",
+      );
+      expect(panel.queryByText("Not connected")).toBeNull();
+      expect(panel.getByText("No tools listed yet")).toBeTruthy();
+    },
+  );
+
   it.each([
     {
       signIn: "a browser sign-in",
