@@ -29,7 +29,7 @@ import type { StoredCredentials } from "../store/credentials";
 import { runWithCliStore, withCommitRetry } from "../store/credentials-store";
 import {
   personalTakeoverFor,
-  confirmPersonalTakeover,
+  preparePersonalTakeover,
   signInPairFingerprint,
 } from "../../../shared/auth/personal-takeover";
 import { hostEnrollmentRecordPath, cliChatPartCacheDir } from "../store/paths";
@@ -164,7 +164,28 @@ export async function runDeviceAuthFlow(
     savedAt: new Date().toISOString(),
     user,
   };
-  const persisted = await persistLoginCredentials(credentials, false);
+  const intentId = tokens.takeoverIntentId;
+  const staged =
+    scoped && intentId
+      ? await preparePersonalTakeover(
+          scoped,
+          intentId,
+          tokens.token,
+          signInPairFingerprint(credentials),
+        ).catch(() => null)
+      : null;
+  let confirmedTakeover = false;
+  const persisted = await persistLoginCredentials(
+    credentials,
+    false,
+    staged
+      ? async (saved) => {
+          confirmedTakeover = await staged
+            .publish(saved, () => true)
+            .catch(() => false);
+        }
+      : null,
+  ).finally(() => staged?.dispose());
   if (persisted.outcome !== "applied") {
     throw cliError({
       code: CLI_ERROR_CODES.UNEXPECTED,
@@ -174,31 +195,18 @@ export async function runDeviceAuthFlow(
       exitCode: 1,
     });
   }
-  const intentId = tokens.takeoverIntentId;
-  const confirmedTakeover =
-    scoped &&
-    intentId &&
-    (await runWithCliStore((store) =>
-      confirmPersonalTakeover(
-        scoped,
-        intentId,
-        tokens.token,
-        signInPairFingerprint(credentials),
-        store,
-        () => true,
-      ),
-    ).catch(() => undefined));
   return {
     token: tokens.token,
     user,
     authnBaseUrl,
-    ...(confirmedTakeover && { confirmedTakeover: true }),
+    ...(confirmedTakeover ? { confirmedTakeover: true } : {}),
   };
 }
 
 export async function persistLoginCredentials(
   credentials: StoredCredentials,
   keepStoredRefreshToken: boolean,
+  onCommitted: ((saved: StoredCredentials) => Promise<void>) | null,
 ): Promise<MutationResult> {
   // The CLI no longer uses these cache files. Remove them before replacing
   // credentials so an interrupted commit leaves no cleanup step behind.
@@ -206,7 +214,10 @@ export async function persistLoginCredentials(
   const { previous, persisted } = await runWithCliStore(async (store) => {
     const previous = await store.read().catch(() => null);
     const persisted = await withCommitRetry(
-      () => store.signIn(credentials, keepStoredRefreshToken, null),
+      () =>
+        onCommitted
+          ? store.signInObserved(credentials, ({ saved }) => onCommitted(saved))
+          : store.signIn(credentials, keepStoredRefreshToken, null),
       null,
     );
     return { previous, persisted };

@@ -1,3 +1,7 @@
+import {
+  createCredentialsMutationStore,
+  type SignInFileChange,
+} from "@traycer/protocol/config/credentials-mutation";
 import { randomUUID } from "node:crypto";
 import {
   mkdirSync,
@@ -35,13 +39,14 @@ await vi.hoisted(async () => {
 // fails is a genuine rejection) and persist through the locked store's `signIn`.
 // Stub device transport, disk access and browser launch. Keep the identity
 // projection real.
-const { fakeStore, signInMock } = vi.hoisted(() => {
+const { fakeStore, signInMock, runInStore } = vi.hoisted(() => {
   const signInMock = vi.fn();
   return {
+    runInStore:
+      vi.fn<(fn: (store: unknown) => Promise<unknown>) => Promise<unknown>>(),
     signInMock,
     fakeStore: {
       read: vi.fn(),
-      withCommittedLogin: vi.fn(),
       rotate: vi.fn(),
       signIn: signInMock,
       signOut: vi.fn(),
@@ -76,7 +81,7 @@ vi.mock("../../../../shared/auth/auth-validation", async (importOriginal) => {
 
 vi.mock("../../store/credentials-store", () => ({
   createCliCredentialsStore: () => fakeStore,
-  runWithCliStore: (fn: (store: unknown) => unknown) => fn(fakeStore),
+  runWithCliStore: runInStore,
   withCommitRetry: (op: () => unknown) => op(),
 }));
 
@@ -139,6 +144,7 @@ const authorizedDevice: DeviceAuthorizationResult = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  runInStore.mockImplementation((fn) => fn(fakeStore));
   fakeStore.read.mockResolvedValue(null);
   // The poll loop sleeps the (RFC 8628-clamped, ~5s) interval before its first
   // poll; fake timers let each test advance past it instead of really waiting.
@@ -186,7 +192,7 @@ describe("runDeviceAuthFlow", () => {
   });
 
   it.each(["login", "install"] as const)(
-    "limits the stopped host approval to interactive login (%s)",
+    "retains only an interactive login approval after another window saves and cancels (%s)",
     async (source) => {
       const directory = dirname(hostEnrollmentRecordPath(config.environment));
       const marker = join(directory, "needs-reauth.json");
@@ -216,17 +222,66 @@ describe("runDeviceAuthFlow", () => {
           refreshToken: "minted-refresh",
           takeoverIntentId: intentId,
         });
-        fakeStore.withCommittedLogin.mockImplementation(async (visit) =>
-          visit({
-            refreshToken: "minted-refresh",
-            user: { id: "u1" },
-            token: "minted-bearer",
-          }),
-        );
+        const credentialsPath = join(directory, randomUUID());
+        const store = createCredentialsMutationStore({
+          paths: {
+            credentialsPath,
+            metaPath: credentialsPath + ".meta.json",
+            lockPath: credentialsPath + ".lock",
+          },
+          onDiskPressure: null,
+          refresh: async () => {
+            throw new Error("unexpected refresh");
+          },
+          lockWaitMs: 1000,
+          lockPollIntervalMs: 25,
+          continuationRetryMs: 1000,
+        });
+        const pending = {
+          token: randomUUID(),
+          refreshToken: randomUUID(),
+          savedAt: new Date().toISOString(),
+          user: { id: "u1", email: "fixture@example.invalid", name: "fixture" },
+        };
+        let save: SignInFileChange | null = null;
+        runInStore
+          .mockImplementation((fn) => fn(store))
+          .mockImplementationOnce(async (fn) => {
+            const value = await fn(store);
+            // A second window commits provisionally as soon as the CLI lets go.
+            await store.signInObserved(pending, (change) => {
+              save = change;
+            });
+            return value;
+          });
         const result = runDeviceAuthFlow(makeCtx(), source);
         await started.promise;
         await vi.advanceTimersByTimeAsync(10000);
-        expect((await result).confirmedTakeover).toBe(
+        const login = await result;
+        const undo = await store.signOutIfAccount({
+          accountId: "u1",
+          expectedToken: pending.token,
+          cancellation: () => ({
+            owner: {
+              accountId: "u1",
+              token: pending.token,
+              legacyEmail: pending.user.email,
+            },
+            save,
+          }),
+          signal: null,
+          onRemoved: () => {},
+          onDiscarded: () => {},
+        });
+        expect(undo).toMatchObject({
+          kind: "kept",
+          credentials: {
+            token: "minted-bearer",
+            refreshToken: "minted-refresh",
+          },
+        });
+        store.dispose();
+        expect(login.confirmedTakeover).toBe(
           source === "login" ? true : undefined,
         );
         const scope = startAuthMock.mock.calls[0][1].takeover;

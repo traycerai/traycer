@@ -214,7 +214,7 @@ function loginWithToken(rawToken: string): CommandFn {
     // Persist through the locked mutation store (§7); `signIn` is unconditional
     // (aside from the refresh-token preservation above) and clears any
     // tombstone - the interactive re-seed semantics.
-    const persisted = await persistLoginCredentials(credentials, true);
+    const persisted = await persistLoginCredentials(credentials, true, null);
     if (persisted.outcome !== "applied") {
       ctx.runtime.logger.warn("Token login credentials persist failed", {
         environment: ctx.runtime.environment,

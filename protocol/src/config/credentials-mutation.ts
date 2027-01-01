@@ -334,9 +334,10 @@ export interface ObservableCredentialsMutationStore extends CredentialsMutationS
     readPending: () => PendingSignInOwnership,
     onUndo: (removed: RemovedAccountCredentials) => void,
   ): Promise<MutationResult>;
+  /** The save observer completes after commit, before this mutation unlocks. */
   signInObserved(
     credentials: StoredCredentials,
-    onSaved: (change: SignInFileChange) => void,
+    onSaved: (change: SignInFileChange) => void | Promise<void>,
   ): Promise<MutationResult>;
 }
 
@@ -1508,7 +1509,7 @@ export function createCredentialsMutationStore(
     credentials: StoredCredentials,
     preserveRefreshTokenIfBlank: boolean,
     signal: AbortSignal | null,
-    onSaved: ((change: SignInFileChange) => void) | null,
+    onSaved: ((change: SignInFileChange) => void | Promise<void>) | null,
   ): Promise<MutationResult> {
     return runMutation(
       signal,
@@ -1543,7 +1544,7 @@ export function createCredentialsMutationStore(
         // session wholesale, so any spent-base marker is an orphan - clear it
         // rather than leave it to lazy cleanup.
         if (commit.kind === "committed") {
-          onSaved?.({
+          await onSaved?.({
             saved: resolved,
             displaced,
           });

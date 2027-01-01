@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import { registrationRevisionSchema } from "@traycer/protocol/framework/host-registration";
+import type { StoredCredentials } from "@traycer/protocol/config/credentials";
 import type { ObservableCredentialsMutationStore } from "@traycer/protocol/config/credentials-mutation";
 
 const marker = lazySchema(() =>
@@ -18,10 +19,12 @@ const marker = lazySchema(() =>
         hostId: z.uuid(),
         ownerId: z.string().min(1),
         kind: z.enum(["replaced", "damaged"]).optional(),
-        revision: registrationRevisionSchema.optional(),
+        revision: registrationRevisionSchema.nullable().optional(),
       })
-      .refine(
-        (scope) => scope.kind === "damaged" || scope.revision !== undefined,
+      .refine((scope) =>
+        scope.revision === null
+          ? scope.kind === "replaced"
+          : scope.kind === "damaged" || scope.revision !== undefined,
       ),
   }),
 );
@@ -137,6 +140,31 @@ export async function confirmPersonalTakeover(
   store: Pick<ObservableCredentialsMutationStore, "withCommittedLogin">,
   current: () => boolean,
 ): Promise<boolean> {
+  const staged = await preparePersonalTakeover(
+    scope,
+    intentId,
+    token,
+    pairFingerprint,
+  );
+  try {
+    let published = false;
+    await store.withCommittedLogin(async (credentials) => {
+      published = await staged.publish(credentials, current);
+    });
+    return published;
+  } finally {
+    await staged.dispose();
+  }
+}
+
+/** Stage before taking the credentials lock. Only its committed reader or
+ * the sign-in's successful save observer may publish while holding it. */
+export async function preparePersonalTakeover(
+  scope: PersonalTakeover,
+  intentId: string,
+  token: string,
+  pairFingerprint: string,
+) {
   const target = join(scope.directory, "host-takeover.json");
   const tmp = target + "." + scope.request.attemptId + ".tmp";
   const file = await open(tmp, "wx", 0o600);
@@ -155,26 +183,28 @@ export async function confirmPersonalTakeover(
     } finally {
       await file.close();
     }
-    let published = false;
-    await store.withCommittedLogin(async (credentials) => {
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
+  return {
+    dispose: () => unlink(tmp).catch(() => undefined),
+    async publish(credentials: StoredCredentials, current: () => boolean) {
       if (
         credentials.user.id !== scope.ownerId ||
         credentials.token !== token ||
         signInPairFingerprint(credentials) !== pairFingerprint
       )
-        return;
+        return false;
       const pause = await observe(scope.directory);
       if (
         pause?.pause !== scope.pause ||
         pause.tenure !== scope.tenure ||
         !current()
       )
-        return;
+        return false;
       await rename(tmp, target);
-      published = true;
-    });
-    return published;
-  } finally {
-    await unlink(tmp).catch(() => undefined);
-  }
+      return true;
+    },
+  };
 }

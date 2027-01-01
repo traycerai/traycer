@@ -2798,6 +2798,34 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
   }
 
   it.each([
+    { scope: { kind: "replaced", revision: null }, allowed: true },
+    { scope: { kind: "replaced" }, allowed: false },
+    { scope: { revision: null }, allowed: false },
+    { scope: { kind: "damaged", revision: null }, allowed: false },
+  ])(
+    "checks the explicit unknown registration marker $scope",
+    async ({ scope, allowed }) => {
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const dir = pausedComputer();
+      const marker = join(dir, "needs-reauth.json");
+      const hostId = randomUUID();
+      writeFileSync(
+        marker,
+        JSON.stringify({
+          version: 1,
+          reason: "refresh-rejected",
+          since: "now",
+          superseded: { hostId, ownerId: IDENTITY.id, ...scope },
+        }),
+      );
+      const approval = await personalTakeoverFor(join(dir, "enrollment.json"));
+      if (allowed) expect(approval?.request.hostId).toBe(hostId);
+      else expect(approval).toBeNull();
+    },
+  );
+
+  it.each([
     "renderer replaced",
     "ordinary restore",
     "other refresh token",
@@ -2805,6 +2833,8 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     "lost during verification",
     "cancelled after delivery",
     "sibling verified during origin verification",
+    "undo before verification",
+    "undo after acceptance",
   ] as const)("scopes interactive approval when %s", async (mode) => {
     const { EventEmitter } = await import("node:events");
     const { DeviceFlowController } = await import("../device-flow-controller");
@@ -2872,14 +2902,18 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     registerDeviceFlowIpc(bridge);
     registerSameMain(bridge, () => {});
     let attemptId = "";
+    let nextPair = tokens;
+    let recoveryAttempt: string | undefined;
+    let intentId = randomUUID();
     const start = vi
       .spyOn(DeviceFlowController.prototype, "start")
       .mockImplementation(async (handlers) => {
         if (!handlers.attemptId || !handlers.onApproval)
           throw new Error("missing scoped approval");
         attemptId = handlers.attemptId;
-        handlers.onApproval(token, randomUUID(), tokens.refreshToken);
-        handlers.onResult(attemptId, { kind: "authorized", ...tokens });
+        recoveryAttempt = handlers.takeover?.attemptId;
+        handlers.onApproval(nextPair.token, intentId, nextPair.refreshToken);
+        handlers.onResult(attemptId, { kind: "authorized", ...nextPair });
         return {
           ok: true,
           attemptId,
@@ -2934,10 +2968,25 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     if (mode === "other refresh token") {
       await store.signIn({ ...tokens, refreshToken: "different" }, IDENTITY);
     }
-    if (mode !== "ordinary restore")
+    if (mode !== "ordinary restore" && mode !== "undo after acceptance")
       await invoke(owner, RunnerHostInvoke.deviceFlowAccepted, attemptId);
     const finish = verify(owner);
     await origin.promise;
+    const saveAndCancelSibling = async () => {
+      const attemptA = attemptId;
+      nextPair = { token: randomUUID(), refreshToken: randomUUID() };
+      await invoke(sibling, RunnerHostInvoke.deviceFlowStart);
+      expect(await store.signIn(nextPair, IDENTITY)).toBe("saved");
+      if (mode === "undo after acceptance") {
+        await invoke(owner, RunnerHostInvoke.deviceFlowAccepted, attemptA);
+        await published.promise;
+      }
+      await invoke(sibling, RunnerHostInvoke.deviceFlowCancel, attemptId);
+      expect(
+        await store.cancelPendingSignIn(IDENTITY.id, nextPair.token),
+      ).toMatchObject({ kind: "kept", credentials: tokens });
+    };
+    if (mode === "undo before verification") await saveAndCancelSibling();
     if (mode === "lost during verification") owner.emit("did-navigate");
     if (mode === "sibling verified during origin verification") {
       const generation = session.beginCredentialSet(snapshot);
@@ -2945,6 +2994,31 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
     }
     resume.resolve();
     await finish;
+    if (mode === "undo after acceptance") await saveAndCancelSibling();
+    if (mode.startsWith("undo ")) {
+      await published.promise;
+      expect(session.get()).toMatchObject({ verified: true, token });
+      expect(confirmed()).toBe(false);
+      nextPair = {
+        token: key.sign(userBearerClaims(IDENTITY.id, Date.now() + 120_000)),
+        refreshToken: randomUUID(),
+      };
+      intentId = randomUUID();
+      await invoke(owner, RunnerHostInvoke.deviceFlowStart);
+      expect(await store.signIn(nextPair, IDENTITY)).toBe("saved");
+      expect(
+        await invoke(owner, RunnerHostInvoke.authSessionSet, {
+          ...snapshot,
+          token: nextPair.token,
+        }),
+      ).toMatchObject({ outcome: "accepted" });
+      await invoke(owner, RunnerHostInvoke.deviceFlowAccepted, attemptId);
+      expect(recoveryAttempt).toBeDefined();
+      expect(
+        JSON.parse(readFileSync(join(dir, "host-takeover.json"), "utf8")),
+      ).toMatchObject({ attemptId: recoveryAttempt, intentId });
+      return;
+    }
     if (mode.startsWith("sibling") || mode === "other refresh token")
       await published.promise;
     else expect(store.confirmTakeover).not.toHaveBeenCalled();
