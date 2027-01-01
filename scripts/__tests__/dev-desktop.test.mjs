@@ -94,8 +94,8 @@ describe("dev-desktop CLI argv construction", () => {
             encoding: "utf8",
             env: {
               PATH: process.env.PATH,
-              HOME: dir,
-              USERPROFILE: dir,
+              HOME: dir, // home-use HOME child dev launcher CLI
+              USERPROFILE: dir, // home-use USERPROFILE child dev launcher CLI
               ...env,
             },
           },
@@ -171,7 +171,10 @@ exit 0
       ],
       {
         cwd: path.join(REPO_ROOT, "scripts"),
-        env: { PATH: dir, HOME: dir },
+        env: {
+          PATH: dir,
+          HOME: dir, // home-use HOME child dev launcher teardown
+        },
         encoding: "utf8",
       },
     );
