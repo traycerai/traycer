@@ -141,6 +141,7 @@ function LocalProviderBrowserLogin(
   const admitDispatch =
     beforeWrite === null ? undefined : () => beforeWrite(false, undefined);
   const startAdmittedRef = useRef(false);
+  const signedInRef = useRef(false);
   const startLogin = useProvidersStartLoginForClient(
     client,
     beforeWrite === null
@@ -180,7 +181,10 @@ function LocalProviderBrowserLogin(
     mode: "reauth",
     providerId: state.providerId,
     existingProfileId: null,
-    onAmbientAuthenticated: onClose,
+    onAmbientAuthenticated: () => {
+      signedInRef.current = true;
+      onClose();
+    },
     loginCapability: state.loginCapability,
     startLogin,
     awaitLogin,
@@ -205,6 +209,24 @@ function LocalProviderBrowserLogin(
     if (started.current) return;
     started.current = true;
     startOnMount();
+  }, []);
+  // However this goes away, the computer ends the sign-in it was waiting for.
+  // One that worked closes the dialog while its state still reads `waiting`.
+  const releaseWhenGone = useEffectEvent(() => {
+    const pending =
+      flow.state.kind === "starting" || flow.state.kind === "waiting";
+    if (pending && !signedInRef.current) flow.cancel();
+  });
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      // StrictMode's setup runs again before the microtask.
+      queueMicrotask(() => {
+        if (!mountedRef.current) releaseWhenGone();
+      });
+    };
   }, []);
 
   const body =

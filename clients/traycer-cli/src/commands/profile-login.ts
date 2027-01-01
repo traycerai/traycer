@@ -567,10 +567,14 @@ async function runLogin(
       ? acceptPastedCode(ctx, io, providerId, heldProfileId, interrupt)
       : null;
     announce(ctx, io, state, answer, stopPaste !== null);
+    // The computer ends a sign-in early when nobody is watching it: one that
+    // takes a pasted code, and one that gave no link or code to show (Devin).
+    const nothingToShow =
+      (answer.url ?? null) === null && (answer.userCode ?? null) === null;
     // Ticks stop and a touch still in flight is aborted the moment the wait
     // settles, so no call outlives the outcome and holds the process open.
     const touches = new AbortController();
-    const keepalive = !acceptsPastedCode
+    const keepalive = !(acceptsPastedCode || nothingToShow)
       ? null
       : setInterval(() => {
           void callHostRpcWithDispatch(

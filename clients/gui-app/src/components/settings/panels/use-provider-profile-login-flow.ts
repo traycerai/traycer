@@ -1967,19 +1967,22 @@ export function useProviderDestinationLoginFlow(
       attemptPasteEvidence?.version ?? null,
     );
 
+  const keepAlive =
+    codePasteEnabled || (!waitingForReaders && waitsWithNothingToShow(state));
+
   // Keep the provider child alive throughout the browser-approval leg. Users
   // may spend several minutes in account pickers or 2FA before interacting
   // with the fallback field; field-only touches would let the host's rolling
   // deadline expire first. The host's hard cap still bounds an abandoned but
   // open flow, while leaving `waiting` synchronously clears this interval.
   useEffect(() => {
-    if (state.kind !== "waiting" || !codePasteEnabled) return;
+    if (state.kind !== "waiting" || !keepAlive) return;
     const intervalId = window.setInterval(
       touch,
       CODE_PASTE_KEEPALIVE_INTERVAL_MS,
     );
     return () => window.clearInterval(intervalId);
-  }, [codePasteEnabled, state.kind, touch]);
+  }, [keepAlive, state.kind, touch]);
 
   // Keep verifying an accepted code while waiting for the exchange,
   // except when waiting for readers.
@@ -2015,6 +2018,16 @@ export function useProviderDestinationLoginFlow(
       touch,
     },
   };
+}
+
+/**
+ * Devin opens its page itself and gives no link or code. The host ends such a
+ * sign-in early unless somebody is watching it.
+ */
+function waitsWithNothingToShow(state: ProviderProfileLoginFlowState): boolean {
+  return (
+    state.kind === "waiting" && state.url === null && state.userCode === null
+  );
 }
 
 export function providerLoginDestinationSupported(
