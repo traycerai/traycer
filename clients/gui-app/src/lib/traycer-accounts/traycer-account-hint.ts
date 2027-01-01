@@ -8,6 +8,8 @@ export const CHOOSE_ANOTHER_ACCOUNT_HINT =
 export const OLDER_COMPUTER_ACCOUNT_HINT =
   "That computer cannot use the account this chat pays with. Update Traycer on it, or choose another computer.";
 
+export const ACCOUNT_NOT_CHANGED = "Couldn't change the account.";
+
 /** What picking an account in Settings does: it pays for nothing. */
 export const SHOW_CREDIT_FOR = "Show credit for";
 

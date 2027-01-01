@@ -9,9 +9,11 @@ import {
 import { enqueuePersistChatRunSettings } from "@/lib/chats/chat-run-settings-write-queue";
 import { toastFromHostError } from "@/lib/host-error-toast";
 import {
+  chatPaysFor,
   leavesAccount,
   namedTraycerAccount,
 } from "@/lib/traycer-accounts/traycer-accounts";
+import { ACCOUNT_NOT_CHANGED } from "@/lib/traycer-accounts/traycer-account-hint";
 import type { ChatSessionStoreHandle } from "@/stores/chats/chat-session-store";
 import {
   useKeptPicksStore,
@@ -19,7 +21,13 @@ import {
 } from "@/stores/composer/kept-picks-store";
 
 const ACCOUNT_CHANGING = "The account is changing. Try again in a moment.";
-const ACCOUNT_NOT_CHANGED = "Couldn't change the account.";
+
+/** What the host took in a write's place, or `null` and why it took nothing. */
+interface SettingsWrite {
+  readonly taken: ChatRunSettings | null;
+  /** `null` also where the host answered that nothing changed. */
+  readonly failure: unknown;
+}
 
 export interface ChatSettingsWrites {
   /**
@@ -30,8 +38,8 @@ export interface ChatSettingsWrites {
   readonly persist: (settings: ChatRunSettings) => Promise<void>;
   /**
    * {@link persist} for another Traycer account to pay. Resolves with whether
-   * that account pays now. One the host refuses leaves the box on the account
-   * that still pays (`before`, for a chat that names none), and says so.
+   * that account pays now. One the host does not take leaves the box on the
+   * account that still pays (`before`, for a chat that names none), and says so.
    */
   readonly changeAccount: (
     settings: ChatRunSettings,
@@ -53,27 +61,39 @@ export function useChatSettingsWrites(input: {
   const { mutateAsync: writeSettings } = useEpicUpdateChatRunSettings();
   const { mutateAsync: writeAccount } = useEpicUpdateChatProfile();
   const changes = useRef(0);
+  // The pick the host has not taken. A later write made while the box still
+  // showed it must not make it after all.
+  const untaken = useRef<string | null>(null);
+  // Why the write that ran last took nothing, also for the ones it replaced.
+  const failure = useRef<unknown>(null);
 
   const write = useCallback(
-    async (settings: ChatRunSettings): Promise<unknown> => {
+    async (settings: ChatRunSettings): Promise<SettingsWrite> => {
       const { chat: writtenOver } = store.getState();
-      const outcome: { failure: unknown } = { failure: null };
       const taken = await enqueuePersistChatRunSettings(
         async (request) => {
+          const { profileId = null } = request.settings;
+          const held = store.getState().chat?.settings ?? null;
+          const leaves = held !== null && leavesAccount(held, request.settings);
+          // It took nothing for the reason the pick itself did.
+          if (leaves && untaken.current === profileId)
+            return { updated: false };
+          failure.current = null;
           try {
-            const held = store.getState().chat?.settings ?? null;
             // The host refuses settings that take the chat off the account
             // that pays for it: that is a change of its own.
-            if (held !== null && leavesAccount(held, request.settings)) {
-              const { profileId } = request.settings;
-              await writeAccount({ epicId, chatId, profileId });
+            if (leaves) {
+              untaken.current = profileId;
+              const account = await writeAccount({ epicId, chatId, profileId });
+              if (!account.updated) return account;
+              untaken.current = null;
               noteTaken(store, { ...held, profileId });
             }
             const response = await writeSettings(request);
             if (response.updated) noteTaken(store, request.settings);
             return response;
           } catch (error) {
-            outcome.failure = error;
+            failure.current = error;
             throw error;
           }
         },
@@ -83,7 +103,10 @@ export function useChatSettingsWrites(input: {
         useKeptPicksStore
           .getState()
           .writeTaken(keptPicksChat, writtenOver, taken);
-      return outcome.failure;
+      // Whoever pays now, the box is to show it.
+      else if (namedTraycerAccount(settings) !== null)
+        store.getState().checkSendDelivery();
+      return { taken, failure: failure.current };
     },
     [chatId, epicId, keptPicksChat, store, writeAccount, writeSettings],
   );
@@ -100,24 +123,21 @@ export function useChatSettingsWrites(input: {
       settings: ChatRunSettings,
       before: string | null,
     ): Promise<boolean> => {
+      // A change made while a pick waits for its answer is not a new pick.
+      if (changes.current === 0) untaken.current = null;
       changes.current += 1;
-      const failure = await write(settings);
+      const { taken, failure } = await write(settings);
       changes.current -= 1;
+      // A later pick that took this one's place answers for itself.
+      if (taken !== null) return chatPaysFor(taken, settings);
       const {
         chat,
         currentComposerSettings: shown,
         setCurrentComposerSettings,
       } = store.getState();
+      if (shown === null || !chatPaysFor(shown, settings)) return false;
       const held = chat?.settings ?? null;
       const pays = namedTraycerAccount(held) === null ? null : held?.profileId;
-      if (pays === settings.profileId) return true;
-      // A later pick that took this one's place answers for itself.
-      if (failure === null) return false;
-      if (
-        shown?.harnessId !== settings.harnessId ||
-        shown.profileId !== settings.profileId
-      )
-        return false;
       setCurrentComposerSettings({ ...shown, profileId: pays ?? before });
       if (failure instanceof HostRpcError)
         toastFromHostError(failure, ACCOUNT_NOT_CHANGED);
@@ -134,11 +154,16 @@ export function useChatSettingsWrites(input: {
   return { persist, changeAccount, accountChangeRefusal };
 }
 
+/** What came of putting a chat on another account. */
+export type AccountMove =
+  | { readonly kind: "pays" }
+  /** `error` is `null` where the host answered that nothing changed. */
+  | { readonly kind: "refused"; readonly error: HostRpcError | null };
+
 /**
  * Puts an open chat on the account `target` names, for an action the computer
  * takes only on the account the chat is on. The box and the chat's waiting
- * messages follow. `null` where that account pays already, else resolves with
- * why it was refused, or `null` once it pays.
+ * messages follow. `null` where that account pays already.
  */
 export function useMoveChatToAccount(input: {
   readonly handle: ChatSessionStoreHandle | null;
@@ -146,26 +171,26 @@ export function useMoveChatToAccount(input: {
   readonly chatId: string;
 }): {
   readonly moving: boolean;
-  readonly moveTo: (
-    target: ChatRunSettings,
-  ) => Promise<HostRpcError | null> | null;
+  readonly moveTo: (target: ChatRunSettings) => Promise<AccountMove> | null;
 } {
   const { handle, epicId, chatId } = input;
   const { mutateAsync: writeAccount, isPending: moving } =
     useEpicUpdateChatProfile();
   const moveTo = useCallback(
-    (target: ChatRunSettings): Promise<HostRpcError | null> | null => {
+    (target: ChatRunSettings): Promise<AccountMove> | null => {
       const held = handle?.store.getState().chat?.settings ?? null;
       if (handle === null || held === null || !leavesAccount(held, target))
         return null;
       const { profileId } = target;
-      return writeAccount({ epicId, chatId, profileId }).then(
-        () => {
-          followAccount(handle.store, { ...held, profileId });
-          return null;
-        },
-        (error: HostRpcError) => error,
-      );
+      const refused = (error: HostRpcError | null): AccountMove => {
+        handle.store.getState().checkSendDelivery();
+        return { kind: "refused", error };
+      };
+      return writeAccount({ epicId, chatId, profileId }).then(({ updated }) => {
+        if (!updated) return refused(null);
+        followAccount(handle.store, { ...held, profileId });
+        return { kind: "pays" };
+      }, refused);
     },
     [chatId, epicId, handle, writeAccount],
   );

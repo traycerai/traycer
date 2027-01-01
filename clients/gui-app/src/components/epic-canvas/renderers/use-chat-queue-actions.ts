@@ -1251,15 +1251,20 @@ export function useChatQueueActions(
       };
       // Durable sync: the host's per-chat settings must not lag the composer,
       // or a headless agent-to-agent turn runs on the previously sent profile.
-      const answered = accountChanged
-        ? changeAccount(
-            settings,
-            profileChanged ? currentComposerSettings.profileId : null,
-          )
-        : persistChatRunSettings(settings);
       // The queue follows once the account it would name pays.
-      if (!accountChanged && chatPaysFor(held, settings)) mirrorToQueue();
-      else void answered.then(mirrorToQueue);
+      if (accountChanged) {
+        const before = profileChanged
+          ? currentComposerSettings.profileId
+          : null;
+        void changeAccount(settings, before).then((pays) => {
+          if (pays) mirrorToQueue();
+        });
+      } else if (chatPaysFor(held, settings)) {
+        void persistChatRunSettings(settings);
+        mirrorToQueue();
+      } else {
+        void persistChatRunSettings(settings).then(mirrorToQueue);
+      }
       // Both live-turn forwards below read store state at call time (see
       // steerQueuedItemNow): closing over per-snapshot objects would
       // re-create this callback every streamed token → lowerComposer →

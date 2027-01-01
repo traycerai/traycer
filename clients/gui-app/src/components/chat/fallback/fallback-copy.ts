@@ -8,6 +8,7 @@ import type { FallbackWaitDisposition } from "@traycer/protocol/host/agent/gui/s
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
 import { FALLBACK_REASON_LABELS } from "@traycer/protocol/host/notifications/presentation";
 import { isHostTransportFailure } from "@/lib/host-error-toast";
+import { ACCOUNT_NOT_CHANGED } from "@/lib/traycer-accounts/traycer-account-hint";
 import { limitedFamilyQualifier } from "@/lib/rate-limits/rate-limit-copy";
 import type { ProfileRateLimitSeverity } from "@/lib/rate-limits/rate-limit-scope-match";
 import type { ChatTitleKind } from "@/lib/bots-in-tasks/chat-title-kind";
@@ -256,13 +257,14 @@ export function hostUnreachableLabel(chatKind: ChatTitleKind): string {
 
 /** Why a chat was not moved to the Traycer account a switch names. */
 export function describeAccountRefusal(
-  error: HostRpcError,
+  error: HostRpcError | null,
   chatKind: ChatTitleKind,
 ): string {
+  if (error === null) return ACCOUNT_NOT_CHANGED;
   if (isHostTransportFailure(error)) return hostUnreachableLabel(chatKind);
   return error.code === "PROFILE_NOT_FOUND"
     ? error.message
-    : "Couldn't change the account.";
+    : ACCOUNT_NOT_CHANGED;
 }
 
 /**

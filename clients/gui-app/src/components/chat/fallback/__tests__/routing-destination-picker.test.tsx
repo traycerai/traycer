@@ -1,9 +1,11 @@
+import { queuedMessage } from "@/lib/factory-dashboard/__tests__/queued-message-fixture";
 import { onTestFinished } from "vitest";
 import {
   createLegacyChatSessionHarness,
   emitLegacySnapshot,
 } from "@/stores/chats/__tests__/chat-session-test-support";
 import {
+  atlas,
   birch,
   installPayers,
 } from "@/lib/traycer-accounts/__tests__/paying-accounts";
@@ -416,18 +418,32 @@ describe("RoutingDestinationPicker", () => {
       handle.dispose();
       kit.traycerSession = null;
     });
-    emitLegacySnapshot(session.callbacks(), identity, {
-      pendingFallback: undefined,
-      pendingReturn: undefined,
-    });
-    const chat = handle.store.getState().chat;
-    if (!chat) throw new Error("missing chat");
     const failed: ChatRunSettings = {
       ...FAILED,
       harnessId: "traycer",
       model: "traycer:gpt-test",
       profileId: "traycer:team:team-a",
     };
+    const row = {
+      ...queuedMessage({
+        type: "doc",
+        content: [
+          { type: "paragraph", content: [{ type: "text", text: "waiting" }] },
+        ],
+      }),
+      settings: failed,
+      accountContext: atlas,
+    };
+    emitLegacySnapshot(session.callbacks(), identity, {
+      pendingFallback: undefined,
+      pendingReturn: undefined,
+      queue: {
+        status: "running",
+        items: [row, { ...row, queueItemId: "q2", messageId: "m2" }],
+      },
+    });
+    const chat = handle.store.getState().chat;
+    if (!chat) throw new Error("missing chat");
     handle.store.setState({
       chat: { ...chat, settings: failed },
       currentComposerSettings: failed,
@@ -438,11 +454,20 @@ describe("RoutingDestinationPicker", () => {
       profileTargets: [],
       modelTargets: [],
     });
-    return failed;
+    return { failed, session };
   }
 
-  it("moves a failed Traycer chat before Switch without remembering the destination", async () => {
-    const failed = traycerChat();
+  async function switchToBirch() {
+    const { failed, session } = traycerChat();
+    const shown = () => session.handle.store.getState().currentComposerSettings;
+    const atSwitch = vi.fn();
+    const watch = vi
+      .spyOn(kit.mutations, "push")
+      .mockImplementation((...calls) => {
+        atSwitch(shown(), [...session.sent]);
+        return Array.prototype.push.apply(kit.mutations, calls);
+      });
+    onTestFinished(() => watch.mockRestore());
     useComposerHarnessMemoryStore
       .getState()
       .recordExplicitProfilePick("traycer", "traycer:personal");
@@ -467,10 +492,43 @@ describe("RoutingDestinationPicker", () => {
       profileId: "traycer:team:team-b",
     });
     expect(kit.mutations).toEqual([]);
+    expect(shown()).toEqual(failed);
+    expect(session.sent).toEqual([]);
+    return { moved, shown, failed, session, atSwitch };
+  }
+
+  it("keeps Switch stopped and explains an account refusal", async () => {
+    const { moved, shown, failed, session } = await switchToBirch();
+    await act(async () => {
+      moved.resolve({ updated: false });
+      await moved.promise;
+    });
+    expect(shown()).toEqual(failed);
+    expect(session.sent).toEqual([]);
+    expect(kit.mutations).toEqual([]);
+    expect(
+      document.querySelector('[role="status"][aria-live="polite"]')
+        ?.textContent,
+    ).toBe("Couldn't change the account.");
+  });
+
+  it("moves a failed Traycer chat before Switch without remembering the destination", async () => {
+    const { moved, shown, failed, session, atSwitch } = await switchToBirch();
     await act(async () => {
       moved.resolve({ updated: true });
       await moved.promise;
     });
+    const paid = { ...failed, profileId: "traycer:team:team-b" };
+    expect(shown()).toEqual(paid);
+    expect(session.sent).toMatchObject([
+      {
+        kind: "queueSettingsRestamp",
+        settings: paid,
+        accountContext: birch,
+        excludeQueueItemId: null,
+      },
+    ]);
+    expect(atSwitch).toHaveBeenCalledWith(paid, session.sent);
     expect(kit.mutations).toMatchObject([
       {
         method: "chat.fallback.runManualRung",
@@ -487,7 +545,7 @@ describe("RoutingDestinationPicker", () => {
   });
 
   it("offers only the chat payer during a Traycer countdown", async () => {
-    const failed = traycerChat();
+    const { failed } = traycerChat();
     mount(countdownAt({ ...CHOOSING_PENDING, failedTuple: failed }));
     await open();
     await userEvent.click(

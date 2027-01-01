@@ -319,12 +319,12 @@ export function RoutingDestinationPicker(props: {
       verbs.send(request);
       return;
     }
-    void move.then((refused) => {
-      if (refused === null) verbs.send(request);
+    void move.then((moved) => {
+      if (moved.kind === "pays") verbs.send(request);
       else
         setRefusal({
           target: request.target,
-          text: describeAccountRefusal(refused, chatKind),
+          text: describeAccountRefusal(moved.error, chatKind),
         });
     });
   };
