@@ -66,9 +66,10 @@
  * `bodyMoved`. It uses an ordinary `artifact.subscribe` open from `@1.2`
  * onward, with an explicit `identityGuard: null` at `@1.7`. This can read a
  * replacement at the same id while keeping the plan's metadata and order.
- * Since @1.1 an entry may say `hasSavedText`. A saved version qualifies
- * even when it is empty. False is the serving peer's answer when it computes
- * the entry, and must reflect every save it has accepted by then. The app
+ * Since @1.1 an entry may say `hasSavedText`. The serving peer may send
+ * false only if, when it computes this entry, it has never saved a version
+ * and holds no text for this artifact. It must account for every save accepted
+ * by then, including an empty version. If unsure, omit the field. The app
  * may skip that body if the exporting window had no edit awaiting delivery
  * between the plan request and body read. A save by another writer after the
  * entry can appear on the next export.
