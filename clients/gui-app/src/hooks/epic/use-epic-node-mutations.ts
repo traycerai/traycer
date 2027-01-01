@@ -371,7 +371,12 @@ function useEpicDeleteArtifactCommand(
       (command) =>
         command.state === "pending" &&
         command.intent.kind === "delete-artifact" &&
-        command.intent.artifactId === artifactId,
+        command.intent.artifactId === artifactId &&
+        (command.intent.confirmedWitness !== undefined ||
+          (state.artifactDeleteView?.pendingCommandIds.includes(
+            command.commandId,
+          ) ??
+            true)),
     ),
   );
   interface Variables {
@@ -400,7 +405,6 @@ function useEpicDeleteArtifactCommand(
             epicId === variables.epicId && tile.id === variables.artifactId,
         );
       }
-      Analytics.getInstance().track(AnalyticsEvent.ArtifactDeleted, null);
       const hostId = client?.getActiveHostId() ?? null;
       if (hostId !== null) {
         void queryClient.invalidateQueries({

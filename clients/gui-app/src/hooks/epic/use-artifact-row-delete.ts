@@ -35,7 +35,12 @@ function queuedRowDelete(state: OpenEpicState, artifactId: string): boolean {
       command.state === "pending" &&
       command.intent.kind === "delete-artifact" &&
       command.intent.artifactId === artifactId &&
-      command.intent.fromSelection !== true,
+      command.intent.fromSelection !== true &&
+      (command.intent.confirmedWitness !== undefined ||
+        (state.artifactDeleteView?.pendingCommandIds.includes(
+          command.commandId,
+        ) ??
+          true)),
   );
 }
 
@@ -71,12 +76,18 @@ function useArtifactRowDeleteScope(
     epoch,
   ];
   const predicate = useCallback(
-    ({ meta }: Mutation) =>
+    ({ meta, state: { variables } }: Mutation) =>
       meta !== undefined &&
       meta.handle === handle &&
       meta.session === session &&
       meta.active === active &&
-      meta.client === client,
+      meta.client === client &&
+      (session !== null ||
+        (typeof variables === "object" &&
+          variables !== null &&
+          "artifactDeleteView" in variables &&
+          variables.artifactDeleteView ===
+            (handle?.store.getState().artifactDeleteView?.id ?? null))),
     [active, client, handle, session],
   );
   return {
@@ -182,7 +193,10 @@ export function useArtifactRowDelete(args: {
     mutationKey: filters.mutationKey,
     meta,
     retry: false,
-    mutationFn: async (_input: void, run) => run?.(),
+    mutationFn: async (
+      _input: { readonly artifactDeleteView: string | null } | undefined,
+      run,
+    ) => run?.(),
   });
 
   return {
@@ -192,7 +206,14 @@ export function useArtifactRowDelete(args: {
         (session === null && deleteArtifact.isPending)
       )
         return;
-      request.mutate();
+      request.mutate(
+        session === null
+          ? {
+              artifactDeleteView:
+                handle.store.getState().artifactDeleteView?.id ?? null,
+            }
+          : undefined,
+      );
     },
   };
 }

@@ -1,3 +1,4 @@
+import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -109,7 +110,9 @@ const THIRD_TITLE = "Delta";
 const POOL_ENTRY = poolHostDirectoryEntry("wss://pool.test/rpc");
 if (POOL_ENTRY === null) throw new Error("pool fixture must build");
 
-type WriteReply = { readonly hostId: string } | CommandSendFailure;
+type WriteReply =
+  | { readonly hostId: string; readonly deleted?: boolean }
+  | CommandSendFailure;
 
 interface Deferred<T> {
   readonly promise: Promise<T>;
@@ -2593,6 +2596,110 @@ describe("artifact write echo holds through the real records lane and queue", ()
       }
     },
   );
+
+  it.each(["unknown", "in flight"] as const)(
+    "gives a fresh delete of a restored row its own command when the old one is %s",
+    async (delivery) => {
+      const rig = makeRig(COMPUTER_HOST, undefined);
+      try {
+        await seedArtifactScenario(rig, DELETE_HOLD);
+        vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+        const first = await enqueueArtifactWrite(
+          rig.handle,
+          DELETE_HOLD.intent,
+        );
+        const sent = await rig.nextDispatch();
+        if (delivery === "unknown") {
+          sent.resolve({ kind: "unknown-outcome", reason: "reply was lost" });
+          await waitForRecord(
+            rig.handle,
+            first,
+            (record) => record.delivery === "unknown-outcome",
+          );
+        }
+
+        // We missed the removal. The next snapshot already has the restored row.
+        const restore = rig.emitArtifactReplacement([
+          specRecord(ARTIFACT_ID, "Restored plan", null, 3),
+        ]);
+        await vi.advanceTimersByTimeAsync(1);
+        await restore;
+        const state = () => rig.handle.store.getState();
+        expect(state().artifacts.byId[ARTIFACT_ID].title).toBe("Restored plan");
+
+        const fresh = await enqueueArtifactWrite(rig.handle, {
+          kind: "delete-artifact",
+          artifactId: ARTIFACT_ID,
+          fromSelection: true,
+        });
+        expect(fresh).not.toBe(first);
+        expect(recordFor(rig.handle, fresh).delivery).toBe("queued");
+        if (delivery === "unknown") {
+          await vi.advanceTimersByTimeAsync(29_999);
+          expect(recordFor(rig.handle, first).resolution).toMatchObject({
+            kind: "superseded",
+            via: UNCONFIRMED_WRITE_EXPIRY,
+          });
+        } else {
+          sent.resolve({ hostId: COMPUTER_HOST, deleted: true });
+          await state().waitForWriteCommand(first);
+          // An acknowledgment about the former view must not hide this row.
+          expect(state().artifacts.byId[ARTIFACT_ID].title).toBe(
+            "Restored plan",
+          );
+        }
+
+        const freshSend = await rig.nextDispatch();
+        expect(rig.dispatches.map(({ commandId }) => commandId)).toEqual([
+          first,
+          fresh,
+        ]);
+        freshSend.resolve({ hostId: COMPUTER_HOST });
+        expect(await state().waitForWriteCommand(fresh)).toMatchObject({
+          state: "committed",
+        });
+      } finally {
+        vi.useRealTimers();
+        rig.handle.dispose();
+      }
+    },
+  );
+
+  it("tracks one successful delete for a row and selection that share it", async () => {
+    const rig = makeRig(COMPUTER_HOST, undefined);
+    const track = vi.spyOn(Analytics.getInstance(), "track");
+    try {
+      await seedArtifactScenario(rig, DELETE_HOLD);
+      const { result } = renderHook(
+        () => ({
+          row: useEpicDeleteArtifact(ARTIFACT_ID),
+          selection: useEpicDeleteArtifactInBatch(),
+        }),
+        { wrapper: createMutationWrapper(rig.handle) },
+      );
+      const input = { epicId: EPIC_ID, artifactId: ARTIFACT_ID };
+      await act(async () => {
+        const finished = Promise.all([
+          result.current.row.mutateAsync(input),
+          result.current.selection.mutateAsync(input),
+        ]);
+        const sent = await rig.nextDispatch();
+        await drain(rig.handle);
+        sent.resolve({ hostId: COMPUTER_HOST });
+        expect(await finished).toEqual([{ deleted: true }, { deleted: true }]);
+      });
+
+      expect(rig.dispatches).toHaveLength(1);
+      expect(
+        track.mock.calls.filter(
+          ([event]) => event === AnalyticsEvent.ArtifactDeleted,
+        ),
+      ).toEqual([[AnalyticsEvent.ArtifactDeleted, null]]);
+    } finally {
+      track.mockRestore();
+      rig.handle.dispose();
+    }
+  });
 
   it("presents a no-echo pool artifact delete as unconfirmed after the real queue TTL", async () => {
     const secondArtifactId = "artifact-write-hold-second-target";

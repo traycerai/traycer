@@ -255,9 +255,16 @@ export interface EpicRecordsProjection extends EpicProjectedSlices {
   readonly dirtyWatermarkStateVectorBase64: string | null;
   readonly latestHostStateVectorBase64: string | null;
   readonly unsyncedQueueSize: number;
+  /** The whole-list snapshot that the current delete gestures refer to. */
+  readonly artifactDeleteView: ArtifactDeleteView | null;
   /** Pending and terminal-unacknowledged write commands, in issue order. */
   readonly writeCommands: readonly CommandRecord<EpicWriteCommandIntent>[];
   readonly occupiedWriteFields: OccupiedWriteFields;
+}
+
+export interface ArtifactDeleteView {
+  readonly id: string;
+  readonly pendingCommandIds: readonly string[];
 }
 
 export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
@@ -281,6 +288,7 @@ export const EMPTY_RECORDS_PROJECTION: EpicRecordsProjection = Object.freeze({
   dirtyWatermarkStateVectorBase64: null,
   latestHostStateVectorBase64: null,
   unsyncedQueueSize: 0,
+  artifactDeleteView: null,
   writeCommands: Object.freeze([]),
   occupiedWriteFields: EMPTY_OCCUPIED_WRITE_FIELDS,
 });
