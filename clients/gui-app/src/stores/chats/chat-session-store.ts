@@ -1909,6 +1909,7 @@ export type ChatRestoreSlot =
     }
   | {
       readonly kind: "completed";
+      readonly fromEdit?: boolean;
       readonly checkpointId: string;
       readonly finishedAt: number;
       readonly results: ReadonlyArray<RestoreResultEntry>;
@@ -20277,6 +20278,12 @@ function buildChatSessionStore(
           );
           return {
             restore: {
+              // Cumulative reverts use their command id as checkpoint id.
+              // The editor receives the result before the edit is acknowledged.
+              ...(pendingActionForId(state.pendingActions, frame.checkpointId)
+                ?.action === "editUserMessage"
+                ? { fromEdit: true }
+                : {}),
               kind: "completed",
               checkpointId: frame.checkpointId,
               finishedAt: frame.finishedAt,

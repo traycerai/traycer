@@ -526,6 +526,46 @@ export function closeRestoreDetails(): void {
   toast.dismiss(RESTORE_DETAILS_TOAST_ID);
 }
 
+/** Revert is part of submitting the edit. Only exceptions need a notice. */
+export function showEditRevertDetails(
+  results: ReadonlyArray<RestoreResultEntry>,
+  root: string | null,
+): void {
+  const left = results.filter((entry) => entry.status !== "restored");
+  if (left.length === 0) return;
+  if (!left.every((entry) => entry.reason === "kept_only_copy")) {
+    showRestoreDetails(restoreResultDetails(left), false);
+    return;
+  }
+  const prefix = root === null ? null : root.replace(/[\\/]$/, "");
+  showRestoreDetails(
+    left.map(({ filePath }) => ({
+      outcome:
+        prefix !== null &&
+        (filePath.startsWith(prefix + "/") ||
+          filePath.startsWith(prefix + "\\"))
+          ? filePath.slice(prefix.length + 1)
+          : filePath,
+      reason: "",
+    })),
+    true,
+  );
+}
+
+function showRestoreDetails(
+  details: readonly RestoreDetail[],
+  onlyCopies: boolean,
+): void {
+  toast.info("Restore details", {
+    id: RESTORE_DETAILS_TOAST_ID,
+    duration: Infinity,
+    description: createElement(RestoreDetailsDescription, {
+      details,
+      onlyCopies,
+    }),
+  });
+}
+
 export function showRestoreResultToast(
   results: ReadonlyArray<RestoreResultEntry>,
 ): void {
@@ -550,11 +590,7 @@ export function showRestoreResultToast(
     action: {
       label: "Show details",
       onClick: () => {
-        toast.info("Restore details", {
-          id: RESTORE_DETAILS_TOAST_ID,
-          duration: Infinity,
-          description: createElement(RestoreDetailsDescription, { details }),
-        });
+        showRestoreDetails(details, false);
       },
     },
   };

@@ -311,3 +311,55 @@ test.describe("on a touch screen", () => {
     await expect(toast).toHaveCount(0);
   });
 });
+
+for (const count of [1, 6]) {
+  test(`an edit with Revert opens details for the ${count} files it kept`, async ({
+    page,
+  }) => {
+    await openChat(page, "?personal&known");
+    const names = [
+      "launch",
+      "checklist",
+      "schedule",
+      "speakers",
+      "tickets",
+      "venue",
+    ]
+      .slice(0, count)
+      .map((name) => `drafts/${name}.md`);
+    await page.evaluate((files) => {
+      window.__unlabelledClosed?.editWithRevert([
+        {
+          filePath: "/fixture/project/other.md",
+          operation: "edit",
+          status: "restored",
+          reason: null,
+        },
+        ...files.map((file) => ({
+          filePath: "/fixture/project/" + file,
+          operation: "create" as const,
+          status: "failed" as const,
+          reason: "kept_only_copy",
+        })),
+      ]);
+    }, names);
+    const toast = page.locator("[data-sonner-toast]");
+    await expect(toast).toHaveCount(1);
+    await expect(toast.getByText("Restore details")).toBeVisible();
+    await expect(
+      toast.getByText(
+        count === 1 ? "1 file left unchanged." : "6 files left unchanged.",
+      ),
+    ).toBeVisible();
+    await expect(
+      toast.getByText(
+        count === 1
+          ? "It may be the only good copy left."
+          : "Each may be the only good copy left.",
+      ),
+    ).toBeVisible();
+    await expect(toast.getByRole("listitem")).toHaveText(names);
+    await page.clock.fastForward(LONGER_THAN_A_MESSAGE_STAYS_MS);
+    await expect(toast).toBeVisible();
+  });
+}

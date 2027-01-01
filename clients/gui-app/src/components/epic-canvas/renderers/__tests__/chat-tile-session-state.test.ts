@@ -77,6 +77,7 @@ import {
   selectProviderUsage,
   shouldGenerateChatTitleForSubmittedMessage,
   showRestoreResultToast,
+  showEditRevertDetails,
   type InlineEditState,
 } from "../chat-tile-session-state";
 import type {
@@ -846,6 +847,26 @@ describe("showRestoreResultToast", () => {
       ]);
     },
   );
+
+  it("shows individual reasons directly when an edit with Revert has mixed results", () => {
+    showEditRevertDetails([movedResult("/repo/link"), FAILED_RESULT], null);
+    expect(shownDetails()).toEqual([
+      [
+        "skipped: /repo/link",
+        "this path now leads to a different file than the one that was edited",
+      ],
+      ["failed: " + FAILED_RESULT.filePath, FAILED_RESULT.reason],
+    ]);
+  });
+
+  it("stays silent after editing with a complete Revert", () => {
+    showEditRevertDetails(
+      [{ ...FAILED_RESULT, status: "restored", reason: null }],
+      null,
+    );
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(toastSuccess).not.toHaveBeenCalled();
+  });
 
   it("lists each file that was not restored as its own entry", () => {
     showRestoreResultToast([
