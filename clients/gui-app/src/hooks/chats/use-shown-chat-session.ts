@@ -4,6 +4,7 @@ import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory
 import { useKeptAutoGate } from "@/hooks/chats/use-settle-kept-picks";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
 import {
   getChatSessionRegistry,
@@ -332,7 +333,10 @@ function useSessionFact(
 function useHostChangedIdentity(hostId: string | null): boolean {
   const entry = useHostDirectoryEntry(hostId);
   const userId = useAuthStore((state) => state.profile?.userId ?? null);
-  const identity = remoteAwareOwnerIdentityKey(entry, userId);
+  const identity = remoteAwareOwnerIdentityKey(
+    useHeldHostEntry(entry, userId),
+    userId,
+  );
   const [known, setKnown] = useState(identity);
   if (identity === null || identity === known) return false;
   setKnown(identity);

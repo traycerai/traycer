@@ -456,6 +456,8 @@ export function hostDirectoryEntryEquals(
     // this module cannot see.
     sameRemoteKeyIdentity(a, b) &&
     hostOwnerKeyOf(a) === hostOwnerKeyOf(b) &&
+    // Nothing on screen differs, yet a connection from before ended with it.
+    a.access === b.access &&
     remoteAppVersionOf(a) === remoteAppVersionOf(b) &&
     remoteUpdateStateOf(a) === remoteUpdateStateOf(b) &&
     // A sandbox's lifecycle moves with its connectivity mostly, not always (a
@@ -484,6 +486,26 @@ function hostOwnerKeyOf(entry: HostDirectoryEntry): string | null {
     owner.kind,
     owner.id,
     owner.kind === "team" ? owner.name : null,
+  ]);
+}
+
+/**
+ * Whose computer a row is and this person's access to it. A connection opened
+ * under another one is given up; what is open on it stays. `null` where a row
+ * says neither, as for a local computer.
+ *
+ * Only for as long as the app runs: the access counts from its start. Anything
+ * that is saved names the owner instead.
+ */
+export function hostGrantKey(entry: HostDirectoryEntry | null): string | null {
+  // By kind: a withheld row still says whose it is.
+  if (entry?.kind !== "remote") return null;
+  const { owner, access } = entry;
+  if (!owner && access === undefined) return null;
+  return JSON.stringify([
+    owner?.kind ?? null,
+    owner?.id ?? null,
+    access ?? null,
   ]);
 }
 

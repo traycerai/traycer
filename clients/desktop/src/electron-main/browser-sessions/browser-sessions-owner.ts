@@ -72,10 +72,8 @@ import type {
   BrowserSessionsHostDirectory,
   BrowserSessionsHostTransport,
 } from "./browser-sessions-transport";
-import {
-  browserSessionsOwnerKey,
-  browserSessionsTransportKey,
-} from "./browser-sessions-transport";
+import { browserTransportState } from "./browser-host-binding";
+import { browserSessionsOwnerKey } from "./browser-sessions-transport";
 
 /**
  * Bound on one final capture at a window's close or at quit, end to end: the
@@ -516,7 +514,7 @@ export class BrowserSessionsRegistry {
       }
       // BEFORE the streams are told, so a restart that follows resolves
       // against the new identity's registry rather than the old one's cache.
-      deps.directory.reset();
+      deps.directory.reset(previous !== null && previous === userId);
       this.signedInUserId = userId;
       for (const stream of this.streams.values()) stream.notifyBearerRotated();
       if (departed) deps.closeDepartedAccountGuests();
@@ -1207,7 +1205,7 @@ class BrowserSessionsStream {
   private openedUserId: string | null = null;
   /** The trusted directory owner this subscription and its frames belong to. */
   private openedOwnerKey: string | null = null;
-  private openedTransportKey: string | null = null;
+  private openedTarget: HostDirectoryEntry | null = null;
   /** Whether that owner is this machine's own host. */
   private openedLocally: boolean | null = null;
   /** Whether the row is this machine's own and may hold its person's logins. */
@@ -1244,12 +1242,23 @@ class BrowserSessionsStream {
   private ownerIsCurrent(): boolean {
     if (this.disposed || this.openedOwnerKey === null) return false;
     const entry = this.deps.directory.peek(this.hostId);
+    const opened = this.openedTarget;
+    if (!opened) return false;
+    const state = browserTransportState(opened, entry);
+    if (entry === null && state === "held") {
+      // The row can come back: what runs goes on, and a dial under way waits.
+      // A stream that has no transport yet has nothing to wait with.
+      if (this.isHostAttached()) return true;
+      if (this.transport === null)
+        this.failToOpen("This host cannot be dialed.");
+      return false;
+    }
     if (
       entry !== null &&
       !hostDirectoryEntryNeedsUpdate(entry, MINIMUM_HOST_VERSION)
     ) {
       if (browserSessionsOwnerKey(entry) === this.openedOwnerKey) {
-        if (browserSessionsTransportKey(entry) === this.openedTransportKey)
+        if (state === "current" || (state === "held" && this.isHostAttached()))
           return true;
         this.restart();
         return false;
@@ -1407,39 +1416,61 @@ class BrowserSessionsStream {
     // the first would orphan a live client and leave two subscribers on one
     // epic.
     const generation = this.generation;
+    const open = (
+      target: HostDirectoryEntry | null,
+      again: boolean,
+    ): Promise<void> | void => {
+      if (this.disposed || generation !== this.generation) return;
+      // Withdrawn while this answer was on its way: ask once more.
+      if (
+        again &&
+        target !== null &&
+        browserTransportState(target, this.deps.directory.peek(this.hostId)) ===
+          "held"
+      )
+        return this.deps.directory
+          .resolve(this.hostId)
+          .then((next) => open(next, false));
+      if (target === null) {
+        log.info("[browser-sessions] host not in the directory", {
+          hostId: this.hostId,
+        });
+        this.failToOpen(BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE);
+        return;
+      }
+      this.openedOwnerKey = browserSessionsOwnerKey(target);
+      this.openedTarget = target;
+      this.openedLocally = target.kind === "local";
+      this.openedLocalJar =
+        target.kind === "local" && allowsBrowserLoginSync(target);
+      this.openedSandbox = isSandboxHostDirectoryEntry(target);
+      const owner = target.owner;
+      this.openedOwnedByUser =
+        target.kind === "local" ||
+        (owner?.kind === "user" && owner.id === userId);
+      this.openedPersonalRemote =
+        isRemoteHostDirectoryEntry(target) && allowsBrowserLoginSync(target);
+      this.openedRemoteJar =
+        this.openedPersonalRemote && owner?.kind === "user";
+      if (!this.ownerIsCurrent()) return;
+      const transport = this.deps.openTransport(target, userId);
+      if (
+        this.disposed ||
+        generation !== this.generation ||
+        !this.ownerIsCurrent()
+      ) {
+        transport?.close();
+        return;
+      }
+      if (transport === null) {
+        this.failToOpen("This host cannot be dialed.");
+        return;
+      }
+      this.attach(transport);
+    };
     void this.deps.directory
       .resolve(this.hostId)
-      .then((target) => {
-        if (this.disposed || generation !== this.generation) return;
-        if (target === null) {
-          log.info("[browser-sessions] host not in the directory", {
-            hostId: this.hostId,
-          });
-          this.failToOpen(BROWSER_SESSIONS_UNKNOWN_HOST_MESSAGE);
-          return;
-        }
-        this.openedOwnerKey = browserSessionsOwnerKey(target);
-        this.openedTransportKey = browserSessionsTransportKey(target);
-        this.openedLocally = target.kind === "local";
-        this.openedLocalJar =
-          target.kind === "local" && allowsBrowserLoginSync(target);
-        this.openedSandbox = isSandboxHostDirectoryEntry(target);
-        const owner = target.owner;
-        this.openedOwnedByUser =
-          target.kind === "local" ||
-          (owner?.kind === "user" && owner.id === userId);
-        this.openedPersonalRemote =
-          isRemoteHostDirectoryEntry(target) && allowsBrowserLoginSync(target);
-        this.openedRemoteJar =
-          this.openedPersonalRemote && owner?.kind === "user";
-        if (!this.ownerIsCurrent()) return;
-        const transport = this.deps.openTransport(target, userId);
-        if (transport === null) {
-          this.failToOpen("This host cannot be dialed.");
-          return;
-        }
-        this.attach(transport);
-      })
+      .then((target) => open(target, true))
       .catch((cause: unknown) => {
         if (this.disposed || generation !== this.generation) return;
         log.warn("[browser-sessions] could not open a stream", {
@@ -2072,10 +2103,14 @@ class BrowserSessionsStream {
       this.start();
       return;
     }
-    // The registry cache was reset before this callback. Remote streams
-    // must resolve their owner again instead of retaining an unverifiable
-    // snapshot; local rows remain available and keep their warm socket.
-    if (this.deps.directory.peek(this.hostId) === null) {
+    if (
+      this.deps.directory.peek(this.hostId) === null &&
+      !(
+        this.openedTarget &&
+        this.isHostAttached() &&
+        browserTransportState(this.openedTarget, null) === "held"
+      )
+    ) {
       this.restart();
       return;
     }
@@ -2257,7 +2292,7 @@ class BrowserSessionsStream {
     this.notifyPreparationsUnavailable();
     this.generation += 1;
     this.openedOwnerKey = null;
-    this.openedTransportKey = null;
+    this.openedTarget = null;
     this.openedLocally = null;
     this.openedLocalJar = false;
     this.openedSandbox = false;
@@ -3634,7 +3669,8 @@ class BrowserSessionsStream {
     const current = (): boolean =>
       !this.disposed &&
       generation === this.generation &&
-      connectionId === this.connectionId;
+      connectionId === this.connectionId &&
+      this.ownerIsCurrent();
     const markAttestationUnavailable = (): void => {
       const blockedByAttestation =
         !this.preparationUnavailable ||

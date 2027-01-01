@@ -1,3 +1,4 @@
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { RunnerHostContext } from "@/providers/runner-host-context";
 import {
   use,
@@ -118,9 +119,10 @@ export function useBrowserSessions(
   // Not sent to main, which reads the signed-in user from the desktop auth
   // session it owns; it only decides whether asking is worth an IPC.
   const userId = useRequestContextUserId(args.hostClient);
-  const transportReady = hostStreamTransportKeyFor(hostEntry, userId) !== null;
-  const ownerIdentityKey = remoteAwareOwnerIdentityKey(hostEntry, userId);
-  const openTransport = useDurableStreamTransportFactory();
+  const heldEntry = useHeldHostEntry(hostEntry, userId);
+  const transportReady = hostStreamTransportKeyFor(heldEntry, userId) !== null;
+  const ownerIdentityKey = remoteAwareOwnerIdentityKey(heldEntry, userId);
+  const openTransport = useDurableStreamTransportFactory("replaced");
   // A task whose create the host has not answered does not exist there yet:
   // its inventory is not asked for until it does.
   const createPending = useTaskCreatePending(

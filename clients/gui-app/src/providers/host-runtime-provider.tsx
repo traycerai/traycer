@@ -293,6 +293,7 @@ export function createHostRuntime<Registry extends VersionedRpcRegistry>(
           : (runtimeMessenger = buildRuntimeHostMessenger({
               registry,
               resolveTarget,
+              registrationOf: (row) => directory.registrationOf(row),
               confirmRowBeforeSignIn: confirmRowWhenHidden(() => directory),
               // UNAUTHORIZED session-fatal recovery for the shared remote
               // session: revalidate + redial with the fresh bearer instead of

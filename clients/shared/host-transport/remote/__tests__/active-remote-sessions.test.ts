@@ -751,6 +751,59 @@ describe("acquireRemoteSession", () => {
     expireLinger();
   });
 
+  it("keeps attached work on the keyless session beside the new one at a first post-quantum key, until the keyless leg drops", () => {
+    const status = { value: "current" as "current" | "first-k" };
+    const context = {
+      registry: "https://authn.invalid",
+      store: undefined,
+      authority: {
+        userId: "user-first-k",
+        signal: new AbortController().signal,
+        canAccess: () => true,
+      },
+      owner: { kind: "user" as const, id: "user-first-k" },
+      registrationRevision: "7",
+      access: () => true,
+    };
+    const classical: RemoteSessionIdentity = {
+      ...freshIdentity(),
+      context: { ...context, status: () => status.value },
+    };
+    const hybrid: RemoteSessionIdentity = {
+      ...classical,
+      hostPqPublicKey: pqKeyWire("first-k"),
+      context: { ...context, status: () => "current" },
+    };
+    const [classicalSession, hybridSession] = [fakeSession(), fakeSession()];
+    classicalSession.ready = true;
+    hybridSession.suite = NOISE_SUITE_V2;
+    hybridSession.ready = true;
+    const held = acquireRemoteSession(
+      classical,
+      ELIGIBLE_POLICY,
+      () => classicalSession,
+    );
+    status.value = "first-k";
+    const next = acquireRemoteSession(
+      hybrid,
+      ELIGIBLE_POLICY,
+      () => hybridSession,
+    );
+    expect(classicalSession.closeCalls).toBe(0);
+    expect(held.isIdentityCurrent()).toBe(true);
+    expect(next.isIdentityCurrent()).toBe(true);
+
+    classicalSession.ready = false;
+    expect(held.isIdentityCurrent()).toBe(false);
+    expect(next.isIdentityCurrent()).toBe(true);
+    held.close();
+    expireLinger();
+    expect(classicalSession.closeCalls).toBe(1);
+    expect(hybridSession.closeCalls).toBe(0);
+    next.close();
+    expireLinger();
+  });
+
   it("refuses to ADOPT a superseded-but-held entry: a re-acquire of that key displaces it and builds fresh, and the displaced holder's release closes the old session outright", () => {
     const base = freshIdentity();
     const identityKeyA: RemoteSessionIdentity = {

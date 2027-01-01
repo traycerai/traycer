@@ -335,8 +335,8 @@ vi.mock("@/lib/host/use-durable-stream-transport", async (importOriginal) => {
   const { useMemo } = await import("react");
   return {
     ...actual,
-    useDurableStreamTransportFactory: () => {
-      const real = actual.useDurableStreamTransportFactory();
+    useDurableStreamTransportFactory: (onNewKeys: "replaced" | "followed") => {
+      const real = actual.useDurableStreamTransportFactory(onNewKeys);
       return useMemo(
         () => (hostId: string) => {
           seams.openAttempts.push(hostId);

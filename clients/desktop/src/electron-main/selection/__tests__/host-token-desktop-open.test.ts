@@ -820,14 +820,15 @@ describe("desktop main's browser-sessions sign-in waits for the row only on a re
     }
   });
 
-  it("sends no sign-in when the row moved from the person's to a team's between the dials", async () => {
+  it("ends the connection, sending no sign-in, when the row moved from the person's to a team's between the dials", async () => {
     const remote = await startRemote({ kind: "owner", owner: PERSONAL_OWNER });
     try {
       remote.registry.current = { kind: "held" };
       await expectParkedOnRowRead(remote, 1_000);
 
       remote.answerHeld(TEAM_OWNER);
-      await vi.waitFor(() => expect(remote.peer.openCount).toBeGreaterThan(1));
+      await vi.advanceTimersByTimeAsync(8_000);
+      expect(remote.peer.openCount).toBe(1);
       expect(bearersOf(remote.peer)).not.toContain(SIGN_IN_TOKEN);
     } finally {
       remote.close();

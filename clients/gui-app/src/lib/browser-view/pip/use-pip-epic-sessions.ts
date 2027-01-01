@@ -18,7 +18,7 @@ export function useRemotePipSessions(
   epicId: string,
   hostIds: readonly string[],
 ): readonly BrowserSessionInfo[] {
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("followed");
   const directory = useHostDirectory();
   const managerRef = useRef<RemotePipSessionsManager | null>(null);
   const [published, setPublished] = useState<{

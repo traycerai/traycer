@@ -34,7 +34,7 @@ export function useManagedCommandOutputSession(args: {
   readonly hostId: string;
 }): ManagedCommandOutputSession {
   const { commandId, epicId, hostId } = args;
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("followed");
   // Read live rather than as an effect dependency: reopening the stream costs
   // the viewer their scroll position and re-reads the tail, so only the command
   // or host actually changing - or an explicit reopen - may do it.

@@ -131,6 +131,7 @@ function messengerFor(target: HostDirectoryEntry) {
   return buildRawHostMessengerForTarget({
     confirmRowBeforeSignIn: () => Promise.resolve(true),
     target,
+    registrationOf: () => undefined,
     resolveTarget: () => target,
     hostTokens: hostTokens(),
     registry: hostRpcRegistry,

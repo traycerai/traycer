@@ -21,6 +21,10 @@ import {
 } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import { inertHostTokenSource } from "../../../../__tests__/create-fake-runner-host";
+import {
+  admittedRegistration,
+  registrationFor,
+} from "@/lib/host/test-support/admitted-registration";
 import { getWindowLineageId } from "../window-lineage";
 import { buildRuntimeHostMessenger } from "../host-messenger";
 
@@ -219,9 +223,12 @@ function harness() {
     poolEntry,
   ];
   const hostTokens = inertHostTokenSource();
+  let listed = true;
   const binding = buildRuntimeHostMessenger<HostRpcRegistry>({
     credentialRenewal: null,
     confirmRowBeforeSignIn: () => Promise.resolve(true),
+    registrationOf: (row) =>
+      registrationFor(row, listed ? admittedRegistration(sandbox) : null),
     registry: hostRpcRegistry,
     resolveTarget: (hostId) =>
       entries().find((entry) => entry.hostId === hostId) ?? null,
@@ -256,6 +263,11 @@ function harness() {
   return {
     sessions,
     request,
+    withdraw: () => {
+      listed = false;
+    },
+    revise: (revision: string) =>
+      (sandbox = { ...sandbox, registrationRevision: revision }),
     rotateSandboxKey: () => {
       sandbox = remoteEntry("sandbox-a", "key-2");
       return sandbox;
@@ -387,6 +399,55 @@ describe("RuntimeHostMessenger binding map", () => {
     expect(dispatched).toEqual(["build-2", "build-2", "build-2"]);
     h.dispose();
     expect(winner.closeCalls).toBe(1);
+  });
+
+  it("refuses the retired request when releasing a binding changes the listing", async () => {
+    const h = harness();
+    await h.request(h.revise("6"));
+    const prior = h.sessions[0];
+    const release = prior.close.bind(prior);
+    vi.spyOn(prior, "close").mockImplementationOnce(() => {
+      release();
+      h.revise("12");
+    });
+    const sent = vi.fn(() => Promise.resolve({}));
+    const seen: string[] = [];
+    mocks.createRemoteHostTransport.mockImplementation(() => {
+      seen.push(h.sandbox().registrationRevision ?? "none");
+      return {
+        session: countingSession("replacement"),
+        messenger: { request: sent },
+        streamClient: {},
+      };
+    });
+    await h.request(h.revise("7"));
+    expect(h.sandbox().registrationRevision).toBe("12");
+    expect.soft(seen).toEqual([]);
+    expect(sent).not.toHaveBeenCalled();
+    h.dispose();
+  });
+
+  it("opens a numbered computer under its live admission, and not once that is withdrawn", async () => {
+    const h = harness();
+    await h.request(h.revise("7"));
+    expect(h.opened[0]?.registration?.admission.row).toMatchObject({
+      hostId: h.sandbox().hostId,
+      registrationRevision: "7",
+    });
+    h.withdraw();
+    await h.request(h.revise("12"));
+    expect(h.opened).toHaveLength(1);
+    expect(h.sessions.map((x) => x.closeCalls)).toEqual([1]);
+    h.dispose();
+  });
+
+  it("evicts a live binding once when the same keys acquire a new registration", async () => {
+    const h = harness();
+    await h.request(h.revise("7"));
+    await h.request(h.revise("12"));
+    await h.request(h.revise("12"));
+    expect(h.sessions.map((x) => x.closeCalls)).toEqual([1, 0]);
+    h.dispose();
   });
 
   it("rebuilds only the sandbox's binding on a transport-key change", async () => {

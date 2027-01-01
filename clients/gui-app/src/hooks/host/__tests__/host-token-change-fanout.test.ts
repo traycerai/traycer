@@ -170,7 +170,10 @@ describe("a host-only token change and an open local stream", () => {
         runtime.hostClient.onBearerRotated(onRotation),
       subscribeCloudVerdictChange: (onChange) =>
         runtime.hostClient.onCloudVerdictChanged(onChange),
-      hostVersion: () => null,
+      row: () => mockLocalHostEntry,
+      signedInUserId: () => USER_A,
+      onNewKeys: "replaced",
+      isAdmitted: () => true,
       subscribeEndpointChange: () => () => undefined,
       notifyRecoveredForNamedHost: () => undefined,
     });

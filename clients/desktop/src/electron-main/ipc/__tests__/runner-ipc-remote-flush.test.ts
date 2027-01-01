@@ -468,6 +468,7 @@ vi.mock("../../browser-sessions/browser-sessions-transport", () => ({
     electronState.streamClients.set(target.hostId, client);
     return {
       wsStreamClient: client,
+      isHostAttached: () => true,
       close: () => undefined,
     };
   },

@@ -255,15 +255,21 @@ function handleDidAttach(host: WebContents, guest: WebContents): void {
   registerBrowserViewWebContents(guest);
   // A remote partition's proxy is in place before its gate can open: the
   // gate holds every non-blank request until `finishReady`, and a remote
-  // partition with no network in this run is never released at all.
+  // partition with no network in this run is never released at all. The same
+  // network must still stand once the tab is set up.
   const proxyReady = remotePartitionProxyReady(birth.partition);
+  let stands: (() => boolean) | null = null;
   try {
     (proxyReady === null
       ? birth.onAttached(guest)
-      : proxyReady.then(() => birth.onAttached(guest))
+      : proxyReady.then((standing) => {
+          stands = standing;
+          return birth.onAttached(guest);
+        })
     ).then(
       () => {
-        finishReady(birth);
+        if (stands === null || stands()) finishReady(birth);
+        else dropBirth(birth.registrationId);
       },
       () => {
         dropBirth(birth.registrationId);

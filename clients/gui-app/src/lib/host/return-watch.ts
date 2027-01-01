@@ -27,7 +27,7 @@ import type { HostDirectoryService } from "@/lib/host/host-directory-service";
 import { buildRawHostMessengerForTarget } from "@/lib/host/host-messenger";
 import {
   hostTransportKeyFor,
-  remoteAwareOwnerIdentity,
+  connectionIdentity,
 } from "@/lib/host/transport-key";
 import {
   authorizesCloudCapability,
@@ -108,6 +108,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
     buildRawHostMessengerForTarget({
       target: row,
       resolveTarget: (hostId) => options.directory.findById(hostId),
+      registrationOf: (row) => options.directory.registrationOf(row),
       confirmRowBeforeSignIn,
       registry: options.registry,
       bearer: () =>
@@ -177,7 +178,7 @@ export function mountReturnWatch<Registry extends VersionedRpcRegistry>(
       }
     }
     const watchKey = (row: RemoteHostDirectoryEntry) =>
-      [remoteAwareOwnerIdentity(row, context.identity.userId), authEpoch].join(
+      [connectionIdentity(row, context.identity.userId), authEpoch].join(
         KEY_SEPARATOR,
       );
     const retainOnly = new Set<string>();
