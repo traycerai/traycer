@@ -225,9 +225,11 @@ export function PermanentWarning({
     <div className="flex shrink-0 items-start gap-2 @max-[31rem]:leading-4">
       <Undo2 aria-hidden className="mt-0.25 size-3.75 shrink-0" />
       <p>
-        <strong className="font-semibold text-foreground">
-          Earlier bot changes can’t be undone after the move.
-        </strong>{" "}
+        {facts.selection?.count !== 0 && (
+          <strong className="font-semibold text-foreground">
+            Earlier bot changes can’t be undone after the move.{" "}
+          </strong>
+        )}
         {loss ? `Moving it back won’t restore ${loss}. ` : null}The task is
         read-only while it moves.
       </p>

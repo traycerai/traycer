@@ -38,6 +38,7 @@ import {
 } from "@/lib/task-move/task-move-facts";
 import {
   INPUTS,
+  LARGE_MOVE,
   baseMove,
   MINI,
   LAPTOP,
@@ -919,6 +920,72 @@ describe("task move review", () => {
     );
   });
 
+  it("limits the loss warning to computers with a movable tree", async () => {
+    if (!INPUTS.preview) throw new Error("Expected preview");
+    const [bot, worker, pool] = INPUTS.chats;
+    harness.inputs = {
+      ...INPUTS,
+      chats: [
+        pool,
+        { ...bot, hostId: MINI },
+        { ...worker, parentChatId: bot.chatId },
+      ],
+      preview: {
+        ...INPUTS.preview,
+        blockingChats: [{ chatId: worker.chatId, reason: "no-synced-copy" }],
+      },
+    };
+    mount();
+    await screen.findByText(/No saved copy/);
+    const move = screen.getByRole("radio", { name: /Move the saved copies/ });
+    expect(move.closest("label")?.textContent).not.toContain("MacBook Pro");
+    expect(screen.getByText("Files stay on Mac mini")).toBeTruthy();
+  });
+
+  it("keeps a fresh answer while rechecking a cached no-copy preview", async () => {
+    const user = userEvent.setup();
+    const preview = INPUTS.preview;
+    if (!preview) throw new Error("Expected preview");
+    harness.inputs = INPUTS;
+    const facts = buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES);
+    const pool = facts.trees.find((tree) => tree.root.chatId === "c-pool");
+    if (!pool || !facts.draftPlan) throw new Error("Expected draft");
+    const { plans, hold } = controlPreviews();
+    const fresh = hold();
+    queryClient.setQueryData(taskMoveQueryKeys.move("user-me", "task-1"), {
+      kind: "move",
+      move: null,
+      startsAllowed: true,
+    });
+    queryClient.setQueryData(
+      taskMoveQueryKeys.preview("user-me", "task-1", facts.draftPlan),
+      {
+        kind: "preview",
+        preview: {
+          ...preview,
+          blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+        },
+      },
+    );
+    useTaskMoveDialogStore
+      .getState()
+      .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
+        ...INITIAL_MOVE_CHOICES,
+        offline: { "c-pool": { copyKey: pool.copyKey } },
+      });
+    mount();
+    await waitFor(() => expect(plans).toEqual([facts.draftPlan]));
+    expect(screen.queryByText(/No saved copy/)).toBeNull();
+    await act(async () => {
+      fresh.resolve({ kind: "preview", preview });
+      await fresh.promise;
+    });
+    expect(await startMove(user)).toMatchObject({
+      cloudCopyChatIds: ["c-pool"],
+      leaveChatIds: [],
+    });
+  });
+
   it("only asks to turn on the worker computer but describes both locations", async () => {
     harness.inputs = {
       ...INPUTS,
@@ -1085,6 +1152,63 @@ describe("task move review", () => {
     expect(
       screen.getByRole("radio", { name: /Keep Find the p99.*private to you/ }),
     ).toBeTruthy();
+  });
+
+  it("counts saved copies, keeps size picks on Back and starts an artifacts-only move on the default computer", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...LARGE_MOVE,
+      targets: [
+        ...INPUTS.targets,
+        { ...INPUTS.targets[0], hostId: "alternate", label: "Alternate" },
+      ],
+    };
+    mount();
+    await user.click(
+      await screen.findByRole("radio", { name: /Move the saved copies/ }),
+    );
+    await continueMove(user);
+    expect(screen.getByText("Step 2")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toContain(
+      "1,001 chats: 1 too many",
+    );
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    const pool = { name: /Compare pool sizes/ };
+    await user.click(screen.getByRole("checkbox", pool));
+    expect(screen.getByRole("status").textContent).toContain("1,000 of 1,000");
+    await continueMove(user);
+    await user.click(await screen.findByRole("combobox", { name: "Computer" }));
+    await user.click(screen.getByRole("option", { name: /Alternate/ }));
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    expect(
+      screen.getByRole("checkbox", pool).getAttribute("aria-checked"),
+    ).toBe("false");
+    await user.click(screen.getByRole("checkbox", { name: /Find the p99/ }));
+    expect(screen.getByRole("status").textContent).toContain("No bots go");
+    await continueMove(user);
+    await screen.findByText("No bots move");
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(screen.queryByRole("button", { name: /To set up/ })).toBeNull();
+    const start = screen.getByRole("button", { name: /Move to Acme/ });
+    await waitFor(() => expect(start).toHaveProperty("disabled", false));
+    await user.click(start);
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.find(([call]) => call.op === "start")?.[0],
+      ).toMatchObject({
+        body: {
+          plan: {
+            targetHostId: "host-box",
+            cloudCopyChatIds: [],
+            leaveChatIds: ["c-api", "c-pool"],
+            privateChatIds: [],
+          },
+        },
+      }),
+    );
   });
 
   it("describes an anonymous loss without assuming an invitation", async () => {
@@ -2236,7 +2360,7 @@ describe("task move review", () => {
     ).toContain("c-scratch");
   });
 
-  it("keeps an editable size refusal in review until the new preview passes", async () => {
+  it("reopens the size question after adding a private bot and rechecks the plan", async () => {
     const preview = INPUTS.preview;
     if (!preview) throw new Error("expected preview");
     const [bot, , , privateBot] = INPUTS.chats;
@@ -2273,12 +2397,13 @@ describe("task move review", () => {
     const toggle = () =>
       screen.getByRole("checkbox", { name: /Flame graph scratch/ });
     await user.click(toggle());
-    await screen.findByText(/A move can take 1,000 chats/);
-    expect(screen.getByTestId("task-move-start")).toHaveProperty(
+    await screen.findByText(/1,001 chats: 1 too many/);
+    expect(screen.getByRole("button", { name: "Continue" })).toHaveProperty(
       "disabled",
       true,
     );
     await user.click(toggle());
+    await continueMove(user);
     await waitFor(() =>
       expect(screen.getByTestId("task-move-start")).toHaveProperty(
         "disabled",
@@ -2287,6 +2412,72 @@ describe("task move review", () => {
     );
   });
 
+  it.each(["too-large", "TOO_MANY_CHATS"] as const)(
+    "keeps a blocked tree by root ID after %s",
+    async (code) => {
+      const user = userEvent.setup();
+      const preview = INPUTS.preview;
+      if (!preview) throw new Error("expected preview");
+      const [bot, other] = INPUTS.chats;
+      harness.inputs = {
+        ...INPUTS,
+        chats: [
+          bot,
+          { ...bot, chatId: "child", parentChatId: bot.chatId },
+          other,
+        ],
+      };
+      harness.taskMove.mockImplementation((call) => {
+        if (call.op !== "preview")
+          return Promise.resolve({
+            kind: "move",
+            move: null,
+            startsAllowed: true,
+          });
+        if (call.body.plan.leaveChatIds.includes(bot.chatId))
+          return Promise.resolve({ kind: "preview", preview });
+        return Promise.resolve({
+          kind: "preview",
+          preview:
+            code === "too-large"
+              ? {
+                  ...preview,
+                  blockingChats: [
+                    { chatId: "child", reason: code, historyBytes: 4000000 },
+                  ],
+                }
+              : { ...preview, refusals: [code] },
+        });
+      });
+      mount();
+      await user.click(
+        await screen.findByRole("button", {
+          name: code === "too-large" ? "Keep with me" : "Which bots go",
+        }),
+      );
+      if (code === "TOO_MANY_CHATS") {
+        await user.click(
+          screen.getByRole("checkbox", { name: /Find the p99/ }),
+        );
+        await continueMove(user);
+      }
+      const start = await screen.findByRole("button", { name: /Move to Acme/ });
+      await waitFor(() => expect(start).toHaveProperty("disabled", false));
+      expect(
+        screen.getByText(/Find the p99 regression, now private/),
+      ).toBeTruthy();
+      await user.click(start);
+      await waitFor(() =>
+        expect(
+          harness.taskMove.mock.calls.find(
+            ([call]) => call.op === "start",
+          )?.[0],
+        ).toMatchObject({
+          body: { plan: { leaveChatIds: ["c-api"], cloudCopyChatIds: [] } },
+        }),
+      );
+    },
+  );
   it("waits for critical reads before showing any blocked remedy", async () => {
     const inputs = harness.inputs;
     if (inputs === null || inputs.preview === null)

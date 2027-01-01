@@ -1,5 +1,5 @@
 import { moveSteps } from "@/lib/task-move/task-move-questions";
-import { OfflineQuestion } from "./task-move-questions";
+import { OfflineQuestion, SizeQuestion } from "./task-move-questions";
 import { cn } from "@/lib/utils";
 import { useId, type ReactNode } from "react";
 import { Info, LockKeyhole, Plug } from "lucide-react";
@@ -10,7 +10,7 @@ import { DialogDescription } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSampledNowWhen } from "@/lib/relative-time";
 import { teamPlace } from "@/lib/task-move/task-move-overview";
-import type { MoveFacts } from "@/lib/task-move/task-move-facts";
+import type { BotSelection, MoveFacts } from "@/lib/task-move/task-move-facts";
 import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
 import {
   MoveRoute,
@@ -57,11 +57,16 @@ interface TaskMoveOverviewProps {
   readonly actions: ReviewActions;
 }
 
+function isBusy({ mode, starting }: TaskMoveOverviewProps) {
+  return starting || (mode.kind === "accept" && mode.declining);
+}
+
 export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   const { overview, actions, mode, rechecking } = props;
   const route = reviewRoute(mode);
-  const busy = props.starting || (mode.kind === "accept" && mode.declining);
+  const busy = isBusy(props);
   const step = overview ? moveSteps(overview) : null;
+  const noteId = useId();
   const subtitle = (
     <>
       <MoveRoute {...route} />
@@ -72,19 +77,38 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
       ) : null}
     </>
   );
-  if (step?.kind === "offline" && overview && !props.reviewError) {
+  const back = step?.back;
+  const goBack = back ? () => actions.onChoices(back) : null;
+  if (step && step.kind !== "review" && overview) {
     const next = step.next;
     return (
       <TaskMoveFrame
-        key="offline"
+        key={step.kind}
         title={`Move “${props.taskTitle}”`}
         subtitle={subtitle}
-        bodyTestId="task-move-offline"
+        bodyTestId={`task-move-${step.kind}`}
+        warnings={
+          step.kind === "size"
+            ? {
+                id: noteId,
+                content: (
+                  <SizeNote
+                    selection={step.selection}
+                    team={overview.teamName}
+                  />
+                ),
+              }
+            : null
+        }
         strip={null}
         footer={
           <>
-            <Button type="button" variant="ghost" onClick={actions.onCancel}>
-              Cancel
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={goBack ?? actions.onCancel}
+            >
+              {goBack ? "Back" : "Cancel"}
             </Button>
             <Button
               type="button"
@@ -97,30 +121,57 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
         }
       >
         <ReviewDescription mode={mode} />
-        {step.computers.map((computer) => (
-          <OfflineQuestion
-            key={computer.hostId}
+        {step.kind === "size" ? (
+          <SizeQuestion
+            selection={step.selection}
             taskId={props.taskId}
-            computer={computer}
             team={overview.teamName}
             onChoices={actions.onChoices}
-            rechecking={rechecking}
-            locked={busy}
-            onCheckAgain={actions.onCheckAgain}
           />
-        ))}
+        ) : (
+          step.computers.map((computer) => (
+            <OfflineQuestion
+              key={computer.hostId}
+              taskId={props.taskId}
+              computer={computer}
+              team={overview.teamName}
+              onChoices={actions.onChoices}
+              rechecking={rechecking}
+              locked={busy}
+              onCheckAgain={actions.onCheckAgain}
+            />
+          ))
+        )}
       </TaskMoveFrame>
     );
   }
-  const back = step?.back;
   return (
     <Review
       {...props}
       subtitle={subtitle}
       busy={busy}
       route={route}
-      back={back ? () => actions.onChoices(back) : null}
+      back={goBack}
     />
+  );
+}
+
+function SizeNote({
+  selection,
+  team,
+}: {
+  readonly selection: BotSelection;
+  readonly team: string;
+}): ReactNode {
+  return (
+    <p className="flex items-start gap-2 pb-5">
+      <Info aria-hidden className="mt-0.5 size-3.75 shrink-0" />
+      <span>
+        A bot takes all its chats along.{" "}
+        {selection.bots.every((tree) => tree.owner === "viewer") &&
+          `Bots that stay become private to you: ${team} can’t see them.`}
+      </span>
+    </p>
   );
 }
 

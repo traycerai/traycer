@@ -1,3 +1,7 @@
+import { TASK_MOVE_MAX_ITEMS } from "@traycer/protocol/host/epic/task-move-cloud";
+import { Checkbox } from "@/components/ui/checkbox";
+import { cn } from "@/lib/utils";
+import type { BotSelection, MoveTree } from "@/lib/task-move/task-move-facts";
 import { Laptop } from "lucide-react";
 import { useId, useState, type ReactNode } from "react";
 import { BotMascot } from "@/components/task-bots/bot-mascot";
@@ -155,7 +159,7 @@ export function OfflineQuestion({
         </li>
         {(expanded ? bots : bots.slice(0, 4)).map((bot) => (
           <OfflineRow
-            key={bot.root.chatId}
+            key={bot.root.ownerUserId + "\n" + bot.root.chatId}
             bot={bot}
             taskId={taskId}
             separate={separate}
@@ -336,5 +340,102 @@ function OfflineHeading({
         <CheckAgain {...check} />
       </div>
     </>
+  );
+}
+
+function countLabel(count: number): string {
+  const over = count - TASK_MOVE_MAX_ITEMS;
+  if (count === 0) return "No bots go. Only the task and its artifacts move.";
+  if (over > 0)
+    return `${count.toLocaleString("en-US")} chats: ${over.toLocaleString("en-US")} too many. Untick a bot.`;
+  return `${count.toLocaleString("en-US")} of 1,000 chats`;
+}
+
+function destination(tree: MoveTree, checked: boolean, team: string): string {
+  if (!checked)
+    return `Stays with ${tree.owner === "viewer" ? "you" : (tree.ownerName ?? "its owner")}, private`;
+  const copy =
+    tree.fate.kind === "saved"
+      ? " " + savedOn(tree.fate.publishedAt).replace("saved on ", "saved ")
+      : "";
+  return `Moves to ${team}${copy}`;
+}
+
+export function SizeQuestion({
+  taskId,
+  team,
+  selection,
+  onChoices,
+}: {
+  readonly taskId: string;
+  readonly team: string;
+  readonly selection: BotSelection;
+  readonly onChoices: PickAnswer;
+}): ReactNode {
+  const { count, bots, left } = selection;
+  const over = count > TASK_MOVE_MAX_ITEMS;
+  return (
+    <section className="flex flex-col gap-4 text-sm leading-5">
+      <h3 className="text-base font-semibold">
+        Only 1,000 chats can move. Which bots go?
+      </h3>
+      <div className="space-y-2">
+        <div className="h-1.5 overflow-hidden rounded-full bg-foreground/8">
+          <div
+            className={cn(
+              "h-full rounded-full",
+              over ? "bg-warning" : "bg-ring",
+            )}
+            style={{
+              width: `${String(Math.min(100, (count / TASK_MOVE_MAX_ITEMS) * 100))}%`,
+            }}
+          />
+        </div>
+        <p className={cn(sub, over && "text-warning-foreground")} role="status">
+          {countLabel(count)}
+        </p>
+      </div>
+      <ul className="divide-y rounded-lg border">
+        {bots.map((tree) => {
+          const { root, members } = tree;
+          const checked = !left.has(root.chatId);
+          return (
+            <li key={root.ownerUserId + "\n" + root.chatId}>
+              <label className="flex items-center gap-2.5 px-3.5 py-2">
+                <Checkbox
+                  checked={checked}
+                  disabled={!tree.canExclude}
+                  onCheckedChange={() => {
+                    const pendingExclusions = new Set(left);
+                    if (checked) pendingExclusions.add(root.chatId);
+                    else pendingExclusions.delete(root.chatId);
+                    onChoices((current) => ({
+                      ...current,
+                      pendingExclusions,
+                    }));
+                  }}
+                />
+                <BotMascot
+                  taskId={taskId}
+                  chatId={root.chatId}
+                  appearance={root.appearance}
+                  size="xs"
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{root.title}</span>
+                  <span className={sub}>
+                    {destination(tree, checked, team)}
+                  </span>
+                </span>
+                <span className={sub}>
+                  {members.length.toLocaleString("en-US")}{" "}
+                  {members.length === 1 ? "chat" : "chats"}
+                </span>
+              </label>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
   );
 }

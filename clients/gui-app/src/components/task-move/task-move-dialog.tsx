@@ -58,7 +58,6 @@ import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
 import {
-  type OfflineAnswer,
   moveChatKey,
   buildMoveOverview as buildMoveFacts,
 } from "@/lib/task-move/task-move-facts";
@@ -434,20 +433,29 @@ function reviewModeOf(
 function changeBotChoice(
   current: MoveChoices,
   chatId: string,
-  action: OfflineAnswer | "toggle" | "undo",
+  action: "toggle" | "undo",
 ): MoveChoices {
   const key = moveChatKey(chatId);
-  const privateTicked = new Set(current.privateTicked);
-  const tick = [...privateTicked].find((id) => moveChatKey(id) === key);
-  const offline = { ...current.offline };
-  const prior = Object.keys(offline).find((id) => moveChatKey(id) === key);
-  if (prior !== undefined) delete offline[prior];
-  if (typeof action === "object" || action === "leave")
-    offline[chatId] = action;
-  if (typeof action === "string" && tick !== undefined)
-    privateTicked.delete(tick);
-  else if (action === "toggle") privateTicked.add(chatId);
-  return { ...current, offline, privateTicked };
+  const other = (id: string) => moveChatKey(id) !== key;
+  const without = (ids: ReadonlySet<string> | undefined) =>
+    ids && new Set([...ids].filter(other));
+  const privateTicked = new Set([...current.privateTicked].filter(other));
+  if (
+    action === "toggle" &&
+    (current.excluded?.has(chatId) ||
+      privateTicked.size === current.privateTicked.size)
+  )
+    privateTicked.add(chatId);
+  const offline = Object.fromEntries(
+    Object.entries(current.offline).filter(([id]) => other(id)),
+  );
+  return {
+    ...current,
+    offline,
+    privateTicked,
+    kept: without(current.kept),
+    excluded: without(current.excluded),
+  };
 }
 
 function stillRefusedLeaves(
@@ -521,6 +529,18 @@ function callRefusals(
   return refusals;
 }
 
+function currentPreview(query: UseQueryResult<TaskMovePreviewRead>) {
+  if (query.isPlaceholderData || query.isError) return undefined;
+  const answer = query.data;
+  if (
+    query.isFetching &&
+    answer?.kind === "preview" &&
+    answer.preview.blockingChats.length > 0
+  )
+    return undefined;
+  return answer;
+}
+
 function usePreviewedFacts(
   inputs: MoveInputs,
   choices: MoveChoices,
@@ -530,7 +550,7 @@ function usePreviewedFacts(
   const draft = buildMoveFacts({ ...inputs, preview: null }, choices);
   const candidate = pendingPersonal ? null : draft.draftPlan;
   const probe = useTaskMovePreviewQuery(taskId, candidate);
-  const result = candidate && !probe.isPlaceholderData ? probe.data : undefined;
+  const result = candidate ? currentPreview(probe) : undefined;
   const checked =
     result?.kind === "preview"
       ? buildMoveFacts({ ...inputs, preview: result.preview }, choices)
@@ -551,7 +571,7 @@ function usePreviewedFacts(
       answer: result,
       facts: checked,
     };
-  const answer = final.isPlaceholderData ? undefined : final.data;
+  const answer = currentPreview(final);
   const facts =
     answer?.kind === "preview"
       ? buildMoveFacts(
@@ -682,14 +702,15 @@ function useReviewedMove(
     asked: draftPlan,
     shown: facts.ready.plan,
   });
-  const checking =
-    pendingPersonal ||
-    (!failed &&
-      stillChecking(
-        [reads.loading, current.isLoading].some(Boolean),
-        draftPlan,
-        previewQuery,
-      ));
+  const checking = stillChecking(
+    {
+      pendingPersonal,
+      failed,
+      readsLoading: reads.loading || current.isLoading,
+    },
+    draftPlan,
+    previewQuery,
+  );
   return {
     pendingPersonal,
     reads,
@@ -794,6 +815,8 @@ function TaskMoveOverviewDialog(props: {
       reads.loading ||
       reads.failed ||
       checking ||
+      previewQuery.isFetching ||
+      previewQuery.isError ||
       previewAnswer?.kind !== "preview"
     )
       return;
@@ -835,6 +858,8 @@ function TaskMoveOverviewDialog(props: {
   }, [
     choices,
     checking,
+    previewQuery.isFetching,
+    previewQuery.isError,
     previewAnswer,
     pendingPersonal,
     reads.failed,
@@ -1017,6 +1042,14 @@ function TaskMoveOverviewDialog(props: {
             body: { taskId: target.taskId, moveId: id },
           })
         }
+        onChooseBots={(chatId) => {
+          send.reset();
+          updateChoices((current) =>
+            chatId === null
+              ? { ...current, pendingExclusions: current.excluded ?? new Set() }
+              : { ...current, kept: new Set(current.kept).add(chatId) },
+          );
+        }}
         onTakeBack={(chatId) => {
           const key = moveChatKey(chatId);
           if (
@@ -1078,10 +1111,20 @@ function TaskMoveOverviewDialog(props: {
 }
 
 function stillChecking(
-  readsLoading: boolean,
+  {
+    pendingPersonal,
+    failed,
+    readsLoading,
+  }: {
+    readonly pendingPersonal: boolean;
+    readonly failed: boolean;
+    readonly readsLoading: boolean;
+  },
   draftPlan: TaskMovePlan | null,
   preview: { readonly data: unknown; readonly isError: boolean },
 ): boolean {
+  if (pendingPersonal) return true;
+  if (failed) return false;
   if (readsLoading) return true;
   return draftPlan !== null && preview.data === undefined && !preview.isError;
 }
@@ -1189,6 +1232,7 @@ function BlockedDialog(props: {
   >;
   readonly onShowMove: () => void;
   readonly onCancelRequest: (moveId: string) => void;
+  readonly onChooseBots: (chatId: string | null) => void;
   readonly onTakeBack: (chatId: string) => void;
 }): ReactNode {
   const { target, mode, review } = props;
@@ -1204,6 +1248,9 @@ function BlockedDialog(props: {
     switch (action.label) {
       case "Cancel request":
         props.onCancelRequest(action.moveId);
+        return;
+      case "Keep with me":
+        props.onChooseBots(action.chatId);
         return;
       case "Take it back":
         props.onTakeBack(action.chatId);
@@ -1267,6 +1314,9 @@ function BlockedDialog(props: {
   const remedy = (action: MoveRemedy) => {
     if (typeof action !== "string") return namedAction(action);
     switch (action) {
+      case "Which bots go":
+        props.onChooseBots(null);
+        return;
       case "Contact support":
         void link("https://traycer.ai/contact-us", "app", null);
         return;

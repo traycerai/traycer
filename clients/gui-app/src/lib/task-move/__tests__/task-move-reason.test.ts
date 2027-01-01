@@ -447,6 +447,7 @@ describe("task move reasons", () => {
     ).toMatchObject({
       code: "too-large",
       ways: [
+        { action: { label: "Keep with me", chatId: sharedChat.chatId } },
         {
           action: {
             label: "Open bot",
@@ -457,6 +458,11 @@ describe("task move reasons", () => {
     });
   });
 
+  const keep = (root: typeof api) => ({
+    title: `Keep ${root.title} with you`,
+    detail: "It becomes private to you and stays on MacBook Pro.",
+    action: { label: "Keep with me" as const, chatId: root.chatId },
+  });
   const chatCases: ReadonlyArray<{
     readonly blocker: TaskMovePreviewResponse["blockingChats"][number];
     readonly code: TaskMovePreviewResponse["blockingChats"][number]["reason"];
@@ -480,6 +486,7 @@ describe("task move reasons", () => {
           detail: "The bot and all its chats are gone for everyone.",
           action: { label: "Open bot", chat: api },
         },
+        keep(api),
       ],
     },
     {
@@ -493,6 +500,7 @@ describe("task move reasons", () => {
           detail: "Keep it on until the bot is saved. Then check again.",
           action: null,
         },
+        keep(api),
       ],
     },
     {
@@ -506,6 +514,7 @@ describe("task move reasons", () => {
           detail: "The bot arrives when it’s on. Then check again.",
           action: null,
         },
+        keep(notes),
       ],
     },
     {
@@ -519,6 +528,7 @@ describe("task move reasons", () => {
           detail: "Then check again.",
           action: null,
         },
+        keep(notes),
       ],
     },
     {
@@ -532,6 +542,7 @@ describe("task move reasons", () => {
           detail: "Then check again.",
           action: null,
         },
+        keep(notes),
       ],
     },
     {
@@ -558,6 +569,7 @@ describe("task move reasons", () => {
           detail: "If it keeps happening, contact support.",
           action: "Contact support",
         },
+        keep(notes),
       ],
     },
   ];
@@ -605,7 +617,9 @@ describe("task move reasons", () => {
         },
       ],
     });
-    expect(reasonFor(blocked(INPUTS.viewerUserId), {})).toMatchObject(allowed);
+    expect(reasonFor(blocked(INPUTS.viewerUserId), {})).toMatchObject({
+      ways: [...allowed.ways, keep(api)],
+    });
     expect(
       reasonFor(blocked("user-priya"), { sourceCanEdit: true }),
     ).toMatchObject(ask("Priya Shah"));
@@ -639,6 +653,7 @@ describe("task move reasons", () => {
           detail: "The bot is saved after the update. Then check again.",
         },
         { title: "Delete Find the p99 regression" },
+        keep(api),
       ],
     });
   });
@@ -664,7 +679,7 @@ describe("task move reasons", () => {
       code: "too-large",
       title: "A chat of Find the p99 regression is too long",
       detail: "“Long trace details” has more history than a move can take.",
-      ways: [childWay],
+      ways: [keep(api), childWay],
     });
   });
 
@@ -695,6 +710,10 @@ describe("task move reasons", () => {
         title: "This bot can’t move right now",
         ways: [
           { title: "Try again in a few minutes", action: "Contact support" },
+          {
+            title: "Keep This bot with you",
+            action: { label: "Keep with me", chatId: api.chatId },
+          },
         ],
       });
     },
@@ -1030,15 +1049,20 @@ describe("task move reasons", () => {
   });
 
   it("counts moving chats and lists the largest tree first", () => {
-    const root = api;
-    const small = notes;
+    const root = { ...api, ownerUserId: "env-old" };
+    const small = { ...notes, ownerUserId: "env-old" };
     const children = Array.from({ length: 1000 }, (_, index) => ({
       ...root,
       chatId: `child-${String(index)}`,
       title: `Child ${String(index)}`,
       parentChatId: root.chatId,
     }));
-    const input: MoveInputs = { ...INPUTS, chats: [small, root, ...children] };
+    const input: MoveInputs = {
+      ...INPUTS,
+      direction: "team-to-team",
+      sourceEnvironmentId: "env-old",
+      chats: [small, root, ...children],
+    };
     expect(reasonFor(input, { refusals: ["TOO_MANY_CHATS"] })).toMatchObject({
       code: "TOO_MANY_CHATS",
       title: "It’s too large to move",

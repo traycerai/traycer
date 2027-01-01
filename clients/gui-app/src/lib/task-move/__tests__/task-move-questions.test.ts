@@ -3,9 +3,10 @@ import {
   buildMoveOverview,
   INITIAL_MOVE_CHOICES,
   type MoveInputs,
+  type MoveChoices,
 } from "../task-move-facts";
 import { moveSteps, pickCopies } from "../task-move-questions";
-import { INPUTS } from "./task-move-fixtures";
+import { INPUTS, LARGE_MOVE } from "./task-move-fixtures";
 
 describe("move questions", () => {
   it.each([
@@ -131,5 +132,230 @@ it("asks afresh when the copy becomes available without going Back", () => {
   ).toMatchObject({
     cloudCopyChatIds: ["c-pool"],
     leaveChatIds: [],
+  });
+});
+
+function continueOffline(
+  inputs: MoveInputs,
+  choices: MoveChoices,
+): MoveChoices {
+  const step = moveSteps(buildMoveOverview(inputs, choices));
+  if (step.kind === "review") return choices;
+  if (step.kind !== "offline" || !step.next)
+    throw new Error("Expected Continue");
+  return step.next(choices);
+}
+
+it.each(["offline", "online", "copy appears", "worker elsewhere"])(
+  "keeps a shared tree %s",
+  (state) => {
+    const preview = INPUTS.preview;
+    if (!preview) throw new Error("Expected preview");
+    const root = INPUTS.chats[2];
+    const worker = {
+      ...root,
+      chatId: "private-child",
+      parentChatId: root.chatId,
+      isPrivate: true,
+      chatKind: "agent" as const,
+    };
+    const initial = { ...INPUTS, chats: [root, worker] };
+    const step = moveSteps(buildMoveOverview(initial, INITIAL_MOVE_CHOICES));
+    if (step.kind !== "offline") throw new Error("Expected question");
+    const keep = pickCopies(
+      step.computers[0].bots,
+      "leave",
+    )(INITIAL_MOVE_CHOICES);
+    const updated: MoveInputs = {
+      ...initial,
+      sources: state === "online" ? [] : INPUTS.sources,
+      chats: [
+        root,
+        {
+          ...worker,
+          hostId:
+            state === "worker elsewhere"
+              ? INPUTS.chats[0].hostId
+              : worker.hostId,
+        },
+      ],
+      preview:
+        state === "copy appears"
+          ? {
+              ...preview,
+              blockingChats: [
+                { chatId: worker.chatId, reason: "no-synced-copy" },
+              ],
+            }
+          : preview,
+    };
+    for (const when of [
+      "before Continue",
+      "after Continue",
+      "after a later answer",
+      "after Check again",
+    ]) {
+      let choices = continueOffline(
+        when === "before Continue" ? updated : initial,
+        keep,
+      );
+      let inputs = updated;
+      if (when === "after a later answer" || when === "after Check again") {
+        const later = { ...root, chatId: "later", title: "Another bot" };
+        const before = when === "after Check again" ? updated : initial;
+        inputs = {
+          ...before,
+          chats: [...before.chats, later],
+          sources: INPUTS.sources,
+        };
+        const laterStep = moveSteps(buildMoveOverview(inputs, choices));
+        if (laterStep.kind !== "offline")
+          throw new Error("Expected later question");
+        const bots = laterStep.computers
+          .flatMap((group) => group.bots)
+          .filter((bot) => bot.root.chatId === later.chatId);
+        choices = continueOffline(inputs, pickCopies(bots, "sync")(choices));
+        inputs = { ...updated, chats: [...updated.chats, later] };
+      }
+      const latest = { ...inputs, preview, sources: updated.sources };
+      const facts = buildMoveOverview(latest, choices);
+      expect(facts.ready.plan, when).toMatchObject({
+        leaveChatIds: [root.chatId],
+        privateChatIds: [],
+        cloudCopyChatIds:
+          latest.chats.length === 3 && state !== "online" ? ["later"] : [],
+      });
+    }
+  },
+);
+
+describe("move chat limit", () => {
+  it.each([1000, 1001])(
+    "counts %i chats and keeps worker IDs out of the plan",
+    (count) => {
+      const inputs = {
+        ...LARGE_MOVE,
+        sources: INPUTS.sources.slice(0, 1),
+        chats: LARGE_MOVE.chats.slice(0, count),
+      };
+      const facts = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+      const step = moveSteps(facts);
+      if (count === 1000) {
+        expect(step).toMatchObject({ kind: "review", label: null, back: null });
+        expect(facts.ready.plan).toMatchObject({
+          leaveChatIds: [],
+          privateChatIds: [],
+          cloudCopyChatIds: [],
+        });
+        return;
+      }
+      expect(step).toMatchObject({
+        kind: "size",
+        next: null,
+        label: "Step 1",
+        selection: { count },
+      });
+      expect(facts.ready.plan).toBeNull();
+      const smaller = buildMoveOverview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        excluded: new Set(["c-api"]),
+      });
+      expect(smaller.ready.plan?.leaveChatIds).toEqual(["c-api"]);
+      expect(smaller.setupSnapshot.movingBots.map((bot) => bot.chatId)).toEqual(
+        ["c-pool"],
+      );
+      expect(moveSteps(smaller).back).not.toBeNull();
+    },
+  );
+
+  it("never previews or sends more than 1,000 root IDs", () => {
+    const inputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.slice(0, 1),
+      chats: Array.from({ length: 1001 }, (_, i) => ({
+        ...INPUTS.chats[0],
+        chatId: String(i),
+      })),
+    };
+    const excluded = new Set(inputs.chats.map((chat) => chat.chatId));
+    const facts = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      excluded,
+    });
+    expect(facts.draftPlan).toBeNull();
+    expect(facts.ready.plan).toBeNull();
+    expect(
+      moveSteps(
+        buildMoveOverview(inputs, {
+          ...INITIAL_MOVE_CHOICES,
+          pendingExclusions: excluded,
+        }),
+      ),
+    ).toMatchObject({ kind: "size", next: null });
+  });
+
+  it("asks about an offline source before counting and revisits past exclusions even when they fit", () => {
+    const initial = moveSteps(
+      buildMoveOverview(LARGE_MOVE, INITIAL_MOVE_CHOICES),
+    );
+    expect(initial.kind).toBe("offline");
+    const kept = {
+      ...INITIAL_MOVE_CHOICES,
+      offline: { "c-pool": "leave" } as const,
+    };
+    const review = buildMoveOverview(LARGE_MOVE, kept);
+    expect(moveSteps(review)).toMatchObject({
+      kind: "review",
+      label: "Last step",
+    });
+    expect(review.ready.plan).toMatchObject({
+      leaveChatIds: ["c-pool"],
+      cloudCopyChatIds: [],
+    });
+    const previous = { ...kept, pendingExclusions: new Set(["c-api"]) };
+    const size = moveSteps(buildMoveOverview(LARGE_MOVE, previous));
+    expect(size).toMatchObject({
+      kind: "size",
+      label: "Step 2",
+      selection: { count: 0 },
+    });
+  });
+
+  it("keeps the team’s own trees in every plan, even if they alone exceed the limit", () => {
+    const inputs: MoveInputs = {
+      ...LARGE_MOVE,
+      direction: "team-to-team",
+      sourceEnvironmentId: "env-source",
+      chats: LARGE_MOVE.chats.map((chat) =>
+        chat.chatId === "c-pool"
+          ? chat
+          : { ...chat, ownerUserId: "env-source" },
+      ),
+    };
+    const choices = {
+      ...INITIAL_MOVE_CHOICES,
+      excluded: new Set(["c-api", "c-pool"]),
+    };
+    const fits = buildMoveOverview(inputs, choices);
+    expect(fits.ready.plan).toMatchObject({
+      leaveChatIds: ["c-pool"],
+      cloudCopyChatIds: [],
+    });
+    expect(fits.selection?.count).toBe(1000);
+    const blocked = buildMoveOverview(
+      {
+        ...inputs,
+        chats: inputs.chats.map((chat) => ({
+          ...chat,
+          ownerUserId: "env-source",
+        })),
+      },
+      choices,
+    );
+    expect(blocked.ready).toMatchObject({
+      plan: null,
+      missing: [{ kind: "refusal", code: "TOO_MANY_CHATS" }],
+    });
+    expect(moveSteps(blocked).kind).not.toBe("size");
   });
 });

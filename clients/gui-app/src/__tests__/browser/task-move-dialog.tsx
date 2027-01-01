@@ -44,6 +44,7 @@ import {
 } from "@/lib/task-move/task-move-progress";
 import {
   baseMove,
+  LARGE_MOVE,
   LAPTOP,
   MINI,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
@@ -1060,6 +1061,7 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
       },
     },
   ],
+  ["size", LARGE_MOVE],
   ["review-left", SUB_AGENT_INPUTS],
   ["review-setup", SUB_AGENT_INPUTS],
   ["review-shared", SHARED_INPUTS],
@@ -1096,7 +1098,7 @@ function OverviewFixture(): ReactElement {
   const [checking, setChecking] = useState(false);
   const inputs = overviewInputs(recheckStep);
   const [choices, setChoices] = useState<MoveChoices>(() => {
-    if (STATE === "choices") return INITIAL_MOVE_CHOICES;
+    if (STATE === "choices" || STATE === "size") return INITIAL_MOVE_CHOICES;
     const { trees } = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
     return {
       targetHostId: "host-box",

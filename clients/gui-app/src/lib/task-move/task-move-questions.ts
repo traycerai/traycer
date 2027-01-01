@@ -1,4 +1,5 @@
 import { listWords } from "./task-move-overview";
+import { TASK_MOVE_MAX_ITEMS } from "@traycer/protocol/host/epic/task-move-cloud";
 import type {
   MoveChoices,
   MoveFacts,
@@ -71,8 +72,13 @@ function computersFor(
     );
     const fallback =
       group[0].owner === "viewer" ? "Your computer" : "Their computer";
+    const moving = new Set(
+      group.flatMap((bot) =>
+        bot.offline.disabledBy ? [] : bot.members.map((chat) => chat.hostId),
+      ),
+    );
     const locations = facts.work
-      .filter((host) => used.has(host.hostId))
+      .filter((host) => moving.has(host.hostId))
       .map((host) => host.label ?? fallback);
     const names = off
       .filter((host) => used.has(host.hostId))
@@ -91,43 +97,70 @@ function computersFor(
   });
 }
 
+function offlineQuestion(facts: MoveFacts, bots: readonly OfflineBot[]) {
+  const answers: Record<string, OfflineAnswer | null> = {};
+  let complete = true;
+  for (const bot of bots) {
+    const { pick, disabledBy } = bot.offline;
+    const id = bot.root.chatId;
+    if (disabledBy) answers[id] = pick === "leave" ? "leave" : null;
+    else if (!pick) complete = false;
+    else answers[id] = pick === "sync" ? { copyKey: bot.copyKey } : "leave";
+  }
+  const computers = computersFor(facts, bots);
+  const submit: ChangeChoices = (choices) => ({
+    ...choices,
+    offline: { ...choices.pendingOffline, ...choices.offline, ...answers },
+    pendingOffline: {},
+    privateTicked: new Set(
+      [...choices.privateTicked].filter(
+        (id) => answers[id] !== null && answers[id] !== "leave",
+      ),
+    ),
+  });
+  return {
+    kind: "offline",
+    computers,
+    next: complete ? submit : null,
+    back: null,
+    label: "Step 1",
+  } as const;
+}
+
 export function moveSteps(facts: MoveFacts) {
   const bots = facts.trees.filter(
     (tree): tree is OfflineBot =>
       tree.offline !== null && tree.offline.hostId !== null,
   );
-  if (bots.some((bot) => bot.offline.answer === null)) {
-    const answers: Record<string, OfflineAnswer | null> = {};
-    let complete = true;
-    for (const bot of bots) {
-      const { pick, disabledBy } = bot.offline;
-      const id = bot.root.chatId;
-      if (disabledBy) answers[id] = null;
-      else if (!pick) complete = false;
-      else answers[id] = pick === "sync" ? { copyKey: bot.copyKey } : "leave";
-    }
-    const computers = computersFor(facts, bots);
-    const submit: ChangeChoices = (choices) => ({
-      ...choices,
-      offline: { ...choices.pendingOffline, ...choices.offline, ...answers },
-      pendingOffline: {},
-      privateTicked: new Set(
-        [...choices.privateTicked].filter(
-          (id) => answers[id] !== null && answers[id] !== "leave",
-        ),
-      ),
+  if (bots.some((bot) => bot.offline.answer === null))
+    return offlineQuestion(facts, bots);
+  const selection = facts.selection;
+  const back = bots.length ? editOffline : null;
+  if (selection && selection.fixed <= TASK_MOVE_MAX_ITEMS) {
+    const edit: ChangeChoices = (current) => ({
+      ...current,
+      pendingExclusions: selection.left,
     });
+    if (!selection.editing)
+      return { kind: "review", back: edit, label: "Last step" } as const;
+    const submit: ChangeChoices = (current) => ({
+      ...current,
+      pendingExclusions: undefined,
+      excluded: selection.left,
+    });
+    const leaveCount = selection.bots.filter(
+      (tree) => !tree.root.isPrivate && selection.left.has(tree.root.chatId),
+    ).length;
     return {
-      kind: "offline",
-      computers,
-      next: complete ? submit : null,
-      back: null,
-      label: "Step 1",
+      kind: "size",
+      label: back ? "Step 2" : "Step 1",
+      selection,
+      next:
+        Math.max(selection.count, leaveCount) <= TASK_MOVE_MAX_ITEMS
+          ? submit
+          : null,
+      back,
     } as const;
   }
-  return {
-    kind: "review",
-    back: bots.length ? editOffline : null,
-    label: bots.length ? "Last step" : null,
-  } as const;
+  return { kind: "review", back, label: back ? "Last step" : null } as const;
 }

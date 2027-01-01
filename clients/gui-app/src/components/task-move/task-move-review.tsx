@@ -99,6 +99,31 @@ function blockedCopy(tree: MoveTree, facts: MoveFacts): string | null {
   }
 }
 
+function goesSummary(facts: MoveFacts, moving: readonly MoveTree[]): ReactNode {
+  if (facts.selection?.count === 0)
+    return (
+      <>
+        Only the task and its artifacts
+        {facts.trees.every((t) => t.owner === "viewer") && (
+          <span className="block text-ui-xs text-muted-foreground">
+            Every bot stays with you, private.
+          </span>
+        )}
+      </>
+    );
+  const workers = moving.reduce((sum, t) => sum + t.members.length - 1, 0);
+  const total = facts.selection
+    ? ` (${(workers + moving.length).toLocaleString("en-US")} chats)`
+    : "";
+  return [
+    moving.length > 0 && plural(moving.length, "bot", "bots"),
+    workers > 0 && plural(workers, "worker chat", "worker chats") + total,
+    moving.length > 0 ? "all artifacts" : "All artifacts",
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
 function Goes(
   props: ReviewProps & {
     readonly moving: readonly MoveTree[];
@@ -106,14 +131,8 @@ function Goes(
   },
 ): ReactNode {
   const { facts, moving, taskId } = props;
-  const workers = moving.reduce((sum, t) => sum + t.members.length - 1, 0);
   const current = moving.filter((t) => t.fate.kind === "current");
   const saved = moving.filter((t) => t.fate.kind === "saved");
-  const counts = [
-    moving.length > 0 && plural(moving.length, "bot", "bots"),
-    workers > 0 && plural(workers, "worker chat", "worker chats"),
-    moving.length > 0 ? "all artifacts" : "All artifacts",
-  ].filter(Boolean);
   const title =
     facts.direction === "team-to-person"
       ? "Comes to you"
@@ -127,7 +146,7 @@ function Goes(
       defaultOpen={props.defaultOpen}
       summary={
         <>
-          {counts.join(", ")}
+          {goesSummary(facts, moving)}
           {copies > 0 && (
             <WarningLine>
               {plural(copies, "saved copy. Its", "saved copies. Their")} newer
@@ -289,6 +308,19 @@ function staySummary(facts: MoveFacts) {
   return { title, folders, files, privateCount, others };
 }
 
+function privacy(staying: readonly MoveTree[]): string {
+  if (staying.every((t) => t.owner === "viewer" && !t.root.isPrivate))
+    return "now private";
+  const first = staying[0];
+  if (
+    first.owner === "other" &&
+    first.ownerName &&
+    staying.every((t) => t.root.ownerUserId === first.root.ownerUserId)
+  )
+    return `private to ${first.ownerName.split(" ")[0]}`;
+  return "private";
+}
+
 function Stays(
   props: ReviewProps & { readonly staying: readonly MoveTree[] },
 ): ReactNode {
@@ -303,16 +335,11 @@ function Stays(
         <>
           {staying.length > 0 && (
             <span className="block">
-              {botNames(staying)},{" "}
-              {staying.every(
-                (tree) => tree.owner === "viewer" && !tree.root.isPrivate,
-              )
-                ? "now private"
-                : "private"}
+              {botNames(staying)}, {privacy(staying)}
             </span>
           )}
           {privateCount ? <span className="block">{privateCount}</span> : null}
-          {files ? (
+          {files && facts.selection?.count !== 0 ? (
             <span
               className={
                 staying.length || others
@@ -379,13 +406,6 @@ function Stays(
   );
 }
 
-function selected(tree: MoveTree): boolean {
-  return (
-    inMovePreview(tree) ||
-    (tree.fate.kind === "stays" && tree.fate.reason === "choice")
-  );
-}
-
 function PrivateBots(
   props: ReviewProps & { readonly available: readonly MoveTree[] },
 ): ReactNode {
@@ -414,11 +434,10 @@ function PrivateBots(
       <p className="font-semibold">{visibility} what you add</p>
       <div className="divide-y rounded-lg border">
         {available.map((tree) => {
-          const checked = selected(tree);
-          const destination =
-            checked && tree.offline?.answer !== "leave"
-              ? `Goes to ${facts.teamName}`
-              : "Stays with you, private";
+          const checked = inMovePreview(tree);
+          const destination = checked
+            ? `Goes to ${facts.teamName}`
+            : "Stays with you, private";
           const reason = blockedCopy(tree, facts);
           return (
             <label
@@ -461,10 +480,16 @@ export function ReviewRows(
       t.root.isPrivate &&
       t.owner === "viewer" &&
       t.fate.kind !== "already-at-target" &&
-      (selected(t) || !blockedCopy(t, facts)),
+      (inMovePreview(t) || !blockedCopy(t, facts)),
   );
   const open =
-    moving.some((tree) => tree.offline !== null) ||
+    (moving.length > 0 &&
+      (facts.selection !== null ||
+        facts.trees.some(
+          (tree) =>
+            tree.offline !== null ||
+            (tree.fate.kind === "stays" && tree.fate.reason === "choice"),
+        ))) ||
     (!props.setupOpen &&
       !available.length &&
       !staying.length &&

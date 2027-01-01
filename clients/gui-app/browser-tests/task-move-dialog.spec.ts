@@ -388,6 +388,32 @@ test("the offline question and review keep the same box, focus and answers on Ba
   await expect(dialog.getByRole("heading", { level: 2 })).toBeFocused();
 });
 
+test("the chat limit fits between the offline question and review on a phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 560 });
+  const dialog = await open(page, "size");
+  const box = await dialog.boundingBox();
+  const next = dialog.getByRole("button", { name: "Continue" });
+  await dialog.getByRole("radio", { name: /Move the saved copies/ }).click();
+  await next.click();
+  await expect(dialog.getByRole("heading", { level: 2 })).toBeFocused();
+  await expect(next).toBeDisabled();
+  const root = dialog.getByRole("checkbox", { name: /Find the p99/ });
+  await root.press("Space");
+  await expect(root).not.toBeChecked();
+  await next.click();
+  await expect(dialog.getByText("Last step")).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(box);
+  const back = dialog.getByRole("button", { name: "Back" });
+  await back.click();
+  await expect(root).not.toBeChecked();
+  await back.click();
+  await expect(
+    dialog.getByRole("radio", { name: /Move the saved copies/ }),
+  ).toBeChecked();
+});
+
 test("simple and full reviews show different supported facts", async ({
   page,
 }) => {
@@ -667,6 +693,7 @@ const boxStates = [
   "review-host-conflict",
   "review-request",
   "choices",
+  "size",
   "blocker",
   "checking",
   "person-local",
