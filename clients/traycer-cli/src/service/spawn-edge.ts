@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "./windows-start-evidence";
 import { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 export { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -32,11 +33,23 @@ import { noteStopTargetSpawnEdge } from "./stop-target";
 const spawnEdgeHook = new AsyncLocalStorage<() => Promise<void>>();
 
 /**
- * Whether the call inside a lease scope withdrew its publication: see
- * {@link withdrawServiceSpawnEdge}. One holder per scope, set by the call and
- * read by the scope once the call returns.
+ * One holder per publication. Only the controller running in this scope can
+ * withdraw its grant or bind a Windows restart timeout to it.
  */
-const spawnEdgeWithdrawal = new AsyncLocalStorage<{ withdrawn: boolean }>();
+interface SpawnEdgeState {
+  withdrawn: boolean;
+  restartTimeout: WindowsStartEvidenceTimeout | null;
+}
+const spawnEdgeState = new AsyncLocalStorage<SpawnEdgeState>();
+
+/** Bind the exact timeout to the grant in this call. A timeout from another
+ * attempt cannot be satisfied by the current supervisor. */
+export function recordWindowsRestartTimeout(
+  timeout: WindowsStartEvidenceTimeout,
+): void {
+  const state = spawnEdgeState.getStore();
+  if (state !== undefined) state.restartTimeout = timeout;
+}
 
 /**
  * Publication failures that nothing has yet turned into an operator report.
@@ -100,7 +113,7 @@ export async function atServiceInstallEdge(): Promise<void> {
  * normally is otherwise read as "a child is coming" and waited for.
  */
 export function withdrawServiceSpawnEdge(): void {
-  const scope = spawnEdgeWithdrawal.getStore();
+  const scope = spawnEdgeState.getStore();
   if (scope !== undefined) scope.withdrawn = true;
 }
 
@@ -175,6 +188,7 @@ function describeRefusal(cause: unknown): string {
 
 /** What the lease-publishing facades hand back from their publisher. */
 export interface ServiceSpawnEdgeLease {
+  readonly hostSpawned?: boolean;
   /**
    * Resolves once the launched supervisor acknowledged the grant; rejects with
    * {@link SpawnAcknowledgementTimeoutError} when none did in time.
@@ -262,14 +276,12 @@ export async function runWithLeaseAtServiceSpawnEdge(
     })();
     return publication;
   };
-  const withdrawal = { withdrawn: false };
+  const state: SpawnEdgeState = { withdrawn: false, restartTimeout: null };
   try {
-    await spawnEdgeHook.run(hook, () =>
-      spawnEdgeWithdrawal.run(withdrawal, start),
-    );
+    await spawnEdgeHook.run(hook, () => spawnEdgeState.run(state, start));
     // A withdrawn publication has no child coming: the `finally` below
     // cancels the lease without this wait ever being entered.
-    if (!withdrawal.withdrawn) {
+    if (!state.withdrawn) {
       await held.lease?.waitForSpawn();
     }
   } catch (error) {
@@ -280,16 +292,40 @@ export async function runWithLeaseAtServiceSpawnEdge(
     // replace it - see the cleanup rule below). Unless the call withdrew its
     // publication first: what it registered launches nothing (a disabled
     // task), so no child is coming whatever failed after the registration.
-    if (didServiceRegistrationCommit(error) && !withdrawal.withdrawn) {
-      await held.lease?.waitForSpawn().catch((waited: unknown) => {
-        if (
-          waited instanceof SpawnAcknowledgementTimeoutError &&
-          typeof error === "object" &&
-          error !== null
-        ) {
+    const timeout = error instanceof WindowsStartEvidenceTimeout ? error : null;
+    if (timeout !== null && state.withdrawn) timeout.grant = "withdrawn";
+    if (
+      didServiceRegistrationCommit(error) &&
+      !state.withdrawn &&
+      held.lease !== null
+    ) {
+      try {
+        const supervisor = await held.lease.waitForSpawn();
+        if (timeout !== null) {
+          // The real lease validates the nonce and publisher before returning
+          // a supervisor PID. A join can resolve void without that proof.
+          const acknowledged =
+            typeof supervisor === "number" &&
+            Number.isSafeInteger(supervisor) &&
+            supervisor > 0;
+          timeout.grant = acknowledged ? "acknowledged" : "unconfirmed";
+          if (
+            acknowledged &&
+            state.restartTimeout === timeout &&
+            held.lease.hostSpawned === true
+          )
+            return;
+        }
+      } catch (waited) {
+        const expired = waited instanceof SpawnAcknowledgementTimeoutError;
+        if (timeout !== null) {
+          timeout.grant = expired ? "timed-out" : "failed";
+          if (expired) timeout.evidence = waited.evidence?.marker ?? "unknown";
+        }
+        if (expired && typeof error === "object" && error !== null) {
           unacknowledgedSpawns.add(error);
         }
-      });
+      }
     }
     throw error;
   } finally {

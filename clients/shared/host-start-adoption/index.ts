@@ -97,10 +97,15 @@ type ParsedHostStartAdoptionFile = Omit<HostStartAdoptionFile, "origin"> & {
 type HostStartAdoptionAcknowledgement = {
   readonly version: 2;
   readonly nonce: string;
+  /** Historical name: this PID is the supervisor's, not its host's. */
   readonly childPid: number;
+  /** Absent on older supervisors, which could acknowledge a failed spawn. */
+  readonly hostSpawned?: true;
 };
 
 export interface HostStartAdoptionLease {
+  /** True only after validating this grant and its explicit child launch evidence. */
+  readonly hostSpawned?: boolean;
   /**
    * Keeps the parent attempt capability held through the exact supervisor's
    * synchronous target resolution and `spawn()`. A service manager returning
@@ -136,6 +141,8 @@ export interface HostStartAdoptionGrant {
    * than turning a point-in-time proof into authority.
    */
   acknowledgeSpawn(): Promise<boolean>;
+  /** A supervisor that received a host PID can also confirm child creation. */
+  acknowledgeSpawnWithPid(hostPid: number): Promise<boolean>;
   abandon(): Promise<void>;
 }
 
@@ -204,7 +211,11 @@ export async function publishHostStartAdoption(
     await rm(temporary, { force: true }).catch(() => undefined);
   }
   let cancelled = false;
+  let hostSpawned = false;
   return {
+    get hostSpawned() {
+      return hostSpawned;
+    },
     waitForSpawn: async (): Promise<number> => {
       const deadline = Date.now() + HOST_START_ADOPTION_ACK_WAIT_MS;
       while (!cancelled && Date.now() < deadline) {
@@ -220,6 +231,7 @@ export async function publishHostStartAdoption(
           if (!parentStillLive) {
             throw new Error("host-start adoption parent capability was lost");
           }
+          hostSpawned = acknowledgementFile.hostSpawned === true;
           return acknowledgementFile.childPid;
         }
         await waitForAdoptionPoll();
@@ -462,36 +474,46 @@ export async function consumeHostStartAdoption(
         reason: "host-start adoption parent was not live",
       };
     }
+    const acknowledge = async (
+      hostPid: number | undefined,
+    ): Promise<boolean> => {
+      if (!claimed) return false;
+      const parentStillLive = await publisherIsLive(parsed.adoption, home);
+      if (!parentStillLive) {
+        await abandon();
+        return false;
+      }
+      const acknowledgement = acknowledgementPath(home, parsed.nonce);
+      const temporary = `${acknowledgement}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(
+          temporary,
+          JSON.stringify({
+            version: 2,
+            nonce: parsed.nonce,
+            childPid: process.pid,
+            ...(process.platform === "win32" &&
+            hostPid !== undefined &&
+            Number.isSafeInteger(hostPid) &&
+            hostPid > 0
+              ? { hostSpawned: true as const }
+              : {}),
+          } satisfies HostStartAdoptionAcknowledgement),
+          { encoding: "utf8", mode: 0o600, flag: "wx" },
+        );
+        await rename(temporary, acknowledgement);
+        return true;
+      } finally {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        await abandon();
+      }
+    };
     return {
       kind: "grant",
       grant: {
         origin: parsed.origin,
-        acknowledgeSpawn: async (): Promise<boolean> => {
-          if (!claimed) return false;
-          const parentStillLive = await publisherIsLive(parsed.adoption, home);
-          if (!parentStillLive) {
-            await abandon();
-            return false;
-          }
-          const acknowledgement = acknowledgementPath(home, parsed.nonce);
-          const temporary = `${acknowledgement}.${randomUUID()}.tmp`;
-          try {
-            await writeFile(
-              temporary,
-              JSON.stringify({
-                version: 2,
-                nonce: parsed.nonce,
-                childPid: process.pid,
-              } satisfies HostStartAdoptionAcknowledgement),
-              { encoding: "utf8", mode: 0o600, flag: "wx" },
-            );
-            await rename(temporary, acknowledgement);
-            return true;
-          } finally {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            await abandon();
-          }
-        },
+        acknowledgeSpawn: () => acknowledge(undefined),
+        acknowledgeSpawnWithPid: acknowledge,
         abandon,
       },
     };

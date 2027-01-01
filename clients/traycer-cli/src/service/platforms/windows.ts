@@ -1,3 +1,4 @@
+import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import {
   requireCooperativeShutdown,
   updateShutdownDeferred,
@@ -35,6 +36,7 @@ import {
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
   publishWindowsSuccessorSpawnGrant,
+  recordWindowsRestartTimeout,
   refusedSpawnEdgeError,
   type RefusedSpawnEdgeReport,
   withdrawServiceSpawnEdge,
@@ -2923,23 +2925,22 @@ async function runTaskAndVerifyStart(
     throw markRegistrationCommitted(cause);
   }
   const lastRunResult = await readTaskLastRunResult(taskName, run);
-  throw cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message:
-      lastRunResult === null
-        ? `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms`
-        : `schtasks /Run for ${taskName} accepted the request but no host spawn evidence appeared within ${verifyTimeoutMs}ms (Last Run Result: ${lastRunResult})`,
-    details: {
-      task: taskName,
-      lastRunResult,
-      verifyTimeoutMs,
-      // Same post-registration classification as the `/Run` failure above:
-      // the task exists and the scheduler accepted the run; only the spawn
-      // evidence is missing.
-      registrationCommitted: true,
-    },
-    exitCode: 1,
-  });
+  const timeout = cliError(
+    WindowsStartEvidenceTimeout,
+    taskName,
+    lastRunResult,
+    verifyTimeoutMs,
+  );
+  // Only the restart facade has no registration or recovery work remaining
+  // after this call. A positive acknowledgement can complete that spawn.
+  if (
+    stopped !== undefined &&
+    demandTask.kind === "caller" &&
+    demandTask.xml !== null &&
+    taskXmlEnabledState(demandTask.xml).kind === "enabled"
+  )
+    recordWindowsRestartTimeout(timeout);
+  throw timeout;
 }
 
 async function demandWindowsTaskStart(

@@ -1,8 +1,12 @@
+import { WindowsStartEvidenceTimeout } from "../windows-start-evidence";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import {
   atServiceInstallEdge,
   atServiceSpawnEdge,
   atServiceSpawnEdgeReporting,
+  recordWindowsRestartTimeout,
+  SpawnAcknowledgementTimeoutError,
+  isUnacknowledgedSpawn,
   isUnreportedSpawnEdgeRefusal,
   refusedSpawnEdgeError,
   runWithLeaseAtServiceSpawnEdge,
@@ -11,6 +15,7 @@ import {
 } from "../spawn-edge";
 import { markRegistrationCommitted } from "../cli-invocation-record";
 import {
+  ServiceMutationAuthorityError,
   isServiceMutationAuthorityError,
   verifyServiceMutationAuthority,
   withServiceMutationAuthority,
@@ -271,6 +276,79 @@ describe("runWithLeaseAtServiceSpawnEdge", () => {
     expect(lease.waitForSpawnMock).not.toHaveBeenCalled();
     expect(lease.cancelMock).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["record write", markRegistrationCommitted(new Error("record write"))],
+    [
+      "authority",
+      markRegistrationCommitted(
+        new ServiceMutationAuthorityError(new Error("lost")),
+      ),
+    ],
+    [
+      "different timeout",
+      new WindowsStartEvidenceTimeout("same task", "0", 15_000),
+    ],
+  ] as const)(
+    "a matching grant never hides a %s error",
+    async (_name, error) => {
+      const waitForSpawn = vi.fn(async () => 123);
+      await expect(
+        runWithLeaseAtServiceSpawnEdge(
+          async () => ({
+            waitForSpawn,
+            hostSpawned: true,
+            cancel: async () => undefined,
+          }),
+          async () => {
+            await atServiceSpawnEdge();
+            recordWindowsRestartTimeout(
+              new WindowsStartEvidenceTimeout("same task", "0", 15_000),
+            );
+            throw error;
+          },
+        ),
+      ).rejects.toBe(error);
+      expect(waitForSpawn).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["ordinary", "late"])(
+    "keeps a failed attempt eligible for the normal retry after the %s grant wait",
+    async (timing) => {
+      const platform = process.platform;
+      Object.defineProperty(process, "platform", { value: "win32" });
+      try {
+        const timeout = new WindowsStartEvidenceTimeout("task", "0", 15_000);
+        const lease = makeLease();
+        lease.waitForSpawnMock.mockImplementation(async () => {
+          const expired = new SpawnAcknowledgementTimeoutError();
+          expired.attachProof("absent");
+          expired.attachSupervisorEvidence("none", "failed-to-spawn");
+          throw expired;
+        });
+        const result = await runWithLeaseAtServiceSpawnEdge(
+          async () => lease,
+          async () => {
+            await atServiceSpawnEdge();
+            if (timing === "ordinary") return;
+            recordWindowsRestartTimeout(timeout);
+            throw timeout;
+          },
+        ).catch((error: unknown) => error);
+        if (timing === "ordinary")
+          expect(result).toBeInstanceOf(SpawnAcknowledgementTimeoutError);
+        else {
+          expect(result).toBe(timeout);
+          expect(timeout.evidence).toBe("failed-to-spawn");
+        }
+        expect(isUnacknowledgedSpawn(result)).toBe(true);
+        expect(lease.cancelMock).toHaveBeenCalledOnce();
+      } finally {
+        Object.defineProperty(process, "platform", { value: platform });
+      }
+    },
+  );
 
   it("a markRegistrationCommitted error after an edge: waitForSpawn runs, then the same error is rethrown", async () => {
     const lease = makeLease();
