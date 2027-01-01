@@ -80,6 +80,11 @@ function principals(
   const names = rows.map((row, i) =>
     principalLabel(row, i === 0, field === "readers", now),
   );
+  if (
+    names.length === 3 &&
+    rows.some((row) => row.kind === "person" && row.viewer)
+  )
+    return listWords(names);
   const noun = rows.some((row) => row.kind === "team")
     ? "people and teams"
     : "people";
@@ -92,10 +97,7 @@ function AccessChanges({ facts }: { readonly facts: MoveFacts }): ReactNode {
     losses?.map((loss, index) => {
       switch (loss.kind) {
         case "person":
-          return (
-            loss.name ??
-            (index === 0 ? "Someone you invited" : "someone you invited")
-          );
+          return loss.name ?? (index === 0 ? "One person" : "one person");
         case "team":
           return loss.name ?? (index === 0 ? "Another team" : "another team");
         case "organization":
@@ -176,6 +178,7 @@ interface ComputerProps {
   readonly facts: MoveFacts;
   readonly noteId: string;
   readonly error: string | null;
+  readonly locked: boolean;
   readonly onPickTarget: (hostId: string) => void;
 }
 
@@ -183,6 +186,7 @@ function Computer({
   facts,
   noteId,
   error,
+  locked,
   onPickTarget,
 }: ComputerProps): ReactNode {
   const { target, credits } = facts;
@@ -199,7 +203,11 @@ function Computer({
   const other = facts.after.computers.filter((c) => c.hostId !== target.hostId);
   return (
     <div ref={field} className="-my-1 scroll-my-2">
-      <Select value={target.hostId} onValueChange={onPickTarget}>
+      <Select
+        disabled={locked}
+        value={target.hostId}
+        onValueChange={onPickTarget}
+      >
         <SelectTrigger
           className="w-full"
           aria-label="Computer"

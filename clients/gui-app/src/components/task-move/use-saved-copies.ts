@@ -12,16 +12,9 @@ function copyOf(
   const sources = hosts.filter(
     (c) => c.state === "off" || c.state === "outdated",
   );
-  const key = JSON.stringify([
-    tree.root.ownerUserId,
-    tree.root.chatId,
-    tree.root.title,
-    tree.members.map((c) => [c.chatId, c.hostId, c.publishedAt]),
-    sources.map((c) => [c.state, c.label]),
-  ]);
   return [
     {
-      key,
+      key: tree.copyKey,
       title: tree.root.title,
       date: tree.fate.publishedAt,
       sources,

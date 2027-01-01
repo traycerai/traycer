@@ -19,7 +19,7 @@ import {
 import { MoveComparison } from "./task-move-comparison";
 import { ReviewRows, type ReviewActions } from "./task-move-review";
 import { useSavedCopies } from "./use-saved-copies";
-import { MoveWarnings } from "./task-move-warnings";
+import { MoveWarnings, PermanentWarning } from "./task-move-warnings";
 export { LabelledControl } from "./task-move-review-row";
 
 export type TaskMoveReviewMode =
@@ -79,34 +79,31 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
       subtitle={<MoveRoute {...route} />}
       bodyTestId="task-move-overview"
       strip={
-        <MoveStrip testId="task-move-choices-left">
-          <div
-            id={warningsId}
-            className={cn(
-              saved.copies.length > 0 &&
-                "[@media(max-height:38rem)]:-my-1 @max-[31rem]:[@media(max-height:38rem)]:-my-2",
-            )}
-          >
-            {checking ? (
-              <span
-                className="flex items-center gap-2"
-                data-testid="task-move-checking"
-              >
-                <Info aria-hidden className="size-3.75 shrink-0" />
-                Checking what would change…
-              </span>
-            ) : null}
-            {overview ? (
-              <MoveWarnings
-                facts={overview}
-                reviewError={props.reviewError ?? null}
-                computerError={computerError}
-                saved={saved}
-                rechecking={rechecking}
-                onCheckAgain={actions.onCheckAgain}
-              />
-            ) : null}
-          </div>
+        <MoveStrip
+          testId="task-move-choices-left"
+          id={warningsId}
+          pinned={overview ? <PermanentWarning facts={overview} /> : null}
+        >
+          {checking ? (
+            <span
+              className="flex items-center gap-2"
+              data-testid="task-move-checking"
+            >
+              <Info aria-hidden className="size-3.75 shrink-0" />
+              Checking what would change…
+            </span>
+          ) : null}
+          {overview ? (
+            <MoveWarnings
+              facts={overview}
+              reviewError={props.reviewError ?? null}
+              computerError={computerError}
+              saved={saved}
+              locked={busy}
+              rechecking={rechecking}
+              onCheckAgain={actions.onCheckAgain}
+            />
+          ) : null}
         </MoveStrip>
       }
       footer={
@@ -142,6 +139,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
             route={route}
             noteId={noteId}
             error={computerError}
+            locked={busy}
             onPickTarget={actions.onPickTarget}
           />
           {overview ? (
@@ -151,6 +149,7 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
               actions={actions}
               taskId={props.taskId}
               setupOpen={props.setupOpen}
+              locked={busy}
               rechecking={rechecking}
             />
           ) : (

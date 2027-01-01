@@ -197,34 +197,70 @@ describe("task move facts", () => {
     expect(model.draftPlan?.privateChatIds).toEqual([]);
   });
 
+  const person = (
+    userId: string,
+    displayName: string,
+  ): EpicCollaboratorView => ({
+    key: userId,
+    userId,
+    displayName,
+    email: `${userId}@example.test`,
+    handle: userId,
+    avatarUrl: null,
+    role: "editor",
+    accessSource: "team",
+    teamId: null,
+    teamName: null,
+  });
+  const team = (
+    teamId: string,
+    teamName: string,
+    members: ReadonlyArray<EpicCollaboratorView>,
+  ): EpicTeamCollaboratorView => ({
+    key: teamId,
+    teamId,
+    teamName,
+    role: "owner",
+    members,
+    teamMembersAvailable: true,
+  });
+  it.each([false, true])(
+    "includes the personal task's editor team once with its roster (also in teams: %s)",
+    (duplicate) => {
+      const shared = {
+        ...team("team-next", "Acme Platform", [person("member", "Riley")]),
+        role: "editor" as const,
+      };
+      const model = buildMoveOverview(
+        {
+          ...INPUTS,
+          targetTeamId: shared.teamId,
+          collaborators: {
+            directUsers: [
+              { ...person(INPUTS.viewerUserId, "Taylor"), role: "owner" },
+            ],
+            ownerTeam: shared,
+            teams: duplicate ? [shared] : [],
+            flatRows: [],
+          },
+        },
+        INITIAL_MOVE_CHOICES,
+      );
+      expect(model.now.owners).toMatchObject([
+        { kind: "person", viewer: true },
+      ]);
+      expect(model.now.canMove).toBe("owners");
+      expect(model.now.readers).toMatchObject([
+        { kind: "person", viewer: true },
+        { kind: "team", name: "Acme Platform", sharedAsEditor: true },
+      ]);
+      expect(model.after.readers).toMatchObject([
+        { kind: "team", members: [{ name: "Riley" }] },
+      ]);
+    },
+  );
+
   it("reports overlapping team membership when known and preserves unknown roster state", () => {
-    const person = (
-      userId: string,
-      displayName: string,
-    ): EpicCollaboratorView => ({
-      key: userId,
-      userId,
-      displayName,
-      email: `${userId}@example.test`,
-      handle: userId,
-      avatarUrl: null,
-      role: "editor",
-      accessSource: "team",
-      teamId: null,
-      teamName: null,
-    });
-    const team = (
-      teamId: string,
-      teamName: string,
-      members: ReadonlyArray<EpicCollaboratorView>,
-    ): EpicTeamCollaboratorView => ({
-      key: teamId,
-      teamId,
-      teamName,
-      role: "owner",
-      members,
-      teamMembersAvailable: true,
-    });
     const collaborators: EpicCollaboratorsView = {
       directUsers: [],
       ownerTeam: team("team-old", "Old team", [
@@ -367,11 +403,11 @@ describe("task move facts", () => {
       if (twin === "hidden") return;
       const synced = buildMoveOverview(inputs, {
         ...choices,
-        offline: { [root.chatId]: "sync" },
+        offline: { [root.chatId]: { copyKey: left.trees[0].copyKey } },
       });
       expect(synced.trees.map((tree) => tree.fate.kind)).toEqual([
         "saved",
-        "saved",
+        "awaiting-choice",
       ]);
       expect(synced.draftPlan).toMatchObject({
         cloudCopyChatIds: [root.chatId, root.chatId],
@@ -463,7 +499,12 @@ describe("task move facts", () => {
     const inputs = { ...INPUTS, chats: [root, member] };
     const choices = {
       ...INITIAL_MOVE_CHOICES,
-      offline: { [root.chatId]: "sync" as const },
+      offline: {
+        [root.chatId]: {
+          copyKey: buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).trees[0]
+            .copyKey,
+        },
+      },
     };
     const tree = buildMoveOverview(inputs, choices).trees[0];
     expect(tree.offline?.publishedAt).toBe(100);
@@ -475,10 +516,50 @@ describe("task move facts", () => {
       ...inputs,
       chats: [{ ...root, publishedAt: null }, member],
     };
-    expect(buildMoveOverview(unknownDate, choices).trees[0]?.fate).toEqual({
+    const changed = buildMoveOverview(unknownDate, choices).trees[0];
+    expect(changed.fate).toEqual({ kind: "awaiting-choice" });
+    const confirmed = buildMoveOverview(unknownDate, {
+      ...choices,
+      offline: { [root.chatId]: { copyKey: changed.copyKey } },
+    });
+    expect(confirmed.trees[0].fate).toEqual({
       kind: "saved",
       publishedAt: null,
     });
+  });
+
+  it("retains consent across destinations but not a change of the worker or its source", () => {
+    const root = INPUTS.chats[2];
+    const worker = { ...INPUTS.chats[0], parentChatId: root.chatId };
+    const inputs = {
+      ...INPUTS,
+      chats: [root, worker],
+      targets: [...INPUTS.targets, { ...INPUTS.targets[0], hostId: "other" }],
+    };
+    const initial = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    const choices = {
+      ...INITIAL_MOVE_CHOICES,
+      targetHostId: "other",
+      offline: { [root.chatId]: { copyKey: initial.trees[0].copyKey } },
+    };
+    expect(buildMoveOverview(inputs, choices).trees[0].offline?.answer).toBe(
+      "sync",
+    );
+    for (const change of [
+      { chats: [root, { ...worker, chatId: "replacement" }] },
+      { chats: [root, { ...worker, hostId: MINI }] },
+      {
+        sources: inputs.sources.map((source) =>
+          source.hostId === LAPTOP
+            ? { ...source, state: "off" as const }
+            : source,
+        ),
+      },
+    ]) {
+      const updated = buildMoveOverview({ ...inputs, ...change }, choices);
+      expect(updated.trees[0].fate.kind).toBe("awaiting-choice");
+      expect(updated.ready.plan).toBeNull();
+    }
   });
 
   it("keeps an unasked computer unchecked without an offline warning", () => {

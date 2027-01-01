@@ -426,6 +426,289 @@ describe("task move review", () => {
     );
   });
 
+  it.each(["date", "unavailable"] as const)(
+    "clears an offline sync answer after a copy change (%s)",
+    async (change) => {
+      const preview = INPUTS.preview;
+      if (!preview) throw new Error("expected preview");
+      const original = {
+        ...INPUTS,
+        chats: INPUTS.chats.map((chat) => ({
+          ...chat,
+          publishedAt: 1_735_689_600_000,
+        })),
+      };
+      harness.inputs = original;
+      const view = mount();
+      const user = userEvent.setup();
+      const radio = { name: /Move Compare pool sizes as saved on/ };
+      await user.click(await screen.findByRole("radio", radio));
+      const move = screen.getByTestId("task-move-start");
+      await waitFor(() => expect(move).toHaveProperty("disabled", false));
+      if (change === "date") {
+        harness.inputs = {
+          ...original,
+          chats: original.chats.map((chat) =>
+            chat.chatId === "c-pool"
+              ? { ...chat, publishedAt: 1_733_011_200_000 }
+              : chat,
+          ),
+        };
+        view.rerender(
+          <QueryClientProvider client={queryClient}>
+            <TaskMoveDialogHost />
+          </QueryClientProvider>,
+        );
+      } else {
+        const refresh = async () => {
+          await act(async () => {
+            await queryClient.invalidateQueries({
+              queryKey: taskMoveQueryKeys.previews(),
+            });
+          });
+        };
+        harness.inputs = {
+          ...original,
+          preview: {
+            ...preview,
+            blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+          },
+        };
+        await refresh();
+        await waitFor(() =>
+          expect(screen.getByRole("radio", radio)).toHaveProperty(
+            "disabled",
+            true,
+          ),
+        );
+        harness.inputs = original;
+        await refresh();
+        await waitFor(() =>
+          expect(screen.getByRole("radio", radio)).toHaveProperty(
+            "disabled",
+            false,
+          ),
+        );
+      }
+      expect(
+        screen.getByRole("radio", radio).getAttribute("aria-checked"),
+      ).toBe("false");
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        true,
+      );
+    },
+  );
+
+  it.each(["radio", "checkbox"] as const)(
+    "locks every review choice during start and keeps rows readable (%s)",
+    async (kind) => {
+      const user = userEvent.setup();
+      const inputs = kind === "radio" ? INPUTS : outdatedTeamInputs();
+      if (!inputs.preview) throw new Error("expected preview");
+      harness.inputs = {
+        ...inputs,
+        preview: {
+          ...inputs.preview,
+          bindingImpacts: [
+            {
+              chatId: "c-api",
+              provider: "slack",
+              scopeLabel: "#eng",
+              outcome: "may_pause",
+              canConnectToPrevent: true,
+            },
+          ],
+        },
+      };
+      const pending = Promise.withResolvers<unknown>();
+      harness.taskMove.mockImplementation((call) => {
+        if (call.op === "start") return pending.promise;
+        if (call.op === "preview")
+          return Promise.resolve({
+            kind: "preview",
+            preview: harness.inputs?.preview,
+          });
+        return Promise.resolve({
+          kind: "move",
+          move: null,
+          startsAllowed: true,
+        });
+      });
+      mount();
+      const answer = await screen.findByRole(kind, {
+        name: /Move Compare pool sizes as saved/,
+      });
+      await user.click(answer);
+      await user.click(
+        screen.getByRole("button", { name: /Add private bots/ }),
+      );
+      const bot = screen.getByRole("checkbox", { name: /Flame graph scratch/ });
+      await user.click(bot);
+      const move = screen.getByTestId("task-move-start");
+      await waitFor(() => expect(move).toHaveProperty("disabled", false));
+      await user.click(move);
+      await waitFor(() => expect(move).toHaveProperty("disabled", true));
+      await user.click(screen.getByRole("button", { name: /To set up/ }));
+      await user.click(screen.getByRole("button", { name: /Stays/ }));
+      for (const control of [
+        screen.getByRole("combobox", { name: "Computer" }),
+        answer,
+        bot,
+        screen.getByRole("button", { name: "Connect now" }),
+        ...screen.getAllByRole("button", { name: "Check again" }),
+      ]) {
+        expect(control).toHaveProperty("disabled", true);
+      }
+      await user.click(bot);
+      expect(bot.getAttribute("aria-checked")).toBe("true");
+      await act(async () => {
+        pending.resolve({ kind: "refused", code: "UNKNOWN" });
+        await pending.promise;
+      });
+    },
+  );
+
+  it("names the worker's source when a different computer holds the missing copy", async () => {
+    if (!INPUTS.preview) throw new Error("expected preview");
+    harness.inputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.map(({ hostId, label }) => ({
+        hostId,
+        label,
+        state: "off",
+      })),
+      chats: INPUTS.chats.map((chat) =>
+        chat.chatId === "c-pool" ? { ...chat, parentChatId: "c-api" } : chat,
+      ),
+      preview: {
+        ...INPUTS.preview,
+        blockingChats: [{ chatId: "c-pool", reason: "no-synced-copy" }],
+      },
+    };
+    mount();
+    const group = await screen.findByRole("radiogroup", {
+      name: /Find the p99 regression.*MacBook Pro/,
+    });
+    const disabled = within(group).getByRole("radio", { name: /Move Find/ });
+    expect(disabled).toHaveProperty("disabled", true);
+    expect(group.textContent).toContain("Mac mini");
+  });
+
+  it("describes an anonymous loss without assuming an invitation", async () => {
+    harness.inputs = {
+      ...INPUTS,
+      names: new Map([["user-priya", "hidden@example.test"]]),
+    };
+    mount();
+    const table = await screen.findByRole("table");
+    expect(table.textContent).toContain("One person loses access");
+    expect(table.textContent).not.toContain("@");
+  });
+
+  it("keeps two reader names beside you and counts longer lists", async () => {
+    const readers = ["user-me", "member-1", "member-2", "member-3"].map(
+      (userId) => ({
+        userId,
+        key: userId,
+        displayName: userId,
+        email: "",
+        handle: userId,
+        avatarUrl: null,
+        teamName: null,
+        teamId: null,
+        accessSource: "direct-user" as const,
+        role: userId === "user-me" ? ("owner" as const) : ("editor" as const),
+      }),
+    );
+    harness.inputs = {
+      ...INPUTS,
+      names: new Map([
+        ["member-1", "Ava"],
+        ["member-2", "Blair"],
+        ["member-3", "Jules"],
+      ]),
+      collaborators: {
+        directUsers: readers.slice(0, 3),
+        ownerTeam: null,
+        teams: [],
+        flatRows: [],
+      },
+    };
+    const view = mount();
+    const table = await screen.findByRole("table");
+    const access = within(table).getByRole("row", { name: /Can open it/ });
+    expect(access.textContent).toContain("You, Ava and Blair");
+    expect(within(access).queryByText("3 people")).toBeNull();
+    harness.inputs = {
+      ...harness.inputs,
+      collaborators: {
+        directUsers: readers,
+        ownerTeam: null,
+        teams: [],
+        flatRows: [],
+      },
+    };
+    view.rerender(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    expect(within(access).getByText("4 people")).toBeTruthy();
+  });
+
+  it("warns about private workers only after choosing to move the offline bot", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        {
+          ...INPUTS.chats[2],
+          isPrivate: true,
+          chatId: "child",
+          parentChatId: "c-pool",
+          chatKind: "agent",
+        },
+      ],
+    };
+    mount();
+    const sync = await screen.findByRole("radio", {
+      name: /Move Compare pool sizes/,
+    });
+    const warning = /will see 1 private chat of Compare pool sizes/;
+    expect(screen.queryByText(warning)).toBeNull();
+    await user.click(sync);
+    expect(screen.getByText(warning)).toBeTruthy();
+    await user.click(screen.getByRole("radio", { name: /Leave with me/ }));
+    await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+  });
+
+  it("reports worker counts beside private bot choices", async () => {
+    const user = userEvent.setup();
+    harness.inputs = {
+      ...INPUTS,
+      chats: [
+        ...INPUTS.chats,
+        {
+          ...INPUTS.chats[3],
+          chatId: "child",
+          parentChatId: "c-scratch",
+          chatKind: "agent",
+        },
+      ],
+    };
+    mount();
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
+    );
+    expect(
+      screen.getByRole("checkbox", {
+        name: /Flame graph scratch.*1 worker chat/,
+      }),
+    ).toBeTruthy();
+  });
+
   it("refreshes destination setup and keeps private choices through the disclosure", async () => {
     const user = userEvent.setup();
     harness.inputs = {

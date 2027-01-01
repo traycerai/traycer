@@ -46,6 +46,20 @@ test("a saved-copy answer enables Move on the review", async ({ page }) => {
   await expect(dialog.getByText(/Uses team credits/)).toBeInViewport({
     ratio: 1,
   });
+  const strip = dialog.locator('[data-slot="task-move-strip"]');
+  const readOnly = strip.locator("p").filter({
+    hasText: /Earlier bot changes/,
+  });
+  const [stripBox, readOnlyBox] = await Promise.all([
+    strip.boundingBox(),
+    readOnly.boundingBox(),
+  ]);
+  if (stripBox === null || readOnlyBox === null)
+    throw new Error("review strip or read-only warning was not laid out");
+  expect(readOnlyBox.y).toBeGreaterThanOrEqual(stripBox.y);
+  expect(readOnlyBox.y + readOnlyBox.height).toBeLessThanOrEqual(
+    stripBox.y + stripBox.height,
+  );
 });
 
 test("the setup disclosure names what will need setup and links to Slack", async ({

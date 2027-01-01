@@ -509,6 +509,35 @@ function TaskMoveOverviewDialog(props: {
     previewQuery,
   } = useReviewedMove(target, toPerson, choices);
 
+  // A copy that vanished must not regain consent if it later reappears.
+  useEffect(() => {
+    if (pendingPersonal || reads.loading || reads.failed) return;
+    const active = new Set(
+      shownOverview.facts.trees.flatMap((tree) =>
+        tree.offline?.answer === "sync" ? [tree.copyKey] : [],
+      ),
+    );
+    const expired = Object.entries(choices.offline).filter(
+      ([, answer]) =>
+        answer && answer !== "leave" && !active.has(answer.copyKey),
+    );
+    if (!expired.length) return;
+    updateChoices((current) => {
+      const offline = { ...current.offline };
+      for (const [id, answer] of expired) {
+        if (offline[id] === answer) delete offline[id];
+      }
+      return { ...current, offline };
+    });
+  }, [
+    choices.offline,
+    pendingPersonal,
+    reads.failed,
+    reads.loading,
+    shownOverview.facts.trees,
+    updateChoices,
+  ]);
+
   const pathname = useRouterState({
     select: (state) => state.location.pathname,
   });
@@ -570,6 +599,7 @@ function TaskMoveOverviewDialog(props: {
 
   const openConnectorsInSettings = useCallback(
     (confirmedCopies: ReadonlySet<string>) => {
+      if (send.isPending) return;
       useSettingsEnvironmentPickStore
         .getState()
         .setPick(
@@ -602,6 +632,7 @@ function TaskMoveOverviewDialog(props: {
       draftKey,
       pathname,
       saveCurrentChoices,
+      send.isPending,
       suspendForConnectors,
       target,
       toPerson,

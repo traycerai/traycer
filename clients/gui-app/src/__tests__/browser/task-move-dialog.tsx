@@ -531,12 +531,6 @@ const MEMBERS: ReadonlyArray<TaskMoveMemberOption> = [
   { userId: "user-priya", label: "Priya Nair", sub: "Editor", isSelf: false },
 ];
 
-const ANSWERED: MoveChoices = {
-  ...INITIAL_MOVE_CHOICES,
-  targetHostId: "host-box",
-  offline: { a3: "sync" },
-};
-
 const NO_OP = () => undefined;
 
 const AGENTS = INPUTS.chats.filter((chat) => !chat.isPrivate);
@@ -1072,11 +1066,25 @@ const OVERVIEW_INPUTS: ReadonlyMap<string, MoveInputs> = new Map([
 ]);
 
 function OverviewFixture(): ReactElement {
+  const inputs =
+    STATE === "layout-crumb" || STATE === "layout-overview"
+      ? {
+          ...INPUTS,
+          teamName: "Meridian Platform Infrastructure and Reliability Group",
+        }
+      : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
   const [choices, setChoices] = useState<MoveChoices>(() => {
     if (STATE === "choices") return INITIAL_MOVE_CHOICES;
-    if (STATE === "review-private")
-      return { ...ANSWERED, privateTicked: new Set(["a4"]) };
-    return ANSWERED;
+    const { trees } = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
+    return {
+      targetHostId: "host-box",
+      offline: Object.fromEntries(
+        trees
+          .filter((tree) => tree.offline)
+          .map((tree) => [tree.root.chatId, { copyKey: tree.copyKey }]),
+      ),
+      privateTicked: new Set(STATE === "review-private" ? ["a4"] : []),
+    };
   });
   const [setupOpen, setSetupOpen] = useState(
     [
@@ -1087,13 +1095,6 @@ function OverviewFixture(): ReactElement {
       "review-connector-ready",
     ].includes(STATE),
   );
-  const inputs =
-    STATE === "layout-crumb" || STATE === "layout-overview"
-      ? {
-          ...INPUTS,
-          teamName: "Meridian Platform Infrastructure and Reliability Group",
-        }
-      : (OVERVIEW_INPUTS.get(STATE) ?? INPUTS);
   const overview = buildMoveOverview(inputs, choices);
   return (
     <TooltipProvider>

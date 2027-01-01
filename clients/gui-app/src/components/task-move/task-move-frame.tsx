@@ -120,8 +120,14 @@ function observeMiddle(body: HTMLDivElement) {
   body.addEventListener("focusin", trackFocus);
   const resize = new ResizeObserver(() => {
     body.tabIndex = body.scrollHeight > body.clientHeight ? 0 : -1;
-    if (strip)
-      strip.tabIndex = strip.scrollHeight > strip.clientHeight ? 0 : -1;
+    if (strip) {
+      // The review can replace the checking strip without remounting the frame.
+      const warnings =
+        strip.querySelector<HTMLElement>("[data-slot=move-warning-scroll]") ??
+        strip;
+      warnings.tabIndex =
+        warnings.scrollHeight > warnings.clientHeight ? 0 : -1;
+    }
     if (pane) {
       const gap = Math.max(
         0,
@@ -261,6 +267,8 @@ export function TaskMoveFrame(props: {
 }
 
 export function MoveStrip(props: {
+  readonly pinned?: ReactNode;
+  readonly id?: string;
   readonly children: ReactNode;
   readonly testId?: string;
 }): ReactNode {
@@ -269,11 +277,29 @@ export function MoveStrip(props: {
       data-testid={props.testId}
       aria-live="polite"
       data-slot="task-move-strip"
-      className="max-h-[calc((100%-8.75rem-var(--move-inset,0px))*0.4)] shrink-0 overflow-y-auto overscroll-contain text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground"
+      id={props.id}
+      className={cn(
+        "max-h-[calc((100%-8.75rem-var(--move-inset,0px))*0.4)] shrink-0 text-[0.8125rem] leading-4.5 wrap-anywhere text-muted-foreground",
+        props.pinned
+          ? "flex flex-col gap-1 border-t px-5 pt-2.5 pb-3 @min-[31rem]:px-6 [@media(max-height:38rem)]:has-[[role=checkbox]]:py-1.5"
+          : "overflow-y-auto overscroll-contain",
+      )}
     >
-      <div className="border-t px-5 pt-2.5 pb-3 empty:hidden @min-[31rem]:px-6">
-        {props.children}
-      </div>
+      {props.pinned ? (
+        <>
+          <div
+            data-slot="move-warning-scroll"
+            className="overflow-y-auto overscroll-contain empty:hidden"
+          >
+            {props.children}
+          </div>
+          {props.pinned}
+        </>
+      ) : (
+        <div className="border-t px-5 pt-2.5 pb-3 empty:hidden @min-[31rem]:px-6">
+          {props.children}
+        </div>
+      )}
     </div>
   );
 }

@@ -110,12 +110,14 @@ export interface TargetComputer {
   readonly sandboxState: string | null;
 }
 
+export type OfflineAnswer = "leave" | { readonly copyKey: string };
+
 /** User choices in the move review. */
 export interface MoveChoices {
   /** `null` lets the review choose the default computer. */
   readonly targetHostId: string | null;
   /** Per top-level chat on an offline Personal computer. */
-  readonly offline: Readonly<Partial<Record<string, "sync" | "leave">>>;
+  readonly offline: Readonly<Partial<Record<string, OfflineAnswer>>>;
   /** Private root chat ids explicitly ticked to move. */
   readonly privateTicked: ReadonlySet<string>;
   /** Only restored on return from Connectors, for copies still matching the review. */
@@ -306,6 +308,7 @@ type Fate =
   | { readonly kind: "already-at-target" };
 
 export interface MoveTree extends ChatTree {
+  readonly copyKey: string;
   readonly owner: "viewer" | "source-team" | "other";
   readonly ownerName: string | null;
   readonly fate: Fate;
@@ -529,12 +532,20 @@ function sidesOf(
           personName(inputs.sourceEnvironmentId, owning?.teamName),
           viewerUserId,
         );
-  const shared = collaborators?.teams ?? [];
+  // A personal task can have an editor in the ownerTeam slot.
+  const sharedById = new Map(
+    collaborators?.teams.map((team) => [team.teamId, team]),
+  );
+  if (owning) {
+    if (source) sharedById.delete(owning.teamId);
+    else sharedById.set(owning.teamId, owning);
+  }
+  const shared = [...sharedById.values()];
   const destination =
     direction === "team-to-person"
       ? personOf(viewerUserId, inputs)
       : teamOf(
-          shared.find((team) => team.teamId === inputs.targetTeamId),
+          inputs.targetTeamId ? sharedById.get(inputs.targetTeamId) : undefined,
           inputs.teamName,
           viewerUserId,
         );
@@ -668,9 +679,20 @@ function offlineChoice(
   return { hostId, answer, disabledBy, publishedAt: savedDate(members) };
 }
 
+function answerForCopy(
+  choice: OfflineAnswer | undefined,
+  copyKey: string,
+  problems: readonly ChatProblem[],
+): "sync" | "leave" | null {
+  if (choice === "leave") return choice;
+  return choice?.copyKey === copyKey && !problems.some(isSyncProblem)
+    ? "sync"
+    : null;
+}
+
 function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
   const hosts = new Map(
-    inputs.sources.map((source) => [source.hostId, source.state]),
+    inputs.sources.map((source) => [source.hostId, source]),
   );
   const byChat = new Map<string, BlockingChat[]>();
   for (const problem of inputs.preview?.blockingChats ?? []) {
@@ -695,7 +717,7 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
     root.ownerUserId !== destinationId &&
     (!root.isPrivate || choices.privateTicked.has(root.chatId));
   // Choices name IDs, while the trees and the offline questions belong to owners.
-  const isOff = (chat: MoveChat) => hosts.get(chat.hostId) === "off";
+  const isOff = (chat: MoveChat) => hosts.get(chat.hostId)?.state === "off";
   const offIds = new Set<string>();
   if (inputs.direction === "personal-to-team") {
     for (const { root, members } of trees)
@@ -714,7 +736,25 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
     const off = members.find(isOff);
     const wanted = selected(root);
     const asks = wanted && offIds.has(root.chatId);
-    const answer = asks ? (choices.offline[root.chatId] ?? null) : undefined;
+    // The destination is deliberately absent. Consent follows this source copy.
+    const copyKey = JSON.stringify([
+      root.ownerUserId,
+      root.chatId,
+      root.title,
+      members.map((chat) => {
+        const host = hosts.get(chat.hostId);
+        return [
+          chat.ownerUserId,
+          chat.chatId,
+          chat.hostId,
+          chat.publishedAt,
+          host?.state,
+          host?.label,
+        ];
+      }),
+    ]);
+    const choice = choices.offline[root.chatId];
+    const answer = asks ? answerForCopy(choice, copyKey, problems) : undefined;
     const offline =
       off && answer !== undefined
         ? offlineChoice(off.hostId, answer, problems, members)
@@ -722,12 +762,13 @@ function reviewTrees(inputs: MoveInputs, choices: MoveChoices): MoveTree[] {
     const copy =
       asks ||
       off !== undefined ||
-      members.some((chat) => hosts.get(chat.hostId) === "outdated");
+      members.some((chat) => hosts.get(chat.hostId)?.state === "outdated");
     const mode = copy ? "saved" : "current";
     const requested = wanted ? mode : null;
     return {
       root,
       members,
+      copyKey,
       problems,
       fate: atTarget
         ? { kind: "already-at-target" }

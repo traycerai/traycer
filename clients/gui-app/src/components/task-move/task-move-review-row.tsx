@@ -66,11 +66,13 @@ export function WarningLine({
 
 export interface RecheckProps {
   readonly rechecking: boolean;
+  readonly locked: boolean;
   readonly onCheckAgain: () => void;
 }
 
 export function CheckAgain({
   rechecking,
+  locked,
   onCheckAgain,
 }: RecheckProps): ReactNode {
   return (
@@ -78,7 +80,8 @@ export function CheckAgain({
       type="button"
       variant="outline"
       size="sm"
-      aria-disabled={rechecking}
+      disabled={locked}
+      aria-disabled={locked || rechecking}
       aria-busy={rechecking}
       onClick={rechecking ? undefined : onCheckAgain}
     >

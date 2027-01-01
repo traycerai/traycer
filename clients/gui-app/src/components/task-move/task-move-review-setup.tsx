@@ -58,7 +58,11 @@ function SetupItem({
   );
 }
 
-function bindingStatus(row: PreMoveBindingRow, connect: () => void): ReactNode {
+function bindingStatus(
+  row: PreMoveBindingRow,
+  connect: () => void,
+  locked: boolean,
+): ReactNode {
   if (row.outcome === "keeps_running")
     return (
       <span className="flex items-center gap-1 text-success-foreground">
@@ -68,9 +72,17 @@ function bindingStatus(row: PreMoveBindingRow, connect: () => void): ReactNode {
     );
   if (row.showOpenConnectors)
     return (
-      <Button type="button" size="sm" variant="outline" onClick={connect}>
-        Connect now
-      </Button>
+      <span className="text-foreground">
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={locked}
+          onClick={connect}
+        >
+          Connect now
+        </Button>
+      </span>
     );
   if (row.outcome === "may_pause") return "May pause";
   return "Will pause. Set up again in Bot Settings.";
@@ -162,7 +174,7 @@ export function ReviewSetup(
             icon={slack.has(row) ? <Plug aria-hidden /> : <Zap aria-hidden />}
             bots={[row.bot]}
           >
-            {bindingStatus(row, props.onOpenConnectors)}
+            {bindingStatus(row, props.onOpenConnectors, props.locked)}
           </SetupItem>
         ))}
         {setup.secrets.map((row) => (
@@ -191,6 +203,7 @@ export function ReviewSetup(
       </ul>
       {unchecked ? (
         <CheckAgain
+          locked={props.locked}
           rechecking={props.rechecking}
           onCheckAgain={props.onCheckAgain}
         />

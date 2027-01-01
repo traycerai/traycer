@@ -8,6 +8,7 @@ import {
   inMovePreview,
   type MoveFacts,
   type MoveTree,
+  type OfflineAnswer,
 } from "@/lib/task-move/task-move-facts";
 import { listWords, savedOn } from "@/lib/task-move/task-move-overview";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
@@ -22,7 +23,7 @@ import { ReviewSetup } from "./task-move-review-setup";
 
 export interface ReviewActions {
   readonly onPickTarget: (hostId: string) => void;
-  readonly onOfflineAnswer: (chatId: string, answer: "sync" | "leave") => void;
+  readonly onOfflineAnswer: (chatId: string, answer: OfflineAnswer) => void;
   readonly onTogglePrivate: (chatId: string) => void;
   readonly onCheckAgain: () => void;
   readonly onSetupOpenChange: (open: boolean) => void;
@@ -37,6 +38,7 @@ interface ReviewProps {
   readonly actions: ReviewActions;
   readonly setupOpen: boolean;
   readonly rechecking: boolean;
+  readonly locked: boolean;
 }
 
 function botKey(tree: MoveTree): string {
@@ -70,17 +72,18 @@ function botNames(trees: readonly MoveTree[]): string {
     : listWords(trees.map((t) => t.root.title));
 }
 
-function blockedCopy(
-  tree: MoveTree,
-  clashes: ReadonlySet<string>,
-): string | null {
-  if (tree.members.some((c) => clashes.has(c.chatId)))
+function blockedCopy(tree: MoveTree, facts: MoveFacts): string | null {
+  if (tree.members.some((c) => facts.clashingIds.has(c.chatId)))
     return "Another bot has the same ID.";
   const issue = tree.offline ? tree.offline.disabledBy : tree.problems.at(0);
   if (!issue) return null;
   switch (issue.reason) {
-    case "no-synced-copy":
-      return "No saved copy. Turn on its computer and check again.";
+    case "no-synced-copy": {
+      const computer = facts.work.find(
+        (c) => c.hostId === issue.chat.hostId,
+      )?.label;
+      return `No saved copy. Turn on ${computer ?? "its computer"} and check again.`;
+    }
     case "too-large":
       return `${issue.chat.title} has too much history to move.`;
     case "kind-unsettled":
@@ -100,6 +103,7 @@ function blockedCopy(
 function OfflineChoice(props: {
   readonly tree: MoveTree;
   readonly facts: MoveFacts;
+  readonly locked: boolean;
   readonly onAnswer: ReviewActions["onOfflineAnswer"];
 }): ReactNode {
   const { tree, facts } = props;
@@ -108,7 +112,7 @@ function OfflineChoice(props: {
   if (!offline) return null;
   const computer =
     facts.work.find((c) => c.hostId === offline.hostId)?.label ?? "a computer";
-  const reason = blockedCopy(tree, facts.clashingIds);
+  const reason = blockedCopy(tree, facts);
   const who = owner === "viewer" ? "me" : (ownerName ?? "its owner");
   return (
     <div
@@ -119,26 +123,34 @@ function OfflineChoice(props: {
         {root.title} · {computer} is off
       </p>
       <RadioGroup
+        disabled={props.locked}
         aria-labelledby={id}
         value={
           reason && offline.answer === "sync" ? "" : (offline.answer ?? "")
         }
         onValueChange={(value) => {
           if (value === "sync" || value === "leave")
-            props.onAnswer(root.chatId, value);
+            props.onAnswer(
+              root.chatId,
+              value === "leave" ? value : { copyKey: tree.copyKey },
+            );
         }}
       >
         <LabelledControl
           label={`Move ${root.title} ${savedOn(offline.publishedAt)}`}
           sub={reason ?? "Newer messages are lost for good."}
           testId={undefined}
-          control={{ kind: "radio", value: "sync", disabled: reason !== null }}
+          control={{
+            kind: "radio",
+            value: "sync",
+            disabled: props.locked || reason !== null,
+          }}
         />
         <LabelledControl
           label={`Leave with ${who}`}
           sub={`Stays private on ${computer}.`}
           testId={undefined}
-          control={{ kind: "radio", value: "leave", disabled: false }}
+          control={{ kind: "radio", value: "leave", disabled: props.locked }}
         />
       </RadioGroup>
     </div>
@@ -188,6 +200,7 @@ function Goes(
           key={botKey(tree)}
           tree={tree}
           facts={facts}
+          locked={props.locked}
           onAnswer={actions.onOfflineAnswer}
         />
       ))}
@@ -237,11 +250,15 @@ function Goes(
             .filter((name): name is string => !!name),
         );
         return (
-          <p key={botKey(tree)}>
-            {tree.root.title} already belongs to{" "}
-            {facts.direction === "team-to-person" ? "you" : facts.teamName} and
-            stays {labels.size ? `on ${listWords([...labels])}` : "where it is"}
-            .
+          <p
+            key={botKey(tree)}
+            className="text-[0.8125rem] leading-4.5 text-muted-foreground"
+          >
+            {facts.direction === "team-to-person"
+              ? "Your"
+              : `${facts.teamName}’s`}{" "}
+            own {tree.root.title} stays{" "}
+            {labels.size ? `on ${listWords([...labels])}` : "where it is"}.
           </p>
         );
       })}
@@ -380,7 +397,7 @@ function Stays(
             const lost = facts.access.losses?.some(
               (l) => l.kind === "person" && l.userId === tree.root.ownerUserId,
             );
-            const reason = blockedCopy(tree, facts.clashingIds);
+            const reason = blockedCopy(tree, facts);
             return (
               <li
                 key={botKey(tree)}
@@ -403,6 +420,7 @@ function Stays(
         <WorkList
           key={work.hostId}
           work={work}
+          locked={props.locked}
           rechecking={props.rechecking}
           onCheckAgain={props.actions.onCheckAgain}
         />
@@ -460,13 +478,14 @@ function PrivateBots(
             checked && tree.offline?.answer !== "leave"
               ? `Goes to ${facts.teamName}`
               : "Stays with you, private";
-          const reason = blockedCopy(tree, facts.clashingIds);
+          const reason = blockedCopy(tree, facts);
           return (
             <label
               key={botKey(tree)}
               className="flex cursor-pointer flex-wrap items-center gap-2.5 px-3.5 py-2.5"
             >
               <Checkbox
+                disabled={props.locked}
                 checked={checked}
                 onCheckedChange={() =>
                   actions.onTogglePrivate(tree.root.chatId)
@@ -474,6 +493,8 @@ function PrivateBots(
               />
               <BotName tree={tree} taskId={props.taskId} />
               <span className="text-ui-xs text-muted-foreground">
+                {tree.members.length > 1 &&
+                  `${plural(tree.members.length - 1, "worker chat", "worker chats")} · `}
                 {reason ??
                   (checked && tree.offline?.answer === null
                     ? "Choose in Goes"
@@ -502,7 +523,7 @@ export function ReviewRows(
       t.root.isPrivate &&
       t.owner === "viewer" &&
       t.fate.kind !== "already-at-target" &&
-      (selected(t) || !blockedCopy(t, facts.clashingIds)),
+      (selected(t) || !blockedCopy(t, facts)),
   );
   const open =
     facts.trees.some((tree) => tree.offline !== null) ||
@@ -526,6 +547,7 @@ export function ReviewRows(
           onOpenConnectors={() =>
             actions.onOpenConnectors(props.confirmedCopies)
           }
+          locked={props.locked}
           rechecking={props.rechecking}
           onCheckAgain={actions.onCheckAgain}
         />

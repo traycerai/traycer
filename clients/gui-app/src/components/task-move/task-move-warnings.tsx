@@ -1,4 +1,4 @@
-import { Undo2 } from "lucide-react";
+import { TriangleAlert, Undo2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { plural } from "@/lib/task-move/task-move-dependencies";
 import {
@@ -28,57 +28,65 @@ function SavedWarning({
     ),
   );
   return (
-    <div className="mb-3 space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3.5 text-sm text-foreground [&_label>span:last-child]:text-warning-foreground @max-[31rem]:mb-1 @max-[31rem]:space-y-1 @max-[31rem]:p-2 @max-[31rem]:text-[0.8125rem] @max-[31rem]:leading-4 @max-[31rem]:[@media(max-height:38rem)]:text-ui-xs [@media(max-height:41rem)]:mb-1 [@media(max-height:38rem)]:space-y-0.5 [@media(max-height:38rem)]:px-2 [@media(max-height:38rem)]:py-1">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="min-w-0 flex-1 [&>span]:mt-0 [&>span]:text-inherit [&>span]:[line-height:inherit] [&>span]:text-foreground">
+    <div className="mb-2 space-y-2 rounded-lg border border-warning/30 bg-warning/10 p-3.5 text-sm text-foreground [&_label>span:last-child]:text-warning-foreground [@media(max-height:38rem)]:mb-0 [@media(max-height:38rem)]:space-y-0.5 [@media(max-height:38rem)]:px-2 [@media(max-height:38rem)]:py-1 @max-[31rem]:[@media(max-height:38rem)]:text-ui-xs">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0 flex-1">
           {[...hosts.values()].map((c) => (
-            <WarningLine key={c.hostId}>
-              {c.state === "outdated" ? (
-                <>
-                  <strong>
-                    Traycer on {c.label ?? "the computer"} is too old.
-                  </strong>{" "}
-                  Update it there
-                </>
-              ) : (
-                <>
-                  <strong>{c.label ?? "The computer"} is off.</strong> Turn it
-                  on
-                </>
-              )}{" "}
-              <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-                to move everything as it is now.
+            <div key={c.hostId} className="flex items-start gap-2.5">
+              <TriangleAlert
+                aria-hidden
+                className="mt-0.5 size-3.5 shrink-0 text-warning-foreground"
+              />
+              <span>
+                {c.state === "outdated" ? (
+                  <>
+                    <strong>
+                      Traycer on {c.label ?? "the computer"} is too old.
+                    </strong>{" "}
+                    Update it there
+                  </>
+                ) : (
+                  <>
+                    <strong>{c.label ?? "The computer"} is off.</strong> Turn it
+                    on
+                  </>
+                )}{" "}
+                <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
+                  to move everything as it is now.
+                </span>
+                <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
+                  for all messages.
+                </span>
               </span>
-              <span className="hidden @max-[31rem]:[@media(max-height:38rem)]:inline">
-                for all messages.
-              </span>
-            </WarningLine>
+            </div>
           ))}
         </div>
         <CheckAgain {...check} />
       </div>
-      {saved.copies.map((copy) => (
-        <LabelledControl
-          key={copy.key}
-          label={`Move ${copy.title} ${savedOn(copy.date)}`}
-          sub={
-            <>
-              Its newer messages are lost for good.
-              <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
-                {" "}
-                Files stay on {copy.files}.
-              </span>
-            </>
-          }
-          testId={undefined}
-          control={{
-            kind: "checkbox",
-            checked: saved.checked.has(copy.key),
-            disabled: false,
-            onToggle: () => saved.toggle(copy.key),
-          }}
-        />
-      ))}
+      <div className="space-y-2 pl-6 [@media(max-height:38rem)]:pl-0">
+        {saved.copies.map((copy) => (
+          <LabelledControl
+            key={copy.key}
+            label={`Move ${copy.title} ${savedOn(copy.date)}`}
+            sub={
+              <>
+                Its newer messages are lost for good.
+                <span className="@max-[31rem]:[@media(max-height:38rem)]:hidden">
+                  {" "}
+                  Files stay on {copy.files}.
+                </span>
+              </>
+            }
+            testId={undefined}
+            control={{
+              kind: "checkbox",
+              checked: saved.checked.has(copy.key),
+              disabled: check.locked,
+              onToggle: () => saved.toggle(copy.key),
+            }}
+          />
+        ))}
+      </div>
     </div>
   );
 }
@@ -115,7 +123,6 @@ export function MoveWarnings({
   readonly facts: MoveFacts;
   readonly saved: SavedCopies;
 }): ReactNode {
-  const loss = permanentLoss(facts);
   const refusal = reviewError ?? refusalOf(facts);
   const shells = new Set(
     facts.runningShells.map((c) => c.ownerUserId + "\n" + c.chatId),
@@ -133,7 +140,11 @@ export function MoveWarnings({
   const privateTrees =
     facts.direction === "team-to-person"
       ? []
-      : facts.trees.filter((t) => inMovePreview(t) && t.privateChildren > 0);
+      : facts.trees.filter(
+          (t) =>
+            (t.fate.kind === "current" || t.fate.kind === "saved") &&
+            t.privateChildren > 0,
+        );
 
   return (
     <>
@@ -168,16 +179,26 @@ export function MoveWarnings({
           </WarningLine>
         </div>
       ) : null}
-      <div className="mt-1 flex items-start gap-2 first:mt-0 @max-[31rem]:leading-4">
-        <Undo2 aria-hidden className="mt-0.25 size-3.75 shrink-0" />
-        <p>
-          <strong className="font-semibold text-foreground">
-            Earlier bot changes can’t be undone after the move.
-          </strong>{" "}
-          {loss ? `Moving it back won’t restore ${loss}. ` : null}The task is
-          read-only while it moves.
-        </p>
-      </div>
     </>
+  );
+}
+
+export function PermanentWarning({
+  facts,
+}: {
+  readonly facts: MoveFacts;
+}): ReactNode {
+  const loss = permanentLoss(facts);
+  return (
+    <div className="flex shrink-0 items-start gap-2 @max-[31rem]:leading-4">
+      <Undo2 aria-hidden className="mt-0.25 size-3.75 shrink-0" />
+      <p>
+        <strong className="font-semibold text-foreground">
+          Earlier bot changes can’t be undone after the move.
+        </strong>{" "}
+        {loss ? `Moving it back won’t restore ${loss}. ` : null}The task is
+        read-only while it moves.
+      </p>
+    </div>
   );
 }
