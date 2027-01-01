@@ -1,5 +1,4 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react";
-
 import { AttachmentPicture } from "@/components/chat/attachments/attachment-image-tile";
 import {
   useAnnotationPicture,
@@ -7,15 +6,25 @@ import {
 } from "@/components/chat/attachments/use-annotation-picture";
 import { CommentWarningLine } from "@/components/chat/attachments/comment-warning-line";
 import {
+  openAttachedCommentLabel,
+  useOpenAttachedComment,
+  useShownSignal,
+  type AttachedCommentTask,
+} from "@/components/chat/composer/use-open-attached-comment";
+import {
   ExpandedImageBody,
   ExpandedImageDialogContent,
 } from "@/components/chat/expanded-image-dialog";
+import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
+import { Button } from "@/components/ui/button";
+import { useIsMobileViewport } from "@/hooks/ui/use-mobile-viewport";
 import {
   attachedCommentPlaces,
   attachedCommentText,
 } from "@/lib/composer/attached-comments";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
 import { cn } from "@/lib/utils";
+import type { CanvasAnnotationRecord } from "@traycer/protocol/persistence/epic/messages";
 
 /** An attached image as the reader shows it. */
 export interface ReaderImage {
@@ -33,6 +42,11 @@ export interface ReaderComments extends Omit<
   "record"
 > {
   readonly records: ReadonlyArray<BrowserAnnotationRecord>;
+  /**
+   * The open task in which a comment on a canvas or page opens what it is on,
+   * or `null` where nothing opens.
+   */
+  readonly opensIn: AttachedCommentTask | null;
 }
 
 /** Which attachment the reader shows, kept while it animates closed. */
@@ -50,16 +64,34 @@ interface ReaderItem extends ReaderImage {
     readonly place: string;
     readonly placeKey: string;
     readonly warning: ReactNode;
+    /** The comment, if it is on a canvas or page that can open. */
+    readonly onArtifact: CanvasAnnotationRecord | null;
+    /** What its Open is called, unlike that of any other comment here. */
+    readonly openName: string;
   } | null;
 }
 
 /** Attached comments as reader items, those of one page together. */
-function commentItems(comments: ReaderComments): ReadonlyArray<ReaderItem> {
-  const { records, imageFetcher, sessionObjectUrl } = comments;
+function commentItems({
+  records,
+  imageFetcher,
+  sessionObjectUrl,
+}: ReaderComments): ReadonlyArray<ReaderItem> {
+  const taken = new Set<string>();
   return attachedCommentPlaces(records).flatMap((place) =>
     place.records.map((record) => {
       const { text, detail } = attachedCommentText(record);
       const words = text ?? "No comment";
+      const name = [words, detail].filter(Boolean).join(", ");
+      const onArtifact = "tabId" in record ? null : record;
+      let openName = name;
+      if (onArtifact !== null) {
+        const label = (): string =>
+          openAttachedCommentLabel(onArtifact, openName);
+        for (let count = 2; taken.has(label()); count += 1)
+          openName = `${name}, ${String(count)}`;
+        taken.add(label());
+      }
       const source = { record, imageFetcher, sessionObjectUrl };
       return {
         key: record.annotationId,
@@ -72,9 +104,39 @@ function commentItems(comments: ReaderComments): ReadonlyArray<ReaderItem> {
           place: place.name,
           placeKey: place.key,
           warning: <CommentWarningLine records={[record]} />,
+          onArtifact,
+          openName,
         },
       };
     }),
+  );
+}
+
+function OpenCommentButton(props: {
+  readonly record: CanvasAnnotationRecord;
+  readonly name: string;
+  readonly task: AttachedCommentTask;
+}): ReactNode {
+  const { open, isWaiting } = useOpenAttachedComment(props.record, props.task);
+  return (
+    <Button
+      type="button"
+      variant="outline"
+      size="default-touch"
+      aria-label={openAttachedCommentLabel(props.record, props.name)}
+      aria-busy={isWaiting || undefined}
+      className={cn(isWaiting && "cursor-progress")}
+      onClick={open}
+    >
+      Open
+      {isWaiting ? (
+        <AgentSpinningDots
+          className={undefined}
+          testId={undefined}
+          variant={undefined}
+        />
+      ) : null}
+    </Button>
   );
 }
 
@@ -86,11 +148,34 @@ function commentItems(comments: ReaderComments): ReadonlyArray<ReaderItem> {
 export function AttachmentReader(props: {
   readonly images: ReadonlyArray<ReaderImage>;
   readonly comments: ReaderComments | null;
+  /** Not any more as it starts to close. */
+  readonly open: boolean;
   readonly shownKey: string | null;
   readonly onShow: (key: string) => void;
+  readonly onClose: () => void;
   readonly onCloseAutoFocus: (event: Event) => void;
 }): ReactNode {
   const { images, comments, shownKey } = props;
+  const phone = useIsMobileViewport();
+  // What a comment is on opens only once the reader is gone and the focus is
+  // back: what opens becomes the active pane, and a reader that closes in
+  // another pane returns no focus.
+  const nextRef = useRef<(() => void) | null>(null);
+  const shownSignal = useShownSignal(props.open ? shownKey : null);
+  const opensIn = comments?.opensIn ?? null;
+  const task: AttachedCommentTask | null = opensIn && {
+    epicId: opensIn.epicId,
+    covers: [
+      {
+        shown: shownSignal,
+        close: (next) => {
+          nextRef.current = next;
+          props.onClose();
+        },
+      },
+      ...opensIn.covers,
+    ],
+  };
   const items: ReadonlyArray<ReaderItem> = [
     ...images.map((image) => ({ ...image, comment: null })),
     ...(comments === null ? [] : commentItems(comments)),
@@ -103,10 +188,25 @@ export function AttachmentReader(props: {
     <ExpandedImageDialogContent
       title={shown.title}
       navigation={{ index, count: items.length, onNavigate }}
-      onCloseAutoFocus={props.onCloseAutoFocus}
+      onCloseAutoFocus={(event) => {
+        // On a phone what opens covers the message box, whose keyboard would
+        // come up for nothing.
+        if (phone && nextRef.current !== null) event.preventDefault();
+        else props.onCloseAutoFocus(event);
+      }}
+      onFocusReturnComplete={() => {
+        const next = nextRef.current;
+        nextRef.current = null;
+        next?.();
+      }}
       aside={
         items.length > images.length ? (
-          <ReaderAside items={items} index={index} onNavigate={onNavigate} />
+          <ReaderAside
+            items={items}
+            index={index}
+            onNavigate={onNavigate}
+            task={task}
+          />
         ) : null
       }
     >
@@ -120,8 +220,9 @@ function ReaderAside(props: {
   readonly items: ReadonlyArray<ReaderItem>;
   readonly index: number;
   readonly onNavigate: (index: number) => void;
+  readonly task: AttachedCommentTask | null;
 }): ReactNode {
-  const { items, index, onNavigate } = props;
+  const { items, index, onNavigate, task } = props;
   const activeRef = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     activeRef.current?.scrollIntoView({ block: "nearest" });
@@ -138,16 +239,25 @@ function ReaderAside(props: {
         <div
           // Each comment is read from its start.
           key={items[index].key}
-          className="max-h-[25vh] overflow-y-auto md:hidden"
+          className="flex items-start gap-3 md:hidden"
         >
-          <p className="text-ui font-medium wrap-anywhere">{shown.words}</p>
-          {shown.detail === null ? null : (
-            <p className="text-ui-sm text-muted-foreground wrap-anywhere">
-              {shown.detail}
-            </p>
+          <div className="max-h-[25vh] min-w-0 flex-1 overflow-y-auto">
+            <p className="text-ui font-medium wrap-anywhere">{shown.words}</p>
+            {shown.detail === null ? null : (
+              <p className="text-ui-sm text-muted-foreground wrap-anywhere">
+                {shown.detail}
+              </p>
+            )}
+            <p className="text-ui-xs text-muted-foreground">{shown.place}</p>
+            {shown.warning}
+          </div>
+          {task === null || shown.onArtifact === null ? null : (
+            <OpenCommentButton
+              record={shown.onArtifact}
+              name={shown.openName}
+              task={task}
+            />
           )}
-          <p className="text-ui-xs text-muted-foreground">{shown.place}</p>
-          {shown.warning}
         </div>
       )}
       <nav
@@ -181,38 +291,56 @@ function ReaderAside(props: {
             order > 0 ? null : (
               <h3 className={HEADING}>{comment.place}</h3>
             )}
-            <button
-              ref={position === index ? activeRef : undefined}
-              type="button"
-              aria-current={position === index}
-              onClick={() => onNavigate(position)}
-              className="flex cursor-pointer items-start gap-2.5 rounded-lg p-2 text-start outline-none hover:bg-foreground/5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset aria-[current=true]:bg-foreground/8"
+            <div
+              className={cn(
+                "flex flex-wrap items-center justify-end rounded-lg",
+                position === index
+                  ? "bg-foreground/8"
+                  : "hover:bg-foreground/5",
+              )}
             >
-              <span className="flex h-10 w-12 shrink-0 overflow-hidden rounded-lg border border-border">
-                {thumbnail}
-              </span>
-              <span className="flex min-w-0 flex-col">
-                <span
-                  className={cn(
-                    "text-ui-sm wrap-anywhere",
-                    position === index ? "font-medium" : "line-clamp-2",
-                  )}
-                >
-                  {comment.words}
+              <button
+                ref={position === index ? activeRef : undefined}
+                type="button"
+                aria-current={position === index}
+                onClick={() => onNavigate(position)}
+                className="flex min-w-[min(100%,11rem)] flex-1 cursor-pointer items-start gap-2.5 rounded-lg p-2 text-start outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+              >
+                <span className="flex h-10 w-12 shrink-0 overflow-hidden rounded-lg border border-border">
+                  {thumbnail}
                 </span>
-                {comment.detail === null ? null : (
+                <span className="flex min-w-0 flex-col">
                   <span
                     className={cn(
-                      "text-ui-xs text-muted-foreground",
-                      position === index ? "wrap-anywhere" : "truncate",
+                      "text-ui-sm wrap-anywhere",
+                      position === index ? "font-medium" : "line-clamp-2",
                     )}
                   >
-                    {comment.detail}
+                    {comment.words}
                   </span>
-                )}
-                {comment.warning}
-              </span>
-            </button>
+                  {comment.detail === null ? null : (
+                    <span
+                      className={cn(
+                        "text-ui-xs text-muted-foreground",
+                        position === index ? "wrap-anywhere" : "truncate",
+                      )}
+                    >
+                      {comment.detail}
+                    </span>
+                  )}
+                  {comment.warning}
+                </span>
+              </button>
+              {task === null || comment.onArtifact === null ? null : (
+                <div className="p-2 ps-0">
+                  <OpenCommentButton
+                    record={comment.onArtifact}
+                    name={comment.openName}
+                    task={task}
+                  />
+                </div>
+              )}
+            </div>
           </div>
         ))}
       </nav>

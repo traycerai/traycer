@@ -22,10 +22,14 @@ import {
 } from "@/components/chat/attachments/pr-quote-card";
 import { CommentGroupCard } from "@/components/chat/attachments/comment-group-card";
 import { BrowserAnnotationCard } from "@/components/chat/composer/browser-annotation-card";
-import type { AttachedCommentTask } from "@/components/chat/composer/open-attached-comment-button";
+import {
+  useShownSignal,
+  type AttachedCommentTask,
+} from "@/components/chat/composer/use-open-attached-comment";
 import { Dialog } from "@/components/ui/dialog";
 import { type ScopedImageBytesFetcher } from "@/lib/attachments/image-blob-cache";
 import type { BrowserAnnotationRecord } from "@/lib/browser-view/annotation/browser-annotation-record";
+import { endLookUpsOf } from "@/lib/comments/comment-editor-registry";
 import { attachedCommentPlaces } from "@/lib/composer/attached-comments";
 import {
   attachedPrQuoteGroups,
@@ -157,6 +161,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
     shownKey: null,
   });
   const [listOpen, setListOpen] = useState(false);
+  const listShown = useShownSignal(listOpen ? "list" : null);
   const { removal, undoable, setRemoval } = useRemoval(content, records);
   const shelfRef = useRef<HTMLDivElement>(null);
   const tiles = useImageTilesInRow(atoms.length);
@@ -189,7 +194,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
     const restoreRecords =
       comments === null || taken.length === 0
         ? () => undefined
-        : comments.remove(removedRecordIds);
+        : takeOff(comments, removedRecordIds);
     setRemoval({
       content,
       recordIds: records.map((record) => record.annotationId),
@@ -285,6 +290,7 @@ export function AttachmentStrip(props: AttachmentStripProps) {
             places={[
               ...listedPlaces(comments, {
                 locked,
+                listShown,
                 onRemove: (record) => removeFromList({ taken: [record] }),
                 onOpenPicture: openViewer,
               }),
@@ -337,8 +343,10 @@ export function AttachmentStrip(props: AttachmentStripProps) {
           };
         })}
         comments={comments}
+        open={viewer.open}
         shownKey={viewer.shownKey}
         onShow={openViewer}
+        onClose={() => setViewer((current) => ({ ...current, open: false }))}
         // Closing the viewer hands the caret back to the draft, or the open
         // list its Escape.
         onCloseAutoFocus={(event) => {
@@ -358,11 +366,21 @@ function listedPlaces(
   comments: ComposerComments | null,
   press: {
     readonly locked: boolean;
+    readonly listShown: () => AbortSignal;
     readonly onRemove: (record: BrowserAnnotationRecord) => void;
     readonly onOpenPicture: (annotationId: string) => void;
   },
 ): ComponentProps<typeof AttachmentList>["places"] {
   if (comments === null) return [];
+  const { epicId, covers } = comments.opensIn;
+  const opensIn: AttachedCommentTask = {
+    epicId,
+    covers: [
+      // It stands beside what opens, so it stays.
+      { shown: press.listShown, close: (next) => next() },
+      ...covers,
+    ],
+  };
   return attachedCommentPlaces(comments.records).map((place) => ({
     key: place.key,
     name: place.name,
@@ -375,7 +393,8 @@ function listedPlaces(
         locked={press.locked}
         imageFetcher={comments.imageFetcher}
         sessionObjectUrl={comments.sessionObjectUrl}
-        opensIn={comments.opensIn}
+        opensIn={opensIn}
+        pictureApart={false}
         onOpenPicture={() => press.onOpenPicture(record.annotationId)}
       />
     )),
@@ -428,8 +447,7 @@ function ShelfComments(props: {
   readonly onOpenList: () => void;
   readonly onOpenPicture: (annotationId: string) => void;
 }): ReactNode {
-  const { records, remove, imageFetcher, sessionObjectUrl, opensIn } =
-    props.comments;
+  const { records, imageFetcher, sessionObjectUrl, opensIn } = props.comments;
   const [first] = records;
   if (records.length === 0) return null;
   return (
@@ -438,11 +456,14 @@ function ShelfComments(props: {
         <BrowserAnnotationCard
           layout="card"
           record={first}
-          onRemove={(annotationId) => remove(new Set([annotationId]))}
+          onRemove={(annotationId) =>
+            takeOff(props.comments, new Set([annotationId]))
+          }
           locked={props.locked}
           imageFetcher={imageFetcher}
           sessionObjectUrl={sessionObjectUrl}
           opensIn={opensIn}
+          pictureApart={false}
           onOpenPicture={() => props.onOpenPicture(first.annotationId)}
         />
       ) : (
@@ -456,6 +477,15 @@ function ShelfComments(props: {
       )}
     </div>
   );
+}
+
+/** A press on a comment that still waits goes with the comment. */
+function takeOff(
+  comments: ComposerComments,
+  annotationIds: ReadonlySet<string>,
+): () => void {
+  endLookUpsOf(annotationIds);
+  return comments.remove(annotationIds);
 }
 
 function focusDraft(shelf: RefObject<HTMLElement | null>): void {
