@@ -20,8 +20,6 @@
  *
  * ## The key is the OPEN TAB, not a mounted surface
  *
- * This module used to be driven by `EpicSurface` mounting and unmounting, and
- * that key silently exempted the population it most needed to reach.
  * `TopLevelTabHost` keeps at most `retainedTopLevelSurfaces` (5) surfaces
  * mounted; a hidden tab past that is UNMOUNTED, its provider's `releaseMounted`
  * drops demand to zero, and its session goes WARM with `epic.subscribe` still
@@ -39,7 +37,7 @@
  *
  * ## Why the debounce is per EPIC, not per tab
  *
- * Decision C6: an epic shown in a second pane is foreground, and one visible
+ * An epic shown in a second pane is foreground, and one visible
  * pane anywhere is enough. Two sources answer that, and this module ORs them:
  * the visible-view registry in
  * `lib/browser-view/tiles/surface-host-opened-tab.ts` for this window's own
@@ -178,7 +176,7 @@ function notify(epicId: string): void {
 }
 
 /**
- * Decision C6's visible-if-any, over both windows and panes. Either arm alone
+ * Visibility spans all windows and panes. Either arm alone
  * is a partial answer: the local registry cannot see another renderer, and the
  * cross-window map deliberately excludes this window's own row.
  *

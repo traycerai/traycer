@@ -8,8 +8,7 @@ import type { WithCliUpdateContenderOptions } from "../host/update-contender";
 import type { CommandFn, CommandResult } from "../runner/runner";
 
 // `traycer host free-port --pid <pid> --port <port>` - a kill-only
-// sibling of `host free-port-and-restart` (Host Update Layer Redesign
-// Tech Plan, "Lifecycle lock coverage"): Doctor's port-conflict repair
+// sibling of `host free-port-and-restart`. Doctor's port-conflict repair
 // uses this when the supervisor is already going to be restarted through
 // a separate `host restart`/`host ensure` step, so a second unconditional
 // restart here would be redundant.
@@ -27,16 +26,9 @@ import type { CommandFn, CommandResult } from "../runner/runner";
 // apply/install/activation critical section, and nothing can install a new
 // host on the port between the SIGTERM and the check that it was released.
 //
-// SUCCESS MEANS THE PORT WAS FREED. A failed termination used to come back
-// as `exitCode: 0` with the reason tucked into a `killError` field, so
-// Doctor's port-conflict repair reported success over a conflict it had not
-// resolved (audit finding CLI-011). The command now verifies the outcome and
-// raises a structured non-zero error - `E_HOST_PORT_KILL_FAILED`,
-// `E_HOST_PORT_STILL_HELD`, or `E_HOST_PORT_RELEASE_UNVERIFIED` - for
-// anything short of a confirmed release. Desktop's packaged-macOS path
-// (`host-controller.ts#freePortAndRestart`) already maps a thrown CLI error
-// onto its `failed` outcome, so it now surfaces the real state without
-// change; the exit-0 shape was the only thing hiding it.
+// After a signal attempt, report an unconfirmed release as a repair failure
+// so Desktop can distinguish it from success. Use E_HOST_PORT_KILL_FAILED,
+// E_HOST_PORT_STILL_HELD or E_HOST_PORT_RELEASE_UNVERIFIED.
 export interface HostFreePortArgs {
   readonly pid: number;
   readonly port: number;
@@ -88,9 +80,7 @@ export function buildHostFreePortCommand(args: HostFreePortArgs): CommandFn {
         port: args.port,
         pid: args.pid,
         killed: result.killed,
-        // Retained at `null` on this path rather than dropped: the field is
-        // part of the payload Desktop has always read, and every non-null
-        // value is now a thrown error instead of a result.
+        // Keep the signal error in the payload even if the port was freed.
         killError: result.killError,
         release: result.release,
         releaseDetail: result.releaseDetail,
@@ -99,9 +89,6 @@ export function buildHostFreePortCommand(args: HostFreePortArgs): CommandFn {
       // Rendered from what actually happened to the signal, not from the fact
       // that we reached the success path. Two ways to get here: the SIGTERM was
       // delivered, or it failed and the port turned out to be free regardless.
-      // Saying "sent SIGTERM" in the second case describes an act this command
-      // did not perform - a small lie, but the same kind the rest of this
-      // change exists to remove.
       //
       // The failed-signal wording stays NEUTRAL rather than saying the process
       // exited. `killError` is set for any `process.kill` failure, and the two

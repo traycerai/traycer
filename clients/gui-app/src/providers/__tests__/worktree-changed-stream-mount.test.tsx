@@ -368,17 +368,9 @@ it("does not suppress a host's binding listing for an epic seeded on a different
 /**
  * `<WorktreeChangedStreamMount />` itself - the reopen lane.
  *
- * Everything above this point exercises `invalidateWorktreeChangedCaches` and
- * the query hooks it feeds; the mount that actually opens the
- * `worktree.changed` subscription and wires its connection status is stubbed
- * at the class boundary here, mirroring
- * `chat-records-stream-mount.test.tsx`'s own reopen-lane suite (the sibling
- * mount that shares this exact mechanism).
- *
- * A terminal close (e.g. the transport's bounded UNAUTHORIZED give-up) used
- * to leave this mount's subscription dead until reload - worktree
- * push-invalidation stopped firing with no error and no visible state. It now
- * opens a reopen lane on the host's shared reconnect engine instead.
+ * Stub at the stream class boundary to exercise the real mount and connection
+ * status. After UNAUTHORIZED retries run out, the host's shared reconnect
+ * engine must reopen the stream or push invalidation stops until reload.
  */
 interface OpenedWorktreeStream {
   readonly emitChanged: (scope: WorktreeChangedScope) => boolean;
@@ -457,9 +449,8 @@ vi.mock("@/lib/host/stream-runtime-context", () => ({
     worktreeMountStreamState.hasClient ? stubWorktreeWsStreamClient : null,
   useStreamMethodSupport: () => worktreeMountStreamState.support,
   useStreamMethodSchemaVersion: () => worktreeMountStreamState.schemaVersion,
-  // The mount now reads its host id off the SAME `StreamRuntimeBinding` as
-  // the client (`useStreamHostId`), not the separately-updating
-  // `useAddressableHostId` - so the stub lives on this mock, not a second one.
+  // Read host id and client from one StreamRuntimeBinding because the
+  // addressable host updates separately.
   useStreamHostId: () => worktreeMountStreamState.hostId,
 }));
 

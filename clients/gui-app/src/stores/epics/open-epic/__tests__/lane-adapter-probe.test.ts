@@ -62,7 +62,6 @@ interface SupportController {
   readonly support: EpicMethodSupportReader;
   readonly subscribeSupport: (listener: () => void) => () => void;
   set(method: string, value: StreamMethodSupport): void;
-  /** Fire every listener registered through `subscribeSupport`. */
   notify(): void;
 }
 
@@ -91,17 +90,9 @@ function markAllLaneMethodsSupported(support: SupportController): void {
   for (const method of EPIC_LANE_METHODS) support.set(method, "supported");
 }
 
-/**
- * The relay transport, as a value a test CANNOT shortcut.
- *
- * `RemoteStreamClient.getMethodSupport` answers `"unknown"` forever - the mux
- * resolves an incompatible method as a fatal on the subscribe attempt rather
- * than as a queryable pre-check - and its listeners never fire, because there
- * is nothing to report. This is deliberately a frozen literal with no `set`
- * and no `notify` in scope: an earlier version of this pin used the mutable
- * controller and resolved support BY HAND, which drove the manifest branch and
- * left the relay invariant the test is named for completely unpinned.
- */
+// Relay support stays unknown and listeners never fire. The mux reports
+// incompatibility at subscribe time. Keep this source immutable so tests
+// cannot bypass the probe by resolving support through the manifest.
 const FOREVER_UNKNOWN_SUPPORT: {
   readonly support: EpicMethodSupportReader;
   readonly subscribeSupport: (listener: () => void) => () => void;
@@ -114,13 +105,7 @@ interface CountingArtifactFactory {
   callbacks(artifactId: string): ArtifactStreamCallbacks;
   readonly factory: ArtifactStreamClientFactory;
   openCount(): number;
-  /**
-   * How many constructed body clients have had `close()` invoked, summed
-   * across every artifact this factory has ever built one for.
-   *
-   * Added for the lease-closure idempotency pin below - no pre-existing test
-   * in this file reads it, and `close()` itself stays a no-op otherwise.
-   */
+  /** Total close calls across all artifact clients. */
   closeCount(): number;
   nextClose(): Promise<void>;
   /**
@@ -137,11 +122,7 @@ interface CountingArtifactFactory {
   deliverMethodUnsupported(artifactId: string): void;
 }
 
-/**
- * The body-lane factory, capturing each constructed body's OWN callbacks -
- * keyed by artifact id - so a test can deliver frames to one tile among
- * several without disturbing the others.
- */
+// Capture callbacks by artifact so each tile can receive frames in isolation.
 function createCountingArtifactFactory(): CountingArtifactFactory {
   let opens = 0;
   let closes = 0;
@@ -313,13 +294,7 @@ interface CountingStateFactory {
   closeCount(): number;
   /** The records lane's lead frame, which joins the control lane's role to the task state. */
   deliverSnapshot(): void;
-  /**
-   * Resolve the records lane as method-incompatible, the way the mux does for
-   * a lane behind a flag or a rolling upgrade - a fatal close carrying
-   * `INCOMPATIBLE`. Mirrors `CountingStatusFactory.deliverMethodUnsupported`:
-   * this is the only capability evidence a REMOTE session ever produces for
-   * this lane.
-   */
+  /** A fatal INCOMPATIBLE close is the relay’s only signal of no support. */
   deliverMethodUnsupported(): void;
 }
 
@@ -369,7 +344,6 @@ function createCountingStateFactory(): CountingStateFactory {
   };
 }
 
-/** Counts how often the runtime tells the app that the task loads again. */
 function createReloadCountingDelivery(): {
   readonly delivery: EpicRuntimeDelivery;
   readonly reloadCount: () => number;
@@ -400,25 +374,15 @@ interface RuntimeRig {
 
 let nextEpicSequence = 0;
 
-/**
- * The two support sources a pin may run against.
- *
- * `"forever-unknown"` is the relay case and hands back NO controller, so a test
- * on it physically cannot resolve support by hand - which is the mistake the
- * first version of this suite made.
- */
+// The relay rig exposes no controller that could resolve support manually.
 type SupportMode = "forever-unknown" | "controllable";
-
-function buildSupportSource(mode: SupportMode): SupportController | null {
-  return mode === "controllable" ? createSupportController() : null;
-}
 
 function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
   nextEpicSequence += 1;
   const status = createCountingStatusFactory();
   const state = createCountingStateFactory();
   const artifacts = createCountingArtifactFactory();
-  const support = buildSupportSource(mode);
+  const support = mode === "controllable" ? createSupportController() : null;
   const laneSelection: EpicLaneSelectionSources = {
     support: support?.support ?? FOREVER_UNKNOWN_SUPPORT.support,
     subscribeSupport:
@@ -449,12 +413,7 @@ function buildRuntimeRig(mode: SupportMode, userId: string | null): RuntimeRig {
   return { runtime, reloadCount, status, state, support, artifacts };
 }
 
-/**
- * Narrow the rig's nullable controller for the `"controllable"` pins.
- *
- * A throw rather than a non-null assertion: the two are the same claim, but
- * this one states which rig the caller asked for when it is wrong.
- */
+// Throw on a mismatched rig so the failure identifies the missing controller.
 function requireSupport(rig: RuntimeRig): SupportController {
   if (rig.support === null) {
     throw new Error("this rig was built forever-unknown and has no controller");
@@ -483,24 +442,12 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     expect(rig.status.openCount()).toBe(1);
     expect(rig.state.openCount()).toBe(0);
 
-    // The host serves the subscription: its first control frame arrives.
-    //
-    // This is the ONLY thing that happens. Support is still `"unknown"` for
-    // every method and no listener ever fires - `FOREVER_UNKNOWN_SUPPORT` has
-    // no `set` and no `notify` to reach. So if the runtime installed the arm
-    // by re-reading the manifest, nothing here could ever make it do so, and
-    // the epic would never render. That is the relay stall this pin exists
-    // for, and resolving support by hand is precisely how a previous version
-    // of this test hid it.
+    // The control snapshot alone must install the lanes on the relay.
     rig.status.deliverSnapshot();
 
-    // The lanes are now fully attached: a state client was constructed...
     expect(rig.state.openCount()).toBe(1);
-    // ...and the status client count is STILL exactly 1 - the probe's stream
-    // was adopted, not replaced. A fix that opened a second status stream on
-    // resolution would still look like it "worked" and must fail here.
+    // Opening a second stream could mask failure to adopt the probe.
     expect(rig.status.openCount()).toBe(1);
-    // Nothing asked for a body, so no body lane opened.
     expect(rig.artifacts.openCount()).toBe(0);
   });
 
@@ -729,31 +676,19 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
     rig.status.deliverSnapshot();
     expect(rig.state.openCount()).toBe(1);
 
-    // Two independent runtime leases on the SAME artifact - a canvas tile and
-    // the mobile switcher's preview both wanting "art-1" open at once is the
-    // ordinary case `EpicArtifactBodyLanes.release`'s own doc names.
+    // Independent leases share a body client under the same epoch.
     const releaseA = rig.runtime.acquireArtifactBodyLease("art-1");
     const releaseB = rig.runtime.acquireArtifactBodyLease("art-1");
-    // One body client, not two: the second `ensureAttached` finds the lane
-    // already open under the observed epoch and only adds demand.
     expect(rig.artifacts.openCount()).toBe(1);
     expect(rig.artifacts.closeCount()).toBe(0);
 
-    // Lease A's own closure invoked TWICE - the `finally` backstop shape the
-    // fix's doc comment names (an early release followed by a defensive
-    // re-release on the same holder). The tier lease already guards itself
-    // internally, so this is entirely about the demand half.
+    // A defensive second release must preserve B's demand. The tier lease
+    // guards itself separately.
     releaseA();
     releaseA();
 
-    // Still open: lease B never released and still wants this body. Without
-    // the `released` flag the second `releaseA()` call is a second,
-    // unguarded `laneArm.bodies.release("art-1", ...)`, which drives demand
-    // 2 -> 1 -> 0 and closes a body lease B is still using - this is the
-    // assertion that catches it; it reads 1 here without the fix.
     expect(rig.artifacts.closeCount()).toBe(0);
 
-    // Lease B releases once. Demand is now genuinely at zero.
     releaseB();
 
     expect(rig.artifacts.closeCount()).toBe(1);
@@ -761,14 +696,8 @@ describe("lane adapter probe - forever-unknown support must still reach the lane
 });
 
 // ── Replacement coalescing (FIX B) and resume-too-old scope (FIX C) ────────
-//
-// A separate rig from `buildRuntimeRig` above: those factories only ever
-// deliver ONE hardcoded epoch-1 snapshot (`deliverSnapshot()`), which is
-// enough for the probe-wiring pins above but cannot drive a SECOND epoch
-// change, a chosen `basis`, or a migration state - all three of which these
-// two fixes need. `ControllableStatusFactory` / `ControllableStateFactory`
-// expose the raw captured callbacks instead, so a test can deliver whatever
-// sequence of frames the fix's contract names.
+// Drive successive epochs, snapshot bases and migration states through
+// callbacks. The probe rig can only deliver its fixed epoch-1 snapshot.
 
 function statusSnapshotFrameAt(
   authorityEpoch: string,
@@ -819,7 +748,6 @@ function stateSnapshotFrameAt(
 
 interface ControllableStatusFactory {
   readonly factory: EpicStatusStreamClientFactory;
-  /** The control lane's transport reaching `"open"`. */
   open(): void;
   deliverSnapshot(frame: EpicStatusSnapshotFrame): void;
 }
@@ -843,7 +771,6 @@ function createControllableStatusFactory(): ControllableStatusFactory {
 
 interface ControllableStateFactory {
   readonly factory: EpicStateStreamClientFactory;
-  /** The records lane's transport reaching `"open"`. */
   open(): void;
   deliverSnapshot(frame: EpicStateSnapshotFrame): void;
 }
@@ -873,13 +800,7 @@ interface CoalescingRig {
   readonly sentCommandCount: () => number;
 }
 
-/**
- * A lane-capable runtime with CONTROLLABLE status/state factories and a
- * recording write-command sender, for driving replacement coalescing
- * (FIX B) and the `resume-too-old` scope (FIX C) directly. Support is marked
- * fully supported before `start()`, so both lanes attach immediately -
- * unlike `buildRuntimeRig`, this rig is not about arm SELECTION.
- */
+// Establish support before start so both lanes attach immediately.
 function buildCoalescingRig(): CoalescingRig {
   nextEpicSequence += 1;
   const status = createControllableStatusFactory();
@@ -968,24 +889,13 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
     const before = rig.reloadCount();
 
-    // ONE authority transition, reported by BOTH lanes. The status lane's
-    // own epoch fold fires first and requests the replacement; its own
-    // emits (control-snapshot-complete, permission-changed, ...) are the
-    // "accompanying frame" that used to clear the OLD reason-keyed guard
-    // (`noteInboundFrameApplied`, which ran on every inbound frame applied).
-    // The state lane then reports the very same epoch change and must be
-    // coalesced against the transition TOKEN, not re-cleared by the status
-    // lane's own emit landing first.
+    // Status requests replacement first. Its own events must not clear the
+    // transition token before the state lane reports the same epoch.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-2", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 2),
     );
 
-    // Exactly one rebuild for the one true occurrence. Under the old guard
-    // this read `before + 2`: the status lane's own accompanying snapshot
-    // cleared its reason-keyed latch microseconds after requesting, so the
-    // state lane's report of the SAME epoch change fired a second,
-    // guard-erasing `resetAllPlanes`.
     expect(rig.reloadCount()).toBe(before + 1);
     await expectWritesStillSent(rig);
   });
@@ -997,22 +907,14 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
     rig.status.open();
     rig.state.open();
 
-    // epoch-1, with a migration RUNNING - the fact that makes the status
-    // lane call the upcoming epoch change "migration-completed" rather than
-    // a bare "authority-epoch-changed".
     rig.status.deliverSnapshot(
       statusSnapshotFrameAt("epoch-1", { state: "running", progress: null }),
     );
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
     const before = rig.reloadCount();
 
-    // The status lane names this transition "migration-completed" (a
-    // migration was in flight under the previous epoch); the state lane,
-    // which has no memory of the migration, always calls the same
-    // transition "authority-epoch-changed". Both build
-    // `authorityEpochTransition("epoch-2")`, and it is the TOKEN the
-    // runtime coalesces on - a reason-keyed guard could never recognise
-    // these two strings as one occurrence at all.
+    // Only status saw the running migration, so it reports migration-completed
+    // while state reports authority-epoch-changed. Both share the epoch token.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-2", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 2),
@@ -1033,17 +935,13 @@ describe("replacement coalescing across the state and status lanes (FIX B)", () 
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
     const before = rig.reloadCount();
 
-    // epoch-1 -> epoch-2, reported by both lanes and coalesced to one rebuild.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-2", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 2),
     );
     expect(rig.reloadCount()).toBe(before + 1);
 
-    // epoch-2 -> epoch-3: a SECOND, genuinely different transition. Without
-    // this control a guard that simply never released (a latch, rather than
-    // a coalescer) would also read as "exactly one rebuild" on the tests
-    // above - it would just never rebuild again for the rest of the session.
+    // A permanent latch would also pass the single-transition cases.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-3", null));
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-3", "authorityEpochChanged", 3),
@@ -1071,18 +969,13 @@ describe("resume-too-old replacement scope (FIX C)", () => {
     runtimes.push(rig.runtime);
     rig.runtime.start();
 
-    // Transport BEFORE the snapshots - opening after would wipe the
-    // freshness the status snapshot is about to establish (see
-    // `lane-arm-open-cycle.test.ts`'s `openLaneRig` for the same rule).
+    // Opening after the snapshots would clear their freshness.
     rig.status.open();
     rig.state.open();
-    // The status lane's snapshot is what adopts the role and opens the
-    // write gate on the lane arm; the state lane's own snapshot never
-    // touches control facts at all (FIX D's own point).
+    // Only status establishes the role and opens the write gate.
     rig.status.deliverSnapshot(statusSnapshotFrameAt("epoch-1", null));
     rig.state.deliverSnapshot(stateSnapshotFrameAt("epoch-1", "cold", 1));
 
-    // The write gate is open: a command enqueued now is delivered.
     expect(
       rig.runtime.enqueueWriteCommand({
         kind: "update-epic-title",
@@ -1093,13 +986,8 @@ describe("resume-too-old replacement scope (FIX C)", () => {
     await flushMicrotasks();
     expect(rig.sentCommandCount()).toBe(1);
 
-    // A resume-too-old reply on the STATE lane, under the SAME authority
-    // epoch: the offered cursor could no longer be served, which
-    // `resetStateRecordsOnly` treats as a records-plane-only fact and never
-    // reaches `control.beginAuthorityReplacementCycle()`. Driven through the
-    // state lane
-    // ALONE (never touching the status lane again) so nothing here can be
-    // explained by the status lane's own accompanying snapshot.
+    // Drive state alone. An expired cursor in the same epoch resets records
+    // without needing a new status snapshot to permit writes.
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-1", "resumeTooOld", 2),
     );
@@ -1112,13 +1000,9 @@ describe("resume-too-old replacement scope (FIX C)", () => {
       }),
     ).not.toBeNull();
     await flushMicrotasks();
-    // Still delivered: the control snapshot/role this cycle already adopted
-    // were never touched.
     expect(rig.sentCommandCount()).toBe(2);
 
-    // Contrast, driven the SAME way (through the state lane alone): a
-    // genuine authority-epoch-changed replacement DOES. This is the
-    // point of pairing the two cases in one test.
+    // The same lane can also report a genuine authority change.
     rig.state.deliverSnapshot(
       stateSnapshotFrameAt("epoch-2", "authorityEpochChanged", 3),
     );
@@ -1129,10 +1013,8 @@ describe("resume-too-old replacement scope (FIX C)", () => {
       updatedAt: 3000,
     });
     await flushMicrotasks();
-    // The write gate is shut: `beginAuthorityReplacementCycle` reset this
-    // cycle's snapshot freshness (the transport legs stay as the still-open
-    // sessions reported them), and nothing has re-established it for the
-    // new epoch, so this command never reaches the host.
+    // Open sockets alone cannot restore writes. The new epoch needs a fresh
+    // control snapshot.
     expect(rig.sentCommandCount()).toBe(2);
   });
 });

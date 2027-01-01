@@ -74,12 +74,8 @@ export type AgentActivityPlaneSelector = z.infer<
 
 // ─── Live `agent.activity.subscribe@1.2` open request ───────────────────────
 //
-// `@1.2` lets a subscriber that holds NO cloud verdict ask for the local
-// plane. Without it the renderer's only options are "open the stream and let
-// the host acquire a cloud room on a bearer the cloud stopped vouching for" or
-// "open nothing", and it correctly chose nothing - which costs an unverified
-// session all agent activity, including the activity of agents running on the
-// very machine it is talking to.
+// With @1.2, an unverified session can request local-only activity
+// from its own host without opening a cloud room.
 //
 // `servedBy` on the `state` frame is NOT a substitute: it is the host's report
 // of a choice already made, and it arrives after the stream is open. The

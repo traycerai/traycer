@@ -13,12 +13,7 @@ import type {
 } from "@/lib/commands/types";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
 
-/**
- * Cap on rows handed to the renderer for a large two-step list (Files / Diff).
- * The full tree (up to 25k entries) is path-filtered by the live palette query
- * first (see `matchesPathQuery`); only the top slice is rendered so the
- * sub-page never janks.
- */
+/** Limit Diff rendering work after matching the full list of changed paths. */
 export const OPENER_RESULT_CAP = 100;
 
 /**

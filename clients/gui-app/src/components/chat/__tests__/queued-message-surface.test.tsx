@@ -152,16 +152,8 @@ vi.mock("@dnd-kit/sortable", () => ({
     return {
       setNodeRef: () => null,
       setActivatorNodeRef: () => null,
-      // These are the attributes the REAL `useSortable` returns, and they must be
-      // here or the AX7 pin below is vacuous. That is not hypothetical: this mock
-      // returned `attributes: {}`, and under an ablation that re-threaded
-      // `{...attributes}` onto the handle the pin stayed GREEN - spreading an
-      // empty object changes no markup, so the cell asserting those attributes
-      // are ABSENT could not fail whatever production did.
-      //
-      // An under-provisioned mock reads as a missing feature. The pin's subject
-      // is "the handle does not carry dnd-kit's keyboard advertisement", so the
-      // fixture has to be able to supply that advertisement.
+      // Supply dnd-kit's keyboard attributes so an accidental spread onto
+      // the handle changes the markup and fails the accessibility checks.
       attributes: {
         role: "button",
         tabIndex: 0,
@@ -252,26 +244,10 @@ describe("<QueuedMessagePanel />", () => {
       onReorder: vi.fn(),
     });
 
-    // Two rows, so reordering is possible and both handles are ENABLED - the
-    // case the old `attributes` spread applied to. The disabled single-row
-    // handle was already a hidden span; this is about the other branch.
+    // Two rows exercise enabled reorder handles.
     const handles = screen.getAllByTestId("queued-message-drag-handle");
     expect(handles).toHaveLength(2);
     for (const handle of handles) {
-      // Falsification, and it now takes TWO steps, which is the point:
-      // `useQueuedMessageRowSortable` no longer returns `attributes` at all, so
-      // re-adding the defect means restoring that field to
-      // `UseQueuedMessageRowSortableReturn` first, and only then threading it
-      // to this handle and spreading it. dnd-kit supplies `role="button"`,
-      // `tabIndex={0}`, `aria-roledescription="sortable"` and an
-      // `aria-describedby` naming the space-bar gesture - four of the six
-      // assertions in this loop redden, `aria-hidden` and `tagName` staying
-      // green.
-      //
-      // Measured, and the first attempt measured ZERO: the mock above returned
-      // `attributes: {}`, so the spread added no markup and this cell could not
-      // fail. It reddens now because that fixture was fixed - see the comment
-      // on the `useSortable` mock.
       expect(handle.getAttribute("aria-hidden")).toBe("true");
       expect(handle.getAttribute("aria-roledescription")).toBeNull();
       expect(handle.getAttribute("aria-describedby")).toBeNull();
@@ -453,11 +429,8 @@ describe("<QueuedMessagePanel />", () => {
 
     const firstRow = screen.getAllByTestId("queued-message-row")[0];
     const rowButtons = within(firstRow).getAllByRole("button");
-    // The drag handle is deliberately NOT in this list. It used to lead it as
-    // "Drag to reorder queued message"; AX7 took it out of the accessibility
-    // tree and the tab order, because dnd-kit's `attributes` advertised a
-    // space-bar gesture `PointerSensor` alone never implemented. The row's
-    // three real controls are what a keyboard reaches.
+    // Keep the drag handle out of the accessibility tree and tab order.
+    // The sole sensor here, `PointerSensor`, ignores the advertised Space key.
     expect(
       rowButtons.map((button) => button.getAttribute("aria-label")),
     ).toEqual([
@@ -629,11 +602,9 @@ describe("<QueuedMessagePanel />", () => {
     });
 
     const row = screen.getByTestId("queued-message-row");
-    // The full edit/steer toolbar stays hidden while steer-locked...
     expect(
       within(row).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
-    // ...but a single revert affordance is now offered.
     const abort = within(row).getByRole("button", { name: "Cancel steer" });
     fireEvent.click(abort);
     expect(onAbortSteerSpy).toHaveBeenCalledTimes(1);
@@ -987,7 +958,6 @@ describe("<QueuedMessagePanel />", () => {
     });
 
     const parkedRow = screen.getByTestId("queued-message-row");
-    // Still a received row: no edit and no steer, only the cancel.
     expect(
       within(parkedRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1059,13 +1029,11 @@ describe("<QueuedMessagePanel />", () => {
     expect(screen.getAllByTestId("queued-message-row")).toHaveLength(2);
     const managedRow = screen.getAllByTestId("queued-message-row")[1];
 
-    // The chip names the command it will deliver output for.
     expect(within(managedRow).getByText("bun test --watch")).not.toBeNull();
     expect(
       within(managedRow).getByTestId("queued-managed-command-badge"),
     ).not.toBeNull();
 
-    // Never editable, never hand-steerable (decision 6).
     expect(
       within(managedRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1075,7 +1043,6 @@ describe("<QueuedMessagePanel />", () => {
       }),
     ).toBeNull();
 
-    // ...but the user can cancel it.
     const cancel = within(managedRow).getByRole("button", {
       name: "Cancel queued command output",
     });
@@ -1250,7 +1217,6 @@ describe("<QueuedMessagePanel />", () => {
       within(forwardRow).getByTestId("queued-port-forward-badge"),
     ).not.toBeNull();
 
-    // Never editable, never hand-steerable - same as a managed-command row.
     expect(
       within(forwardRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1260,7 +1226,6 @@ describe("<QueuedMessagePanel />", () => {
       }),
     ).toBeNull();
 
-    // Its own cancel aria-label, distinct from the managed-command one.
     const cancel = within(forwardRow).getByRole("button", {
       name: "Dismiss port forward notice",
     });
@@ -1359,7 +1324,6 @@ describe("<QueuedMessagePanel />", () => {
     const badge = within(checkinRow).getByTestId("queued-task-checkin-badge");
     expect(badge.textContent).toBe("Check-in");
 
-    // Never editable, never hand-steerable.
     expect(
       within(checkinRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1369,7 +1333,6 @@ describe("<QueuedMessagePanel />", () => {
       }),
     ).toBeNull();
 
-    // Its own dismiss aria-label, distinct from the shell and forward ones.
     const dismiss = within(checkinRow).getByRole("button", {
       name: "Dismiss task check-in",
     });
@@ -1514,7 +1477,6 @@ describe("<QueuedMessagePanel />", () => {
     const badge = within(overdueRow).getByTestId("queued-task-overdue-badge");
     expect(badge.textContent).toBe("Overdue");
 
-    // Never editable, never hand-steerable.
     expect(
       within(overdueRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1683,7 +1645,6 @@ describe("<QueuedMessagePanel />", () => {
     ).toBeNull();
     expect(within(noticeRow).queryByText("Memory")).toBeNull();
 
-    // Never editable, never hand-steerable.
     expect(
       within(noticeRow).queryByRole("button", { name: "Edit queued message" }),
     ).toBeNull();
@@ -1931,7 +1892,6 @@ describe("<QueuedMessagePanel />", () => {
 
       const row = screen.getByTestId("queued-message-row");
       expect(within(row).getByText("Agent response")).not.toBeNull();
-      // A folded agent row is one line, its reason included (#2441).
       expect(within(row).queryByText(reason)).toBeNull();
       fireEvent.click(within(row).getByTestId("queued-message-agent-fold"));
       expect(within(row).getByText(reason)).not.toBeNull();
@@ -2012,7 +1972,6 @@ describe("<QueuedMessagePanel /> paused pill by pausedReason", () => {
 
   it("exports the ruled tooltip sentences and no routing-liveness variants", () => {
     expect(QUEUE_PAUSED_AFTER_ERROR_TOOLTIP).toBe(ERROR_LITERAL);
-    // A namespace read: a type error until production adds the export.
     expect(copy.QUEUE_PAUSED_BY_ROUTING_TOOLTIP).toBe(ROUTING_LITERAL);
     expect("QUEUE_PAUSED_FOR_ROUTING_TOOLTIP" in copy).toBe(false);
     expect("QUEUE_PAUSED_AFTER_ROUTING_TOOLTIP" in copy).toBe(false);

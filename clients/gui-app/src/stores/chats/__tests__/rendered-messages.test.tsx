@@ -511,12 +511,10 @@ function renderRenderedMessages(patch: Partial<RenderedMessagesInput>) {
 
   return {
     result: hook.result,
-    /** Merge onto the current input and re-render. */
     patch(next: Partial<RenderedMessagesInput>): void {
       current = { ...current, ...next };
       hook.rerender({ value: current });
     },
-    /** Replace the full input and re-render. */
     set(next: RenderedMessagesInput): void {
       current = next;
       hook.rerender({ value: current });
@@ -2392,10 +2390,6 @@ describe("useRenderedMessages", () => {
     // ordinary length signature is blind), same `timestamp`, same `status`,
     // same tone/title/message/details - which is the only shape that can
     // reach the stale-cache path: two upserts inside one millisecond.
-    //
-    // Falsification: drop `notice.noticeKind` from `textBlockContentVersion`
-    // and the second read returns the CACHED segment, so this reads
-    // "fallback_applied" while the block says "fallback_wait_resumed".
     const providerNoticeBlock = (noticeKind: ProviderNoticeKind) => ({
       type: "text" as const,
       blockId: "text-1",
@@ -6028,8 +6022,7 @@ describe("useRenderedMessages head/tail partition", () => {
     const row = orphanedSteerRow("turn-orphan-agent", AGENT_STEER_SENDER);
 
     expect(row).toBeDefined();
-    // The regression: with no sender on the block this rendered as a plain
-    // "YOU" bubble - an A2A message impersonating the user.
+    // Without sender attribution an agent steer would appear to come from you.
     expect(row?.agentSenderInfo).toEqual({
       agentId: "agent-7",
       senderTitle: "Reviewer",
@@ -8135,9 +8128,7 @@ describe("useRenderedMessages turn.stopped", () => {
       ],
     });
 
-    // Before the fix, a steer-only turn produced no assistant row at all, so
-    // neither "Stopped · …" nor "Stopped before responding" had anywhere to
-    // render.
+    // A steer-only turn needs an assistant row to show why it stopped.
     const assistantRows = result.current.filter(
       (row) => row.role === "assistant",
     );
@@ -8400,7 +8391,6 @@ describe("useRenderedMessages turn.stopped", () => {
     expect(first.blocks).toHaveLength(1);
     expect(second.blocks).toHaveLength(1);
     // ...and the rendered turn still carries both records' content, in order.
-    // `length > 0` alone passed even if merging dropped `second half`.
     expect(
       collectAssistantReplyText(
         result.current.flatMap((row) =>

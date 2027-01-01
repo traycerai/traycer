@@ -5,7 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import type { ReactNode, RefObject } from "react";
+import type { RefObject } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HostClient } from "@traycer-clients/shared/host-client/host-client";
 import { upgradeResponseToVersion } from "@traycer/protocol/framework/versioned-rpc";
@@ -221,9 +221,7 @@ describe("a 10.10 answer upgraded to 10.11", () => {
     const known = renderHook(
       () => useResolvedSeededProfileId("claude", "work-row", true, host.client),
       {
-        wrapper: (props: { readonly children: ReactNode }) => (
-          <host.Wrapper>{props.children}</host.Wrapper>
-        ),
+        wrapper: host.Wrapper,
       },
     );
     await waitFor(() => {
@@ -235,9 +233,7 @@ describe("a 10.10 answer upgraded to 10.11", () => {
       () =>
         useResolvedSeededProfileId("claude", "missing-id", true, host.client),
       {
-        wrapper: (props: { readonly children: ReactNode }) => (
-          <host.Wrapper>{props.children}</host.Wrapper>
-        ),
+        wrapper: host.Wrapper,
       },
     );
     await waitFor(() => {

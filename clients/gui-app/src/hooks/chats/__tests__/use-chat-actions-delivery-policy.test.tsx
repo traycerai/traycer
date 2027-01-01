@@ -9,11 +9,6 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
 import { useChatActions } from "@/hooks/chats/use-chat-actions";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 
-/**
- * Pins that `useChatActions.sendMessage` forwards `deliveryPolicy` to the
- * session store (the chat-tile submit path threads it through this hook).
- */
-
 const CONTENT: JsonContent = {
   type: "doc",
   content: [{ type: "paragraph", content: [{ type: "text", text: "hi" }] }],

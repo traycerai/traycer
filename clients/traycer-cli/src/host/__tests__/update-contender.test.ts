@@ -1,15 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HostUpdateAttemptRecord } from "@traycer-clients/shared/host-update";
 
-// `unwrapContenderOutcome`'s `nonterminal-attempt` message
-// (`describeNonterminalAttempt`, `host/update-contender.ts`): the
-// 2026-09-27 staging outage left an operator with a parked record and no
-// command that said how to get out - `host ensure` yielded to the same
-// record, and the refusal message named no recovery. This file drives
-// `withCliUpdateContenderContext` with `withUpdateContender` (shared) mocked
-// to resolve a `nonterminal-attempt` outcome directly, so it can pin the
-// wording for a PARKED record versus an ACTIVE one without touching the real
-// attempt lock or any host-home I/O.
+// Mock nonterminal attempts to check recovery guidance without taking the
+// host lock. Parked updates need a resume command. Active ones need time.
 
 const mocks = vi.hoisted(() => ({
   withUpdateContenderMock: vi.fn(),

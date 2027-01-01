@@ -239,7 +239,6 @@ const SECRET_PASTES: readonly (readonly [string, string | null])[] = [
     `claude mcp add pw -e TOKEN=${KEY} -- npx -y @playwright/mcp`,
     "TOKEN not saved",
   ],
-  // The walk-throughs' own pastes that are not above.
   [`${ADDRESS}\nLive key: ${LIVE_KEY}\nTest key: ${TEST_KEY}`, "2 keys found"],
   [`https://mcp.linear.app/mcp\nAPI key: lin_api_${TOKEN}`, "Key not used"],
   [`GITHUB_TOKEN=${KEY} npx -y @acme/mcp`, "GITHUB_TOKEN not saved"],
@@ -422,7 +421,6 @@ function lineTexts(form: CustomConnectorForm) {
   return boxLines(form).map((line) => line.text);
 }
 
-/** An address that was checked and asks for this sign-in. */
 function atAddress(signIn: "browser" | "key" | "none" | null) {
   return answered(pasted(ADDRESS), signIn);
 }
@@ -631,7 +629,6 @@ describe("trying a key", () => {
 
   it("keeps the address when a new key is pasted over the refused one", () => {
     const next = pasteIntoBox(refused().form, TEST_KEY, false);
-    expect(next).not.toBeNull();
     expect(next?.box).toBe(ADDRESS);
     expect(next?.key).toMatchObject({ value: TEST_KEY });
     expect(next === null ? "" : anywayLabel(next)).toBeNull();
@@ -1153,7 +1150,6 @@ function editCommand(
   );
 }
 
-/** What a press on Save sends of a form it lets through at once. */
 function savedAtOnce(form: CustomConnectorForm) {
   const { step, form: sent } = submit(form);
   expect(step).toBe("save");
@@ -1489,8 +1485,7 @@ describe("an erased part of a hidden value", () => {
 });
 
 describe("a variable in a saved command", () => {
-  const notSaved = (name: string) =>
-    `${name} not saved: commands can’t use keys`;
+  const notSaved = "ACME_TOKEN not saved: commands can’t use keys";
 
   it.each<[string, string, readonly string[], string, readonly string[]]>([
     [
@@ -1561,11 +1556,11 @@ describe("a variable in a saved command", () => {
     (_where, command, args, text, sent) => {
       const form = typed(editCommand(command, args), text);
       expect(form.box).not.toContain(KEY);
-      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(form.warnings).toEqual([notSaved]);
 
       const { step, form: ready } = submit(form);
       expect(step).toBe("save");
-      expect(ready.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(ready.warnings).toEqual([notSaved]);
       expect(customConnectorDefinition(ready)).toMatchObject({
         transport: "stdio",
         command,
@@ -1606,7 +1601,7 @@ describe("a variable in a saved command", () => {
     (_where, script, text) => {
       const form = typed(editCommand("sh", ["-c", script]), text);
       expect(form.box).not.toContain(KEY);
-      expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+      expect(form.warnings).toEqual([notSaved]);
       expect(savedAtOnce(form)).toMatchObject({
         command: "sh",
         args: ["-c", script],
@@ -1621,7 +1616,7 @@ describe("a variable in a saved command", () => {
     );
     const { step, form } = submit(live);
     expect(step).toBe("stopped");
-    expect(form.warnings).toEqual([notSaved("ACME_TOKEN")]);
+    expect(form.warnings).toEqual([notSaved]);
     expect(savedAtOnce(form)).toMatchObject({
       command: "npx",
       args: ["-y", "acme-mcp"],
@@ -1735,7 +1730,6 @@ describe("a service that takes only a key", () => {
   });
 });
 
-/** The address answered for, then the sign-in chosen by hand. */
 function signingIn(url: string, signIn: "browser" | "key" | "none") {
   return chooseSignIn(answered(pasted(url), "none"), signIn);
 }
@@ -1922,7 +1916,6 @@ it("does not read a box whose hidden secret was half erased", () => {
 const NEW_SITE = "https://new.other.example/mcp";
 const NEW_SITE_CLEARED = /^New address, .+ cleared$/;
 
-/** What an edit holds on to of the saved connector's values. */
 function savedValues(form: CustomConnectorForm) {
   return {
     key: form.key,
@@ -2783,7 +2776,6 @@ it("stops Add once when reading a web address left a key out", () => {
   expect(submit(answered(first.form, "none")).step).toBe("save");
 });
 
-/** Everything of a paste that the form would send or offer. */
 function held(form: CustomConnectorForm): string {
   return JSON.stringify([form.key, form.headers, form.keys]);
 }
@@ -2890,7 +2882,6 @@ describe("a connector signed in through the browser", () => {
     );
   }
 
-  /** Where a refusal can be read on the form. */
   function refusals(form: CustomConnectorForm) {
     return [form.formError, ...Object.values(form.errors)];
   }
@@ -2990,7 +2981,6 @@ describe("the sign-in an address answers", () => {
   );
 });
 
-/** A form that submit lets through, or the errors that stopped it. */
 function outcomeOf(form: CustomConnectorForm) {
   const { step, form: next } = submit(form);
   return step === "save" ? "save" : next.errors;

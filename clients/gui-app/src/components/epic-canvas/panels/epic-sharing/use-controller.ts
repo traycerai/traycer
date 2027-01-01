@@ -127,9 +127,7 @@ export function useEpicSharingPanelController(
   // `epic.batchUpdateRoles`, `epic.revokeCollaborator`, `epic.sendInvites` all
   // act on the account, not on this device. The role says what this user is
   // entitled to do; the verdict says whether this session may act on that
-  // entitlement at all, and the panel needs BOTH. Role alone kept the whole
-  // panel live under `unverified`, which is the widened admission reaching a
-  // surface that was only ever gated on the first question.
+  // entitlement at all, and the panel needs both.
   const cloudAuthorized = useAuthStore((state) =>
     authorizesCloudCapability(state.status),
   );
@@ -142,12 +140,7 @@ export function useEpicSharingPanelController(
   const moving = useTaskMoveFreeze(epicId) !== null;
   const shareableTeams = useEpicShareableTeams();
 
-  // The Epic SESSION's client, and the mutations below moved with it: the
-  // list must agree with the host the grant/revoke/role writes land on, and
-  // both now name the host projecting this panel's Epic. This used to be the
-  // app-wide client, with a note that rebinding "would have to move the
-  // mutation hooks" - it did, and they are moved
-  // (`use-epic-collaborator-mutations.ts`, `use-epic-send-queued-invites`).
+  // Read collaborators through the same Epic session host as grant writes.
   const collaboratorsHostClient = useEpicSessionHostClient();
   const collaboratorsQuery = useEpicCollaboratorsQuery(epicId, {
     client: collaboratorsHostClient,
@@ -665,15 +658,7 @@ interface SharingCapabilities {
   readonly canInvitePeople: boolean;
 }
 
-/**
- * Both capability answers, derived from BOTH questions at once.
- *
- * Kept together and out of the hook body because they are one decision made
- * twice, not two: each is `role && verdict`, and a later affordance that
- * consulted only the role is exactly the widened-admission defect this panel
- * was gated for. Reading them from one helper makes the pairing the obvious
- * thing to copy.
- */
+/** Both owner and invite permissions require cloud authorization. */
 function buildSharingCapabilities(input: {
   readonly currentRole: PermissionRole | null;
   readonly cloudAuthorized: boolean;

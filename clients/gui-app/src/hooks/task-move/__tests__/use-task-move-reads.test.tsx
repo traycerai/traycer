@@ -43,11 +43,9 @@ const harness = vi.hoisted(() => ({
   ownSettings: null as ReadonlyArray<string> | null,
   onHostIds: [] as ReadonlyArray<string>,
   statusAsked: [] as ReadonlyArray<string>,
-  // Chats added to the task's list.
   extraChats: [] as ReadonlyArray<object>,
   // The list gave up, as an older host's refusal does.
   chatListFailed: false,
-  // The destination's secrets reach its computers.
   secretsReachComputers: false,
 }));
 

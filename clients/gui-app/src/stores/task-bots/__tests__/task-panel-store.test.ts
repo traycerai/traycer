@@ -1,6 +1,3 @@
-/**
- * The task panel store's views.
- */
 import { describe, expect, it } from "vitest";
 import { drawerPanelForTaskPanelView } from "../task-panel-store";
 

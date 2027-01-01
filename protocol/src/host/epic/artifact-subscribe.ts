@@ -2,25 +2,13 @@
  * `artifact.subscribe@1.0` - the DOC lane: one artifact body, bidirectionally
  * synced.
  *
- * The third lane retiring `epic.subscribe`, and the only one that carries
- * binary payloads. It is opened per OPEN TILE and closed with it, exactly as
- * `chat.subscribe` is opened per open chat - which is the entire behavioural
- * change from the monolith, whose defining cost was fanning out every artifact
- * room in the epic at connect whether or not a human was looking at any of
- * them.
- *
- * Artifact bodies are the one genuinely CRDT-shaped thing in an epic: humans
- * co-edit them, so Yjs earns its cost here and nowhere else. Every other class -
- * the artifact index, chat records, comment threads - is
- * server-arbitrated rows and rides `epic.state.subscribe` as typed text.
+ * Open a binary lane per open tile so a connection need not fetch every
+ * body. Yjs handles concurrent edits. The records lane carries typed rows.
  *
  * ## Attach IS the open request
  *
- * `@2` needed `attachArtifact` / `detachArtifact` CLIENT frames because one
- * subscription multiplexed every artifact in the epic. A per-artifact lane has
- * no such need: opening the stream attaches, closing it detaches, and the two
- * frames disappear along with the state machine that had to reconcile them
- * against a connection lifetime they did not control.
+ * A per-artifact lane needs no attach or detach client frames: opening the
+ * stream attaches, and closing it detaches.
  *
  * ## Every attach names its generations - both of them
  *
@@ -46,17 +34,13 @@
  *
  * ## No windowing, deliberately
  *
- * Plain doc sync, with no range/window vocabulary. Artifact bodies are orders
- * of magnitude smaller than chat transcripts - the plane windowing was built
- * for - so a window here would be machinery with nothing to bound. Revisit on
- * telemetry showing outlier bodies, not on symmetry with `chat.subscribe`.
+ * Artifact bodies are typically smaller than chat transcripts. Revisit
+ * windowing if telemetry shows unusually large bodies.
  *
  * ## Awareness lives here, and root awareness is gone
  *
- * Collaboration carets bind the ARTIFACT doc's `Awareness`, which this lane
- * carries. The monolith's root-document awareness never left the store and had
- * no consumer, so it is dropped rather than ported - the one frame kind from
- * `@1` that no lane inherits.
+ * Carets use the artifact document's awareness. Root awareness has no
+ * consumer.
  */
 import { z } from "zod";
 import { defineStreamRpcContract } from "@traycer/protocol/framework/versioned-stream-rpc";
@@ -72,20 +56,9 @@ import { epicIndexIdentityGuardSchema } from "@traycer/protocol/host/epic/index-
  * The state a reattaching client already holds for THIS body, so the host can
  * answer with a Yjs delta instead of re-shipping the document.
  *
- * The two fields travel as ONE object rather than as sibling request keys, on
- * the `epicSubscribeClientSeedOfferSchema` precedent, because neither is
- * meaningful alone and the loose form's failure is silent. A state vector
- * WITHOUT its document identity is the exact hazard `epic.subscribe@1.2`'s
- * `roomId` was introduced for: the host would diff it against whichever
- * document it holds now, which may be a recreated artifact's fresh doc, and the
- * resulting "delta" would union two histories. Nesting makes "both or neither"
- * structural, so there is no cross-field runtime check for a later reader to
- * overlook.
- *
- * `.optional()` and never `.default()`: a defaulted offer would materialize a
- * key the caller never wrote, splitting a client's subscription cache between
- * the params it passed and the params that were parsed for what is logically
- * one attach.
+ * Pair the vector with its document identity so a recreated artifact cannot
+ * merge unrelated histories. Keep the offer optional without a default.
+ * Adding an absent key during parsing would split subscription cache keys.
  */
 export const artifactSubscribeSeedOfferSchema = lazySchema(() =>
   z.object({
@@ -113,10 +86,7 @@ export const artifactSubscribeOpenRequestSchemaV10 = lazySchema(() =>
     epicId: z.string().min(1),
     artifactId: z.string().min(1),
     /**
-     * The epic replica generation this attach is made under - `epicGeneration` in
-     * the governing invariant, spelled `authorityEpoch` here because it is the
-     * same value the records lane stamps and two names for one epoch is exactly
-     * the drift these lanes exist to avoid.
+     * Use the records lane's authorityEpoch for the epic generation.
      */
     authorityEpoch: epicLaneAuthorityEpochSchema,
     seedOffer: artifactSubscribeSeedOfferSchema.optional(),
@@ -129,13 +99,8 @@ export type ArtifactSubscribeOpenRequestV10 = z.infer<
 /**
  * WHY a body is not being served.
  *
- * CLOSED enum, and closed for the reason `chatRecordRemovalReasonSchema` is: a
- * client handed only a free-text reason would have to STRING-MATCH to decide
- * between "reattach after re-reading the records lane" and "render a body
- * unavailable affordance", and those are different products of the same frame.
- * A reason this version cannot represent leaves a client unable to render the
- * end state at all, so widening is a NEW MINOR, never a silent addition. The
- * human-readable `reason` alongside it is for logs, never for branching.
+ * Clients branch on the closed code to reattach or show unavailability.
+ * Adding a reason requires a new minor. Reserve free text for logs.
  *
  * - `staleAuthorityEpoch` - the attach named an epoch this host is not serving.
  *   Always terminal. The client's whole epic view is void: re-read
@@ -153,15 +118,8 @@ export type ArtifactSubscribeUnavailableCode = z.infer<
 >;
 
 /**
- * Every server frame repeats `artifactId`, which one subscription makes
- * redundant by construction.
- *
- * Kept anyway, and the redundancy is the point: these frames cross a shared
- * multiplexed connection alongside every other open tile's lane, so a frame
- * that named no artifact would be unreadable in a log, a replay capture, or a
- * crash dump - the three places this contract is most likely to be debugged
- * from. INVARIANT: it always equals the open request's `artifactId`; a frame
- * where it does not is a host bug, not a routing instruction.
+ * Repeat the request's artifactId to identify multiplexed frames in logs
+ * and captures. A mismatch is a host bug. Never reroute the frame.
  */
 const artifactSubscribeAddressFields = {
   artifactId: lazySchema(() => z.string().min(1)),
@@ -185,10 +143,8 @@ const artifactSubscribeUnavailableFrameSchemaV10 = lazySchema(() =>
      * the body) reattach; `false` means the host is retrying and the tile
      * should show a transient unavailable state without tearing down.
      *
-     * Kept as its own boolean rather than derived from `code` because
-     * `bodyUnavailable` is genuinely both - a room that is retrying and a
-     * room that has given up - and folding them would force the host to pick
-     * a lie for one of the two.
+     * bodyUnavailable can be transient or terminal, so the code alone
+     * cannot tell clients whether the host will retry.
      */
     terminal: z.boolean(),
     hasBinaryPayload: z.literal(false),
@@ -254,15 +210,9 @@ const artifactSubscribeDocFrameSchemaV10 = lazySchema(() =>
      * identical. A full seed is always safe to install, so collapsing them
      * removes every branch where a client could mistake one for the other.
      *
-     * `z.literal(true)` rather than `z.boolean()`, on the
-     * `seededFromOffer` precedent: the fact is two-state, so this leaves
-     * exactly ONE representation of "full seed" (absence) instead of two, and
-     * no consumer can branch on `=== false` where it meant `!== true`.
-     *
-     * LOAD-BEARING, not cosmetic. Both forms apply through `Y.applyUpdate`,
-     * so this does not select an apply function - it FORBIDS the client's
-     * swap-in-a-fresh-doc path, which would drop every byte a delta
-     * legitimately omitted.
+     * Absence is the sole full-seed marker. Both forms use Y.applyUpdate,
+     * but merge a delta into the existing document because it may omit
+     * bytes the client already holds.
      */
     seededFromOffer: z.literal(true).optional(),
     hasBinaryPayload: z.literal(true),
@@ -374,17 +324,8 @@ export const artifactSubscribeV10 = defineStreamRpcContract({
 
 // ─── `artifact.subscribe@1.1` - additive: the `bodySync` frame ────────────
 //
-// A host serves an artifact body from its local copy the moment that copy is
-// hydrated, and reconciles it with the cloud behind the editor. `@1.0` could
-// not say which of the two the body in front of the reader is: a body the
-// host held but had not yet synced was reported `unavailable / retrying` for
-// the whole cloud sync, and the tile showed "Reconnecting to this document…"
-// over a document the host already had. `@1.1` adds one frame that says it,
-// so the tile can show the editor and a "Syncing…" affordance beside it.
-//
-// @1.0 stays installed and FROZEN: a peer that negotiated it never receives
-// `bodySync`, and the host gates on the negotiated minor rather than assuming
-// the peer will tolerate an unknown frame kind.
+// Let the editor show hydrated local content while cloud sync continues.
+// Gate bodySync on the negotiated minor. Frozen @1.0 peers cannot read it.
 
 /**
  * Where the body the host is serving stands against the cloud.
@@ -486,8 +427,7 @@ const artifactSubscribeUnavailableFrameSchemaV12 = lazySchema(() =>
 );
 
 export const artifactSubscribeServerFrameSchemaV12 = lazySchema(() =>
-  // Read inside the thunk, as `@1.1` does: a module-scope `.options` read
-  // builds the earlier unions at import.
+  // Keep .options inside the thunk to avoid building unions at import.
   z.discriminatedUnion("kind", [
     artifactSubscribeUnavailableFrameSchemaV12,
     ...artifactSubscribeServerFrameSchemaV11.options.filter(

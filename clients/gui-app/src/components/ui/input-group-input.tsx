@@ -3,10 +3,8 @@ import type { ComponentProps } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 
-// `size="sm"` by default: every search field in the app was writing
-// `text-ui-sm` back on at the call site. A group is always desktop chrome
-// (a search box, an address bar, a path picker), so the mobile 16px step the
-// bare `Input` default carries has nothing to protect here.
+// Desktop search fields, address bars and path pickers default to `sm`
+// because they don't need the bare input's 16px mobile sizing.
 function InputGroupInput({
   className,
   size,

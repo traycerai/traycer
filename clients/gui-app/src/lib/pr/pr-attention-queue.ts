@@ -220,8 +220,7 @@ export function derivePrAttentionQueue(args: {
     items.push({
       // Same key and same name as the Checks tab, for the same reason: `name`
       // is the JOB name, so one reusable workflow reports `build` once per
-      // package. Keyed and titled on that alone, five failing packages
-      // collapsed into five indistinguishable rows sharing a React key.
+      // package. Using only the job name would duplicate titles and React keys.
       key: `check:${prCheckContextKey(context, index)}`,
       kind: "check-failure",
       title: formatPrCheckName(context),

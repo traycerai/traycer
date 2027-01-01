@@ -1312,10 +1312,7 @@ function walkTurnProfiles(input: {
     }
     const turnKey = assistantTurnKey(message);
     const existing = turns.get(turnKey);
-    // Last-write-wins across a turn's records for both derived values, which is
-    // what the single-pass `labels.set` per record used to do. A mid-turn steer
-    // can move `currentAnchor`, and preserving that resolution keeps this
-    // change to the absent-snapshot rule alone.
+    // A steer can change the anchor, so the last anchor and harness win.
     const walkedAnchor =
       input.contextByTurnKey.get(turnKey)?.sessionAnchor ?? currentAnchor;
     if (existing === undefined) {
@@ -1910,8 +1907,7 @@ export function useRenderedMessages(
     ],
   );
 
-  // Event-derived views change only when the event log changes, never per
-  // streamed delta - memoize them so a delta doesn't re-scan the events.
+  // Rescan on event or row-context changes, skipping pure streamed deltas.
   const checkpointViews = useMemo(
     () => checkpointManifestViewsFromEvents(input.events, contextByTurnKey),
     [input.events, contextByTurnKey],
@@ -2283,11 +2279,9 @@ export function useRenderedMessages(
   );
 
   const rows = useMemo(() => {
-    // A withdrawn opening has left the conversation - its prompt is back in the
-    // composer - so neither its row nor an optimistic copy of it is drawn, from
-    // the moment the host's delivery view says so. The host's own removal
-    // follows (on the windowed line, a reindex and a resnapshot later); this is
-    // the one place that gap is closed, and every row below reads these.
+    // Keep a withdrawn prompt visible during draft restoration. Then hide
+    // persisted and optimistic copies until the host removes the row,
+    // which can take a reindex and a new snapshot.
     const requeued = waitingDeliveries(waiting);
     const shownPersisted = withoutWithdrawnUserRow(
       withoutRequeued(persisted, requeued),
@@ -3868,10 +3862,6 @@ function assistantCompletionCacheToken(
 
 /**
  * The projection's own anchor for this turn, or `null` when it carried none.
- *
- * A named lookup rather than an inline chain: the turn renderer is at its
- * complexity budget, and two more branches inside it is what a lint gate reads
- * rather than what a reader does.
  */
 function legacyRowAnchorFor(
   contextByTurnKey: ReadonlyMap<string, TranscriptRowContext>,
@@ -4594,11 +4584,9 @@ const NO_PERSISTED_IMAGE_RESOLUTIONS: OpenAssistantMessage["imageResolutions"] =
  * parse path, which validates `chat.messages` with
  * `z.custom<Message>(isStructuralRecord)` - a structural check only, so none of
  * the zod defaults run and `imageResolutions: z.array(...).default([])` never
- * fills. A host replaying a record stored before the field existed hands it
- * straight through, typed as present and genuinely `undefined`. Reading it
- * blind threw "Invalid value used as weak map key" out of
- * `imageResolutionsIdentityToken` and took the whole chat tile down through its
- * error boundary.
+ * fills. When a host replays a record that predates the field, the record
+ * reaches us unchanged. Its `imageResolutions` is `undefined`, which cannot
+ * serve as the WeakMap key for `imageResolutionsIdentityToken`.
  *
  * The tolerance belongs here and not in the transport: the shallow path is
  * structural by design - that is what makes it cheap - and a contract test in
@@ -4982,13 +4970,8 @@ function withSavedReactionOrder(
  * Names the ONE error segment of this turn that carries the manual recovery
  * actions, and stamps it on the single row that contains it.
  *
- * This is the seam the anchor walk had to move to. `planAssistantTurnRows`
- * splits a steered turn into several assistant rows that all carry the same
- * `turnId`, and the walk used to run per-ROW inside `AssistantMessageBody` -
- * so a turn whose failure straddled a steer got an anchor on each side and
- * rendered two Retry / Switch… / Wait groups for one failed attempt. Here the
- * turn is still whole, so the predicate is asked the question it was written
- * to answer.
+ * Steers can split a failure across assistant rows. Choose once per turn
+ * so the same failure never gets two sets of recovery actions.
  *
  * Rows that do not contain the anchor are returned by REFERENCE, unchanged -
  * `chat-stable-rows.ts` compares `manualRungAnchorId` like every other field,
@@ -5032,19 +5015,8 @@ function withManualRungAnchor(
  * exactly. Steer rows are skipped: they are user rows, and their content is
  * the steer bubble, not the turn's blocks.
  *
- * The ordering is load-bearing rather than incidental - the predicate picks
- * the LAST candidate, so a concatenation out of turn order would pick a
- * different segment and be wrong silently. Checked at the source:
- * `planAssistantTurnRows` walks `blocks.forEach((block, index) => …)` pushing
- * ascending indices into a chunk and flushing that chunk at each steer, so
- * entries are emitted in block order and each `blockIndices` ascends.
- *
- * The copy `flat()` makes is deliberate rather than tolerated - the
- * alternative is a second copy of the anchor predicate that walks rows and
- * segments together, and this module's own history is that the rule which
- * exists in two places gets fixed in one. It is also the cheapest thing in
- * this call: `renderAssistantTurnSlice` has just CONSTRUCTED every segment
- * object in the list.
+ * Preserve block order because the predicate chooses the last candidate.
+ * Flatten the rows so we can reuse that predicate across a split turn.
  */
 function assistantTurnSegments(
   rows: ReadonlyArray<ChatMessageModel>,
@@ -7889,12 +7861,8 @@ const BLOCK_HANDLERS: {
   }),
   // Artifact-operation cards render top-level regardless of the authoring agent
   // (main or subagent) and are intentionally NOT folded into a subagent's
-  // children. Subagent children are summary-only / non-rendered (SubagentSegment
-  // does not render them; chat-activity-groups only counts isActivitySegment
-  // kinds, which excludes artifact_operation), so nesting would make the card
-  // vanish — and these cards are meant to be prominent + clickable semantic
-  // outcomes. The block's `parentBlockId` is therefore intentionally not
-  // propagated to the segment (it would be dead state).
+  // children. Subagent summaries omit artifact operations, so nesting would
+  // hide the clickable card. Leave parentBlockId off the segment.
   artifact_operation: (block) => ({
     kind: "artifact_operation",
     operation: block.operation,

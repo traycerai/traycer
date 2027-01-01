@@ -111,6 +111,7 @@ describe("threadDisplayParents", () => {
     const stack = new Map<number, number>();
     for (const display of threadDisplayRows(
       candidates.map((chat) => ({ chat })),
+      null,
     )) {
       const child = indexOf(display.thread.chat.id);
       let expectedParent = BOT_PARENT;

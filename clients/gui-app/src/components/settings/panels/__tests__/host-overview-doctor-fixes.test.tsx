@@ -1,13 +1,9 @@
-// The Overview re-provides a scoped STREAM binding beside its unary one (for
-// the Data & migration group), and the real hook reads `useAuthService` -
-// which this suite deliberately does not stand up. `null` keeps the panel on
-// the ambient stream, the arrangement every assertion below already assumed.
+// The scoped hook needs useAuthService, absent here. Returning null keeps
+// the panel on the ambient stream.
 vi.mock("@/components/settings/host-scope/use-scoped-stream-binding", () => ({
   useScopedStreamBinding: () => null,
 }));
 
-// Same boundary as the sibling Overview suites: mock `useHostScope` and
-// `@/lib/host`'s `useHostBinding` rather than standing up a host runtime.
 const scopeOverrides = vi.hoisted((): { current: Record<string, unknown> } => ({
   current: {},
 }));
@@ -137,11 +133,8 @@ const DOCTOR_WITHOUT_RESTART = [
   "host.update.install",
 ] as const;
 
-// Both lists above omit `diagnostics.logs.tail`; only DOCTOR_WITHOUT_RESTART
-// also omits `host.restart`, which is the axis the remote-restart builder
-// varies. The alias keeps that call site readable — selecting a constant
-// named for what it lacks (logs) to mean "restart present" made readers check
-// the list twice.
+// Both fixtures lack log tailing. The remote restart cases vary only
+// whether host.restart is available.
 const DOCTOR_WITH_RESTART = DOCTOR_WITHOUT_LOGS;
 
 const RECENT_CRASH_MARKERS: HostDoctorIssue = {
@@ -178,12 +171,7 @@ const FREE_PORT_ISSUE: HostDoctorIssue = {
   details: { port: 8765, conflictingPid: 4242, conflictingProcess: "node" },
 };
 
-/**
- * The other local-bridge repair shape: no confirm dialog, straight through to
- * `runDoctorRepairIfIdle` (`doctorRepairIntentFor("service-install")` ->
- * `"register-service"`). FREE_PORT_ISSUE above covers the confirm-gated call
- * site; this one covers the plain click-through call site.
- */
+// This local service repair skips confirmation, unlike freeing a port.
 const SERVICE_NOT_REGISTERED: HostDoctorIssue = {
   code: "SERVICE_NOT_REGISTERED",
   severity: "warning",
@@ -194,12 +182,7 @@ const SERVICE_NOT_REGISTERED: HostDoctorIssue = {
   details: null,
 };
 
-/**
- * A host binding whose `directory` answers with an empty listing and inert
- * change subscription — this suite never asserts on the directory itself,
- * only on the fact that `HostRestartSessions` can mount beneath it without
- * throwing.
- */
+// Give the bound session list an empty directory with an inert subscription.
 function bindingWith(hostClient: unknown): HostBindingMock {
   return {
     hostClient,
@@ -207,13 +190,6 @@ function bindingWith(hostClient: unknown): HostBindingMock {
   };
 }
 
-/**
- * The one place these suites mount the panel. Everything the three scenario
- * builders used to repeat — the fixture, the negotiated-method record, the
- * scope override, the host binding, the runner host, the QueryClient and the
- * render tree — lives here exactly once; each wrapper below supplies only
- * what its scenario varies.
- */
 function renderDoctorPanel(options: {
   readonly hostId: string;
   readonly isLocalMachine: boolean;
@@ -305,10 +281,8 @@ function renderDoctor(options: {
         return {
           status: "ok" as const,
           issues: [FREE_PORT_ISSUE],
-          // Empty on purpose: the vantage taxonomy is the host's call, and an
-          // empty set is what a relay-served report carries. Putting
-          // PORT_CONFLICT in here would filter the issue out and make every
-          // assertion below vacuous.
+          // Relay reports use an empty set. Listing PORT_CONFLICT would
+          // filter out the very issue under test.
           triviallyGreenIssueCodes: [],
         };
       },
@@ -319,12 +293,7 @@ function renderDoctor(options: {
   return { management, queryClient };
 }
 
-/**
- * Mounts the Overview with SERVICE_NOT_REGISTERED on the FIRST `host.doctor`
- * answer and `secondReportIssues` on every answer after that, so a suite can
- * drive the local fix and then look at what the re-run actually reported
- * (or prove there was no re-run) rather than only asserting an end state.
- */
+// Vary the second report so a re-run is distinguishable from the mount.
 function renderDoctorLocalFix(options: {
   readonly doctorCalls: { count: number };
   readonly secondReportIssues: readonly HostDoctorIssue[];
@@ -359,12 +328,6 @@ function renderDoctorLocalFix(options: {
 
 describe("Overview doctor — the three local-only repairs", () => {
   it("still confirms before freeing a port and restarting, on the RPC route", async () => {
-    // The regression this pins is a QUIET one. Moving Doctor onto the host's
-    // own RPC changed which report is being read; it did not make the repair
-    // any less destructive. The bridge Doctor has always put a confirmation in
-    // front of this one — it ends the conflicting process and restarts the
-    // host — and the first RPC card shipped without it, so a single click
-    // killed a process with no warning.
     const { management } = renderDoctor({
       isLocalMachine: true,
       withBridge: true,
@@ -381,7 +344,6 @@ describe("Overview doctor — the three local-only repairs", () => {
     // say which process is about to be ended.
     expect(dialog.textContent).toContain("8765");
     expect(dialog.textContent).toContain("node");
-    // Nothing has happened yet — the click ARMED the action, it did not run it.
     expect(management.freePortAndRestartIfIdle).not.toHaveBeenCalled();
     expect(management.freePortAndRestart).not.toHaveBeenCalled();
 
@@ -398,11 +360,8 @@ describe("Overview doctor — the three local-only repairs", () => {
   });
 
   it("offers the command instead of a fix button for a host on another machine", async () => {
-    // Not a missing RPC — a deliberate scope drop. Freeing a port and
-    // restarting repairs a host that is typically not answering RPCs at all,
-    // and nothing here can reach another machine's ports or service manager.
-    // The honest affordance is the command to run there, so the fix BUTTON
-    // must be absent rather than present-and-broken.
+    // The local bridge cannot reach a remote machine's ports or services.
+    // The host needing repair may already be unable to answer RPCs.
     renderDoctor({
       isLocalMachine: false,
       withBridge: true,
@@ -422,10 +381,8 @@ describe("Overview doctor — the three local-only repairs", () => {
   });
 
   it("offers the command for THIS computer too when the shell has no CLI bridge", async () => {
-    // Web and mobile shells administer a host perfectly well over RPC but have
-    // no local CLI to run a repair with. The route keys on the BRIDGE being
-    // present, not on the host being local — keying on locality alone would
-    // render a fix button here that can only throw.
+    // Web and mobile can administer a local host over RPC without having
+    // the CLI bridge required for repair.
     renderDoctor({
       isLocalMachine: true,
       withBridge: false,
@@ -462,10 +419,8 @@ describe("Overview doctor — the three local-only repairs", () => {
   });
 
   it("arming the page lifecycle gate closes an open free-port dialog, and a confirm after that dispatches nothing", async () => {
-    // Discriminator: gating the issue card's button never reached a dialog
-    // that was ALREADY open, so a confirm after an install/restart armed
-    // queued a process kill behind that write. Red against f705b8eb^ (the
-    // dialog stayed answerable).
+    // Gating only the launcher would let an open dialog queue a process
+    // kill behind the new lifecycle write.
     let releaseExternal: (() => void) | null = null;
     const externalGate = new Promise<void>((resolve) => {
       releaseExternal = resolve;
@@ -629,13 +584,8 @@ describe("Overview doctor — a local fix re-runs Doctor only when applied", () 
         expectedHostId: "host-local",
       });
     });
-    // The card passes its own `run` as `onApplied`, so the SAME `host.doctor`
-    // handler that answered the mount also answers this re-run — mount plus
-    // one, not zero and not a loop. `doctorCalls.count` increments inside the
-    // RPC handler, before the report commits via `setReport` — so the DOM
-    // check must be part of the SAME `waitFor` as the count, not a
-    // synchronous assertion right after it, or an interval tick landing
-    // between the two turns this red on a correct fixture.
+    // The RPC increments the count before the report commits. Wait for
+    // the count and DOM together so a poll between them cannot race.
     await waitFor(() => {
       expect(doctorCalls.count).toBe(2);
       expect(
@@ -830,10 +780,8 @@ function renderDoctorLogs(options: {
 
 describe("Overview doctor — Show logs stays on an honest source", () => {
   it("withholds Show logs on a remote host that advertises doctor but not diagnostics.logs.tail", async () => {
-    // Discriminator: routing on `!rpcLogsSupported` alone let a remote
-    // host's Show logs button read THIS computer's log via the bridge and
-    // rendered it under the remote name. The button must be absent, not
-    // present-and-wrong. Red against 390d05c2^.
+    // Falling back to the local bridge here would show this computer's
+    // logs under the remote host's name.
     const { management, rpcLogCalls } = renderDoctorLogs({
       isLocalMachine: false,
       withBridge: true,
@@ -927,9 +875,8 @@ function renderRemoteDoctorRestart(options: {
 
 describe("Overview doctor — remote restart capability", () => {
   it("offers the copy-command on a remote host that advertises doctor but not host.restart", async () => {
-    // Discriminator: `rpcRestartSupported: !restartViaForceFallback` misread
-    // a remote refusal as "the RPC works" and rendered a live Restart button
-    // that dispatched the refused method. Red against 563d9035^.
+    // Check host.restart support directly. A remote host has no bridge
+    // fallback even when its handshake explicitly excludes the RPC.
     const { fixture } = renderRemoteDoctorRestart({
       advertiseRestart: false,
     });

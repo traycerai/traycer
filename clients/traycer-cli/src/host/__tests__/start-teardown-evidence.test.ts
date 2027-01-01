@@ -1,6 +1,6 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycle";
 import {
   verifyUpdateMutationCapability,
@@ -13,8 +13,15 @@ import {
   retireExitedTeardownProcessesForStart,
 } from "../start-teardown-evidence";
 
+const fileHome = await vi.hoisted(async () => {
+  vi.resetModules();
+  const { usePrivateHome } =
+    await import("@traycer-clients/shared/test-fixtures/private-home");
+  return usePrivateHome();
+});
+
 const fixture = vi.hoisted(() => ({
-  home: "",
+  home: fileHome,
   pooled: false,
   readPid: vi.fn(),
   processVerdict: vi.fn(),
@@ -23,13 +30,6 @@ const fixture = vi.hoisted(() => ({
 
 vi.mock("node:os", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:os")>();
-  const { mkdtempSync } = await import("node:fs");
-  const { join: joinPath } = await import("node:path");
-  if (fixture.home === "") {
-    fixture.home = mkdtempSync(
-      joinPath(actual.tmpdir(), "traycer-start-teardown-"),
-    );
-  }
   return { ...actual, homedir: () => fixture.home };
 });
 vi.mock("node:timers/promises", async (importOriginal) => ({
@@ -71,17 +71,20 @@ beforeEach(async () => {
   fixture.pooled = false;
   fixture.processVerdict.mockResolvedValue("current");
   fixture.reachability.mockResolvedValue(true);
-  await rm(hostHomeDir("production"), { recursive: true, force: true });
+  fixture.home = await mkdtemp(join(fileHome, "case-"));
+  expect(hostHomeDir("production")).toBe(
+    join(fixture.home, ".traycer", "host"),
+  );
 });
-
-afterAll(async () => rm(fixture.home, { recursive: true, force: true }));
 
 async function arrangeUnreadable(
   environment: "production" | "dev",
   host: HostPidMetadata,
 ): Promise<string> {
-  const home = hostHomeDir(environment);
-  expect(home.startsWith(fixture.home)).toBe(true);
+  const root = join(fixture.home, ".traycer", "host");
+  const home =
+    environment === "production" ? root : join(root, "dev-runs", "slot-a");
+  expect(hostHomeDir(environment)).toBe(home);
   await mkdir(home, { recursive: true });
   const receipt = join(home, "teardown-processes.json");
   await writeFile(receipt, "{");

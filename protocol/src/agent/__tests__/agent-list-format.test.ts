@@ -33,23 +33,16 @@ function agent(
     folderPaths: [],
     isWorktree: false,
     runConfig: null,
-    // The `@9.1` session facet. `null` is the row's own "this host cannot
-    // know", which is what a GUI chat with no PTY session always answers.
+    // A GUI chat without a PTY has no observable session state.
     sessionState: null,
     lastExit: null,
-    // The `@9.2` archive flag. `null` is "the answering host does not report
-    // it", so a row built without an opinion renders no marker and no legend
-    // entry, which keeps every expectation below that predates the flag intact.
+    // Null adds no marker. A paginated legend uses this page's flags.
     archived: null,
-    // The `@10.1` run tuple. `null` is "this answer cannot say", which is what
-    // a host that predates the tuple is upgraded to, so a full row built
-    // without an opinion prints both values as unobservable and shows the
-    // tuple legend.
+    // Hosts before @10.1 omit the run tuple. Full listings show null fields
+    // as unobservable and include the tuple legend.
     profile: null,
     permissionMode: null,
-    // The `@10.2` reach fields. `null` / `unknown` are the row's own "this
-    // answer cannot say", so a row built without an opinion prints no
-    // `[not reachable from this host]` marker.
+    // Unknown reach alone must not mark a peer unreachable.
     reach: null,
     hostConnectivity: { kind: "unknown" },
     ...over,
@@ -117,8 +110,7 @@ describe("formatAgentListResponse heading", () => {
     // `epicId` is host-side enrichment: the response schema has no such key
     // and strips it (as it does `ownerHostConnectivity` on the rows), and the
     // CLI parses through that schema. Naming a task it cannot know would be
-    // worse than not naming one. `archived` is NOT in that group any more: it
-    // is a wire field since `agent.list@9.2`.
+    // worse than not naming one. The wire includes archived since @9.2.
     const stripped = listAgentsResponseSchema.parse({
       ...response([agent({ id: "caller", isSelf: true })], "caller"),
       epicId: "epic-42",
@@ -250,12 +242,9 @@ describe("formatAgentListResponse categorization", () => {
       agent({ id: "child", parentId: "caller", title: null }),
     ];
     const output = formatAgentListResponse(response(agents, "caller"));
-    // Titled row: quoted title sits between the [self] marker and surface.
     expect(output).toContain('caller [self] "Fix login" gui/claude');
-    // Untitled row: no quotes, no stray title token.
     expect(output).toContain("child gui/claude");
     expect(output).not.toContain('child "');
-    // Legend documents the quoted-title token.
     expect(output).toContain('"<title>": the agent\'s title');
   });
 
@@ -671,18 +660,9 @@ describe("session state token", () => {
   });
 
   it("says an archived agent is still addressable rather than that a stopped agent is over", () => {
-    // The clause this pins shipped as "the agent is over as a record: archived
-    // or deleted", which is false about the only case a reader can actually
-    // meet. `stopped` is written by the ARCHIVE mutation; the one other writer
-    // is the `delete` exit arm, whose record is tombstoned out of the listing
-    // before it can be enumerated. And archiving is explicitly recoverable -
-    // the archive tool's own description promises that a later user or A2A
-    // message unarchives the agent - so the catalog was telling a model both
-    // that the peer was finished and that it could still be woken.
-    //
-    // LITERAL, like the `sleeping` clause above: a paraphrase is what let the
-    // finality claim reach a released build CI-green, and a legend that only
-    // has to contain the word "archived" would go green on the broken copy.
+    // Deleted agents are absent from the list. An archived agent can
+    // receive a user or A2A message and wake up again. Match the full
+    // clause because even a claim of finality could mention "archived".
     const caller = agent({ id: "caller", isSelf: true });
     const stopped = {
       ...agent({ id: "done", parentId: "caller" }),
@@ -700,10 +680,8 @@ describe("session state token", () => {
   });
 
   it("says running means a live process, not a mid-turn agent", () => {
-    // `active` is the executing-right-now field and this formatter never
-    // renders it, so `running` is the listing's ONLY liveness word - and the
-    // natural reading of it for an agent is "mid-turn", which it does not mean.
-    // An agent idle at a prompt for an hour reads `running`.
+    // Full listings show activity separately for local peers. A process
+    // idle at a prompt still appears as running.
     const caller = agent({ id: "caller", isSelf: true });
     const running = {
       ...agent({ id: "busy", parentId: "caller" }),
@@ -720,11 +698,8 @@ describe("session state token", () => {
   });
 
   it("keeps the two sentences that stop a caller misreading an absent state or branching on lastExit", () => {
-    // Neither of these was pinned, and both are the load-bearing half of their
-    // sentence. Without the first, a row this host cannot observe reads as a
-    // dead one - the exact collapse the facet exists to prevent, one arm over.
-    // Without the second, a caller branches on `lastExit` to decide whether a
-    // peer is revivable, which re-introduces the confusion one level down.
+    // An unobservable peer may still be live. A caller cannot infer
+    // whether it can be revived from lastExit.
     const caller = agent({ id: "caller", isSelf: true });
     const sleeping = {
       ...agent({ id: "napping", parentId: "caller" }),

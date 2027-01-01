@@ -33,13 +33,9 @@ import {
  * takes. Migrating instead would mean guessing which account each old digest
  * belonged to, which is the one thing the field exists to stop.
  *
- * ONE DIGEST PER (user, host) PAIR, and the bound is on the pairs. It was a
- * shared 64-entry FIFO over blobs, which one busy host could fill on its own:
- * 64 re-wraps from it evicted every other host's digest, those hosts' blobs
- * then read as foreign, and a cold boot with no raw key made the host's heal
- * DISCARD the encrypted slice rather than open it. A pair only ever holds its
- * newest blob - a re-wrap replaces, because the host it was minted for keeps
- * only the newest too - so no host can spend another host's room.
+ * Keep only the newest digest per (user, host) pair, matching what the
+ * host retains. Repeated wraps for one pair must not evict another host’s
+ * digest or a cold boot without a raw key can discard its encrypted slice.
  *
  * {@link MAX_LEDGER_PAIRS} is a file-size bound over those pairs and nothing
  * else. A digest is unforgeable, so keeping many costs nothing but bytes.
@@ -48,15 +44,6 @@ const LEDGER_FILE_NAME = "browser-store-key-ledger.json";
 
 const MAX_LEDGER_PAIRS = 64;
 
-/**
- * One blob this desktop wrapped, and WHO it wrapped it for.
- *
- * The account is part of the entry because a store key is per user: without
- * it, one signed-in account's host could name another account's blob and this
- * machine would open it, handing a slice of someone else's jar to a host that
- * was never given custody of it. Matching on both is what keeps the answer
- * "yes, for you" rather than "yes, for somebody".
- */
 const entrySchema = z.strictObject({
   /** sha256 of the base64 blob, hex. */
   digest: z.string().max(64),

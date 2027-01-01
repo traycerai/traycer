@@ -971,12 +971,9 @@ function recordPoolNegotiatedManifest(
 }
 
 /**
- * The protocol session's options for either client shape. The client-side
- * wiring is the same for both, except that the pool's unary methods are
- * recorded less what it never serves: BOTH transports must publish what they
- * negotiated, or every per-host gate built on those registries fails closed
- * forever for the hosts one of them serves - which for a stream-version gate
- * means every remote host, i.e. the ones the gate exists for.
+ * Publish unary methods and stream versions for each session kind so
+ * per-host gates have current data. Filter out unary routes the pool
+ * never serves.
  */
 function toProtocolSessionOptions<
   RpcRegistry extends

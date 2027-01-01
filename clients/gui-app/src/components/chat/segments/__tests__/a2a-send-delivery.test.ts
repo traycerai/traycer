@@ -10,8 +10,8 @@ function delivery(
 }
 
 describe("a2aSendDeliveryView", () => {
-  // The host reports failures only (traycer#2421): a send nothing has failed
-  // is the plain sent card, whatever host build stamped it.
+  // The host reports failures only. A queued send to a host seen offline
+  // still shows the offline hint. Legacy delivered stamps stay plain.
   it.each(["queued", "delivered"] as const)(
     "%s to a host not seen offline: the plain sent card",
     (state) => {

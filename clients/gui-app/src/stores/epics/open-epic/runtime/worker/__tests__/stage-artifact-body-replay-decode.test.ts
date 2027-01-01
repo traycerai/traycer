@@ -46,7 +46,7 @@ function wireframeDoc(title: string): Y.Doc {
   return doc;
 }
 
-/** #4423: heading accepts text, while Yjs permits this nested paragraph. */
+/** A heading accepts text, but Yjs permits a nested paragraph. */
 function nestedHeadingSeed(): Y.Doc {
   const seed = bodyDoc("host lead");
   const heading = new Y.XmlElement("heading");

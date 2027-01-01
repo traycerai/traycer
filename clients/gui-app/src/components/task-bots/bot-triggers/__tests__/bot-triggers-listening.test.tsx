@@ -1,8 +1,3 @@
-/**
- * The places where a post reaches the bot without its name in it, as the
- * Triggers section shows them. Over the fake connector client
- * (`bot-triggers-test-support.tsx`).
- */
 import { screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";

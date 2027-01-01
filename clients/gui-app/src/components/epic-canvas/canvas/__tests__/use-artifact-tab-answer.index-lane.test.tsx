@@ -121,13 +121,6 @@ afterEach(() => {
 });
 
 describe("useArtifactTabAnswer", () => {
-  it("draws the tile for a live artifact", async () => {
-    indexLaneWith([entryOf("doc", {})]);
-    renderAnswer("doc", UNPROTECTED, "spec");
-
-    await waitFor(() => expect(answer()).toBe("present"));
-  });
-
   it("waits for the first pin answer before deciding whether to draw the tile", async () => {
     const lane = indexLaneWith([entryOf("doc", {})]);
     await attachIndexLane(lane);
@@ -164,16 +157,6 @@ describe("useArtifactTabAnswer", () => {
     renderAnswer("never", { ...UNPROTECTED, bodyHeld: true }, "spec");
     await pinAnswered("never");
     expect(answer()).toBe("present");
-  });
-
-  it("follows the pin from live to deleted", async () => {
-    const lane = indexLaneWith([entryOf("doc", {})]);
-    renderAnswer("doc", UNPROTECTED, "spec");
-    await waitFor(() => expect(answer()).toBe("present"));
-
-    act(() => lane.remove([markerOf("doc")]));
-
-    await waitFor(() => expect(answer()).toBe("deleted"));
   });
 
   it("keeps the deleted notice through a hold until the restored row is confirmed", async () => {

@@ -101,7 +101,7 @@ describe("the list of the skills attached to a message", () => {
       within(list).getAllByRole("checkbox", { checked: true }),
     ).toHaveLength(3);
     expect(selectedSaid(list)).toBe("3 selected");
-    expect(askedSaid(list, "4 changes")).toBeTruthy();
+    askedSaid(list, "4 changes");
 
     release();
 
@@ -112,9 +112,9 @@ describe("the list of the skills attached to a message", () => {
       [triage, "10m"],
       [rules, "10m"],
     ] as const)
-      expect(within(row).getByText(age)).toBeTruthy();
-    expect(within(deploy).getAllByText("Scribe").length).toBeGreaterThan(0);
-    expect(within(rules).getByText("+1")).toBeTruthy();
+      within(row).getByText(age);
+    within(deploy).getAllByText("Scribe");
+    within(rules).getByText("+1");
   });
 
   it("finds a skill by its name and by who asked, and keeps what is ticked while a search hides it", async () => {
@@ -140,13 +140,11 @@ describe("the list of the skills attached to a message", () => {
     await user.clear(search);
     await user.type(search, "no such thing");
     expect(names()).toEqual([]);
-    expect(within(list).getByText("Nothing matches.")).toBeTruthy();
-    expect(askedSaid(list, "3 changes")).toBeTruthy();
+    within(list).getByText("Nothing matches.");
+    askedSaid(list, "3 changes");
 
     await user.clear(search);
-    expect(
-      within(list).getByRole("checkbox", { name: "triage", checked: false }),
-    ).toBeTruthy();
+    within(list).getByRole("checkbox", { name: "triage", checked: false });
     expectCard("2 skills to review", "Acme · 3 changes");
   });
 
@@ -177,15 +175,11 @@ describe("the list of the skills attached to a message", () => {
     // A new skill is read, not compared.
     await user.click(toggleOf(list, "deploy"));
     const deploy = rowOf(list, "deploy");
-    expect(
-      await within(deploy).findByRole("heading", { name: "Deploying" }),
-    ).toBeTruthy();
-    expect(within(deploy).getByText("Why: Tightened the steps.")).toBeTruthy();
-    expect(
-      within(deploy).getByText(
-        "Agents in Acme already use it. Declining takes it away from them.",
-      ),
-    ).toBeTruthy();
+    await within(deploy).findByRole("heading", { name: "Deploying" });
+    within(deploy).getByText("Why: Tightened the steps.");
+    within(deploy).getByText(
+      "Agents in Acme already use it. Declining takes it away from them.",
+    );
     expect(within(deploy).queryByTestId("diff-patch")).toBeNull();
     await user.click(within(deploy).getByRole("button", { expanded: true }));
     expect(within(deploy).queryByText("Why: Tightened the steps.")).toBeNull();
@@ -210,20 +204,16 @@ describe("the list of the skills attached to a message", () => {
         .getAllByRole("heading", { level: 3 })
         .map((heading) => heading.textContent),
     ).toEqual(["ScribeScribe· 10m", "LinterLinter· 20m"]);
-    expect(
-      within(rules).getByText("The agent goes through both. You choose one."),
-    ).toBeTruthy();
+    within(rules).getByText("The agent goes through both. You choose one.");
     // Nothing is declined here, so each says for itself that it is in use.
     expect(
       within(rules).getAllByText(/^Agents in Acme already use/),
     ).toHaveLength(2);
 
     await user.click(toggleOf(list, "notes"));
-    expect(
-      await within(rowOf(list, "notes")).findByText(
-        "The agent goes through all 3. You choose one.",
-      ),
-    ).toBeTruthy();
+    await within(rowOf(list, "notes")).findByText(
+      "The agent goes through all 3. You choose one.",
+    );
   });
 
   it("shows the skill's files under what a change of who gets it alone says", async () => {
@@ -241,10 +231,8 @@ describe("the list of the skills attached to a message", () => {
     await user.click(toggleOf(list, "triage"));
 
     const row = rowOf(list, "triage");
-    expect(
-      await within(row).findByText("Moves it from All of Acme to Only Scribe."),
-    ).toBeTruthy();
-    expect(await within(row).findByText("Sort them by hand.")).toBeTruthy();
+    await within(row).findByText("Moves it from All of Acme to Only Scribe.");
+    await within(row).findByText("Sort them by hand.");
     expect(within(row).queryByTestId("diff-patch")).toBeNull();
   });
 
@@ -313,7 +301,7 @@ describe("the list of the skills attached to a message", () => {
     let list = await openList(user);
     await within(list).findByText("Scribe, Linter");
     await user.click(toggleOf(list, "triage"));
-    expect(await within(rowOf(list, "triage")).findByText(UNREAD)).toBeTruthy();
+    await within(rowOf(list, "triage")).findByText(UNREAD);
     shell.failingVersions.delete("triage-w1");
     await user.click(
       within(rowOf(list, "triage")).getByRole("button", { name: "Retry" }),
@@ -331,7 +319,7 @@ describe("the list of the skills attached to a message", () => {
         .map((row) => row.textContent),
     ).toEqual(["deployNew skill", "triageChange", "review-rules2 changes"]);
     await user.click(toggleOf(list, "triage"));
-    expect(await within(rowOf(list, "triage")).findByText(UNREAD)).toBeTruthy();
+    await within(rowOf(list, "triage")).findByText(UNREAD);
     expect(agentText(box.handle)).toBe(`${SENTENCE}\n\n${ALL_THREE}`);
     shell.failing.delete("list");
     await user.click(
@@ -339,7 +327,7 @@ describe("the list of the skills attached to a message", () => {
     );
     await within(rowOf(list, "triage")).findByTestId("diff-patch");
     expect(document.activeElement).toBe(openedToggleOf(list, "triage"));
-    expect(within(list).getByText("Scribe, Linter")).toBeTruthy();
+    within(list).getByText("Scribe, Linter");
   });
 
   it("says No longer waiting of one settled since, which counts nowhere and can't be ticked or opened, while what is sent stays", async () => {
@@ -351,7 +339,7 @@ describe("the list of the skills attached to a message", () => {
     const list = await openList(user);
     const settled = (name: string) => {
       const row = rowOf(list, name);
-      expect(within(row).getByText("No longer waiting")).toBeTruthy();
+      within(row).getByText("No longer waiting");
       const tick = within(row).getByRole("checkbox", { name });
       expect(tick.getAttribute("aria-checked")).toBe("false");
       expect(tick.hasAttribute("disabled")).toBe(true);
@@ -362,7 +350,7 @@ describe("the list of the skills attached to a message", () => {
     settled("triage");
     expectCard("2 skills to review", "Acme · 3 changes");
     expect(selectedSaid(list)).toBe("2 selected");
-    expect(askedSaid(list, "3 changes")).toBeTruthy();
+    askedSaid(list, "3 changes");
     expect(agentText(box.handle)).toBe(`${SENTENCE}\n\n${ALL_THREE}`);
 
     // Decided while the list is open.
@@ -373,7 +361,7 @@ describe("the list of the skills attached to a message", () => {
     await waitFor(() => expectCard("1 skill to review", "Acme · 2 changes"));
     settled("deploy");
     expect(selectedSaid(list)).toBe("1 selected");
-    expect(askedSaid(list, "2 changes")).toBeTruthy();
+    askedSaid(list, "2 changes");
     expect(agentText(box.handle)).toBe(`${SENTENCE}\n\n${ALL_THREE}`);
   });
 
@@ -400,6 +388,6 @@ describe("the list of the skills attached to a message", () => {
     };
     render(<UserMessageBody actions={null} message={message} />);
 
-    expect((await screen.findAllByText(ALL_THREE)).length).toBeGreaterThan(0);
+    await screen.findAllByText(ALL_THREE);
   });
 });

@@ -1,34 +1,7 @@
-/**
- * Regression pin for `recordKey`'s composite-key join
- * (`runtime/chat-record-table.ts`).
- *
- * The row map inside `createChatRecordTable` (via the shared
- * `createRecordTable`) is keyed by `recordKey(ownerUserId, chatId)`, which
- * used to join the two components on ASCII code point 31 (the "Unit
- * Separator" control character) rather than the length-prefixed
- * `sessionKeyOf` it is now. Nothing on the wire stops an id from containing
- * that separator itself (the wire schemas are bare `z.string()`), so a
- * separator join is non-injective: putting the separator INSIDE one
- * component of a pair, at a different offset than the other pair uses, still
- * concatenates to the identical character sequence even though the two pairs
- * share no piece. Under the row map's own admission logic
- * (`createRecordTable.applySnapshot`), the SECOND row then silently
- * overwrites the first's map slot before either ever reaches the published
- * slice, so the first chat disappears from the sidebar exactly as if it
- * never existed - no error, no removal frame, nothing to explain it.
- *
- * There is currently no test file for `chat-record-table.ts` at all. The
- * `record()` fixture below mirrors `chat-records-union.test.ts`'s builder of
- * the same name; `getCurrentUserId: () => null` is that same file's
- * "nobody signed in" convention, under which `isOwnedRecordVisibleToUser`
- * short-circuits to visible-to-everyone so both colliding owners can be
- * observed side by side.
- *
- * IMPORTANT: the separator is built with `String.fromCharCode`, never typed
- * as a source-level escape or pasted as a raw control byte - either of those
- * risks landing an actual control byte in this file (git then flips it to
- * binary).
- */
+// Wire IDs can contain separators. A delimiter join can collapse distinct
+// owner and chat pairs before publication. Use a null viewer to observe
+// both owners together. Construct the separator at runtime to keep control
+// bytes out of the source and the file readable in diffs.
 import { describe, expect, it } from "vitest";
 import type {
   ChatRecordSummaryStreamV112,
@@ -84,8 +57,6 @@ const UNIT_SEPARATOR = String.fromCharCode(31);
  *
  *   (OWNER_A, CHAT_ID_A) -> "a"  + SEP + "b" + SEP + "c"
  *   (OWNER_B, CHAT_ID_B) -> "a" + SEP + "b"  + SEP + "c"
- *
- * Both produce the same six-character-plus-separators sequence.
  */
 const CHAT_ID_A = `b${UNIT_SEPARATOR}c`;
 const OWNER_A = "a";
@@ -123,18 +94,13 @@ describe("createChatRecordTable - recordKey collision resistance", () => {
       throw new Error("expected a publication from the first snapshot");
     }
 
-    // BOTH rows survive ingest. Under the old join, row B silently replaced
-    // row A inside the table's own row map before either reached this slice,
-    // so `allIds` would carry only one of the two chat ids.
+    // A key collision would silently replace the first row on ingest.
     expect(publication.chatRecords.allIds.slice().sort()).toEqual(
       [CHAT_ID_A, CHAT_ID_B].sort(),
     );
-    expect(publication.chatRecords.byId[CHAT_ID_A]).toBeDefined();
-    expect(publication.chatRecords.byId[CHAT_ID_B]).toBeDefined();
     expect(publication.chatRecords.byId[CHAT_ID_A].title).toBe("Row A");
     expect(publication.chatRecords.byId[CHAT_ID_B].title).toBe("Row B");
 
-    // Updating B (a push upsert) must not touch A.
     const upsertDelta: ChatRecordDelta = {
       kind: "upsert",
       epicId: EPIC_ID,
@@ -152,7 +118,6 @@ describe("createChatRecordTable - recordKey collision resistance", () => {
     expect(afterUpsert.chatRecords.byId[CHAT_ID_B].title).toBe("Row B renamed");
     expect(afterUpsert.chatRecords.byId[CHAT_ID_A].title).toBe("Row A");
 
-    // Removing A (a push remove) must not touch B's already-updated row.
     const removeDelta: ChatRecordDelta = {
       kind: "remove",
       epicId: EPIC_ID,
@@ -199,10 +164,7 @@ describe("createChatRecordTable - recordKey collision resistance", () => {
 
     const afterB = table.beginPendingCreation(pendingB);
     if (afterB === null) {
-      // Under the old join, `pendingCreations.has(key)` already reads TRUE
-      // for pendingB's key (it collides with pendingA's), so registration is
-      // refused outright - the second chat the user just created never even
-      // gets a stand-in.
+      // Colliding keys would make the second creation look registered.
       throw new Error(
         "expected a publication registering pendingB - registration was refused, which means its key collided with pendingA's",
       );
@@ -211,7 +173,6 @@ describe("createChatRecordTable - recordKey collision resistance", () => {
       [CHAT_ID_A, CHAT_ID_B].sort(),
     );
 
-    // Clearing A must not clear B.
     const afterClear = table.clearPendingCreation(CHAT_ID_A);
     if (afterClear === null) {
       throw new Error("expected a publication from clearing pendingA");
@@ -311,10 +272,8 @@ describe("createChatRecordTable - a delta reads the home of its OWN row", () => 
 
     const settled = afterSignIn.chatRecords.byId[SHARED_ID];
     expect(settled.title).toBe("Registry-homed, renamed");
-    // THE REDDENING ASSERTION. Reading the home off the published slice
-    // handed this delta the doc-homed stranger's `true`, so a registry-homed
-    // chat comes back claiming a home it does not have and its rename is
-    // routed to a writer that cannot address it.
+    // Inheriting the other owner's doc home would route the rename to a
+    // writer that cannot address this registry chat.
     expect(settled.docResident).toBe(false);
   });
 });

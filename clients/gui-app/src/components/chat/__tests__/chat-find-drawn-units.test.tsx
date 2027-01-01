@@ -17,6 +17,7 @@ import type { BrowserAnnotationRecord } from "@traycer/protocol/persistence/epic
 import {
   buildChatFindRows,
   chatFindAnnotationsUnitId,
+  chatFindPrQuotesUnitId,
   chatFindMessageContentUnitId,
   chatFindMessageSenderUnitId,
   chatFindNextStepsUnitId,
@@ -898,33 +899,8 @@ describe("the words around a message, counted and drawn", () => {
 
   it("opens a message about several events for a word only its text has", () => {
     const message = batchMessage();
-    let forceOpen = (_keys: ReadonlyArray<ChatCollapsibleKey>): void => {
-      throw new Error("The find store is not mounted");
-    };
-    function FindHandle(): null {
-      const setForcedOpen = useSetChatFindForcedOpen();
-      useEffect(() => {
-        forceOpen = (keys) => {
-          for (const key of keys) setForcedOpen(key, true);
-        };
-      }, [setForcedOpen]);
-      return null;
-    }
-    draw(
-      <>
-        <FindHandle />
-        <UserMessageBody actions={null} message={message} />
-      </>,
-    );
-    const [row] = buildChatFindRows(
-      [message],
-      TILE_INSTANCE_ID,
-      new Set(),
-      PLAIN_FIND_RENDERING,
-    );
-    const matched = row.units.filter(
-      (unit) => findTextMatches(unit.text, "refused", false).length > 0,
-    );
+    const forceOpen = drawUserWithFind(message);
+    const matched = matchedUnits(message, "refused");
     expect(matched.map((unit) => unit.unitId)).toEqual([
       chatFindMessageContentUnitId(message.id),
     ]);
@@ -943,14 +919,54 @@ describe("the words around a message, counted and drawn", () => {
     const message = userMessage({
       browserAnnotations: [PAGE_NOTE, CANVAS_NOTE],
     });
-    drawUser(message);
+    const forceOpen = drawUserWithFind(message);
 
     const unitId = chatFindAnnotationsUnitId(message.id);
+    expect(screen.queryByText("Tighten the spacing")).toBeNull();
+    act(() => forceOpen(matchedUnits(message, "spacing")[0].owningChain));
+
     expectUnit(
       message,
       unitId,
       "Make the hero pop\nTighten the spacing\nPay now",
     );
+  });
+
+  it("agree on the quotes attached from a pull request, apart from the text", () => {
+    const message = userMessage({
+      structuredContent: {
+        type: "doc",
+        content: [
+          ...["Lower the\nsun", "Name the petal"].map((said) => ({
+            type: "blockquote",
+            content: [
+              "PR acme/garden#482",
+              "comment noor",
+              "",
+              ...said.split("\n"),
+            ].map((text) => ({
+              type: "paragraph",
+              content: text.length === 0 ? [] : [{ type: "text", text }],
+            })),
+          })),
+          { type: "paragraph", content: [{ type: "text", text: "Do these" }] },
+        ],
+      },
+    });
+    const forceOpen = drawUserWithFind(message);
+
+    act(() => forceOpen(matchedUnits(message, "petal")[0].owningChain));
+
+    const unitId = chatFindPrQuotesUnitId(message.id);
+    const counted = countedUnits(message).get(unitId) ?? "";
+    // The card keeps the quote's lines, so no match spans two.
+    expect(findTextMatches(counted, "the sun", false)).toHaveLength(0);
+    expectUnit(
+      message,
+      unitId,
+      "Lower the\nsun\nacme/garden#482 · comment noor\nName the petal\nacme/garden#482 · comment noor",
+    );
+    expectUnit(message, chatFindMessageContentUnitId(message.id), "Do these");
   });
 
   it("counts and lights neither an absent comment nor what was marked", () => {
@@ -1013,3 +1029,40 @@ describe("the words around a message, counted and drawn", () => {
     ).toHaveLength(0);
   });
 });
+
+/** Draws the message with the transcript's find, and answers how a match opens it. */
+function drawUserWithFind(
+  message: ChatMessageModel,
+): (keys: ReadonlyArray<ChatCollapsibleKey>) => void {
+  let forceOpen = (_keys: ReadonlyArray<ChatCollapsibleKey>): void => {
+    throw new Error("The find store is not mounted");
+  };
+  function FindHandle(): null {
+    const setForcedOpen = useSetChatFindForcedOpen();
+    useEffect(() => {
+      forceOpen = (keys) => {
+        for (const key of keys) setForcedOpen(key, true);
+      };
+    }, [setForcedOpen]);
+    return null;
+  }
+  draw(
+    <>
+      <FindHandle />
+      <UserMessageBody actions={null} message={message} />
+    </>,
+  );
+  return (keys) => forceOpen(keys);
+}
+
+function matchedUnits(message: ChatMessageModel, query: string) {
+  const [row] = buildChatFindRows(
+    [message],
+    TILE_INSTANCE_ID,
+    new Set(),
+    PLAIN_FIND_RENDERING,
+  );
+  return row.units.filter(
+    (unit) => findTextMatches(unit.text, query, false).length > 0,
+  );
+}

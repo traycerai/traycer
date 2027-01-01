@@ -22,15 +22,7 @@ import type {
 import type { ManagedCommand } from "@traycer/protocol/host/managed-command/unary-schemas";
 import type { ChatPortForward } from "@traycer/protocol/host/port-forward";
 
-/**
- * `useChatDockChrome` (`chat-tile-lower-surfaces.tsx`) is the piece deciding
- * which dock rows fold into a compact chip, what those chips print, and how a
- * click gets a row back - and it carries the most logic in the file, with no
- * suite that actually renders it. `chat-lower-background-spacing.test.tsx`
- * mounts the same surface but stubs `ChatComposer` in a way that drops
- * `workspaceControls` entirely, so the strip the chips live in never renders
- * there. This suite renders it for real.
- */
+// Exercise compact chips through the real ChatLowerDock above the composer.
 
 vi.mock("@/lib/host/stream-runtime-context", async (importOriginal) => ({
   ...(await importOriginal<
@@ -187,9 +179,7 @@ vi.mock("@dnd-kit/sortable", () => ({
 }));
 
 // Renders `workspaceControls` rather than discarding it, so the row's own
-// contents stay observable. The compact chips are NOT in it any more (A12,
-// L-97) - `ChatLowerDock` draws the strip above the composer, which is outside
-// this stub and is what the chip assertions below reach.
+// contents stay observable.
 vi.mock("@/components/chat/composer/chat-composer", () => ({
   ChatComposer: (props: {
     readonly workspaceControls: ReactNode;
@@ -619,10 +609,6 @@ function surfacesProps(patch: {
       onSubmitMessage: () => false,
       onSideChat: () => false,
       onSettingsChange: null,
-      // The one required departure from the background-spacing harness: this
-      // must actually contain the strip, not `null`.
-      // The chips are no longer in the workspace row (A12, L-97):
-      // `ChatLowerDock` renders the strip itself, above the composer.
       workspaceControls: <div data-testid="workspace-controls-stub" />,
       workspaceAvailability: WORKSPACE_COMPOSER_READY,
       onClone: () => undefined,
@@ -863,9 +849,7 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     );
 
     const chip = screen.getByTestId("chat-dock-chip-filesChanged");
-    // The file count leads, the panel header's own totals follow. `chipText`
-    // now reads the WHOLE chip, so the next line is the same assertion with
-    // the deltas included rather than a second, narrower one.
+    // The file count leads, followed by the panel header's totals.
     expect(chip.textContent).toBe(`2+5${MINUS}3`);
     expect(chip.getAttribute("aria-label")).toBe(
       "Files changed. 2 files, 5 lines added, 3 removed.",
@@ -1176,13 +1160,8 @@ describe("useChatDockChrome via ChatDockCompactStrip", () => {
     },
   );
 
-  // The report that started this: a Traycer shell following a PR drew `⏸ 1` -
-  // a pause glyph over a live process. The count was right all along (the host
-  // reports a monitoring shell as `running` like any other), so the glyph was
-  // the whole of the lie, and one blink was too quiet to contradict it.
-  //
-  // `monitoring: true` is the case that was reported, and it must be
-  // indistinguishable from any other live shell here.
+  // The host reports monitoring shells as running. Their glyph must
+  // match other live shells even when the count alone looks correct.
   it("draws a running monitor shell as the lit section mark that says it is running", () => {
     useLayoutStore.getState().setRegionValues("background", { size: "chip" });
 
@@ -1766,9 +1745,8 @@ describe("each pill's tooltip", () => {
     );
   });
 
-  // Its own render: the agents pill needs a genuinely running agent now that
-  // a received A2A row alone no longer creates it (staging round 4) - that
-  // case is covered on its own above.
+  // Render a running agent separately. A received prompt belongs in the
+  // queue and cannot create the agents pill on its own.
   it("counts the agents rather than listing them, with the agent-sent row still in the queue", async () => {
     allPills();
     setAgentStopControls({

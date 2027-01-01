@@ -26,7 +26,6 @@ export function TeamComputerClaimDialog(props: {
     readonly hostId: string;
     readonly hostName: string | null;
   } | null;
-  /** `useTeamComputerClaim`'s. */
   readonly claim: {
     readonly isPending: boolean;
     readonly error: Error | null;

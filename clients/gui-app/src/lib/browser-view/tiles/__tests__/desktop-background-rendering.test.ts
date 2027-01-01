@@ -109,14 +109,11 @@ describe("installDesktopBackgroundRendering", () => {
         },
       }),
     );
-    // Nothing held yet: the install itself tells main the window needs no
-    // unseen rendering.
     expect(sent).toEqual([false]);
 
     const first = acquire();
     expect(sent).toEqual([false, true]);
 
-    // A second entry is no edge, and must not resend.
     const second = acquire();
     expect(sent).toEqual([false, true]);
 
@@ -131,13 +128,11 @@ describe("installDesktopBackgroundRendering", () => {
     await vi.advanceTimersByTimeAsync(GRACE_MS);
     expect(sent).toEqual([false, true, false]);
 
-    // Uninstall while demanding: it hands the demand back.
     const third = acquire();
     expect(sent).toEqual([false, true, false, true]);
     uninstall();
     expect(sent).toEqual([false, true, false, true, false]);
 
-    // And it stopped listening: a later edge sends nothing.
     third.release();
     await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
     expect(sent).toEqual([false, true, false, true, false]);
@@ -166,7 +161,6 @@ describe("installDesktopBackgroundRendering", () => {
     await vi.advanceTimersByTimeAsync(GRACE_MS / 2);
     const after = acquireBrowserMediaEntry({ key, createPeer });
     await vi.advanceTimersByTimeAsync(GRACE_MS * 2);
-    // The remount kept the entry alive: no false, and no second true.
     expect(sent).toEqual([false, true]);
 
     after.release();

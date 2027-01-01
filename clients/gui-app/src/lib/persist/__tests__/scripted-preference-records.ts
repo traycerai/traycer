@@ -47,7 +47,6 @@ export class ScriptedPreferenceRecords {
     return next;
   }
 
-  /** A clear: every record is gone. */
   clear(): void {
     this.values.clear();
   }

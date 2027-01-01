@@ -68,7 +68,6 @@ interface TaskMoveSetupStripActions {
   readonly onDismiss: () => void;
 }
 
-/** Post-move task setup strip and its `Review setup` popover. */
 export function TaskMoveSetupStripView(props: {
   readonly destinationLabel: string;
   readonly model: TaskMovePostMoveSetupModel;

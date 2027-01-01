@@ -109,7 +109,6 @@ export function artifactsAwaitIndex(
   );
 }
 
-/** Where a task session's index lane comes from. */
 export interface ArtifactIndexLaneSource {
   /**
    * Whether the session on `client` reads its artifacts through the index
@@ -119,7 +118,6 @@ export interface ArtifactIndexLaneSource {
     client: IHostStreamClient<HostStreamRpcRegistry>,
     state: TaskArtifactMode | null,
   ) => boolean | null;
-  /** The stream client the session's index lane subscribes on. */
   readonly streamClientFor: (
     client: IHostStreamClient<HostStreamRpcRegistry>,
   ) => IStreamClient<HostStreamRpcRegistry>;
@@ -146,7 +144,6 @@ export const SESSION_ARTIFACT_INDEX_LANE: ArtifactIndexLaneSource = {
   streamClientFor: (client) => client,
 };
 
-/** Index lane subscriptions on `streamClient`. */
 export function indexLaneOn(
   streamClient: IStreamClient<HostStreamRpcRegistry>,
 ): EpicIndexStreamClientFactory {

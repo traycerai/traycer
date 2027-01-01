@@ -12,7 +12,6 @@ import {
   DEFAULT_REPLAY_WINDOW_SIZE,
   NOISE_V2_MESSAGE0_BYTES,
   NoiseSession,
-  type NoiseHandshakeState,
   type NoiseKeyPair,
 } from "@traycer/protocol/crypto/noise";
 import {
@@ -87,7 +86,6 @@ export class FakeSocket implements StreamWebSocketLike {
 interface FakeConnection {
   readonly socket: FakeSocket;
   noise: NoiseSession | null;
-  handshake: NoiseHandshakeState | null;
   readonly reassembler: ChunkReassembler;
   readonly seqByStream: Map<number, number>;
   /**
@@ -294,7 +292,6 @@ export class FakeRelayHost {
           },
         ),
         noise: null,
-        handshake: null,
         reassembler: new ChunkReassembler(undefined),
         seqByStream: new Map(),
         inboundSeqByStream: new Map(),
@@ -564,7 +561,6 @@ export class FakeRelayHost {
         return;
       }
       const msg1 = await handshake.writeMessage(new Uint8Array(0));
-      connection.handshake = handshake;
       connection.noise = NoiseSession.fromHandshake(
         handshake,
         DEFAULT_REPLAY_WINDOW_SIZE,
@@ -703,6 +699,7 @@ export class FakeRelayHost {
           },
           binary: null,
         });
+        // Record after encryption so tests can safely advance virtual time.
         this.unaryResponses.push({ method, error: response.error });
       };
       const responseDelayMs = this.unaryResponseDelayMs;
@@ -715,8 +712,6 @@ export class FakeRelayHost {
           }, responseDelayMs);
         });
       }
-      // After the send resolves, so this records delivery: `sendMux` awaits encryption,
-      // and a test that jumps virtual time on this entry would race it.
       return;
     }
     if (message.type === MuxFrameType.CLOSE) {

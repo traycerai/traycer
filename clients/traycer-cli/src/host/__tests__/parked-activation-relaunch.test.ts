@@ -120,7 +120,6 @@ describe("parkedActivationRelaunchable", () => {
   });
 
   it("false for a park with a matching claim but NO install record on disk", async () => {
-    // Deliberately no `writeInstallRecord()` call.
     const { parkedActivationRelaunchable } =
       await import("../parked-activation-relaunch");
 
@@ -197,10 +196,7 @@ describe("parkedActivationRelaunchable", () => {
   // catches exactly that code and answers `null` rather than propagating, so
   // an observational caller (`host status`) does not die on it.
   it("null when the install record file is present but malformed JSON", async () => {
-    // No `writeInstallRecord()` call - the file at
-    // `hostInstallRecordPath("production")` does not exist yet on a fresh
-    // temp HOME, so its parent directory is created explicitly before the
-    // malformed bytes are written there.
+    // A fresh home needs the parent directory before writing malformed JSON.
     const { hostInstallRecordPath } = await import("../../store/paths");
     const path = hostInstallRecordPath("production");
     mkdirSync(dirname(path), { recursive: true });
@@ -228,12 +224,8 @@ describe("parkedActivationRelaunchable", () => {
   // throw a real errno (EISDIR), not the ENOENT the reader already maps to
   // "absent". `parkedActivationRelaunchable` must fold that into `null` the
   // same way it folds malformed JSON, so an observational caller does not
-  // die on it (traycer#2208 review, Codex P2: only ENOENT was mapped to
-  // absent and every other errno used to rethrow).
+  // die on it.
   it("null when the install record path exists but cannot be read as a file (errno, not ENOENT)", async () => {
-    // No `writeInstallRecord()` call - create a directory at the install
-    // record's own path instead of a file, so `readHostInstallRecord`'s
-    // `readFile` throws EISDIR rather than reading JSON.
     const { hostInstallRecordPath } = await import("../../store/paths");
     const path = hostInstallRecordPath("production");
     mkdirSync(path, { recursive: true });
@@ -259,9 +251,8 @@ describe("parkedActivationRelaunchable", () => {
 
 // `describeNonterminalRecordRecovery` is the ONE writer of the "what now"
 // sentence for `host restart`, `host free-port-and-restart` and `host status`.
-// Its first shipped version promised one-step recovery for every park; for a
-// park whose install has since changed, `host update` instead terminalizes it
-// `failed {install-changed}` and exits without a restart (traycer#2208 review).
+// For a stale activation claim, host update records install-changed and
+// exits without restarting the host.
 describe("describeNonterminalRecordRecovery", () => {
   const claim = {
     installedVersion: "1.7.0",
@@ -317,7 +308,6 @@ describe("describeNonterminalRecordRecovery", () => {
     expect(sentence).toContain("installed host no longer matches");
     expect(sentence).toContain("retire the stale record");
     expect(sentence).toContain("'traycer host ensure' to start the host");
-    // The overpromise this replaces: never claim the resume brings it back.
     expect(sentence).not.toContain("also starts the host");
   });
 

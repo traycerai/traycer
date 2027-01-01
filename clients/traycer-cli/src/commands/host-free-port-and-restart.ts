@@ -35,11 +35,8 @@ import {
 // `traycer host free-port-and-restart --pid <pid> --port <port>` - the
 // CLI-owned mapping for Doctor's Free-Port-and-Restart fix.
 //
-// PUBLIC (#1505 flipped the registration in `index.ts`), because `host doctor`
-// prints this exact line for a person to type when it finds a port conflict: a
-// command a diagnostic hands to a user belongs in `--help`. That is why every
-// failure message below is written for a human audience rather than only for
-// Desktop's error toast.
+// `host doctor` prints this command for people to run, so keep it in
+// public help and write failures for people as well as Desktop.
 //
 // Still destructive and still last-resort. The renderer confirms the foreign
 // process's identity with the user before dispatching it over NDJSON, and a
@@ -47,27 +44,14 @@ import {
 // (`killConflictingPortOwner` refuses to signal a PID that does not own the
 // port) rather than trusting the numbers on the command line.
 //
-// `cli-lock` coverage (Host Update Layer Redesign Tech Plan, "Lifecycle
-// lock coverage"): the kill (if requested), its verification, and the
-// restart all execute inside ONE lock acquisition, so this can never enter
-// another actor's apply/install/activation critical section, and no other
-// actor can take the freed port between the verification and the restart.
+// Hold `cli-lock` across the requested kill, verification and restart so
+// other lock holders cannot apply, install, activate or reclaim the port
+// between verification and restart.
 //
-// THE KILL GATES THE RESTART. This command used to call `controller.restart`
-// unconditionally and return `exitCode: 0` even when the termination failed,
-// with the reason demoted to a warning inside the success envelope. That is
-// the worst possible shape for this particular repair: the host is restarted
-// into a port a foreign process still holds, so it cannot bind and comes back
-// down, while Doctor and Desktop are told the port conflict was fixed and the
-// user is sent looking somewhere else entirely (audit finding CLI-011).
-//
-// So the sequence is now kill -> verify -> restart, and a verification that
-// does not confirm release throws a structured error BEFORE the restart. The
-// host is left exactly as it was: still down on a held port, which is the
-// truthful state and the one whose error message names the process to deal
-// with. Desktop's non-macOS path maps the thrown error onto its `failed`
-// outcome after `reloadAfterServiceCycleFailure()`, which is correct here
-// because no service cycle was attempted.
+// If a repair was requested, fail under the lock unless the port is free.
+// Restarting on a held port could leave the host unable to bind. Desktop
+// reloads state on a CLI failure even though the failed port check skipped
+// the restart.
 //
 // A DESKTOP-origin request over a host started by `traycer host start` in a
 // terminal (a `foreground` run) is refused `E_HOST_NOT_SERVICE_RUN` first
@@ -98,25 +82,11 @@ export function buildHostFreePortAndRestartCommand(
   return async (ctx): Promise<CommandResult> => {
     // `--pid` and `--port` are both-or-neither.
     //
-    // The `--pid`-alone direction was always rejected: without a port there is
-    // nothing to verify ownership against, and signalling an unverified PID is
-    // the one thing this command must never do. The `--port`-alone direction
-    // was NOT, and silently degraded to a bare restart - no kill attempted, no
-    // error, exit 0, and human output announcing a successful repair. That is
-    // the same failure shape as CLI-011 itself (a repair reporting success it
-    // did not earn), and it only became reachable by a human when `host
-    // doctor` started printing this command for users to type: a half-typed
-    // line now answers "port conflict fixed" for a conflict it never touched.
+    // Never signal a PID without verifying it owns the port. A partial
+    // request must also fail instead of silently becoming a plain restart.
     //
-    // Passing NEITHER remains legal and remains a plain restart. Desktop's
-    // `HostController#freePortAndRestart` pushes the two flags conditionally
-    // (host-controller.ts), so a bare `["host","free-port-and-restart"]` is a
-    // live machine call, and the help text names that behaviour rather than
-    // hiding it. Note what is deliberately NOT done here: refusing the bare
-    // form for "interactive" callers only. Inferring a safety boundary from a
-    // TTY is exactly the anti-pattern the audit calls out for `host start`,
-    // and a contract that changes with the shape of the caller's stdout is
-    // not a contract.
+    // Desktop's `freePortAndRestart` can omit both flags for a restart.
+    // Accept that form regardless of whether stdout is a TTY.
     if ((args.pid === null) !== (args.port === null)) {
       const missing = args.pid === null ? "--pid" : "--port";
       const supplied = args.pid === null ? "--port" : "--pid";
@@ -178,13 +148,8 @@ export function buildHostFreePortAndRestartCommand(
             verifyMutationCapability: () =>
               requireCliUpdateMutationCapability(capability, contenderOptions),
           });
-          // Thrown from INSIDE the lock, before the restart below. Leaving
-          // the lock first would open a window for another actor to act on
-          // the state this failure is about, and - far more importantly -
-          // reaching the restart at all is the defect: a host restarted onto
-          // a port it cannot bind is strictly worse than a host left down,
-          // because the restart consumes the supervisor's backoff budget and
-          // erases the pid metadata Doctor reads to diagnose the conflict.
+          // Restarting against a held port consumes supervisor backoff
+          // and erases the PID metadata Doctor needs for diagnosis.
           const failure = portRepairFailure({
             result: killInner,
             pid: args.pid,
@@ -195,9 +160,8 @@ export function buildHostFreePortAndRestartCommand(
           if (failure !== null) throw failure;
         }
         const stopOnly = contenderContext.recoveryAction === "stop-only";
-        // Compared for every stop-only record, deferred ones included, so the
-        // guidance below describes THIS record (`host restart` has the same
-        // reasoning; traycer#2208 review).
+        // Compare even deferred stop-only records so guidance describes
+        // the exact record protected by this lock.
         const parkMatchesInstall = stopOnly
           ? await parkedActivationRelaunchable(
               ctx.runtime.environment,
@@ -315,10 +279,6 @@ export function buildHostFreePortAndRestartCommand(
         port: args.port,
         pid: args.pid,
         processName: null,
-        // `killed: false` now means only "no kill was requested" (`--pid`
-        // omitted). A requested-but-failed kill never reaches this payload -
-        // it threw above - which is what makes the exit-0 envelope of this
-        // command a trustworthy statement that the port was freed.
         killed: kill?.killed ?? false,
         killError: kill?.killError ?? null,
         release: kill?.release ?? null,

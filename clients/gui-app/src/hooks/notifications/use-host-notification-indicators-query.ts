@@ -84,15 +84,10 @@ type CombinedIndicatorResults = Omit<HostNotificationIndicatorsQuery, "hostId">;
 export function useHostNotificationIndicators(
   args: UseHostNotificationIndicatorsArgs,
 ): HostNotificationIndicatorsQuery {
-  // The caller-named owner when present; otherwise the NOTIFICATION host,
-  // never the app-wide active one. A `null` caller is asking about the feed
-  // the notification centre renders (`home: local` is a partition question
-  // ABOUT that machine), and that centre is pinned to the local host - asked
-  // of a different host it describes that host's local partition instead, so
-  // indicators light for rows the feed does not hold and stay dark for rows
-  // it does. The id-half hook keeps this null-safe in provider-less trees;
-  // only when no local host exists does the resolver fall back to the
-  // app-wide client, which is the pre-local-room behaviour.
+  // A null caller means the feed's serving host. Each host has its own
+  // local partition, so another host could light indicators for absent rows.
+  // The ID hook works without HostRuntimeProvider. If neither host ID
+  // resolves, useHostClientForHostId falls back to the following client.
   const notificationHostId = useNotificationResolveHostId();
   const resolvedHostId = args.hostId ?? notificationHostId;
   const client = useHostClientForHostId(resolvedHostId);

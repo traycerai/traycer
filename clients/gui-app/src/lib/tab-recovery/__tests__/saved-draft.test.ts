@@ -297,8 +297,7 @@ describe("prepareSavedDraft", () => {
     // Signed in, as production is whenever a saved draft can reach a host:
     // `resolveNamedHostClient` answers only for an established account, and
     // the blob transport's write-back fence requires an auth state allowed to
-    // serve the read. Without this the fixture modelled a recovery no signed
-    // -out window could perform.
+    // serve the read.
     useAuthStore.setState({
       status: "signed-in",
       contextMetadata: { userId: "owner-1", username: "owner-1" },
@@ -559,9 +558,7 @@ describe("prepareSavedDraft", () => {
     // an ordinary state, since a landing row naming a hash roots it whether
     // or not the bytes were ever fetched here. Ordinary admission charges
     // nothing for a rooted candidate, which is right for a root whose bytes
-    // are present and wrong for one that is rooted while absent: the
-    // recovery below then wrote its bytes for free and the partition
-    // finished over its budget.
+    // are present. Recovery must budget for missing bytes before storing them.
     const hash = await sha256Hex(IMAGE_BYTES);
     useLandingDraftStore.setState({
       drafts: [localDraft("rooting-row", imageDocumentWithSize(hash, 0))],

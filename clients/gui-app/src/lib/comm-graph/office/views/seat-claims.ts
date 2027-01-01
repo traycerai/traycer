@@ -1,7 +1,6 @@
 import { officeAgentIsShown } from "@/lib/comm-graph/office/office-room-plates";
 import type { OfficePlanInput } from "@/lib/comm-graph/office/views/office-view";
 
-/** A seat and the agent it is to go to. */
 export type OfficeSeatClaim = readonly [seatId: string, agentId: string];
 
 /**

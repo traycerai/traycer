@@ -176,7 +176,6 @@ describe("useChatSandboxState", () => {
     });
   });
 
-  // Unanswered and failed team reads hand the hook the same input, so one case stands for both.
   it.each([
     ["not answered", new Set<string>()],
     ["a failed refetch with retained team data", new Set([TEAM_ENV])],

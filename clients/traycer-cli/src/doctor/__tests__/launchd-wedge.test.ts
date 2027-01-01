@@ -2,12 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ProbeCommandResult } from "@traycer-clients/shared/host-lifecycle";
 import { probeMacosWedgedJob } from "../launchd-wedge";
 
-// The v1.1.8 lockout shape, pinned at the doctor probe: launchd holds the
-// label loaded (ownership checks read "healthy") while the job itself
-// cannot run. The probe must report only on positive wedge evidence from
-// the job's run state, route the repair by who owns the registration, and
-// stay silent on healthy, absent, and unreadable worlds - a probe that
-// can cry wolf would be disabled within a release.
+// A loaded label can pass ownership checks while the job cannot run.
+// Report only positive run-state evidence and route repair by owner.
+// Stay silent for healthy, absent or unreadable jobs.
 
 function printResult(stdout: string): ProbeCommandResult {
   return {
@@ -141,11 +138,8 @@ describe.runIf(process.platform !== "win32")("probeMacosWedgedJob", () => {
     // "runs print -> bootout -> bootstrap -> kickstart").
     expect(issue?.terminalCommand).toBe("traycer host service install");
     expect(issue?.fixAction).toBe("service-install");
-    // Pinned in the other direction too, because the wrong answer here is
-    // not a missing action but a plausible one that cannot work: `restart`
-    // ends in `kickstart -k` against that same cached definition, and both
-    // `host-start` and `host-restart` resolve to `restartHost()` in the GUI.
-    // Offering either returns the user to this exact card.
+    // When available, the GUI restart route handles both `host-start` and
+    // `host-restart`. A kickstart reuses the wedged job's cached definition.
     expect(issue?.terminalCommand).not.toBe("traycer host restart");
     expect(issue?.fixAction).not.toBe("host-start");
     expect(issue?.fixAction).not.toBe("host-restart");

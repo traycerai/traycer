@@ -50,17 +50,12 @@ export interface OpenInEditorButtonProps {
 export function OpenInEditorButton(props: OpenInEditorButtonProps) {
   const runnerHost = useRunnerHost();
   const { openTarget } = props;
-  // The opener dispatches on the PANEL'S OWN client now (`hostClient`), so the
-  // gate is no longer "does the target match the app-wide effective host" -
-  // it is local-only for a different reason: the editor URL-scheme launch
-  // itself only works on THIS machine, so the target's own host (whichever
-  // one the panel is pinned to) must be the local one, not merely dialable.
-  // Called unconditionally, before the early return below, per Rules of Hooks.
+  // Editor URL schemes launch on this machine, so require a local target
+  // (or a mock host). Keep hooks unconditional.
   const openTargetHostId = openTarget?.hostId ?? null;
   const openTargetHostIsLocal = useHostPathOpenAvailability(openTargetHostId);
-  // Finder rides the same RPC but has its own, stricter gate (local host AND a
-  // Mac AND a host that negotiated `editor.openPaths` 1.2). Called
-  // unconditionally for the same Rules-of-Hooks reason as the lookup above.
+  // Finder also requires a Mac outside the mobile app and negotiated
+  // editor.openPaths major 1, minor 1 or later.
   const finderAvailable = useFinderOpenAvailability(openTargetHostId);
   const offerableEditors = useOfferableEditors(openTargetHostId);
   const defaultEditor = useSettingsStore((s) => s.defaultEditor);
@@ -120,8 +115,6 @@ export function OpenInEditorButton(props: OpenInEditorButtonProps) {
     openInEditor(primaryTargetId);
   };
 
-  // Picking a row from this menu also makes it the default, Finder included -
-  // the primary half then opens the workspace there.
   const handleSelectTarget = (targetId: DefaultOpenTarget) => {
     setDefaultEditor(targetId);
     openInEditor(targetId);
@@ -185,11 +178,7 @@ export function OpenInEditorButton(props: OpenInEditorButtonProps) {
   );
 }
 
-/**
- * The primary half swaps its editor glyph for the pending indicator; the icon
- * arrives already rendered so this stays agnostic about which icon family it
- * was handed (an editor icon, or the generic fallback when no editor resolved).
- */
+/** Accept a rendered icon so the pending state works with any icon family. */
 function PrimaryButtonGlyph(props: {
   readonly openingEditor: boolean;
   readonly icon: ReactNode;

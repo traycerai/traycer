@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.ApplicationInfo;
+import android.graphics.Bitmap;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.IBinder;
@@ -78,7 +79,9 @@ public class HostPageActivity extends ComponentActivity {
         @Override
         public void onReceive(Context context, Intent intent) {
             String target = intent.getStringExtra(EXTRA_VIEW_ID);
-            if (viewId != null && viewId.equals(target)) end("closed");
+            if (viewId != null && viewId.equals(target)) {
+                end(intent.getBooleanExtra(HostPageViewPlugin.EXTRA_HOST_CLOSE, false) ? "host-closed" : "closed");
+            }
         }
     };
 
@@ -136,14 +139,19 @@ public class HostPageActivity extends ComponentActivity {
         String realm = intent.getStringExtra(EXTRA_REALM);
         String user = intent.getStringExtra(EXTRA_USER);
         String password = intent.getStringExtra(EXTRA_PASSWORD);
+        String openingUrl = intent.getStringExtra(EXTRA_URL);
         webView = new WebView(this);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         webView.setWebViewClient(new WebViewClient() {
-            /** The first document load has finished or failed. */
-            private boolean firstLoadSettled = false;
+            private final HostPageNavigation navigation = new HostPageNavigation(openingUrl);
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                navigation.started();
+            }
 
             @Override
             public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
@@ -164,21 +172,26 @@ public class HostPageActivity extends ComponentActivity {
             // Later failures are the page's own, as in any browser.
             @Override
             public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (!request.isForMainFrame() || firstLoadSettled) return;
-                firstLoadSettled = true;
-                end("failed");
+                if (!request.isForMainFrame()) return;
+                String reason = navigation.failure(request.getUrl().toString(), request.isRedirect());
+                if (reason != null) end(reason);
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                navigation.committed();
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
-                firstLoadSettled = true;
+                navigation.finished();
             }
         });
         FrameLayout frame = pageFrame(this);
         frame.addView(webView, new FrameLayout.LayoutParams(
             FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(frame);
-        webView.loadUrl(intent.getStringExtra(EXTRA_URL));
+        webView.loadUrl(openingUrl);
     }
 
     /**

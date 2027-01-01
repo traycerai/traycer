@@ -68,12 +68,8 @@ const RUN_SETTINGS_QUERY_OPTIONS = {
  *
  * ## Why a host read at all
  *
- * The renderer's chat record table used to carry `settings` because the epic
- * Y.Doc's chat entry did. Since the single-write pivot nothing writes that
- * entry - `chatProjectionFromRecord` honestly reports `settings: null`, because
- * the registry row it projects carries only a harness-id summary - so every
- * surface rendering resolved settings for a chat it has not opened has no local
- * source left. This is that source.
+ * For an unopened chat, the registry can supply a harness ID but returns
+ * null for settings. A document entry can still hold stale settings.
  *
  * ## Passive, and gated by the caller's MOUNT
  *
@@ -652,13 +648,8 @@ function chunksOf<T>(
 /**
  * Refresh this host's run-settings tuples after a write.
  *
- * The host store is the only thing a settings write updates - for a
- * registry-only chat the record row still summarises to a harness id, and for a
- * pre-pivot chat the doc entry is frozen - so nothing about a successful
- * `epic.updateChatRunSettings` / `epic.updateChatProfile` reaches this cache on
- * its own. Without this, changing a model or profile in the composer leaves
- * mounted consumers showing the old values because a fresh cached entry does
- * not refetch merely because an observer is present.
+ * Model and profile writes update only the host store. Invalidate the
+ * cache because a mounted observer alone will not refetch fresh entries.
  *
  * The method prefixes include both observer kinds across chat membership and
  * viewer keys. Cancel all matching reads before refetching active consumers.

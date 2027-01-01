@@ -18,14 +18,7 @@ const HOST_UPDATE_BANNER_PERSIST_KEY = persistKey(STORE_KEYS.hostUpdateBanner);
  */
 export const HOST_UPDATE_BANNER_SNOOZE_MS = 24 * 60 * 60 * 1000;
 
-/**
- * How long a completed update stays visible in Settings before collapsing.
- *
- * "Completion may auto-collapse after a short acknowledgement".
- * Long enough to read one sentence, short enough that a success nobody needs to
- * act on does not keep occupying the banner — which, for a durable attempt
- * record retained for days, is otherwise exactly what happens.
- */
+/** Allow time to read success without showing a durable record for days. */
 export const HOST_UPDATE_COMPLETE_ACKNOWLEDGE_MS = 8_000;
 
 interface HostUpdateBannerState {

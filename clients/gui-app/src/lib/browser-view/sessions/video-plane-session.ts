@@ -23,10 +23,7 @@ import { startVisibleInterval } from "@/lib/dom/visible-interval";
  * `muted` + `playsInline` autoplay is allowed, but a source attached after
  * mount still needs the kick. jsdom (and any runtime without a media stack)
  * throws instead of returning a promise, which is not a plane failure.
- *
- * Lives beside the video plumbing rather than in the tile's hook, because
- * every surface that attaches a `MediaStream` to a `<video>` needs the same
- * kick - the peek tile and the PiP preview alike.
+ * Both peek and PiP attach streams after mount.
  */
 export function startPlayback(element: HTMLVideoElement): void {
   try {
@@ -38,21 +35,12 @@ export function startPlayback(element: HTMLVideoElement): void {
 }
 
 /**
- * The tile's video plane, as what a render needs to know about it: whether a
- * track exists to mount, and whether it has decoded a frame.
- *
- * The first decoded frame sets `active` and reports `videoPlaneState: "live"`.
- * The host then confirms the handoff from JPEG. Until a track is decoded,
- * its element can mount and decode invisibly beneath the current surface.
- *
- * This is the SINK half of the split `webrtc-media-registry` documents:
- * peer-level failures (track death, terminal connection state) are the
- * registry's to see and report; the first decoded frame and the
- * no-first-frame deadline are only visible from the `<video>` and are
- * reported in from here.
- *
- * The broker owns connectivity retries. A fresh subscription gives the
- * viewer a fresh attachment.
+ * Until a track is decoded, its element can mount and decode invisibly
+ * beneath the current surface. On initial handoff from JPEG, the first
+ * decoded frame sets `active` and lets the registry report live once the
+ * answer is sent. The session watches the decode deadline. The registry
+ * handles peer failures and can reuse a peer across subscriptions. The
+ * broker owns connectivity retries.
  */
 export interface VideoPlaneView {
   /** Non-null from `ontrack` onwards, blank until the first decoded frame. */
@@ -226,22 +214,13 @@ export function createVideoPlaneSession(options: {
   };
 
   /**
-   * Sends one `ping` on `input-reliable`, if the channels are up and no probe
-   * is already outstanding. It rides the SAME encoding human input rides
-   * (a bare wire client frame), so the host parses it on the one input path -
-   * `browser-video-plane-broker.ts` admits `"ping"` alongside the input kinds
-   * and the screencast plane answers it over the mux as `inputPong` (the plain
-   * `pong` kind never reaches this handler: the stream transport eats it).
+   * Send a bare input frame so the broker handles the ping on the input path.
+   * The host replies with `inputPong` because the transport consumes `pong`.
    */
   const probeDataChannelRtt = (): void => {
     if (pingSentAt !== null) {
-      // A probe still outstanding a whole cadence later got no pong - the
-      // subscriber stopped accepting frames mid-flight, or the round changed
-      // under it. Abandon it so one lost reply cannot retire the measurement
-      // for the life of the session, but do NOT start the replacement in the
-      // same breath: the `pong` frame carries no correlation id, so a late
-      // reply arriving next to a fresh ping would be credited to the wrong
-      // one. Skipping a tick makes that window empty instead.
+      // Skip this tick when a probe expires. Replies have no ID, so an
+      // immediate replacement could get credit for a late pong.
       pingSentAt = null;
       return;
     }
@@ -273,10 +252,8 @@ export function createVideoPlaneSession(options: {
     const sampledRound = liveRound;
     if (sampledRound === null || snapshot.negotiationId === null) return;
     const negotiationId = snapshot.negotiationId;
-    // Before the stats read, not after it: the probe must fire on a tick whose
-    // `getStats()` rejects (teardown overlap) too, or one such tick would
-    // retire the measurement. What this sample reports is therefore the
-    // PREVIOUS tick's round trip - the one-cadence lag the field documents.
+    // Probe before getStats so a rejection during teardown cannot skip
+    // the probe. The latest completed round trip typically trails by a tick.
     probeDataChannelRtt();
     void entry
       .getStats()
@@ -368,9 +345,7 @@ export function createVideoPlaneSession(options: {
         return;
       }
       if (frame.kind === "inputPong") {
-        // Nothing else on this stream sends `ping`, so an unmatched reply is
-        // impossible in practice; guarding anyway keeps a stray one from
-        // minting a nonsense RTT out of a stale stamp.
+        // Ignore stray replies while no probe is pending.
         if (pingSentAt === null) return;
         dataChannelRttMs = Math.max(0, performance.now() - pingSentAt);
         pingSentAt = null;

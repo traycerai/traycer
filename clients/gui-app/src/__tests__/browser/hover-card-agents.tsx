@@ -353,23 +353,6 @@ export function Providers(props: { readonly children: ReactNode }): ReactNode {
   );
 }
 
-const fixtureErrors: string[] = [];
-window.addEventListener("error", (event) => {
-  fixtureErrors.push(
-    event.error instanceof Error
-      ? (event.error.stack ?? event.message)
-      : event.message,
-  );
-});
-window.addEventListener("unhandledrejection", (event) => {
-  fixtureErrors.push(
-    event.reason instanceof Error
-      ? (event.reason.stack ?? event.reason.message)
-      : String(event.reason),
-  );
-});
-Reflect.set(window, "__hoverCardAgentsErrors", fixtureErrors);
-
 const rootRoute = createRootRoute({
   component: () => (
     <Providers>

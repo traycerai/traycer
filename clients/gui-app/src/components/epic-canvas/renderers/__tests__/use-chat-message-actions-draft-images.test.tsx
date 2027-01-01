@@ -415,7 +415,6 @@ describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
     });
     const atoms = collectImageAtoms(editUserMessage.mock.calls[0][0].content);
     expect(atoms).toHaveLength(2);
-    // The inherited one travels BARE: hash intact, no bytes.
     const inherited = atoms.filter((atom) => atom.hash === SENT_IMAGE_HASH);
     expect(inherited).toHaveLength(1);
     expect(inherited[0]).toMatchObject({
@@ -428,8 +427,6 @@ describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
     expect(reinlined).toHaveLength(1);
     expect(reinlined[0]?.hash).toBeNull();
     expect(typeof reinlined[0]?.b64content).toBe("string");
-    // The seam itself, not just its output: the resolver was asked about the
-    // added hash and never about the inherited one.
     expect(resolveMocks.resolveDraftImageBytes).toHaveBeenCalledWith(
       ADDED_IMAGE_HASH,
       expect.anything(),
@@ -774,11 +771,8 @@ describe("performEditSubmit (via revertOnEdit.onDontRevert)", () => {
     expect(editUserMessage).not.toHaveBeenCalled();
   });
 
-  // Cancel-and-reopen of the SAME message is a NEW
-  // editing session even though `targetMessageId` is unchanged. Before the
-  // fix, only `targetMessageId` was checked, so the stale job's read would
-  // land and submit the newly reopened edit's content under the OLD job's
-  // revert choices - a send the user never asked for.
+  // Reopening the same message starts a new edit. A stale send must not apply
+  // its revert choices to the new session.
   it("abandons the send when the edit is cancelled and REOPENED on the same message (new session, same target)", async () => {
     let release: (() => void) | null = null;
     resolveMocks.resolveDraftImageBytes.mockImplementation(

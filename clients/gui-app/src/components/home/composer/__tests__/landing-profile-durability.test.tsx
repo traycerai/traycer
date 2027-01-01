@@ -31,14 +31,8 @@ import { DEFAULT_PROVIDER_NATIVE_CAPABILITIES } from "@traycer/protocol/host/pro
 /**
  * Landing-surface durability for the rate-limit switch banner.
  *
- * Mirrors landing-composer.tsx wiring:
- * - real `useProfileRateLimitSwitchPrompt` (default-host providers list)
- * - real `ProfileRateLimitSwitchBanner`
- * - real landing `ComposerToolbarStore` + `commitProfileSelection`
- * - real shared dismissal store
- * - `affectedChatCount: 0`, `runTargetHostId: null`
- * - submit-time settings via `buildChatRunSettings` (same builder the landing
- *   actions path uses for `epic.create`)
+ * The landing banner has a null runTargetHostId and zero affected chats.
+ * The chat fixture uses one affected chat.
  *
  * Fakes only the host providers-list transport and usage presentation
  * (external boundary / nondeterministic gauges). Does not mock the prompt
@@ -215,7 +209,6 @@ function LandingRateLimitBannerHarness(props: {
     profileId,
     selectedModel: props.selectedModel,
     active: props.active,
-    // Landing passes `useHostClient()`; the list mock is the host boundary.
     client: null,
   });
   const visible = prompt.kind === "visible";

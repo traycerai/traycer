@@ -37,17 +37,9 @@ import { SESSION_ARTIFACT_INDEX_LANE } from "@/lib/registries/artifact-index-sea
 import "@/lib/epics/epic-parking-open-tabs";
 
 /**
- * Hands the epic session controller the things it needs from the app that
- * only React can reach: the durable transport opener (the runner host is
- * context-only), a requester for a named host off the app binding, auth
- * revalidation, and a shared session's attach attempt.
- *
- * App-level on purpose, and NOT a provider callback: the controller acquires
- * sessions for tabs no surface is mounted for, so its environment has to
- * exist for as long as the authenticated runtime does rather than for as long
- * as some epic happens to be on screen. Everything that is a fact about a tab
- * or a session - ownership, host selection, retry, backoff - is controller
- * state and is not passed through here.
+ * Supply React-only dependencies throughout the authenticated runtime. Hidden
+ * tabs can need sessions and cache writes without mounted surfaces. The
+ * controller owns host selection, ownership and retries.
  */
 export function EpicSessionControllerBridge(): ReactNode {
   const openTransport = useDurableStreamTransportFactory();
@@ -55,8 +47,6 @@ export function EpicSessionControllerBridge(): ReactNode {
   const runnerHost = useRunnerHostOrNull();
   const binding = useHostBinding();
   const authService = useAuthService();
-  // App-lifetime, like everything else here: the History, task-context and
-  // home write-throughs belong to the live session, not to a mounted surface.
   const queryClient = useQueryClient();
 
   const environment = useMemo((): EpicSessionControllerEnvironment => {
@@ -92,12 +82,8 @@ export function EpicSessionControllerBridge(): ReactNode {
     runnerHost,
   ]);
 
-  // Counts installs so a deferred cleanup can tell "this environment was
-  // torn down" from "this environment was re-installed after my cleanup ran".
-  // React StrictMode (dev) mounts, cleans up and re-mounts the effect with the
-  // SAME environment object; a deferred uninstall keyed on identity alone then
-  // nulls the environment the re-mount just installed, and no epic session can
-  // start for the rest of the window.
+  // StrictMode can reinstall the same object before deferred cleanup.
+  // Count installs so that cleanup cannot disable the new installation.
   const installSeq = useRef(0);
   useEffect(() => {
     installSeq.current += 1;

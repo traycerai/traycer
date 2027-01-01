@@ -8,7 +8,6 @@ import {
   type ScopedImageBytesFetcher,
 } from "@/lib/attachments/image-blob-cache";
 
-/** The scope every case here shares unless it is specifically about scoping. */
 const TEST_SCOPE = "test-scope";
 
 /**
@@ -63,12 +62,7 @@ describe("image-blob-cache", () => {
   });
 
   it("asks the byte source for the SUBJECT, not for the cache identity", async () => {
-    // The scoped key and the fetch argument are two different values that were
-    // one parameter. A caller passing the scoped identity for the key thereby
-    // asked its RPC for `["scope","h1"]`, every request missed, and no
-    // persisted image ever resolved. Nothing asserted this because the cache's
-    // own suite still handed `acquire` a bare function - the type that made
-    // scoping mandatory at the hooks never reached here.
+    // Sending the scoped cache key to the RPC would miss the raw hash.
     const seen: string[] = [];
     const fetcher = vi.fn((subject: string) => {
       seen.push(subject);
@@ -86,7 +80,6 @@ describe("image-blob-cache", () => {
   });
 
   it("keeps two scopes on separate entries for the same subject", async () => {
-    // The round-27 property, asserted at the cache rather than at the hook:
     // `acquire` serves a resolved entry WITHOUT running the second acquirer's
     // fetcher, so sharing across scopes would let one subject's authorization
     // stand in for another's. Both fetchers must run and two URLs must exist.

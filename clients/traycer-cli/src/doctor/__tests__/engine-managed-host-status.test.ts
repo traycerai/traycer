@@ -68,15 +68,8 @@ let port = 0;
 
 type RequestFrame = Extract<ClientFrame, { kind: "request" }>;
 
-/**
- * A managed door that acks every open and never answers a request, or, when
- * `dropAfterRequest` is set, closes the connection once a request arrives.
- * When `answerRequest` is set it answers a request with that frame instead,
- * when `errorAfterOpen` is set it errors the connection after the open
- * frame, before any `openAck`, and while `openRefusalsLeft` is above zero it
- * answers an open with the `openRefusal` fatal instead of an `openAck`. While `refusalsLeft` is above zero it instead answers a request with a
- * retryable fatal, and once it reaches zero it answers with `READY_STATUS`.
- */
+// By default acknowledge opens and leave requests unanswered. Tests can
+// override either stage to simulate refusals, drops or recovery.
 class SilentDoorSocket extends LocalGrantRpcSocket {
   constructor() {
     super();
@@ -171,7 +164,6 @@ let openWaiters: ReadonlyArray<{
   readonly resolve: () => void;
 }> = [];
 
-/** Records an open frame and wakes whoever waits for that many. */
 function noteOpen(): void {
   opensSeen += 1;
   const due = openWaiters.filter((waiter) => waiter.count <= opensSeen);
@@ -179,7 +171,6 @@ function noteOpen(): void {
   for (const waiter of due) waiter.resolve();
 }
 
-/** Resolves once the door has received `count` open frames. */
 function opened(count: number): Promise<void> {
   if (opensSeen >= count) return Promise.resolve();
   return new Promise((resolve) => {

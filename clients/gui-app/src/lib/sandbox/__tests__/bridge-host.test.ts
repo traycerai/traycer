@@ -60,9 +60,7 @@ interface Harness {
   readonly onArtifactLink: Mock<(link: SandboxArtifactLink) => void>;
   readonly onPictureInPictureEntered: Mock<() => void>;
   readonly onPictureInPictureLeft: Mock<() => void>;
-  /** Everything posted with this method. */
   readonly all: (method: string) => Sent[];
-  /** The response posted for a request id. */
   readonly responseTo: (id: string | number) => Sent | undefined;
 }
 
@@ -71,7 +69,6 @@ type OpenLink = (url: string) => Promise<boolean>;
 /** Every host a test made; the link limiter is app-wide, so all are disposed. */
 const hosts: SandboxBridgeHost[] = [];
 
-/** The reader confirms every link. */
 const OPENS: OpenLink = () => Promise.resolve(true);
 
 function createHarness(options: {
@@ -1531,13 +1528,9 @@ describe("served document: a folder of pages", () => {
   });
 
   /**
-   * Every artifact surface but the pages frame renders with no page navigation
-   * - a canvas board, an MCP App row, a wireframe - and a stand-in there has
-   * nobody to tell. It must not be left standing as a healthy load: it proves
-   * its nonce and reports ready like any document, so the load watchdog that
-   * used to catch an unreadable page has already been cleared by the time the
-   * report arrives. A document that draws nothing is a crash, and every one of
-   * those surfaces answers a crash with an affordance.
+   * Without page navigation, a stand-in has no listener for its report.
+   * Proving the nonce and reporting ready already cleared the watchdog.
+   * Report a crash so the surface offers recovery instead of a blank page.
    */
   it.each([
     "traycer/notifications/page-unreachable",

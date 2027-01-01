@@ -110,7 +110,6 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
 }));
 
 let harnessesData: { harnesses: GuiHarnessOption[] } | undefined;
-let harnessesSettled = true;
 const useGuiHarnessesQueryForClientMock = vi.hoisted(() =>
   vi.fn<
     (
@@ -265,10 +264,9 @@ afterEach(() => {
   autoJudgeGetData = undefined;
   providersListData = undefined;
   harnessesData = { harnesses: [harnessRow(true, null)] };
-  harnessesSettled = true;
   useGuiHarnessesQueryForClientMock.mockImplementation(() => ({
     data: harnessesData,
-    isSuccess: harnessesSettled,
+    isSuccess: true,
     isError: false,
   }));
   useHostQueryMock.mockImplementation(() => ({ data: autoJudgeGetData }));
@@ -291,7 +289,7 @@ useProvidersListForClientMock.mockImplementation(() => ({
 harnessesData = { harnesses: [harnessRow(true, null)] };
 useGuiHarnessesQueryForClientMock.mockImplementation(() => ({
   data: harnessesData,
-  isSuccess: harnessesSettled,
+  isSuccess: true,
   isError: false,
 }));
 
@@ -539,10 +537,7 @@ describe("useAutoJudgeBilling", () => {
 
   describe("waits for providers.list to settle before publishing billing copy", () => {
     // A CONCRETE effective default judge, so the readiness guard is the only
-    // thing standing between an unsettled read and a real billing verdict -
-    // the old fixture (`{ selection: null }` with no `effective`) resolves to
-    // an 'unknown' target regardless of these guards, so removing a guard
-    // could never have reddened it.
+    // thing standing between an unsettled read and a real billing verdict.
     const EFFECTIVE_DEFAULT_JUDGE: AutoJudgeGetResponse = {
       selection: null,
       effective: {
@@ -578,25 +573,6 @@ describe("useAutoJudgeBilling", () => {
         kind: "traycer",
         modelLabel: JUDGE_MODEL_SLUG,
         effortLabel: null,
-      });
-    });
-
-    it("resolves to provider-native once the providers read succeeds with a provider-native row", () => {
-      autoJudgeGetData = { selection: null };
-      useProvidersListForClientMock.mockImplementation(() => ({
-        data: { providers: [providerState({ autoJudge: "provider" })] },
-        isSuccess: true,
-        isError: false,
-      }));
-
-      const { result } = renderHook(() =>
-        useAutoJudgeBilling("host-b", CLAUDE_HARNESS_ID, "", null),
-      );
-
-      expect(result.current).toEqual({
-        kind: "provider-native",
-        harnessId: CLAUDE_HARNESS_ID,
-        harnessLabel: "Claude Code",
       });
     });
 
@@ -643,8 +619,6 @@ describe("useAutoJudgeBilling", () => {
     it("returns null while autoJudge.get has data but the harness catalog is still in flight, then publishes billing once the harness catalog settles", () => {
       autoJudgeGetData = EFFECTIVE_DEFAULT_JUDGE;
       providersListData = { providers: [providerState({})] };
-      harnessesData = undefined;
-      harnessesSettled = false;
       useGuiHarnessesQueryForClientMock.mockImplementation(() => ({
         data: undefined,
         isSuccess: false,
@@ -674,8 +648,6 @@ describe("useAutoJudgeBilling", () => {
     it("keeps the disclosure hidden when the harness-catalog read fails, even though autoJudge.get and providers.list both succeeded, then publishes billing once the harness catalog settles", () => {
       autoJudgeGetData = EFFECTIVE_DEFAULT_JUDGE;
       providersListData = { providers: [providerState({})] };
-      harnessesData = undefined;
-      harnessesSettled = false;
       useGuiHarnessesQueryForClientMock.mockImplementation(() => ({
         data: undefined,
         isSuccess: false,

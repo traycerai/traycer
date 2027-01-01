@@ -255,9 +255,6 @@ export function ProviderProfileReauthPanel({
   // because the only route back into `identity` is "Sign in again", which is
   // exactly the correction this should settle (wrong account -> retry -> the
   // original account back = nothing left to ask about).
-  //
-  // No re-test of the state kind or the handler: `handingOff` is a const alias
-  // for `kind === "identity"` plus the null check, and narrows both below.
   useEffect(() => {
     if (handoffProfile === null || onSameAccountReconnected === null) return;
     if (handedOffRef.current) return;

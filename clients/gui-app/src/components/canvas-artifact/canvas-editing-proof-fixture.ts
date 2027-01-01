@@ -103,9 +103,8 @@ export function createCanvasEditingProofFixture(): CanvasEditingProofFixture {
     ...fixture.artifact,
     head: { files, capturedAt: 0 },
   };
-  // Reuse the existing in-process session harness instead of inventing a partial
-  // OpenEpicState. The real edit hook still addresses the route's pinned host;
-  // that host refuses this fixture epic/artifact, and the UI shows the refusal.
+  // The real edit hook targets the pinned host, which refuses this
+  // fixture's epic and artifact. The proof shows that refusal.
   const epic = openStoreForTest({
     epicId: CANVAS_PROOF_EPIC_ID,
     userId: null,

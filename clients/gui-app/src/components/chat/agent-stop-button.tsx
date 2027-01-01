@@ -67,12 +67,7 @@ function StopButtonShell(props: {
           type="button"
           variant="ghost"
           size="xs"
-          // No `text-{color}` here, but the reason is the variant rather than
-          // the merger. `cn.config.mjs` registers the custom `--text-*` tokens
-          // as font sizes, so `cn("text-ui-xs", "text-destructive")` keeps both
-          // - it did NOT before that landed, which is what this note used to
-          // warn about. The ghost variant already supplies the resting and
-          // hover colors, matching the sibling "Undo all" button.
+          // The ghost variant inherits the text color and sets hover colors.
           className="shrink-0"
           disabled={props.disabled}
           onClick={props.onClick}

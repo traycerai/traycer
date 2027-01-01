@@ -105,11 +105,8 @@ describe("WorktreeFolderList path on touch", () => {
   });
 
   it("does not select the row underneath when the sheet is dismissed", () => {
-    // A device run saw a terminal launch when the sheet's Close was tapped,
-    // and could not tell a real pass-through from an artefact of synthetic
-    // input. This is the half that is decidable here: dismissing the sheet
-    // must not reach the row that raised it. A row-level recognizer, or a
-    // sheet rendered inside the row's own click path, would fail this.
+    // A sheet inside the row's click path can pass dismissal to the row.
+    // Synthetic input here cannot rule out device-level pass-through.
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const onSelect = vi.fn();
     // ENABLED, deliberately: the disabled arm returns before `onSelect`, so the
@@ -140,9 +137,7 @@ describe("WorktreeFolderList path on touch", () => {
     // The overlay too: it is a sibling of the content inside the same portal,
     // so it shares the row's React ancestry exactly as the content does.
     const overlay = document.querySelector('[data-slot="sheet-overlay"]');
-    // Asserted, not guarded: a `if (overlay !== null)` here would skip silently
-    // the day the slot is renamed, which is the same shape as the disabled-row
-    // fixture this test was just rescued from.
+    // Fail if the slot is renamed so the overlay check cannot silently skip.
     if (!(overlay instanceof Element)) {
       throw new Error("the sheet rendered no overlay");
     }

@@ -76,7 +76,6 @@ function resetStores(): void {
   );
 }
 
-/** The view's globally-active pane id, or a hard failure - test-only. */
 function activePaneIdOrThrow(viewTabId: string): string {
   const paneId =
     useEpicCanvasStore.getState().canvasByTabId[viewTabId]?.activePaneId ??
@@ -85,7 +84,6 @@ function activePaneIdOrThrow(viewTabId: string): string {
   return paneId;
 }
 
-/** Look up one pane of the view's canvas by id, or a hard failure. */
 function paneOrThrow(viewTabId: string, paneId: string): TilePane {
   const root =
     useEpicCanvasStore.getState().canvasByTabId[viewTabId]?.root ?? null;
@@ -257,11 +255,9 @@ describe("useSetupTerminalTabRegisterDriver", () => {
     );
 
     const canvas = useEpicCanvasStore.getState().canvasByTabId[viewTabId];
-    expect(canvas).toBeDefined();
     if (canvas === undefined) {
       throw new Error("Expected epic canvas to exist");
     }
-    expect(canvas.root).not.toBeNull();
     if (canvas.root === null) {
       throw new Error("Expected epic canvas root to exist");
     }
@@ -330,12 +326,8 @@ describe("useSetupTerminalTabRegisterDriver", () => {
       (tile) => tile.id === WORKTREE_ENTRY.setupTerminalSessionId,
     );
 
-    // The terminal lands as a tab of the OWNER's pane (B), never the
-    // unrelated active pane (A), and focus is left exactly where it was -
-    // pane A is still globally active and its own active tab is unchanged,
-    // and pane B's own active tab is STILL the owning chat, not the newly
-    // inserted background terminal - exactly as a background (host-pushed)
-    // open must leave both panes.
+    // A host-pushed terminal belongs in the owner's pane B without
+    // changing either active tab or moving global focus from pane A.
     expect(terminalRef).toBeDefined();
     expect(
       tabsOf(viewTabId, activePane).some(
@@ -347,7 +339,6 @@ describe("useSetupTerminalTabRegisterDriver", () => {
     expect(ownerPane.activeTabId).toBe("chat-instance");
     if (terminalRef === undefined) throw new Error("expected a terminal tab");
 
-    // The user closes the auto-opened setup terminal tab.
     act(() => {
       useEpicCanvasStore
         .getState()

@@ -1,9 +1,3 @@
-/**
- * The Triggers section of the Edit bot dialog: what it draws while closed, a
- * row's origin and pause state, the reads it asks for, its services, "Add by
- * hand" and a reconnect. Over a fake connector client
- * (`bot-triggers-test-support.tsx`).
- */
 import {
   act,
   fireEvent,

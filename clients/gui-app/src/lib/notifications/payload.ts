@@ -737,9 +737,7 @@ export function isNotificationPayloadRoutable(
 }
 
 /**
- * Single routing entry point used by both `NotificationFocusBridge` (OS toast
- * clicks) and the in-app notifications popover. Keeps the route-target
- * contract in one place so the two surfaces cannot drift.
+ * Share the routing contract across notification surfaces.
  */
 export function routeNotification(
   navigate: NotificationNavigate,
@@ -1113,13 +1111,7 @@ function routeHostSurfaceNotification(
 }
 
 /**
- * Every host surface, mapped to the Settings section that hosts it.
- *
- * A `Record` keyed by the surface union rather than a switch: it is exhaustive
- * by construction, so adding a surface fails to compile here until it declares
- * a destination. A future surface that is NOT a Settings section (a dedicated
- * route, say) is the point at which this becomes a real dispatch rather than a
- * table - which is a change to make then, not a switch to guess at now.
+ * The Record requires a Settings destination for every host surface.
  */
 const HOST_SURFACE_SETTINGS_SECTION: Record<
   HostSurfaceNotificationPayload["surface"],
@@ -1517,7 +1509,7 @@ function routeEpicChatNotification(
  * host instead, and a same-id tile of another host would swallow it. That
  * tile, when one is open, lends the tab, kind and name; otherwise the chat
  * opens in its task under the untitled fallback its live title replaces.
- * `false` only without a chat id or a target host.
+ * Return false without a chat ID or host, or for a pending move on that host.
  */
 function routeChatOnTargetHost(
   navigate: NotificationNavigate,

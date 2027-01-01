@@ -150,11 +150,6 @@ describe("a Detailed reply quote's keyboard focus", () => {
     );
 
     expect(document.activeElement).toBe(document.body);
-    expect(
-      document.querySelector<HTMLElement>(
-        "[data-message-id='original-message'] [data-courier-bubble-box]",
-      ),
-    ).not.toBe(document.activeElement);
   });
 
   it("leaves focus alone when another control receives it before landing", async () => {

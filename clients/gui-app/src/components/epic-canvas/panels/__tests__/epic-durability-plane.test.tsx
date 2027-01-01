@@ -24,11 +24,7 @@ import type {
   EpicPromotionState,
 } from "@traycer/protocol/host/epic/subscribe";
 
-/**
- * Typed through the protocol union rather than an `as` assertion on the seed
- * value, matching the removed badge suite's own reasoning: a plain literal
- * would infer a narrow type that a later `null` reassignment cannot widen.
- */
+// Use the full protocol unions so tests can reassign the seed values to null.
 const durability = vi.hoisted<{
   status: EpicDurabilityStatusV15 | null;
   pauseReason: EpicDurabilityPauseReasonV15 | null;
@@ -380,10 +376,6 @@ describe("deriveEpicDurabilityPlane", () => {
     });
   });
 
-  // `s5-vocabulary-cleanup`: every clause used to name which SIDE of the sync
-  // a fact came from ("cloud", "local", "this device") instead of naming the
-  // condition as the person experiences it. This matrix sweeps the arms that
-  // used to say so and pins that none of them do any more.
   it("never says cloud, local or device in any clause", () => {
     interface MatrixCase {
       readonly name: string;

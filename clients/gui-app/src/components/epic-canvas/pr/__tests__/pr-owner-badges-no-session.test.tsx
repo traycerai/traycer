@@ -11,9 +11,8 @@ import { PrOwnerBadges } from "@/components/epic-canvas/pr/pr-owner-label";
  * it holds a handle (desktop ownership claim, then acquire), and the PR list
  * arrives on its own host stream, which waits for no epic session - so
  * fully-populated rows paint while the context is still null. Every owner chip
- * reads the projection, so the whole subtree has to be session-gated; ungated
- * it took the route's error boundary down and the window showed "Something went
- * wrong". The sibling test file mocks the selectors away and so is blind to it.
+ * reads the projection. Gate the subtree on a session or the route fails.
+ * The sibling tests mock the selectors and miss this case.
  */
 afterEach(cleanup);
 

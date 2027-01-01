@@ -1,16 +1,13 @@
 import type { RefusedChange } from "@traycer/protocol/host/epic/refused-changes";
 
-/** Names a sentence lists before it counts the rest. */
 const NAMES_SHOWN = 3;
 
-/** One refused change as its row names it. */
 export function describeRefusedChange(change: RefusedChange): string {
   if (change.commentText === null)
     return change.name ?? "A change to this task";
   return change.name === null ? "Comment" : `Comment on “${change.name}”`;
 }
 
-/** All refused changes in one sentence, with the names the host gave. */
 export function refusedChangesMessage(
   changes: readonly RefusedChange[],
 ): string {

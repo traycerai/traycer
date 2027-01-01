@@ -71,10 +71,7 @@ interface SideStripTopBlockProps {
  * narrow strip only the toggle stays in it. Tracy's fixed row, while enabled, is under that
  * row, above the list.
  *
- * Collapsed, one centred column: the expand toggle, the bell and History,
- * then a divider and the Tracy tile when enabled. Task titles are not drawn
- * here. The arrows are not drawn either; their shortcuts still work. Settings
- * stays in the account menu.
+ * The collapsed strip hides the arrows but keeps their shortcuts.
  *
  * Over the phone shell's task history it draws {@link TaskHistoryControls} instead.
  */
@@ -223,7 +220,6 @@ function TaskListSystemTabs(props: SideStripTopBlockProps): ReactNode {
   const heldHistory = useTabsStore(
     (state) => fixedSystemTabItemId(state, "history") !== null,
   );
-  // Settings, then History, whichever was opened first.
   const held = [
     ...(heldSettings ? (["settings"] as const) : []),
     ...(heldHistory ? (["history"] as const) : []),

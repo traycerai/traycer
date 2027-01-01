@@ -8,15 +8,8 @@ import {
 // `traycer host update-verify` (hidden, internal) - the post-restart
 // verification claim for a Desktop-owned packaged-macOS activation.
 //
-// This file is deliberately thin. The claim itself lives in
-// `host/update-verify.ts` because Ticket 03's structural fence permits
-// executor consumers only under `host/*.ts`: the released legacy update
-// command must never be able to reach the shadow executor. Satisfying that by
-// construction is worth more than an allowlist entry would be, and it matches
-// how every other command in this tree is shaped.
-//
-// What belongs here and nowhere else: argument plumbing, logging, and the
-// process-facing result envelope.
+// Delegate to `host/update-verify.ts`. Keep executor imports under
+// `host/*.ts` so commands cannot bypass the executor's owner.
 
 export type { HostUpdateVerifyArgs };
 export type { HostUpdateVerifyReport } from "../host/update-verify";

@@ -144,10 +144,8 @@ export function serializeTileRef(ref: EpicCanvasTileRef): DesktopJsonValue {
  * True when the kind is backed by a Y.Doc artifact record - and narrows to the
  * ref type those kinds carry, so callers stop re-asserting it.
  *
- * The narrowing is honest rather than a dressed-up cast: `RecordBackedTileRef`
- * is derived from the SAME registry the flag is read from, so a kind that flips
- * `isRecordBacked` and a kind whose ref changes both move the predicate's
- * result type with them.
+ * Keep isRecordBacked aligned with the EpicArtifactRef entries in
+ * TileKindToRefMap. The flag and the narrowed type are independent.
  */
 export function isTileRefRecordBacked(ref: {
   readonly type: unknown;

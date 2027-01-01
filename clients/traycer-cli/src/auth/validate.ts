@@ -130,19 +130,17 @@ export async function validateStoredCredentials(): Promise<ValidationOutcome> {
   const validation = await validateAuthTokenIdentityAccessOnly(
     config.authnBaseUrl,
     stored.token,
+    null,
   );
   if (validation.kind === "network-error") {
     logger.warn("Stored credential validation hit network error", {
       environment: config.environment,
     });
-    // The `/user` probe never reached a rotate, so nothing was spent.
     return { kind: "network-error", effect: "none" };
   }
   if (validation.kind === "valid") {
     return reconcileValidProfile(stored, validation.user, logger);
   }
-  // `rejected`: the access token is stale/invalid. Spend the refresh token under
-  // the lock to rotate to a fresh pair (identity preserved from the file).
   return rotateStaleCredentials(stored, logger);
 }
 
@@ -195,10 +193,7 @@ async function reconcileValidProfile(
     userChanged: true,
     credentialsPersisted: persisted,
   });
-  // `commit-failed` is the one outcome that cannot claim either way: the write
-  // may have landed and only the finalize faulted. Every OTHER non-applied
-  // outcome (deleted / tombstoned / superseded / lock-busy) is a guard that
-  // returned before the write, so `none` there is a fact.
+  // Finalization can fail after a write. All other guards precede it.
   return {
     kind: "valid",
     credentials: next,
@@ -309,13 +304,6 @@ async function rotateStaleCredentials(
 /**
  * The effect to report on an outcome that did NOT end in a usable credential.
  *
- * A failure can still arrive after a spend: the first attempt mints a pair and
- * loses the commit, and by the retry a concurrent logout or account switch has
- * turned the file into something this rotate refuses (`deleted`, `tombstoned`,
- * `user-mismatch`). The command failed, but it did not fail WITHOUT consuming
- * the refresh token, and a caller auditing what this invocation touched needs
- * the difference.
- *
  * Only for outcomes whose own attempt provably spent nothing. `refresh-network`
  * is not one of them and does not come through here.
  */
@@ -326,20 +314,8 @@ function spentEffect(spentRefreshToken: boolean): ValidationEffect {
 /**
  * What a settled `rotate` did to the credentials on disk.
  *
- *   - `applied`       -> spent and committed here.
- *   - `commit-failed` -> spent, retries exhausted, and the commit never
- *                        confirmed. The file now holds either the dead pair or
- *                        the fresh one (see `ValidationEffect`) and this
- *                        process cannot tell which, so the report says exactly
- *                        that.
- *   - `superseded`    -> the file already holds a different, live pair, from
- *                        our own landed continuation or from a sibling - a
- *                        difference this process cannot see and does not
- *                        claim (see `ValidationEffect`). Whether that is a
- *                        rotation depends entirely on whether WE
- *                        spent to produce it: our own retried continuation
- *                        landing looks identical to a sibling that rotated
- *                        while we were only reading.
+ * A superseded retry cannot distinguish our own committed rotation from
+ * a sibling's. Report a rotation only if this invocation spent a token.
  */
 function rotateEffect(
   outcome: "applied" | "superseded" | "commit-failed",

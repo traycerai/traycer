@@ -43,13 +43,11 @@ export const PERSON_REACTION_EMOJI = [
 /** The longest emoji string the wire and storage carry. */
 export const PERSON_REACTION_EMOJI_MAX_LENGTH = 16;
 
-/** The six a reaction is written with. */
 export const personReactionEmojiSchema = lazySchema(() =>
   z.enum(PERSON_REACTION_EMOJI),
 );
 export type PersonReactionEmoji = z.infer<typeof personReactionEmojiSchema>;
 
-/** Whether `value` is one of the emoji a reaction is written with. */
 export function isPersonReactionEmoji(
   value: unknown,
 ): value is PersonReactionEmoji {
@@ -61,7 +59,6 @@ export const personReactionEmojiWireSchema = lazySchema(() =>
   z.string().min(1).max(PERSON_REACTION_EMOJI_MAX_LENGTH),
 );
 
-/** The content node type a person's reaction is carried as. */
 export const PERSON_REACTION_NODE_TYPE = "personReaction";
 
 /**
@@ -84,7 +81,6 @@ export const personReactionSchema = lazySchema(() =>
 );
 export type PersonReaction = z.infer<typeof personReactionSchema>;
 
-/** A reaction as it is written: its emoji one of {@link PERSON_REACTION_EMOJI}. */
 export type PersonReactionWrite = {
   readonly onMessageId: string;
   readonly onBlockId: string;
@@ -136,7 +132,6 @@ export function personReactionOfContent(
   return nodeTextMatches(node, parsed.data.emoji) ? parsed.data : null;
 }
 
-/** Whether the node's own text is exactly `emoji` (or nothing, for a clear). */
 function nodeTextMatches(node: JsonContent, emoji: string | null): boolean {
   const children = node.content ?? [];
   if (emoji === null) return children.length === 0;

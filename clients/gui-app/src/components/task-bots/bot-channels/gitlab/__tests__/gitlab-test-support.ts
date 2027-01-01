@@ -24,7 +24,6 @@ function event(
   };
 }
 
-/** GitLab as a service that starts bots, with the events of its triggers. */
 export const GITLAB_EVENTS: ConnectorTriggerDescriptor = {
   provider: "gitlab",
   installs: [{ installKey: GITLAB_INSTALL, accountDisplayName: "Acme" }],
@@ -38,12 +37,10 @@ export const GITLAB_EVENTS: ConnectorTriggerDescriptor = {
   },
 };
 
-/** A bot on a connected GitLab. */
 export function onGitlab(bot: GitlabBot): GitlabBotResponse {
   return { connection: GITLAB_CONNECTION, bot };
 }
 
-/** A stored GitLab trigger of the fixtures' bot. */
 export function gitlabTrigger(
   id: string,
   scopeKey: string,

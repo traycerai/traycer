@@ -101,24 +101,10 @@ describe("readPublishedHostProcessLiveness", () => {
     );
   });
 
-  /*
-   * traycerai/traycer#740, at the exact seam where it did its damage.
-   *
-   * A pid.json written by a host that predates `processStartIdentity` gives
-   * the verdict nothing to compare. The retired code fell back to comparing a
-   * wall-clock-derived start time against the publication timestamp, and a
-   * `CLOCK_REALTIME` step - routine on WSL2, which resynchronises when the VM
-   * resumes from an idle pause - pushed the derived value past the stamp and
-   * produced "mismatch" for a completely healthy host. This function turned
-   * that into "dead", which dropped the governor's never-kill shield and let
-   * a running host be SIGTERMed every few minutes until the respawn budget
-   * ran out and the app wedged.
-   *
-   * The stub is deliberately the sharpest one available: the process is alive
-   * and its observed identity is the host's own. Any reader that reaches for
-   * a timestamp fallback has nothing here to make it say "dead" - so this row
-   * pins the absence of the fallback, not merely its current answer.
-   */
+  // Legacy pid.json lacks a start identity. On VM resume a wall-clock jump
+  // (common on WSL2) can push a derived start past publication and expose a
+  // healthy host to termination. The live stub must stay alive without a
+  // timestamp comparison.
   it("errs towards alive for a legacy pid.json instead of inventing a recycled pid", async () => {
     publishPid(null);
     stubProcess("alive", HOST_IDENTITY);

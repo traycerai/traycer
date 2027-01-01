@@ -144,10 +144,8 @@ function grantedPermissions(
 }
 
 /**
- * An MCP App, rendered in place of the tool call that produced it (McpApp
- * state 1): a label line, then the app in the shared sandbox frame, with a
- * border only when the app asks for one. A reader with no chat scope
- * (a published transcript) sees the ordinary tool row (state 6).
+ * Show the app in a shared sandbox frame below its label, with a border only
+ * on request. Without chat scope, published transcripts show the tool row.
  */
 export function McpAppRow(props: McpAppRowProps): ReactNode {
   const scope = useChatAttachmentScope();
@@ -765,7 +763,7 @@ function AppFigure(props: {
 }
 
 /**
- * McpApp states 1 and 2: who made the app, or that its session is waking. A
+ * Show the server alongside the tool or the waking status. A
  * long server name truncates rather than push the tool out of the row; the
  * whole `server · tool` is the tooltip.
  */
@@ -926,7 +924,6 @@ const UNREACHABLE_COPY: Record<
   }),
 };
 
-/** McpApp state 5. */
 function UnreachableNotice(props: {
   readonly server: string;
   readonly reason: McpAppUnreachableReason;
@@ -1001,7 +998,7 @@ function argumentsText(args: JsonObject): string {
 }
 
 /**
- * McpApp state 3: the app asked to run a tool the chat's permission mode
+ * The app asked to run a tool the chat's permission mode
  * wants approved. The same card as the composer's pending approvals, plus
  * what is being approved in full: the host's title for the call, the exact
  * tool, and every argument the host returned, never cut. The summary line is

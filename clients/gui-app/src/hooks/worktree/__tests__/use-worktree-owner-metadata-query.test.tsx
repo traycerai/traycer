@@ -190,9 +190,7 @@ describe("useWorktreeOwnerMetadata", () => {
       await rendered.result.current.refresh();
     });
 
-    // Both legs forced. Refreshing only the worktree walk was the earlier bug:
-    // the plain folder silently kept whatever the host had cached, so Refresh
-    // looked like it had run and changed nothing.
+    // Force both reads or a plain folder may keep its cached branch.
     expect(fixture.calls("worktree.listAllForHost").at(-1)).toMatchObject({
       activityPaths: [WORKTREE_PATH],
       forceRefresh: true,
@@ -464,7 +462,7 @@ function useOwnerMetadata(client: HostClient<HostRpcRegistry>) {
   });
 }
 
-// R2: an explicit `worktree.import` persists the binding path exactly as the
+// An explicit `worktree.import` persists the binding path exactly as the
 // caller sent it, while the host answers (and frames) under `path.resolve` of
 // it - so a CLI-typed trailing slash comes back without one.
 const SLASHED_WORKTREE_PATH = "/worktrees/app/feature-slash/";

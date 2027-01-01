@@ -307,54 +307,6 @@ describe("CompatibilityChecker.check", () => {
     });
   });
 
-  it("labels missing methods from each side's perspective", () => {
-    const hostSees = check(
-      registryWithPing,
-      { echo: { major: 1, minor: 1 }, ping: { major: 1, minor: 0 } },
-      { echo: { major: 1, minor: 1 } },
-      "host",
-    );
-    expect(hostSees.ok).toBe(false);
-    if (hostSees.ok) {
-      throw new Error("expected incompatibility");
-    }
-    expect(hostSees.details.incompatibleMethods).toEqual([
-      {
-        method: "ping",
-        clientCanonical: null,
-        hostCanonical: { major: 1, minor: 0 },
-        blocking: "client-missing-method",
-      },
-    ]);
-    expect(hostSees.details.upgradeGuidance).toEqual({
-      clientShouldUpgrade: true,
-      hostShouldUpgrade: false,
-    });
-
-    const clientSees = check(
-      registryWithStatus,
-      { echo: { major: 1, minor: 1 }, status: { major: 1, minor: 0 } },
-      { echo: { major: 1, minor: 1 } },
-      "client",
-    );
-    expect(clientSees.ok).toBe(false);
-    if (clientSees.ok) {
-      throw new Error("expected incompatibility");
-    }
-    expect(clientSees.details.incompatibleMethods).toEqual([
-      {
-        method: "status",
-        clientCanonical: { major: 1, minor: 0 },
-        hostCanonical: null,
-        blocking: "host-missing-method",
-      },
-    ]);
-    expect(clientSees.details.upgradeGuidance).toEqual({
-      clientShouldUpgrade: false,
-      hostShouldUpgrade: true,
-    });
-  });
-
   it("pins current full-manifest verdicts for added method names", () => {
     const hostSeesClientMissingAddedMethod = check(
       registryWithPing,

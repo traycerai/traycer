@@ -18,10 +18,8 @@ describe("redactLogText", () => {
     ["https://tok@example.com/r.git", "tok@"],
     ["https://u:p@h/x", "u:p@"],
     ["https://h/x?token=abc", "token=abc"],
-    // Cookie / Set-Cookie headers (previously bypassed).
     ["Cookie: session=COOKIESECRET", "COOKIESECRET"],
     ["Set-Cookie: session=COOKIESECRET; Path=/", "COOKIESECRET"],
-    // Quoted-JSON Cookie / Set-Cookie (JSON diagnostic payloads).
     ['{"Cookie":"session=COOKIESECRET","status":401}', "COOKIESECRET"],
     [
       '{"Set-Cookie":"session=COOKIESECRET; Path=/","status":401}',
@@ -50,17 +48,12 @@ describe("redactLogText", () => {
 
   it("redacts multi-pair and comma-joined Cookie/Set-Cookie values entirely", () => {
     const multi = redactLogText("Cookie: a=SECRET1; b=SECRET2; c=SECRET3");
-    expect(multi).not.toContain("SECRET1");
-    expect(multi).not.toContain("SECRET2");
-    expect(multi).not.toContain("SECRET3");
     expect(multi).toBe("Cookie: <redacted>");
 
     // Naive multi-Set-Cookie joining (and Expires= commas) — never stop at `,`.
     const multiSet = redactLogText(
       "Set-Cookie: a=SECRET1; Path=/, b=SECRET2; HttpOnly",
     );
-    expect(multiSet).not.toContain("SECRET1");
-    expect(multiSet).not.toContain("SECRET2");
     expect(multiSet).toBe("Set-Cookie: <redacted>");
   });
 

@@ -106,9 +106,8 @@ function readPersistedBindings(
       persistedBindings[actionId] = canonicalPersisted(actionId, value);
     }
   }
-  // Renamed ids must be carried here, BEFORE the `ACTION_IDS` filter above
-  // drops every key that is no longer an action: a user who rebound the old
-  // id would otherwise silently fall back to the new id's default.
+  // Read the old stash key directly because ACTION_IDS skips renamed keys.
+  // Preserve a valid drafts binding, including an explicit null.
   const legacyStash = bindings["composer.stash"];
   if (
     persistedBindings["composer.drafts"] === undefined &&

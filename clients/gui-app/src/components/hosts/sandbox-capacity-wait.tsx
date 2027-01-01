@@ -66,7 +66,6 @@ function CapacityWait(props: {
   );
 }
 
-/** The wait in words, with what there is to press as its children. */
 export function CapacityWaitLine(props: {
   readonly actionOnly: boolean;
   readonly children: ReactNode;

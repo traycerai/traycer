@@ -12,10 +12,7 @@ import { PrDetailConversation } from "@/components/epic-canvas/pr/pr-detail-conv
 import type { PrQuoteTo } from "@/lib/pr/pr-quote";
 
 /**
- * The Feedback tab, over the case that motivated review threads: a bot review
- * whose body only COUNTS its findings while the findings themselves live in
- * inline threads. Before they were carried, this tab rendered "Actionable
- * comments posted: 5" and nothing else.
+ * A bot review can give only a count while its findings live in inline threads.
  *
  * The markdown renderer is stubbed - it mounts a full pipeline that has no
  * bearing on which branch was taken - but it still proves the body text
@@ -434,9 +431,8 @@ describe("PrDetailConversation review threads", () => {
   });
 
   it("renders the anchoring hunk as a diff, not as a grey block of text", () => {
-    // It used to be a `<pre>` in one flat colour: no gutter, and added,
-    // removed, and context all looked alike, so the reader had to decode the
-    // `+`/`-` prefixes by eye to see what the comment was even about.
+    // The gutter and colours distinguish changes from context without
+    // making readers decode the +/- prefixes.
     renderTab({
       activity: activity([botReview("PRR_1", "Actionable comments posted: 1")]),
       reviewThreads: threads([
@@ -590,8 +586,6 @@ describe("PrDetailConversation review threads", () => {
   });
 
   it("sizes every date in a card the same, however deep it sits", () => {
-    // A comment's timestamp used to inherit from its container, so the same
-    // "9 Jul" appeared twice in one card at two different sizes.
     renderTab({
       activity: activity([botReview("PRR_1", "Actionable comments posted: 1")]),
       reviewThreads: threads([

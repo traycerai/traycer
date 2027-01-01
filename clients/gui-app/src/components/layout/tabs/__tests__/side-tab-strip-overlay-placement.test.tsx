@@ -103,9 +103,8 @@ vi.mock("@/hooks/host/use-host-directory-entry", async (importOriginal) => {
   };
 });
 
-// The strip's own indicator/pin/keybinding plumbing, mocked exactly as
-// `side-tab-strip.test.tsx` mocks it - unrelated to overlay placement, but
-// still on the strip's real render path with no tabs open.
+// The real strip still reads indicators, pins and keybindings with no tabs
+// open.
 vi.mock("@/hooks/notifications/use-host-notification-indicators-query", () => ({
   useHostNotificationIndicators: () => ({
     data: { epics: {}, chats: {} },
@@ -238,8 +237,6 @@ function makeMessengerFactory(): (args: {
     });
 }
 
-/** The harness both scenarios below share: a runner host, host runtime, query
- * client and router, none of which this suite is about. */
 function renderHarness(tree: ReactNode): void {
   const runnerHost = createRunnerHost();
   const queryClient = new QueryClient({
@@ -755,9 +752,7 @@ describe("header overlays outside a column keep today's placement (D7)", () => {
     expect(bellContent.getAttribute("data-side")).toBe("bottom");
     expect(bellContent.getAttribute("data-align")).toBe("end");
 
-    // Close it before opening the user menu: two open surfaces at once is not
-    // the scenario either component is meant to handle, and is not what this
-    // test is about.
+    // Close the bell first to test each surface in isolation.
     fireEvent.click(screen.getByTestId("notifications-bell"));
     await waitFor(() => {
       expect(screen.queryByTestId("notifications-popover")).toBeNull();

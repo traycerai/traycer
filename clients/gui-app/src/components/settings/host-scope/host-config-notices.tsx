@@ -3,13 +3,6 @@ import { Info, Laptop } from "lucide-react";
 import type { LocalConfigFallbackReason } from "@/components/settings/host-scope/host-scope-model";
 
 /**
- * The two honest states a config surface can be in once it talks to the host
- * over RPC. Both replaced `RequiresLocalHostNotice`, which said "this window
- * can only read it for the host running on this computer" — a claim about a
- * missing RPC that stopped being true when `config.*` / `diagnostics.*` landed.
- */
-
-/**
  * The host answered its handshake WITHOUT the config methods: it predates them.
  *
  * Stated as a version fact rather than a transport one, because that is what it

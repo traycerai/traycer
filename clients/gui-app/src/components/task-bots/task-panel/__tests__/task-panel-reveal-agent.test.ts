@@ -41,12 +41,6 @@ vi.mock("@/hooks/ui/use-mobile-viewport", async (importOriginal) => {
   return { ...actual, isMobileViewport: () => viewport.mobile };
 });
 
-/**
- * Which task panel list has a row for a chat, and where "Reveal in sidebar"
- * on a chat's tile lands: a bot is in Bots and a thread in Threads; no list
- * has a row for a worker or any other chat, so a reveal for one does nothing.
- */
-
 const EPIC_ID = "epic-reveal-agent";
 const ME = "user-me";
 const OTHER = "user-other";

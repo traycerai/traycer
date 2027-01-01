@@ -31,7 +31,6 @@ const unsettled = new Map<string, RoutingSaveQueue>();
 /** When each queue last learnt what is saved. */
 const savedAt = new WeakMap<RoutingSaveQueue, number>();
 
-/** The latest draft of each queue's page. */
 const drafts = new WeakMap<RoutingSaveQueue, RoutingDraft>();
 
 /** Whether a write is out, or one's answer is still to be settled. */
@@ -91,22 +90,35 @@ function openQueue(
 function openDraft(queue: RoutingSaveQueue): RoutingDraft {
   const state = queue.snapshot();
   const held = drafts.get(queue) ?? null;
+  if (state.status.kind === "unknown" && state.status.sent === state.accepted)
+    return draftFromPolicy(state.status.sent, held);
   if (held !== null && isOpen(state)) return held;
   // A save that failed with the page closed leaves its change in the draft.
   return draftFromPolicy(state.saved.policy, held);
 }
 
-/** What a read says of a write whose answer was lost. */
-function lostWriteStatus(
-  sent: RoutingSaved["policy"],
-  saved: RoutingSaved,
-): RoutingSaveStatus {
-  return samePolicy(saved.policy, sent)
-    ? { kind: "saved" }
-    : {
-        kind: "failed",
-        message: "That change wasn't saved, so the saved settings are back.",
-      };
+/** Retry and an explicit read-back answer the same question. */
+function statusAfterRead(
+  state: RoutingSaveQueueState,
+  incoming: RoutingSaved,
+): RoutingSaveStatus | null {
+  const { status } = state;
+  if (
+    status.kind === "saved" &&
+    incoming.revision === null &&
+    !samePolicy(incoming.policy, state.saved.policy)
+  )
+    return { kind: "idle" };
+  if (status.kind !== "unknown") return status;
+  if (samePolicy(incoming.policy, status.sent)) return status.onMatch;
+  // The computer has no service revision. A stale copy cannot disprove
+  // an accepted write, however many times we see it.
+  if (state.accepted !== null && !samePolicy(incoming.policy, state.accepted))
+    return null;
+  return {
+    kind: "failed",
+    message: "That change wasn't saved, so the saved settings are back.",
+  };
 }
 
 export interface RoutingEditor {
@@ -138,6 +150,7 @@ export function useRoutingEditor(
   store: RoutingStore,
   initial: RoutingSaved,
   readAt: number,
+  afterFailure: boolean,
 ): RoutingEditor {
   const [queue] = useState(() => openQueue(store.key, initial, readAt));
   const state = useSyncExternalStore(
@@ -160,14 +173,23 @@ export function useRoutingEditor(
   );
 
   const prepareWrite = store.prepareWrite;
+  const readable = store.read.kind === "ready";
+  const canSave = useRef(readable);
+  useLayoutEffect(() => {
+    canSave.current = readable;
+  }, [readable]);
   const edit = useCallback(
     (change: (draft: RoutingDraft) => RoutingDraft): void => {
       const before = draftRef.current;
       const next = withSavableTiers(change(before));
       if (next === before) return;
-      show(next);
       const policy = policyFromDraft(next);
-      if (samePolicy(policy, policyFromDraft(before))) return;
+      const changed = !samePolicy(policy, policyFromDraft(before));
+      // Unmounting the name field commits its text. Keep an unfinished
+      // tier locally, but never submit a change behind the failed row.
+      if (changed && !canSave.current) return;
+      show(next);
+      if (!changed) return;
       queue.submit(policy, prepareWrite(policy));
     },
     [prepareWrite, queue, show],
@@ -178,32 +200,46 @@ export function useRoutingEditor(
     setHandled(state.status);
     if (state.status.kind === "failed")
       setDraft(draftFromPolicy(state.saved.policy, draft));
+    else if (
+      state.status.kind === "unknown" &&
+      state.status.sent === state.accepted
+    )
+      setDraft(draftFromPolicy(state.status.sent, draft));
   }
 
   const reread = store.reread;
-  const reconcile = useCallback(
-    async (sent: RoutingSaved["policy"]): Promise<void> => {
-      const since = queue.snapshot();
-      const saved = await reread();
-      if (saved === null) return;
-      if (queue.adopt(since, saved, lostWriteStatus(sent, saved)))
+  const takeRead = useCallback(
+    (since: RoutingSaveQueueState, saved: RoutingSaved) => {
+      const status = statusAfterRead(since, saved);
+      if (status !== null && queue.adopt(since, saved, status))
         show(draftFromPolicy(saved.policy, draftRef.current));
     },
-    [queue, reread, show],
+    [queue, show],
   );
-  const unknownSent =
-    state.status.kind === "unknown" ? state.status.sent : null;
+  const reconcile = useCallback(async (): Promise<void> => {
+    const since = queue.snapshot();
+    if (since.status.kind !== "unknown") return;
+    const saved = await reread();
+    if (saved !== null) takeRead(since, saved);
+  }, [queue, reread, takeRead]);
+  // Retry itself counts as the read-back. A stale answer must not start a loop.
+  const checked = useRef<RoutingSaveStatus | null>(null);
   useEffect(() => {
-    if (unknownSent === null) return;
-    void reconcile(unknownSent);
-  }, [reconcile, unknownSent]);
+    if (state.status.kind !== "unknown" || checked.current === state.status)
+      return;
+    checked.current = state.status;
+    if (readable) void reconcile();
+  }, [readable, reconcile, state.status]);
 
   const incoming = store.read.kind === "ready" ? store.read.saved : null;
-  // Each read is taken in once. The one on hand when a write's answer arrives
-  // was made before that write, and must not put the old values back.
-  const taken = useRef(incoming);
-  useEffect(() => {
-    if (incoming === null) return;
+  // Consume each read once. A read that overlaps a write can supply
+  // the fallback on refusal, but cannot confirm or undo that write.
+  const taken = useRef(afterFailure ? null : incoming);
+  useLayoutEffect(() => {
+    if (incoming === null) {
+      taken.current = null;
+      return;
+    }
     // Two reads that find no item are one object, however far apart.
     if (
       incoming === taken.current &&
@@ -211,18 +247,25 @@ export function useRoutingEditor(
     )
       return;
     // A numbered read says how new it is, so it can wait for the writes to end.
-    // An unnumbered one made while writing is one of those writes coming back.
     if (state.busy && incoming.revision !== null) return;
+    // A good Retry can confirm that nothing changed, too. Take it
+    // before painting the editor or starting another lost-write read.
+    const recovered = taken.current === null;
     taken.current = incoming;
-    if (state.busy || !isNewer(incoming, state.saved)) return;
-    // This read answers a lost write as well as a read asked for.
-    const status =
-      state.status.kind === "unknown"
-        ? lostWriteStatus(state.status.sent, incoming)
-        : state.status;
-    if (queue.adopt(queue.snapshot(), incoming, status))
-      show(draftFromPolicy(incoming.policy, draftRef.current));
-  }, [incoming, queue, readAt, show, state.busy, state.saved, state.status]);
+    if (state.busy) {
+      if (state.saved.revision === null) queue.rememberForRefusal(incoming);
+      return;
+    }
+    if (state.status.kind === "unknown" && recovered)
+      checked.current = state.status;
+    if (
+      !recovered &&
+      state.accepted === null &&
+      !isNewer(incoming, state.saved)
+    )
+      return;
+    takeRead(state, incoming);
+  }, [incoming, queue, readAt, state, takeRead]);
 
   return {
     draft,
@@ -230,7 +273,7 @@ export function useRoutingEditor(
     status: state.status,
     settle: useCallback(() => queue.settle(), [queue]),
     checkAgain: useCallback(() => {
-      if (unknownSent !== null) void reconcile(unknownSent);
-    }, [reconcile, unknownSent]),
+      void reconcile();
+    }, [reconcile]),
   };
 }

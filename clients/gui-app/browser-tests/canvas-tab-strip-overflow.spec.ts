@@ -2,35 +2,10 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 
-// The epic canvas tile's VS Code-style tab strip (`TabStrip`,
-// `src/components/epic-canvas/canvas/tab-strip.tsx`): a fixed h-9 tab item used
-// to overflow the scroller's real 35px row by 1px, and because an
-// `overflow-x-auto` scroller computes `overflow-y` to `auto`, a vertical mouse
-// wheel over the strip - when there is no HORIZONTAL overflow, so
-// `useHorizontalWheelScroll` returns early without `preventDefault()` - fell
-// through to the browser's own native scroll-on-wheel action, which scrolled
-// that 1px of vertical slack: the active tab's top accent bar and label
-// wobbled up and down by a pixel. The fix drops the tab item's fixed height
-// (it now stretches to the scroller's row) and adds `pt-px` so the icon/title
-// sit on the same 18px centre line the old, clipped h-9 tab drew them on.
-//
-// jsdom cannot answer any of this. It lays nothing out, so `scrollHeight` and
-// `clientHeight` are always 0 and "does this row have 1px of vertical
-// overflow" has no answer there; and jsdom's `fireEvent.wheel` is a synthetic
-// event with no native default action behind it, so it can never reach the
-// mechanism the bug actually lived in - the BROWSER choosing which axis to
-// scroll when a synthetic handler declines to call `preventDefault()`. Only a
-// real layout engine plus a real, trusted wheel event can tell a 35px row with
-// zero vertical slack apart from one with 1px of it.
-//
-// It also covers a second, narrower regression in the same fixed-height fix:
-// `TabStripDropIndicator` (the vertical drop line a strip drag renders inside
-// the hovered tab) was `inset-y-1` on the old fixed 36px tab, spanning
-// 4px-32px from the tab's top; on the now-35px tab that same `inset-y-1`
-// spans only 4px-31px, a 1px visible shrink. The fix reclaims it with
-// `top-1 bottom-0.75`, and the drop-indicator test seeds a drop preview via
-// the fixture's `?dropIndex=` param and measures the indicator back to
-// 4px-32px.
+// With no horizontal overflow the wheel handler leaves the default action
+// to the browser. overflow-x: auto also makes overflow-y compute to auto,
+// so even 1px of slack can move the accent and label. Check the 35px row
+// with a trusted wheel event. jsdom has no layout or native wheel action.
 
 const STRIP = '[data-testid="tab-strip"]';
 const SCROLLER = '[data-testid="tab-strip-end"]';
@@ -45,15 +20,10 @@ const OVERFLOW_TAB_COUNT = 20;
 // Vertical wheel notches, dispatched as a real trusted wheel event - see the
 // header for why this cannot be `fireEvent.wheel`.
 const WHEEL_DELTA_PX = 120;
-// "Look preserved" baseline: where the icon and title centres sat on the
-// pre-fix layout (tab item `h-9`, no `pt-px`), measured by reverting
-// `tab-strip.tsx` to it and running this driver. The fixed layout measures the
-// same, so the fix moved nothing; a change here is a visible change.
+// Preserve the icon and title centre line at 18px.
 const EXPECTED_ICON_CENTER_Y_FROM_STRIP_TOP_PX = 18;
 const EXPECTED_TITLE_CENTER_Y_FROM_STRIP_TOP_PX = 18;
-// Drop-indicator baseline: where `inset-y-1` placed the line on the old fixed
-// 36px tab (4px from the top, 32px from the top - a 28px-tall line). The
-// 35px tab's `top-1 bottom-0.75` fix reclaims exactly this span.
+// Keep the drop line 28px tall inside the 35px tab.
 const EXPECTED_DROP_INDICATOR_TOP_FROM_TAB_TOP_PX = 4;
 const EXPECTED_DROP_INDICATOR_BOTTOM_FROM_TAB_TOP_PX = 32;
 
@@ -99,12 +69,6 @@ async function openStrip(
   await nextFrames(page, 3);
 }
 
-/**
- * The scroller's overflow/scroll state, the strip's top, and - for the
- * strip's FIRST (active + globally-active) tab - its own top, its icon and
- * title's vertical centres relative to the strip's top, and its accent bar's
- * top relative to the strip's top.
- */
 function readStripState(page: Page): Promise<StripState> {
   return page.evaluate(
     (selectors: { readonly strip: string; readonly scroller: string }) => {

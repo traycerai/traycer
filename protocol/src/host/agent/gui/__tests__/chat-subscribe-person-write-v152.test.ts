@@ -393,9 +393,6 @@ describe("chatSubscribeSupportsPersonWrite", () => {
     expect(chatSubscribeSupportsPersonWrite({ major: 1, minor: 52 })).toBe(
       true,
     );
-    expect(chatSubscribeSupportsPersonWrite({ major: 1, minor: 52 })).toBe(
-      true,
-    );
     expect(chatSubscribeSupportsPersonWrite({ major: 2, minor: 52 })).toBe(
       false,
     );

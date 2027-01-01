@@ -59,7 +59,6 @@ describe("condition-poll episode coordinator", () => {
   let client: QueryClient;
   let coordinator: ConditionPollEpisodeCoordinator;
   let unsubscribes: Array<() => void>;
-  let seq: number;
 
   beforeEach(() => {
     vi.useFakeTimers();
@@ -74,7 +73,6 @@ describe("condition-poll episode coordinator", () => {
     });
     coordinator = getConditionPollEpisodeCoordinator(client);
     unsubscribes = [];
-    seq = 0;
   });
 
   afterEach(() => {
@@ -377,7 +375,6 @@ describe("condition-poll episode coordinator", () => {
 
     const passive = mountPassiveObserver({
       key,
-      method: HARNESS_METHOD,
     });
 
     expect(currentDelay(key, interval)).toBe(false);
@@ -401,7 +398,6 @@ describe("condition-poll episode coordinator", () => {
     });
     const passive = mountPassiveObserver({
       key,
-      method: HARNESS_METHOD,
     });
 
     expect(currentDelay(key, interval)).toBe(UNAVAILABLE_INITIAL_MS);
@@ -488,7 +484,6 @@ describe("condition-poll episode coordinator", () => {
     expect(currentDelay(key, interval)).toBe(UNAVAILABLE_SECOND_MS);
 
     const query = queryFor(key);
-    expect(query).toBeDefined();
     if (query === undefined) {
       throw new Error("expected query");
     }
@@ -747,8 +742,7 @@ describe("condition-poll episode coordinator", () => {
   });
 
   function nextKey(label: string): QueryKey {
-    seq += 1;
-    return ["host", "test-host", HARNESS_METHOD, label, seq];
+    return ["host", "test-host", HARNESS_METHOD, label];
   }
 
   function queryFor(key: QueryKey): Query | undefined {
@@ -799,15 +793,14 @@ describe("condition-poll episode coordinator", () => {
     };
   }
 
-  function mountPassiveObserver(args: {
-    readonly key: QueryKey;
-    readonly method: typeof HARNESS_METHOD | typeof PROVIDERS_METHOD;
-  }): { readonly unsubscribe: () => void } {
+  function mountPassiveObserver(args: { readonly key: QueryKey }): {
+    readonly unsubscribe: () => void;
+  } {
     // poll: false — stamped, but no branded refetchInterval, so never owns.
     const observer = new QueryObserver(client, {
       queryKey: args.key,
       queryFn: () => Promise.resolve(unavailable(99)),
-      meta: stampHostRpcMethod(undefined, args.method),
+      meta: stampHostRpcMethod(undefined, HARNESS_METHOD),
       retry: false,
       staleTime: Infinity,
       gcTime: Infinity,

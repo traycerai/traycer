@@ -1467,7 +1467,6 @@ describe("task create: a refusal answered after an earlier send", () => {
     const retry = await rejection(run({ idempotencyKey: "slot-1" }));
     expect(retry.code).toBe(CLI_ERROR_CODES.HOST_REQUEST_OUTCOME_UNKNOWN);
     expect(socketRequest).toHaveBeenCalledTimes(1);
-    // No mint by construction: only the dial asks for a host-only token, and the socket client is the test's stub that never dials.
     // The pre-work mint (a held token missing or past its end is renewed
     // before the call) is the only request authn sees: no sign-in refresh.
     expect(
@@ -1578,7 +1577,6 @@ describe("task create: a refusal answered after an earlier send", () => {
     );
     expect(error.message).toContain(path);
     expect(socketRequest).toHaveBeenCalledTimes(1);
-    // No mint by construction: only the dial asks for a host-only token, and the socket client is the test's stub that never dials.
     // The pre-work mint (a held token missing or past its end is renewed
     // before the call) is the only request authn sees: no sign-in refresh.
     expect(

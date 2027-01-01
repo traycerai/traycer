@@ -29,10 +29,8 @@ const MONTH_ABBR = [
  * rather than parsing through `Date`, which would silently re-interpret the
  * calendar date through the BROWSER's local zone (not the viewer zone the
  * request/response already agreed on) and can shift the label by a day.
- * `.at()` (not bracket indexing) so a malformed string degrades to the raw
- * value instead of throwing - `Array#at` is typed `T | undefined`
- * regardless of `noUncheckedIndexedAccess`, so the fallback is real, not a
- * lint-only formality.
+ * Even without noUncheckedIndexedAccess, `.at()` includes undefined in its
+ * return type so missing parts can fall back to the raw string.
  */
 export function formatDayLabel(day: string): string {
   const parts = day.split("-");
@@ -52,9 +50,7 @@ export function formatDayLabel(day: string): string {
  * zone). `days` is assumed non-empty and oldest-first, matching
  * `lastNCalendarDays`'s contract; an empty list renders nothing.
  *
- * Both endpoints carry their own year when they differ - a 30- or 90-day
- * window routinely straddles New Year, and reading the year off the last
- * day alone stamped the WRONG one on the first ("Dec 31 – Jan 1, 2026").
+ * Show both years when the range crosses New Year.
  */
 export function formatDateRangeLabel(days: readonly string[]): string {
   const first = days.at(0);

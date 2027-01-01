@@ -114,19 +114,16 @@ import {
 
 // ─── GUI-surface catalog (`agent.gui.*`) ──────────────────────────────────
 
-// `agent.gui.listHarnesses` always returns the full catalog, so unguarded new
-// harness ids would reach every caller. v1.0 is frozen without the ACP GUI
-// harnesses; v2.0 carries them and is frozen without Amp; v3.0 carries Amp and
-// is frozen without Devin/Pi; v4.0 carries Devin/Pi and is frozen without
-// Hermes; v5.0 carries Hermes and is frozen without omp; v6.0 carries omp and
-// is frozen without Hugging Face; v7.0 carries Hugging Face and is frozen
-// without `authStatus`; v7.1 carries it.
-// Bridges drop ids an older caller can't decode.
+// Freeze response ids per major. Since requests carry no id filter, downgrade
+// bridges must omit rows older clients cannot decode. V1 excludes ACP GUI, v2
+// adds ACP, v3 Amp, v4 Devin/Pi, v5 Hermes, v6 omp, v7 Hugging Face, v8
+// Reasonix, v9 Antigravity and v10 Command Code.
 //
-// v7.1 is a MINOR, not a new major: `authStatus` is one additive optional row
-// field, and `versioned-rpc.ts` rejects a major bump that isn't a breaking
-// change. The v7 -> older downgrades therefore start at 7.1 (the line's latest
-// minor), which the registry validator enforces.
+// Cross-major downgrades connect the latest installed minors (including
+// 2.1, 7.1, 9.2 and 10.2). Older minor parsers strip new keys such as
+// enabled and authStatus. Equal-version upgrades return the input as is,
+// so widening in place could promise missing fields. Additive keys use a
+// minor because the registry rejects nonbreaking major bumps.
 export const agentGuiListHarnessesV10 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 1, minor: 0 } as const,
@@ -147,9 +144,7 @@ export const agentGuiListHarnessesUpgradeV1ToV2 = defineUpgradePath<
 >({
   from: { major: 1, minor: 0 },
   to: { major: 2, minor: 0 },
-  // Request shape is identical. The frozen 2.0 row adds `availabilityPending`
-  // (#147) over the frozen 1.0 row; a 1.0 host predates the background
-  // availability probe, so every row it returns is already settled.
+  // A 1.0 host has no background availability probe, so all rows are settled.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({
     harnesses: response.harnesses.map((harness) => ({
@@ -172,9 +167,8 @@ export const agentGuiListHarnessesUpgradeV20ToV21 = defineUpgradePath<
 >({
   from: { major: 2, minor: 0 },
   to: { major: 2, minor: 1 },
-  // 2.1 adds `enabled` (#178) over the frozen released 2.0 row. A host that
-  // never shipped the flag only lists harnesses it considers usable, so the
-  // pre-feature reading is enabled for every row it returns.
+  // 2.0 has no enablement flag. Treat listed harnesses as enabled regardless of
+  // availability.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => ({
     harnesses: response.harnesses.map((harness) => ({
@@ -184,9 +178,6 @@ export const agentGuiListHarnessesUpgradeV20ToV21 = defineUpgradePath<
   }),
 });
 
-// Bridges from v2.1 (the latest installed version of major 2's line) down to
-// the frozen v1.0 - not from v2.0, since v2.1 supersedes it as major 2's
-// latest.
 export const agentGuiListHarnessesDowngradeV2ToV1 = defineDowngradePath<
   typeof agentGuiListHarnessesV21,
   typeof agentGuiListHarnessesV10
@@ -220,10 +211,7 @@ export const agentGuiListHarnessesUpgradeV2ToV3 = defineUpgradePath<
 >({
   from: { major: 2, minor: 1 },
   to: { major: 3, minor: 0 },
-  // Request shape is identical; a 2.1 response without Amp is a valid v3.0
-  // response (purely additive), so both upgrades are identity. Anchored at
-  // 2.1 (major 2's latest installed minor) so the cross-major chain runs
-  // 2.0 → 2.1 → 3.0 and the 2.1 `enabled` fill is never skipped.
+  // Upgrade through 2.1 so the enabled default reaches 3.0.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -237,7 +225,6 @@ export const agentGuiListHarnessesDowngradeV3ToV2 = defineDowngradePath<
   // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Amp so an already-shipped v2.0 client's strict decode never sees it.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV21.parse({
@@ -255,8 +242,6 @@ export const agentGuiListHarnessesDowngradeV3ToV1 = defineDowngradePath<
   from: { major: 3, minor: 0 },
   to: { major: 1, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop post-v1.0 GUI harnesses (ACP harnesses AND Amp) directly, so a v1.0
-  // client's strict decode never sees any of them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV10.parse({
@@ -280,8 +265,6 @@ export const agentGuiListHarnessesUpgradeV3ToV4 = defineUpgradePath<
 >({
   from: { major: 3, minor: 0 },
   to: { major: 4, minor: 0 },
-  // Request shape is identical; a v3.0 response without Devin/Pi is a valid
-  // v4.0 response (purely additive), so both upgrades are identity.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -293,8 +276,6 @@ export const agentGuiListHarnessesDowngradeV4ToV3 = defineDowngradePath<
   from: { major: 4, minor: 0 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Devin/Pi so an already-shipped v3.0 client's strict decode never
-  // sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV30.parse({
@@ -310,8 +291,6 @@ export const agentGuiListHarnessesDowngradeV4ToV2 = defineDowngradePath<
   typeof agentGuiListHarnessesV21
 >({
   from: { major: 4, minor: 0 },
-  // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
-  // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -345,11 +324,6 @@ export const agentGuiListHarnessesV50 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 5, minor: 0 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen: the v1.1.8 tags shipped this line, so it must serve the v5.0 id
-  // set rather than the live one. Before that release it pointed at the
-  // canonical schema, which is exactly how `omp` first tried to ride v5.0.
-  // The REQUEST stays live: it is a client→host slot, so widening the harness
-  // enum a caller may send is not a released-peer break.
   responseSchema: listGuiHarnessesResponseSchemaV50,
 });
 
@@ -359,8 +333,6 @@ export const agentGuiListHarnessesUpgradeV4ToV5 = defineUpgradePath<
 >({
   from: { major: 4, minor: 0 },
   to: { major: 5, minor: 0 },
-  // Request shape is identical; a v4.0 response without Hermes is a valid
-  // v5.0 response (purely additive), so both upgrades are identity.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -372,8 +344,6 @@ export const agentGuiListHarnessesDowngradeV5ToV4 = defineDowngradePath<
   from: { major: 5, minor: 0 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Hermes so an already-shipped v4.0 client's strict decode never
-  // sees it.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV40.parse({
@@ -391,8 +361,6 @@ export const agentGuiListHarnessesDowngradeV5ToV3 = defineDowngradePath<
   from: { major: 5, minor: 0 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Devin/Pi/Hermes so an already-shipped v3.0 client's strict decode
-  // never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV30.parse({
@@ -408,8 +376,6 @@ export const agentGuiListHarnessesDowngradeV5ToV2 = defineDowngradePath<
   typeof agentGuiListHarnessesV21
 >({
   from: { major: 5, minor: 0 },
-  // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
-  // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -443,12 +409,6 @@ export const agentGuiListHarnessesV60 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 6, minor: 0 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen: the v1.1.9 tags shipped this line, so it must serve the v6.0 id
-  // set rather than the live one. Before that release it pointed at the
-  // canonical schema, which is exactly how `omp` first tried to ride v5.0 -
-  // the same defect, one line later. The REQUEST stays live: it is a
-  // client→host slot, so widening the harness enum a caller may send is not a
-  // released-peer break.
   responseSchema: listGuiHarnessesResponseSchemaV60,
 });
 
@@ -458,8 +418,6 @@ export const agentGuiListHarnessesUpgradeV5ToV6 = defineUpgradePath<
 >({
   from: { major: 5, minor: 0 },
   to: { major: 6, minor: 0 },
-  // Request shape is identical; a v5.0 response without omp is a valid v6.0
-  // response (purely additive), so both upgrades are identity.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -471,7 +429,6 @@ export const agentGuiListHarnessesDowngradeV6ToV5 = defineDowngradePath<
   from: { major: 6, minor: 0 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop omp so an already-shipped v5.0 client's strict decode never sees it.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV50.parse({
@@ -489,8 +446,6 @@ export const agentGuiListHarnessesDowngradeV6ToV4 = defineDowngradePath<
   from: { major: 6, minor: 0 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Hermes/omp so an already-shipped v4.0 client's strict decode never
-  // sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV40.parse({
@@ -508,8 +463,6 @@ export const agentGuiListHarnessesDowngradeV6ToV3 = defineDowngradePath<
   from: { major: 6, minor: 0 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Devin/Pi/Hermes/omp so an already-shipped v3.0 client's strict decode
-  // never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV30.parse({
@@ -525,8 +478,6 @@ export const agentGuiListHarnessesDowngradeV6ToV2 = defineDowngradePath<
   typeof agentGuiListHarnessesV21
 >({
   from: { major: 6, minor: 0 },
-  // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
-  // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -560,11 +511,7 @@ export const agentGuiListHarnessesV70 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 7, minor: 0 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen: `cli-v1.2.0-rc.1` / `host-v1.2.0-rc.1` shipped this line, so it
-  // must serve the row shape those peers negotiate rather than the live one,
-  // which v7.1 grew with `authStatus`. Until v7.1 opened it
-  // pointed at the canonical schema, which is how the released 2.1-6.0 rows
-  // ended up tracking the live body too - see `guiHarnessOptionBaseShapeV70`.
+  // Use the frozen 7.0 row without authStatus.
   responseSchema: listGuiHarnessesResponseSchemaV70,
 });
 
@@ -574,8 +521,6 @@ export const agentGuiListHarnessesUpgradeV6ToV7 = defineUpgradePath<
 >({
   from: { major: 6, minor: 0 },
   to: { major: 7, minor: 0 },
-  // Request shape is identical; a v6.0 response without Hugging Face is a
-  // valid v7.0 response (purely additive), so both upgrades are identity.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -584,12 +529,8 @@ export const agentGuiListHarnessesV71 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 7, minor: 1 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen at the v7.0 ID SET, not the live one - see
-  // `listGuiHarnessesResponseSchemaV71`'s comment. 7.0 is released, and a minor
-  // may not grow a response enum over its predecessor, so no minor of major 7
-  // can carry a harness id 7.0 lacks. The REQUEST stays live: it is a
-  // client->host slot, so widening the harness enum a caller may send is not a
-  // released-peer break.
+  // 7.1 adds optional authStatus but keeps the 7.0 ids because older
+  // clients reject unknown response enum members.
   responseSchema: listGuiHarnessesResponseSchemaV71,
 });
 
@@ -597,11 +538,7 @@ export const agentGuiListHarnessesV80 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 8, minor: 0 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen: `cli-v1.3.0` / `host-v1.3.0` shipped this line, so it must serve
-  // the twenty-id row those peers negotiate rather than the live one. Until
-  // 1.3.0 was tagged this pointed at the canonical schema, which is how
-  // Antigravity - added to the live enum after the release branch was cut -
-  // reached a line already in the field. v9.0 is the head line now.
+  // The frozen 8.0 catalog has twenty ids and excludes Antigravity.
   responseSchema: listGuiHarnessesResponseSchemaV80,
 });
 
@@ -611,39 +548,21 @@ export const agentGuiListHarnessesUpgradeV71ToV80 = defineUpgradePath<
 >({
   from: { major: 7, minor: 1 },
   to: { major: 8, minor: 0 },
-  // Request shape is identical; a v7.1 response without Reasonix is a valid
-  // v8.0 response (purely additive), so both upgrades are identity.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
 
 /**
- * `agent.gui.listHarnesses@9.1` - the `auto` permission mode and the
- * `nativeAutoJudge` row field. It also carries the typed `unavailableReason`;
- * older rows never grow it through a live leaf. Released, and frozen at
- * `guiHarnessOptionSchemaV91` since 9.2 opened.
- *
- * A MINOR rather than a major, for the reason 7.1 was: both changes are
- * additive to the row, and `versioned-rpc.ts` rejects a major bump that carries
- * no breaking change. It is the one minor in this method's history that has to
- * declare `responseGrowthProjectionGated` in the registry, because
- * `supportedPermissionModes` GROWS a response enum over 9.0 and a within-major
- * re-parse rejects an unknown member instead of stripping it. That annotation
- * is a reviewed claim about the EMITTER: the host must filter `auto` out of
- * what it serves any peer below 9.1 (ticket 02's resolver work), and the
- * annotation is load-bearing - the validator refuses it if the growth is ever
- * removed.
- *
- * (Built as `8.1` and renumbered on the merge to main, which had meanwhile
- * opened major 9 for Antigravity. The comments below carry the new number.)
+ * 9.1 adds nativeAutoJudge, unavailableReason and the auto permission mode.
+ * Unlike extra keys, unknown enum members fail a within-major parse.
+ * responseGrowthProjectionGated requires the host to filter auto for
+ * peers below 9.1. The validator rejects the flag when there is neither
+ * response value growth nor a union arm replacement.
  */
 export const agentGuiListHarnessesV91 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 9, minor: 1 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen when 9.2 opened: 9.1 is released (`host-v1.3.2-staging.39`), so it
-  // serves the row those peers negotiate rather than the live one. See
-  // `guiHarnessOptionSchemaV91`.
   responseSchema: listGuiHarnessesResponseSchemaV91,
 });
 
@@ -654,42 +573,27 @@ export const agentGuiListHarnessesUpgradeV90ToV91 = defineUpgradePath<
   from: { major: 9, minor: 0 },
   to: { major: 9, minor: 1 },
   upgradeRequest: (request) => request,
-  // A pre-`auto` mode array is already a valid 9.1 array. `false` is the
-  // pre-feature reading, not a guess: a host that
-  // predates 9.1 has no native-judge concept at all, so no row it returns has
-  // one. Filled explicitly rather than left to the schema default - an upgrade
-  // path returns the OUTPUT type, where a defaulted key is required.
+  // The output type requires a value even for a defaulted key. Older
+  // hosts have no native judge and their mode arrays are already valid.
   upgradeResponse: (response) => ({
     harnesses: response.harnesses.map((harness) => ({
       ...harness,
       nativeAutoJudge: false,
-      // This is the first bridge targeting the live row. Older decoded rows
-      // have no reason; neither `requiresApiKey` nor error text can supply it.
+      // Neither requiresApiKey nor error text establishes a typed reason.
       unavailableReason: null,
     })),
   }),
 });
 
 /**
- * `agent.gui.listHarnesses@9.2` - the row's `judgeDefaultModel`, the model
- * Traycer's judge runs on when Automatic falls back to that harness.
- *
- * A MINOR, and with no `responseGrowthProjectionGated`: `judgeDefaultModel` is
- * a new KEY, which the within-major re-parse strips for a 9.0 or 9.1 peer. That
- * is the `providers.list@9.2` precedent. Only a new ENUM MEMBER needs the
- * emission-gated annotation, which is why 9.1 carries one and this does not.
- *
- * Its own minor rather than a widening of 9.1, because 9.1 is released: a
- * client and a staging host both negotiating 9.1 skip the response parse by
- * cast, so a key added in place would be one the declared type promises and the
- * wire does not keep.
+ * In 9.2, optional judgeDefaultModel names the model used when
+ * Automatic falls back to this harness.
+ * Older minor parsers strip the new key without an enum projection gate.
  */
 export const agentGuiListHarnessesV92 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 9, minor: 2 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen when 10.0 opened: `1.5.0` shipped major 9, so it serves the
-  // twenty-one-id row those peers negotiate. See `guiHarnessOptionSchemaV92`.
   responseSchema: listGuiHarnessesResponseSchemaV92,
 });
 
@@ -700,26 +604,17 @@ export const agentGuiListHarnessesUpgradeV91ToV92 = defineUpgradePath<
   from: { major: 9, minor: 1 },
   to: { major: 9, minor: 2 },
   upgradeRequest: (request) => request,
-  // Nothing to fill: `judgeDefaultModel` is optional on 9.2, and a 9.1 host
-  // names no judge model. Absent stays absent, which readers already take as
-  // "use the row's default model".
+  // 9.1 names no judge model. Leave the choice to the reader's fallback.
   upgradeResponse: (response) => response,
 });
 
 /**
- * Strip everything 9.1 and 9.2 added from one catalog row, for the cross-major
- * downgrade bridges below.
- *
- * The additions degrade differently and only some of them degrade on their
- * own. Dropping `nativeAutoJudge`, `unavailableReason` and 9.2's
- * `judgeDefaultModel` is what the older lines' schemas would do anyway;
- * removing `auto` from `supportedPermissionModes` is NOT, because the
- * bridges below filter by `safeParse().success` and an `auto` member would make
- * every row fail that check - so a fleet-wide "no harnesses at all" picker,
- * rather than the one dropped mode. The mode is removed rather than mapped:
- * projecting it onto `auto_accept_edits` would advertise a capability the older
- * peer would then send back as a settings write, which is the WYSIWYG
- * whole-tuple replace that silently ends auto (see `foundation.ts`).
+ * Strip nativeAutoJudge, judgeDefaultModel and unavailableReason here.
+ * The target schema strips later fields such as canJudge.
+ * Remove auto before safeParse or the unknown enum member drops the
+ * whole row, potentially emptying the picker. Mapping to auto_accept_edits
+ * would advertise a different mode that a whole-tuple settings write
+ * could send back, silently ending auto.
  */
 function projectHarnessRowPreAuto(
   harness: GuiHarnessOption,
@@ -745,9 +640,8 @@ export const agentGuiListHarnessesDowngradeV8ToV7 = defineDowngradePath<
   from: { major: 8, minor: 0 },
   to: { major: 7, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Reasonix so an already-shipped major-7 client's strict decode never
-  // sees it. Lands on 7.1, major 7's latest installed minor; a frozen-7.0
-  // caller's own contract parse then strips the 7.1-only `authStatus` key.
+  // Filter out Reasonix before parsing the 7.1 response. A 7.0 client
+  // can strip authStatus but cannot decode a new harness id.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV71.parse({
@@ -765,8 +659,6 @@ export const agentGuiListHarnessesDowngradeV8ToV6 = defineDowngradePath<
   from: { major: 8, minor: 0 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Hugging Face/Reasonix so an already-shipped v6.0 client's strict
-  // decode never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV60.parse({
@@ -784,8 +676,6 @@ export const agentGuiListHarnessesDowngradeV8ToV5 = defineDowngradePath<
   from: { major: 8, minor: 0 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop omp/Hugging Face/Reasonix so an already-shipped v5.0 client's strict
-  // decode never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV50.parse({
@@ -803,8 +693,6 @@ export const agentGuiListHarnessesDowngradeV8ToV4 = defineDowngradePath<
   from: { major: 8, minor: 0 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Hermes/omp/Hugging Face/Reasonix so an already-shipped v4.0 client's
-  // strict decode never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV40.parse({
@@ -822,8 +710,6 @@ export const agentGuiListHarnessesDowngradeV8ToV3 = defineDowngradePath<
   from: { major: 8, minor: 0 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Devin/Pi/Hermes/omp/Hugging Face/Reasonix so an already-shipped v3.0
-  // client's strict decode never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV30.parse({
@@ -839,8 +725,6 @@ export const agentGuiListHarnessesDowngradeV8ToV2 = defineDowngradePath<
   typeof agentGuiListHarnessesV21
 >({
   from: { major: 8, minor: 0 },
-  // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
-  // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -871,15 +755,11 @@ export const agentGuiListHarnessesDowngradeV8ToV1 = defineDowngradePath<
 });
 
 // ── Major 9: the head line, where Antigravity actually rides ───────────────
-//
-// v8.0 froze above because 1.3.0 shipped it. Every bridge below is the v8
-// bridge one major up: same filter, same landing minor, one more id dropped.
 export const agentGuiListHarnessesV90 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 9, minor: 0 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen at the pre-`auto` row when 9.1 opened, exactly as 8.0 froze when
-  // 9.0 opened. See `listGuiHarnessesResponseSchemaV90`.
+  // Freeze 9.0 before the auto permission mode.
   responseSchema: listGuiHarnessesResponseSchemaV90,
 });
 
@@ -889,8 +769,6 @@ export const agentGuiListHarnessesUpgradeV80ToV90 = defineUpgradePath<
 >({
   from: { major: 8, minor: 0 },
   to: { major: 9, minor: 0 },
-  // Request shape is identical; a v8.0 response without Antigravity is a valid
-  // v9.0 response (purely additive), so both upgrades are identity.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -902,8 +780,6 @@ export const agentGuiListHarnessesDowngradeV9ToV8 = defineDowngradePath<
   from: { major: 9, minor: 2 },
   to: { major: 8, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Antigravity so an already-shipped major-8 client's strict decode
-  // never sees it.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV80.parse({
@@ -921,8 +797,6 @@ export const agentGuiListHarnessesDowngradeV9ToV7 = defineDowngradePath<
   typeof agentGuiListHarnessesV71
 >({
   from: { major: 9, minor: 2 },
-  // Lands on 7.1, major 7's latest installed minor; a frozen-7.0 caller's own
-  // contract parse then strips the 7.1-only `authStatus` key.
   to: { major: 7, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1018,8 +892,6 @@ export const agentGuiListHarnessesDowngradeV9ToV2 = defineDowngradePath<
   typeof agentGuiListHarnessesV21
 >({
   from: { major: 9, minor: 2 },
-  // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
-  // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1054,17 +926,10 @@ export const agentGuiListHarnessesDowngradeV9ToV1 = defineDowngradePath<
 });
 
 // ── Major 10: the head line, where Command Code rides ──────────────────────
-//
-// Major 9 froze above because `1.5.0` shipped it. Every bridge below is the v9
-// bridge one major up: same projection, same filter, same landing minor, one
-// more id dropped. They start from 10.2, the line's latest minor.
 export const agentGuiListHarnessesV100 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 10, minor: 0 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen when 10.1 opened: 10.0 is released (`host-v1.5.1`), so it serves
-  // the row those peers negotiate rather than the live one. See
-  // `guiHarnessOptionSchemaV100`.
   responseSchema: listGuiHarnessesResponseSchemaV100,
 });
 
@@ -1074,31 +939,19 @@ export const agentGuiListHarnessesUpgradeV92ToV100 = defineUpgradePath<
 >({
   from: { major: 9, minor: 2 },
   to: { major: 10, minor: 0 },
-  // Request shape is identical; a v9.2 response is a valid v10.0 response
-  // (only the id enum grows), so both upgrades are identity.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
 
 /**
- * `agent.gui.listHarnesses@10.1` added the row's legacy
- * `sandboxCredentialMode` and `sandboxCredentialNote`. Current hosts omit both.
- *
- * A MINOR, and with no `responseGrowthProjectionGated`: both are new KEYS,
- * which the within-major re-parse strips for a 10.0 peer (the 9.2
- * `judgeDefaultModel` precedent). The mode's own enum is new with the key, so
- * it grows nothing a 10.0 peer can read.
- *
- * Its own minor rather than a widening of 10.0, because 10.0 is released: a
- * client and a `host-v1.5.1` host both negotiating 10.0 skip the response
- * parse by cast, so a key added in place would be one the declared type
- * promises and the wire does not keep.
+ * Current hosts omit 10.1's legacy sandboxCredentialMode and
+ * sandboxCredentialNote. A 10.0 parse strips the new keys, including
+ * the entire mode enum, so no projection gate is needed.
  */
 export const agentGuiListHarnessesV101 = defineRpcContract({
   method: "agent.gui.listHarnesses",
   schemaVersion: { major: 10, minor: 1 } as const,
   requestSchema: listGuiHarnessesRequestSchema,
-  // Frozen when 10.2 opened. See `guiHarnessOptionSchemaV101`.
   responseSchema: listGuiHarnessesResponseSchemaV101,
 });
 
@@ -1114,12 +967,8 @@ export const agentGuiListHarnessesUpgradeV100ToV101 = defineUpgradePath<
 });
 
 /**
- * `agent.gui.listHarnesses@10.2` adds the row's `canJudge`: `false` on a
- * harness this host never runs its Auto judge on.
- *
- * A MINOR, and with no `responseGrowthProjectionGated`: a new KEY, which the
- * within-major re-parse strips for a 10.1 peer (the 9.2 `judgeDefaultModel`
- * precedent).
+ * 10.2 adds optional canJudge. False rules out this host's Auto judge
+ * for the harness. A 10.1 parser strips the key, so a minor suffices.
  */
 export const agentGuiListHarnessesV102 = defineRpcContract({
   method: "agent.gui.listHarnesses",
@@ -1145,13 +994,8 @@ export const agentGuiListHarnessesDowngradeV10ToV9 = defineDowngradePath<
   typeof agentGuiListHarnessesV92
 >({
   from: { major: 10, minor: 2 },
-  // Lands on 9.2, major 9's latest installed minor; a 9.0 or 9.1 caller's own
-  // contract parse then strips the keys its minor predates.
   to: { major: 9, minor: 2 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop the harnesses major 9 cannot spell so an already-shipped major-9
-  // client's strict decode never sees one. The frozen 9.2 parse strips the
-  // keys major 10 added; nothing else differs from the row 9.2 shipped.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV92.parse({
@@ -1186,8 +1030,6 @@ export const agentGuiListHarnessesDowngradeV10ToV7 = defineDowngradePath<
   typeof agentGuiListHarnessesV71
 >({
   from: { major: 10, minor: 2 },
-  // Lands on 7.1, major 7's latest installed minor; a frozen-7.0 caller's own
-  // contract parse then strips the 7.1-only `authStatus` key.
   to: { major: 7, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1283,8 +1125,6 @@ export const agentGuiListHarnessesDowngradeV10ToV2 = defineDowngradePath<
   typeof agentGuiListHarnessesV21
 >({
   from: { major: 10, minor: 2 },
-  // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
-  // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({
@@ -1324,11 +1164,8 @@ export const agentGuiListHarnessesUpgradeV70ToV71 = defineUpgradePath<
 >({
   from: { major: 7, minor: 0 },
   to: { major: 7, minor: 1 },
-  // 7.1 adds `authStatus` over the frozen 7.0 row. Nothing is filled: it is
-  // `.optional()` precisely so "this host reports no auth verdict on the
-  // catalog row" stays distinguishable from any concrete value, and a v7.0
-  // host IS such a host. Filling it would fabricate a verdict the client then
-  // trusts over its own `providers.list` fallback.
+  // Preserve absence. Inventing an authStatus for a 7.0 host would
+  // override the client's providers.list fallback.
   upgradeRequest: (request) => request,
   upgradeResponse: (response) => response,
 });
@@ -1340,8 +1177,6 @@ export const agentGuiListHarnessesDowngradeV7ToV6 = defineDowngradePath<
   from: { major: 7, minor: 1 },
   to: { major: 6, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Hugging Face so an already-shipped v6.0 client's strict decode never
-  // sees it.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV60.parse({
@@ -1359,8 +1194,6 @@ export const agentGuiListHarnessesDowngradeV7ToV5 = defineDowngradePath<
   from: { major: 7, minor: 1 },
   to: { major: 5, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop omp/Hugging Face so an already-shipped v5.0 client's strict decode
-  // never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV50.parse({
@@ -1378,8 +1211,6 @@ export const agentGuiListHarnessesDowngradeV7ToV4 = defineDowngradePath<
   from: { major: 7, minor: 1 },
   to: { major: 4, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Hermes/omp/Hugging Face so an already-shipped v4.0 client's strict
-  // decode never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV40.parse({
@@ -1397,8 +1228,6 @@ export const agentGuiListHarnessesDowngradeV7ToV3 = defineDowngradePath<
   from: { major: 7, minor: 1 },
   to: { major: 3, minor: 0 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
-  // Drop Devin/Pi/Hermes/omp/Hugging Face so an already-shipped v3.0 client's
-  // strict decode never sees them.
   downgradeResponse: (response) => ({
     ok: true,
     value: listGuiHarnessesResponseSchemaV30.parse({
@@ -1414,8 +1243,6 @@ export const agentGuiListHarnessesDowngradeV7ToV2 = defineDowngradePath<
   typeof agentGuiListHarnessesV21
 >({
   from: { major: 7, minor: 1 },
-  // Lands on 2.1, major 2's latest installed minor; a frozen-2.0 caller's
-  // contract parse then strips the 2.1-only `enabled` field.
   to: { major: 2, minor: 1 },
   downgradeRequest: (request) => ({ ok: true, value: request }),
   downgradeResponse: (response) => ({

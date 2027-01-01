@@ -10,8 +10,6 @@ import {
 } from "@traycer/protocol/config/host-update-ack";
 import type { HostUpdateAttemptIdentity } from "@traycer-clients/shared/host-update";
 
-// Ticket 07 §5.2.8 — the child half of the dispatch ACK.
-//
 // The host resolver answers `host.update.install` at SPAWN, before this child
 // has claimed anything. It cannot name the attempt without hearing from the
 // child, so it mints a nonce, passes it on argv, and waits. This writes the
@@ -127,12 +125,6 @@ function resultFor(
  * The executor acknowledgement callback for a dispatched run, or `null` when
  * this run carries no nonce.
  *
- * Installed by `host update` when the dispatching resolver passed
- * `--ack-nonce`. It IS the executor segment's `acknowledge` hook — the seam the
- * executor invokes immediately after the claim commits, and describes as "the
- * private positive acknowledgement boundary". Handing it the stamper is what
- * puts the write on the right side of the claim without a new call site.
- *
  * `noAttempt` is the other half of the same contract, and the reason it is on
  * the SAME object: a run stamps exactly one of the two, and a caller that has
  * to reach for a second factory to report "no attempt" is a caller that can
@@ -144,12 +136,7 @@ export type DispatchAckAcknowledgement = (claim: {
 }) => Promise<void>;
 
 export interface DispatchAckStamper {
-  /**
-   * The executor segment's `acknowledge` hook - the seam the executor invokes
-   * immediately after the claim commits, and describes as "the private
-   * positive acknowledgement boundary". Handing it the stamper is what puts
-   * the write on the right side of the claim without a new call site.
-   */
+  /** Acknowledge immediately after the claim commits. */
   readonly acknowledge: DispatchAckAcknowledgement;
   /** No attempt was claimed, and here is why (the ACK's reason grammar). */
   readonly noAttempt: (reason: string) => Promise<void>;
@@ -183,9 +170,7 @@ export function installDispatchAckStamper(
   // the first, not a better description of it. Letting the second win would
   // replace "the cohort refused this claim" with "something was already
   // active", which is not what happened.
-  //
-  // Idempotent rather than guarded at the call sites: a caller that must
-  // remember not to stamp twice is a caller that will.
+  // Enforce idempotence here so repeated calls preserve the first decision.
   let settled = false;
   return {
     acknowledge: async (claim) => {

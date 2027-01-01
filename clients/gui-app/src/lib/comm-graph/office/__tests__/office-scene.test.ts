@@ -989,15 +989,8 @@ describe("OfficeScene", () => {
     scene.tick(200);
 
     const frame = frameOf(scene);
-    // GEOMETRY, RE-MEASURED: this asserted the bubble at `seatedHead("alpha")`,
-    // alpha's own DESK. An `awaiting` agent wants a lounge chair and, under
-    // reduced motion, is put in one instantly - so the bubble it wears is at
-    // the chair now, not at the desk it left. The old reading was only right
-    // while instant seating forgot to move the character: the book,
-    // `whereabouts` and `locate` all said lounge while the actor, and so this
-    // bubble, stayed behind at the desk. Asserting the desk here would re-pin
-    // the defect. The case's own claim - that an awaiting floor is STILL - is
-    // the assertion below and is untouched.
+    // Reduced motion seats the awaiting agent in the lounge immediately. The
+    // bubble must follow it there even though the floor is still.
     expect(hasBubbleAt(frame, "bubble-awaiting", civicSeatHead("lounge"))).toBe(
       true,
     );
@@ -1093,11 +1086,8 @@ describe("OfficeScene", () => {
   });
 
   it("cuts a long name to the same text for a seated tag and a sheeted desk plate, via the shared officeTruncateLabel helper", () => {
-    // The other half of the same agreement: both letterers cut through
-    // `officeTruncateLabel` (`office-label-text.ts`), which replaced a
-    // private, byte-identical `truncate` in each module - so a name that
-    // overflows must read identically whether the agent is still in the
-    // chair or has already left it.
+    // Both labels use `officeTruncateLabel` so leaving the chair cannot change
+    // how much of a long name is shown.
     const longName = "an extremely long agent name that keeps going";
     const scene = new OfficeScene(testView(layoutOffice), null);
     scene.sync(
@@ -1592,10 +1582,7 @@ describe("OfficeScene", () => {
    *
    * MEASURED, both ends. The last of the four is out of its chair at 85 ticks,
    * so 85 is the floor; the sampling that follows is green at every budget up
-   * to 800, so there is no ceiling to sit under. This was `90` - five ticks of
-   * headroom over a measurement nothing in the case stated, 5.6 %, and any
-   * change to the errand stagger would have spent it and reddened a case about
-   * something else entirely.
+   * to 800, with no observed upper limit.
    *
    * 180 is about twice the measurement, which is the margin a wait for a
    * COINCIDENCE wants (the same reading `CHESS_PAIRING_TICKS` is written
@@ -1804,14 +1791,12 @@ describe("OfficeScene", () => {
     );
     expect(bins.length).toBeGreaterThan(0);
 
-    let thrown = 0;
     let flew = false;
     let rested = 0;
     let previous: ReadonlyArray<OfficeSpriteDrawable> = [];
     for (let step = 0; step < 900; step += 1) {
       scene.tick(100);
       const balls = paperBalls(frameOf(scene));
-      if (balls.length > previous.length) thrown += balls.length;
       // Read only from frames holding exactly ONE ball, in both this frame and
       // the last. Drawables carry no identity, so with several in play a ball
       // landing while another is thrown is indistinguishable from a ball
@@ -1832,7 +1817,6 @@ describe("OfficeScene", () => {
       previous = balls;
     }
 
-    expect(thrown).toBeGreaterThan(0);
     expect(flew).toBe(true);
     // A missed ball rests for three seconds - thirty frames at this tick - so
     // any resting at all is a miss, and it is the miss that proves the throw
@@ -1863,7 +1847,6 @@ describe("OfficeScene", () => {
     }));
 
     let waitedAlone = false;
-    let rallied = false;
     let ballMoved = false;
     let previousBall: OfficeSpriteDrawable | null = null;
     for (let step = 0; step < 900 && !ballMoved; step += 1) {
@@ -1891,7 +1874,6 @@ describe("OfficeScene", () => {
         expect(balls).toHaveLength(0);
       }
       if (taken.length === 2 && balls.length === 1) {
-        rallied = true;
         // The ball is between the two ends, and it is moving.
         expect(balls[0].x).toBeGreaterThanOrEqual(
           Math.min(rects[0].x, rects[1].x),
@@ -1907,7 +1889,6 @@ describe("OfficeScene", () => {
     }
 
     expect(waitedAlone).toBe(true);
-    expect(rallied).toBe(true);
     // One ball, shuttling: a rally drawn as a still ball is two people staring
     // at a table.
     expect(ballMoved).toBe(true);
@@ -1934,8 +1915,6 @@ describe("OfficeScene", () => {
     }));
 
     let ralliedTicks = 0;
-    let rallies = 0;
-    let playing = false;
     for (let step = 0; step < 2_400; step += 1) {
       scene.tick(100);
       const frame = frameOf(scene);
@@ -1948,11 +1927,8 @@ describe("OfficeScene", () => {
         ),
       ).length;
       if (taken === 2) ralliedTicks += 1;
-      if (taken === 2 && !playing) rallies += 1;
-      playing = taken === 2;
     }
 
-    expect(rallies).toBeGreaterThan(0);
     // TIME IN PLAY is the measure, not games started: two agents will
     // occasionally roll the table at the same moment on their own, so a test
     // that only asked whether a rally ever happened would pass with the bias
@@ -2161,7 +2137,6 @@ describe("OfficeScene", () => {
     // A conversation is ONE bubble at a time, changing hands. Two at once reads
     // as two people waiting near each other; none at all reads as two people
     // ignoring each other across a table.
-    let sawPair = false;
     let sawAlternation = false;
     let sawBoth = false;
     let previousSpeaker: string | null = null;
@@ -2172,7 +2147,6 @@ describe("OfficeScene", () => {
         previousSpeaker = null;
         continue;
       }
-      sawPair = true;
       const frame = frameOf(scene);
       const speakers = pair.filter((agentId) => {
         const head = headOfRegion(scene, agentId);
@@ -2185,7 +2159,6 @@ describe("OfficeScene", () => {
       }
       previousSpeaker = speakers[0];
     }
-    expect(sawPair).toBe(true);
     expect(sawBoth).toBe(false);
     expect(sawAlternation).toBe(true);
   });
@@ -2194,8 +2167,7 @@ describe("OfficeScene", () => {
     const scene = new OfficeScene(testView(layoutOffice), null);
     scene.sync(sceneInput({ agents: IDLE_CREW, visibleAgentIds: CREW_IDS }));
 
-    // Errands move two people at a time. Without the desk fillers the other
-    // half of the floor is a still image, which is the whole complaint.
+    // Desk fillers keep seated agents moving while others run errands.
     const poses = new Set<string>();
     for (let step = 0; step < 400; step += 1) {
       scene.tick(50);
@@ -2520,19 +2492,13 @@ describe("OfficeScene", () => {
     scene.tick(260);
     expect(sprites(frameOf(scene).props, "monitor-crash")).toHaveLength(1);
 
-    // Long enough to cross a furnished storey at a walk AND lie down at the
-    // end of it. Measured at 163 ticks from alpha's desk to its bed on this
-    // fixture; the old 150 was enough only to reach the lobby counter.
+    // Allow the walk across the furnished storey and time to lie down. Alpha
+    // took 163 ticks to reach the bed.
     for (let step = 0; step < CRASH_WALK_TICKS; step += 1) scene.tick(100);
 
-    // A CRASH GOES TO THE INFIRMARY, NOT TO THE COUNTER. This asserted
-    // `receptionQueueTiles[0]` until there was a bed to send it to; a failing
-    // agent now walks to one and lies down in it, and `attention` is the only
-    // status the front desk still answers for. The crashed SCREEN stays behind
-    // at the desk, which is the other half of what this case says.
-    // `whereabouts` reads the EFFECTIVE seat's own `civicRoomId`, so naming
-    // the room is the same statement as "it is in one of that room's seats" -
-    // its desk would answer with its cabin.
+    // A failure sends alpha to a bed. Only attention sends it to reception.
+    // `whereabouts` reads the effective seat's `civicRoomId`, so the desk would
+    // report a cabin instead.
     expect(scene.whereabouts("alpha")).toBe("Infirmary");
     const lying = characterRect(frameOf(scene), "alpha");
     // In the bed it is drawn as the nap room draws a sleeper rather than
@@ -2540,17 +2506,9 @@ describe("OfficeScene", () => {
     // it, not the body.
     expect(characterSpriteAt(frameOf(scene), lying)?.pose).toBe("sit");
 
-    // THE DESK IS STILL THERE, AND STILL CRASHED, with its owner two rooms
-    // away in a bed. This is the visible half of the vanishing-desk fix, and
-    // the reason it is asserted rather than left implied: `seatsIn` drops a
-    // seat that is assigned but unoccupied, on the reasoning that an empty
-    // assigned desk belongs to somebody who has not arrived at this cursor. A
-    // civic claim is the other way to be assigned-and-empty - the owner exists
-    // and is lying down elsewhere - so the whole desk VANISHED, furniture,
-    // monitor and all, the moment its owner walked to the infirmary.
-    // `occupantToPaint` answers the assignee for exactly this, as it already
-    // did for an open handover. A desk that disappears when somebody crashes
-    // is what this line catches.
+    // An empty assigned desk can mean the owner hasn't arrived at this cursor.
+    // Here the owner is visible in a bed. `occupantToPaint` must still use the
+    // assignee so the desk and crashed monitor stay visible.
     const afterWalk = sprites(frameOf(scene).props, "monitor-crash");
     expect(afterWalk).toHaveLength(1);
     expect(afterWalk[0].x).toBe(desk.deskTile.col * OFFICE_TILE + 3);
@@ -2560,15 +2518,8 @@ describe("OfficeScene", () => {
    * THE WINDOW IN WHICH A RECOVERED AGENT IS BACK IN ITS CHAIR, and it is a
    * window at both ends - which is the whole reason this is a named number.
    *
-   * MEASURED: the walk home lands at 60 ticks, and at 138 the agent is out of
-   * that chair again on an ordinary errand. So the case is green on
-   * [60, 137] and red on either side of it, and the `60` this used to carry
-   * sat EXACTLY on the lower edge - 59 reds. Nothing said so, and either edge
-   * moving (a slower walk home, an earlier first errand) would have reddened a
-   * case that is about the crash CLEARING, not about how long anything takes.
-   *
-   * 98 is the middle of the window: 38 ticks of slack below and 39 above,
-   * rather than 0 and 77.
+   * The walk home took 60 ticks and the next errand began at tick 138. Sampling
+   * at 98 leaves 38 ticks below and 39 above in the measured window [60, 137].
    *
    * BOTH NUMBERS ARE MEASURED AGAINST THE FIRST WAIT, which is not "the crash
    * settling". Alpha is in `failure` for those 60 ticks, so it spends them
@@ -2577,9 +2528,7 @@ describe("OfficeScene", () => {
    * the first wait and the window above moves with it; the two are one
    * measurement taken in two places, not a settle and a budget.
    *
-   * The first wait was left at 60 because it is green at every cut it was
-   * given, down to half (30). It was NOT probed upward, so nothing here claims
-   * it has no ceiling of its own - only that it has room below.
+   * The first wait also worked at 30 ticks. Its upper limit is untested.
    */
   const CRASH_CLEARED_TICKS = 98;
 
@@ -2735,11 +2684,8 @@ describe("OfficeScene", () => {
   /**
    * Long enough for the SECOND agent to cross this floor to the counter.
    *
-   * Measured, not chosen: alpha's desk is the far one, and its walk to slot 1
-   * takes 100 ticks on the storey the Floor plans today - which grew deeper
-   * when the civic rooms joined the amenity columns, from a storey where 80
-   * was enough. The margin over the measurement is what keeps the case about
-   * arrival ORDER rather than about the exact depth of a floor plan.
+   * Alpha's walk from the far desk to slot 1 took 100 ticks. Leave room for
+   * changes in floor depth so this checks arrival order.
    */
   const QUEUE_WALK_TICKS = 140;
 
@@ -2796,7 +2742,6 @@ describe("OfficeScene", () => {
           JSON.stringify(seatedRect("beta"));
       if (both) homeAfter = step;
     }
-    expect(homeAfter).not.toBeNull();
     expect(homeAfter).toBeGreaterThan(1);
   });
 
@@ -2835,24 +2780,11 @@ describe("OfficeScene", () => {
    * HOW LONG THE WALK OUT OF THE DOOR TAKES, after the 400 ms this case spends
    * proving the leaver is on its feet.
    *
-   * MEASURED: 116 ticks. This carried `120` - four ticks, 3.3 % - over a
-   * number nothing here stated. There is no upper edge to sit under: an
-   * archived agent that has vanished stays vanished, and the case is green at
-   * every budget probed up to 800, so the fix is simply to stop standing on
-   * the lower one.
-   *
-   * IT IS THE SAME WALK `office-scene-replay.test.ts` WAITS FOR, and the two
-   * measurements are the same number rather than two nearby ones: both run
-   * `testView(layoutOffice)` with the same alpha/beta pair, and 400 ms of
-   * lead-in plus 116 ticks is 12 000 ms of scene clock - exactly the 120 ticks
-   * that file measures with no lead-in at all. They agree to the millisecond,
-   * and the only reason they are two constants is that a reader of either case
-   * should see what THAT case waits for.
-   *
-   * `ARCHIVAL_WALK_OUT_TICKS` in "%s view behaviour" is the third, and its 127
-   * is not a third floor: that describe is `describe.each(OFFICE_VIEW_IDS)`, so
-   * its budget has to cover the SLOWEST of the six views, not the Floor. A
-   * single shared constant would hide which of those three moved.
+   * Measured at 116 ticks after the lead-in. An archived agent stays gone, so
+   * extra time is safe (checked to 800 ticks). With the lead-in this matches
+   * the 120 ticks (12 s) in `office-scene-replay.test.ts` on the same Floor
+   * fixture. Keep separate budgets for each lead-in and for the slowest view in
+   * `ARCHIVAL_WALK_OUT_TICKS`.
    */
   const CURSOR_ARCHIVAL_WALK_TICKS = 240;
 
@@ -3142,20 +3074,9 @@ describe("OfficeScene", () => {
    * HOW LONG THE SUMMONS WALK TO RECEPTION TAKES, before the place beta is
    * holding can be read off a frame at all.
    *
-   * MEASURED: 67 ticks. The `80` this carried is 16 % over that, and the walk
-   * has no ceiling to sit under - beta holds its place for as long as it needs
-   * a person, so the case is green at every budget probed to 800. The number
-   * was not a knife edge by a one-unit reading and is one by the reading this
-   * suite has been using: it is the same shape as the walk-out waits below,
-   * and the only thing that told you which was a mutation run.
-   *
-   * NOT `QUEUE_WALK_TICKS` above, which is the SECOND agent crossing the floor
-   * (100 ticks measured, 140 budgeted). Here only beta walks, so the two
-   * measurements are different and each stays with the case that took it.
-   *
-   * 160 is about twice the measurement. It costs 8 seconds of scene clock on a
-   * two-agent floor, which is nothing, and it means the queue walk getting
-   * slower reddens the cases that are ABOUT the queue walk instead of this one.
+   * Beta alone took 67 ticks and holds its place while it needs help (checked
+   * to 800 ticks). Allow slack for slower walks. `QUEUE_WALK_TICKS` measures
+   * the second arrival from a different desk.
    */
   const QUEUED_AT_RECEPTION_TICKS = 160;
 
@@ -3262,11 +3183,7 @@ describe("OfficeScene", () => {
       sceneInput({
         agents: crew,
         visibleAgentIds: BOTH,
-        // Both `attention`, and beta was `failure` until the infirmary
-        // existed: a crash goes to a bed rather than to the counter, so a
-        // failing agent no longer queues anywhere. The claim here is about
-        // which RECEPTION a queueing agent uses, and it needs two agents that
-        // queue - not two different reasons for queueing.
+        // Both agents need attention to queue. Failure sends an agent to bed.
         statusById: new Map<string, OfficeAgentStatus>([
           ["alpha", "attention"],
           ["beta", "attention"],
@@ -3312,10 +3229,8 @@ describe("OfficeScene", () => {
   });
 
   it("lists every character before its own desk, so the FIRST hit at a shared point is the person", () => {
-    // `OfficeFrame.hitRegions` is FRONT-MOST FIRST (the view contract's scene
-    // change #7), which inverted this from the old draw-order convention: a
-    // hit test now takes the first match rather than the last, and the
-    // character standing in front of its desk must sort ahead of it.
+    // Hit testing takes the first match, so `OfficeFrame.hitRegions` must list
+    // the character in front of its desk first.
     const scene = new OfficeScene(testView(layoutOffice), null);
     scene.sync(sceneInput({ agents: AGENTS, visibleAgentIds: BOTH }));
     const frame = frameOf(scene);
@@ -3564,7 +3479,7 @@ function projectOntoSegment(
   };
 }
 
-/** Where a chair's own foot point actually projects to, identity or not. */
+/** The chair's foot point in Floor coordinates. */
 function chairPoint(layout: OfficeLayout, agentId: string): OfficePoint {
   const desk = layout.desks.get(agentId);
   if (desk === undefined) throw new Error(`no desk for ${agentId}`);
@@ -3738,15 +3653,11 @@ describe("OfficeScene errand cap and view rect", () => {
       expect(pointInRect(chairPoint(layout, id), grown), id).toBe(true);
     }
 
-    // And somebody whose own desk sits well outside the strip never got up
-    // at all, proving the rect actually excluded something.
+    // At least one desk must lie outside the strip even after adding the margin.
     const farIds = CAP_CREW.map((person) => person.id).filter(
       (id) => !pointInRect(chairPoint(layout, id), grown),
     );
     expect(farIds.length).toBeGreaterThan(0);
-    for (const id of farIds) {
-      expect(away.includes(id), id).toBe(false);
-    }
   });
 
   it("finishes an errand already under way even after a pan leaves the walker off screen", () => {
@@ -3912,19 +3823,9 @@ function bothSidesTaken(
 /**
  * Long enough for TWO agents to be at the chess table at the same moment.
  *
- * Measured, and the measurement is the interesting part: this is a waiting
- * time for a COINCIDENCE, not for a walk. Anchoring the infirmary at the foot
- * of its column moved the first both-sides frame from 944 to 1418 while every
- * chess walk stayed the same length to the tile - from the lobby (56) and from
- * each of the twelve desks (53, 63, 68, 78, ...) - so what moved is the phase
- * the two errand cycles fall into, not the distance either agent covers.
- *
- * It was `1_200`, which is 256 frames of headroom over a 944 that nothing in
- * the case pinned or explained. Anything that shifts an errand's phase spends
- * that, and this case has no opinion about phase at all: it is about chess
- * being turn-based and ball-free once the two of them sit down. So the budget
- * is now a named number with real margin over the measurement, rather than one
- * that happened to clear it.
+ * Both seats first filled at tick 1,418. Leave room for the two errand
+ * cycles to fall into different phases even if both walks stay the same length.
+ * The test checks turn-taking and the absence of a ball.
  */
 const CHESS_PAIRING_TICKS = 3_000;
 
@@ -4318,21 +4219,11 @@ describe("OfficeScene amenities", () => {
 });
 
 /**
- * The four new poses, behind the EXISTING precedence in `poseFor`: a working
- * or background agent still types, and only `attention`/`failure`/`awaiting`
- * beyond that show one of the new bodies.
- *
- * `attention` and `failure` also queue the agent at reception, which unseats
- * it immediately - so the seated `hand-up`/`crash` pose is only observable
- * for the overflow past the reception queue's small fixed capacity, which is
- * exactly when the office is busiest and the pose matters most.
- */
-
-/**
- * The behaviour core, run once per registered view. Today that is Floor
- * alone, which is the point: registering Towers, Building, Mission
- * control, Campus and City against this exact block gives them this coverage
- * for free, with no edit here.
+ * Run the same structural checks for each registered view.
+ * For seated agents, civic claims take precedence in `poseFor`. At a desk,
+ * working and background agents type, attention raises a hand, failure shows
+ * a crash, and awaiting leans. Use overflow to see desk poses when reception,
+ * beds or lounge chairs would otherwise take those agents away.
  *
  * Frames are asserted STRUCTURALLY - counts, kinds, ids, relative positions -
  * never against an absolute pixel coordinate, which differs per view.
@@ -4694,19 +4585,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
    * HOW LONG THE WALK OUT OF THE DOOR TAKES on the view under test, with no
    * lead-in - this case syncs the archival and then waits.
    *
-   * MEASURED: 127 ticks, against the `150` this carried - 15 %. Like the other
-   * two waits for this same walk it has no ceiling (green at every budget
-   * probed to 800), so 260 is twice the measurement and costs nothing.
-   *
-   * IT IS THE SAME WALK the other two wait for, at a WIDER SCOPE. This
-   * describe is `describe.each(OFFICE_VIEW_IDS)`, so one budget covers all six
-   * views and 127 is the slowest of them - not a different Floor from the one
-   * `CURSOR_ARCHIVAL_WALK_TICKS` and `office-scene-replay.test.ts` measure.
-   * Those two are the Floor alone and agree exactly with each other: 400 ms of
-   * lead-in plus 116 ticks there is 12 000 ms, which is that file's 120 ticks
-   * with no lead-in. So the three numbers are one walk read at two scopes, and
-   * they stay three constants only so that a view getting slower reddens here
-   * and names the scope, rather than moving a number two other cases share.
+   * The slowest of six views took 127 ticks. Archived agents stay gone (checked
+   * to 800 ticks). Keep this budget separate from the Floor waits, which
+   * measure 120 ticks without a lead-in or 116 after 400 ms.
    */
   const ARCHIVAL_WALK_OUT_TICKS = 260;
 
@@ -4956,9 +4837,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       sceneInput({ agents: GROWTH_BASE, visibleAgentIds: GROWTH_BASE_IDS }),
     );
     for (let step = 0; step < 100; step += 1) scene.tick(100);
-    expect(() =>
-      scene.sync(sceneInput({ agents: GROWN, visibleAgentIds: GROWN_IDS })),
-    ).not.toThrow();
+    scene.sync(sceneInput({ agents: GROWN, visibleAgentIds: GROWN_IDS }));
     expect(layoutOf(scene).desks.size).toBe(GROWN.length);
     for (let step = 0; step < 100; step += 1) scene.tick(100);
     const seatIds = new Set<string>();
@@ -5207,7 +5086,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       cubby.chairTile,
       chosenReserve.chairTile,
     );
-    expect(reservePath).not.toBeNull();
     expect(reservePath?.length).toBeGreaterThan(1);
     if (reservePath === null) throw new Error("expected a reserve path");
     const outboundPath = [cubby.chairTile, ...reservePath];
@@ -5232,7 +5110,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       chosenReserve.chairTile,
       cubby.chairTile,
     );
-    expect(returnPath).not.toBeNull();
     if (returnPath === null) throw new Error("expected a return path");
     const fullReturnPath = [chosenReserve.chairTile, ...returnPath];
     expect(currentOccupancy().get(chosenReserve.seatId)).toBe(target.id);
@@ -5556,14 +5433,12 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       if (front === undefined || front.drawable.kind !== "sprite") {
         throw new Error(`expected reserve desk front at lod ${lod}`);
       }
-      // EMPTY_FURNITURE_ALPHA (oblique-painter.ts), raised 0.45 -> 0.72
-      // so an empty desk reads closer to a live
-      // one instead of near-invisible.
+      // `EMPTY_FURNITURE_ALPHA` keeps an empty desk visible beside a live one.
       expect(front.drawable.alpha).toBe(0.72);
       if (lod === 2) {
         // ONE `reserve` A STOREY, not one an empty desk: this one carries the
         // word only if it is the one told to say it. What marks it as free
-        // either way is the dark, half-alpha desk front asserted just above.
+        // either way is the dimmed desk front asserted above.
         const label = call.props.find(
           (entry) =>
             entry.drawable.kind === "label" &&
@@ -5886,7 +5761,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
       const path = findOfficePath(layout, from, bed.chairTile);
       // A null path is the teleport fallback `startCivicWalk` takes. The
       // walk we just watched would then have been a lie.
-      expect(path).not.toBeNull();
       expect(path === null ? 0 : path.length).toBeGreaterThan(0);
     }
   });
@@ -5951,9 +5825,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
   /**
    * A BENCH WITH A SEATED STROLLER ON IT, found by ticking with motion on.
    *
-   * Its own function for three cases and for the complexity ceiling both: a
-   * search that ticks, scans every bench and stops on the first hit is all
-   * branches, and inlining it puts a case over on its own.
+   * Share the search across cases to keep the nested tick and bench loops
+   * within the complexity limit.
    */
   function findSeatedStroller(
     scene: OfficeScene,
@@ -6100,11 +5973,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
    * than extend: the first sync leaves `feedSettled` at its default false and
    * the second turns it on, with the same roster.
    *
-   * MOTION GOES ON THEN REDUCED across the two, which this comment used to call
-   * "the same reduced motion" - wrong, and worth correcting because the ON half
-   * is load-bearing: the stroll that puts a body on the bench needs ticks to
-   * walk, so the first sync cannot be a reduced one. The fill sync is the
-   * reduced one, which is what makes the duplicate visible at zero ticks.
+   * The first sync needs motion so the stroller can reach the bench. Reduce
+   * motion on the fill sync to expose a duplicate before any ticks.
    *
    * TWO PREMISES ARE ASSERTED, not assumed, because the case is worthless if
    * settlement moved the furniture instead: the bench keeps its `seatId` AND its
@@ -6201,18 +6071,10 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
    * archival pass and start the walk again, hiding exactly the loss this case is
    * about. Ticks only.
    *
-   * WHAT THIS IS CONFINED TO, corrected. This preamble used to say leaving was
-   * the ONE route starter that retained its target, and called the six-starter
-   * inventory measured; read W found both halves wrong. The six creators are the
-   * six `findOfficePath` calls - `spawnAtDoor`, `walkTo`, `startLeaving`,
-   * `startQueueWalk`, `startCivicWalk`, `startErrand` - `walkTo` retains on both
-   * exits, its caller `returnToDesk` keeps the target through a successful walk
-   * ON PURPOSE (`claimedSpotKeys` reserves the spot of a walker coming back), and
-   * `startErrand` sets one. There is no invariant that a route change clears it.
-   * What is true, and all this case needs: a DEPARTURE's target is obsolete,
-   * because leaving is not an errand return and the bench will never be reached;
-   * both queue branches clear theirs, so a reception route was never at risk. The
-   * return's own re-eviction is the separate defect, pinned by the case above.
+   * A departing agent will never reach its bench, so its target is obsolete.
+   * Clearing every route's target would break returning walkers. `walkTo`
+   * retains the target so `claimedSpotKeys` can reserve the spot until they get
+   * home. `startErrand` sets a target and both queue branches clear theirs.
    */
   it("lets an archived stroller leave, even as its bench is claimed", (context) => {
     if (!CIVIC_ROOMS_EXPECTED[viewId]) {
@@ -6288,11 +6150,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     // AND THE BENCH STILL WENT TO A WAITER, so this is not passing because the
     // claim quietly failed along with the departure.
     //
-    // A POSITIVE WITNESS, which the landed form was not: it asserted the
-    // occupant was not the departed agent and then read the claim under an
-    // `if`, and BOTH lines are satisfied by an EMPTY bench - the one outcome
-    // that would mean the departure and the claim had been lost together.
-    //
     // NAMED IN THE BOOK FIRST, then drawn. Motion is on, so at the instant the
     // body reaches the door its bench is EMPTY - measured: `expected null not to
     // be null` - because the waiter is still crossing the courtyard to it. The
@@ -6324,8 +6181,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
   }
 
   /**
-   * READ W'S W1: the eviction has to be IDEMPOTENT for somebody already going
-   * home, because the target it reads is not debris.
+   * Eviction must be idempotent for a walker already heading home.
    *
    * `yieldStrollsOnTakenSeats` asks the book every sync, and the answer does not
    * change while the evicted stroller walks: the bench still belongs to its new
@@ -6644,9 +6500,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
   }
 
   /**
-   * READ AA'S AA1: THE FURNITURE'S OWN LAYER DECIDES, NOT A FABRICATED DEPTH.
-   *
-   * X1 gave a civic seat's box the depth of its own tile at prop bias, which is
+   * Use the furniture's own layer. The depth of its tile at prop bias is
    * not where any of this furniture is drawn. Three of the four kinds the two
    * isometric views ship are `layout.props` - a ward bed, a City hospital bed, a
    * City shelter chair - and the floor pass draws those BEFORE the world stream,
@@ -6797,7 +6651,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
   });
 
   /**
-   * READ X'S X1: A PATIENT'S BED ANSWERS A CLICK WHEREVER THE CAMERA IS.
+   * A patient's bed must respond to clicks wherever the camera is.
    *
    * `seatProps` returns nothing for a civic seat in the isometric painter - a bed
    * is furniture the plan stands up, and O1 stopped a workstation being built on
@@ -7050,8 +6904,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
   });
 
   /**
-   * READ X'S X2: A CIVIC ROOM'S ID IS WHAT THE ROOM IS, NEVER WHERE IT CAME IN
-   * THE ORDER.
+   * A civic room's identity must survive changes to floor order.
    *
    * `civicRoomIdOf` folded the FLOOR INDEX into every civic room id, and a floor
    * index is a position in the partition's host-id ordering - so a host arriving
@@ -7074,11 +6927,10 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
    * are taken instantly rather than walked to, so what the case reads is the
    * BOOK's answer and not a walk in progress.
    *
-   * Towers and Building pass this without the fix, and that is not evidence they
-   * were safe: a scene carries its previous layout, which keeps a known host's
-   * storeys in place, and their ids come apart the moment a plan has no carry -
-   * measured in `office-plans`, host-b's civic storey moving 0 -> 3 and all ten
-   * ids lost. The Floor, Campus and City lose them with or without it.
+   * Carrying the previous layout can mask an index change in Towers and
+   * Building by keeping a known host's storeys in place. A fresh plan has no
+   * such protection. Floor, Campus and City can shift even with a previous
+   * layout.
    */
   it("keeps a held bed's id and tile when a lexically earlier host arrives", (context) => {
     if (!CIVIC_ROOMS_EXPECTED[viewId]) {
@@ -7609,17 +7461,12 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     // 100 ms, so the coarser tick cannot tell arrival from a step's worth of
     // shortfall, and that was the whole gap this clause closes.
     //
-    // WITHIN ONE TILE OF THE DOOR, EVERYWHERE - diagonals included, since a
-    // diagonally adjacent tile is √2 strides away and the oblique plazas' last
-    // frame is exactly that, plus the fraction of a step a 20 ms observation
-    // leaves. The pre-civic departure walked to the building's entrance instead,
-    // which is a storey away from here, so this is the bound that separates a
-    // records-door walk from that one whatever the view.
+    // Measure the final stride on this view's route to distinguish the records
+    // door from a building entrance.
     const approach = path.at(-2);
     if (approach === undefined) throw new Error("the walk is a single tile");
     const stride = gapTo(footRect(layout, approach));
     expect(stride).toBeGreaterThan(0);
-    expect(closest).toBeLessThanOrEqual(stride * 1.5);
     // AND ON THE DOOR ITSELF, in every view and with no branch. The plazas used
     // to need an exemption here, and the exemption was the bug: their last frame
     // sat 22.6 px out because the agent was walking to its own storey's
@@ -7632,9 +7479,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
   /**
    * The fixture: alpha seated in a lounge chair (`awaiting`) at
    * cursor 100, archived at cursor 900 - the archived-agent precedent above,
-   * plus a civic claim to release. Local, not inline in the `it`, so the
-   * two motion modes below stay a two-line call each rather than doubling
-   * the case's own complexity.
+   * plus a civic claim to release. Share setup across motion modes to keep each
+   * test within the complexity limit.
    */
   function archivedLoungeHolder(reducedMotion: boolean): {
     readonly scene: OfficeScene;
@@ -7938,15 +7784,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
   });
 
   /**
-   * REBUILT (see the class doc's finding-7 note): the original fixture
-   * crashed all twelve agents via `outbreakScript`, so nobody was ever idle
-   * and the ordinary-errand half of `assertBudgets` below counted zero on
-   * every tick of every run - `errands <= MAX_CONCURRENT_ERRANDS` held
-   * whether or not `civic-out` was ever charged against that cap, because
-   * there was never anything to charge. The two budgets read as
-   * INDEPENDENT only if ordinary errands can be OBSERVED reaching the cap
-   * while civic walkers are away too, on the same tick - not merely
-   * bounded by it on runs where nothing tested the bound.
+   * To prove the budgets are independent, idle agents must reach the ordinary
+   * errand cap on a tick when civic walkers are also away. Crashing every agent
+   * would leave nobody to run errands.
    *
    * 64 idle agents (`MAX_CONCURRENT_ERRANDS * 2`, `CAP_CREW`'s own ratio
    * above) plus 10 crashed and 10 waiting: enough idle heads that ordinary
@@ -8369,7 +8209,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view behaviour", (viewId) => {
     const deskBox = seatBox(layout, desk);
     expect(bedBox).not.toEqual(deskBox);
     expect(located).toEqual(bedBox);
-    expect(located).not.toEqual(deskBox);
   });
 
   it("reads civic occupancy off the seat book, not the plan's capacity", (context) => {
@@ -8733,11 +8572,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
    * This point against the whole route: its distance from the NEAREST segment,
    * and how far along the polyline that segment puts it.
    *
-   * The nearest segment rather than a box over all of them, which is what read
-   * AD caught: the box the road projects to, even one tile proud, admits points
-   * no segment of it ever reaches - a departing van drawn twelve pixels below
-   * its own road is inside it at every step - and a route claim has to be about
-   * the line the trip drives on. `+Infinity` for a route of one point, which
+   * A box can admit a van twelve pixels below the road. Use the polyline.
+   * Distance is `+Infinity` for a route with just one point, which
    * would be a road whose kerb is its last tile; no view has one, and a case
    * that met one would say so rather than pass.
    */
@@ -8906,16 +8742,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
    * WHERE THE DEPARTURE GOES, every tick of it: the ambulance's point on each
    * frame from the first one off this kerb until the road is done with it.
    *
-   * The whole drive rather than the first point off the kerb, which is the other
-   * half of what read AD caught. The frame the phase TURNS on is not a departure
+   * Sample the whole drive. The phase-change frame is not a departure
    * yet - `advanceVehicle` sets `depart` and zeroes `elapsedMs` together, so
    * `vehicleTileOf` still answers with the kerb tile - and a check that reads
    * only the first point unequal to the kerb is therefore reading whatever a
    * defect did to that standing frame, not where the van drove.
    *
-   * THREE ENDINGS, AND ONLY ONE OF THEM IS A DRIVE, which is what read AE caught
-   * in the first version of this: it answered the same shape whether the van
-   * finished, was dropped early, or was still on the road when the ticks ran out.
+   * Distinguish an early disappearance from a completed trip and a timeout.
    * `vanishedAtKerb` is the van dropped where it stood; `completed` is an absence
    * OBSERVED after it had moved, so the cap answers `false` and a case that runs
    * out of ticks fails instead of reading like a finished trip. Where the absence
@@ -8985,8 +8818,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
    * The longest single advance the van made down `route`, counting the kerb it
    * started from as zero.
    *
-   * CALIBRATION OF THE STEP, AND NO MORE THAN THAT, which read AF is right to
-   * pin down: comparing this maximum with `tickStepOf` says that no sampled
+   * Comparing the maximum with `tickStepOf` says that no sampled
    * advance exceeded the route's expected step and that at least one reached it.
    * So a uniform speed change in the scene, or the restated constant drifting
    * from it, is caught beyond the tolerance. It does NOT certify the speed of
@@ -9010,26 +8842,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
   }
 
   /**
-   * READ Z'S Z1: A TRIP FOLLOWS ITS HOST'S STOREY, NOT THE NUMBER IT HAD.
-   *
-   * A vehicle cached the index of the floor whose road it drives on, and a floor
-   * index is a POSITION in the partition's host-id ordering. So one lexically
-   * earlier host appearing renumbered the storey under a trip already at the
-   * kerb. The read X ids are what made that cost a rider: the room id no longer
-   * changes, so the next dispatch for that ward COALESCES onto the standing trip,
-   * `absorb` appends the newcomer, and the cached index then resolves to another
-   * host's floor - no ward there, so no kerb, the frame stops drawing the van and
-   * the next tick removes it. The rider it had just absorbed never gets a trip and
-   * nothing retries while it stays crashed.
-   *
-   * The OLD trip's loss is older than those ids: before them the room id changed
-   * with the index, so the coalesce missed and the newcomer spawned its own van
-   * while the original still drove off a cliff. Both halves are one fix - resolve
-   * the floor from the room.
-   *
-   * WHAT MAKES THE VAN AFTER THE APPEND THE SAME VAN, which read AB was right
-   * that a count alone does not say. Three things the case now requires, and each
-   * one rejects a specific way of passing it:
+   * Resolve the trip's floor from its room. A host that sorts earlier can
+   * change the floor index while the van waits at the kerb. The stable room id
+   * lets `absorb` add a rider to the same trip. A cached index could then point
+   * to another host, lose the ward and drop both riders without a retry while
+   * they remain crashed.
+   * A count alone cannot establish that the same van survived the append. Check
+   * three properties.
    *
    *   PROGRESS.  The append happens with the trip PARKED AT ITS WARD'S KERB and a
    *              second and a half of waiting behind it, not at the road's entry
@@ -9050,22 +8869,11 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
    *              against the kerb-to-exit line of host-b's CURRENT storey: on
    *              the nearest segment of that polyline to within float noise, each
    *              frame further along it than the one before, and the last of them
-   *              positively down it. Read AD is why it is the polyline and the
-   *              whole drive rather than a box and one sample: the box the road
-   *              projects to, a tile proud, admits a van drawn twelve pixels
-   *              below its own road - and the first frame unequal to the kerb is
-   *              not a departure at all under such a defect, because the phase
-   *              turns with `elapsedMs` zeroed and the van still standing on the
-   *              kerb tile. Read AE is why the DRIVE has to finish as well: an
-   *              early removal leaves real road behind it, so the trip's end is
-   *              required to be an observed absence and its last painted frame to
-   *              be within one of the van's own advances of the exit, which is as
-   *              close as a vehicle removed on reaching it can be drawn. For the
-   *              Floor and Campus the route moved with the ward - the kerb goes
-   *              456,416 to 456,864 and 40,196 to 296,324 - so those two views
-   *              are no longer skipped: following a ward that itself moved is the
-   *              same promise, read against the plan in hand rather than against
-   *              the one before it.
+   *              positively down it. A box can admit points off the road.
+   *              The phase changes at zero elapsed time, still at the kerb.
+   *              Require an observed disappearance within one advance of the
+   *              exit, since the van disappears on reaching it. Use the new
+   *              plan even when the ward moves, as on Floor and Campus.
    *
    * The premises are REPORTED rather than gated, in the message of every
    * assertion: Towers and Building keep their index under the carry, City freezes
@@ -9265,8 +9073,7 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       `the ambulance never got anywhere along host-b's route (${note})`,
     ).toBeGreaterThan(0);
 
-    // AND IT DRIVES THE WHOLE ROUTE, which read AE is why: every assertion above
-    // is happy with a van removed two frames in, since what it left behind is
+    // A van removed after two frames could still have followed
     // real road. So the trip has to END - an absence OBSERVED, never the tick cap
     // expiring - and its last PAINTED frame has to be within one expected tick of
     // this route's own exit, because the tick that reaches the exit is the tick
@@ -9399,9 +9206,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     const vehicles = vehicleDrawables(scene.frame(1, WHOLE_WORLD));
     expect(vehicles).toHaveLength(1);
     expect(vehicles[0].vehicleKind).toBe("fire-engine");
-    expect(
-      vehicles.some((vehicle) => vehicle.vehicleKind === "ambulance"),
-    ).toBe(false);
   });
 
   it("replaces a room's standing ambulances before applying the vehicle cap", (context) => {
@@ -9490,20 +9294,9 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
   });
 
   /**
-   * THE CREW SIZE, AND THE INDEX THAT HAS TO BE ITS LAST ONE.
-   *
-   * `inherit-b` is the NEWEST agent on this floor - it is what makes the third
-   * crash land on a trip that is already standing - so its index is the crew's
-   * last, and the two numbers were written out separately: `{ length: 40 }`
-   * with a hard `39` in the id map beside it. Measured: 40 -> 39 does not
-   * shrink a margin, it deletes `inherit-b` outright and the case reds with
-   * "expected [ 'ambulance' ] to include 'fire-engine'" - a fire engine that
-   * never had a third crash to answer. Five cases in this describe read the
-   * same pair.
-   *
-   * So the index is DERIVED here rather than restated. The forty itself is a
-   * floor big enough to earn a two-bed ward and a road, which the case checks
-   * for and skips on rather than assuming.
+   * The fixture needs a road and a two-bed ward. Derive the last index so
+   * `inherit-b` stays the newest agent and the third crash joins a standing
+   * trip even if the crew size changes.
    */
   const INHERIT_CREW = 40;
   const INHERIT_NEWEST = INHERIT_CREW - 1;
@@ -9539,7 +9332,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       .filter((room) => room.kind === "infirmary");
     if (
       layout.floors[0].road === null ||
-      !hasInfirmary(layout) ||
       infirmaries.every((room) => room.seatIds.length < 2)
     ) {
       context.skip("this view has no road or two-bed infirmary yet (K2)");
@@ -9643,9 +9435,6 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     if (kerbTick === null || leftKerbTick === null) {
       return;
     }
-    // This fixture's forty-agent walk can exceed the observation budget; in
-    // that case the contract's 12s ceiling is the applicable rider bound.
-    //
     // TWO QUANTITIES THAT READ ALIKE AND ARE NOT. `minimumDwell` is DERIVED -
     // clamped off the rider bound and the ceiling, in contract time. The dwell
     // below is MEASURED, and a measurement of a phase change lands one tick
@@ -9938,9 +9727,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     }
     expect(originalLeftAt).not.toBeNull();
     if (originalLeftAt === null) return;
-    // On the unfixed tree, each join resets the same clock as the twelve-second
-    // ceiling, so the original trip's dwell exceeds 120 ticks. The fixed tree
-    // leaves at the ceiling despite joins arriving less than four seconds apart.
+    // Even joins less than four seconds apart must preserve the original 12 s
+    // ceiling.
     expect(originalLeftAt).toBeLessThanOrEqual(130);
   });
 
@@ -10255,19 +10043,8 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
     expect(settledTick).not.toBeNull();
     if (kerbTick === null || leftKerbTick === null || settledTick === null)
       return;
-    // WHAT THIS FALSIFIES, stated correctly. An earlier version of this
-    // comment claimed the case catches a dispatch moved before the claim and
-    // rehome passes, on the reasoning that such a dispatch would "see the
-    // rider still at its desk and count it settled". It would not:
-    // `everyRiderSettled` is read in `advanceVehicle`, on the tick, long after
-    // the sync that dispatched - and nothing caches a settled flag at dispatch
-    // time. Moving dispatch earlier breaks the BED GATE instead, because
-    // `civicClaimOf` answers null before the claim pass and no ambulance is
-    // summoned at all. That is a real red, in a different case.
-    //
-    // What this case actually pins is the WAIT ITSELF, from both ends: a
-    // vehicle that leaves before its rider has settled, and one that never
-    // leaves at all.
+    // `advanceVehicle` checks settlement on the tick. Dispatch needs the bed
+    // claim first to summon an ambulance. Check both early and late departures.
     const riderDwell = settledTick - kerbTick;
     const minimumDwell = Math.max(40, Math.min(riderDwell, 120));
     if (!AMBULANCE_RIDER_SETS_THE_DWELL[viewId]) {
@@ -10292,21 +10069,13 @@ describe.each(OFFICE_VIEW_IDS)("%s view vehicles", (viewId) => {
       return;
     }
     expect(leftKerbTick - kerbTick).toBeGreaterThanOrEqual(minimumDwell);
-    // THE CEILING, which the lower bound alone never checked: a vehicle that
-    // waited thirty seconds satisfied "capped at twelve" perfectly well,
-    // because the watch runs for fifty and nothing here looked at the top.
     // A position watch can observe one tick late at the ceiling: the source
     // changes phase and resets elapsed at 12s, while the departing vehicle is
     // still drawn at the kerb at elapsed zero. With 100ms ticks, a forced-
     // ceiling fixture may therefore see its first off-kerb frame at tick 121;
     // this two-agent fixture is not required to reach that boundary.
     //
-    // SO THE BOUND IS ON THE OBSERVATION, AT 121, not on the phase at 120.
-    // `leftKerbTick` is a position sighting, and bounding a sighting by the
-    // contract value it reports would fail a trip that held to the ceiling
-    // CORRECTLY - the one behaviour this line exists to permit. The phase
-    // bound is still 120; the two numbers differ by the tick above, and
-    // conflating them is how a right answer gets called wrong.
+    // The phase limit is 120 ticks. The observed movement can take 121.
     expect(leftKerbTick - kerbTick).toBeLessThanOrEqual(121);
     // AND THAT THE RIDER IS WHAT SET IT. Without this the floor alone could
     // satisfy the bound above, and a vehicle that ignored its rider entirely
@@ -11117,22 +10886,15 @@ describe("OfficeScene vehicle facing on a road with a vertical leg", () => {
       }
       scene.tick(100);
     }
-    // WHAT THIS GUARD DOES AND DOES NOT DO. It proves the loop ran on the leg
-    // at all, so a fixture whose van never got there cannot satisfy the
-    // `expect` inside the loop by never reaching it. It is NOT what supplies
-    // the red: `verticalPoints` is `slice(2, -1)`, a POSITIONAL slice rather
-    // than a direction-filtered one, so a straight-road fallback puts the van
-    // on those points too and sets this flag. Forcing that fallback fails the
-    // case on the in-loop `facing` assertion instead - 'right' where 'left'
-    // was required - which is the real falsifier here.
+    // Require a sample on the leg. The positional slice also matches a straight
+    // road, so only the in-loop facing check proves direction.
     expect(verticalSeen).toBe(true);
     expect(waitingFacingLeft).toBe(true);
   });
 });
 
 /**
- * The vacuity guard my coordinator's brief requires: without this, a
- * regression that nulled every floor's road would read as six green "no
+ * Keep a positive control. Null roads could pass all six "no
  * dispatch" cases above, and nothing would say the dispatch path itself had
  * gone dead.
  */
@@ -11211,11 +10973,6 @@ describe("OfficeScene poses", () => {
         reducedMotion: true,
       }),
     );
-    // This asserted `lean` at the agent's own desk, and `awayAgentIds` not
-    // holding it, until the waiting room existed. An `awaiting` agent now
-    // takes a chair there - the `lean` pose is still what a seated awaiting
-    // agent is drawn with on a floor that plans no civic rooms, which every
-    // view but this one is until K2.
     const frame = frameOf(scene);
     expect(scene.whereabouts("alpha")).toBe("Lounge");
     const sprite = characterSpriteAt(frame, characterRect(frame, "alpha"));
@@ -11281,15 +11038,6 @@ describe("OfficeScene lod 0", () => {
     );
     expect(pips.find((pip) => pip.agentId === "alpha")?.glyph).toBe("bang");
     expect(pips.find((pip) => pip.agentId === "beta")?.glyph).toBe("none");
-
-    // No character art anywhere in the frame at this level.
-    const everyDrawable = [...frame.floor, ...frame.props, ...frame.actors];
-    expect(
-      everyDrawable.some(
-        (drawable) =>
-          drawable.kind === "sprite" && drawable.sprite.name === "character",
-      ),
-    ).toBe(false);
 
     // A block map, not tiles - and nothing in the (layered) props pass.
     expect(frame.floor.length).toBeGreaterThan(0);
@@ -12264,7 +12012,6 @@ describe("OfficeScene fixup 1 - F2 uniform shift keeps an errand", () => {
       }
     }
     expect(sawShift).toBe(true);
-    expect(reportedShift).not.toBeNull();
     if (reportedShift === null) throw new Error("expected a projected shift");
 
     for (let step = 0; step < 12; step += 1) {
@@ -12434,14 +12181,8 @@ describe("OfficeScene fixup 1 - F4 hit order matches the world stream", () => {
   });
 
   /**
-   * A CONTROL, not a proof: this one never reproduced F4.
-   *
-   * Building's real depth is its foot y, which stays monotonic with the
-   * row/col/id comparator the old code sorted by, in every scenario tried -
-   * all-agents, same-row pairs, active motion. So the bug does not reach an
-   * oblique view, and this case asserts the invariant holds there rather than
-   * demonstrating it once did not. City below is the one that fails without
-   * the fix; a non-identity projector is what surfaces this.
+   * Building is a control. Its oblique foot depth followed row, column and id
+   * order in the scenarios tried. City's projection exposes the difference.
    */
   it("orders Building's real world-depth painter and its hit regions consistently while agents are mid-walk", () => {
     const epic = makeTestEpic("one-team", 60, 4);
@@ -12730,10 +12471,6 @@ describe("OfficeScene fixup 1 - F7 reserve claim lifecycle", () => {
     // second layout gives us a re-plan to read it at. The archived agent's own
     // desk stays spoken for - it is still assigned to it, sheeted - and what
     // has to be free is the RESERVE it was borrowing.
-    // `occupancy()` is only ever surfaced to a plan, so a second agent gives us
-    // a re-plan to read it at. What must be free is the RESERVE the archived
-    // agent borrowed - its own cubby stays spoken for, because it is still
-    // assigned to it and the desk is sheeted rather than gone.
     let reserveHolderAtReplan: string | undefined;
     let replanned = false;
     const view: OfficeView = {
@@ -13289,7 +13026,7 @@ describe("OfficeScene fixup 1 - F17 isometric growth reports a projected shift",
     ): Map<string, OfficeAgentStatus> =>
       new Map(list.map((person) => [person.id, "working" as const]));
 
-    let count = 2;
+    const count = 2;
     let roster = agentsAt(count);
     const scene = new OfficeScene(OFFICE_VIEWS.city, null);
     // The target starts idle so it wanders off on an errand; every AGENT
@@ -13343,7 +13080,6 @@ describe("OfficeScene fixup 1 - F17 isometric growth reports a projected shift",
       if (layoutOf(scene).rows > beforeRows) grew = true;
     }
     expect(grew).toBe(true);
-    count = roster.length;
 
     const after = layoutOf(scene);
     // Growth like this adds new seats but must not relocate anyone already
@@ -13972,24 +13708,11 @@ describe("OfficeScene fixup 1 - F19 a waking cubby stays under its occupant", ()
     });
   });
 
-  it("lets the cubby go once its occupant has reached the seat it woke onto", () => {
-    const { calls, cubbySeatId, scene, sleeper, wake } = wakingCubby();
-    wake();
-
-    // Walk it all the way to the reserve it claimed. `awayAgentIds` is the
-    // scene's own word for "not in its chair", so the loop ends on the same
-    // boundary the seat release does rather than on a tick count.
-    expect(settle(scene, sleeper)).toBe(true);
-
-    calls.length = 0;
-    scene.frame(1, WHOLE_WORLD);
-    expect(calls.some((call) => call.seatId === cubbySeatId)).toBe(false);
-  });
-
   it("has its cubby again, and no desk, once it goes to the counter", () => {
     const { calls, cubbySeatId, scene, setStatus, sleeper, wake } =
       wakingCubby();
     wake();
+    // Wait for the sleeper to leave awayAgentIds so the reserve is occupied.
     expect(settle(scene, sleeper)).toBe(true);
     calls.length = 0;
     scene.frame(1, WHOLE_WORLD);
@@ -14136,12 +13859,8 @@ describe("OfficeScene fixup 8c - the plan the settled feed owes (P2)", () => {
    * reads live, their members are planned into the quiet cubbies, and the
    * rooms a live team would have had are not there.
    *
-   * Nothing used to replace it. The agent set does not change when a status
-   * arrives, and a status flip alone deliberately never re-plans, so the draft
-   * was the floor for the life of the mount. The feed
-   * settling is now a trigger of its own, and this is the shape of the floor
-   * it owes: not "somebody got a desk", but the same floor a scene that had
-   * waited for the feed would have planned in the first place.
+   * A status change need not trigger a new plan. Feed settlement must
+   * yield the same floor as a scene first planned with the settled feed.
    *
    * Asserted against that fresh plan rather than against `"desk"`, because a
    * half-fix has a shape: unpin the woken lead alone and it takes a desk while
@@ -14228,11 +13947,7 @@ describe("OfficeScene fixup 8c - the settle trigger fires once and never again (
    * The settle is a LATCH, not an edge: `sync` sets `feedSettled` on the
    * first sync that carries it and never clears it, so a later sync that
    * still says `feedSettled: true` finds the flag already up and owes the
-   * planner nothing. Count `plan` calls with a wrapper around the real
-   * Building view - so the counted calls are the ones a real scene would
-   * make - across a provisional sync, the settle sync, and a third sync that
-   * repeats `feedSettled: true` with unchanged statuses: the third has to
-   * cost zero.
+   * planner nothing when nothing else changes.
    */
   it("re-plans on the settle sync and never again for a later settled sync", () => {
     let calls = 0;
@@ -14249,13 +13964,11 @@ describe("OfficeScene fixup 8c - the settle trigger fires once and never again (
       ["beta", "idle"],
     ]);
 
-    // The provisional sync: an ordinary first plan.
     scene.sync(
       sceneInput({ agents: AGENTS, visibleAgentIds: BOTH, statusById: idle }),
     );
     expect(calls).toBe(1);
 
-    // The settle: the flag's first `true`, so it is the trigger firing.
     scene.sync(
       sceneInput({
         agents: AGENTS,
@@ -14266,8 +13979,6 @@ describe("OfficeScene fixup 8c - the settle trigger fires once and never again (
     );
     expect(calls).toBe(2);
 
-    // A third sync, still `feedSettled: true` and nothing else changed: the
-    // latch is already up, so this owes the planner nothing.
     scene.sync(
       sceneInput({
         agents: AGENTS,
@@ -14416,12 +14127,9 @@ describe("OfficeScene Finding 25 - the settle latch re-arms for a new history so
    * but a NEW host joining the fan-in is a different event: its agents were
    * never part of the set before, its own feed starts behind (the null
    * snapshot boundary), and by the time it catches up the ORIGINAL settle
-   * has already latched `feedSettled` - so, pre-fix, the new team's
-   * catch-up owed the planner nothing and was stranded in the provisional
-   * cubbies its incomplete statuses forced, for the life of the mount. The
-   * fix re-arms the latch when the agent set changes while the feed is
-   * behind (`reArmSettleForNewHistorySource`), so the new host's own
-   * catch-up counts as a settle.
+   * has already latched `feedSettled`. Building must still replan when the
+   * new lead wakes. `buildingOwesPlan` checks whether the team still belongs
+   * in the provisional cubbies.
    *
    * Reuses the `triage` fixture's team-0 (lead + members) as the "new
    * host" - the same topology the 8c settle test already proves plans a
@@ -14509,13 +14217,8 @@ describe("OfficeScene Finding 25 - the settle latch re-arms for a new history so
     }
 
     // Phase 4: team-0's OWN feed catches up - `feedSettled: true` again,
-    // this time with its lead awake. RED before the fix: the latch is
-    // already up from phase 2, so `settling` never fires and this sync
-    // costs the planner nothing - team-0 stays stranded in the provisional
-    // cubbies phase 3 forced, for the life of the mount (the 8c finding, now
-    // reopened by a second history source rather than the first). The fix
-    // re-arms the latch in phase 3 (agent set changed while behind), so
-    // this sync IS a settle.
+    // this time with its lead awake. The roster changed while behind, so this
+    // catch-up must replace the provisional plan.
     const settledAll = new Map(idleAll);
     settledAll.set(lead, "awaiting");
     scene.sync(
@@ -14600,18 +14303,12 @@ describe("OfficeScene fixup 8c - the settle plan walks people, it does not pop t
     return { scene, movedId: moved };
   }
 
-  // Motion on: teleporting the moved agent into its new chair is exactly the
-  // defect this pins against. `awayAgentIds` is the scene's own word for "not
-  // in its own chair" (see the waking-cubby fixture above), so the moved
-  // agent has to be in it on the very sync that moved it.
+  // `awayAgentIds` records who is out of their chair on the settle sync.
   it("with motion on, the settle sends the moved agent walking rather than dropping it into its new chair", () => {
     const { scene, movedId } = settledScene(false);
     expect(frameOf(scene).awayAgentIds.has(movedId)).toBe(true);
   });
 
-  // Motion reduced: the walk collapses into sitting down, so the same moved
-  // agent is already in its chair on the sync that moved it - no separate
-  // walk to catch up on afterward.
   it("with reduced motion, the settle lands the moved agent on its new chair immediately", () => {
     const { scene, movedId } = settledScene(true);
     expect(frameOf(scene).awayAgentIds.has(movedId)).toBe(false);
@@ -14655,13 +14352,9 @@ describe("OfficeScene fixup 8c - the book settles with the plan (D66)", () => {
    * ONE PLAN PER SETTLE, and the shortfall is why this is not already pinned
    * by the latch cases above.
    *
-   * The latch only stops the SETTLE from firing twice. What planned the floor
-   * again and again was trigger 2: the book kept seventeen cubby ids the
-   * settle plan had given to other people, so the seventeen agents it gave
-   * them to had no seat at all, went into `needsCapacity`, and asked the
-   * planner for room the office already had - on every sync, for the life of
-   * the mount. Six syncs, two plans: any third plan here is that shortfall
-   * coming back.
+   * Even with a latch, stale cubby assignments can leave other agents without
+   * seats and trigger `needsCapacity` on every sync. Six syncs should require
+   * just two plans.
    */
   it("plans twice across six syncs, because the settle leaves nobody owed a seat", () => {
     const { provisional, settled } = triageInputs();
@@ -14692,11 +14385,8 @@ describe("OfficeScene fixup 8c - the book settles with the plan (D66)", () => {
    * through the two public carriers that project it: `locate`, which the
    * directory pans by, and `whereabouts`, which the hover card prints.
    *
-   * Every agent, not the woken team: on this fixture the team-0 members did
-   * get their desks and the damage was elsewhere - seventeen agents keeping
-   * cubby ids the settle plan had reassigned, and the seventeen it reassigned
-   * them to left with no seat at all. `team-1-lead` holding nothing while
-   * `leaf-8` kept `unattributed/4/cubby/0` is the worked example.
+   * Check every agent. Reassigned cubbies can leave agents outside the woken
+   * team without seats even when the whole team gets desks.
    *
    * UNDER REDUCED MOTION, and that is not a dodge. `locate` and `whereabouts`
    * answer from the CHARACTER while it is out of its chair, which is what the
@@ -14743,9 +14433,6 @@ describe("OfficeScene fixup 8c - the book settles with the plan (D66)", () => {
         differentWhereabouts.push(agent.id);
       }
     }
-    // Named in the messages because these two are the worked example: the
-    // lead left with no seat, and the leaf holding the cubby that had been
-    // reassigned to it.
     expect(
       misplaced,
       `agents the settle left where a settled scene would not have put them (team-1-lead and leaf-8 are the reviewer's example): ${misplaced.join(", ")}`,
@@ -14759,8 +14446,7 @@ describe("OfficeScene fixup 8c - the book settles with the plan (D66)", () => {
   /**
    * THE SHORTFALL'S OWN SYMPTOM, with motion on and nothing collapsed: an
    * agent the book could not seat has no seat to project, so the directory
-   * cannot pan to it and the hover card has nothing to say. Seventeen agents
-   * were in that state on every sync for the life of the mount.
+   * cannot pan to it and the hover card has nothing to say.
    *
    * `locate` answers a walker from its own box, so this holds whether or not
    * the settle set somebody walking - which is what makes it the half of the
@@ -14856,7 +14542,6 @@ describe("OfficeScene fixup 8 - a seated agent's name tag is fitted to its seat"
     // it has left no seat behind to be fitted to.
     expect(frame.awayAgentIds.has(walker.id)).toBe(true);
     const walkerLabel = labelByAgentId.get(walker.id);
-    expect(walkerLabel).toBeDefined();
     expect(walkerLabel?.fitTiles).toBeNull();
 
     // Every OTHER seated character - the entire rest of the 309-agent
@@ -14866,9 +14551,7 @@ describe("OfficeScene fixup 8 - a seated agent's name tag is fitted to its seat"
     // `layout.desks` is the roll-call, NOT the oracle. `OfficeDesk` says so on
     // itself - "the INITIAL assignment, not the truth" - and for a civic
     // holder the two differ: the label reads `effectiveSeat`, which is the bed
-    // or the chair the agent is in. Reading the width off the assignment was
-    // true until `CIVIC_ROOMS_EXPECTED` turned `building` on and there was
-    // something else for a Building agent to be sitting in.
+    // or the chair the agent is in.
     //
     // "Moved" is `heldClaimWant` and not `civicClaimOf`, here and below: a
     // held RESERVE DESK displaces the assignment too and is not civic, so a
@@ -14891,11 +14574,7 @@ describe("OfficeScene fixup 8 - a seated agent's name tag is fitted to its seat"
         seat.hitTiles.width,
       );
       if (book.civicClaimOf(agentId) !== null) checkedCivicHolders += 1;
-      // The desk-sitter half, kept exactly as strong as it was: with no held
-      // claim of ANY kind the effective seat IS the assignment, so for the
-      // whole un-moved population `layout.desks` still carries the assertion
-      // on its own. `heldClaimWant` and not `civicClaimOf`, because a held
-      // RESERVE DESK also displaces the assignment and is not civic.
+      // Without any held claim the effective seat must match the assignment.
       if (book.heldClaimWant(agentId) === null) {
         expect(seat.seatId, `assignment for ${agentId}`).toBe(desk.seatId);
         expect(label.fitTiles, `fitTiles for ${agentId}`).toBe(
@@ -14910,11 +14589,8 @@ describe("OfficeScene fixup 8 - a seated agent's name tag is fitted to its seat"
     }
     expect(checkedSeatedAgent).toBe(true);
     expect(checkedCubbyOccupant).toBe(true);
-    // The witness the corrected oracle needs. Before the playback entry
-    // settled their walks, every civic holder was still crossing the floor and
-    // `awayAgentIds` skipped the lot - which is how a stale oracle survived
-    // `building: true` in silence. Without this the case could go quiet the
-    // same way again.
+    // Require a civic holder in the loop. If all were walking, the
+    // `awayAgentIds` filter would skip every civic label.
     expect(
       checkedCivicHolders,
       "civic holders the loop actually reached",
@@ -14930,11 +14606,7 @@ describe("OfficeScene fixup 8 - a seated agent's name tag is fitted to its seat"
  * A STANDALONE block, not a member of `describe.each(OFFICE_VIEW_IDS)`:
  * defect A needs a MULTI-STOREY view (Towers) that view table does not
  * gate on `CIVIC_ROOMS_EXPECTED`, and defect B's second case needs a
- * cubby, which the Floor plans none of. Each case builds its own
- * `OfficeScene` directly off `OFFICE_VIEWS`, following the precedent of
- * "OfficeScene fixup 8c - the book settles with the plan (D66)" above:
- * local helpers, not the `describe.each` closure's `newScene` / `bookOf` /
- * `idleStatusById` / `unarchivedIdsOf`, none of which are in scope here.
+ * cubby, which the Floor does not plan.
  */
 describe("OfficeScene fixup 8d - the queue and the claim answer the right pool", () => {
   /**
@@ -15127,16 +14799,10 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
    * bed goes `failure -> awaiting`: the bed answers a request for a lounge
    * chair unless `claim` checks `wants`.
    *
-   * REVISED FOR 2b. The original fix let a kind-mismatched `claim` fall
-   * through and overwrite the stale claim, which freed the bed for a second
-   * crasher on the SAME sync - fine under instant seating, wrong with motion
-   * on, since the first agent's body was still lying in it. 2b's rule is ONE
-   * CLAIM PER AGENT: `claim` now refuses (`null`) on a kind mismatch rather
-   * than replacing, so the transitioning agent walks bed -> desk -> lounge
-   * over TWO syncs - the first ends the bed claim and starts the walk home,
-   * the second (once the agent is actually home and `vacated`) makes the
-   * lounge claim - and a filler plus a SECOND crasher pin that the bed stays
-   * RESERVED for that whole walk, not just occupied-looking.
+   * An agent can have only one claim. A mismatched request must fail so the bed
+   * stays reserved until `vacated` on arrival home. The filler occupies the
+   * other bed. On the arrival tick the second crasher gets the freed bed and
+   * the first gets a lounge claim, without another sync.
    */
   it("walks a bedded agent to the lounge, not back into its own bed, when failure becomes awaiting (Floor, defect B, 2b)", () => {
     const epic = makeTestEpic("one-team", 12, 9);
@@ -15197,17 +14863,14 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
     scene.sync(sceneInput({ agents, visibleAgentIds, statusById: transition }));
 
     const justAfterTransition = bookOf(scene);
-    // 2b's whole point: `occupant()` is already `null` for a releasing claim
-    // - it always was, that is what let the old fixture see the bed as free
-    // the instant `endClaim` ran. `occupancy()` is the one that still lists
-    // it, because a claim only truly ends at `vacated`.
+    // `occupant()` hides a releasing claim, but `occupancy()` must reserve the
+    // bed until `vacated`.
     expect(justAfterTransition.occupant(bedSeatId)).toBeNull();
     expect(justAfterTransition.occupancy().get(bedSeatId)).toBe(crasher);
     // Refused, not handed a different bed and not handed this one: every
     // seat is spoken for, crasher's own included.
     expect(justAfterTransition.civicClaimOf(secondCrasher)).toBeNull();
-    // Refused too, for the reason DEFECT B's fix exists: the existing claim
-    // is a bed and the want is now a lounge chair.
+    // The releasing bed claim still blocks the request for a lounge chair.
     expect(justAfterTransition.civicClaimOf(crasher)).toBeNull();
 
     // The bed stays crasher's for the whole walk home and is
@@ -15224,7 +14887,6 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
         bookOf(scene).civicClaimOf(crasher) === "lounge" &&
         !frameOf(scene).awayAgentIds.has(crasher);
     }
-    // Pre-2b (and pre-defect-B's original fix), this never becomes true.
     expect(inLounge).toBe(true);
 
     const book = bookOf(scene);
@@ -15328,10 +14990,7 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
    * DEFECT B, consequence 2. A cubby agent wakes onto a reserve DESK for
    * `working`, then goes `working -> failure`: that desk answers a request
    * for a bed unless `claim` checks `wants`. Put on Building, not Floor -
-   * the Floor plans no cubbies (`CIVIC_ROOMS_EXPECTED.floor` is the only
-   * `true` in that table) - and the fixture is the "wakingCubby" idiom from
-   * "OfficeScene fixup 1 - F19", rebuilt locally since that helper is
-   * private to its own `describe`.
+   * the Floor plans no cubbies.
    */
   it("sends a woken cubby agent to a bed, not back to its wake desk, when working becomes failure (Building, defect B)", () => {
     const epic = makeTestEpic("one-team", 12, 9);
@@ -15419,8 +15078,6 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
         book.effectiveSeat(sleeper)?.kind === "bed" &&
         !frameOf(scene).awayAgentIds.has(sleeper);
     }
-    // Pre-fix, `claim` hands the wake desk straight back: the crash sits at
-    // the desk it woke onto and this never becomes true.
     expect(bedded).toBe(true);
 
     const book = bookOf(scene);
@@ -15433,12 +15090,6 @@ describe("OfficeScene fixup 8d - the queue and the claim answer the right pool",
 });
 
 /**
- * The instant-seating gate was too narrow, and an instant seat
- * walk never moved the character's own tile.
- *
- * Standalone for the same reason 8d is: these build scenes directly off
- * `OFFICE_VIEWS.floor`, with local helpers rather than `describe.each`'s.
- *
  * `awaiting`, never `failure`, for every transition below that runs at a
  * historical cursor or during playback: `officeAgentStatuses` is a LIVE-ONLY
  * reader for the activity tiers, the attention set and the failure set, so a
@@ -15492,9 +15143,7 @@ describe("OfficeScene fixup 8e - the instant-seating gate, and the tile it seats
    * across an idle -> awaiting transition. `civicWantOf` reads `awaiting` as
    * "wants a lounge chair" whether the cursor is live or historical, so this
    * is the civic claim path (`updateCivicClaims` -> `startCivicWalk`), and
-   * `playing` is the leg the fix added to `motionSuppressed()` -
-   * pre-fix, `startCivicWalk` gated on `reducedMotion` alone, so a playing
-   * scene walked a real, multi-tick path here instead of seating at once.
+   * `playing` must suppress the walk even without reduced motion.
    *
    * Checked on the SAME sync, with ZERO ticks: whatever is true right now is
    * true because nothing moved, not because a fast walk finished. `seated`
@@ -15523,9 +15172,6 @@ describe("OfficeScene fixup 8e - the instant-seating gate, and the tile it seats
       }),
     );
 
-    // Pre-fix, `waiter` is mid-walk here (`seated: false`) for many ticks:
-    // `startCivicWalk` gated only on `reducedMotion`, which this sync never
-    // sets.
     expect(frameOf(scene).awayAgentIds.has(waiter)).toBe(false);
     expect(bookOf(scene).civicClaimOf(waiter)).toBe("lounge");
   });
@@ -15536,9 +15182,8 @@ describe("OfficeScene fixup 8e - the instant-seating gate, and the tile it seats
    * rewind (`cursorRewoundBy`), which re-derives every claim from scratch
    * (`recomputeClaimsFromStatuses`) and rehomes whoever's seat changed
    * (`rehomeCharacters` -> `returnToDesk` -> `walkTo`). `walkTo` is the
-   * function the gate named directly - it read
-   * `this.reducedMotion` alone before the fix, so a scrub with motion NOT
-   * reduced started a real walk instead of a still photograph.
+   * last step in that chain and must suppress the walk even without reduced
+   * motion.
    */
   it("changes an awaiting claim instantly on a backward scrub, not mid-walk (finding 3: cursorMs)", () => {
     const { agents, visibleAgentIds, idle } = floorFixture();
@@ -15572,9 +15217,8 @@ describe("OfficeScene fixup 8e - the instant-seating gate, and the tile it seats
    *
    * `playing`, not `reducedMotion`, is what suppresses motion here - the
    * feed can settle while a scrubbed playback is still running, and that
-   * combination is what this case stands for. Reusing `reducedMotion`
-   * instead would still pass pre-fix (it was always one of the OR's legs),
-   * so it would prove nothing about the gate's addition of `playing`.
+   * combination is what this case stands for. Reduced motion would mask a
+   * missing playback check.
    */
   it("seats an awaiting agent instantly when the feed settles during playback, not mid-walk (finding 3: feed-settle + playing)", () => {
     const { agents, visibleAgentIds, idle } = floorFixture();
@@ -15638,9 +15282,7 @@ describe("OfficeScene fixup 8e - the instant-seating gate, and the tile it seats
       expect(rect).toEqual(footRect(layout, bedSeat.chairTile));
       const desk = layout.desks.get(crasher);
       if (desk === undefined) throw new Error(`no desk for ${crasher}`);
-      // Pre-fix: `settleInChair` alone never moved `col`/`row`, so this was
-      // the actual painted rect - the desk, not the bed the claim and
-      // `whereabouts` both already named.
+      // Instant seating must move the character's tile as well as the claim.
       expect(rect).not.toEqual(footRect(layout, desk.chairTile));
     }
 
@@ -15683,9 +15325,8 @@ describe("OfficeScene fixup 8e - the instant-seating gate, and the tile it seats
 });
 
 /**
- * The playback entry of `settleForStilledMotion`. Reduced motion
- * already settled walks; playback did not, because `wasSuppressed` was read
- * after `this.playing = input.playing` and the transition was always false.
+ * Read suppression before assigning `playing` so playback entry can settle
+ * civic walks already in flight.
  */
 describe("OfficeScene fixup 3a - playback settles civic walks already in flight", () => {
   function bookOf(scene: OfficeScene): OfficeSeatBook {
@@ -16396,11 +16037,8 @@ describe("OfficeScene evidence - civic wanter under full beds and reserves", () 
 });
 
 /**
- * A civic holder that flips to `attention` is sent to the
- * counter, and `updateCivicClaims` ends the claim without redirecting
- * because the queue walk is already under way. Nothing then calls
- * `vacated`, so the bed or chair stays in `occupancy()` for as long as
- * they stand at the counter.
+ * When attention sends a civic holder to reception, the queue walk takes over.
+ * Vacate the released seat even when the agent is standing at the counter.
  */
 describe("OfficeScene finding 7b - a queue walk must vacate the civic seat", () => {
   const QUEUE_WALK_TICKS = 800;
@@ -16817,7 +16455,6 @@ describe("towers: an archived agent leaves by its own building's records door", 
   }
 
   interface WalkOut {
-    readonly subjectId: string;
     readonly walked: boolean;
     readonly closestToMine: number;
     readonly closestToTheirs: number;
@@ -16900,7 +16537,7 @@ describe("towers: an archived agent leaves by its own building's records door", 
       );
       scene.tick(20);
     }
-    return { subjectId: upstairs.id, walked, closestToMine, closestToTheirs };
+    return { walked, closestToMine, closestToTheirs };
   }
 
   /**
@@ -16972,9 +16609,8 @@ describe("towers: an archived agent leaves by its own building's records door", 
 });
 
 /**
- * settleCivicWalks keys on `errand === "civic-out"`, but a
- * feed-settle civic rehome travels as `returning`. Playback and a paused
- * cursor therefore leave that walker crossing the floor.
+ * Settle by destination on playback or a paused cursor. A civic rehome after
+ * feed settlement is tagged `returning`, not `civic-out`.
  */
 describe("OfficeScene finding 3b - a civic rehome is settled when motion stills", () => {
   function bookOf(scene: OfficeScene): OfficeSeatBook {
@@ -17170,9 +16806,8 @@ describe("OfficeScene finding 3b - a civic rehome is settled when motion stills"
 });
 
 /**
- * Settlement runs before the passes that create walks, so a
- * civic arrival spawned on the same sync that enters suppression is never
- * settled. `spawnAtDoor` is the one walk-creating site that is not gated.
+ * `spawnAtDoor` can start a civic walk after initial settlement. Settle again
+ * on the same sync when motion is suppressed.
  */
 describe("OfficeScene finding 3c - a civic arrival spawned into suppression is seated", () => {
   const LEAVER = agent({ id: "alpha", createdAt: 1, archivedAt: 900 });

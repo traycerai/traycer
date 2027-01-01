@@ -203,7 +203,6 @@ async function sizeOf(target: Locator): Promise<Size> {
   });
 }
 
-/** Measured in the page. */
 function measureOwnLine(node: Element): OwnLine {
   const stamp = node.querySelector<HTMLElement>("[data-courier-bubble-stamp]");
   const time = stamp?.querySelector("time") ?? null;

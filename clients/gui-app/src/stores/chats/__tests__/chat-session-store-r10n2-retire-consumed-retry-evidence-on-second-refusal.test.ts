@@ -389,10 +389,7 @@ describe("R10N2: retireConsumedRetryEvidence deletes the retry's sticky record A
     ) {
       throw new Error("Expected Map.prototype.delete to exist.");
     }
-    const originalDelete: (
-      this: Map<unknown, unknown>,
-      key: unknown,
-    ) => boolean = deleteDescriptor.value as (
+    const originalDelete = deleteDescriptor.value as (
       this: Map<unknown, unknown>,
       key: unknown,
     ) => boolean;

@@ -164,7 +164,6 @@ function installing(state: ProviderManagedInstallState): ProvidersList {
 
 const NEXT_STEP = "/implementation-validation all";
 
-/** The agent ends its turn with a step the person can send. */
 function offersNextStep(): Message {
   return assistantRecord("next-steps", 200, [
     {

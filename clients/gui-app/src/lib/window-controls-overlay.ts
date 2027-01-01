@@ -1,10 +1,8 @@
 /**
  * W3C Window Controls Overlay → `.wco` class on `<html>`.
  *
- * Imperative module-load installer (mirrors `theme-applier.ts`).
- * Subscribes to `navigator.windowControlsOverlay.geometrychange` at
- * module load - outside React - so the DOM cascade flips before any
- * render reads `env(titlebar-area-*)` values.
+ * Subscribe at module load so the cascade updates before any render
+ * reads `env(titlebar-area-*)`.
  *
  * Why a class toggle is required: CSS `env(name, fallback)` resolves
  * to `fallback` when the var is **unset** (browser shell) BUT also
@@ -14,10 +12,8 @@
  * inset in fullscreen because the fallback fires. The `.wco` class
  * lets components scope inset styles to `visible === true` cases.
  *
- * Tailwind variant: `@custom-variant wco (&:is(.wco, .wco *));` in
- * `index.css`. Use `WINDOW_LEADING_INSET_CLASS`
- * (`components/layout/header/title-bar-drag.ts`) to apply the inset only
- * while controls are visible.
+ * For the inset while controls are visible, use `WINDOW_LEADING_INSET_CLASS`
+ * from `components/layout/header/title-bar-drag.ts`.
  */
 
 const WCO_CLASS_NAME = "wco";
@@ -25,7 +21,6 @@ const WCO_CLASS_NAME = "wco";
 interface WindowControlsOverlayLike {
   readonly visible: boolean;
   addEventListener(type: "geometrychange", listener: EventListener): void;
-  removeEventListener(type: "geometrychange", listener: EventListener): void;
 }
 
 interface NavigatorWithWindowControlsOverlay extends Navigator {

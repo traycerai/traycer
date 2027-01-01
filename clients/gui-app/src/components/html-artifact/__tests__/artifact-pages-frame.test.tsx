@@ -24,14 +24,8 @@ import type {
 import { HtmlArtifactLinkContext } from "@/components/html-artifact/html-artifact-link-context";
 import { setPhoneLayoutOnly } from "@/lib/mobile-app";
 
-/**
- * The page is a sandboxed iframe on a custom scheme, which jsdom will not
- * load, so this keeps the props the frame was last given and lets a test play
- * the part of the served document. Both halves of the contract are there: what
- * the document reports, and what the frame is asked for next — which is the
- * only way to see a retry, since the reader asks for the SAME page again and
- * the ask therefore shows up in `visit` rather than in `path`.
- */
+// jsdom cannot load the custom scheme. Simulate document reports and
+// inspect frame props. Retry keeps the same path and increments visit.
 const frames = vi.hoisted(() => ({
   latest: null as SandboxFrameProps | null,
   bridge: null as SandboxBridgeHost | null,
@@ -42,7 +36,7 @@ vi.mock("@/components/sandbox/sandbox-frame", () => ({
   SandboxFrame: (props: SandboxFrameProps) => {
     frames.latest = props;
     const { onBridge } = props;
-    // A test that wants the page told its mode installs a bridge first.
+    // Install the bridge before rendering to observe the initial mode.
     useEffect(() => {
       if (frames.bridge !== null) onBridge?.(frames.bridge);
     }, [onBridge]);
@@ -80,19 +74,16 @@ function manifestOf(pages: readonly string[]): ArtifactManifest {
 }
 
 interface PagesOptions {
-  /** Every page of the artifact. */
   readonly pages: readonly string[];
   /** `null` takes the first of `pages`. */
   readonly entryPath: string | null;
   /** Whether the surface is a chat preview rather than a filling tile. */
   readonly preview: boolean;
-  /** The caller's rows for the chip's "More actions" menu. */
   readonly menuItems: ReactNode;
   /** The comment tool. An artifact page on show is put into it. */
   readonly commenting: boolean;
   /** Layers over the page. The frame shows them on every page it is given. */
   readonly overlay: ReactNode;
-  /** What the frame reports as the page comments go on. */
   readonly onCommentPage: ((page: ProvenPage | null) => void) | null;
   /** What the surface around the frame provides to open a page's link; `null` provides none. */
   readonly openArtifactLink:
@@ -127,9 +118,7 @@ function renderPages(overrides: Partial<PagesOptions>) {
           treePath: "site",
           entryPath: options.entryPath ?? options.pages[0],
           manifest: manifestOf(options.pages),
-          // Never called: the frame that would mount a server is the stand-in
-          // above. What a refused read SERVES is the artifact server's own
-          // test.
+          // The frame double bypasses the separately tested server.
           readSpan: () => Promise.resolve({ unavailable: "failed" }),
           resolveOutsideReference: () => null,
         }}
@@ -203,11 +192,7 @@ afterEach(() => {
 });
 
 describe("a served page the host would not hand over", () => {
-  /**
-   * The defect: the shell answers an unreadable artifact body with its error
-   * status, whose body is the wire reason, and the frame renders that — the
-   * reader is shown the bare word "failed" where the page should be.
-   */
+  // Show a useful error instead of exposing the raw wire reason.
   it("says the page could not be loaded, and names where from", () => {
     const { report } = renderPages({});
 
@@ -220,9 +205,7 @@ describe("a served page the host would not hand over", () => {
   it("asks for the same page again on Retry, and clears the overlay", async () => {
     const user = userEvent.setup();
     const { navigation, report } = renderPages({});
-    // Off the entry page first, which is what lets this tell Retry from Home:
-    // on the entry page the two are indistinguishable - Home's path, empty
-    // back stack and bumped visit are all what Retry leaves behind.
+    // Away from the entry page, Retry and Home differ in path and history.
     report((page) => page.onNavigate("report.html"));
     report((page) => page.onPageUnreachable());
     const before = navigation();
@@ -234,12 +217,8 @@ describe("a served page the host would not hand over", () => {
     expect(screen.queryByText(UNREACHABLE)).toBeNull();
   });
 
-  /**
-   * A page the folder LACKS and a page whose bytes did not arrive are
-   * different answers, and the reader gets a different sentence and a
-   * different offer for each. One load has one answer, so the second report
-   * must displace the first rather than stack a second overlay over it.
-   */
+  // Missing and unreachable pages offer different actions. Each load
+  // must replace the previous overlay.
   it("replaces the missing-page answer when a later load is unreachable instead", () => {
     const { report } = renderPages({});
 
@@ -634,12 +613,8 @@ describe("the More actions menu", () => {
 });
 
 describe("the room a filling page keeps for the controls", () => {
-  /**
-   * jsdom lays nothing out and its observer never reports, so this declares
-   * the layout (the chip sits 8px down and is 30px tall) and gives the page
-   * the observer a browser has: it reports once as it starts observing, and
-   * again when told the chip changed size.
-   */
+  // jsdom supplies no layout or resize reports. Simulate the first
+  // observation (8px down, 30px tall) and subsequent chip size changes.
   function layOutControlsChip(): { readonly growTo: (height: number) => void } {
     vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockReturnValue(8);
     const chipHeight = vi
@@ -739,7 +714,6 @@ it("keeps a cut phone page inert when its Open action is unavailable", () => {
 
 const COMMENT_OVERLAY = <div data-testid="comment-overlay">Comment tools</div>;
 
-/** Records each page the frame says comments go on. */
 function watchCommentPage(): {
   readonly record: (page: ProvenPage | null) => void;
   readonly last: () => ProvenPage | null;
@@ -763,7 +737,6 @@ describe("commenting on an artifact page", () => {
       onCommentPage: watched.record,
     });
 
-    // Nothing has proved itself yet, so comments have no page.
     expect(watched.last()).toBeNull();
 
     report((page) => {
@@ -867,10 +840,8 @@ describe("commenting on an artifact page", () => {
     });
   });
 
-  // A page's own link reports where it landed and that it is ready in one go.
-  // The new document is told that page's mode, with no stale word from the
-  // page it left. Both of the artifact's pages are commentable, so the word
-  // the page being left had is already edit.
+  // Link navigation and readiness can arrive together. Both pages accept
+  // comments, so even a single intervening switch away from edit is wrong.
   it("tells a page reached by its own link that page's mode, and only that", () => {
     const bridge = realBridge();
     frames.bridge = bridge;
@@ -987,9 +958,8 @@ describe("a page comments cannot go on", () => {
 });
 
 describe("a page that is already showing when the surface is raised or lowered", () => {
-  // A chat row has a fixed height, so its page is not told to take the zoom
-  // view. Raising it makes the page fill, and the page must hear that without
-  // anything else happening - it is already loaded and ready.
+  // Expanding a fixed-height chat preview enables zoom. The loaded page
+  // must learn this without another ready event.
   it("is told its view again when the frame starts and stops filling, keeping the reader's place", async () => {
     const user = userEvent.setup();
     const bridge = realBridge();

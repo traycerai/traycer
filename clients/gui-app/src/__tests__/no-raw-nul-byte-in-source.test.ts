@@ -13,7 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-/**
+/*
  * `clients/gui-app/src/lib/drafts/draft-ids.ts` once joined two ids with a
  * LITERAL NUL byte inside a template literal (fixed to a Unicode
  * escape). One raw NUL makes grep and ripgrep classify the whole file as
@@ -25,22 +25,11 @@ import { describe, expect, it } from "vitest";
  * disk, which is what grep and ripgrep judge. It must never shell out to
  * either tool: they are the tools the byte blinds.
  *
- * How the byte gets in: an editor or agent tool that unescapes the six typed
- * characters of the escape into the byte itself on write. It happened three
- * times while this very test was being written, so the dirty fixture below
- * builds its byte at runtime with `String.fromCharCode(0)`.
+ * Build the fixture byte at runtime so an editor cannot unescape it into
+ * the test source.
  */
 
 /**
- * The scan's scope, which is asserted below rather than described here.
- *
- * A scanner that quietly narrows its own population is the defect it is meant
- * to catch, wearing the other hat: an empty offender list from a walk that
- * skipped the file reads exactly like a clean tree. So both halves of the
- * scope - which directories it descends into, and which files it opens - are
- * checked by their own tests, and neither can drift without one of them
- * failing.
- *
  * Every file under `src` is either TEXT (read and judged) or BINARY (a real
  * asset, where NUL bytes are the format and not a defect). There is no third
  * outcome: an extension in neither set fails `covers every extension present`,
@@ -63,6 +52,7 @@ const TEXT_EXTENSIONS = new Set([
   ".md",
   ".html",
   ".svg",
+  ".snap",
 ]);
 
 /** Real binary assets: a NUL here is the file format, not a mistake. */
@@ -86,15 +76,8 @@ const BINARY_EXTENSIONS = new Set([
 /**
  * Directory names that must NOT appear under `src`, asserted by its own test.
  *
- * The walk used to SKIP these instead. That was build output defended against
- * in the one place build output never lands, and it bought a blind spot in
- * exchange: a perfectly ordinary source directory called `build`, `dist` or
- * `coverage` - `src/lib/build/`, say - would have been skipped in silence, and
- * a raw NUL inside it would have gone on hiding from grep with the scan
- * reporting green. Removing the skips makes the walk total; this list keeps
- * the other half of the bargain by failing if a directory that genuinely
- * should not be scanned ever appears, so the decision is made by a person at
- * that moment rather than by a constant written years earlier.
+ * Walk every directory, including ordinary source paths like src/lib/build.
+ * Report unexpected directories so a person can decide how to handle them.
  */
 const UNSCANNABLE_DIR_NAMES = new Set([
   "node_modules",
@@ -130,7 +113,6 @@ function collectAllFiles(dir: string): string[] {
   return found;
 }
 
-/** The extension as both halves of the scope classify it: lowercased. */
 function classifiedExtension(file: string): string {
   return path.extname(file).toLowerCase();
 }
@@ -229,12 +211,7 @@ describe("no raw NUL byte in source", () => {
     expect(offenders, message).toEqual([]);
   });
 
-  // The scan is only worth having if it can actually SEE a raw NUL byte -
-  // otherwise an empty result above is indistinguishable from a scanner that
-  // silently stopped reading. This proves it on a throwaway fixture: clean
-  // lower- and mixed-case text files the scan must pass over, plus dirty
-  // lower-, upper- and mixed-case text files it must report at the exact lines
-  // where their bytes land. The case variants are here because the coverage
+  // Include dirty mixed-case files because the coverage
   // guard has always classified `.TS` as text, so a scanner that skipped it
   // could report a clean tree for a file it never opened.
   it("proves it can see a raw NUL byte, using a temp fixture", () => {

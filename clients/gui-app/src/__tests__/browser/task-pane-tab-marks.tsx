@@ -64,12 +64,6 @@ const fixtureMessengerFactory: MessengerFactory<HostRpcRegistry> = (args) =>
   new MockHostMessenger<HostRpcRegistry>({
     registry: args.registry,
     requestId: () => `fixture-req-${Math.random().toString(36).slice(2, 8)}`,
-    // No handlers registered: this fixture's blank tab never issues an RPC
-    // (reachability short-circuits on the unknown-host placeholder before
-    // reaching the directory, and nothing else in the strip queries a host
-    // for a blank tile). An unhandled call would reject with a
-    // `HostRpcError`, not throw synchronously, so leaving this empty is safe
-    // even if some future tab kind starts one.
     handlers: {},
   });
 

@@ -37,8 +37,7 @@ export interface HealthProbeOptions {
   readonly checkReadiness:
     | ((metadata: HostPidMetadata, remainingMs: number) => Promise<boolean>)
     | null;
-  // Total wall-clock budget across all retries. `null` uses the default
-  // (45s, inside the ticket's suggested 30-60s window).
+  // Total wall-clock budget across all retries. `null` uses 45 seconds.
   readonly totalBudgetMs: number | null;
   readonly retryDelayMs: number | null;
 }
@@ -60,14 +59,10 @@ export async function probeHostHealth(
   const retryDelayMs = opts.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
   const deadline = Date.now() + totalBudgetMs;
 
-  let lastResult: HealthProbeResult = {
-    healthy: false,
-    detail: "no attempt made",
-  };
   // Always attempt at least once, even with a zero/negative budget (tests
   // rely on this for deterministic single-shot probing).
   for (;;) {
-    lastResult = await attemptOnce(
+    const lastResult = await attemptOnce(
       opts.environment,
       checkProcessAlive,
       checkTcpReachable,

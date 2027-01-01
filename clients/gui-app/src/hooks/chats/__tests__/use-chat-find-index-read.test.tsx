@@ -17,11 +17,8 @@ import {
  * Chat find's index READ - the row an index hit names, hydrated without
  * moving the viewport so the client scan can confirm the hit.
  *
- * The host is faked at `useHostQuery`, the same seam `use-chat-locate-row`'s
- * own test uses: `chat.locateRow` answers whatever `locateAnswer` holds, and
- * every call is recorded so a cell can say whether the host was asked at all.
- * `requestFindReadOrdinal` and `onReadFailed` are spies standing in for the
- * session store and the find adapter.
+ * Mock `useHostQuery` to record whether the host was asked. Spies stand in
+ * for the session store and find adapter.
  */
 interface CapturedHostQuery {
   readonly method: string;

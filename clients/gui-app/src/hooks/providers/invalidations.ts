@@ -99,15 +99,9 @@ export const PROVIDER_SELECTION_INVALIDATIONS: ReadonlyArray<
  * BOUND: this is per-`QueryClient`, so it orders presses inside ONE renderer.
  * Two desktop windows own separate clients and are not ordered by it.
  *
- * That residue is not closable here, and not by the host coordinator either
- * (`HostRequestCoordinator` keys queues by `[hostId, userId, method, params]`,
- * so a set and a clear never share one). The host DOES serialize the two -
- * `profileMutationLock(providerId, profileId).runExclusive(...)` wraps both
- * mutations - so neither can interleave with the other's writes; what is
- * unrecoverable is which press the USER meant to be last. Two clicks in two
- * independent windows have no happens-before relation, and inventing one would
- * take a per-profile sequence carried on the request and sourced somewhere
- * both renderers can see - which is precisely what does not exist.
+ * The coordinator queues by method and params, so set and clear use
+ * different queues. The host's profileMutationLock serializes their writes
+ * but lacks a shared sequence for press order across windows.
  *
  * So the guarantee is: no lost update either way (host lock), deterministic
  * order within a window (this scope), and last-writer-wins across windows.

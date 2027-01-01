@@ -1186,7 +1186,6 @@ function TeamsListHeading(props: TeamsListSectionProps): ReactNode {
   );
 }
 
-/** The last row of a list that starts folded: it opens the list, then folds it. */
 function ShowMoreRow(props: {
   readonly testId: string;
   readonly expanded: boolean;

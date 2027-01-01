@@ -41,12 +41,7 @@ export interface StreamDialTiming {
   readonly openedAt: number | null;
 }
 
-/**
- * Subset of the native WebSocket surface required by `WsStreamClient`. The
- * only shape difference from `WebSocketLike` is the widened `send(...)` and
- * the tagged message event - both sides of the stream carry paired text +
- * binary frames, so the text-only abstraction would not fit.
- */
+/** Stream sockets support paired text envelopes and binary payloads. */
 export interface StreamWebSocketLike extends DialStartSignal {
   readonly dialTiming?: StreamDialTiming | undefined;
   /** Reclassify a queued dial when a user operation joins or leaves. */

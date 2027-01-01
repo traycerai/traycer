@@ -9,10 +9,8 @@ import {
   type TranscriptWindow,
 } from "@/stores/chats/transcript-window";
 
-/** How long the rows are waited for before they count as not to be had. */
 export const DETAILED_ROWS_WAIT_MS = 5_000;
 
-/** Whether the rows weigh no more than a window may hold at once. */
 function fitsInWindow(window: TranscriptWindow, rows: OrdinalRange): boolean {
   let bytes = 0;
   for (let at = rows.fromOrdinal; at < rows.toOrdinal; at += 1) {
@@ -37,10 +35,6 @@ export function detailedRowsAreOld(
   );
 }
 
-/**
- * Whether the window's index names the chat's rows as they are: not while it is
- * still arriving, once the host has moved past it, or when its rows are old.
- */
 function indexNamesRows(window: TranscriptWindow, old: boolean): boolean {
   return !old && window.skeletonComplete && !window.invalidated;
 }

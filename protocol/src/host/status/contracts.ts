@@ -3,25 +3,16 @@ import {
   defineRpcContract,
   defineUpgradePath,
 } from "@traycer/protocol/framework/index";
-// TYPE-ONLY, and it must stay that way. This module is reachable from the RPC
-// registry the renderer imports; `import type` is erased, so the wire
-// vocabulary below can be pinned to the durable record's vocabulary without
-// the renderer ever resolving a `config/*` module. See
-// `config/host-update-attempt.ts`'s header for the pure/Node split that makes
-// this safe.
+// Keep the attempt import type-only. The renderer imports this registry,
+// so check the wire vocabulary without adding a runtime dependency here.
 import type {
   HostUpdateAttemptContinuation,
   HostUpdateAttemptExecution,
   HostUpdateAttemptPhase,
   HostUpdateTrigger,
 } from "@traycer/protocol/config/host-update-attempt";
-// A VALUE import, and a safe one: `installation-records` is the browser-safe
-// half of the installation contracts (its header says why it was split from
-// the Node readers), and `host/maintenance/schemas.ts` already puts these
-// records on the wire the same way.
+// The install and exit constants below are browser-safe value imports.
 import { hostInstallSourceKindSchema } from "@traycer/protocol/config/installation-records";
-// A VALUE import of the pure half of the previous-exit record, for the same
-// reason: `host-previous-exit-kinds` imports nothing from Node.
 import { HOST_PREVIOUS_EXIT_KINDS } from "@traycer/protocol/config/host-previous-exit-kinds";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 
@@ -42,11 +33,8 @@ export const hostStatusV10 = defineRpcContract({
 });
 
 /**
- * Mirror of `traycer-host`'s host-local `HostUpdateProgress` (itself a
- * mirror of `@traycerai/common/types/host` in the internal monorepo - this
- * open-source package cannot depend on it). Set only while a `traycer host
- * update` is actually in flight on this box (Architecture §13, T16);
- * `null` the rest of the time.
+ * Mirror the internal HostUpdateProgress without importing the private
+ * package. Use null when there is no update progress to report.
  */
 export const hostUpdateProgressStateSchema = lazySchema(() =>
   z.enum(["updating", "failed"]),
@@ -66,18 +54,10 @@ export type HostStatusUpdateProgress = z.infer<
 >;
 
 /**
- * Typed breakdown of {@link hostStatusV12}'s `busySessionCount` total. Counts
- * are non-negative; a missing breakdown is `null` (unknown), never a
- * fabricated zero object.
- *
- * FROZEN. This is the exact shape every released line put on the wire:
- * `host.status` @1.2-@1.5 (top level and the nested `updateOperation` attempt
- * arm), `host.restart` @1.2, and the unnegotiated `hostRuntimeStatus`
- * awareness field. Awareness in particular can never take a wider shape: its
- * entries from old and new hosts share one room with no negotiation, so it
- * keeps this one for good. A count added here would widen all of those at
- * once; it goes on {@link hostBusyBreakdownV2Schema} (or a V3) behind a new
- * minor instead.
+ * Freeze V1 for host.status 1.2–1.5, including attempts from 1.3, and
+ * host.restart 1.2. Old and new hosts share an awareness room without
+ * negotiation, so hostRuntimeStatus must stay V1. Add counts behind a new
+ * RPC minor. A null breakdown means unknown.
  */
 export const hostBusyBreakdownV1Schema = lazySchema(() =>
   z.object({
@@ -88,11 +68,7 @@ export const hostBusyBreakdownV1Schema = lazySchema(() =>
 );
 export type HostBusyBreakdownV1 = z.infer<typeof hostBusyBreakdownV1Schema>;
 /**
- * The name clients already import, kept bound to the frozen V1 shape so a
- * consumer that has not opted into `host.status` @1.6 / `host.restart` @1.3
- * keeps compiling against exactly what it reads. A V2 value is assignable to
- * it (the two extra keys are simply not seen); reading the counts means
- * naming {@link HostBusyBreakdownV2}.
+ * Keep existing clients on V1. Name HostBusyBreakdownV2 for extra counts.
  */
 export type HostBusyBreakdown = HostBusyBreakdownV1;
 
@@ -105,16 +81,10 @@ export type HostBusyBreakdown = HostBusyBreakdownV1;
  * - `scheduledWakes` - armed wake timers across the host's loaded chat
  *   sessions.
  *
- * They are NOT part of `busySessionCount` and do not change its units: that
- * total stays the sum of the three V1 fields (the work that blocks a
- * cooperative stop). A shell or wake whose owning chat is active already
- * makes the host busy through `workingAgents`, so adding them to the total
- * would count one piece of work twice.
- *
- * `null` means the host did not report that count - an older host (the
- * upgrade paths write it) or one that cannot read the source. It is never
- * `0`: a real zero is an affirmative "nothing of this kind is running", and a
- * quit prompt that lists what a stop would end depends on the difference.
+ * Only V1 counts contribute to busySessionCount. Adding shells or wakes
+ * could count an active chat twice. Other work, including shells that
+ * cannot relaunch, can still block restart. The quit prompt needs null
+ * for unreported counts and zero for confirmed absence.
  */
 export const hostBusyBreakdownV2Schema = lazySchema(() =>
   hostBusyBreakdownV1Schema.extend({
@@ -125,11 +95,8 @@ export const hostBusyBreakdownV2Schema = lazySchema(() =>
 export type HostBusyBreakdownV2 = z.infer<typeof hostBusyBreakdownV2Schema>;
 
 /**
- * Lifts a V1 breakdown to V2 for an upgrade path: the three counts are kept
- * and the two new ones are `null`, because an older host said nothing about
- * them. The shared helper keeps every upgrade that crosses this boundary
- * (`host.status` 1.5→1.6 at two depths, `host.restart` 1.2→1.3) from
- * fabricating a zero.
+ * Use null for unreported shell and wake counts on status and restart.
+ * Zero would imply confirmed absence. Neither count determines busy state.
  */
 export function upgradeHostBusyBreakdownV1ToV2(
   breakdown: HostBusyBreakdownV1,
@@ -144,11 +111,8 @@ export function upgradeHostBusyBreakdownV1ToV2(
 }
 
 /**
- * v1.1 folds in the T16 busy/drain signal (`host.drainStatus`, since removed
- * - see the RPC backward-compat decision log) as additive `host.status`
- * fields instead of a standalone method name, so the wire method-set stays
- * identical to `host-v1.0.0`. Backs the "My Hosts" busy badge and the
- * client-side update drain-gate copy.
+ * Keep drain data on host.status to preserve the v1.0 method set. It drives
+ * the busy badge and update prompt.
  */
 export const hostStatusV11 = defineRpcContract({
   method: "host.status",
@@ -164,10 +128,8 @@ export const hostStatusV11 = defineRpcContract({
       }),
       busy: z.boolean(),
       /**
-       * Open sessions blocking an update drain. `null` means the host did not
-       * report a count — NOT that it reported zero. The two are different claims
-       * and the drain UI depends on the difference: it names the count in
-       * "Apply now — ends N sessions" and then ends that many.
+       * Sessions blocking drain. The prompt can name how many will end
+       * only with a reported count. Null means unknown.
        */
       busySessionCount: z.number().int().nonnegative().nullable(),
       updateProgress: hostStatusUpdateProgressSchema.nullable(),
@@ -176,15 +138,8 @@ export const hostStatusV11 = defineRpcContract({
 });
 
 /**
- * v1.2 adds a typed `busyBreakdown` beside the existing total.
- *
- * `busySessionCount` is now the breakdown total (`workingAgents` +
- * `activeTerminalAgents` + `busyTerminals`) when the host reports both; old
- * clients keep rendering the single number. `busyBreakdown: null` means the
- * host did not say how the total splits — NOT that every component is zero.
- * The v1.1→v1.2 upgrade therefore writes `null`, following the v1.0→v1.1
- * `busySessionCount: null` precedent: manufacturing `{ workingAgents: 0, ... }`
- * would put an affirmative idle-by-kind claim in an old host's mouth.
+ * The total still serves older clients. A null breakdown means the host
+ * did not report how the total splits.
  */
 export const hostStatusV12 = defineRpcContract({
   method: "host.status",
@@ -213,12 +168,8 @@ export const hostStatusV12 = defineRpcContract({
 
 // ---- v1.3: the durable update attempt ---------------------------------------
 //
-// `updateProgress` above is a two-state coarse marker: it can say "updating"
-// and "failed" and nothing else. The durable attempt record (tech plan §1.3)
-// knows which phase, against which target, whether the work is parked and on
-// what continuation, and whether a segment that should be executing has no
-// live holder. v1.3 puts that on the wire additively, and `updateProgress`
-// keeps its exact released meaning for every peer below this minor.
+// The attempt adds phase, target, continuation and liveness. Preserve the
+// two-state updateProgress signal for older peers.
 
 const hostUpdateOperationPhaseSchema = lazySchema(() =>
   z.enum([
@@ -244,11 +195,8 @@ const hostUpdateOperationTriggerSchema = lazySchema(() =>
   z.enum(["manual", "automatic", "support-floor"]),
 );
 
-// The wire vocabulary IS the record vocabulary - asserted, not assumed. A
-// phase added to the durable record without being added here would otherwise
-// project as a silently dropped arm at the exact moment an update was in that
-// phase. Mutual `extends` because one-directional assignability would accept a
-// wire enum that had quietly grown an arm the record cannot produce.
+// Check assignability both ways so no record phase disappears on the wire
+// and no wire variant lacks a matching record variant.
 type WireEquals<A, B> = [A] extends [B]
   ? [B] extends [A]
     ? true
@@ -275,14 +223,9 @@ const _updateOperationVocabularyAgrees: [
 void _updateOperationVocabularyAgrees;
 
 /**
- * The host's read-side conclusion about the attempt, joining the record with
- * evidence about the attempt lock's holder.
- *
- * A client CANNOT derive this: `update-attempt.lock` is a host-local file, and
- * the whole point of §1.5 is that `interrupted` requires POSITIVE proof that
- * no holder exists. `indeterminate` is a first-class answer here for exactly
- * that reason - a probe that could not run establishes nothing, and must not
- * be rendered as either a running update or an abandoned one.
+ * The host can probe the local lock. Interrupted requires proof of no
+ * live holder. An inconclusive probe establishes neither activity nor
+ * abandonment.
  */
 export const hostUpdateOperationLivenessSchema = lazySchema(() =>
   z.enum(["active", "parked", "terminal", "interrupted", "indeterminate"]),
@@ -292,24 +235,11 @@ export type HostUpdateOperationLiveness = z.infer<
 >;
 
 /**
- * Total over what a host can establish about the durable attempt. Three
- * distinct "nothing to show" answers, because they are three different facts:
- *
- * - `none` - the record was read cleanly and there is no attempt.
- * - `unavailable` - the record is corrupt, unreadable, or a version this host
- *   cannot act on. Fail-closed EVIDENCE, deliberately not flattened into
- *   `none`: repair is a separate, deliberate action and the plan requires this
- *   stay visible in Diagnostics rather than reading as a quiet host.
- * - `attempt` - the projection.
- *
- * A fourth "nothing to show" lives one level up, as `updateOperation: null`,
- * and means the PEER did not say - see the field's own comment.
- *
- * FROZEN at the V1 busy breakdown: this is the union `host.status` @1.3-@1.5
- * put on the wire. `host.status` @1.6 carries
- * {@link hostStatusUpdateOperationV2Schema}, which differs only in the attempt
- * arm's `busyBreakdown`. The arms are declared once below so the two unions
- * cannot drift anywhere else.
+ * A clean read with no attempt yields none. Corrupt, unreadable or
+ * unsupported records yield unavailable and must remain visible in
+ * Diagnostics for deliberate repair. Null on the enclosing field means
+ * no report. Keep the arms shared across versions except for the attempt
+ * breakdown, frozen at V1 through host.status 1.5.
  */
 const hostStatusUpdateOperationNoneSchema = lazySchema(() =>
   z.object({ kind: z.literal("none") }),
@@ -325,10 +255,8 @@ const hostStatusUpdateOperationUnavailableSchema = lazySchema(() =>
 const hostStatusUpdateOperationAttemptV1Schema = lazySchema(() =>
   z.object({
     kind: z.literal("attempt"),
-    // `attemptId + generation + sequence` is the ordering key, in full. No
-    // timestamp is carried: two peers with skewed clocks must not be able to
-    // disagree about which observation is newer, and a client that could order
-    // by `updatedAt` is a client that will.
+    // Within an attemptId, compare generation then sequence. Omit timestamps
+    // so clock skew cannot change the ordering.
     attemptId: z.string().min(1),
     generation: z.number().int().positive(),
     sequence: z.number().int().positive(),
@@ -347,11 +275,8 @@ const hostStatusUpdateOperationAttemptV1Schema = lazySchema(() =>
     liveness: hostUpdateOperationLivenessSchema,
     /** Why liveness is `indeterminate`, when it is. `null` otherwise. */
     livenessCause: z.string().nullable(),
-    // The live busy facts as of the SAME read that produced the phase above.
-    // Duplicated from the top level deliberately: a drain affordance that
-    // names a session count beside a phase must not be able to pair a count
-    // from one instant with a phase from another. Same `null` semantics as
-    // the top-level fields - "did not report", never "reported zero".
+    // Pair the phase with this response's drain counts to avoid mixing
+    // polls. Busy state is sampled after any lock probe. Null means unknown.
     busySessionCount: z.number().int().nonnegative().nullable(),
     busyBreakdown: hostBusyBreakdownV1Schema.nullable(),
     error: z
@@ -375,11 +300,8 @@ export type HostStatusUpdateOperation = z.infer<
 >;
 
 /**
- * {@link hostStatusUpdateOperationSchema} with the attempt arm's
- * `busyBreakdown` at V2, carried by `host.status` @1.6. The nested breakdown
- * moves with the top-level one because the attempt arm duplicates the busy
- * facts on purpose (see its comment): a phase paired with a breakdown must
- * name the same kinds of work the top level does.
+ * At 1.6 the nested and top-level breakdowns must both use V2 so the
+ * phase and status describe the same kinds of work.
  */
 export const hostStatusUpdateOperationV2Schema = lazySchema(() =>
   z.discriminatedUnion("kind", [
@@ -399,43 +321,14 @@ export type HostStatusUpdateOperationV2 = z.infer<
  *
  * ## The fail-closed obligation, and exactly what it is scoped to
  *
- * §9.1: "Desktop must verify host transaction capability before local
- * apply/activation" — but read the sentence it lives in. That list is prefixed
- * "**Before new execution is enabled for a cohort**", and the same section
- * continues: "an incapable or unverifiable combination **continues the legacy
- * path only while the new authority is disabled**". §9.2 stages it the same
- * way: the compatibility release ships capability REPORTING "without changing
- * execution".
+ * When update-executor-cohort.ts enables attempt authority on Desktop,
+ * require attempt authority before applyStaged or activateInstalled for
+ * that cohort. Refuse null or legacy authority. Legacy execution continues
+ * while that cohort is disabled. In shadow mode the capability is evidence.
  *
- * So the obligation attaches to operations that run under the NEW attempt
- * authority. It is not a gate on today's legacy apply/activation, and wiring it
- * there would invert the plan: every pre-1.3 host — which today is the entire
- * deployed fleet — reports `null` here, so a `null`-refuses gate on the current
- * path would refuse to update precisely the hosts §9.1 says must continue on
- * the legacy path.
- *
- * The gate therefore arms with the cohort, at
- * `desktop/.../update-executor-cohort.ts`, which is statically
- * `{kind:"shadow", reason:"disabled"}` today. Until that flips, `null` here is
- * consumed as evidence (it is carried on `FleetUpdateWireObservation`) and
- * gates nothing — which is the correct behaviour for this stage, not a missing
- * consumer.
- *
- * An earlier revision of this comment said only "Consumers MUST fail closed on
- * `null`" with no scope, and a reviewer reasonably read it as a promise about
- * the current apply path. The scope is the whole content of the rule, so it is
- * stated here rather than left to the plan reference.
- *
- * Nullable rather than a fabricated `{ authority: "legacy" }` in the v1.2→v1.3
- * upgrade: an old peer said nothing, and "said nothing" is not the same claim
- * as "told us it runs the legacy authority", even when both lead a correct
- * consumer to the same refusal.
- *
- * It doubles as the one derivable test for "does this peer speak the attempt
- * protocol at all", which is what keeps `updateOperation: null` from
- * conflating an old peer with a new quiet one: a v1.3 host always populates
- * this, so `updateTransaction !== null` plus `updateOperation: null` cannot
- * happen, and `updateTransaction === null` means the peer is pre-1.3.
+ * The v1.2 upgrade sets updateTransaction and updateOperation to null.
+ * This means neither was reported. Automation hosts also send both null.
+ * A host reporting attempt status uses none when it has no attempt to show.
  */
 export const hostUpdateTransactionCapabilitySchema = lazySchema(() =>
   z.object({
@@ -473,11 +366,8 @@ export const hostStatusV13 = defineRpcContract({
       updateProgress: hostStatusUpdateProgressSchema.nullable(),
       busyBreakdown: hostBusyBreakdownV1Schema.nullable(),
       /**
-       * `null` means the PEER did not report - it is pre-1.3 and the v1.2→v1.3
-       * upgrade wrote this. It does NOT mean "no update is running": a peer that
-       * said nothing here may still be reporting one through `updateProgress`,
-       * which is why that field remains the fallback rather than a legacy
-       * duplicate.
+       * For a pre-1.3 peer null means unreported. Fall back to updateProgress
+       * because an update may still be running.
        */
       updateOperation: hostStatusUpdateOperationSchema.nullable(),
       updateTransaction: hostUpdateTransactionCapabilitySchema.nullable(),
@@ -499,9 +389,8 @@ export const hostStatusStoreFormatsSchema = lazySchema(() =>
       current: z.number().int().positive(),
       onDiskMax: z.number().int().positive().nullable(),
       epicCount: z.number().int().nonnegative(),
-      // Pending is boot before the first complete walk; failed means a root or
-      // store could not be read. Complete + null maximum is an affirmative
-      // empty-directory claim, unlike storeFormats:null from an older peer.
+      // Pending precedes the first full walk. Failed means a root or store
+      // could not be read.
       survey: z.enum(["pending", "complete", "failed"]),
     }),
   }),
@@ -523,21 +412,9 @@ export const hostStatusV14 = defineRpcContract({
   ),
 });
 
-// A v1.0 peer never reports busy/update-progress state through this RPC.
-//
-// `busySessionCount` upgrades to `null`, NOT to `0`. This used to fabricate a
-// zero, with a comment observing that no caller distinguished the default from
-// a genuinely idle host. That stopped being true: the drain affordance now
-// treats an absent count as "no live source" and withholds the destructive
-// "Apply now — ends N sessions" force, while a real `0` is an affirmative
-// statement that nothing is blocking. Manufacturing the zero here would put
-// that affirmative claim in an old host's mouth — the client would believe the
-// host had said "no sessions" when it said nothing at all, one negotiation
-// layer below where anyone would think to look.
-//
-// `busy: false` stays a fabricated default: it drives a badge, not a
-// destructive action, and there is no affordance whose safety turns on telling
-// "not busy" apart from "did not say".
+// v1.0 supplies neither busy nor progress data. False is safe for the badge.
+// Keep the count null so the drain UI withholds force when it cannot say
+// how many sessions would end.
 export const hostStatusUpgradeV10ToV11 = defineUpgradePath<
   typeof hostStatusV10,
   typeof hostStatusV11
@@ -553,12 +430,7 @@ export const hostStatusUpgradeV10ToV11 = defineUpgradePath<
   }),
 });
 
-// A v1.1 peer reports a total and never a typed split. `busyBreakdown`
-// upgrades to `null`, NOT to a zero object: a real `{ workingAgents: 0,
-// activeTerminalAgents: 0, busyTerminals: 0 }` is an affirmative "idle by
-// every kind", while `null` is "did not say". The drain UI that starts to
-// name kinds depends on that difference the same way the count UI depends
-// on `busySessionCount: null` vs `0`.
+// v1.1 can report a total. Leave the unknown split null for the drain UI.
 export const hostStatusUpgradeV11ToV12 = defineUpgradePath<
   typeof hostStatusV11,
   typeof hostStatusV12
@@ -572,22 +444,8 @@ export const hostStatusUpgradeV11ToV12 = defineUpgradePath<
   }),
 });
 
-// A v1.2 peer knows nothing about the durable attempt record. BOTH new fields
-// upgrade to `null`, and neither is fabricated:
-//
-// - `updateOperation: null` is "did not report", which is the truth. The
-//   tempting alternative - `{ kind: "none" }` - is an affirmative "I read the
-//   record and there is no attempt", said about a host that never read
-//   anything. A client would then stop consulting `updateProgress`, which is
-//   the ONLY update signal such a host actually emits, and an update in flight
-//   would render as no update at all.
-// - `updateTransaction: null` for the same reason, one level sharper: this
-//   field is what a consumer fails closed on before a local apply/activation,
-//   and manufacturing a capability statement for a peer that made none is how
-//   a fail-closed gate quietly becomes a fail-open one. `null` is already
-//   defined as "refuse", so nothing is lost by being honest here.
-//
-// This is the same rule `busySessionCount` and `busyBreakdown` follow above.
+// Null preserves the updateProgress fallback and prevents a v1.2 peer
+// from appearing to support attempt authority.
 export const hostStatusUpgradeV12ToV13 = defineUpgradePath<
   typeof hostStatusV12,
   typeof hostStatusV13
@@ -609,34 +467,20 @@ export const hostStatusUpgradeV13ToV14 = defineUpgradePath<
   from: hostStatusV13.schemaVersion,
   to: hostStatusV14.schemaVersion,
   upgradeRequest: (request) => request,
-  // Like updateTransaction, null means the PEER did not say, never that its
-  // directory is empty or that its installed build can read our format.
+  // Unknown survey results imply neither empty storage nor compatibility.
   upgradeResponse: (response) => ({ ...response, storeFormats: null }),
 });
 
 /**
- * The INSTALLED side of the store-format floor, as the CLI will judge it.
+ * To match the CLI floor, use install.json source and version together
+ * with the installed executable's version.json formats. The running
+ * build's current format cannot establish upgrade safety. A bundled
+ * local-file install may require a format check or disk walk even for
+ * a registry upgrade.
  *
- * `storeFormats.chatDb.current` above is what this build writes. It is not
- * what the CLI's floor sees when it lands a registry artifact over this
- * install: the CLI reads `install.json` and the runtime `version.json` beside
- * the installed executable, and decides from BOTH records' provenance
- * (`StoreFloorTargetIdentity` in the CLI) whether the move takes the
- * version shortcut at all. A desktop provisions from its bundled archive, so
- * its record is `local-file` under the CLI's own version, and its first
- * registry upgrade EVALUATES - cleared from formats when the installed side
- * can be placed (the sidecar, or the fixed table on the recorded version),
- * walked otherwise. A client that judged only from `current` would call such
- * an upgrade unrestricted and then meet the CLI's refusal. These three fields
- * are the operands the client needs to agree with the CLI up front.
- *
- * `source` and `version` are `install.json`'s, verbatim. `declaredFormats` is
- * what the sidecar beside the installed executable says, or `null` for every
- * way of not getting one (absent, malformed, unreadable) - the same collapse
- * the CLI's `readInstalledFloorOperands` performs, so both ends resolve the
- * installed side through `resolveHostStoreFormats(version, declaredFormats)`.
- * The one difference: for a local install with no declaration the CLI passes
- * the record's runtime version, which this report does not carry.
+ * Missing, unreadable or malformed sidecars yield null. Without declared
+ * formats, the CLI can use a local file's released runtime version, which
+ * this report omits. Otherwise it falls back to the recorded version.
  */
 export const hostStatusInstallSchema = lazySchema(() =>
   z.object({
@@ -671,21 +515,14 @@ export const hostStatusUpgradeV14ToV15 = defineUpgradePath<
   from: hostStatusV14.schemaVersion,
   to: hostStatusV15.schemaVersion,
   upgradeRequest: (request) => request,
-  // A pre-1.5 peer did not report its install record. Manufacturing
-  // `registry` here would be the same fabrication `storeFormats: null`
-  // exists to avoid; `null` lands the client on the path it took before.
+  // A pre-1.5 peer omits install. Upgrade to null so the format check
+  // can fall back to the running version and current format.
   upgradeResponse: (response) => ({ ...response, install: null }),
 });
 
 /**
- * v1.6 moves the busy breakdown to {@link hostBusyBreakdownV2Schema} (V1 plus
- * `shells` and `scheduledWakes`), both at the top level and inside the
- * `updateOperation` attempt arm, which duplicates the busy facts of the same
- * read. Every other field is v1.5's, unchanged.
- *
- * A caller on 1.5 or older is served by the host re-parsing this response
- * through that minor's schema; zod strips the two extra keys at both depths,
- * so an older caller receives exactly the bytes it did before 1.6 existed.
+ * v1.6 adds shells and scheduled wakes at both depths. Parsing through
+ * older schemas strips both keys from both breakdowns.
  */
 export const hostStatusV16 = defineRpcContract({
   method: "host.status",
@@ -716,12 +553,8 @@ function upgradeUpdateOperationV1ToV2(
   };
 }
 
-// A pre-1.6 peer never counted shells or scheduled wakes. Both upgrade to
-// `null` - "did not report" - at the top level and inside the attempt arm,
-// never to `0`: a quit prompt that says "no shells are running" about a host
-// that was never asked would put an affirmative idle claim in its mouth, the
-// same fabrication `busySessionCount: null` and `busyBreakdown: null` refuse
-// above. A breakdown that was already `null` stays `null`.
+// Preserve null breakdowns. Older hosts leave shells and scheduled wakes
+// unknown at both depths, so a quit prompt cannot claim they are idle.
 export const hostStatusUpgradeV15ToV16 = defineUpgradePath<
   typeof hostStatusV15,
   typeof hostStatusV16
@@ -759,13 +592,8 @@ export type HostStatusProcessMemory = z.infer<
 >;
 
 /**
- * v1.7 adds `processMemory`. `null` means the host did not report: a peer
- * below this minor, or a reading that could not be taken. Every other field
- * is v1.6's, unchanged.
- *
- * A caller on 1.6 or older is served by the host re-parsing this response
- * through that minor's schema; zod strips the key, so an older caller receives
- * exactly the bytes it did before 1.7 existed.
+ * Null means an older peer or a failed memory reading. Earlier response
+ * schemas strip processMemory.
  */
 export const hostStatusV17 = defineRpcContract({
   method: "host.status",
@@ -778,9 +606,6 @@ export const hostStatusV17 = defineRpcContract({
   ),
 });
 
-// A pre-1.7 peer never reported its memory. `null` - "did not report" -
-// never a zeroed reading: a heap of 0 bytes is a claim about a host that was
-// never asked, the same fabrication `busyBreakdown: null` refuses above.
 export const hostStatusUpgradeV16ToV17 = defineUpgradePath<
   typeof hostStatusV16,
   typeof hostStatusV17
@@ -817,12 +642,8 @@ export type HostStatusCrossHostMessaging = z.infer<
 >;
 
 /**
- * v1.8 adds `crossHostMessaging`. `null` means the host did not report: a
- * peer below this minor. Every other field is v1.7's, unchanged.
- *
- * A caller on 1.7 or older is served by the host re-parsing this response
- * through that minor's schema; zod strips the key, so an older caller receives
- * exactly the bytes it did before 1.8 existed.
+ * Earlier schemas strip crossHostMessaging. Null means unreported and
+ * cannot establish healthy delivery.
  */
 export const hostStatusV18 = defineRpcContract({
   method: "host.status",
@@ -835,9 +656,6 @@ export const hostStatusV18 = defineRpcContract({
   ),
 });
 
-// A pre-1.8 peer never reported its cross-host messages. `null` - "did not
-// report" - never `ok`: saying messages flow on a host that was never asked is
-// the fabrication `processMemory: null` refuses above.
 export const hostStatusUpgradeV17ToV18 = defineUpgradePath<
   typeof hostStatusV17,
   typeof hostStatusV18
@@ -909,9 +727,7 @@ export const hostStatusSessionsSchema = lazySchema(() =>
 export type HostStatusSessions = z.infer<typeof hostStatusSessionsSchema>;
 
 /**
- * v1.9 adds `sessions`. `null` means the host did not report: a peer below
- * this minor, which a reader shows as unknown, never as nothing running.
- * Every other field is v1.8's, unchanged.
+ * Show a pre-1.9 peer's null sessions as unknown, never as an idle host.
  */
 export const hostStatusV19 = defineRpcContract({
   method: "host.status",
@@ -924,7 +740,6 @@ export const hostStatusV19 = defineRpcContract({
   ),
 });
 
-// A pre-1.9 peer never listed its sessions: `null`, never two empty lists.
 export const hostStatusUpgradeV18ToV19 = defineUpgradePath<
   typeof hostStatusV18,
   typeof hostStatusV19
@@ -936,14 +751,10 @@ export const hostStatusUpgradeV18ToV19 = defineUpgradePath<
 });
 
 /**
- * v1.10 adds `updatesExternallyManaged`: whether whatever deployed this host
- * owns its version, so `host.update.install`, the auto-update reconciler and
- * the service verbs all refuse (`TRAYCER_HOST_UPDATES=external`: a source-tree
- * host under its own supervisor, a sandbox or automation pod updated by its
- * image). A client reads it BEFORE offering a version list, instead of
- * learning it from the first refused install. `null` means the host did not
- * report: a peer below this minor, which keeps the discover-on-attempt path.
- * Every other field is v1.9's, unchanged.
+ * Check updatesExternallyManaged before offering versions. With
+ * TRAYCER_HOST_UPDATES=external the deployer owns updates and install,
+ * reconciliation and service operations refuse. The upgrade fills null for
+ * older peers, so clients discover support on the first attempt.
  */
 export const hostStatusV110 = defineRpcContract({
   method: "host.status",
@@ -956,9 +767,6 @@ export const hostStatusV110 = defineRpcContract({
   ),
 });
 
-// A pre-1.10 peer never said who owns its updates: `null`, never `false` -
-// "updatable from here" about a host that was never asked is the fabrication
-// every upgrade above refuses.
 export const hostStatusUpgradeV19ToV110 = defineUpgradePath<
   typeof hostStatusV19,
   typeof hostStatusV110
@@ -991,9 +799,8 @@ export type HostStatusPreviousExit = z.infer<
 >;
 
 /**
- * v1.11 adds `previousExit`. `null` means nothing is known: a peer below this
- * minor, a supervisor that wrote no record, or a record this host could not
- * read. Every other field is v1.10's, unchanged.
+ * A null previousExit can mean an older peer or an absent or unreadable
+ * supervisor record. It cannot confirm a clean exit.
  */
 export const hostStatusV111 = defineRpcContract({
   method: "host.status",
@@ -1006,9 +813,6 @@ export const hostStatusV111 = defineRpcContract({
   ),
 });
 
-// A pre-1.11 peer never said how its predecessor ended: `null`, never a clean
-// exit - "the last host exited cleanly" about a host that was never asked is
-// the fabrication every upgrade above refuses.
 export const hostStatusUpgradeV110ToV111 = defineUpgradePath<
   typeof hostStatusV110,
   typeof hostStatusV111

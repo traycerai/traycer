@@ -79,7 +79,6 @@ import {
 import { makeManagedCommandOutputTileRef } from "@/stores/epics/canvas/tile-schema/managed-command-output-tile";
 import { makeBlankTileRef } from "@/stores/epics/canvas/tile-schema/blank-tile";
 
-/** Permanent (pinned) open - `openTile` with `preview: false`. */
 function openPinned(
   state: EpicCanvasState,
   node: EpicCanvasTileRef,
@@ -87,7 +86,6 @@ function openPinned(
   return openTile(state, node, false, null);
 }
 
-/** Preview open - `openTile` with `preview: true`. */
 function openPreview(
   state: EpicCanvasState,
   node: EpicCanvasTileRef,
@@ -293,7 +291,6 @@ describe("openTile (preview open)", () => {
     expect(pane.previewTabId).toBe(SPEC_B.instanceId);
     expect(pane.activeTabId).toBe(SPEC_B.instanceId);
     expect(activationContentIds(b, pane)).toEqual([SPEC_B.id]);
-    // The evicted preview's payload is gone too.
     expect(b.tilesByInstanceId[SPEC_A.instanceId]).toBeUndefined();
     expectCanvasInvariants(b);
   });
@@ -629,7 +626,6 @@ describe("splitPaneAtEdge", () => {
     });
     const group = rootGroup(next);
     expect(group.direction).toBe("horizontal");
-    // Wrapping a bare pane uses even [0.5, 0.5] sizes.
     expect(next.sizesByGroupId[group.id]).toEqual([0.5, 0.5]);
     const located = findPaneTabByContentId(next, SPEC_B.id);
     expect(located).not.toBeNull();
@@ -1024,7 +1020,6 @@ describe("resizeSplit", () => {
     const rootBefore = state.root;
 
     const next = resizeSplit(state, group.id, [0.7, 0.3]);
-    // A resize must never recreate the tree object.
     expect(next.root).toBe(rootBefore);
     expect(next.sizesByGroupId[group.id]).toEqual([0.7, 0.3]);
   });
@@ -1106,15 +1101,12 @@ describe("cloneEpicCanvasState", () => {
 
     expect(cloned).not.toBe(state);
     expect(cloned.root).not.toBe(state.root);
-    // Fresh pane ids.
     expect(collectPanes(cloned.root).map((pane) => pane.id)).not.toEqual(
       collectPanes(state.root).map((pane) => pane.id),
     );
-    // Fresh tab instanceIds.
     expect(Object.keys(cloned.tilesByInstanceId).toSorted()).not.toEqual(
       Object.keys(state.tilesByInstanceId).toSorted(),
     );
-    // Content ids preserved, in pane order.
     expect(
       collectPanes(cloned.root).flatMap((pane) => paneTabIds(cloned, pane)),
     ).toEqual(
@@ -1138,7 +1130,6 @@ describe("cloneEpicCanvasState", () => {
     ).not.toEqual(
       collectPanes(state.root).flatMap((pane) => [...pane.activationHistory]),
     );
-    // activePaneId remapped (not preserved, not null).
     expect(cloned.activePaneId).not.toBe(state.activePaneId);
     expect(cloned.activePaneId).not.toBeNull();
     expect(findPaneById(cloned.root, cloned.activePaneId ?? "")).not.toBeNull();
@@ -1391,12 +1382,10 @@ describe("openTileInPane (non-dedup, target-scoped open)", () => {
     }).canvas;
     const pane = rootPane(state);
 
-    // Same content id appears twice; the two tabs differ only by instanceId.
     expect(pane.tabInstanceIds).toHaveLength(2);
     expect(paneTabIds(state, pane)).toEqual([SPEC_A.id, SPEC_A.id]);
     const [first, second] = pane.tabInstanceIds;
     expect(first).not.toBe(second);
-    // The freshly minted instance is active, in the target pane.
     expect(pane.activeTabId).toBe(second);
     expect(state.activePaneId).toBe(paneId);
     expectCanvasInvariants(state);
@@ -1430,7 +1419,6 @@ describe("openTileInPane (non-dedup, target-scoped open)", () => {
       SPEC_C.id,
     ]);
     expect(target?.activeTabId).toBe(target?.tabInstanceIds[1]);
-    // The target pane becomes active after the open.
     expect(state.activePaneId).toBe(targetPaneId);
   });
 

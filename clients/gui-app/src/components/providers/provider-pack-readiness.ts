@@ -221,12 +221,7 @@ function sandboxPackPreparingFromState(
  * costs at worst one bounced turn on a host that has nothing, and the host's
  * typed `preparing` error is the backstop for exactly that.
  *
- * (An earlier note here described the closure-coupled carve as a narrow
- * over-openness - a PATH candidate the host would refuse while this reports
- * `available`. The carve was removed host-side on 2026-08-19: auto-PATH now
- * serves closure packs like every other provider, so an `available` PATH
- * candidate is one the host will actually spawn and the over-openness no
- * longer exists.)
+ * An available PATH candidate is a fallback even for closure packs.
  */
 function providerHasRunnableFallback(provider: ProviderCliState): boolean {
   if (provider.availabilityPending) return true;
@@ -517,23 +512,8 @@ export function providerPackErrorDetail(
     case "trust-unavailable":
       // Not about this pack, and not something a retry can move: the host
       // could not verify the registry's keyring, so it has no install
-      // machinery at all. The copy names the two things that DO clear it - the
-      // connection coming back (the host re-attempts on its own) and a
-      // restart - and deliberately never says "retry", because the affordance
-      // is withheld for exactly this reason.
-      //
-      // This used to end "It will try again once you're back online". No
-      // connectivity listener exists anywhere in the host - not in the
-      // keyring loader, not in the install manager, not in the runtime. The
-      // real triggers are the periodic reconvergence tick and a restart, so
-      // the sentence promised a mechanism nothing implements, in the commit
-      // written to remove exactly that. Worse operationally than cosmetically:
-      // the rollout's stage-0 abort criterion is "any trust-unavailable that
-      // does not clear on its own", and an operator who believes clearance
-      // arrives at reconnect aborts a healthy rollout when it takes the tick.
-      //
-      // What it names now is what exists, and it still never says "retry",
-      // because the allow-list deliberately draws no button here.
+      // machinery at all. The host checks periodically or on restart.
+      // Reconnecting does not trigger a check, and there is no retry button.
       return "this device could not verify the provider registry's signing keys, so managed downloads are unavailable here. Traycer re-checks periodically; restarting Traycer checks straight away. A CLI you install yourself keeps working in the meantime.";
     default:
       return "retry to try again.";

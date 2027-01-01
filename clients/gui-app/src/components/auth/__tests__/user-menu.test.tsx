@@ -219,8 +219,7 @@ describe("<UserMenu />", () => {
     },
   );
 
-  // H10: the item is always there (no gate on showAppSettings or anything
-  // else) and opens the avatar Drafts dialog through the real store.
+  // Drafts stays visible even without showAppSettings.
   it("opens the Drafts dialog and closes the menu", async () => {
     const host = buildHost();
     const result = mountMenu(
@@ -453,9 +452,6 @@ describe("<UserMenu />", () => {
   });
 
   it("renders the avatar image when an avatarUrl is provided", async () => {
-    // Radix `AvatarImage` only commits the <img> once the image "loads", but
-    // jsdom never fires load events - stub Image so the load resolves
-    // synchronously and the loaded <img> renders.
     const originalImage: unknown = (globalThis as { Image?: unknown }).Image;
     // Radix resolves "loaded" from `image.complete && image.naturalWidth > 0`
     // (and a "load" event); jsdom's Image never satisfies either, so stub a

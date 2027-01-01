@@ -21,17 +21,8 @@ import {
 } from "@traycer-clients/shared/host-transport/host-messenger";
 
 // Minimal harness for reaching the "file-tree" left panel's load-error state.
-// Mirrors the mocking approach in epic-sidebar-selection-mode.test.tsx (dnd
-// context, sidebar UI primitives, add-node-dropdown, git-diff, terminal
-// sidebar, comments icon are all irrelevant noise for this panel and are
-// stubbed the same way), plus the file-tree-specific hooks that test file
-// does not need.
 
-// The panel re-provides its own `StreamRuntimeContext` for the host its pin
-// resolved to. `null` is that hook's FOLLOWING answer, so the panel falls back
-// to the ambient binding this suite supplies - the client every assertion here
-// is about. Which transport the pin resolves to is a different question, and
-// it has its own suite: `use-surface-host-stream-binding.test.tsx`.
+// Transport selection is covered by `use-surface-host-stream-binding.test.tsx`.
 // The hook returns the value to PROVIDE: the ambient binding while following
 // (this suite's), the pin's own once built, null while pending. Following here.
 vi.mock("@/hooks/host/use-surface-host-stream-binding", async () => {
@@ -134,10 +125,6 @@ vi.mock("@/hooks/host/use-effective-host-id", () => ({
   useDerivedEffectiveHostId: () => effectiveHost.current,
 }));
 
-// `usePinnedSurfaceDead`/its dead-state screen are gone (a pinned host
-// that dies auto-follows to `effective` instead). These two mocks are now
-// vestigial for this suite's own render tree, but are left in place as
-// harmless stubs in case a sibling hook in the chain still reaches them.
 vi.mock("@/hooks/agent/use-host-reachability", () => ({
   useHostReachability: () => ({
     status: "reachable",

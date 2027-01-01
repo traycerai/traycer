@@ -146,7 +146,6 @@ function kindOf({ skill, changes }: WaitingRow): string {
     : requestAction(skill, changes[0]);
 }
 
-/** What the table can be filtered and grouped by. */
 function columnsIn(
   environment: SkillsPickEnvironment,
 ): readonly RowColumn<WaitingRow>[] {
@@ -470,7 +469,6 @@ function useSettling(input: {
     tickable: new Set([...unfolded, ...chosen]).size,
     busy,
     isTicked,
-    /** Which of the two is on its way; null for neither. */
     sending: settle.isPending ? settle.variables.choice : null,
     onAccept,
     onDecline,

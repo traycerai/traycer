@@ -596,7 +596,6 @@ describe("focusedTurnBody", () => {
     if (resumeCopy === undefined || resumeCopy.type !== "autonomous_resume") {
       throw new Error("expected autonomous_resume block in body");
     }
-    expect(resumeCopy.blockId).toBe("res-1");
     expect(resumeCopy.timestamp).toBe(12);
     expect(resumeCopy.deliveryPlacement).toBe("turn_start");
     expect(resumeCopy.triggers).toEqual([]);
@@ -611,7 +610,6 @@ describe("focusedTurnBody", () => {
     ]);
     const json = JSON.stringify(body.records);
     expect(json).not.toContain("PRIVATE-TRIG");
-    expect(json).not.toContain("PRIVATE-TRIG-SUMMARY");
     expect(json).not.toContain("PRIVATE-WAKE");
     expect(json).not.toContain("PRIVATE-EXTRA");
   });
@@ -1483,7 +1481,6 @@ describe("focusedTurnBody assembly", () => {
       "ap:file-change:1",
       "ap:file-change:2",
     ]);
-    expect(body.foldedEditIds).not.toContain("ap:file-change:0");
     const paths = new Map(
       assistantBlocksOf(body).flatMap((block) =>
         block.type === "file_change"

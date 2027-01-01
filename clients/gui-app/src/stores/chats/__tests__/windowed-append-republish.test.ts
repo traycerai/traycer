@@ -30,15 +30,10 @@ import { CHAT_STORE_TEST_ENVIRONMENT } from "@/stores/chats/test-support/chat-st
  * for that same append. So the delta always lands on a window whose
  * `rowCount` already includes its rows.
  *
- * Read naively against `window.rowCount`, every such delta has the
- * `0 !== appendedRows` signature of a lost frame. The client shipped exactly
- * that misreading once: it voided the window and requested a resnapshot on
- * EVERY append, which under an active turn is a transcript that is blank for
- * as long as the stream keeps appending - the "launch a task, see an empty
- * chat" regression. The first fixture replays the host's real emission order,
- * captured from a live `ChatSessionManager` running the launch flow, and pins
- * that the window survives it; the second holds that order and varies only the
- * one field the wire lets a producer omit.
+ * Comparing against that count mimics a lost frame (0 !== appendedRows).
+ * Resnapshotting on every append could blank the chat throughout a stream.
+ * Replay the launch order captured from ChatSessionManager, then vary
+ * whether the tail includes the optional row ids.
  */
 
 const EPIC_ID = "epic-r";

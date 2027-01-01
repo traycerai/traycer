@@ -135,8 +135,7 @@ describe("a command intent the app still holds", () => {
     },
   );
 
-  // GUARD (passes today): a refusal the person has been shown is not owed
-  // anything, so a window holding only that must not make the app ask.
+  // A terminally rejected rename leaves no pending write to protect.
   it("a window whose only record is a terminal refusal is not listed as unsynced", async () => {
     const { handle, artifactId } = await openCleanSession(() =>
       Promise.reject(new Error("the host refused this command")),
@@ -159,8 +158,7 @@ describe("a command intent the app still holds", () => {
     expect(registry.hasUnsyncedEdits(EPIC_ID)).toBe(false);
   });
 
-  // GUARD (passes today): with no intent and no divergence the registry is
-  // empty, so the new rows above are witnessed by the intent and nothing else.
+  // Rule out divergence as the cause of the intent cases.
   it("a clean window with no intent is not listed as unsynced", async () => {
     await openCleanSession(
       () => new Promise<{ readonly hostId: string }>(() => {}),

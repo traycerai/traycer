@@ -186,10 +186,6 @@ describe("status bar rate-limit lane isolation (real query stack)", () => {
       expect(harness.calledProviderIds).toContain("opencode"),
     );
 
-    // The regression this whole design exists to prevent: codex's batch is
-    // ephemeralProcess, so its observer is `enabled: false` no matter how
-    // fetch-eligible the target is - a codex read spawns a CLI subprocess, and
-    // only `fetchProviderRateLimits` (never this observer) may trigger one.
     expect(harness.calledProviderIds).not.toContain("codex");
   });
 

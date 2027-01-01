@@ -3,14 +3,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { centreOf, fixture, nextFrames } from "./support/fixtures.ts";
 import { installFrameReader } from "./support/painted-frames.ts";
 
-// An old chat's fold, in the real `ChatMessages` list under the bubble view's
-// skin (fixture: `src/__tests__/browser/chat-old-history-fold.tsx`). A bot
-// made before bots in tasks is drawn classic, whole, while nothing has been
-// sent since. Once the person writes again its host records the cut, and the
-// old conversation folds into one block: the fold eases in where the old rows
-// were, the reader at the bottom stays at the bottom, and pressing the block
-// opens and closes the old rows. Claims about geometry and input, so a real
-// browser; the rows themselves are the product's own.
+// In ChatMessages, legacy bot history folds when the host records the
+// cut after a new send. Check the divider animation, toggle and scroll
+// position in a browser because they depend on layout and input.
 
 declare global {
   interface Window {
@@ -187,9 +182,8 @@ test("pressing the fold opens the old answers and pressing it again closes them"
 const OLD_MESSAGE_TO_PERSON = "Old message to you, sent before bots in tasks.";
 
 /**
- * What a person sees of a message drawn as plain text is the message alone:
- * the words the chat reads aloud and finds in. Its screen-reader label, "Sent
- * message", is also there, in the element only a screen reader gets.
+ * Chat speech and search use the message alone. Keep the "Sent message"
+ * label separate for screen readers.
  */
 async function expectReadsAsPlainText(message: Locator): Promise<void> {
   await expect(message.locator("[data-spoken-text]")).toHaveText(
@@ -225,7 +219,6 @@ test("inside the opened Earlier conversation the old message to the person reads
   await setOldHistory(page, "folded");
   await expect(fold(page)).toHaveCount(1);
   await foldHasSettled(page);
-  // Folded, the old rows, and the message in them, are not drawn.
   await expect(page.getByText(OLD_MESSAGE_TO_PERSON)).toHaveCount(0);
 
   const toggle = fold(page).getByRole("button");
@@ -267,7 +260,6 @@ async function visibleNumbers(
   return texts.map((text) => Number(/\d+/u.exec(text)?.[0]));
 }
 
-/** Wheel until `reached` says the reader is where wanted. */
 async function wheelUntil(
   page: Page,
   { delta, frames }: { readonly delta: number; readonly frames: number },
@@ -283,7 +275,6 @@ async function wheelUntil(
   throw new Error("the wheel never brought the reader there");
 }
 
-/** Wheel up from the bottom. */
 async function wheelUpUntil(
   page: Page,
   reached: () => Promise<boolean>,
@@ -314,7 +305,6 @@ test("a reader among the old answers is set down on the fold when it arrives, no
     return node.scrollTop;
   }, SCROLLER);
   expect(top).toBeLessThanOrEqual(2);
-  // Nothing of the new conversation is what they are looking at.
   expect(await visibleNumbers(page, NEW_REPLY)).not.toContain(14);
 });
 
@@ -345,9 +335,6 @@ test("a reader among the new replies stays on the same replies when the fold arr
   await expect(fold(page)).toHaveCount(0);
 });
 
-/**
- * With the fold opened among new replies: up to the fold and open it.
- */
 async function openFoldAmongNewReplies(page: Page): Promise<void> {
   await openFixture(page, 14);
   await setOldHistory(page, "folded");
@@ -384,11 +371,8 @@ async function scrollAcrossTheCut(page: Page): Promise<void> {
   await nextFrames(page, 6);
 }
 
-/**
- * Reads every painted frame from now until `finish`: how many had at least
- * three rows on screen, so a run that saw too few is not taken for clean, and
- * the first two rows of any frame whose boxes overlap.
- */
+/** Count frames with at least three visible rows so sparse samples cannot
+ * pass for an overlap-free run. */
 async function watchRowOverlaps(page: Page) {
   await installFrameReader(page);
   return page.evaluateHandle((selector) => {
@@ -445,11 +429,8 @@ interface FrameReading {
   readonly fromEnd: number;
 }
 
-/**
- * The chat is opened again with its old conversation folded: the list mounts
- * anew under the same tab and reads the reading position saved before. Each
- * painted frame after the reopening is read, for the first frames' sake.
- */
+/** Remount in the same tab and sample as soon as the scroller appears
+ * to catch a flash of the end while restoring the saved position. */
 async function reopenFolded(page: Page): Promise<readonly FrameReading[]> {
   return page.evaluate(async (selector) => {
     const readings: FrameReading[] = [];
@@ -541,7 +522,6 @@ test("scrolling across the opened old rows and the cut draws every row clear of 
   expect(overlaps).toEqual([]);
 });
 
-/** How many rows of each item type the list has measured, from its own state. */
 async function measuredRowsByType(
   page: Page,
 ): Promise<Readonly<Record<string, number>>> {
@@ -956,7 +936,6 @@ function expectStandsAtOnce(frames: readonly ArrivalFrame[]): void {
 
 const MOTION_FRAMES = 40;
 
-/** Frames sampled after the point the divider is first drawn. */
 async function framesAfterTheDivider(page: Page, count: number) {
   await expect
     .poll(async () => {
@@ -996,7 +975,6 @@ test.describe("the divider draws itself in when the fold arrives", () => {
         );
         const labels = animations.filter((each) => each.part === "label");
         expect(labels).toHaveLength(1);
-        // Opacity from nothing to full, as the label settles in.
         const settle = labels.at(0)?.keyframes ?? "";
         expect(settle).toContain('"opacity":0');
         expect(settle).toContain('"opacity":1');

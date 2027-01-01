@@ -18,8 +18,7 @@ import { runnerMutationKeys, runnerQueryKeys } from "@/lib/query-keys";
  * Two steps, one mutation, in this order: clear the removed-by-user sentinel,
  * THEN converge. `HostController.convergeReady` short-circuits `ok
  * {running:false}` while the sentinel stands - it never installs - so a
- * converge alone here is a silent no-op, which is exactly what the Overview's
- * old "Start host" button was in this state.
+ * converge alone here is a silent no-op.
  *
  * A STRICTER settle mapping than `useRunnerConvergeReady`: only a converge
  * that reports a RUNNING host resolves, and every other outcome rejects with

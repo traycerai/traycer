@@ -63,9 +63,7 @@ export function useEpicRecordViewed(hostId: string | null) {
   const namedClient = useHostClientForHostId(hostId);
   const client = hostId === null ? null : namedClient;
   const queryClient = useQueryClient();
-  // Generics spelled out for the same reason as `useEpicSetPinned`:
-  // `RecordEpicViewedVariables` is wider than the request schema, and
-  // `TVariables` defaults to the request shape when nothing names it.
+  // Name TVariables because dispatch metadata extends the wire shape.
   return useHostMutation<
     HostRpcRegistry,
     "epic.recordViewed",
@@ -74,8 +72,6 @@ export function useEpicRecordViewed(hostId: string | null) {
   >({
     client,
     method: "epic.recordViewed",
-    // `isLocalHome` is a DISPATCH-side fact, not a request field: the wire
-    // shape stays `{ epicId }` exactly as the schema declares it.
     mapVariables: ({ epicId }) => ({ epicId }),
     options: {
       mutationKey: epicMutationKeys.recordViewed(),

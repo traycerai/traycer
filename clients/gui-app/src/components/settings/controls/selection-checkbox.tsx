@@ -9,7 +9,6 @@ import { cn } from "@/lib/utils";
  */
 type SelectionBoxAtRest = "faint" | "hidden" | "shown";
 
-/** The box's opacity. One that can't be ticked stays fainter. */
 function visibilityClass(
   atRest: SelectionBoxAtRest,
   checked: boolean,
@@ -30,11 +29,7 @@ function visibilityClass(
   }
 }
 
-/**
- * The tick box in front of a list row (`group/selectable-row`). Its place is
- * always there, and it is quiet until it is ticked, focused, or its row is
- * hovered.
- */
+/** Reserve space even when hidden. Hover relies on group/selectable-row. */
 export function SelectionCheckbox(props: {
   readonly label: string;
   /** Why it cannot be ticked, where nothing else on the row says so. */

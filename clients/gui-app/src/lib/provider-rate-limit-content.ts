@@ -32,23 +32,13 @@ export type ProviderRateLimitViewState =
       readonly kind: "data";
       readonly data: ProviderRateLimits;
       /**
-       * True when `data` is a retained last-known-good reading shown after the
-       * latest poll failed - a transient envelope reason
-       * (`usage_fetch_failed`/`timeout`/`connection_failed` retaining a
-       * `lastGood`) or a thrown query-level refetch over good data - rather
-       * than a fresh reading. The Settings card dims it in place and surfaces a
-       * failed-refresh note, the same degraded treatment the header popover
-       * gives this state. Always `false` for a fresh reading, and for an
-       * authoritative `available: false` reason (which replaces the picture).
+       * Dim a retained reading after a transient response or thrown refetch.
+       * An authoritative unavailable response replaces the reading outright.
        */
       readonly degraded: boolean;
       /**
-       * The specific transient reason driving `degraded` when the envelope
-       * itself is the cause, so the caller can show that plain-language copy
-       * instead of the generic "refresh failed". `null` when not degraded, or
-       * degraded only because the query's own last fetch threw (no specific
-       * wire reason to report), mirroring
-       * `PopoverProviderRateLimitState.degradedReason`.
+       * Use specific copy for a transient response. Fresh readings and
+       * thrown refetches without a wire reason carry null.
        */
       readonly degradedReason: RateLimitUnavailableReason | null;
       /**
@@ -65,19 +55,12 @@ export function resolveProviderRateLimitViewState(
 ): ProviderRateLimitViewState {
   if (props.isPending && props.isFetching) return { kind: "loading" };
   const envelope = props.envelope ?? null;
-  // Retention through a transient failure (`usage_fetch_failed`, `timeout`,
-  // `connection_failed`) or a thrown query-level refresh failure resolves to
-  // the envelope's last usable reading here, same as the popover. TanStack
-  // keeps successful `data` when a background refetch throws, so `isError`
-  // must only win when there is no cached snapshot to render. An authoritative
-  // reason (`rate_limits_not_available` and friends) still replaces the
-  // picture entirely, same as before.
+  // TanStack keeps successful data when a refetch throws. Prefer retained
+  // readings to the query error, as in the header popover.
   const data = resolveRetainedProviderRateLimits(envelope);
   if (data !== null) {
-    // Degradation and the retained timestamp only apply to an *available*
-    // reading. An authoritative `available: false` reason replaces the picture
-    // outright (`resolveRetainedProviderRateLimits` already decided nothing is
-    // shown dimmed), so it carries no stale treatment and no timestamp.
+    // If the resolved data itself is unavailable, there is no reading to
+    // dim or timestamp.
     const degradedReason = data.available
       ? envelopeDegradedReason(envelope)
       : null;
@@ -90,23 +73,14 @@ export function resolveProviderRateLimitViewState(
     };
   }
   if (props.isError) return { kind: "error" };
-  // No reading and no failure to report, but work is in flight - which
-  // includes a read still collecting an answer the host kept after we stopped
-  // waiting for it (`fetchProviderRateLimits` holds the fetch open for that
-  // window). Without this the section fell through to `empty` and rendered a
-  // blank card for the whole recovery window, then popped to data. `empty`
-  // still covers the genuinely-nothing case, where nothing is fetching.
+  // With no reading or error, keep the card loading during delayed
+  // collection so it doesn't go blank while waiting for the host's answer.
   if (props.isFetching) return { kind: "loading" };
   return { kind: "empty" };
 }
 
 /**
- * Whether `ProviderRateLimitBody` has a reading (or its loading or error line)
- * for `props`, rather than its "No rate limits reported." line. Lets a caller
- * that wraps the body in its own chrome (a border, padding) skip that chrome
- * when there is nothing to report. Kept out of `provider-rate-limit-views.tsx` (a
- * component-only file) since a plain function export there breaks React Fast
- * Refresh's component-boundary detection.
+ * Loading and error lines count as content for the surrounding frame.
  */
 export function hasProviderRateLimitContent(
   props: ProviderRateLimitQueryState,
@@ -114,16 +88,8 @@ export function hasProviderRateLimitContent(
   return resolveProviderRateLimitViewState(props).kind !== "empty";
 }
 
-// Exhaustive set of `reason` codes the host emits (`provider-rate-limits.ts`,
-// `rate-limits/{codex,claude,openrouter,kilocode}.ts`, `rate-limits/common.ts`)
-// - the wire field is a machine identifier, not display copy.
-// `Record<RateLimitUnavailableReason, string>` (not `Record<string, string>`)
-// makes this exhaustive at compile time: adding a reason to the protocol's
-// closed enum without adding a label here fails the build instead of silently
-// showing a raw, underscore-joined reason code. Homed here (a non-component
-// module) rather than in `provider-rate-limit-views.tsx` so both the Settings
-// card body and the header popover can share it without a plain-function export
-// breaking that file's React Fast Refresh component-boundary detection.
+// Require a label for every wire reason so users never see raw identifiers.
+// Share helpers here to keep the views component-only for React Fast Refresh.
 const RATE_LIMIT_UNAVAILABLE_REASON_LABELS: Record<
   RateLimitUnavailableReason,
   string
@@ -138,11 +104,9 @@ const RATE_LIMIT_UNAVAILABLE_REASON_LABELS: Record<
   not_signed_in: "the CLI isn't signed in",
   insufficient_permissions:
     "this account doesn't have permission to view usage",
-  // Transient - the CLI's own usage-HTTP fetch failed (timeout, a 401 with a
-  // failed refresh, an unseeded 429, an empty body), NOT an account/auth
-  // capability problem like `rate_limits_not_available`. Distinct wording is
-  // the point: this recovers on its own (the host's post-failure floor plus
-  // the next poll), so it must never read like a permanent account issue.
+  // A timeout, failed 401 refresh, unseeded 429 or empty response can
+  // recover on a poll after the host's failure delay. Avoid implying a
+  // permanent account problem.
   usage_fetch_failed: "failed to fetch usage",
 };
 
@@ -236,19 +200,9 @@ export function chatCredentialNoticeText(
 }
 
 /**
- * The header popover's per-provider display state - richer than
- * `resolveProviderRateLimitViewState` (which the Settings card uses) because
- * this surface distinguishes cold-load from degraded from never-fetched-error,
- * each with its own treatment (skeleton bars / dimmed stale reading
- * / plain-language error + retry):
- *
- * - `cold`: no data has ever arrived and no fetch has failed yet -> skeleton.
- * - `error`: no data has ever arrived and the fetch failed (transport-level,
- *   not a provider `available: false` response) -> generic retry message.
- * - `unavailable`: the pull succeeded but the provider reports it can't surface
- *   usage (CLI missing, wrong account, etc.) -> mapped plain-language message.
- * - `ready`: usable snapshot present. `degraded` is true when the latest poll
- *   failed but a last-known-good reading is still shown (dimmed).
+ * The header shows skeletons for cold reads, retry for failed reads without
+ * data, and a mapped message for unavailable responses. Dim a retained
+ * reading when the latest refresh failed.
  */
 export type PopoverProviderRateLimitState =
   | { readonly kind: "cold" }
@@ -265,14 +219,8 @@ export type PopoverProviderRateLimitState =
       readonly data: AvailableProviderRateLimits;
       readonly degraded: boolean;
       /**
-       * The specific transient reason driving `degraded`, when the envelope
-       * itself is the cause (a `lastGood` reading retained across
-       * `usage_fetch_failed`/`timeout`/`connection_failed`) - lets the caller
-       * show that plain-language message instead of the generic "refresh
-       * failed" text. `null` when `degraded` is `false`, or when it's `true`
-       * only because the query's own last (background) fetch attempt threw
-       * (TanStack retaining old data across a thrown exception) - that case
-       * has no specific wire reason to report.
+       * A transient wire reason explains the dimmed reading. When only the
+       * background refetch threw, use a generic message.
        */
       readonly degradedReason: RateLimitUnavailableReason | null;
     };
@@ -282,20 +230,10 @@ export function resolvePopoverProviderRateLimitState(
 ): PopoverProviderRateLimitState {
   const envelope = props.envelope ?? null;
   if (envelope === null || envelope.latest === null) {
-    // Nothing usable yet. `ephemeralProcess` queries are read only by
-    // `fetchProviderRateLimits` and are therefore disabled as query observers;
-    // before the first fetch starts, they can be pending-but-not-fetching
-    // without that representing a failed read. Once a fetch actually fails,
-    // TanStack moves the observer out of `isPending` and into `isError`,
-    // revealing retryable error content instead of staying hidden in Overview.
-    //
-    // `isError` is consulted rather than inferred from "idle with no data". A
-    // read we stopped waiting for is not an error yet: the fetch stays open
-    // through its one delayed collection, so the observer reads as fetching
-    // for that window. Inferring a failure from idleness would report one
-    // anyway on a COLD read, and then silently succeed when the collection
-    // landed. A read that genuinely failed - including one whose collection
-    // also went unheard - arrives here with `isError` true and reports.
+    // Ephemeral process queries rely on fetchProviderRateLimits, so their
+    // disabled observers can be pending before the first fetch. A delayed
+    // collection keeps the fetch open. Show retry only on an explicit error
+    // once the query is neither pending nor fetching.
     return props.isFetching || props.isPending || !props.isError
       ? { kind: "cold" }
       : { kind: "error" };
@@ -310,10 +248,8 @@ export function resolvePopoverProviderRateLimitState(
       : { kind: "error" };
   }
   if (!data.available) {
-    // Authoritative unavailable reason (`rate_limits_not_available` and
-    // friends), or a transient reason with no retained `lastGood` yet -
-    // either way `resolveRetainedProviderRateLimits` already decided there's
-    // nothing to show dimmed, so this replaces the picture entirely.
+    // An authoritative reason or a transient one without a retained reading
+    // leaves nothing to dim.
     return {
       kind: "unavailable",
       provider: data.provider,
@@ -321,14 +257,8 @@ export function resolvePopoverProviderRateLimitState(
       chatCredential: data.chatCredential ?? null,
     };
   }
-  // A last-known-good snapshot is present, either fresh (`data` came straight
-  // from `envelope.latest`) or retained across a transient failure (`data`
-  // came from `envelope.lastGood`, in which case `envelopeDegradedReason`
-  // below reports which transient reason it's standing in for). `props.isError`
-  // covers the other degrade path: the query's own most recent (background)
-  // fetch attempt threw (TanStack retaining old data across that exception) -
-  // the degraded state, shown dimmed rather than replaced, generic
-  // copy since a thrown exception has no specific wire reason to report.
+  // Both a transient response and a thrown refetch can leave usable data.
+  // Only the former supplies a wire reason.
   const reason = envelopeDegradedReason(envelope);
   return {
     kind: "ready",
@@ -339,16 +269,8 @@ export function resolvePopoverProviderRateLimitState(
 }
 
 /**
- * `SNAKE_CASE`/`snake_case` token → Title Case, for any enum value that isn't
- * in one of the bespoke display-name maps elsewhere (a forward-compat
- * fallback for values a backend adds before those maps update) - used for
- * provider enum tokens (`provider-rate-limit-views.tsx`, which are already
- * lowercase) and, directly from `rate-limit-popover.tsx`, Traycer's own
- * `SubscriptionStatus` (e.g. `"ULTRA_1X_V3"`, upper-case), so the rest of
- * each word is explicitly lower-cased rather than left as-is. Homed here (a
- * non-component module) rather than a component file so callers can share it
- * without a plain-function export breaking that file's React Fast Refresh
- * component-boundary detection.
+ * Display fallback for unmapped enum tokens. Lowercase each word's tail
+ * so uppercase subscription statuses and lowercase provider tokens agree.
  */
 export function titleCaseFromToken(value: string): string {
   return value
@@ -359,13 +281,7 @@ export function titleCaseFromToken(value: string): string {
 }
 
 /**
- * A provider's plan/tier label, where one is fetched - the header popover
- * shows this as a chip next to the provider name, where the
- * provider reports one. Codex (`planType`), Claude Code (`subscriptionType`),
- * Grok (`subscriptionTier`) and Antigravity (`planName`) report a plan/tier;
- * OpenRouter, Kilo Code,
- * Hugging Face and Cursor have no analogous field, so they always resolve to
- * `null` and render no chip.
+ * The popover omits the plan chip when no tier name is available.
  */
 export function resolveProviderPlanLabel(
   data: AvailableProviderRateLimits,
@@ -389,11 +305,7 @@ export function resolveProviderPlanLabel(
     // Pro"), already display-ready, so it is shown verbatim.
     case "antigravity":
       return data.planName;
-    // None of the credit providers report a tier - Hugging Face's billing-usage
-    // endpoint carries no plan field either, and Cursor's current-period usage
-    // reports the plan's SIZE (an included-credit allowance) but never its
-    // NAME - so all four render no chip. Kimi's usage endpoint carries no plan
-    // field either.
+    // These readings have no plan name. Cursor can report a credit allowance.
     case "openrouter":
     case "kilocode":
     case "huggingface":

@@ -38,16 +38,7 @@ import { hostRpcRegistry } from "../registry.js";
  * `clients/traycer-cli/src/internal/__tests__/host-rpc.test.ts` has for proving
  * the CLI's `assertCanonicalResponseSchema` backstop actually fires. Adding a
  * row for it here would force the two objects together and silently gut that
- * test - which is exactly the mistake this comment exists to stop the next
- * person (and the author of this file) from repeating.
- *
- * FALSIFICATION RECIPE: in `agent/profiles.ts`, change `providersListV90`'s
- * `responseSchema` from `providersListResponseSchema` to an inline
- * `z.object({ ... })` over the same fields. The tree still compiles and every
- * other protocol suite stays green; this file reddens on that one row.
- * Verified against `agent.getProviderProfileRateLimits` before that row was
- * removed: 1 failed, 7 passed - the table discriminates rather than failing
- * wholesale.
+ * test.
  *
  * Extend the table whenever a method's head major is opened - and if the new
  * head does NOT name its base alias, say why here rather than omitting it.
@@ -78,8 +69,6 @@ const HEAD_NAMES_ITS_CANONICAL_ALIAS: readonly [
     "agentListProviderProfilesResponseSchema",
     agentListProviderProfilesResponseSchema,
   ],
-  // agent.getProviderProfileRateLimits is intentionally absent - see the
-  // docblock above. Its exclusion is asserted below, not merely omitted.
   [
     "epic.getChatRunSettings",
     "getChatRunSettingsResponseSchemaV42",
@@ -124,10 +113,6 @@ describe("the head contract names the canonical live response schema", () => {
   });
 
   it("agent.getProviderProfileRateLimits is excluded BECAUSE its head is deliberately not the base alias", () => {
-    // Asserting the exception rather than omitting it. If someone later
-    // collapses the two objects, this reddens and points at the CLI backstop
-    // test that quietly loses its fixture - instead of that test degrading to
-    // a tautology nobody notices.
     const head = getLatestContract(
       hostRpcRegistry["agent.getProviderProfileRateLimits"],
       undefined,

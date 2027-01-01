@@ -1007,8 +1007,6 @@ describe("a leg already under way when its session is superseded", () => {
       relayAttachUrl: "wss://third-relay.invalid/attach",
     });
 
-    // Superseded by its own sweep before it was returned: already closed, with
-    // no verdict, and the newer route is the live one.
     expect(lost.session.isClosed()).toBe(true);
     expect(lost.session.terminalFatal()).toBeNull();
     expect(siblings).toHaveLength(1);
@@ -1017,12 +1015,10 @@ describe("a leg already under way when its session is superseded", () => {
     await advanceSettling(2);
     expect(vi.mocked(fetch).mock.calls.length).toBe(grantsBefore);
     expect(gate.built).not.toContain("wss://third-relay.invalid/attach");
-    // A fresh acquire of the newer route shares the sibling, still live.
     const fresh = openTransport({ ...base, relayAttachUrl: SECOND_ROUTE });
     expect(fresh.session.isClosed()).toBe(false);
     expect(siblings[0]?.session.isClosed()).toBe(false);
 
-    // Released, nothing is left holding a timer.
     lost.session.close();
     fresh.session.close();
     siblings[0]?.session.close();
@@ -1619,7 +1615,6 @@ describe("a leg already under way when its session is superseded", () => {
         ).toBeGreaterThan(0);
       }, WAIT);
       await settleNoise();
-      // Only the handshake's first message ever left the client.
       expect(binaryWrites).toEqual([NOISE_V2_MESSAGE0_BYTES]);
       expect(relay.openBearers).toEqual([]);
       expect(withheldLines(hostId)).toHaveLength(1);

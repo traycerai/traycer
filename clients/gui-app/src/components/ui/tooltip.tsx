@@ -36,11 +36,8 @@ function TooltipProvider({
 }
 
 /**
- * Self-provides ONLY when nothing above it does. A missing provider is a
- * crash, not a degradation - and with tooltips now the app's single hover-hint
- * mechanism (they replaced ~118 native `title` attributes), any component
- * rendered outside the app shell would take one down. That includes every
- * isolated component test, which is where this actually bites.
+ * Supply a fallback only when no TooltipProvider is above this tooltip.
+ * Radix throws without one, including in isolated tests.
  *
  * The nesting is deliberate rather than unconditional: `TooltipProvider` also
  * carries `delayDuration`, and several surfaces tune it for their own subtree

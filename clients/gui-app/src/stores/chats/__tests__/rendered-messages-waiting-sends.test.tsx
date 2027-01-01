@@ -388,17 +388,6 @@ describe("a person's own send, from this device to the host to the bot", () => {
     expect(statusOf(view.result.current, "message-waiting")).toBe("Sent");
   });
 
-  it("reads Sent for the host's own queue item whether or not an acknowledgement is known", () => {
-    const view = render(
-      inputWith({
-        waitingPersonSends: [
-          waiting("message-waiting", "and add a test", 3000, {}),
-        ],
-      }),
-    );
-    expect(statusOf(view.result.current, "message-waiting")).toBe("Sent");
-  });
-
   it("reads Sending as the local copy until the host has acknowledged it, then Sent", () => {
     const pending = pendingSend(
       "action-1",

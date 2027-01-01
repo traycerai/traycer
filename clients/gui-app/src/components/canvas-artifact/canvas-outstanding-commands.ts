@@ -367,7 +367,6 @@ function withoutOthersChanges(
   }
 }
 
-/** Whether two items have the same value in every field that `part` names. */
 function agree(a: CanvasFields, b: CanvasFields, part: CanvasFields): boolean {
   return Object.keys(part).every((field) => a[field] === b[field]);
 }

@@ -635,9 +635,7 @@ describe("Linear's tile", () => {
     );
 
     await waitFor(() =>
-      expect(opsOf(server, "linear-app.connect")).toMatchObject([
-        { op: "linear-app.connect" },
-      ]),
+      expect(opsOf(server, "linear-app.connect")).toHaveLength(1),
     );
     expect(opsOf(server, "mentions.update")).toEqual([]);
   });

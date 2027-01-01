@@ -93,8 +93,6 @@ async function main() {
   }
 
   const cleanEnv = { ...process.env, PATH: buildCleanPath() };
-  // Some shells (esp. zsh on macOS) inherit PATH via a `path` env var
-  // when launching child processes; strip those casing variants too.
   delete cleanEnv.NODE;
   delete cleanEnv.BUN_INSTALL;
 
@@ -113,10 +111,7 @@ async function main() {
   if (out.length === 0) {
     fail("`traycer --version` produced no stdout");
   }
-  // Regression guard for ticket:e86b8372-…/284b9132-… - the pre-fix
-  // entrypoint advertised a hardcoded `0.0.0` regardless of what
-  // `TRAYCER_CLI_VERSION` injected. The local-fallback sentinel is
-  // `0.0.0-local`, so we only refuse the bare `0.0.0` shape here.
+  // Local builds can report 0.0.0-local. Bare 0.0.0 is a placeholder.
   if (out === "0.0.0") {
     fail(
       `\`traycer --version\` reported the pre-fix placeholder '0.0.0'; the SEA build is not consuming TRAYCER_CLI_VERSION`,

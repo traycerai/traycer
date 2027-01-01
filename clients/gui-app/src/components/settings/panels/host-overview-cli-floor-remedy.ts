@@ -87,12 +87,9 @@ export interface CliFloorRemedyInput {
 export function describeCliFloorRemedy(
   input: CliFloorRemedyInput,
 ): CliFloorRemedy {
-  // Decided BEFORE any route: a floor that is not a version is one no CLI
-  // upgrade can clear, on any install method. The hosts this remedy serves
-  // run the pre-repair projector, which put the repairable prefix on an
-  // unreadable floor too, and every route below would otherwise render the
-  // unparseable text verbatim and hand out an upgrade that changes nothing
-  // (`CliFloor.repairable` is the same predicate, and stops the recheck).
+  // Reject invalid floors before routing. Older projectors can mark them
+  // repairable, but no upgrade can satisfy them. Match CliFloor.repairable
+  // so the recheck also stops.
   if (
     input.requiredCliVersion !== null &&
     !isValidHostVersion(input.requiredCliVersion)
@@ -132,10 +129,8 @@ export function describeCliFloorRemedy(
     );
   }
   if (route === "unknown") {
-    // Nothing on the record says what kind of machine this is: no platform,
-    // and no recorded path shaped like either. Bare commands, outside
-    // Traycer (the Windows caution costs nothing elsewhere), with no shell
-    // named - a POSIX host has no PowerShell to open.
+    // Without platform or path evidence, name no shell. Keep the Windows
+    // precaution of running outside Traycer.
     return describeCopyRemedy(
       input,
       `Run the copied commands on ${input.hostName} from a terminal outside Traycer on that computer: first the tools upgrade, then the host restart. Restarting briefly disconnects this host. When it reconnects, this page rechecks on its own, and Update now appears once the host accepts the update.`,
@@ -159,15 +154,9 @@ function describePackageManagerRemedy(
   // here; this is the one route that interpolates the value into a shell
   // command, so that hoisted check is load-bearing for it.
   const requiredVersion = input.requiredCliVersion;
-  // Only npm can name a prerelease: its floor pins the exact published
-  // version (`latest` is stable-only). Every other manager's command is a
-  // rolling stable upgrade - Homebrew's formula included, which carries a
-  // prerelease only after a manual dispatch AND a merged tap PR (see the
-  // table's doc), so `brew upgrade traycer` under an RC floor usually
-  // reports nothing newer: a command that does not reach the floor is
-  // worse than help that says so. The recheck still runs behind the help
-  // (the floor is readable), which is what notices the install made
-  // another way.
+  // Of the commands we offer, only npm pins the exact prerelease. A
+  // rolling upgrade might miss it, so show help for other managers and
+  // keep rechecking for a manual install.
   if (
     requiredVersion !== null &&
     isPreReleaseVersion(requiredVersion) &&
@@ -235,10 +224,8 @@ function describeDesktopRemedy(
     case "unavailable":
       return describeDesktopCheckFailed(snapshot);
     case "idle":
-      // The mount check is AUTOMATIC intent and publishes nothing on a
-      // failed check (see `DesktopRemedyCheck`), so the updater can stay
-      // `idle` after it; the button is what keeps that from being a dead
-      // end.
+      // A failed automatic mount check can leave the updater idle
+      // without publishing an error. Keep a manual retry.
       return {
         sentence: "Check for a Traycer Desktop update.",
         actions: [
@@ -385,13 +372,9 @@ function describeDesktopCliUpgrade(
 }
 
 /**
- * Which command shape to hand out. The platform decides when the record has
- * one; when it does not (a legacy registry record with `platform: null`),
- * the RECORDED BINARY PATH is the next best evidence - a drive-rooted or UNC
- * path only exists on Windows, a `/`-rooted one only elsewhere. Reading
- * `null` as Windows sent a Linux or macOS host to "open PowerShell" with a
- * bare `traycer` in place of the absolute path it had recorded, which on a
- * manual or private-slot install is exactly the path that is not on PATH.
+ * Legacy records may lack a platform. Infer Windows from drive or UNC
+ * paths and POSIX from a leading slash. Assuming Windows could recommend
+ * PowerShell on Linux or omit a private binary outside PATH.
  */
 function cliUpgradeRoute(
   platform: string | null,

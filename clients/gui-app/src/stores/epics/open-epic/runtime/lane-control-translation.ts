@@ -1,53 +1,27 @@
 /**
  * The status lane's `ControlEvent` in the `@1` control replica's vocabulary.
  *
- * The control replica is not rewritten for the cutover, and deliberately: it
- * holds the migration modal's state machine, the access-lost latch, the
- * transport-status policy and the freshness latches, all of which are identical
- * on both arms. What differs is only the WORDS the two wires use, so the lane
- * arm translates at its boundary and the replica keeps its single
- * implementation. A second control replica would be a second answer to "is this
- * epic writable".
- *
- * Three of the five arms are shape-identical and the mapping is a rename. The
- * two that are not are the two worth reading.
+ * Translate status events here so the control replica owns migration,
+ * access loss, transport status, freshness and write policy.
  *
  * ## `permission-changed`: the seam widened the role, so this narrows it back
  *
- * The wire types `permissionRole` as `PermissionRole | null`; the shared
- * `ControlEvent` widens it to `string | null` because the seam is generic over
- * adapters that may speak other vocabularies. The `@1` replica needs the
- * narrow type, and the only honest way back is to resolve it (`grantedRole`)
- * rather than cast it - so an unrecognised role becomes `null`, which is "the host cannot attribute a
- * role", NOT "no access".
+ * Adapters can use different role vocabularies. `grantedRole` maps unknown
+ * roles to null. A null permission change revokes access, while a null
+ * control snapshot leaves the role pending.
  *
- * That direction is load-bearing. `isWritablePermissionRole` is an INCLUSION
- * test over the two writable roles, so `null` is unwritable - which agrees with
- * the `canWrite` the adapter already computed fail-closed for the same
- * unrecognised value. The two must agree, because only one of them survives
- * this translation: the replica recomputes writability from the role, and
- * `canWrite` is dropped. A narrowing that widened here (mapping an unknown role
- * onto `"editor"`, say) would grant write access the adapter had refused.
+ * Translation omits `canWrite`. The replica recomputes writability from the
+ * role, so unknown roles must stay unwritable.
  *
  * ## `aggregate-dirty`: one boolean, and the per-room map is EMPTY by design
  *
- * `@1` carries dirtiness three ways - an atomic `dirtySnapshot` baseline, plus
- * `rootDirty` and per-room deltas - and only the atomic snapshot may ESTABLISH
- * the fact (a delta cannot prove the subscription has seen every room). The
- * lane carries ONE aggregate boolean owned by the authority, root OR any room,
- * and the contract says pre-snapshot silence means unknown.
+ * Only an atomic snapshot establishes dirtiness on `@1` because deltas cannot
+ * prove every room was seen. The lane supplies a complete root-or-any-room
+ * answer with no room detail. `selectHostDirtyState` combines the root flag
+ * with an empty room map, preserving that aggregate.
  *
- * So an `aggregate-dirty` maps onto the atomic arm, not the delta arm: it is
- * the authority's complete answer, so it establishes. Its `rooms` list is empty
- * and that is a true statement rather than a stub - the lane aggregates rooms
- * into the boolean, so per-room detail is not merely unavailable here, it does
- * not exist on this wire. Downstream, `selectHostDirtyState` ORs the root flag
- * with the room map, and an empty map leaves the aggregate as the answer.
- *
- * The lane's `dirty: null` never reaches this function: the status adapter
- * emits nothing at all for a not-established snapshot, precisely so that
- * pre-snapshot silence and an in-band "cannot answer yet" collapse onto the
- * consumer's `unknown` rather than onto a synthesised `false`.
+ * A snapshot with `dirty: null` emits no dirty event. A later `dirtyChanged`
+ * can establish the answer. Until then, silence means unknown, never clean.
  */
 import { grantedRole } from "@traycer/protocol/common/permission-role";
 import type { EpicCloudSyncStatus } from "@traycer/protocol/host/epic/subscribe";
@@ -75,12 +49,8 @@ function narrowCloudSyncStatus(status: string): EpicCloudSyncStatus {
 /**
  * The seam's migration lifecycle in the `@1` line's words.
  *
- * `MigrationStage` and `EpicMigrationPhase` are the same three members
- * (`prepare` / `upload` / `finalize`), so the progress arm is a rename. The
- * lifecycle discriminants differ on purpose - the wire calls the STAGE `phase`
- * and the seam calls the LIFECYCLE `status` - and this is the boundary where
- * that difference is resolved rather than allowed to give one word two
- * meanings.
+ * Map lifecycle `status` to `phase`. During progress, map `stage` to `step`
+ * (`prepare`, `upload` or `finalize`).
  *
  * There is no `completed` member on either side: a finished migration is an
  * authority-epoch change, which reaches the runtime as a replacement rather
@@ -118,10 +88,8 @@ export function legacyControlEventOf(event: ControlEvent): EpicControlEvent {
         role: grantedRole(event.role),
       };
     case "control-snapshot-complete":
-      // Resolved by the SAME `grantedRole` as `permission-changed`, and that matters
-      // more here than there: this is the role the write gate adopts for the
-      // cycle, so an unrecognised role must reach it as `null` - unwritable -
-      // rather than as anything this build could mistake for an editor.
+      // This role gates writes for the cycle. Resolve unknown roles to
+      // unwritable `null` just as for `permission-changed`.
       return {
         kind: "control-snapshot",
         role: grantedRole(event.role),
@@ -139,9 +107,6 @@ export function legacyControlEventOf(event: ControlEvent): EpicControlEvent {
         durability: event.durability,
       };
     case "aggregate-dirty":
-      // The ATOMIC arm, not the delta arm - see the module doc. This is the
-      // authority's complete answer, so it establishes the fact, and its empty
-      // room list is a true statement about a wire that has no per-room detail.
       return { kind: "dirty-snapshot", rootDirty: event.dirty };
     case "epic-deleted":
       return {

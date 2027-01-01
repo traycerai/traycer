@@ -78,7 +78,6 @@ export function LayoutFormRow(props: {
           stacked
             ? "basis-full"
             : page && "max-md:basis-full @max-xs/section:basis-full",
-          // One level in, under the row that controls it.
           depth === 1 && "pl-5",
         )}
       >
@@ -119,10 +118,7 @@ export function LayoutFormRow(props: {
   );
 }
 
-/**
- * The label column: the name with its revert, the description, and what the
- * row depends on, in that order and one type size.
- */
+/** Name and optional revert, then the description and dependencies. */
 function RowLabelColumn(props: {
   readonly labelId: string;
   readonly lineId: string;
