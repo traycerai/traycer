@@ -20,6 +20,11 @@ import {
 } from "../../auth/request-abort";
 import type { HostTokenMintOutcome } from "../../auth/host-token-source";
 import type { HostToken } from "../../auth/host-token-store";
+import {
+  ATTACH_GRANT_BODY,
+  hostRouteUrl,
+} from "../../host-client/registry-addresses";
+import { takeEarlyGrant } from "../early-connection";
 import { readHostDirectoryEntry } from "../../host-client/host-connection-registry";
 import { isRemoteHostDirectoryEntry } from "../../host-client/remote-fetcher";
 import {
@@ -650,18 +655,6 @@ const relayPassWithHostTokenSchema = z.object({
 
 const TEAM_MEMBERSHIP_REQUIRED_CODE = "team_membership_required";
 
-function hostRouteUrl(
-  authnBaseUrl: string,
-  hostId: string,
-  route: "session-grant" | "attach-grant",
-): string {
-  const base = authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`;
-  return new URL(
-    `api/v3/hosts/${encodeURIComponent(hostId)}/${route}`,
-    base,
-  ).toString();
-}
-
 type HostRouteAnswer =
   | { readonly kind: "answered"; readonly body: unknown }
   | {
@@ -681,21 +674,24 @@ async function postHostRoute(
   try {
     let response: Response;
     try {
-      response = await untilAborted(
-        authnFetch(url, {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${signInToken}`,
-            "Content-Type": "application/json",
-            Accept: "application/json",
-          },
-          body,
-          signal: abort.signal,
-          // The sign-in rides in a header: never follow a redirect.
-          redirect: "manual",
-        }),
-        abort.signal,
-      );
+      const early = takeEarlyGrant(url, signInToken);
+      response =
+        (early === null ? null : await untilAborted(early, abort.signal)) ??
+        (await untilAborted(
+          authnFetch(url, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${signInToken}`,
+              "Content-Type": "application/json",
+              Accept: "application/json",
+            },
+            body,
+            signal: abort.signal,
+            // The sign-in rides in a header: never follow a redirect.
+            redirect: "manual",
+          }),
+          abort.signal,
+        ));
     } catch (error) {
       return {
         kind: "unavailable",
@@ -832,7 +828,7 @@ export async function mintRelayPassWithHostTokenViaHttpWithSignal(
   const answer = await postHostRoute(
     hostRouteUrl(authnBaseUrl, hostId, "attach-grant"),
     signInToken,
-    JSON.stringify({ role: "client", session_grant_version: 2 }),
+    ATTACH_GRANT_BODY,
     signal,
   );
   if (answer.kind === "unavailable")

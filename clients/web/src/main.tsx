@@ -1,4 +1,5 @@
 import { BrowserKeyUnavailableError } from "@traycer-clients/shared/auth/web-session/browser-key";
+import { connectEarly } from "./early-start";
 import { signInInsteadOfApp } from "./signed-out-start";
 
 // Imports nothing of the app, nor the crash library: it is all that a signed-out
@@ -16,6 +17,7 @@ if (blocked !== null) {
     // rules refuse and report. Its jitless mode does not ask. Written where zod
     // reads it, ahead of the app's files, to keep zod out of this one.
     Reflect.set(globalThis, "__zod_globalConfig", { jitless: true });
+    connectEarly(__TRAYCER_WEB_CONFIG__);
     import("./app")
       .then(({ startApp }) => startApp())
       .catch((error: unknown) => {

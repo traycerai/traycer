@@ -22,8 +22,10 @@ import {
   type HostSandboxState,
   type HostStatusDTO,
 } from "@traycer/protocol/host/host-status";
+import { earlyHostList } from "../host-transport/early-connection";
+import { HOSTS_INCLUDE, hostsApiUrl } from "./registry-addresses";
 import type { CloudBearerSource } from "../auth/bearer-source";
-import { composeRequestAbort } from "../auth/request-abort";
+import { composeRequestAbort, untilAborted } from "../auth/request-abort";
 import type { AuthEra } from "../auth/request-context-provider";
 import { applyHostKeyPins, applyHostKeyPinsDeferred } from "./host-key-pin";
 import { isSandboxFrozenInEffect } from "./sandbox-control";
@@ -70,28 +72,6 @@ export type HostListFetchResult =
   | { readonly kind: "ok"; readonly response: RegisteredHostList }
   | { readonly kind: "unauthorized"; readonly status?: 401 | 403 }
   | { readonly kind: "network-error" };
-
-/**
- * Every OSS reader of the registry opts into `include=sandboxState`: without
- * it authn returns no `kind: sandbox` rows at all, and with it every row
- * carries `sandboxState`, `sandboxFrozen` and `profile` (nullable). A released
- * client never sends it, so it keeps the row set and shape it parses.
- *
- * And into `owner`: the row's owner principal, a team named, so the host list
- * groups a team's hosts under it. An authn that does not know the token ignores
- * it (`parseHostListIncludes` reads only the tokens it knows) and the rows
- * carry no `owner`, which the list reads as the person's own.
- */
-const HOSTS_INCLUDE = "sandboxState,owner,pqKey";
-
-function hostsApiUrl(authnBaseUrl: string): string {
-  const url = new URL(
-    "api/v3/hosts",
-    authnBaseUrl.endsWith("/") ? authnBaseUrl : `${authnBaseUrl}/`,
-  );
-  url.searchParams.set("include", HOSTS_INCLUDE);
-  return url.toString();
-}
 
 /**
  * Fetches the caller's host registry + live status from authn-v3 with the user
@@ -306,7 +286,7 @@ function sendRegistryRequest(
     ? new URL(attempt.path.slice(1), service).href
     : hostsApiUrl(service);
   const header = listVolume.header(read, true);
-  return listVolume.dispatch(header, () =>
+  const send = (): Promise<Response> =>
     fetch(url, {
       method: conditional ? attempt.method : "GET",
       headers: {
@@ -316,10 +296,19 @@ function sendRegistryRequest(
         ...(conditional ? { "Content-Type": "application/json" } : {}),
       },
       ...(conditional ? { body: attempt.body } : {}),
+      // A browser holds a GET back while another for the same address is on its
+      // way, in case its answer can be kept. Two readers with their own sign-in
+      // ask at start, and the second decides when the first computer is dialed.
+      cache: "no-store",
       redirect: "manual",
       signal,
-    }),
-  );
+    });
+  const early = conditional ? null : earlyHostList(url, bearerToken);
+  return early === null
+    ? listVolume.dispatch(header, send)
+    : untilAborted(early, signal).then(
+        (response) => response ?? listVolume.dispatch(header, send),
+      );
 }
 
 function registryFailure(response: Response): HostListFetchResult {

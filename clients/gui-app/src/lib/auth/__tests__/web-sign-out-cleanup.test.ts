@@ -6,6 +6,7 @@
 import "fake-indexeddb/auto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ListTasksResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import { writeLastComputer } from "@traycer-clients/shared/host-client/last-computer";
 import { APP_DATA_PERSON_KEY } from "@traycer-clients/shared/auth/web-session/app-data-person";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { ViewReplicaAddress } from "@traycer-clients/shared/view-replica/identity";
@@ -177,6 +178,7 @@ function fillWithAlicesThings(): void {
     Date.now(),
   );
   useWorktreesSettingsViewStore.setState({ searchText: "alice/branch" });
+  writeLastComputer("alice", "alices-mac");
 }
 
 let locks: FakeWebLocks;
@@ -253,6 +255,7 @@ describe("the website's note of whose app data it holds", () => {
       "settings",
       "setup-terminals",
       "side-tab-strip",
+      "traycer-web-last-computer",
       "traycer.rateLimits.manualRead.alices-mac:claude:",
       "worktrees-settings-view",
     ]);
