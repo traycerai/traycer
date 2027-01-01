@@ -84,6 +84,24 @@ export function retireProfileUsage(
   }
   const key = generationKey(hostId, providerId, profileId);
   entries.set(key, (entries.get(key) ?? 0) + 1);
+  // The same selection can now name a different sign-in. A normal
+  // invalidation leaves the previous models visible during the read.
+  if (providerId === "antigravity") {
+    void queryClient.resetQueries({
+      queryKey: [
+        ...hostQueryKeys.methodScope(hostId, "agent.gui.listModels"),
+        { harnessId: "antigravity" },
+      ],
+      predicate: (query) => {
+        const params = query.queryKey[3];
+        const selected =
+          params && typeof params === "object" && "profileId" in params
+            ? params.profileId
+            : null;
+        return (selected ?? "ambient") === profileId;
+      },
+    });
+  }
   const filters = {
     queryKey: [
       ...hostQueryKeys.methodScope(hostId, "host.getRateLimitUsage"),

@@ -1,3 +1,4 @@
+import { retireProfileUsage } from "@/lib/rate-limits/retire-profile-usage";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 import {
@@ -248,6 +249,57 @@ describe("<ProvidersChangedStreamMount />", () => {
     providersMountStreamState.hostId = "host-A";
     providersMountStreamState.hasClient = true;
   });
+
+  it.each(["change", "local", "reconnect"] as const)(
+    "removes previous Antigravity models before a replacement read on %s",
+    async (event) => {
+      const client = createAppQueryClient();
+      const key = (hostId: string, profileId: string | null) =>
+        hostQueryKeys.method<HostRpcRegistry, "agent.gui.listModels">(
+          hostId,
+          "agent.gui.listModels",
+          {
+            harnessId: "antigravity",
+            workingDirectory: null,
+            ...(profileId ? { profileId } : {}),
+          },
+        );
+      const active = key("host-A", null);
+      const inactive = key("host-A", "other");
+      client.setQueryData(active, ["old"]);
+      client.setQueryData(inactive, ["other"]);
+      client.setQueryData(key("host-B", null), ["elsewhere"]);
+      const held = Promise.withResolvers<string[]>();
+      const observer = new QueryObserver(client, {
+        queryKey: active,
+        staleTime: Infinity,
+        queryFn: () => held.promise,
+      });
+      const unsubscribe = observer.subscribe(() => undefined);
+      try {
+        renderProvidersChangedStreamMount(client);
+        act(() => {
+          if (event === "local")
+            retireProfileUsage(client, "host-A", "antigravity", "ambient");
+          else if (event === "change")
+            providersMountStreamState.opened[0]?.emitChanged("antigravity");
+          else providersMountStreamState.opened[0]?.emitStatus("open", null);
+        });
+        expect(observer.getCurrentResult().data).toBeUndefined();
+        expect(client.getQueryData(inactive)).toEqual(
+          event === "local" ? ["other"] : undefined,
+        );
+        expect(client.getQueryData(key("host-B", null))).toEqual(["elsewhere"]);
+        held.resolve(["new"]);
+        await waitFor(() =>
+          expect(observer.getCurrentResult().data).toEqual(["new"]),
+        );
+      } finally {
+        unsubscribe();
+        client.clear();
+      }
+    },
+  );
 
   it("invalidates only the captured host's provider scopes, and only the changed provider's catalogs, on changed", async () => {
     const queryClient = createAppQueryClient();
