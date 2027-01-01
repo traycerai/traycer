@@ -376,6 +376,89 @@ it.each(["both", "static", "pq", "incomplete"])(
   },
 );
 
+describe.each(["to a team", "to a person"])(
+  "computer transferred %s",
+  (direction) => {
+    const team = { kind: "team", id: "team-a", name: "Team A" } as const;
+    const original: HostListItem = {
+      ...PINNED,
+      hostId: "linux",
+      kind: "machine",
+      displayName: "Linux",
+      owner: direction === "to a team" ? PINNED.owner : team,
+      registrationRevision: "7",
+      pqPublicKey: pqKeyWire("first"),
+    };
+    const replacement: HostListItem = {
+      ...original,
+      owner: direction === "to a team" ? team : PINNED.owner,
+      publicKey: staticKeyHex("new"),
+      pqPublicKey: pqKeyWire("new"),
+      registrationRevision: "15",
+    };
+    const partial = { ...replacement, pqPublicKey: null };
+    const blocked = {
+      hosts: [],
+      blockedHosts: [
+        { hostId: original.hostId, displayName: "Linux", canVerify: false },
+      ],
+    };
+
+    async function read(row: HostListItem) {
+      const list = electronState.handlers.get(
+        RunnerHostInvoke.listRegisteredHosts,
+      );
+      if (!list) throw new Error("handler missing");
+      vi.stubGlobal("fetch", async () => Response.json({ hosts: [row] }));
+      return list(
+        RENDERER,
+        "token-1",
+        "registry-query:timer",
+        "hostRecovery.v1",
+      );
+    }
+
+    beforeEach(async () => {
+      const { bridge } = verifiedBridge();
+      allowWindows(bridge);
+      expect(await read(original)).toMatchObject({
+        response: { hosts: [original] },
+      });
+    });
+
+    it("shows the warning until the transferred registration has both keys", async () => {
+      expect(await read(partial)).toMatchObject({ response: blocked });
+      expect(await read(partial)).toMatchObject({ response: blocked });
+      const completed = await read(replacement);
+      expect(completed).toMatchObject({ response: { hosts: [replacement] } });
+      expect(completed).not.toHaveProperty("response.blockedHosts");
+    });
+
+    it("remembers the pending transfer across a restart and refuses a lower registration", async () => {
+      expect(await read(partial)).toMatchObject({ response: { hosts: [] } });
+      clearHostKeyPinStore();
+      installDesktopHostKeyPins();
+      const older = await read({
+        ...replacement,
+        registrationRevision: "11",
+        publicKey: staticKeyHex("late"),
+        pqPublicKey: pqKeyWire("late"),
+      });
+      expect(older).toMatchObject({ response: { hosts: [] } });
+      expect(older).not.toHaveProperty("response.blockedHosts");
+      expect(await read(replacement)).toMatchObject({
+        response: { hosts: [replacement] },
+      });
+    });
+
+    it("warns on a conflicting transfer at the current registration", async () => {
+      expect(
+        await read({ ...replacement, registrationRevision: "7" }),
+      ).toMatchObject({ response: blocked });
+    });
+  },
+);
+
 it("withholds a duplicate across owners before pinning and still serves the neighbour", async () => {
   verifiedBridge();
   const list = electronState.handlers.get(RunnerHostInvoke.listRegisteredHosts);

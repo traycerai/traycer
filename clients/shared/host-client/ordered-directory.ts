@@ -646,16 +646,19 @@ export class DirectoryIssue {
           store?.get(registry, id) ?? null,
           value,
         );
+        // A pending registration raises the floor for this computer across
+        // owners. Only a complete pair can establish the new membership.
         if (typeof compared !== "string" && !compared.pending) {
           if (!disputed) owners.set(id, row.owner);
-        } else if (different) {
-          slots.set(
-            id,
-            this.held(
-              id,
-              typeof compared === "string" ? compared : "missing-key",
-            ),
-          );
+        } else if (
+          different &&
+          (typeof compared === "string" || right !== "member")
+        ) {
+          const reason =
+            typeof compared === "string" ? compared : "missing-key";
+          if (right === "member" && isBlockingRefusal(reason))
+            read.listedRefusal?.(row);
+          slots.set(id, this.held(id, reason));
           continue;
         }
       }
