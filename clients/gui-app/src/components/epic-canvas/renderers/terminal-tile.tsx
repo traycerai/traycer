@@ -80,7 +80,10 @@ import { useTaskHomeDirectory } from "@/hooks/terminal/use-task-home-directory";
 import { useEpicTerminalAuthority } from "@/hooks/terminal/use-epic-terminal-authority";
 import type { EpicTerminalAuthorityController } from "@/hooks/terminal/use-epic-terminal-authority";
 import { useLandingTerminalDurableLifecycle } from "@/components/home/terminal-panel/landing-terminal-durable-bootstrap";
-import { useTerminalSessionHandle } from "@/lib/registries/terminal-session-registry";
+import {
+  terminalScopeOf,
+  useTerminalSessionHandle,
+} from "@/lib/registries/terminal-session-registry";
 import {
   adoptWarmSessionInstance,
   peekKeptAliveXtermHostGrid,
@@ -995,6 +998,7 @@ function TerminalLive(props: TerminalLiveProps) {
           <TerminalXtermHost
             sessionId={handle.sessionId}
             hostId={hostId}
+            scope={terminalScopeOf(handle)}
             tileKind="terminal"
             chrome="padded"
             instanceId={props.instanceId}

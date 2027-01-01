@@ -20,9 +20,10 @@ export function acquireMountedXtermEngine(input: {
   readonly rows: number;
 }): Terminal {
   const term = new Terminal({ cols: input.cols, rows: input.rows });
-  acquireXtermHost(input.instanceId, () => ({
+  acquireXtermHost(input.instanceId, null, () => ({
     sessionId: input.sessionId,
     hostId: input.hostId,
+    scope: null,
     containerEl: document.createElement("div"),
     term,
     fitAddon: new FitAddon(),

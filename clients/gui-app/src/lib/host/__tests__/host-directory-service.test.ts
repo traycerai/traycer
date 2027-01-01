@@ -3239,6 +3239,29 @@ describe("scoped directory", () => {
     expect(directory.accessOf(first.hostId)).not.toBe(access);
   });
 
+  it("knows that a computer registered again before its own listing says so", async () => {
+    const { directory, list, registry, coherent } = await open(null);
+    await list([first], true);
+    const shown = directory.findById(first.hostId);
+    if (!shown) throw new Error("missing row");
+    expect(directory.hasMovedOn(shown)).toBe(false);
+
+    const elsewhere = new DirectoryIssue(
+      registry,
+      { authority: coherent, caller: {}, current: () => true, info: () => {} },
+      false,
+    );
+    await elsewhere.accept([next]);
+    elsewhere.finish();
+
+    expect(directory.hasMovedOn(shown)).toBe(true);
+    await list([next], true);
+    const listed = directory.findById(first.hostId);
+    if (!listed) throw new Error("missing row");
+    expect(listed).toMatchObject({ access: directory.accessOf(first.hostId) });
+    expect(directory.hasMovedOn(listed)).toBe(false);
+  });
+
   it("announces confirmed zero after an empty partial answer and revokes it with the login", async () => {
     const { directory, list, login } = await open(null);
     await list([], false);

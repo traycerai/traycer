@@ -38,6 +38,8 @@ export interface IHostDirectoryService {
   ): RemoteRegistration | null | undefined;
   /** Names the access open work on a computer belongs to. Absent where none is kept. */
   accessOf?(hostId: string): number | null;
+  /** Whether a later registration or key than `row`'s is known already. */
+  hasMovedOn?(row: HostDirectoryEntry): boolean;
   refresh(): Promise<readonly HostDirectoryEntry[]>;
   /**
    * Refresh on behalf of an explicitly named {@link AuthEra}. The

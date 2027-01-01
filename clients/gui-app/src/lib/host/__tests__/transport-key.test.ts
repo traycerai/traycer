@@ -254,6 +254,15 @@ describe("remoteAwareOwnerIdentityKey", () => {
     expect(remoteAwareOwnerIdentityKey(entry({}), null)).toBeNull();
   });
 
+  it("names no connection for a computer the directory withholds", () => {
+    const withheld = entry({
+      kind: "remote",
+      websocketUrl: null,
+      withheld: true,
+    });
+    expect(remoteAwareOwnerIdentityKey(withheld, "user-1")).toBeNull();
+  });
+
   it("(the R-1 discriminator) treats a remote host's public-key rotation as a distinct identity, isolated from every other field", () => {
     // Rotation leaves the shared relay URL and other transport fields fixed.
     const keyA = remoteAwareOwnerIdentityKey(

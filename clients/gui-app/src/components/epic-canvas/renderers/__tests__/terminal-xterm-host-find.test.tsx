@@ -18,6 +18,7 @@ import {
 } from "@/components/epic-tabs/pane-visibility-context";
 import { TileFindScope } from "@/components/epic-canvas/tile-find/tile-find-scope";
 import { TerminalXtermHost } from "@/components/epic-canvas/renderers/terminal-tile-xterm";
+import { useTerminalScreenScope } from "@/lib/registries/terminal-session-registry";
 import { TerminalGridMeasureProbe } from "@/components/epic-canvas/renderers/terminal-grid-measure-probe";
 import {
   __disposeAllXtermHostsForTests,
@@ -293,6 +294,7 @@ function ScopedTerminalHost(props: ScopedTerminalHostProps) {
       <TerminalXtermHost
         sessionId={props.sessionId}
         hostId="host-1"
+        scope="scope-1"
         tileKind={props.tileKind}
         instanceId={props.instanceId}
         effectiveCols={80}
@@ -371,6 +373,29 @@ describe("<TerminalXtermHost /> terminal find", () => {
     const sessionId = "landing-focus-session";
     const onLiveInput = vi.fn();
 
+    function LiveHost() {
+      return (
+        <TerminalXtermHost
+          sessionId={sessionId}
+          hostId="host-1"
+          scope={useTerminalScreenScope("host-1")}
+          tileKind="terminal"
+          instanceId={instanceId}
+          effectiveCols={80}
+          effectiveRows={24}
+          onUserInput={onLiveInput}
+          onContainerResize={vi.fn()}
+          onWriterReady={vi.fn()}
+          shouldFocusOnActivePane={false}
+          registerImperativeFocus
+          findTargetId={null}
+          keepAlive
+          chrome="flush"
+          onTerminalReady={null}
+        />
+      );
+    }
+
     focusTerminalInstance(instanceId);
     const rendered = render(
       <TerminalGridMeasureProbe
@@ -388,25 +413,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
     expect(terminal.focus).not.toHaveBeenCalled();
     expect(document.activeElement).not.toBe(terminal.textarea);
 
-    rendered.rerender(
-      <TerminalXtermHost
-        sessionId={sessionId}
-        hostId="host-1"
-        tileKind="terminal"
-        instanceId={instanceId}
-        effectiveCols={80}
-        effectiveRows={24}
-        onUserInput={onLiveInput}
-        onContainerResize={vi.fn()}
-        onWriterReady={vi.fn()}
-        shouldFocusOnActivePane={false}
-        registerImperativeFocus
-        findTargetId={null}
-        keepAlive
-        chrome="flush"
-        onTerminalReady={null}
-      />,
-    );
+    rendered.rerender(<LiveHost />);
 
     await waitFor(() => expect(document.activeElement).toBe(terminal.textarea));
     expect(terminal.focus).toHaveBeenCalledTimes(1);
@@ -423,6 +430,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
         <TerminalXtermHost
           sessionId="test-session"
           hostId="host-1"
+          scope="scope-1"
           tileKind="terminal"
           instanceId="test-instance"
           effectiveCols={80}
@@ -457,6 +465,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -489,6 +498,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
     return {
       sessionId: "test-session",
       hostId: "host-1",
+      scope: "scope-1",
       tileKind: "terminal",
       instanceId: "test-instance",
       effectiveCols: 80,
@@ -556,6 +566,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
             <TerminalXtermHost
               sessionId="split-left"
               hostId="host-1"
+              scope="scope-1"
               tileKind="terminal"
               instanceId="split-left-instance"
               effectiveCols={80}
@@ -579,6 +590,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
             <TerminalXtermHost
               sessionId="split-right"
               hostId="host-1"
+              scope="scope-1"
               tileKind="terminal"
               instanceId="split-right-instance"
               effectiveCols={80}
@@ -623,6 +635,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -663,6 +676,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1053,6 +1067,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1082,6 +1097,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1137,6 +1153,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1199,6 +1216,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1245,6 +1263,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session-reset"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance-reset"
         effectiveCols={80}
@@ -1310,6 +1329,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session-reset-binary"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance-reset-binary"
         effectiveCols={80}
@@ -1370,6 +1390,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
         <TerminalXtermHost
           sessionId="test-session"
           hostId="host-1"
+          scope="scope-1"
           tileKind="terminal"
           instanceId="test-instance"
           effectiveCols={80}
@@ -1397,6 +1418,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
         <TerminalXtermHost
           sessionId="test-session"
           hostId="host-1"
+          scope="scope-1"
           tileKind="terminal"
           instanceId="test-instance"
           effectiveCols={80}
@@ -1424,6 +1446,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1451,6 +1474,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1476,6 +1500,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1518,6 +1543,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
           <TerminalXtermHost
             sessionId="test-session"
             hostId="host-1"
+            scope="scope-1"
             tileKind="terminal"
             instanceId="test-instance"
             effectiveCols={80}
@@ -1571,6 +1597,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
           <TerminalXtermHost
             sessionId="test-session"
             hostId="host-1"
+            scope="scope-1"
             tileKind="terminal"
             instanceId="test-instance"
             effectiveCols={80}
@@ -1615,6 +1642,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1671,6 +1699,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
         <TerminalXtermHost
           sessionId="test-session"
           hostId="host-1"
+          scope="scope-1"
           tileKind={tileKind}
           instanceId="test-instance"
           effectiveCols={80}
@@ -1722,6 +1751,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}
@@ -1770,6 +1800,7 @@ describe("<TerminalXtermHost /> terminal find", () => {
       <TerminalXtermHost
         sessionId="test-session"
         hostId="host-1"
+        scope="scope-1"
         tileKind="terminal"
         instanceId="test-instance"
         effectiveCols={80}

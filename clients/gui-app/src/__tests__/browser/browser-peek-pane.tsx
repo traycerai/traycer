@@ -122,6 +122,7 @@ export function Pane() {
         publicKey: "",
         pqPublicKey: null,
         registrationRevision: null,
+        grant: null,
         authnBaseUrl: runnerHost.authnBaseUrl,
         authRecovery: "revalidate",
       },

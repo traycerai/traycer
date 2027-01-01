@@ -730,6 +730,9 @@ interface RetainedUnsyncedBuffer {
   readonly seq: number;
   readonly handle: OpenEpicStoreHandle;
   readonly keepsBodyCarrySource: boolean;
+  readonly mayCarry: () => boolean;
+  /** Its owed edits while they may not be carried; null while they may. */
+  withheldCuts: Set<RendererBodyCutRef> | null;
   /** Coverage of released bodies that this retained source can still offer. */
   readonly coveredBodyWork: Map<string, OwedBodyWork>;
   readonly queueSize: number;
@@ -748,6 +751,8 @@ export interface RetainedHandleIdentity {
   readonly ownerIdentityKey: string | null;
   /** Body carry must keep the original replica until successor coverage. */
   readonly keepsBodyCarrySource?: true;
+  /** Asked each time its bodies would go to a successor, which can be later. */
+  readonly mayCarry?: () => boolean;
 }
 
 export interface HeldArtifactBody {
@@ -1342,16 +1347,7 @@ export class OpenEpicSessionRegistry {
         this.publishBodyProgressOwnership(epicId, artifactId, true);
       },
       retireCut: (covered) => {
-        this.bodyCutOrigins.delete(covered);
-        this.stalledBodyCuts.delete(covered);
-        if (!this.disposingBodyProgress) {
-          if (this.keepsHeldBodiesOnRetire) {
-            this.heldBodyJournal?.abandonCut(covered);
-          } else {
-            this.heldBodyJournal?.release(covered);
-          }
-        }
-        covered.retire();
+        this.endBodyCut(covered);
         this.updateBodyProgress(epicId, artifactId, created);
       },
       reportFailure: (cause) => {
@@ -1393,6 +1389,19 @@ export class OpenEpicSessionRegistry {
     rooms.set(artifactId, created);
     this.bodyProgress.set(epicId, rooms);
     return created;
+  }
+
+  private endBodyCut(cut: RendererBodyCutRef): void {
+    this.bodyCutOrigins.delete(cut);
+    this.stalledBodyCuts.delete(cut);
+    if (!this.disposingBodyProgress) {
+      if (this.keepsHeldBodiesOnRetire) {
+        this.heldBodyJournal?.abandonCut(cut);
+      } else {
+        this.heldBodyJournal?.release(cut);
+      }
+    }
+    cut.retire();
   }
 
   private updateBodyProgress(
@@ -1439,6 +1448,13 @@ export class OpenEpicSessionRegistry {
       return;
     const live = this.peek(epicId);
     if (live !== null && live.userId !== userId) return;
+    const withheld = this.retainedBufferOf(handle)?.withheldCuts ?? null;
+    if (withheld !== null) {
+      withheld.add(cut);
+      this.bodyCutOrigins.set(cut, handle);
+      this.heldBodyJournal?.hold(userId, epicId, cut);
+      return;
+    }
     const room = this.ensureBodyProgress(epicId, artifactId, userId);
     if (room === null) return;
     this.bodyCutOrigins.set(cut, handle);
@@ -1531,6 +1547,7 @@ export class OpenEpicSessionRegistry {
   ): void {
     const { epicId } = handle;
     this.discardBodyCoverage(epicId, binding);
+    this.endWithheldCuts(this.retainedBufferOf(handle), binding);
     for (const [artifactId, room] of this.bodyProgress.get(epicId) ?? []) {
       const { driver } = room;
       // A fence is no server's answer: an identity change or a lost access
@@ -1560,6 +1577,26 @@ export class OpenEpicSessionRegistry {
         driver.notify("proof");
         this.scanBodyCarrySource(handle);
       }
+    }
+  }
+
+  /** Of one binding, or all of them. The device copy is not theirs to delete. */
+  private endWithheldCuts(
+    buffer: RetainedUnsyncedBuffer | null,
+    binding: WriteBinding | null,
+  ): void {
+    const withheld = buffer?.withheldCuts ?? null;
+    if (withheld === null) return;
+    const keeping = this.keepsHeldBodiesOnRetire;
+    this.keepsHeldBodiesOnRetire = true;
+    try {
+      for (const cut of withheld) {
+        if (binding !== null && cut.binding !== binding) continue;
+        withheld.delete(cut);
+        this.endBodyCut(cut);
+      }
+    } finally {
+      this.keepsHeldBodiesOnRetire = keeping;
     }
   }
 
@@ -2533,7 +2570,11 @@ export class OpenEpicSessionRegistry {
             userId === null
               ? null
               : this.ensureBodyProgress(epicId, body.artifactId, userId);
-          if (room === null || room.heldBody !== null) {
+          if (
+            room === null ||
+            room.heldBody !== null ||
+            this.isWithheld(body.source)
+          ) {
             body.release();
             continue;
           }
@@ -2633,11 +2674,14 @@ export class OpenEpicSessionRegistry {
       seq: this.nextRetentionSeq,
       handle: session.handle,
       keepsBodyCarrySource: identity.keepsBodyCarrySource === true,
+      mayCarry: identity.mayCarry ?? (() => true),
+      withheldCuts: null,
       coveredBodyWork: new Map(),
       queueSize,
     });
     this.retained.set(session.epicId, bucket);
     this.retainedCount += 1;
+    this.followCarryAccess(session.epicId);
     const live = this.peek(session.epicId);
     if (live !== null) setRetainedUnsyncedEdits(live, true);
     this.warnOnceIfRetentionGrowthLooksWrong();
@@ -2731,9 +2775,79 @@ export class OpenEpicSessionRegistry {
     }
   }
 
+  /**
+   * The access to a computer changed. Words typed under one that ended go to
+   * no other session: they stay with their retained source for the person.
+   */
+  followAllCarryAccess(): void {
+    for (const epicId of [...this.retained.keys()])
+      this.followCarryAccess(epicId);
+  }
+
+  private followCarryAccess(epicId: string): void {
+    this.sessions.transact(() => {
+      for (const buffer of this.retained.get(epicId) ?? []) {
+        const mayCarry = buffer.mayCarry();
+        if (mayCarry === (buffer.withheldCuts === null)) continue;
+        if (mayCarry) this.offerWithheldBodies(buffer);
+        else this.withholdBodies(buffer);
+      }
+    });
+  }
+
+  private withholdBodies(buffer: RetainedUnsyncedBuffer): void {
+    const { epicId, handle } = buffer;
+    const withheld = new Set<RendererBodyCutRef>();
+    buffer.withheldCuts = withheld;
+    this.bodyCarryScans.get(handle)?.abort.abort();
+    for (const [artifactId, room] of [
+      ...(this.bodyProgress.get(epicId) ?? []),
+    ]) {
+      const cuts = room.driver
+        .cuts()
+        .filter((cut) => this.bodyCutOrigins.get(cut) === handle);
+      const held = room.heldBody?.source === handle ? room.heldBody : null;
+      if (held !== null) room.heldBody = null;
+      const carried = room.carrySources.delete(handle);
+      if (cuts.length === 0 && held === null && !carried) continue;
+      for (const cut of cuts) withheld.add(cut);
+      room.driver.withdraw(cuts);
+      held?.release();
+      this.updateBodyProgress(epicId, artifactId, room);
+      if (this.bodyProgress.get(epicId)?.get(artifactId) === room)
+        room.driver.notify("proof");
+    }
+  }
+
+  private offerWithheldBodies(buffer: RetainedUnsyncedBuffer): void {
+    const cuts = buffer.withheldCuts ?? [];
+    buffer.withheldCuts = null;
+    for (const cut of cuts) this.addBodyCut(buffer.handle, cut);
+    this.scanBodyCarrySource(buffer.handle);
+  }
+
+  private retainedBufferOf(
+    handle: OpenEpicStoreHandle,
+  ): RetainedUnsyncedBuffer | null {
+    return (
+      this.retained
+        .get(handle.epicId)
+        ?.find((buffer) => buffer.handle === handle) ?? null
+    );
+  }
+
+  private isWithheld(handle: OpenEpicStoreHandle): boolean {
+    return (this.retainedBufferOf(handle)?.withheldCuts ?? null) !== null;
+  }
+
+  private disposeBuffer(buffer: RetainedUnsyncedBuffer): void {
+    this.endWithheldCuts(buffer, null);
+    this.disposeHandle(buffer.handle);
+  }
+
   bodyCarrySources(epicId: string): readonly OpenEpicStoreHandle[] {
     return (this.retained.get(epicId) ?? [])
-      .filter((buffer) => buffer.keepsBodyCarrySource)
+      .filter((buffer) => buffer.keepsBodyCarrySource && buffer.mayCarry())
       .map((buffer) => buffer.handle);
   }
 
@@ -2749,7 +2863,12 @@ export class OpenEpicSessionRegistry {
     const { epicId, userId } = source;
     const buffer = this.retained
       .get(epicId)
-      ?.find((item) => item.handle === source && item.keepsBodyCarrySource);
+      ?.find(
+        (item) =>
+          item.handle === source &&
+          item.keepsBodyCarrySource &&
+          item.mayCarry(),
+      );
     if (
       userId === null ||
       this.isBodyProgressFenced(epicId) ||
@@ -2833,7 +2952,12 @@ export class OpenEpicSessionRegistry {
         this.isBodyProgressFenced(epicId) ||
         !this.retained
           .get(epicId)
-          ?.some((item) => item.handle === source && item.keepsBodyCarrySource)
+          ?.some(
+            (item) =>
+              item.handle === source &&
+              item.keepsBodyCarrySource &&
+              item.mayCarry(),
+          )
       )
         return;
       const room = this.ensureBodyProgress(epicId, artifactId, userId);
@@ -2941,7 +3065,7 @@ export class OpenEpicSessionRegistry {
     if (live !== null)
       setRetainedUnsyncedEdits(live, this.bodyProgress.has(epicId));
     for (const buffer of bucket) {
-      this.disposeHandle(buffer.handle);
+      this.disposeBuffer(buffer);
     }
   }
 
@@ -3352,7 +3476,7 @@ export class OpenEpicSessionRegistry {
       );
     }
     for (const buffer of removed) {
-      this.disposeHandle(buffer.handle);
+      this.disposeBuffer(buffer);
     }
   }
 
@@ -3443,7 +3567,7 @@ export class OpenEpicSessionRegistry {
     // device for the same account's next open (`heldBodyJournal`).
     for (const bucket of this.retained.values()) {
       for (const buffer of bucket) {
-        this.disposeHandle(buffer.handle);
+        this.disposeBuffer(buffer);
       }
     }
     for (const epicId of this.bodyProgress.keys()) {

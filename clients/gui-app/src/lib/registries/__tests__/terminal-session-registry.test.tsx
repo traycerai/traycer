@@ -40,12 +40,17 @@ const hostEntryRef = vi.hoisted((): { value: HostDirectoryEntry | null } => ({
   value: null,
 }));
 const accessRef = vi.hoisted((): { value: number | null } => ({ value: null }));
+const movedOnRef = vi.hoisted(() => ({ value: false }));
 vi.mock("@/lib/host/runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/host/runtime")>();
   return {
     ...actual,
     getHostBindingSnapshot: () => ({
-      directory: { accessOf: () => accessRef.value },
+      directory: {
+        accessOf: () => accessRef.value,
+        findById: () => hostEntryRef.value,
+        hasMovedOn: () => movedOnRef.value,
+      },
     }),
   };
 });
@@ -393,6 +398,7 @@ describe("useTerminalSessionHandle across a change of its computer", () => {
     hostEntryRef.value = null;
     globalClientRef.value = null;
     openTransportRef.fn = null;
+    movedOnRef.value = false;
     accessRef.value = null;
   });
 
@@ -459,7 +465,10 @@ describe("useTerminalSessionHandle across a change of its computer", () => {
       };
     };
     globalClientRef.value = buildGlobalClient();
-    hostEntryRef.value = LISTED;
+    hostEntryRef.value =
+      accessRef.value === null
+        ? LISTED
+        : { ...LISTED, access: accessRef.value };
     const { result, rerender } = renderHook(
       () =>
         useTerminalSessionHandle({
@@ -491,7 +500,7 @@ describe("useTerminalSessionHandle across a change of its computer", () => {
     });
     expect(writes(wires[0])).toHaveLength(1);
     const list = (row: RemoteHostDirectoryEntry, access: number | null) => {
-      hostEntryRef.value = row;
+      hostEntryRef.value = access === null ? row : { ...row, access };
       accessRef.value = access;
       rerender();
     };
@@ -513,6 +522,39 @@ describe("useTerminalSessionHandle across a change of its computer", () => {
     wires[1].emit(snapshot("same screen"));
     expect(shown).toEqual(["first screen", "same screen"]);
     expect(wires).toHaveLength(2);
+  });
+
+  it("waits with its input when the old connection closes before the new registration is listed", async () => {
+    accessRef.value = 1;
+    const { wires, result, handle, shown, list } = await openWithWaitingInput();
+    // The app knows of a later registration. The row on screen is still the old.
+    movedOnRef.value = true;
+    wires[0].status("closed", { kind: "caller" });
+    expect(handle.store.getState()).toMatchObject({
+      status: "running",
+      connectionStatus: "reconnecting",
+    });
+    expect(wires).toHaveLength(1);
+
+    list({ ...LISTED, registrationRevision: "12" }, 1);
+    await waitFor(() => expect(wires).toHaveLength(2));
+    expect(result.current).toBe(handle);
+    wires[1].status("open", null);
+    expect(writes(wires[1])).toEqual(writes(wires[0]));
+    wires[1].emit(snapshot("same screen"));
+    expect(shown).toEqual(["first screen", "same screen"]);
+  });
+
+  it.each([
+    { name: "nothing newer is known", movedOn: false, access: 1 },
+    { name: "the access ended", movedOn: true, access: 2 },
+  ])("reads as lost when the connection closes and $name", async (given) => {
+    accessRef.value = 1;
+    const { wires, handle } = await openWithWaitingInput();
+    movedOnRef.value = given.movedOn;
+    accessRef.value = given.access;
+    wires[0].status("closed", { kind: "caller" });
+    expect(handle.store.getState().status).toBe("lost");
   });
 
   it("ends the tab when the computer registered again without the terminal", async () => {

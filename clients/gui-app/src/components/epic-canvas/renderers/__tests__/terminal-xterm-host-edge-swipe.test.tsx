@@ -206,6 +206,7 @@ async function renderScreen(): Promise<{
         <TerminalXtermHost
           sessionId="test-session"
           hostId="host-1"
+          scope="scope-1"
           tileKind="terminal"
           instanceId="test-instance"
           effectiveCols={80}

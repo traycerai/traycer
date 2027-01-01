@@ -1,4 +1,5 @@
 import { Suspense } from "react";
+import { useTerminalScreenScope } from "@/lib/registries/terminal-session-registry";
 import { TerminalXtermHost } from "@/hooks/agent/use-terminal-tile-bootstrap";
 import { PaneVisibilityContext } from "@/components/epic-tabs/pane-visibility-context";
 import { TabBodySelectedContext } from "@/components/epic-canvas/canvas/tab-body-selected-context";
@@ -30,7 +31,7 @@ const ignoreWriter = (): void => {};
  */
 export function TerminalGridMeasureProbe(props: {
   readonly sessionId: string;
-  readonly hostId: string | null;
+  readonly hostId: string;
   readonly instanceId: string;
   readonly tileKind: TerminalTileFindKind;
   readonly chrome: "padded" | "flush";
@@ -48,6 +49,7 @@ export function TerminalGridMeasureProbe(props: {
   // canvases only for the span of the measurement - the live host takes the
   // same engine moments later, and an engine nobody presents drops them again
   // after the grace.
+  const scope = useTerminalScreenScope(props.hostId);
   return (
     <Suspense fallback={null}>
       <PaneVisibilityContext value>
@@ -55,6 +57,7 @@ export function TerminalGridMeasureProbe(props: {
           <TerminalXtermHost
             sessionId={props.sessionId}
             hostId={props.hostId}
+            scope={scope}
             tileKind={props.tileKind}
             chrome={props.chrome}
             instanceId={props.instanceId}

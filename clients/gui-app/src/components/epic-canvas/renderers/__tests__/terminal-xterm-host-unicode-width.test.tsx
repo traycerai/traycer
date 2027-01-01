@@ -58,6 +58,7 @@ function renderHost(): void {
     <TerminalXtermHost
       sessionId="unicode-width-session"
       hostId="host-1"
+      scope="scope-1"
       tileKind="terminal"
       instanceId={INSTANCE_ID}
       effectiveCols={40}

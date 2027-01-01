@@ -278,4 +278,62 @@ describe("the shown computer's owner becomes known while a move is running", () 
     expect(scenario.shown()).toEqual([`${SEED} unsent`]);
     expect(textOf(again.doc, scenario.artifactId)).toEqual([`${SEED} unsent`]);
   });
+
+  it("keeps words with the person once the access they were typed under ends, also after the move", async () => {
+    const { scenario, list } = await openOnComputer(
+      "ended-after-move",
+      POOL_HOST_ID,
+    );
+    list({ owner: { kind: "team", id: "team-a", name: "A" }, access: 1 });
+    scenario.first.answers = false;
+    scenario.type("unsent");
+
+    const pool = await scenario.moveToNext({
+      seed: bodyDoc(scenario.artifactId, [SEED], 7401),
+      seedPosition: 11,
+    });
+    expect(pool.received()).toEqual([]);
+    list({ access: 2 });
+    await scenario.settle();
+
+    expect(pool.received()).toEqual([]);
+    expect(scenario.shown()).toEqual([SEED]);
+    expect(
+      __getOpenEpicRegistryForTests().retainedCountForTests(scenario.epicId),
+    ).toBe(1);
+  });
+
+  it.each([
+    {
+      name: "the computer goes to another owner",
+      next: { owner: { kind: "team" as const, id: "team-b", name: "B" } },
+    },
+    { name: "the same row returns after access ended", next: { access: 2 } },
+  ])(
+    "opens the document anew when $name, and gives it none of the unsent words",
+    async ({ name, next }) => {
+      const { scenario, list } = await openOnComputer(
+        name.replaceAll(" ", "-"),
+        COMPUTER_HOST_ID,
+      );
+      list({ owner: { kind: "team", id: "team-a", name: "A" }, access: 1 });
+      scenario.first.answers = false;
+      scenario.type("unsent");
+      expect(scenario.shown()).toEqual([`${SEED} unsent`]);
+
+      const again = await scenario.moveToNext({
+        seed: bodyDoc(scenario.artifactId, [SEED], 7301),
+        seedPosition: 11,
+        movedBy: () => list(next),
+      });
+      await scenario.settle();
+
+      expect(again.received()).toEqual([]);
+      expect(textOf(again.doc, scenario.artifactId)).toEqual([SEED]);
+      expect(scenario.shown()).toEqual([SEED]);
+      expect(
+        __getOpenEpicRegistryForTests().retainedCountForTests(scenario.epicId),
+      ).toBe(1);
+    },
+  );
 });

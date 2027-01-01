@@ -92,6 +92,8 @@ export interface ArtifactBodyConvergence<Cut, Proof, Origin> {
   cuts(): readonly Cut[];
   notify(producer: BodyProgressProducer): void;
   retire(cuts: readonly Cut[]): void;
+  /** Takes the cuts out unsettled: their owner keeps them, this body does not. */
+  withdraw(cuts: readonly Cut[]): void;
   progressForTests(): BodyProgressStatus | null;
 }
 
@@ -375,6 +377,14 @@ export function createArtifactBodyConvergence<
     notify("coverage");
   }
 
+  function withdraw(cuts: readonly Cut[]): void {
+    if (cuts.filter((cut) => owed.delete(cut)).length === 0) return;
+    // An attempt under way has staged them already.
+    if (current !== null) endAttempt(current);
+    updateScope();
+    notify("capture");
+  }
+
   function notify(producer: BodyProgressProducer): void {
     if (current === null) return;
     current.wakes.add(producer);
@@ -402,6 +412,7 @@ export function createArtifactBodyConvergence<
     cuts: (): readonly Cut[] => Array.from(owed),
     notify,
     retire,
+    withdraw,
     progressForTests: () =>
       current === null
         ? null

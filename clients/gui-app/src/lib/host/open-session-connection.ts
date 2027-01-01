@@ -1,10 +1,10 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import { sameHostStaticKey } from "@traycer-clients/shared/host-client/host-key-pin";
-import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
+import {
+  isRemoteHostDirectoryEntry,
+  type RemoteHostDirectoryEntry,
+} from "@traycer-clients/shared/host-client/remote-fetcher";
 import { getHostBindingSnapshot } from "@/lib/host/runtime";
-
-const SEPARATOR = "\u0000";
 
 /**
  * The access what a person opens on `hostId` belongs to now. It changes once
@@ -12,29 +12,6 @@ const SEPARATOR = "\u0000";
  */
 export function hostAccessOf(hostId: string): number | null {
   return getHostBindingSnapshot()?.directory.accessOf?.(hostId) ?? null;
-}
-
-/**
- * Whose open work a session on a computer is: the person, the computer, its
- * owner and the access they have to it. Never the connection, whose keys,
- * address and registration can change under work that stays.
- */
-export function openSessionScope(
-  entry: HostDirectoryEntry | null,
-  userId: string | null,
-  access: number | null,
-): string | null {
-  if (entry === null || userId === null) return null;
-  if (!isRemoteHostDirectoryEntry(entry))
-    return localStreamOwnerIdentity(entry.hostId, userId);
-  return [
-    "remote",
-    entry.hostId,
-    userId,
-    entry.owner?.kind ?? "",
-    entry.owner?.id ?? "",
-    access ?? "",
-  ].join(SEPARATOR);
 }
 
 const openedRows = new WeakMap<object, HostDirectoryEntry>();
@@ -65,12 +42,41 @@ export function followComputer(
     !isRemoteHostDirectoryEntry(row)
   )
     return;
-  const samePeer =
-    opened.registrationRevision === row.registrationRevision &&
-    opened.websocketUrl === row.websocketUrl &&
-    sameHostStaticKey(row.hostId, opened.publicKey, row.publicKey);
+  const samePeer = sameRegisteredPeer(opened, row);
   if (samePeer && opened.pqPublicKey === row.pqPublicKey) return;
   if (samePeer && opened.pqPublicKey === null && isAttached()) return;
   openedRows.set(session, row);
   reopen();
+}
+
+function sameRegisteredPeer(
+  a: RemoteHostDirectoryEntry,
+  b: RemoteHostDirectoryEntry,
+): boolean {
+  return (
+    a.registrationRevision === b.registrationRevision &&
+    a.websocketUrl === b.websocketUrl &&
+    sameHostStaticKey(a.hostId, a.publicKey, b.publicKey)
+  );
+}
+
+/**
+ * Whether the connection opened on `row` closed because its computer was
+ * replaced under the same access. The transport can learn that before the
+ * listing does, so a close alone never says the work on it is gone.
+ */
+export function wasReplaced(row: HostDirectoryEntry | null): boolean {
+  const directory = getHostBindingSnapshot()?.directory;
+  if (!directory || row === null || !isRemoteHostDirectoryEntry(row))
+    return false;
+  if (hostAccessOf(row.hostId) !== (row.access ?? null)) return false;
+  const live = directory.findById(row.hostId);
+  return (
+    (live !== null &&
+      isRemoteHostDirectoryEntry(live) &&
+      !(
+        sameRegisteredPeer(row, live) && row.pqPublicKey === live.pqPublicKey
+      )) ||
+    directory.hasMovedOn(row)
+  );
 }

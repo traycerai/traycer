@@ -19,6 +19,7 @@ import type { RemoteHostDirectoryEntry } from "@traycer-clients/shared/host-clie
 import {
   installHostConnectionRegistrySource,
   resetHostConnectionRegistryForTest,
+  subscribeHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { MockHostMessenger } from "@traycer-clients/shared/host-client/mock/mock-host-messenger";
 import {
@@ -300,6 +301,31 @@ describe("the registry's row-changed signal (P4.2 handoff)", () => {
       },
       sandbox: null,
     });
+  });
+
+  it("wakes a computer's readers when only this person's access to it changed", () => {
+    const directory = new LateArrivingDirectory();
+    directoryRef.value = directory;
+    installHostConnectionRegistrySource({
+      directory: {
+        findById: (hostId) => directory.findById(hostId),
+        onDirectoryChanged: (listener) => directory.onChange(listener),
+      },
+      leases: null,
+    });
+    directory.entries = [{ ...rotatingHost("same-key"), access: 1 }];
+    const row = renderHook(() => useHostDirectoryEntry(ROTATING_HOST_ID));
+    const wakes = vi.fn();
+    const stop = subscribeHostRowChanged(ROTATING_HOST_ID, wakes);
+
+    directory.entries = [{ ...rotatingHost("same-key"), access: 2 }];
+    act(() => directory.emitUnchanged());
+
+    expect(wakes).toHaveBeenCalledTimes(1);
+    expect(row.result.current?.access).toBe(2);
+    act(() => directory.emitUnchanged());
+    expect(wakes).toHaveBeenCalledTimes(1);
+    stop();
   });
 
   it("keeps identity ready while a local row boots and enables execution when its endpoint lands", () => {

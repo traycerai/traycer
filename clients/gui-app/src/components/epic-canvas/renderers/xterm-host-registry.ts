@@ -69,6 +69,8 @@ export interface XtermHostEntry {
   readonly sessionId: string;
   /** Bound owner host. `null` is the explicit hostless/non-terminal path. */
   readonly hostId: string | null;
+  /** Whose terminal this engine shows; `null` until a screen that knows mounts. */
+  scope: string | null;
   readonly containerEl: HTMLDivElement;
   readonly term: Terminal;
   readonly fitAddon: FitAddon;
@@ -346,9 +348,13 @@ function installFollowerOnce(): void {
  * Return the live engine for `instanceId`, building it via `create` on first
  * acquire. A reparented or reopened host hits the cache and re-attaches the
  * existing `Terminal` instead of constructing a fresh one.
+ *
+ * An engine that showed a terminal under another owner or access is retired
+ * with its scrollback, never attached again: `scope` says whose screen this is.
  */
 export function acquireXtermHost(
   instanceId: string,
+  scope: string | null,
   create: () => XtermHostEntry,
 ): XtermHostEntry {
   installFollowerOnce();
@@ -357,7 +363,14 @@ export function acquireXtermHost(
   cancelPendingDisposal(instanceId);
   mountCounts.set(instanceId, (mountCounts.get(instanceId) ?? 0) + 1);
   const existing = entries.get(instanceId);
-  if (existing !== undefined) return existing;
+  if (existing !== undefined) {
+    if (existing.scope === null || existing.scope === scope) {
+      existing.scope = scope;
+      return existing;
+    }
+    entries.delete(instanceId);
+    existing.disposeEngine();
+  }
   const entry = create();
   entries.set(instanceId, entry);
   return entry;

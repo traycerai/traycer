@@ -2901,7 +2901,10 @@ describe("a tile holding an open expectation follows the line of the peer servin
   /** A chat showing one message, with another typed and not answered yet. */
   async function openChatWithWaitingSend() {
     const opened = serveFromAMachine();
-    hostEntryRef.value = LISTED;
+    hostEntryRef.value =
+      accessRef.value === null
+        ? LISTED
+        : { ...LISTED, access: accessRef.value };
     const { result, rerender } = renderHook(useShownChat, { wrapper });
     await waitFor(() => expect(opened).toHaveLength(1));
     firstFrame(opened[0]);
@@ -2914,7 +2917,7 @@ describe("a tile holding an open expectation follows the line of the peer servin
     onTestFinished(() => withdrawUnsentMessage(messageId));
     expect(opened[0].session.framesOfKind("send")).toHaveLength(1);
     const list = (row: RemoteHostDirectoryEntry, access: number | null) => {
-      hostEntryRef.value = row;
+      hostEntryRef.value = access === null ? row : { ...row, access };
       accessRef.value = access;
       rerender();
     };

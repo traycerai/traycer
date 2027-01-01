@@ -80,6 +80,7 @@ function makeCanvasHostEntry(): XtermHostEntry {
   return {
     sessionId: "session-canvas",
     hostId: "host-1",
+    scope: "scope-1",
     containerEl,
     term,
     fitAddon: new FitAddon(),
@@ -190,9 +191,9 @@ describe("createXtermRendererController", () => {
   it("overlapping presented mounts keep the canvas live after one presented release", () => {
     vi.useFakeTimers();
     const instanceId = "overlap-instance";
-    const entry = acquireXtermHost(instanceId, makeCanvasHostEntry);
+    const entry = acquireXtermHost(instanceId, "scope-1", makeCanvasHostEntry);
     entry.rendererController.present();
-    const reused = acquireXtermHost(instanceId, () => {
+    const reused = acquireXtermHost(instanceId, "scope-1", () => {
       throw new Error("second mount must reuse the engine");
     });
     expect(reused).toBe(entry);

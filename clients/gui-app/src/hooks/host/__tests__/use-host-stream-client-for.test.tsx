@@ -582,7 +582,7 @@ describe("useHostStreamClientFor", () => {
     expect(closeSpy.mock.contexts[1]).toBe(second);
   });
 
-  it("reopens a sole holder's stream when its remote's owner becomes a team, and leaves a stream another holder shares to the host", () => {
+  it("reopens a sole holder's stream when its remote's owner becomes a team, and never hands on the stream another holder keeps", () => {
     const transportSessions: ControllableSession[] = [];
     const opened: Array<
       CreateRemoteTransportOptions<HostRpcRegistry, HostStreamRpcRegistry>
@@ -638,18 +638,18 @@ describe("useHostStreamClientFor", () => {
     expect(transportSessions[0].closeCalls).toBe(1);
     expect(opened[1]?.hostTokens).toBe(runnerHost.hostTokens);
 
-    // The client cache keys no owner, so a shared stream is ended by the host's close.
     const sibling = renderHook(
       ({ target }) => useHostStreamClientFor(target, null),
       { initialProps: { target: teamEntry } },
     );
     expect(sibling.result.current).toBe(reopened);
     soleSurface.rerender({ target: personalEntry });
-    expect(soleSurface.result.current).toBe(reopened);
-    expect(transportSessions).toHaveLength(2);
+    expect(soleSurface.result.current).not.toBe(reopened);
+    expect(transportSessions).toHaveLength(3);
     expect(transportSessions[1].closeCalls).toBe(0);
 
     soleSurface.unmount();
+    expect(transportSessions[2].closeCalls).toBe(1);
     expect(transportSessions[1].closeCalls).toBe(0);
     sibling.unmount();
     expect(transportSessions[1].closeCalls).toBe(1);
@@ -951,6 +951,64 @@ describe("a live stream on a transient host client", () => {
 
     surface.unmount();
     expect(ledger()).toEqual([RELEASED, RELEASED]);
+  });
+
+  it.each([
+    {
+      name: "another owner's",
+      next: { owner: { ...teamOwner, id: "team-b" } },
+    },
+    { name: "an ended access's", next: { access: 2 } },
+  ])("never hands on $name client that a sibling still holds", ({ next }) => {
+    const one = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    const two = { ...one, ...next };
+    admission.current = admittedRegistration(one);
+    const sibling = renderSubscriber(one, false);
+    const surface = renderSubscriber(one, false);
+    surface.result.current?.pin();
+    expect(transports).toHaveLength(1);
+
+    admission.current = admittedRegistration(two);
+    surface.rerender({ target: two });
+    expect(surface.result.current?.client).not.toBe(
+      sibling.result.current?.client,
+    );
+    expect(transports).toHaveLength(2);
+  });
+
+  it("shows no client of the earlier access, not even in the first render of the new one", () => {
+    const one = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    admission.current = admittedRegistration(one);
+    const rendered: Array<readonly [number | undefined, unknown]> = [];
+    const surface = renderHook(
+      ({ target }: { readonly target: RemoteHostDirectoryEntry }) => {
+        const binding = useHostStreamClientBindingFor(target, null);
+        rendered.push([target.access, binding?.client ?? null]);
+      },
+      { initialProps: { target: one } },
+    );
+    const before = rendered.at(-1)?.[1];
+    expect(before).not.toBeNull();
+
+    const two = { ...one, access: 2 };
+    admission.current = admittedRegistration(two);
+    surface.rerender({ target: two });
+
+    const under = rendered.filter(([access]) => access === 2);
+    expect(under[0][1]).toBeNull();
+    expect(under.map(([, client]) => client)).not.toContain(before);
+    expect(under.at(-1)?.[1]).not.toBeNull();
+  });
+
+  it("asks for the live admission on a cache hit too, and leaves who is attached alone", () => {
+    const one = { ...TEAM_HOST, registrationRevision: "7", access: 1 };
+    admission.current = admittedRegistration(one);
+    const attached = renderSubscriber(one, false);
+    admission.current = null;
+    expect(renderSubscriber(one, false).result.current).toBeNull();
+    attached.rerender({ target: { ...one, version: "2.1.0" } });
+    expect(attached.result.current).not.toBeNull();
+    expect(ledger()).toEqual([LIVE]);
   });
 
   it("rejects a stale render with a different live revision", () => {

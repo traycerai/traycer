@@ -17,6 +17,7 @@ import { TerminalXtermHost } from "@/components/epic-canvas/renderers/terminal-t
 import {
   __disposeAllXtermHostsForTests,
   __getXtermHostEntryForTests,
+  acquireXtermHost,
   XTERM_CANVAS_DISPOSE_DELAY_MS,
   type XtermHostEntry,
 } from "@/components/epic-canvas/renderers/xterm-host-registry";
@@ -273,6 +274,7 @@ function HostUnderVisibility(props: {
         <TerminalXtermHost
           sessionId={`${props.instanceId}-session`}
           hostId="host-1"
+          scope="scope-1"
           tileKind="terminal"
           instanceId={props.instanceId}
           // Echo the initial canvas fit. A mismatch would trigger unrelated
@@ -347,6 +349,97 @@ describe("<TerminalXtermHost /> presentation-gated canvases", () => {
     runnerHostMocks.copyDroppedFilePaths.mockImplementation((paths) =>
       Promise.resolve(paths),
     );
+  });
+
+  describe("a mounted tab whose computer changes", () => {
+    const instanceId = "terminal-a";
+
+    function mountScreen(scope: string | null) {
+      const registry = __getTerminalSessionRegistryForTests();
+      const open = () =>
+        registry.acquire(
+          instanceId,
+          () => createLiveSessionHandle(`${instanceId}-session`),
+          "host-1",
+          "presentation",
+        );
+      const screenOf = (
+        handle: TerminalSessionStoreHandle,
+        shown: string | null,
+      ) => (
+        <TerminalXtermHost
+          sessionId={handle.sessionId}
+          hostId="host-1"
+          scope={shown}
+          tileKind="terminal"
+          instanceId={instanceId}
+          effectiveCols={100}
+          effectiveRows={24}
+          onUserInput={handle.store.getState().writeInput}
+          onContainerResize={vi.fn()}
+          onWriterReady={handle.store.getState().setWriter}
+          shouldFocusOnActivePane={false}
+          registerImperativeFocus
+          findTargetId={null}
+          keepAlive
+          chrome="padded"
+          onTerminalReady={null}
+        />
+      );
+      const old = open();
+      const typedBefore = vi.spyOn(old.store.getState(), "writeInput");
+      const view = render(screenOf(old, scope));
+      return {
+        engine: requireEntry(instanceId),
+        typedBefore,
+        replaceHandle: (nextScope: string | null) => {
+          registry.forceRelease(instanceId);
+          const fresh = open();
+          const setWriter = vi.spyOn(fresh.store.getState(), "setWriter");
+          const typed = vi.spyOn(fresh.store.getState(), "writeInput");
+          view.rerender(screenOf(fresh, nextScope));
+          return { setWriter, typed };
+        },
+        move: () => view.rerender(screenOf(old, scope)),
+      };
+    }
+
+    it("shows another owner's terminal on a screen of its own, with its own writer", () => {
+      vi.useFakeTimers();
+      const { engine, replaceHandle, typedBefore } = mountScreen("scope-1");
+      const dispose = vi.spyOn(engine.term, "dispose");
+
+      const { setWriter, typed } = replaceHandle("scope-2");
+
+      const shown = requireEntry(instanceId);
+      expect(shown).not.toBe(engine);
+      expect(shown.scope).toBe("scope-2");
+      expect(setWriter).toHaveBeenCalledExactlyOnceWith(shown.writerProxy);
+      expect(engine.containerEl.isConnected).toBe(false);
+      shown.live.onUserInput("x");
+      expect(typed).toHaveBeenCalledExactlyOnceWith("x");
+      expect(typedBefore).not.toHaveBeenCalled();
+      vi.runAllTimers();
+      expect(dispose).toHaveBeenCalled();
+    });
+
+    it("never hands the old screen to a measurement for another owner", () => {
+      const { engine } = mountScreen("scope-1");
+      cleanup();
+      expect(requireEntry(instanceId)).toBe(engine);
+
+      expect(() =>
+        acquireXtermHost(instanceId, "scope-2", () => {
+          throw new Error("a new one is built");
+        }),
+      ).toThrow("a new one is built");
+    });
+
+    it("keeps the screen and its scrollback while whose terminal it is stays", () => {
+      const { engine, move } = mountScreen("scope-1");
+      move();
+      expect(requireEntry(instanceId)).toBe(engine);
+    });
   });
 
   it("a host born hidden never allocates a canvas addon", () => {

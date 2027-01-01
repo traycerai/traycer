@@ -1,7 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
-import { TerminalStreamClient } from "@traycer-clients/shared/host-transport/terminal-stream-client";
+import {
+  TerminalStreamClient,
+  type TerminalStreamCallbacks,
+} from "@traycer-clients/shared/host-transport/terminal-stream-client";
 import { useHostClient } from "@/lib/host";
+import { useHostBinding } from "@/lib/host/runtime";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
@@ -10,6 +14,7 @@ import {
   followComputer,
   hostAccessOf,
   noteOpenedRow,
+  wasReplaced,
 } from "@/lib/host/open-session-connection";
 import { useRequestContextUserId } from "@/hooks/host/use-request-context-user-id";
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
@@ -91,6 +96,28 @@ export interface UseTerminalSessionHandleArgs {
    * change while the lease is held is restated on the live stream.
    */
   readonly viewer: TerminalSubscribeViewer;
+}
+
+/**
+ * Whose terminal a screen for `hostId` would show now. A screen showing
+ * another owner's or an ended access's terminal is never shown again for it.
+ */
+export function useTerminalScreenScope(hostId: string): string | null {
+  const binding = useHostBinding();
+  const { scope } = useOpenSessionPeer(
+    useHostDirectoryEntry(hostId),
+    useRequestContextUserId(binding?.hostClient ?? null),
+  );
+  return streamClientFactoryOverride !== null
+    ? "test-stream-client-factory"
+    : scope;
+}
+
+/** Whose terminal `handle` is, as it was opened. */
+export function terminalScopeOf(
+  handle: TerminalSessionStoreHandle,
+): string | null {
+  return handleScopes.get(handle) ?? null;
 }
 
 export function useTerminalSessionHandle(
@@ -206,6 +233,33 @@ export function useTerminalSessionHandle(
       // under. Another access gets a store of its own.
       if (hostAccessOf(args.hostId) !== access)
         throw new Error(`Access to host ${args.hostId} changed`);
+      const openedOn = hostEntryRef.current;
+      // A session retired because its computer registered again closes like one
+      // we closed ourselves. This terminal still runs there, so it waits for
+      // the new listing, with its input, instead of reading as lost.
+      const callbacks: TerminalStreamCallbacks = {
+        ...streamArgs.callbacks,
+        onConnectionStatus: (status, reason, retryCause, continuity) => {
+          const waits =
+            status === "closed" &&
+            reason?.kind === "caller" &&
+            wasReplaced(openedOn);
+          if (waits)
+            streamArgs.callbacks.onConnectionStatus(
+              "reconnecting",
+              null,
+              null,
+              null,
+            );
+          else
+            streamArgs.callbacks.onConnectionStatus(
+              status,
+              reason,
+              retryCause,
+              continuity,
+            );
+        },
+      };
       // The owner closes even a half-built transport if subscribing
       // throws synchronously, preventing socket and wake listener leaks.
       const result = openOwnedDurableStreamClient(
@@ -218,7 +272,7 @@ export function useTerminalSessionHandle(
             cols: streamArgs.cols,
             rows: streamArgs.rows,
             viewer: streamArgs.viewer,
-            callbacks: streamArgs.callbacks,
+            callbacks,
           }),
       );
       return {

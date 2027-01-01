@@ -194,6 +194,7 @@ function renderHost(): void {
     <TerminalXtermHost
       sessionId="test-session"
       hostId="host-1"
+      scope="scope-1"
       tileKind="terminal"
       instanceId="test-instance"
       effectiveCols={80}
@@ -261,6 +262,7 @@ function renderHostWithBrowserRouting(): void {
         <LinkTargetProvider epicId="epic-terminal" viewTabId={VIEW_TAB_ID}>
           <TerminalXtermHost
             hostId={SOURCE_TILE.hostId}
+            scope="scope-1"
             sessionId="test-session"
             tileKind="terminal"
             instanceId="test-instance"

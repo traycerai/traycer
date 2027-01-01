@@ -59,7 +59,10 @@ import {
   peekKeptAliveXtermHostGrid,
 } from "@/components/epic-canvas/renderers/xterm-host-registry";
 import { HostTeamPeopleProvider } from "@/hooks/identity/use-host-team-people";
-import { useTerminalSessionHandle } from "@/lib/registries/terminal-session-registry";
+import {
+  terminalScopeOf,
+  useTerminalSessionHandle,
+} from "@/lib/registries/terminal-session-registry";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 
 const INDEPENDENT_SCOPE: TerminalScope = { kind: "independent" };
@@ -584,6 +587,7 @@ export function LandingTerminalTileLive(props: {
           <TerminalXtermHost
             sessionId={handle.sessionId}
             hostId={tab.hostId}
+            scope={terminalScopeOf(handle)}
             tileKind="terminal"
             chrome="flush"
             instanceId={tab.instanceId}

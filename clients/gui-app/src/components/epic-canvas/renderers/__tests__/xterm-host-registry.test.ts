@@ -29,6 +29,7 @@ function makeEntry(sessionId: string, hostId: string | null): XtermHostEntry {
   return {
     sessionId,
     hostId,
+    scope: "scope-1",
     containerEl: document.createElement("div"),
     term,
     fitAddon: new FitAddon(),
@@ -91,13 +92,17 @@ afterEach(() => {
 
 describe("xterm host viewport continuity", () => {
   it("moves the same live xterm engine across a warm-session instance rekey", () => {
-    const entry = acquireXtermHost("old-instance", makeEntryForTests);
+    const entry = acquireXtermHost(
+      "old-instance",
+      "scope-1",
+      makeEntryForTests,
+    );
     // Release the React mount before a warm-session adoption. The engine keeps
     // xterm's normal-buffer viewport inside the Terminal object itself.
     releaseXtermHost("old-instance", true, false);
 
     expect(rekeyXtermHost("old-instance", "new-instance")).toBe(true);
-    const reacquired = acquireXtermHost("new-instance", () => {
+    const reacquired = acquireXtermHost("new-instance", "scope-1", () => {
       throw new Error("Warm rekey must not construct a replacement engine");
     });
 
@@ -105,23 +110,73 @@ describe("xterm host viewport continuity", () => {
     expect(reacquired.term).toBe(entry.term);
   });
 
+  it("never shows a kept screen again for another owner or access, also once it moved to another tab", () => {
+    const entry = acquireXtermHost(
+      "old-instance",
+      "scope-1",
+      makeEntryForTests,
+    );
+    releaseXtermHost("old-instance", true, false);
+    expect(rekeyXtermHost("old-instance", "new-instance")).toBe(true);
+
+    const shown = acquireXtermHost(
+      "new-instance",
+      "scope-2",
+      makeEntryForTests,
+    );
+
+    expect(shown).not.toBe(entry);
+    expect(entry.disposeEngine).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives a screen that was measured before its computer was known to the first that is", () => {
+    const entry = acquireXtermHost("measured", null, () => ({
+      ...makeEntryForTests(),
+      scope: null,
+    }));
+    releaseXtermHost("measured", true, false);
+    expect(acquireXtermHost("measured", "scope-1", makeEntryForTests)).toBe(
+      entry,
+    );
+    releaseXtermHost("measured", true, false);
+    expect(acquireXtermHost("measured", "scope-2", makeEntryForTests)).not.toBe(
+      entry,
+    );
+  });
+
   it("refuses to rekey an engine that is still mounted", () => {
-    const entry = acquireXtermHost("mounted-source", makeEntryForTests);
+    const entry = acquireXtermHost(
+      "mounted-source",
+      "scope-1",
+      makeEntryForTests,
+    );
 
     expect(rekeyXtermHost("mounted-source", "new-instance")).toBe(false);
-    expect(acquireXtermHost("mounted-source", makeEntryForTests)).toBe(entry);
+    expect(
+      acquireXtermHost("mounted-source", "scope-1", makeEntryForTests),
+    ).toBe(entry);
   });
 
   it("refuses an occupied destination without losing the warm source", () => {
-    const source = acquireXtermHost("warm-source", makeEntryForTests);
+    const source = acquireXtermHost(
+      "warm-source",
+      "scope-1",
+      makeEntryForTests,
+    );
     releaseXtermHost("warm-source", true, false);
-    const destination = acquireXtermHost("occupied-target", makeEntryForTests);
+    const destination = acquireXtermHost(
+      "occupied-target",
+      "scope-1",
+      makeEntryForTests,
+    );
 
     expect(rekeyXtermHost("warm-source", "occupied-target")).toBe(false);
-    expect(acquireXtermHost("warm-source", makeEntryForTests)).toBe(source);
-    expect(acquireXtermHost("occupied-target", makeEntryForTests)).toBe(
-      destination,
+    expect(acquireXtermHost("warm-source", "scope-1", makeEntryForTests)).toBe(
+      source,
     );
+    expect(
+      acquireXtermHost("occupied-target", "scope-1", makeEntryForTests),
+    ).toBe(destination);
   });
 });
 
@@ -134,7 +189,7 @@ describe("xterm host fleet identity", () => {
     const registry = __getTerminalSessionRegistryForTests();
     const ownedA = createOwnedHandle(SHARED_ID);
     registry.acquire("inst-a", () => ownedA.handle, HOST_A, "presentation");
-    const engineA = acquireXtermHost("inst-a", () =>
+    const engineA = acquireXtermHost("inst-a", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_A),
     );
     releaseXtermHost("inst-a", true, false);
@@ -158,7 +213,7 @@ describe("xterm host fleet identity", () => {
     const registry = __getTerminalSessionRegistryForTests();
     const ownedA = createOwnedHandle(SHARED_ID);
     registry.acquire("inst-a", () => ownedA.handle, HOST_A, "presentation");
-    const engineA = acquireXtermHost("inst-a", () =>
+    const engineA = acquireXtermHost("inst-a", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_A),
     );
     releaseXtermHost("inst-a", true, false);
@@ -166,7 +221,7 @@ describe("xterm host fleet identity", () => {
 
     const ownedB = createOwnedHandle(SHARED_ID);
     registry.acquire("inst-b", () => ownedB.handle, HOST_B, "presentation");
-    const engineB = acquireXtermHost("inst-b", () =>
+    const engineB = acquireXtermHost("inst-b", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_B),
     );
 
@@ -178,7 +233,7 @@ describe("xterm host fleet identity", () => {
   });
 
   it("never seeds a subscribe grid from another host's same-id engine", () => {
-    const engineA = acquireXtermHost("inst-a", () =>
+    const engineA = acquireXtermHost("inst-a", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_A),
     );
     releaseXtermHost("inst-a", true, false);
@@ -192,10 +247,10 @@ describe("xterm host fleet identity", () => {
   });
 
   it("does not treat a different host's same-id engine as a peer that suppresses repair", () => {
-    const engineA = acquireXtermHost("inst-a", () =>
+    const engineA = acquireXtermHost("inst-a", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_A),
     );
-    const engineB = acquireXtermHost("inst-b", () =>
+    const engineB = acquireXtermHost("inst-b", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_B),
     );
 
@@ -212,7 +267,7 @@ describe("xterm host fleet identity", () => {
       ),
     ).toBe(false);
 
-    const peerA = acquireXtermHost("inst-a-split", () =>
+    const peerA = acquireXtermHost("inst-a-split", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_A),
     );
     expect(
@@ -229,7 +284,7 @@ describe("xterm host fleet identity", () => {
     const registry = __getTerminalSessionRegistryForTests();
     const ownedA = createOwnedHandle(SHARED_ID);
     registry.acquire("inst-a", () => ownedA.handle, HOST_A, "presentation");
-    const engineA = acquireXtermHost("inst-a", () =>
+    const engineA = acquireXtermHost("inst-a", "scope-1", () =>
       makeEntry(SHARED_ID, HOST_A),
     );
     releaseXtermHost("inst-a", true, false);

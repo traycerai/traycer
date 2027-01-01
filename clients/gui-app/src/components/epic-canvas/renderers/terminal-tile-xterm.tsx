@@ -149,6 +149,11 @@ export interface TerminalXtermHostProps {
    * lifetime `hostId`. `null` is the explicit hostless/non-terminal path.
    */
   readonly hostId: string | null;
+  /**
+   * Whose terminal this screen shows (`terminalScopeOf` its handle), or what a
+   * measurement would show. `null` for a screen of no computer.
+   */
+  readonly scope: string | null;
   readonly tileKind: TerminalTileFindKind;
   /**
    * Per-tab instance id this host's persistent xterm engine is cached under in
@@ -234,7 +239,12 @@ export interface TerminalXtermHostProps {
   readonly onTerminalReady: ((term: Terminal | null) => void) | null;
 }
 
+/** Another owner or access is another screen, so it mounts anew. */
 export function TerminalXtermHost(props: TerminalXtermHostProps) {
+  return <TerminalXtermScreen key={props.scope} {...props} />;
+}
+
+function TerminalXtermScreen(props: TerminalXtermHostProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const searchAddonRef = useRef<SearchAddon | null>(null);
@@ -257,6 +267,7 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
   const sessionIdRef = useRef(props.sessionId);
   const hostIdRef = useRef(props.hostId);
   const instanceIdRef = useRef(props.instanceId);
+  const scopeRef = useRef(props.scope);
 
   // Theme + font tokens are read synchronously during render so the first call
   // to `new Terminal({ theme })` paints the correct palette - no flash of
@@ -403,8 +414,9 @@ export function TerminalXtermHost(props: TerminalXtermHostProps) {
     // Identity is `(hostId, sessionId)` so a same-id terminal on another host
     // cannot steal this engine or its retained stream.
     adoptWarmSessionInstance({ hostId, sessionId }, instanceId);
-    const entry = acquireXtermHost(instanceId, () =>
-      createXtermEntry(sessionId, hostId, initialOptionsRef.current),
+    const scope = scopeRef.current;
+    const entry = acquireXtermHost(instanceId, scope, () =>
+      createXtermEntry(sessionId, hostId, scope, initialOptionsRef.current),
     );
     // Point the engine's live callbacks at this host's current refs. On a
     // reattach this overwrites the previous host's wiring; the refs themselves
@@ -776,6 +788,7 @@ function prependResetEscape(chunk: string | Uint8Array): string | Uint8Array {
 function createXtermEntry(
   sessionId: string,
   hostId: string | null,
+  scope: string | null,
   initialOptions: XtermInitialOptions,
 ): XtermHostEntry {
   const live: XtermHostLiveCallbacks = {
@@ -1309,6 +1322,7 @@ function createXtermEntry(
   return {
     sessionId,
     hostId,
+    scope,
     containerEl,
     term,
     fitAddon,

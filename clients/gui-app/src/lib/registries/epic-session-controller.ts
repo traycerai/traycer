@@ -104,6 +104,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host/index";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import {
+  hostGrantKey,
   readHostDirectoryEntry,
   subscribeAnyHostRowChanged,
 } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -120,7 +121,7 @@ import {
   MINIMUM_HOST_VERSION,
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
-import { remoteAwareOwnerIdentityKey } from "@/lib/host/transport-key";
+import { hostConnectionIdentity } from "@/lib/host/transport-key";
 import { streamPresentsSignIn } from "@/lib/host/stream-presents-sign-in";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
@@ -385,15 +386,47 @@ function readOwnerIdentityVerdict(
       },
     };
   }
-  if (current.ownerIdentityKey === ownerIdentityKey) {
-    return completedHostOwner !== current.hostOwner
+  if (sameOwnerIdentity(current.ownerIdentityKey, ownerIdentityKey)) {
+    return completedHostOwner !== current.hostOwner ||
+      current.ownerIdentityKey !== ownerIdentityKey
       ? {
           kind: "completed",
-          session: { ...current, hostOwner: completedHostOwner },
+          session: {
+            ...current,
+            ownerIdentityKey,
+            hostOwner: completedHostOwner,
+          },
         }
       : OWNER_IDENTITY_STABLE;
   }
   return { kind: "rotated" };
+}
+
+// Not the separator inside either part.
+const GRANT_SEPARATOR = "\u0001";
+
+/** The connection, and the grant it is used under where the row names one. */
+function readOwnerIdentity(key: string): readonly [string, string | null] {
+  const [connection, grant = ""] = key.split(GRANT_SEPARATOR);
+  return [connection, grant === "" ? null : grant];
+}
+
+/** A grant that becomes known later completes the identity it belongs to. */
+function sameOwnerIdentity(before: string, now: string): boolean {
+  if (before === now) return true;
+  const [connection, grant] = readOwnerIdentity(before);
+  const [nextConnection, nextGrant] = readOwnerIdentity(now);
+  return (
+    connection === nextConnection && (grant === null || nextGrant === null)
+  );
+}
+
+/** Whether work under `before` may go on under `now`. */
+function keepsGrant(before: string | null, now: string | null): boolean {
+  if (before === null || now === null) return true;
+  const [, grant] = readOwnerIdentity(before);
+  const [, nextGrant] = readOwnerIdentity(now);
+  return grant === null || nextGrant === null || grant === nextGrant;
 }
 
 /**
@@ -732,10 +765,14 @@ function presentationEquals(
 function readOwnerIdentityKey(
   client: HostClient<HostRpcRegistry> | null,
 ): string | null {
-  return remoteAwareOwnerIdentityKey(
-    client?.getActiveHost() ?? null,
-    client?.getRequestContextUserId() ?? null,
-  );
+  const row = client?.getActiveHost() ?? null;
+  const userId = client?.getRequestContextUserId() ?? null;
+  // A withheld row names no connection to own one on.
+  if (row === null || row.withheld === true || userId === null) return null;
+  return [
+    hostConnectionIdentity(row, userId),
+    row.access === undefined ? "" : (hostGrantKey(row) ?? ""),
+  ].join(GRANT_SEPARATOR);
 }
 
 function readHostOwner(
@@ -2231,6 +2268,7 @@ function createEpicSessionController(): EpicSessionController {
           ? {
               hostStamp: session.hostId,
               ownerIdentityKey: session.ownerIdentityKey,
+              mayCarry: carriesWhileGranted(session),
             }
           : null,
         mounted,
@@ -2377,6 +2415,11 @@ function createEpicSessionController(): EpicSessionController {
   function requestReconcile(epicId: string): void {
     pendingReconcile.add(epicId);
     drainReconcile();
+  }
+
+  function followHostRows(): void {
+    registry.followAllCarryAccess();
+    requestReconcileAll();
   }
 
   function requestReconcileAll(): void {
@@ -3049,7 +3092,10 @@ function createEpicSessionController(): EpicSessionController {
     entry: ControllerEntry,
     current: MountedSessionState,
     cause: IdentityDiscardCause,
-    nextHostOwner: string | null,
+    next: {
+      readonly hostOwner: string | null;
+      readonly identityKey: string | null;
+    },
   ): void {
     appLogger.info("[epic-session] session discarded for an identity change", {
       epicId: entry.epicId,
@@ -3060,12 +3106,33 @@ function createEpicSessionController(): EpicSessionController {
       registry.releaseForSignOut(entry.epicId, "discard", null);
       return;
     }
-    const sameHostOwner = current.hostOwner === nextHostOwner;
+    const keepsBodies =
+      current.hostOwner === next.hostOwner &&
+      keepsGrant(current.ownerIdentityKey, next.identityKey);
     registry.releaseForRetryRebuild(entry.epicId, "keep", {
       hostStamp: current.hostId,
       ownerIdentityKey: current.ownerIdentityKey,
-      ...(sameHostOwner ? { keepsBodyCarrySource: true as const } : {}),
+      mayCarry: keepsBodies ? carriesWhileGranted(current) : () => false,
+      ...(keepsBodies ? { keepsBodyCarrySource: true as const } : {}),
     });
+  }
+
+  /**
+   * Words kept from this session are offered to a later one only while the
+   * access they were typed under stands. They stay with the person either way.
+   */
+  function carriesWhileGranted(source: MountedSessionState): () => boolean {
+    const { hostId, ownerIdentityKey } = source;
+    return () => {
+      const grant =
+        ownerIdentityKey === null
+          ? null
+          : readOwnerIdentity(ownerIdentityKey)[1];
+      return (
+        grant === null ||
+        hostGrantKey(resolveClient(hostId)?.getActiveHost() ?? null) === grant
+      );
+    };
   }
 
   /**
@@ -3207,12 +3274,14 @@ function createEpicSessionController(): EpicSessionController {
     } else if (!inputs.ownerFloorAdmitted) {
       cause = "below-version-floor";
     }
-    const nextHostOwner = hostOwnerForHost(
-      current.hostId,
-      inputs.hostOwner,
-      inputs.ownerIdentityKeyHostId,
-    );
-    discardForIdentityChange(entry, current, cause, nextHostOwner);
+    discardForIdentityChange(entry, current, cause, {
+      hostOwner: hostOwnerForHost(
+        current.hostId,
+        inputs.hostOwner,
+        inputs.ownerIdentityKeyHostId,
+      ),
+      identityKey: inputs.ownerIdentityKey,
+    });
     return null;
   }
 
@@ -4406,6 +4475,7 @@ function createEpicSessionController(): EpicSessionController {
         {
           hostStamp: getEpicSessionHandleHostId(outgoing.handle),
           ownerIdentityKey: outgoing.ownerIdentityKey,
+          mayCarry: carriesWhileGranted(outgoing),
           ...(carry?.keepsOutgoing ? { keepsBodyCarrySource: true } : {}),
           ...(carry === null ? {} : { heldBodies: carry.heldBodies }),
           ...(args.replacingHost === POOL_HOST_ID
@@ -4797,7 +4867,7 @@ function createEpicSessionController(): EpicSessionController {
   });
   // A same-host public-key rotation is a ROW change (R-1), observed the same
   // way a host move is.
-  subscribeAnyHostRowChanged(requestReconcileAll);
+  subscribeAnyHostRowChanged(followHostRows);
 
   return {
     syncOpenTabs,
@@ -4852,7 +4922,7 @@ function createEpicSessionController(): EpicSessionController {
       environment = next;
       // A registry reset clears listeners. Reinstall this Set subscription
       // idempotently so same-host key rotation remains observable.
-      subscribeAnyHostRowChanged(requestReconcileAll);
+      subscribeAnyHostRowChanged(followHostRows);
       requestReconcileAll();
     },
     uninstallEnvironment: (installed) => {

@@ -128,6 +128,8 @@ export interface HostStreamClientIdentity {
   readonly pqPublicKey: string | null;
   /** `null` for a non-remote target and for a computer without a number. */
   readonly registrationRevision: string | null;
+  /** Owner and access (`hostGrantKey`): a client never crosses to another. */
+  readonly grant: string | null;
   /** Captured by the remote branch's attach-grant provider. */
   readonly authnBaseUrl: string;
   /** Terminal and revalidating clients cannot share with each other. */
@@ -173,6 +175,7 @@ export function hostStreamClientCacheKey(
         )
       : identity.publicKey,
     identity.registrationRevision ?? "",
+    identity.grant ?? "",
     identity.authnBaseUrl,
     identity.authRecovery,
   ].join(KEY_SEPARATOR);

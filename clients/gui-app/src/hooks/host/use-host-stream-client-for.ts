@@ -4,6 +4,7 @@ import {
   hostDirectoryEntryNeedsUpdate,
 } from "@traycer-clients/shared/host-client/minimum-host-version";
 import type { HostOwnerPrincipal } from "@traycer/protocol/host/host-status";
+import { hostGrantKey } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -959,17 +960,39 @@ export function useHostStreamClientBindingFor(
   return useHostStreamClientBindingWithDemand(observedTarget, auth, undefined);
 }
 
+interface LeasedBinding extends HostStreamClientBinding {
+  readonly grant: string | null;
+}
+
 function isWithheld(row: HostDirectoryEntry | null): boolean {
   return row?.withheld === true;
 }
 
-/** A row's owner as plain values, which an effect can compare. */
-function ownerPartsOf(row: HostDirectoryEntry | null): {
+/** A row's owner and access as plain values, which an effect can compare. */
+function grantPartsOf(row: HostDirectoryEntry | null): {
   readonly ownerKind: HostOwnerPrincipal["kind"] | null;
   readonly ownerId: string | null;
+  readonly access: number | undefined;
 } {
   const owner = row?.owner ?? null;
-  return { ownerKind: owner?.kind ?? null, ownerId: owner?.id ?? null };
+  return {
+    ownerKind: owner?.kind ?? null,
+    ownerId: owner?.id ?? null,
+    access: row?.access,
+  };
+}
+
+/** Whether the directory admits this very row now. Where none is kept, yes. */
+function isAdmittedNow(row: HostDirectoryEntry): boolean {
+  return getHostBindingSnapshot()?.directory.registrationOf(row) !== null;
+}
+
+/** A client belongs to the grant it was leased under, from the first render. */
+function bindingUnder(
+  held: LeasedBinding | null,
+  grant: string | null,
+): HostStreamClientBinding | null {
+  return held !== null && held.grant === grant ? held : null;
 }
 
 /** The principal a dialed row names. Its display name plays no part in it. */
@@ -979,6 +1002,35 @@ function dialOwner(
 ): HostOwnerPrincipal | null {
   if (kind === null || id === null) return null;
   return kind === "user" ? { kind, id } : { kind, id, name: "" };
+}
+
+/** The remote row a lease dials, from the plain values its effect compares. */
+function fabricatedRemoteRow(parts: {
+  readonly hostId: string;
+  readonly websocketUrl: string;
+  readonly publicKey: string;
+  readonly pqPublicKey: string | null;
+  readonly revision: string | null;
+  readonly owner: HostOwnerPrincipal | null;
+  readonly access: number | undefined;
+}): RemoteHostDirectoryEntry {
+  return {
+    hostId: parts.hostId,
+    label: parts.hostId,
+    kind: "remote",
+    websocketUrl: parts.websocketUrl,
+    version: null,
+    transportDialability: "dialable",
+    publicKey: parts.publicKey,
+    pqPublicKey: parts.pqPublicKey,
+    ...(parts.revision !== null && { registrationRevision: parts.revision }),
+    remoteStatus: PLACEHOLDER_REMOTE_STATUS,
+    // Fabricated endpoint, not a directory verdict: never in fuse grace.
+    relayFuseGrace: false,
+    owner: parts.owner,
+    ...(parts.access !== undefined && { access: parts.access }),
+    sandbox: null,
+  };
 }
 
 export function useHostStreamClientBindingWithDemand(
@@ -1009,13 +1061,18 @@ export function useHostStreamClientBindingWithDemand(
     offeredPublicKey === null ? null : canonicalHostStaticKey(offeredPublicKey);
   const endpointPqPublicKey = remotePqPublicKeyOf(target);
   const endpointRevision = remoteRegistrationRevisionOf(target);
-  const { ownerKind: endpointOwnerKind, ownerId: endpointOwnerId } =
-    ownerPartsOf(target);
+  const {
+    ownerKind: endpointOwnerKind,
+    ownerId: endpointOwnerId,
+    access: endpointAccess,
+  } = grantPartsOf(target);
+  const grant = hostGrantKey(target);
   // Null while nothing can be dialed; otherwise the user, the host, its
   // address, its owner and its registration.
   const dialKey = hostStreamTransportKeyFor(target, userId);
 
-  const [binding, setBinding] = useState<HostStreamClientBinding | null>(null);
+  const [leased, setBinding] = useState<LeasedBinding | null>(null);
+  const binding = bindingUnder(leased, grant);
   const [rebuildNonce, setRebuildNonce] = useState(0);
   // A frozen sandbox refuses every fresh session's grant, so its close parks
   // the rebuild until the list shows the sandbox thawed or gone.
@@ -1111,24 +1168,15 @@ export function useHostStreamClientBindingWithDemand(
     // real entry.
     const memoizedTarget =
       endpointKind === "remote" && endpointPublicKey !== null
-        ? ({
+        ? fabricatedRemoteRow({
             hostId: endpointHostId,
-            label: endpointHostId,
-            kind: "remote",
             websocketUrl: endpointWebsocketUrl,
-            version: null,
-            transportDialability: "dialable",
             publicKey: endpointPublicKey,
             pqPublicKey: endpointPqPublicKey,
-            ...(endpointRevision !== null && {
-              registrationRevision: endpointRevision,
-            }),
-            remoteStatus: PLACEHOLDER_REMOTE_STATUS,
-            // Fabricated endpoint, not a directory verdict: never in fuse grace.
-            relayFuseGrace: false,
+            revision: endpointRevision,
             owner: dialOwner(endpointOwnerKind, endpointOwnerId),
-            sandbox: null,
-          } satisfies RemoteHostDirectoryEntry)
+            access: endpointAccess,
+          })
         : ({
             hostId: endpointHostId,
             label: endpointHostId,
@@ -1138,6 +1186,12 @@ export function useHostStreamClientBindingWithDemand(
             transportDialability: "dialable",
           } satisfies HostDirectoryEntry);
 
+    // Asked for every lease, not only for a client built here: a sibling or a
+    // pin can hold one whose computer is not admitted any more.
+    if (!isAdmittedNow(memoizedTarget)) {
+      setBinding(null);
+      return;
+    }
     // A pin can outlive the hook's lease after an address change. A retained
     // local client must acquire and dial against the directory's live row.
     const localRow = liveLocalRow(memoizedTarget);
@@ -1159,6 +1213,7 @@ export function useHostStreamClientBindingWithDemand(
         publicKey: endpointPublicKey ?? "",
         pqPublicKey: endpointPqPublicKey,
         registrationRevision: endpointRevision,
+        grant,
         authnBaseUrl,
         authRecovery: auth === null ? "terminal" : "revalidate",
       },
@@ -1206,6 +1261,7 @@ export function useHostStreamClientBindingWithDemand(
     const builtTransportKey = remoteAwareOwnerIdentity(memoizedTarget, userId);
     rebuildBackoff.markBuilt(Date.now(), builtTransportKey);
     setBinding({
+      grant,
       transportKey: builtTransportKey,
       client,
       // `pin`/`unpin` ARE this lease's retain/release. Deliberately not a
@@ -1227,6 +1283,8 @@ export function useHostStreamClientBindingWithDemand(
     endpointRevision,
     endpointOwnerKind,
     endpointOwnerId,
+    endpointAccess,
+    grant,
     endpointVersion,
     endpointWebsocketUrl,
     globalClient,

@@ -138,6 +138,28 @@ describe("artifact body convergence", () => {
     ]);
   });
 
+  it("stops placing a withdrawn cut at once, unsettled, and goes on with the others", () => {
+    const { registry, retired } = createRegistry();
+    const destination = new FakeDestination();
+    const withdrawn = { id: "withdrawn" };
+    const other = { id: "other" };
+    registry.add(withdrawn);
+    registry.add(other);
+    registry.repoint(destination);
+    const staged = destination.placeCalls[0];
+
+    registry.withdraw([withdrawn]);
+
+    expect(staged.signal.aborted).toBe(true);
+    expect(destination.placeCalls.at(-1)?.cuts).toEqual([other]);
+    expect(registry.cuts()).toEqual([other]);
+    expect(retired).toEqual([]);
+
+    registry.withdraw([other]);
+    expect(destination.releaseCount).toBe(1);
+    expect(retired).toEqual([]);
+  });
+
   it("waits on temporary same-handle ineligibility and acts on its demand wake", () => {
     const { registry } = createRegistry();
     const destination = new FakeDestination();

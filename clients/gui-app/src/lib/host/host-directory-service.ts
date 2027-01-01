@@ -104,6 +104,7 @@ type DirectoryView = Extract<DirectoryResult, { kind: "complete" | "partial" }>;
 function displayOnly(
   hostId: string,
   decision: HostLookup,
+  access: number | null,
 ): HostDirectoryEntry | null {
   if (decision.kind !== "withheld" || !decision.display) return null;
   const { displayName, owner, observedAt } = decision.display;
@@ -112,6 +113,7 @@ function displayOnly(
     label: displayName ?? hostId,
     owner,
     observedAt,
+    ...(access !== null && { access }),
     withheld: true,
     kind: "remote",
     websocketUrl: null,
@@ -123,17 +125,20 @@ function displayOnly(
 function projectListing(
   view: DirectoryView,
   relay: string,
+  accessOf: (hostId: string, decision: HostLookup) => number | null,
 ): HostDirectoryEntry[] {
   const entries: HostDirectoryEntry[] = [];
   for (const id of view.ids) {
     const decision = view.lookup(id);
+    const access = accessOf(id, decision);
     if (decision.kind === "present") {
       entries.push({
         ...hostListItemToDirectoryEntry(decision.row, relay),
         observedAt: decision.observedAt,
+        ...(access !== null && { access }),
       });
     } else {
-      const display = displayOnly(id, decision);
+      const display = displayOnly(id, decision, access);
       if (display) entries.push(display);
     }
   }
@@ -1164,9 +1169,36 @@ export class HostDirectoryService implements IHostDirectoryService {
    * access, and where no listing is kept.
    */
   accessOf(hostId: string): number | null {
+    if (this.getLocalEntry()?.hostId === hostId) return null;
+    return this.accessUnder(hostId, this.view?.lookup(hostId));
+  }
+
+  /**
+   * Whether this app already knows a later registration or key of the computer
+   * than `row` names. The listing that shows it can still be on its way.
+   */
+  hasMovedOn(row: HostDirectoryEntry): boolean {
+    if (!isRemoteHostDirectoryEntry(row)) return false;
+    const store = directoryRegistrationStore();
+    const registry = hostRegistryUrl(this.runnerHost.authnBaseUrl);
+    const held = store?.get(registry, row.hostId);
+    const latest =
+      held?.pending ?? held?.accepted ?? store?.legacy(registry, row.hostId);
+    return (
+      latest !== null &&
+      latest !== undefined &&
+      (latest.registrationRevision !== row.registrationRevision ||
+        (latest.pqPublicKey ?? null) !== row.pqPublicKey ||
+        !sameHostStaticKey(row.hostId, latest.publicKey, row.publicKey))
+    );
+  }
+
+  private accessUnder(
+    hostId: string,
+    decision: HostLookup | undefined,
+  ): number | null {
     const known = this.accesses.get(hostId);
     if (known?.stands()) return known.id;
-    const decision = this.view?.lookup(hostId);
     if (decision?.kind !== "present") return null;
     this.accessCount += 1;
     this.accesses.set(hostId, {
@@ -1428,7 +1460,7 @@ export class HostDirectoryService implements IHostDirectoryService {
       return null;
     const entries =
       "lookup" in hosts
-        ? projectListing(hosts, this.runnerHost.relayBaseUrl)
+        ? this.project(hosts)
         : hosts.map((item) =>
             hostListItemToDirectoryEntry(item, this.runnerHost.relayBaseUrl),
           );
@@ -1506,7 +1538,7 @@ export class HostDirectoryService implements IHostDirectoryService {
           observation,
           {
             kind: "hosts",
-            entries: projectListing(view, this.runnerHost.relayBaseUrl),
+            entries: this.project(view),
           },
           view,
         );
@@ -1691,9 +1723,15 @@ export class HostDirectoryService implements IHostDirectoryService {
   }
 
   private directEntries(view: DirectoryView): readonly HostDirectoryEntry[] {
-    return this.projectSnapshot(
-      projectListing(view, this.runnerHost.relayBaseUrl),
-    ).entries;
+    return this.projectSnapshot(this.project(view)).entries;
+  }
+
+  private project(view: DirectoryView): HostDirectoryEntry[] {
+    return projectListing(
+      view,
+      this.runnerHost.relayBaseUrl,
+      (hostId, decision) => this.accessUnder(hostId, decision),
+    );
   }
 
   /**
@@ -2119,7 +2157,11 @@ export class HostDirectoryService implements IHostDirectoryService {
         continue;
       }
       next ??= this.remoteEntries.slice(0, i);
-      const display = displayOnly(entry.hostId, result);
+      const display = displayOnly(
+        entry.hostId,
+        result,
+        this.accessUnder(entry.hostId, result),
+      );
       if (display) next.push(display);
     }
     if (next) this.remoteEntries = next;

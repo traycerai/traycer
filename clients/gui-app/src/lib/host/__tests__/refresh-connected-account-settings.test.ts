@@ -370,6 +370,7 @@ describe("refreshConnectedAccountSettings", () => {
       publicKey: "",
       pqPublicKey: null,
       registrationRevision: null,
+      grant: null,
       authnBaseUrl: "",
       authRecovery: "revalidate",
     };

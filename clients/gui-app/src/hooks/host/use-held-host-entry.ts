@@ -5,7 +5,7 @@ import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/hos
 /**
  * The row what is already open on a computer stays bound to. While the
  * directory withholds the computer, that is the row it last admitted for the
- * same owner and person: nothing said the work ended, so a stream, a chat or
+ * same owner, access and person: nothing said the work ended, so a stream, a chat or
  * a terminal goes on. New work never starts from it, because every dial asks
  * the directory to admit the row again.
  */
@@ -22,6 +22,7 @@ export function useHeldHostEntry(
     last.hostId === entry.hostId &&
     last.owner?.kind === entry.owner?.kind &&
     last.owner?.id === entry.owner?.id &&
+    last.access === entry.access &&
     held.userId === userId
       ? last
       : entry;

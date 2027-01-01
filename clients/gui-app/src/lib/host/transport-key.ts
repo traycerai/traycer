@@ -1,4 +1,5 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostGrantKey } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
 import {
@@ -92,11 +93,9 @@ export function hostTransportKeyFor(
     entry.hostId,
     entry.kind,
     entry.websocketUrl,
-    // Kind and id only: a rename is the same owner. An owner change reopens this
-    // stream; the host's close ends one another holder still holds.
-    isRemoteHostDirectoryEntry(entry) && entry.owner !== null
-      ? `${entry.owner.kind}:${entry.owner.id}`
-      : "",
+    // Kind and id only: a rename is the same owner. Another owner or another
+    // access reopens this stream; the host's close ends one still held.
+    hostGrantKey(entry) ?? "",
     remoteRegistrationRevisionOf(entry) ?? "",
   ].join(SEPARATOR);
 }
@@ -216,21 +215,35 @@ export function remoteAwareOwnerIdentity(
   target: HostDirectoryEntry,
   userId: string,
 ): string {
-  if (isRemoteHostDirectoryEntry(target)) {
-    return [
-      "remote",
+  return isRemoteHostDirectoryEntry(target)
+    ? [hostConnectionIdentity(target, userId), hostGrantKey(target) ?? ""].join(
+        SEPARATOR,
+      )
+    : localStreamOwnerIdentity(target.hostId, userId);
+}
+
+/**
+ * The same identity without whose computer it is. For an owner that compares
+ * the owner and the access itself, because it can learn either one later.
+ */
+export function hostConnectionIdentity(
+  target: HostDirectoryEntry,
+  userId: string,
+): string {
+  if (!isRemoteHostDirectoryEntry(target))
+    return localStreamOwnerIdentity(target.hostId, userId);
+  return [
+    "remote",
+    target.hostId,
+    userId,
+    admittedHostKeyIdentity(
       target.hostId,
-      userId,
-      admittedHostKeyIdentity(
-        target.hostId,
-        target.publicKey,
-        target.pqPublicKey,
-      ),
-      target.registrationRevision ?? "",
-      target.websocketUrl ?? "",
-    ].join(SEPARATOR);
-  }
-  return localStreamOwnerIdentity(target.hostId, userId);
+      target.publicKey,
+      target.pqPublicKey,
+    ),
+    target.registrationRevision ?? "",
+    target.websocketUrl ?? "",
+  ].join(SEPARATOR);
 }
 
 /**
@@ -248,4 +261,22 @@ export function remoteAwareOwnerIdentityKey(
     return null;
   }
   return remoteAwareOwnerIdentity(target, userId);
+}
+
+/**
+ * Whose open work a session on a computer is: the person, the computer, its
+ * owner and the access they have to it. Never the connection, whose keys,
+ * address and registration can change under work that stays.
+ */
+export function openSessionScope(
+  entry: HostDirectoryEntry | null,
+  userId: string | null,
+): string | null {
+  if (entry === null || userId === null) return null;
+  // By kind: a withheld row is remote without naming a connection.
+  if (entry.kind !== "remote")
+    return localStreamOwnerIdentity(entry.hostId, userId);
+  return ["remote", entry.hostId, userId, hostGrantKey(entry) ?? ""].join(
+    SEPARATOR,
+  );
 }
