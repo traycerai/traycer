@@ -174,18 +174,31 @@ describe("a sign-in on a computer, while its dialog waits", () => {
     expect(harness.paramsOf("providers.cancelLogin")).toEqual([]);
   });
 
-  it("is kept open on the computer, though Devin gives the dialog no link to show", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const { harness } = await openSignInDialog("devin");
-
-    await vi.advanceTimersByTimeAsync(60_000);
-    await vi.advanceTimersByTimeAsync(60_000);
-
-    await waitFor(() => {
-      expect(harness.paramsOf("providers.touchLogin")).toEqual([
-        { providerId: "devin", profileId: null },
-        { providerId: "devin", profileId: null },
-      ]);
-    });
-  });
+  it.each(["devin", "devin-with-link", "codex"] as const)(
+    "renews %s every minute until the dialog goes away",
+    async (attempt) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { harness, dialog, view } = await openSignInDialog(attempt);
+      const browser = within(dialog).queryByRole("button", {
+        name: /Open browser/,
+      });
+      if (attempt === "devin") expect(browser).toBeNull();
+      if (attempt === "devin-with-link") expect(browser).not.toBeNull();
+      if (attempt === "codex")
+        expect(within(dialog).getByText("ABCD-EFGH")).toBeDefined();
+      const providerId = attempt === "codex" ? "codex" : "devin";
+      for (let minute = 1; minute <= 5; minute += 1) {
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(harness.paramsOf("providers.touchLogin")).toEqual(
+          Array.from({ length: minute }, () => ({
+            providerId,
+            profileId: null,
+          })),
+        );
+      }
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(harness.paramsOf("providers.touchLogin")).toHaveLength(5);
+    },
+  );
 });

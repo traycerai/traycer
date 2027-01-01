@@ -4996,7 +4996,6 @@ describe("profile login devin (ambient)", () => {
       ...listState({ ...NO_PROFILES, selfOpensBrowser: true }),
       providerId: "devin",
     };
-    // Devin opens its own browser page and prints no link.
     scenario.startAnswers = [startAnswer({ profileId: null, url: null })];
   });
 
@@ -5038,26 +5037,41 @@ describe("profile login devin (ambient)", () => {
     );
   });
 
-  it("keeps the sign-in open on the computer while the command waits", async () => {
-    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    try {
-      const settled = deferred<ProvidersAwaitLoginResponse>();
-      const waiting = deferred<void>();
-      scenario.awaitLogin = () => {
-        waiting.resolve();
-        return settled.promise;
-      };
-      const run = runDevinLogin(makeIo(false));
-      await waiting.promise;
+  it.each([null, "https://signin.example.test/approve"])(
+    "renews a pending Devin login with URL %s until the command ends",
+    async (url) => {
+      scenario.startAnswers = [startAnswer({ profileId: null, url })];
+      vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+      try {
+        const settled = deferred<ProvidersAwaitLoginResponse>();
+        const waiting = deferred<void>();
+        scenario.awaitLogin = () => {
+          waiting.resolve();
+          return settled.promise;
+        };
+        const ctx = makeCtx(false, false);
+        const run = buildProfileLoginCommand(
+          { provider: "devin", target: existing("ambient") },
+          makeIo(false).io,
+        )(ctx);
+        await waiting.promise;
 
-      vi.advanceTimersByTime(60_000);
+        const printed = vi.mocked(ctx.output.humanRequired).mock.calls[0]?.[0];
+        expect(printed).toContain(
+          url ??
+            "Finish the sign-in in the browser window the provider opened.",
+        );
+        vi.advanceTimersByTime(60_000);
 
-      const [, touchParams] = onlyCallTo("providers.touchLogin");
-      expect(touchParams).toEqual({ providerId: "devin", profileId: null });
-      settled.resolve(devinAnswer("authenticated"));
-      await run;
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+        const [, touchParams] = onlyCallTo("providers.touchLogin");
+        expect(touchParams).toEqual({ providerId: "devin", profileId: null });
+        settled.resolve(devinAnswer("authenticated"));
+        await run;
+        vi.advanceTimersByTime(120_000);
+        expect(touchCalls()).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 });

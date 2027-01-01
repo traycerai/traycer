@@ -4154,7 +4154,7 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
     });
   }
 
-  it("shows Devin's timeout and the usual retry for a provider error", async () => {
+  function renderDevinBanner(): void {
     render(
       <ProviderReauthBanner
         epicId={null}
@@ -4175,7 +4175,30 @@ describe("<ProviderReauthBanner /> when the provider refuses the sign-in", () =>
         onContinueOnAmbient={null}
       />,
     );
+  }
 
+  it("renews Devin while a browser link is visible in chat", async () => {
+    vi.useFakeTimers();
+    try {
+      renderDevinBanner();
+      await clickAuthenticate();
+      expect(
+        screen.getByRole("button", { name: /Open browser/ }),
+      ).toBeDefined();
+      await act(() => vi.advanceTimersByTimeAsync(181_000));
+      expect(mocks.touchLoginMutate).toHaveBeenCalledTimes(3);
+      expect(mocks.touchLoginMutate).toHaveBeenLastCalledWith({
+        providerId: "devin",
+        profileId: null,
+      });
+    } finally {
+      cleanup();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows Devin's timeout and the usual retry for a provider error", async () => {
+    renderDevinBanner();
     await refuseWith({ reason: "Authentication timed out", actionUrl: null });
 
     expect(screen.getByText("Devin turned down this sign-in.")).toBeDefined();

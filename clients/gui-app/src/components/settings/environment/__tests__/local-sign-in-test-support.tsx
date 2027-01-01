@@ -47,7 +47,7 @@ const METHODS = {
   "providers.touchLogin": { major: 1, minor: 0 },
 } as const;
 
-/** Devin opens its own browser page and prints no link for the dialog. */
+/** Older hosts may return a URL for a sign-in that opens its own browser. */
 const devinSignedOut: ProviderRow = {
   ...claudeLoginProviderRow(),
   providerId: "devin",
@@ -92,8 +92,9 @@ export interface OpenSignIn {
  * still waiting on the browser.
  */
 export async function openSignInDialog(
-  providerId: "devin" | "claude-code" | "codex",
+  attempt: "devin" | "devin-with-link" | "claude-code" | "codex",
 ): Promise<OpenSignIn> {
+  const providerId = attempt === "devin-with-link" ? "devin" : attempt;
   const remote = providerId === "codex";
   const host = remote
     ? reachableHost
@@ -159,7 +160,8 @@ export async function openSignInDialog(
         const start = teamLoginStartedAnswer();
         return {
           ...start,
-          url: providerId === "devin" ? null : start.url,
+          url: attempt === "devin" ? null : start.url,
+          userCode: remote ? "ABCD-EFGH" : null,
           profileId: null,
         };
       },
