@@ -161,12 +161,7 @@ export class PhoneListings {
           decision.reason === "invalid"
         )
           ended = true;
-        // The other two say that this answer did not cover the computer.
-        else if (
-          decision.reason !== "unknown" &&
-          decision.reason !== "excluded"
-        )
-          withheld = true;
+        else withheld = true;
       },
     };
   }

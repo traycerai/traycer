@@ -9,6 +9,7 @@ import type { DialPriority } from "@traycer-clients/shared/host-transport/dial-p
 import {
   hasOpenRemoteSession,
   retireAllRemoteSessions,
+  tryAcquireReadyRemoteSession,
 } from "@traycer-clients/shared/host-transport/remote/active-remote-sessions";
 import { echoRegistry } from "@traycer-clients/shared/host-transport/__tests__/__fixtures__/echo-registry";
 import { FakeRelayHost } from "@traycer-clients/shared/host-transport/remote/__tests__/fake-relay-host";
@@ -19,6 +20,7 @@ import {
 } from "@traycer/protocol/common/list-check";
 import { HOST_REGISTRATION_INCLUDE } from "@traycer/protocol/framework/host-registration";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
+import { createStreamAuthRevalidator } from "@/lib/auth/stream-auth-revalidator";
 import { AuthService } from "@/lib/auth/auth-service";
 import {
   createAuthBoundHostDirectory,
@@ -185,9 +187,12 @@ function withoutSecondKey(row: HostListItem): HostListItem {
 class Registry {
   private readonly lists = new Map<string, readonly HostListItem[]>();
   private gate: Promise<void> | null = null;
+  private nextGate: Promise<void> | null = null;
   private previous: object | null = null;
   /** Answers through the list check the phone uses once it has a listing. */
   checks = false;
+  /** How many of the next reads fail. */
+  failures = 0;
   reads = 0;
 
   list(userId: string, hosts: readonly HostListItem[]): void {
@@ -204,6 +209,13 @@ class Registry {
     };
   }
 
+  /** Only the next read waits until the returned function is called. */
+  holdNext(): () => void {
+    const held = Promise.withResolvers<void>();
+    this.nextGate = held.promise;
+    return held.resolve;
+  }
+
   readonly fetch = async (
     input: RequestInfo | URL,
     init: RequestInit | undefined,
@@ -215,9 +227,15 @@ class Registry {
     if (!url.includes("/api/v3/hosts"))
       return new Response(null, { status: 404 });
     this.reads += 1;
+    if (this.failures > 0) {
+      this.failures -= 1;
+      return new Response(null, { status: 503 });
+    }
     // What a read says was settled when it was asked, however late it lands.
     const data = { hosts: this.lists.get(userId) ?? [] };
-    await this.gate;
+    const gate = this.nextGate ?? this.gate;
+    this.nextGate = null;
+    await gate;
     if (!this.checks) return Response.json(data);
     const base = this.previous;
     this.previous = data;
@@ -301,7 +319,7 @@ async function launch(userId: string | null) {
     resolveTarget: (id) => directory.findById(id),
     registrationOf: (row) => directory.registrationOf(row),
     confirmRowBeforeSignIn: () => Promise.resolve(true),
-    auth: null,
+    auth: createStreamAuthRevalidator(auth),
     authnBaseUrl: SERVICE,
     hostTokens: createHostTokenSource({
       persistence: createMemoryHostTokenPersistence(),
@@ -626,6 +644,55 @@ describe("a phone and the computers that register again", () => {
       expect(opened?.admission.status()).toBe("stale");
       expect(phone.directory.registrationOf(saved)).toBeNull();
       expect(hasOpenRemoteSession("studio", "user-1")).toBe(false);
+    });
+
+    it("sends nothing on the saved connection once an answer that overlaps another read leaves the computer out, and works again when it is listed", async () => {
+      const studio = online(new Computer("studio"));
+      service.list("user-1", [studio.listed("7")]);
+      const first = await launch("user-1");
+      await first.directory.start();
+      await vi.waitFor(() => {
+        expect(savedLists("user-1")[0]).not.toBeNull();
+      });
+      first.end();
+
+      // The first read of this start fails, the next one is still out.
+      const reads = service.reads;
+      service.failures = 1;
+      const answer = service.holdNext();
+      const phone = await launch(null);
+      await phone.startFromSaved();
+      await vi.waitFor(() => {
+        expect(service.reads).toBe(reads + 2);
+      });
+      await phone.say("studio", "at once");
+      const saved = phone.directory.findById("studio");
+      if (saved === null) throw new Error("the saved computer is not shown");
+      const opened = phone.directory.registrationOf(saved);
+      expect(opened?.admission.status()).toBe("current");
+      // Some callers only borrow a session that is already open.
+      const borrow = (): boolean => {
+        const session = tryAcquireReadyRemoteSession("studio");
+        session?.release();
+        return session !== null;
+      };
+      expect(borrow()).toBe(true);
+
+      // Back in the app, the failed read is tried again.
+      service.list("user-1", []);
+      await phone.host.refreshHostFleet();
+      expect(service.reads).toBe(reads + 3);
+      expect(opened?.admission.status()).toBe("stale");
+      expect(borrow()).toBe(false);
+
+      answer();
+      service.list("user-1", [studio.listed("7")]);
+      await phone.directory.refresh();
+      // The refresh above joined the read that was still out.
+      await phone.directory.refresh();
+      await expect(phone.say("studio", "listed")).resolves.toEqual({
+        echoed: "listed",
+      });
     });
 
     it.each([
