@@ -98,8 +98,14 @@ function useTaskMoveSession(): TaskMoveSession {
   };
 }
 
-function moveStaleTime(poll: boolean | "while-moving" | "each-minute"): number {
-  if (poll === true) return 0;
+type MovePoll = boolean | "while-moving" | "each-minute" | "review";
+function reviewInterval(read: TaskMoveRead | undefined): number | false {
+  return read?.kind === "move" && read.move?.state === "requested"
+    ? TASK_MOVE_POLL_MS
+    : false;
+}
+function moveStaleTime(poll: MovePoll): number {
+  if (poll === true || poll === "review") return 0;
   return poll === "each-minute" ? TASK_MOVE_ASK_MS : 30_000;
 }
 
@@ -111,7 +117,7 @@ function moveStaleTime(poll: boolean | "while-moving" | "each-minute"): number {
  */
 export function useTaskMoveQuery(
   taskId: string | null,
-  poll: boolean | "while-moving" | "each-minute",
+  poll: MovePoll,
 ): UseQueryResult<TaskMoveRead> {
   const session = useTaskMoveSession();
   return useQuery(
@@ -124,6 +130,7 @@ export function useTaskMoveQuery(
       retry: false,
       staleTime: moveStaleTime(poll),
       refetchInterval: (query) => {
+        if (poll === "review") return reviewInterval(query.state.data);
         if (
           poll === true ||
           (poll !== false &&
@@ -151,6 +158,15 @@ export function useTaskMoveQuery(
   );
 }
 
+function ownReview(move: TaskMove | null, viewerId: string): boolean {
+  return (
+    move?.state === "requested" &&
+    move.to.kind === "personal" &&
+    move.to.userId === viewerId &&
+    move.requestedByUserId === viewerId
+  );
+}
+
 /**
  * Whether the task offers a move now: the server allows starting one and no
  * move of the task is under way. `null` while that is not known yet,
@@ -159,10 +175,12 @@ export function useTaskMoveQuery(
  */
 export function useTaskMoveAvailable(taskId: string | null): boolean | null {
   const query = useTaskMoveQuery(taskId, false);
+  const viewerId = useCloudChatViewerId();
   if (taskId === null || query.isError) return false;
   const read = query.data;
   if (read === undefined) return null;
   if (read.kind !== "move" || !read.startsAllowed) return false;
+  if (ownReview(read.move, viewerId)) return true;
   const state = read.move?.state ?? null;
   return state === null || state === "done" || state === "cancelled";
 }
@@ -245,6 +263,24 @@ const WRITE_FAILURE_LINES: Readonly<Record<TaskMoveWriteCall["op"], string>> = {
   decline: "Couldn't decline. Try again.",
 };
 
+interface MoveWriter extends TaskMoveSession {
+  readonly signIn: string | null;
+  readonly current: () => boolean;
+}
+
+function useMoveWriter(): MoveWriter {
+  const session = useTaskMoveSession();
+  const { auth, viewerId } = session;
+  const signIn = useSignInLifetime();
+  const current = () =>
+    auth !== null &&
+    signIn !== null &&
+    auth.chosenSignIn().userId === viewerId &&
+    signInLifetimeKey(auth) === signIn &&
+    authorizesCloudCapability(useAuthStore.getState().status);
+  return { ...session, signIn, current };
+}
+
 /**
  * Sends a call that changes a move and reads the move again. The answer is
  * the move as the server holds it, or its refusal; an unusable answer is the
@@ -255,7 +291,7 @@ export function useTaskMoveSendMutation(
   onAnswer: ((answer: TaskMoveRead, call: TaskMoveWriteCall) => void) | null,
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   return useTaskMoveWrite(
-    useTaskMoveSession(),
+    useMoveWriter(),
     taskMoveMutationKeys.send(),
     onAnswer,
     null,
@@ -301,16 +337,17 @@ async function sendRequest(
 }
 
 function useTaskMoveWrite(
-  session: TaskMoveSession,
+  session: MoveWriter,
   mutationKey: readonly unknown[],
   onAnswer: ((answer: TaskMoveRead, call: TaskMoveWriteCall) => void) | null,
   request: RequestContext | null,
 ): UseMutationResult<TaskMoveRead, Error, TaskMoveWriteCall> {
   const queryClient = useQueryClient();
-  const current = request?.current;
+  const { current } = session;
   return useMutation<TaskMoveRead, Error, TaskMoveWriteCall>({
     mutationKey,
     mutationFn: async (call) => {
+      if (!current()) throw new Error(UNAVAILABLE);
       if (call.op === "request" && request !== null)
         return sendRequest(session.auth, call, request);
       const result = await sendTaskMove(session.auth, call);
@@ -318,7 +355,7 @@ function useTaskMoveWrite(
       throw new Error(UNAVAILABLE);
     },
     onSuccess: (answer, call) => {
-      if (current?.() === false) return;
+      if (!current()) return;
       if (answer.kind === "move") {
         queryClient.setQueryData(
           taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
@@ -328,11 +365,11 @@ function useTaskMoveWrite(
       overMenu(() => onAnswer?.(answer, call));
     },
     onError: (_error, call) => {
-      if (current?.() === false) return;
+      if (!current()) return;
       overMenu(() => toast.error(WRITE_FAILURE_LINES[call.op]));
     },
     onSettled: (_answer, _error, call) => {
-      if (current?.() === false) return;
+      if (!current()) return;
       return queryClient.invalidateQueries({
         queryKey: taskMoveQueryKeys.move(session.viewerId, call.body.taskId),
       });
@@ -359,19 +396,12 @@ export function useSendTaskMoveRequest(
     | readonly { readonly userId: string; readonly label: string }[]
     | null,
 ) {
-  const session = useTaskMoveSession();
-  const { auth, viewerId } = session;
-  const signIn = useSignInLifetime();
+  const session = useMoveWriter();
+  const { viewerId, signIn, current } = session;
   const queryClient = useQueryClient();
   const mutationKey = taskMoveMutationKeys.request(signIn, target.taskId);
   const sending = useIsMutatingOf({ mutationKey }) > 0;
   const key = moveDraftKey(target.taskId, target.environmentId);
-  const current = () =>
-    auth !== null &&
-    signIn !== null &&
-    auth.chosenSignIn().userId === viewerId &&
-    signInLifetimeKey(auth) === signIn &&
-    authorizesCloudCapability(useAuthStore.getState().status);
   const send = useTaskMoveWrite(
     session,
     mutationKey,
@@ -421,6 +451,19 @@ export function useSendTaskMoveRequest(
     // A second press can beat the pending render or come from a reopened menu.
     if (!current() || queryClient.isMutating({ mutationKey }) > 0) return;
     const dialogs = useTaskMoveDialogStore.getState();
+    const cached = queryClient.getQueryData<TaskMoveRead>(
+      taskMoveQueryKeys.move(viewerId, target.taskId),
+    );
+    const move = cached?.kind === "move" ? cached.move : null;
+    if (recipientUserId === viewerId && move && ownReview(move, viewerId)) {
+      if (dialogs.requestTarget === target) dialogs.closeRequest();
+      dialogs.openAccept({
+        taskId: target.taskId,
+        moveId: move.moveId,
+        taskTitle,
+      });
+      return;
+    }
     const previous = dialogs.requestDrafts.get(key);
     const moveId =
       previous?.recipientUserId === recipientUserId

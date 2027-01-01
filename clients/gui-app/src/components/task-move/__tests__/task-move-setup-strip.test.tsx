@@ -209,11 +209,42 @@ describe("TaskMoveSetupStrip", () => {
     useTaskMoveDialogStore.getState().setTaskRequest("task-1", {
       moveId: "move-2",
       action: "closed",
+      sourceEnvironmentId: "env-acme",
       line: "The request expired.",
       teamName: "Acme",
     });
     mount();
     expect(screen.getByTestId("task-move-setup-strip")).toBeTruthy();
+  });
+
+  it("hides setup from a different team when a request ends", () => {
+    saveSetup("move-1");
+    useTaskMoveDialogStore.getState().setTaskRequest("task-1", {
+      moveId: "move-2",
+      action: "closed",
+      sourceEnvironmentId: "env-other",
+      line: "The request expired.",
+      teamName: "Other",
+    });
+    mount();
+    expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
+  });
+
+  it("ignores saved setup for a different computer than the one that received the move", () => {
+    saveSetup("move-1");
+    useTaskMoveDialogStore.getState().setCompletedMove("task-1", {
+      moveId: "move-1",
+      to: { kind: "team", environmentId: "env-acme" },
+      toName: "Acme",
+      targetHostId: "other",
+      targetHostLabel: "Other",
+      agentTitles: new Map(),
+      agentAppearances: new Map(),
+      pausedThreads: [],
+      endReason: "moved",
+    });
+    mount();
+    expect(screen.queryByTestId("task-move-setup-strip")).toBeNull();
   });
 
   it("keeps landed setup through Hide and remount, dismisses persistently, and omits a cancelled move", async () => {

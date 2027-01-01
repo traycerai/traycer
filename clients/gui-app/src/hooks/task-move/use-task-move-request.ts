@@ -1,3 +1,5 @@
+import { useServerClockSkew } from "@/lib/clock/use-server-clock-skew";
+import { useDeadlineReached } from "@/hooks/use-deadline-reached";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentMembersList } from "@/hooks/environment/use-environment-members-list";
@@ -9,17 +11,27 @@ import { displayPersonName } from "@/lib/identity/person-name";
 import { taskMoveRequestRefusalSentence } from "@/lib/task-move/task-move-overview";
 import {
   readGaveUp,
+  requestOutcome,
   taskMoveEndedLine,
 } from "@/lib/task-move/task-move-progress";
 import type { TaskMoveAcceptTarget } from "@/stores/task-move/task-move-dialog-store";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
+
+export function useRequestDeadline(move: TaskMove | null): boolean {
+  const { offsetMs } = useServerClockSkew();
+  const at = move?.state === "requested" ? move.expiresAt : null;
+  return useDeadlineReached(at === null ? null : at - (offsetMs ?? 0));
+}
 
 /**
  * Verifies an open `Team -> Person` request for its recipient.
  * `checking` turns false as soon as the server confirms the open request, allowing
  * `Decline` to be enabled immediately while Personal computers and preview load.
  */
-export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
+export function useAcceptedRequest(
+  target: TaskMoveAcceptTarget,
+  taskTitle: string | null,
+): {
   readonly checking: boolean;
   readonly startedByViewer: boolean;
   readonly selfReturn: boolean;
@@ -31,16 +43,19 @@ export function useAcceptedRequest(target: TaskMoveAcceptTarget): {
   readonly expiresAt: number | null;
 } {
   const viewerId = useCloudChatViewerId();
-  const read = useTaskMoveQuery(target.taskId, true);
+  const read = useTaskMoveQuery(target.taskId, "review");
   const move = requestMoveOf(read.data, target.moveId);
   const fromId = move?.from.kind === "team" ? move.from.environmentId : null;
   const destination = useHandoffEnvironments(fromId);
   const members = useEnvironmentMembersList(fromId, fromId !== null).members;
   const startedByViewer = startedBy(move, viewerId);
-  const closedLine = acceptClosedLine(read.data, move, viewerId, {
-    failed: readGaveUp(read),
-    teamName: destination.teamName,
-  });
+  const closedLine = useRequestDeadline(move)
+    ? "The deadline has passed."
+    : acceptClosedLine(read.data, move, viewerId, {
+        taskTitle,
+        failed: readGaveUp(read),
+        teamName: destination.teamName,
+      });
   const open = move?.state === "requested" && closedLine === null;
   return {
     checking: !open && closedLine === null && !startedByViewer,
@@ -118,35 +133,35 @@ function acceptClosedLine(
   read: TaskMoveRead | undefined,
   move: TaskMove | null,
   viewerId: string,
-  context: { readonly failed: boolean; readonly teamName: string | null },
+  context: {
+    readonly taskTitle: string | null;
+    readonly failed: boolean;
+    readonly teamName: string | null;
+  },
 ): string | null {
+  const team = context.teamName ?? "the team";
   if (context.failed) {
     return "This request couldn't be read. Try again in a moment.";
   }
   if (read === undefined) return null;
   if (read.kind === "refused") {
-    return taskMoveRequestRefusalSentence(
-      read.code,
-      context.teamName ?? "the team",
-    );
+    return taskMoveRequestRefusalSentence(read.code, team);
   }
   if (move === null) {
-    return taskMoveRequestRefusalSentence(
-      "MOVE_ENDED",
-      context.teamName ?? "the team",
-    );
+    return taskMoveRequestRefusalSentence("MOVE_ENDED", team);
   }
   if (move.state === "cancelled" && move.endReason === "cancelled") {
     return `${context.teamName ?? "The team"} cancelled the request.`;
   }
-  if (move.state === "cancelled") return taskMoveEndedLine(move, "You");
+  if (move.state === "cancelled")
+    return (
+      requestOutcome(move, "You", context.taskTitle, team) ??
+      taskMoveEndedLine(move, "You")
+    );
   if (startedBy(move, viewerId)) return null;
   if (move.state !== "requested") return "This request was already answered.";
   if (move.to.kind !== "personal" || move.to.userId !== viewerId) {
-    return taskMoveRequestRefusalSentence(
-      "NOT_RECIPIENT",
-      context.teamName ?? "the team",
-    );
+    return taskMoveRequestRefusalSentence("NOT_RECIPIENT", team);
   }
   return null;
 }

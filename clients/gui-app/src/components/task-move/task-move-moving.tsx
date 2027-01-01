@@ -1,3 +1,4 @@
+import { appServerClock } from "@/lib/clock/app-server-clock";
 import {
   QueryClientContext,
   useQueryClient,
@@ -33,7 +34,11 @@ import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
 import { invalidateTaskListsAfterTaskChange } from "@/hooks/epic/use-epic-set-task-kind-mutation";
 import { useStopAgentOnHost } from "@/hooks/agent/use-stop-agent-on-host";
 import { useFollowMovedTask } from "@/hooks/task-move/use-follow-moved-task";
-import { useTaskMoveSendMutation } from "@/hooks/task-move/use-task-move-calls";
+import { useRequestDeadline } from "@/hooks/task-move/use-task-move-request";
+import {
+  useTaskMoveQuery,
+  useTaskMoveSendMutation,
+} from "@/hooks/task-move/use-task-move-calls";
 import {
   movedChatOwnersOf,
   movedChatTileOffTarget,
@@ -75,7 +80,10 @@ import {
   type WaitingTaskMoveRequest,
 } from "@/stores/task-move/task-move-dialog-store";
 import { tellMoveOnce } from "@/stores/task-move/task-move-told-store";
-import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
+import {
+  taskMoveSetupRecordKey,
+  useTaskMoveSetupStore,
+} from "@/stores/task-move/task-move-setup-store";
 import {
   MoveRoute,
   MoveStrip,
@@ -684,6 +692,10 @@ function TaskMoveRequestBar(props: {
   readonly request: WaitingTaskMoveRequest;
 }): ReactNode {
   const { epicId, request } = props;
+  const current = useTaskMoveQuery(
+    request.action === "cancel" ? epicId : null,
+    false,
+  );
   const openAccept = useTaskMoveDialogStore((state) => state.openAccept);
   const send = useTaskMoveSendMutation((answer) => {
     if (answer.kind !== "refused") return;
@@ -696,17 +708,32 @@ function TaskMoveRequestBar(props: {
       onReview={() =>
         openAccept({ taskId: epicId, moveId: request.moveId, taskTitle: null })
       }
-      onCancel={() =>
-        send.mutate({
-          op: "cancel",
-          body: { taskId: epicId, moveId: request.moveId },
-        })
-      }
-      pending={send.isPending}
+      onCancel={() => {
+        void current.refetch().then(({ data, isError }) => {
+          const latest = data?.kind === "move" ? data.move : null;
+          if (
+            !isError &&
+            latest?.moveId === request.moveId &&
+            latest.state === "requested" &&
+            (latest.expiresAt === null ||
+              latest.expiresAt >
+                Date.now() + (appServerClock.currentState().offsetMs ?? 0)) &&
+            useTaskMoveDialogStore.getState().requests.get(epicId) === request
+          )
+            send.mutate({
+              op: "cancel",
+              body: { taskId: epicId, moveId: request.moveId },
+            });
+        });
+      }}
+      pending={current.isFetching || send.isPending}
     />
   );
 }
 
+function requestSource(move: TaskMove | null): string | null {
+  return move?.from.kind === "team" ? move.from.environmentId : null;
+}
 function usePublishedRequest(
   epicId: string,
   move: TaskMove | null,
@@ -721,17 +748,27 @@ function usePublishedRequest(
   const waiting =
     move === null ? null : taskMoveRequestLine(move, surroundings, taskTitle);
   const moveId = move?.moveId ?? null;
-  const line = waiting?.line ?? null;
-  const action = waiting?.action ?? null;
+  const late = useRequestDeadline(move);
+  const sourceEnvironmentId = requestSource(move);
+  const line = late ? "The deadline has passed." : (waiting?.line ?? null);
+  const action = late ? null : (waiting?.action ?? null);
   const teamName = waiting?.teamName ?? "";
   useEffect(() => {
     setTaskRequest(
       epicId,
       moveId === null || line === null
         ? null
-        : { moveId, line, action, teamName },
+        : { moveId, line, action, teamName, sourceEnvironmentId },
     );
-  }, [epicId, moveId, line, action, teamName, setTaskRequest]);
+  }, [
+    epicId,
+    moveId,
+    line,
+    action,
+    teamName,
+    sourceEnvironmentId,
+    setTaskRequest,
+  ]);
   useEffect(() => () => setTaskRequest(epicId, null), [epicId, setTaskRequest]);
 }
 
@@ -785,12 +822,18 @@ function usePublishedCompletedMove(
       return;
     }
     if (viewerId.length > 0) {
-      markLanded({
-        userId: viewerId,
-        taskId: epicId,
-        moveId: move.moveId,
-        pausedThreads: move.pausedThreads,
-      });
+      const saved = useTaskMoveSetupStore
+        .getState()
+        .records.get(taskMoveSetupRecordKey(viewerId, epicId, move.moveId));
+      if (saved && saved.targetHostId !== move.targetHostId)
+        discardPending(viewerId, epicId, move.moveId);
+      else
+        markLanded({
+          userId: viewerId,
+          taskId: epicId,
+          moveId: move.moveId,
+          pausedThreads: move.pausedThreads,
+        });
     }
     setCompletedMove(epicId, {
       moveId: move.moveId,

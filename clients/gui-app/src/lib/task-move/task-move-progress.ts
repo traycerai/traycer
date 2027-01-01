@@ -3,6 +3,7 @@ import type {
   TaskMove,
   TaskMovePlace,
 } from "@traycer/protocol/host/epic/task-move-cloud";
+import { formatSingleLine } from "@/lib/text/format-single-line";
 import { displayTitle } from "@/lib/display-title";
 import { displayPersonName } from "@/lib/identity/person-name";
 import { listWords } from "@/lib/task-move/task-move-overview";
@@ -214,7 +215,7 @@ export function requestTimeLeftLabel(
 ): string | null {
   if (expiresAt === null) return null;
   const remaining = expiresAt - now;
-  if (remaining <= 0) return "Expiring soon";
+  if (remaining <= 0) return null;
   if (remaining >= DAY_MS) {
     const days = Math.ceil(remaining / DAY_MS);
     return days === 1 ? "1 day left" : `${String(days)} days left`;
@@ -230,16 +231,20 @@ export function requestDay(timestamp: number): string {
   });
 }
 
+function shortLabel(text: string): string {
+  return formatSingleLine(text, { maxLength: 24, ellipsis: "…" });
+}
+
 function requestName(
   id: string | null,
   surroundings: TaskMoveSurroundings,
 ): string | null {
   const name =
     id === null ? null : displayPersonName(surroundings.names.get(id));
-  return name === id || name?.includes("@") ? null : name;
+  return !name || name === id || name.includes("@") ? null : shortLabel(name);
 }
 
-function requestOutcome(
+export function requestOutcome(
   move: TaskMove,
   who: string | null,
   task: string | null,
@@ -247,13 +252,15 @@ function requestOutcome(
 ): string | null {
   if (move.endReason !== "declined" && move.endReason !== "expired")
     return null;
+  if (move.endReason === "declined" && move.requestedByUserId === null)
+    return "The move was cancelled.";
   if (move.to.kind === "personal" && move.to.userId === move.requestedByUserId)
     return null;
   const end =
     move.endReason === "declined"
       ? `${who ?? "The member"} declined.`
       : "The request expired.";
-  return `${end} ${task ?? "This task"} stays with ${team}.`;
+  return `${end} ${task ? `“${shortLabel(task)}”` : "This task"} stays with ${shortLabel(team)}.`;
 }
 
 function reviewInvitation(
@@ -278,13 +285,18 @@ export function taskMoveRequestLine(
   if (move.state !== "requested" && move.state !== "cancelled") return null;
   const teamName = moverName(move, surroundings);
   const recipient = acceptedByViewer(move, surroundings.viewer);
-  const task = taskTitle ? `“${taskTitle}”` : null;
+  const task = taskTitle ? `“${shortLabel(taskTitle)}”` : null;
   const name = requestName(
     move.to.kind === "personal" ? move.to.userId : null,
     surroundings,
   );
   if (move.state === "cancelled") {
-    const line = requestOutcome(move, recipient ? "You" : name, task, teamName);
+    const line = requestOutcome(
+      move,
+      recipient ? "You" : name,
+      taskTitle,
+      teamName,
+    );
     return line ? { line, action: "closed", teamName } : null;
   }
   const day = move.expiresAt === null ? null : requestDay(move.expiresAt);
@@ -299,9 +311,11 @@ export function taskMoveRequestLine(
       teamName,
     };
   }
+  if (move.requestedByUserId === surroundings.viewer.userId)
+    return { line: "Move to Personal", action: "open", teamName };
   const asker = requestName(move.requestedByUserId, surroundings);
   return {
-    line: reviewInvitation(asker ?? teamName, task, day),
+    line: reviewInvitation(asker ?? shortLabel(teamName), task, day),
     action: "open",
     teamName,
   };

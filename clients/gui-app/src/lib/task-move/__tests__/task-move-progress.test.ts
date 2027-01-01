@@ -148,6 +148,31 @@ describe("task move progress", () => {
     },
   );
 
+  it("offers to resume a Personal move without asking its owner to accept", () => {
+    expect(
+      taskMoveRequestLine(
+        { ...request, requestedByUserId: "user-me" },
+        surroundings,
+        "Checkout",
+      ),
+    ).toMatchObject({ action: "open", line: "Move to Personal" });
+  });
+
+  it("does not claim a member declined when the requester is hidden", () => {
+    expect(
+      taskMoveRequestLine(
+        {
+          ...request,
+          state: "cancelled",
+          endReason: "declined",
+          requestedByUserId: null,
+        },
+        surroundings,
+        "Checkout",
+      )?.line,
+    ).toBe("The move was cancelled.");
+  });
+
   it("keeps names private if the sender's name is an address", () => {
     const names = new Map([
       ["user-dana", "dana@example.com"],

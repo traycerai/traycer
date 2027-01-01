@@ -42,6 +42,9 @@ const harness = vi.hoisted(() => ({
   personalAvailable: true,
   directoryFailed: false,
   membersFailed: false,
+  expiresAt: null as number | null,
+  started: false,
+  closed: false,
   checkAgain: vi.fn(),
   warning: "off",
   retry: vi.fn(),
@@ -154,11 +157,17 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
       sources:
         harness.warning === "missing"
           ? []
-          : INPUTS.sources.map((c) =>
-              c.state === "off" && harness.warning === "unlisted"
-                ? { ...c, state: "unlisted", label: "Sam Reed's computer" }
-                : c,
-            ),
+          : INPUTS.sources.map((c) => {
+              if (c.state !== "off" && harness.warning === "partial")
+                return { ...c, state: "error" };
+              if (c.state === "off" && harness.warning === "unlisted")
+                return {
+                  ...c,
+                  state: "unlisted",
+                  label: "Sam Reed's computer",
+                };
+              return c;
+            }),
       targets: [
         ...INPUTS.targets,
         {
@@ -204,7 +213,7 @@ function request(): TaskMove {
     targetHostId: null,
     state: "requested",
     requestedByUserId: harness.requestedBy,
-    expiresAt: null,
+    expiresAt: harness.expiresAt,
   });
 }
 function mountAccept() {
@@ -233,6 +242,9 @@ beforeEach(() => {
   harness.personalAvailable = true;
   harness.directoryFailed = false;
   harness.membersFailed = false;
+  harness.expiresAt = null;
+  harness.started = false;
+  harness.closed = false;
   harness.warning = "off";
   harness.checkAgain.mockClear();
   harness.retry.mockClear();
@@ -245,6 +257,13 @@ beforeEach(() => {
   );
   harness.taskMove.mockReset();
   harness.taskMove.mockImplementation((call) => {
+    if (call.op === "start" && !harness.closed) harness.started = true;
+    if (harness.started)
+      return Promise.resolve({
+        kind: "move",
+        move: { ...request(), state: "preparing", targetHostId: "host-second" },
+        startsAllowed: true,
+      });
     if (call.op === "get")
       return Promise.resolve({
         kind: "move",
@@ -332,6 +351,69 @@ describe("task move request acceptance", () => {
         plan: { to: { kind: "personal" }, targetHostId: "host-second" },
       },
     });
+    expect(useTaskMoveDialogStore.getState().started?.moveId).toBe(MOVE_ID);
+  });
+
+  it("does not hand off a cancelled answer as a successful start", async () => {
+    harness.closed = true;
+    mountAccept();
+    const accept = await screen.findByRole("button", {
+      name: "Accept and move",
+    });
+    await waitFor(() => expect(accept).toHaveProperty("disabled", false));
+    await userEvent.click(accept);
+    expect(calls("start")).toHaveLength(1);
+    expect(useTaskMoveDialogStore.getState().started).toBeNull();
+  });
+
+  it("stops reading a closed review and names the task that stayed", async () => {
+    harness.taskMove.mockResolvedValue({
+      kind: "move",
+      move: { ...request(), state: "cancelled", endReason: "expired" },
+      startsAllowed: true,
+    });
+    vi.useFakeTimers();
+    try {
+      mountAccept();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6000);
+      });
+      expect(calls("get")).toHaveLength(1);
+      expect(screen.getByRole("dialog").textContent).toContain(
+        "The request expired. “Checkout latency” stays with Acme Platform.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers no answer for a past deadline even when still requested", async () => {
+    harness.expiresAt = Date.now() - 1000;
+    mountAccept();
+    await screen.findByText("The deadline has passed.");
+    expect(
+      screen.queryByRole("button", { name: "Accept and move" }),
+    ).toBeNull();
+    expect(screen.queryByRole("button", { name: "Decline" })).toBeNull();
+  });
+
+  it("guards against a second or opposite answer in the same tick", async () => {
+    mountAccept();
+    const accept = await screen.findByRole("button", {
+      name: "Accept and move",
+    });
+    await waitFor(() => expect(accept).toHaveProperty("disabled", false));
+    const decline = screen.getByRole("button", { name: "Decline" });
+    act(() => {
+      decline.click();
+      accept.click();
+      decline.click();
+    });
+    await waitFor(() => expect(calls("decline")).toHaveLength(1));
+    expect(calls("start")).toHaveLength(0);
   });
 
   it("opens the server move review after Personal's dropdown menu has unmounted", async () => {
@@ -508,6 +590,21 @@ describe("task move request acceptance", () => {
     });
     expect(send).toHaveProperty("disabled", false);
     await user.click(screen.getByRole("button", { name: "Check again" }));
+    expect(harness.checkAgain).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the known offline loss with Send when another computer fails", async () => {
+    harness.warning = "partial";
+    mountPicker();
+    await userEvent.click(
+      await screen.findByRole("radio", { name: /Dana Reed/ }),
+    );
+    const send = screen.getByRole("button", {
+      name: "Send request",
+      description: /Couldn't check.*Mac mini is off.*lost for good/,
+    });
+    expect(send).toHaveProperty("disabled", false);
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
     expect(harness.checkAgain).toHaveBeenCalledOnce();
   });
 

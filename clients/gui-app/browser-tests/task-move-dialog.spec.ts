@@ -488,6 +488,19 @@ test("recipient screen enables Decline immediately and guards physical host secr
   await expect(dialog).not.toContainText("Add variable");
 });
 
+test("keeps a 300-character title from covering a short task", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 256 });
+  await openTask(page, "waiting-long");
+  const bar = page.getByTestId("task-move-request-bar");
+  await expect(bar).toContainText(/….*until .* to accept/);
+  expect(await bar.evaluate((el) => el.clientHeight)).toBeLessThan(128);
+  await expect(bar.getByRole("button", { name: "Review" })).toBeInViewport({
+    ratio: 1,
+  });
+});
+
 for (const [role, action] of [
   ["waiting", "Review"],
   ["sender", "Cancel request"],

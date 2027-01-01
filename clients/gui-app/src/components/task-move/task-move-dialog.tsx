@@ -226,6 +226,8 @@ interface AcceptReviewContext {
   readonly declining: boolean;
   readonly onDecline: () => void;
   readonly onRequestRefused: (code: TaskMoveRefusalCode) => boolean;
+  readonly beginAnswer: () => boolean;
+  readonly finishAnswer: () => void;
 }
 
 /**
@@ -241,7 +243,10 @@ function TaskMoveAcceptDialog(props: {
   const openTitle = useRegisteredEpicTitle(target.taskId);
   const taskTitle = target.taskTitle ?? openTitle ?? "this task";
   const [endedLine, setEndedLine] = useState<string | null>(null);
-  const request = useAcceptedRequest(target);
+  const request = useAcceptedRequest(
+    target,
+    target.taskTitle ?? openTitle ?? null,
+  );
   const starting = useTaskMoveStarting();
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
   const { startedByViewer } = request;
@@ -263,6 +268,15 @@ function TaskMoveAcceptDialog(props: {
     return true;
   };
 
+  const answering = useRef(false);
+  function beginAnswer() {
+    if (answering.current) return false;
+    answering.current = true;
+    return true;
+  }
+  function finishAnswer() {
+    answering.current = false;
+  }
   const decline = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "decline") return;
     if (answer.kind === "refused") {
@@ -301,11 +315,20 @@ function TaskMoveAcceptDialog(props: {
     askedBy: request.askedBy,
     expiresAt: request.expiresAt,
     declining: decline.isPending,
-    onDecline: () =>
-      decline.mutate({
-        op: "decline",
-        body: { taskId: target.taskId, moveId: target.moveId },
-      }),
+    beginAnswer,
+    finishAnswer,
+    onDecline: () => {
+      if (!beginAnswer()) return;
+      decline.mutate(
+        {
+          op: "decline",
+          body: { taskId: target.taskId, moveId: target.moveId },
+        },
+        {
+          onSettled: finishAnswer,
+        },
+      );
+    },
     onRequestRefused: endIfRequestRefused,
   };
 
@@ -572,7 +595,12 @@ function TaskMoveOverviewDialog(props: {
 
   const start = () => {
     const plan = shownOverview.plan;
-    if (plan === null || send.isPending) return;
+    if (
+      plan === null ||
+      send.isPending ||
+      acceptContext?.beginAnswer() === false
+    )
+      return;
     if (viewerId.length > 0 && shownOverview.facts.target !== null) {
       saveSetupRecord({
         userId: viewerId,
@@ -587,10 +615,15 @@ function TaskMoveOverviewDialog(props: {
         snapshot: shownOverview.facts.setupSnapshot,
       });
     }
-    send.mutate({
-      op: "start",
-      body: { taskId: target.taskId, moveId, plan },
-    });
+    send.mutate(
+      {
+        op: "start",
+        body: { taskId: target.taskId, moveId, plan },
+      },
+      {
+        onSettled: acceptContext?.finishAnswer,
+      },
+    );
   };
 
   const openConnectorsInSettings = useCallback(
@@ -738,7 +771,11 @@ function useStartedMoveHandOff(
       toast.error(taskMoveRefusalSentence(answer.code, teamName));
       return;
     }
-    if (answer.move?.state === "requested") {
+    if (
+      !answer.move ||
+      answer.move.state === "cancelled" ||
+      answer.move.state === "requested"
+    ) {
       if (viewerId.length > 0) discardPending(viewerId, taskId, moveId);
       toast("The move didn't start. Check it, then press Move again.");
       return;
@@ -749,7 +786,8 @@ function useStartedMoveHandOff(
   const ownMoveSeen =
     current?.kind === "move" &&
     current.move?.moveId === moveId &&
-    current.move.state !== "requested";
+    current.move.state !== "requested" &&
+    current.move.state !== "cancelled";
   useEffect(() => {
     if (!ownMoveSeen) return;
     showStarted({ taskId, moveId, teamName });

@@ -29,6 +29,7 @@ export interface TaskMoveAcceptTarget {
  * quiet line above its tabs, and what the viewer may do about it.
  */
 export interface WaitingTaskMoveRequest {
+  readonly sourceEnvironmentId: string | null;
   readonly moveId: string;
   readonly line: string;
   /** `open`: the viewer is asked; `cancel`: they may cancel it. */
@@ -422,10 +423,14 @@ export const useTaskMoveDialogStore = create<TaskMoveDialogState>((set) => ({
     set((state) => {
       const current = state.requests.get(taskId) ?? null;
       if (
-        current?.moveId === request?.moveId &&
-        current?.line === request?.line &&
-        current?.action === request?.action &&
-        current?.teamName === request?.teamName
+        current === request ||
+        (current !== null &&
+          request !== null &&
+          current.moveId === request.moveId &&
+          current.line === request.line &&
+          current.action === request.action &&
+          current.sourceEnvironmentId === request.sourceEnvironmentId &&
+          current.teamName === request.teamName)
       ) {
         return state;
       }

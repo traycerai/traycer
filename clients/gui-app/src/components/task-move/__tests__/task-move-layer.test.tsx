@@ -1,8 +1,13 @@
+import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
   cleanup,
   fireEvent,
+  waitFor,
   render,
   screen,
 } from "@testing-library/react";
@@ -28,8 +33,10 @@ import {
 } from "@/stores/task-move/task-move-dialog-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 
+const signIn = signalSource("user-me");
 const harness = vi.hoisted(() => ({
   move: null as TaskMove | null,
+  taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   parked: false,
   toast: vi.fn(),
   surroundingsSessionActive: [] as boolean[],
@@ -60,6 +67,10 @@ vi.mock("@/hooks/task-move/use-task-move-progress", async (importOriginal) => ({
   ) => {
     harness.surroundingsSessionActive.push(sessionActive);
     return surroundingsOf({
+      viewer: {
+        userId: "user-me",
+        adminOfEnvironmentIds: new Set(["env-acme"]),
+      },
       names: new Map([
         ["user-alex", "Alex Rivera"],
         ["user-jordan", "Jordan Lee"],
@@ -94,8 +105,14 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => ({
     auth: {
-      taskMove: () =>
-        Promise.resolve({ kind: "move", move: null, startsAllowed: true }),
+      taskMove: harness.taskMove,
+      chosenSignIn: () => ({
+        userId: "user-me",
+        identityGeneration: 1,
+        accountGeneration: 1,
+        sessionFamily: "session-me",
+      }),
+      ...signIn.auth,
     },
   }),
 }));
@@ -148,6 +165,9 @@ beforeEach(() => {
   );
   startedHere();
   harness.move = null;
+  harness.taskMove
+    .mockReset()
+    .mockResolvedValue({ kind: "move", move: null, startsAllowed: true });
   harness.parked = false;
   harness.toast.mockReset();
   harness.surroundingsSessionActive = [];
@@ -177,7 +197,7 @@ describe("task move progress layer", () => {
       from: { kind: "team", environmentId: "env-acme" },
       to: { kind: "personal", userId: "user-me" },
       requestedByUserId: "user-alex",
-      expiresAt: new Date(2027, 0, 9, 12).getTime(),
+      expiresAt: Date.now() + 60000,
     });
     const view = render(tree(client, true));
     fireEvent.click(screen.getByRole("button", { name: "Review" }));
@@ -196,6 +216,65 @@ describe("task move progress layer", () => {
       "The request expired. This task stays with Acme.",
     );
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+  });
+
+  it.each(["preparing", "requested"] as const)(
+    "only cancels the same unanswered request after reading %s",
+    async (state) => {
+      useTaskMoveDialogStore.getState().reset();
+      harness.move = baseMove({
+        state: "requested",
+        from: { kind: "team", environmentId: "env-acme" },
+        to: { kind: "personal", userId: "user-alex" },
+        requestedByUserId: "user-me",
+        expiresAt: null,
+      });
+      harness.taskMove.mockResolvedValue({
+        kind: "move",
+        move: { ...harness.move, state },
+        startsAllowed: true,
+      });
+      const client = new QueryClient();
+      useAuthStore.setState({ status: "signed-in" });
+      client.setQueryData(taskMoveQueryKeys.move("user-me", "task-1"), {
+        kind: "move",
+        move: harness.move,
+        startsAllowed: true,
+      });
+      render(tree(client, true));
+      harness.taskMove.mockClear();
+      act(() => {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel request" }));
+      });
+      await waitFor(() =>
+        expect(client.isFetching() + client.isMutating()).toBe(0),
+      );
+      expect(harness.taskMove.mock.calls[0]?.[0]).toMatchObject({ op: "get" });
+      expect(
+        harness.taskMove.mock.calls.filter(([call]) => call.op === "cancel"),
+      ).toHaveLength(state === "requested" ? 1 : 0);
+    },
+  );
+
+  it("withdraws Review at the deadline while waiting for confirmation", async () => {
+    vi.useFakeTimers();
+    useTaskMoveDialogStore.getState().reset();
+    harness.move = baseMove({
+      state: "requested",
+      from: { kind: "team", environmentId: "env-acme" },
+      to: { kind: "personal", userId: "user-me" },
+      requestedByUserId: "user-alex",
+      expiresAt: Date.now() + 5000,
+    });
+    render(tree(new QueryClient(), true));
+    expect(screen.getByRole("button", { name: "Review" })).toBeTruthy();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000);
+    });
+    expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+    expect(screen.getByTestId("task-move-request-bar").textContent).toBe(
+      "The deadline has passed.",
+    );
   });
 
   it("debounces the moving dialog, so a fast completed move never flashes it", async () => {

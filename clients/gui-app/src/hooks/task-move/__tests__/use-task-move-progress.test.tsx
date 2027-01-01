@@ -14,7 +14,8 @@ const harness = vi.hoisted(() => ({
   role: null as PermissionRole | null,
   readTask: vi.fn(),
   tiers: new Map<string, string>(),
-  asked: false,
+  asked: [] as string[],
+  refetch: vi.fn(),
   chatRecordRefsByKey: {} as Record<string, ChatRecordRef>,
   chatRecordRefsRemovedAt: {} as Record<string, ChatRecordRefRemoval>,
 }));
@@ -93,12 +94,19 @@ vi.mock("@/hooks/chats/use-cloud-chat-queries", () => ({
   useCloudChatViewerId: () => "user-me",
 }));
 vi.mock("@/stores/notifications/merged-notifications", () => ({
-  useMergedNotificationSelector: () => harness.asked,
+  useMergedNotificationSelector: (
+    select: (rows: readonly object[]) => unknown,
+  ) =>
+    select(
+      harness.asked.map((moveId) => ({
+        payload: { kind: "taskMoveRequest", epicId: "task-1", moveId },
+      })),
+    ),
 }));
 vi.mock("@/hooks/task-move/use-task-move-calls", () => ({
   useTaskMoveQuery: (taskId: string | null) => {
     harness.readTask(taskId);
-    return { data: undefined };
+    return { data: undefined, refetch: harness.refetch };
   },
 }));
 vi.mock("@/hooks/host/use-host-directory-list-query", () => ({
@@ -121,8 +129,9 @@ const {
 beforeEach(() => {
   harness.role = null;
   harness.readTask.mockClear();
+  harness.refetch.mockClear();
   harness.tiers = new Map();
-  harness.asked = false;
+  harness.asked = [];
   harness.chatRecordRefsByKey = {};
   harness.chatRecordRefsRemovedAt = {};
   useTaskMoveDialogStore.getState().reset();
@@ -139,12 +148,25 @@ describe("useTaskMove", () => {
     expect(harness.readTask).toHaveBeenCalledWith(null);
   });
 
+  it("refreshes an open editor task for each new invitation even with an older notice present", () => {
+    harness.role = "editor";
+    const view = renderHook(() => useTaskMove("task-1"));
+    expect(harness.refetch).not.toHaveBeenCalled();
+    harness.asked = ["first"];
+    view.rerender();
+    expect(harness.refetch).toHaveBeenCalledOnce();
+    harness.asked = ["first", "second"];
+    view.rerender();
+    view.rerender();
+    expect(harness.refetch).toHaveBeenCalledTimes(2);
+  });
+
   it("reads while a request is present and keeps reading after the request clears once start was recorded", () => {
     harness.role = null;
-    harness.asked = true;
+    harness.asked = ["first"];
     const view = renderHook(() => useTaskMove("task-1"));
     expect(harness.readTask).toHaveBeenLastCalledWith("task-1");
-    harness.asked = false;
+    harness.asked = [];
     useTaskMoveDialogStore
       .getState()
       .showStarted({ taskId: "task-1", moveId: "move-1", teamName: "Acme" });

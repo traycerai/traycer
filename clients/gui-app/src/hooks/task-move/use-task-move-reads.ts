@@ -217,10 +217,17 @@ export function useTaskMoveReads(
     sourceLabels === null,
     !local.answered,
   ].some(Boolean);
-  const failed =
-    owner.failed ||
-    (destination === "request" ? chatList.isError : readGaveUp(chatList));
-  const refresh = useSourceRefresh(owner.sourceEnvironmentId, chatList.refetch);
+  const failed = [
+    owner.failed,
+    destination === "request" ? chatList.isError : readGaveUp(chatList),
+  ].some(Boolean);
+  const refresh = useSourceRefresh(
+    destination === "request"
+      ? target.environmentId
+      : owner.sourceEnvironmentId,
+    chatList.refetch,
+    owner.refreshMembers,
+  );
   return {
     inputs,
     source: owner.source,
@@ -236,6 +243,7 @@ export function useTaskMoveReads(
 function useSourceRefresh(
   environmentId: string | null,
   refreshChats: () => Promise<unknown>,
+  refreshMembers: () => Promise<unknown>,
 ) {
   const queryClient = useQueryClient();
   const viewer = useCloudChatViewerId();
@@ -244,6 +252,7 @@ function useSourceRefresh(
     setRunning(true);
     const reads: Promise<unknown>[] = [
       refreshChats(),
+      refreshMembers(),
       queryClient.invalidateQueries({
         queryKey: taskMoveQueryKeys.sourceFactsAll(),
       }),
@@ -413,6 +422,7 @@ function useTaskMoveOwner(
   readonly direction: MoveDirection;
   readonly source: MovePlaceLabel | null;
   readonly collaborators: EpicCollaboratorsView | undefined;
+  readonly refreshMembers: () => Promise<unknown>;
   readonly targetTeamId: string | null;
   readonly sourceEnvironmentId: string | null;
   readonly names: ReadonlyMap<string, string>;
@@ -476,6 +486,7 @@ function useTaskMoveOwner(
       names,
     }),
     collaborators: collaborators.data,
+    refreshMembers: () => collaborators.query.refetch(),
     targetTeamId:
       environments.find(
         (environment) =>

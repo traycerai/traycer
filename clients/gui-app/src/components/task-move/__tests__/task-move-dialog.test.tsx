@@ -1,3 +1,4 @@
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -33,6 +34,17 @@ const harness = vi.hoisted(() => ({
   navigate: vi.fn(),
 }));
 
+const auth = {
+  ...signalSource("user-me").auth,
+  taskMove: harness.taskMove,
+  chosenSignIn: () => ({
+    userId: "user-me",
+    identityGeneration: 1,
+    accountGeneration: 1,
+    sessionFamily: "fixture-session",
+  }),
+};
+
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
   useNavigate: () => harness.navigate,
@@ -46,7 +58,7 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
     }),
 }));
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
+  useHostBinding: () => ({ auth }),
 }));
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: (section: string) => {

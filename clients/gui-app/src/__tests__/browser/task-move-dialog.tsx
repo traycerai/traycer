@@ -877,6 +877,7 @@ const REQUEST_MOVE: TaskMove = {
 
 const requestLines = new Set([
   "waiting",
+  "waiting-long",
   "sender",
   "observer",
   "declined",
@@ -912,7 +913,7 @@ function RequestLineFixture(): ReactElement {
         adminOfEnvironmentIds: new Set(STATE === "sender" ? ["env-acme"] : []),
       },
     },
-    "Checkout Flow Redesign",
+    STATE === "waiting-long" ? "A".repeat(300) : "Checkout Flow Redesign",
   );
   return (
     <SampleTask

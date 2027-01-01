@@ -218,17 +218,21 @@ describe("useTaskMoveQuery polling", () => {
     await act(async () => {
       await view.result.current.refetch();
     });
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(getCalls()).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getCalls()).toHaveLength(2);
     harness.taskMove.mockResolvedValue(
       answered(baseMove({ state: "cancelled", endReason: "declined" }), true),
     );
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(getCalls()).toHaveLength(2);
+    expect(getCalls()).toHaveLength(3);
     view.rerender();
     expect(view.result.current.data).toMatchObject({
       move: { endReason: "declined" },
     });
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(getCalls()).toHaveLength(2);
+    expect(getCalls()).toHaveLength(3);
   });
 
   it("asks nothing for a task id that is null", async () => {
@@ -252,6 +256,15 @@ describe("useTaskMoveAvailable", () => {
     view.unmount();
     return result;
   }
+
+  it("keeps Move to available for a pending return to the viewer's Personal", () => {
+    const move = baseMove({
+      state: "requested",
+      requestedByUserId: "user-me",
+      to: { kind: "personal", userId: "user-me" },
+    });
+    expect(availableWith(answered(move, true))).toBe(true);
+  });
 
   it("is unknown until the server answers", () => {
     harness.taskMove.mockReturnValue(new Promise(() => undefined));
@@ -279,6 +292,50 @@ describe("useTaskMoveAvailable", () => {
 });
 
 describe("useTaskMoveSendMutation", () => {
+  it.each(["start", "decline", "cancel"] as const)(
+    "ignores a late %s after changing sign-ins",
+    async (op) => {
+      const answer = Promise.withResolvers<TaskMoveRead>();
+      const started = Promise.withResolvers<void>();
+      harness.taskMove.mockImplementation(() => {
+        started.resolve();
+        return answer.promise;
+      });
+      const onAnswer = vi.fn();
+      const view = renderHook(() => useTaskMoveSendMutation(onAnswer), {
+        wrapper,
+      });
+      const body = { taskId: "task-1", moveId: MOVE_ID };
+      const sending = view.result.current.mutateAsync(
+        op === "start"
+          ? {
+              op,
+              body: {
+                ...body,
+                plan: {
+                  to: { kind: "personal" },
+                  targetHostId: "host-2",
+                  privateChatIds: [],
+                  leaveChatIds: [],
+                  cloudCopyChatIds: [],
+                },
+              },
+            }
+          : { op, body },
+      );
+      await started.promise;
+      harness.userId = "user-next";
+      answer.resolve(
+        answered(moveIn(op === "start" ? "preparing" : "cancelled"), false),
+      );
+      await sending;
+      expect(
+        queryClient.getQueryData(taskMoveQueryKeys.move("user-me", "task-1")),
+      ).toBeUndefined();
+      expect(onAnswer).not.toHaveBeenCalled();
+    },
+  );
+
   it("rejects an unusable answer and reads the move again", async () => {
     harness.taskMove.mockResolvedValue({ kind: "unavailable" });
     const read = renderHook(() => useTaskMoveQuery("task-1", false), {

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { ChatAppearance } from "@traycer/protocol/host/epic/chat-appearance";
 import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
@@ -168,12 +168,14 @@ export function useTaskMove(taskId: string): TaskMove | null {
     null,
   );
   const editable = isEditableRole(contextRole ?? peekedRole);
-  const asked = useMergedNotificationSelector((rows) =>
-    rows.some(
-      (row) =>
-        row.payload?.kind === "taskMoveRequest" &&
-        row.payload.epicId === taskId,
-    ),
+  const invitations = useMergedNotificationSelector((rows) =>
+    rows
+      .flatMap(({ payload }) =>
+        payload?.kind === "taskMoveRequest" && payload.epicId === taskId
+          ? [payload.moveId]
+          : [],
+      )
+      .join(","),
   );
   const watching = useTaskMoveDialogStore(
     (state) =>
@@ -183,9 +185,13 @@ export function useTaskMove(taskId: string): TaskMove | null {
       state.requests.has(taskId),
   );
   const query = useTaskMoveQuery(
-    editable || asked || watching ? taskId : null,
+    editable || invitations || watching ? taskId : null,
     "while-moving",
   );
+  const { refetch } = query;
+  useEffect(() => {
+    if (invitations) void refetch();
+  }, [invitations, refetch]);
   return query.data?.kind === "move" ? query.data.move : null;
 }
 

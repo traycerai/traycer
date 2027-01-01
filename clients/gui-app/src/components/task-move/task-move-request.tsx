@@ -246,14 +246,24 @@ export function TaskMoveRequestPickerView(props: PickerProps): ReactNode {
         warn
           ? {
               id: warningId,
-              content: props.checkFailed ? (
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <WarningLine>Couldn't check</WarningLine>
-                  <CheckAgain {...check} />
-                </div>
-              ) : (
-                <SavedWarning saved={{ copies }} recipient={name} {...check} />
-              ),
+              content:
+                copies.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <WarningLine>Couldn't check</WarningLine>
+                    <CheckAgain {...check} />
+                  </div>
+                ) : (
+                  <>
+                    {props.checkFailed ? (
+                      <WarningLine>Couldn't check</WarningLine>
+                    ) : null}
+                    <SavedWarning
+                      saved={{ copies }}
+                      recipient={name}
+                      {...check}
+                    />
+                  </>
+                ),
             }
           : null
       }
@@ -368,7 +378,7 @@ export function TaskMoveRequestDialog(props: {
       rechecking={reads.recheckingSources}
       onCheckAgain={reads.refreshSources}
       overview={
-        picked === null
+        picked === null || reads.failed
           ? null
           : buildMoveOverview(
               { ...reads.inputs, viewerUserId: picked },
