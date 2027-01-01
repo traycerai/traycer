@@ -646,7 +646,7 @@ it.each(["Retry", "16 s hidden"])(
       await pageIn(frame).serve();
       retired.resolve();
       await flush();
-      expect(unregister.mock.calls).toEqual([register.mock.calls[0]]);
+      expect(unregister.mock.calls).toEqual([[register.mock.calls[0][0]]]);
       expect(request).toHaveBeenCalledTimes(1);
       expect(onScreen("Report")).toBe(frame);
       expect(retry()).toBeNull();

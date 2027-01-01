@@ -456,6 +456,8 @@ export function CanvasBoardFrame({
         navigate();
         setCrashed(false);
       }
+      // The frame's own notice stands: no board is on its way.
+      if (status === "unsupported") setRead(null);
       if (status === "crashed") setCrashed(true);
       updateSearchedPage.current?.();
       events?.onStatus(path, status);

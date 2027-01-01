@@ -1470,6 +1470,9 @@ function SandboxFrameInstance(props: {
         if (error instanceof ArtifactPagesUnsupportedError) {
           mount.dispose();
           setUnsupported(frameGeneration);
+          // No read is coming: a wait left up would cover the notice.
+          pending.current = null;
+          reportOutcome(false);
           onStatus("unsupported");
           return;
         }
