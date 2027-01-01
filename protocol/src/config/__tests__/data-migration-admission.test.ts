@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readdirSync,
   renameSync,
@@ -10,6 +11,7 @@ import {
   utimesSync,
   writeFileSync,
 } from "node:fs";
+import { link, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -66,6 +68,11 @@ const entryRenameControl = vi.hoisted(() => ({
   hold: null as ((to: string) => Promise<void>) | null,
 }));
 
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return { ...actual, openSync: vi.fn(actual.openSync) };
+});
+
 // Passes through to the real `link` unless a test makes the filesystem refuse
 // hard links (Android app storage answers EACCES).
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -95,7 +102,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.open(...args);
     },
-    link: (existing: string, created: string) => {
+    unlink: vi.fn(actual.unlink),
+    link: vi.fn((existing: string, created: string) => {
       const code = hardLinkControl.refuseWith;
       if (code === null) return actual.link(existing, created);
       return Promise.reject(
@@ -104,7 +112,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           syscall: "link",
         }),
       );
-    },
+    }),
   };
 });
 
@@ -160,6 +168,10 @@ const admissions: MigrationAdmission[] = [];
 const locks: MigrationCoordinatorLock[] = [];
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
+  vi.mocked(openSync).mockReset();
+  vi.mocked(link).mockReset();
+  vi.mocked(unlink).mockReset();
   breakStaleLockControl.contended = false;
   hardLinkControl.refuseWith = null;
   admissionOpenControl.refuseWith = null;
@@ -1112,10 +1124,111 @@ describe("withAdmissionMutex", () => {
     expect(readFileSync(mutexPath(f), "utf8")).toBe(before);
   });
 
+  function windows(): void {
+    vi.stubGlobal(
+      "process",
+      Object.create(process, { platform: { value: "win32" } }),
+    );
+  }
+
+  const denied = Object.assign(new Error("access denied"), { code: "EPERM" });
+
+  it("waits when Windows denies opening a lock being removed", async () => {
+    windows();
+    const f = bootstrapFixture();
+    writeMutex(f, 4003, Date.now());
+    vi.mocked(openSync).mockImplementationOnce((path) => {
+      expect(path).toBe(mutexPath(f));
+      rmSync(mutexPath(f));
+      throw denied;
+    });
+    await expect(
+      withAdmissionMutex({
+        bootstrapDir: f.bootstrapDir,
+        probe: new FakeProbe(),
+        waitMs: 1_000,
+        fn: () => Promise.resolve("ran"),
+      }),
+    ).resolves.toBe("ran");
+    expect(readdirSync(f.bootstrapDir)).toEqual([]);
+  });
+
+  it("times out without overtaking an unreadable old Windows lock", async () => {
+    windows();
+    const f = bootstrapFixture();
+    writeMutex(f, 4003, Date.now() - ADMISSION_MUTEX_MAX_HOLD_MS);
+    const before = readFileSync(mutexPath(f), "utf8");
+    vi.mocked(openSync).mockImplementation(() => {
+      throw denied;
+    });
+    const fn = vi.fn(async () => "ran");
+    await expect(
+      withAdmissionMutex({
+        bootstrapDir: f.bootstrapDir,
+        probe: new FakeProbe(),
+        waitMs: 0,
+        fn,
+      }),
+    ).rejects.toMatchObject({ code: "admission-busy" });
+    expect(fn).not.toHaveBeenCalled();
+    expect(readFileSync(mutexPath(f), "utf8")).toBe(before);
+  });
+
+  it("retries when Windows denies only the admission link destination", async () => {
+    windows();
+    const f = bootstrapFixture();
+    vi.mocked(link).mockRejectedValueOnce(
+      Object.assign(new Error("denied"), { code: "EACCES" }),
+    );
+    await expect(
+      withAdmissionMutex({
+        bootstrapDir: f.bootstrapDir,
+        probe: new FakeProbe(),
+        waitMs: 1_000,
+        fn: () => Promise.resolve("ran"),
+      }),
+    ).resolves.toBe("ran");
+    expect(readdirSync(f.bootstrapDir)).toEqual([]);
+  });
+
+  it("retries the Windows ownership read on release", async () => {
+    windows();
+    const f = bootstrapFixture();
+    await withAdmissionMutex({
+      bootstrapDir: f.bootstrapDir,
+      probe: new FakeProbe(),
+      waitMs: 1_000,
+      fn: () => {
+        vi.mocked(openSync).mockImplementationOnce(() => {
+          throw denied;
+        });
+        return Promise.resolve();
+      },
+    });
+    expect(readdirSync(f.bootstrapDir)).toEqual([]);
+  });
+
+  it("rechecks ownership after Windows denies unlink on release", async () => {
+    windows();
+    const f = bootstrapFixture();
+    vi.mocked(unlink).mockImplementationOnce(() => {
+      writeMutex(f, 4003, Date.now());
+      return Promise.reject(denied);
+    });
+    await withAdmissionMutex({
+      bootstrapDir: f.bootstrapDir,
+      probe: new FakeProbe(),
+      waitMs: 1_000,
+      fn: () => Promise.resolve(),
+    });
+    expect(readFileSync(mutexPath(f), "utf8")).toContain("other-holder");
+  });
+
   it.each(["EACCES", "EPERM", "ENOTSUP"])(
     "refuses as bootstrap-unusable when the filesystem refuses hard links (%s), leaving no temp file",
     async (code) => {
       const f = bootstrapFixture();
+      windows();
       hardLinkControl.refuseWith = code;
       let ran = false;
       const error = await withAdmissionMutex({
