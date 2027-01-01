@@ -38,7 +38,11 @@ interface PanelProbe {
   ) => void;
   readonly setPending: (
     status:
-      "queued" | "delivering" | "retrying" | "authentication-required" | null,
+      | "queued"
+      | "delivering"
+      | "retrying"
+      | "authentication-required"
+      | null,
   ) => void;
   readonly setOutcome: (outcome: "saved" | "hold") => void;
   readonly finish: () => void;

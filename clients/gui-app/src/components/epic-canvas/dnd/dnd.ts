@@ -361,7 +361,8 @@ export interface TaskBotLift {
 }
 
 export type TaskBotOrderDrop =
-  TaskBotLift | { readonly type: "thread"; readonly rowKey: string };
+  | TaskBotLift
+  | { readonly type: "thread"; readonly rowKey: string };
 
 /**
  * A task's Bots list as the target of a bot row dragged to reorder it. Like a
