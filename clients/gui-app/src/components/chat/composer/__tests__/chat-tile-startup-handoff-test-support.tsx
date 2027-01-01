@@ -116,7 +116,10 @@ vi.mock("@/hooks/providers/use-providers-list-query", () => ({
   }),
 }));
 vi.mock("@/hooks/providers/use-tab-providers-list-query", () => ({
-  useTabProvidersList: () => ({ data: { providers: answers.providers } }),
+  useTabProvidersList: () => ({
+    entryHash: answers.tabHostId,
+    data: { providers: answers.providers },
+  }),
 }));
 // The cloud catalogue: which agents sandboxes run.
 vi.mock("@/hooks/sandboxes/use-sandbox-catalogue-query", () => ({
@@ -536,6 +539,7 @@ export function surfaceProps(
         readonly pendingInterview?: PendingInterviewView | null;
         readonly isCopy?: boolean;
         readonly awaitsAccess?: ChatAccessWait;
+        readonly providerFallback?: SurfaceProps["providerFallback"];
       }
     | undefined,
 ): SurfaceProps {
@@ -567,7 +571,7 @@ export function surfaceProps(
       sessionSettingsSeed: committedSettings,
       workspaceAvailability: composerReady,
     },
-    providerFallback: noProviderFallback,
+    providerFallback: options?.providerFallback ?? noProviderFallback,
   };
 }
 

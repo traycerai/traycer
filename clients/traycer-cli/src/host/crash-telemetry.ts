@@ -17,6 +17,7 @@ import {
   type HeapSpaceName,
   type HeapSpaceUsedBytes,
   type HostErrorClass,
+  type HostRuntimeFailure,
   type HostStderrLastLine,
   type StderrFatalKind,
 } from "./crash-diagnostics";
@@ -86,6 +87,7 @@ export interface HostCrashTelemetry {
    * (`crash-diagnostics.ts`): never the text, which stays on the machine.
    */
   readonly stderrFatal: StderrFatalKind;
+  readonly runtimeFailure?: HostRuntimeFailure;
   /**
    * The host-authored raw line the capture ends on (`crash-diagnostics.ts`):
    * a closed set, never the line.
@@ -275,6 +277,10 @@ export function buildHostCrashEvent(
       // intent existed that the supervisor did not act on. They split the
       // "wrote, no recognised fatal, no stop asked" exit 1 into its causes.
       host_last_line: telemetry.hostLastLine,
+      ...(telemetry.runtimeFailure === "missing" ||
+      telemetry.runtimeFailure === "unloadable"
+        ? { host_runtime_failure: telemetry.runtimeFailure }
+        : {}),
       host_error_class: telemetry.errorClass,
       host_error_code: telemetry.errorCode,
       stop_intent_state: telemetry.stopIntentState,

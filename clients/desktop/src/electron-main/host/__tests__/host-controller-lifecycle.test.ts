@@ -81,6 +81,8 @@ vi.mock("../../app/host-login-item", () => ({
   hasUnappliedPendingLoginItemRevision: vi.fn(async () => false),
   readHostStartLoginItemStatus: vi.fn(() => "enabled"),
   readHostLoginItemStatus: vi.fn(() => "enabled"),
+  readHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
+  readLegacyHostLaunchdJobTarget: vi.fn(async () => ({ kind: "absent" })),
   readParkedRegistrationTakeover: vi.fn(async () => ({
     kind: "no-takeover",
     reason: "primary-manageable",
@@ -1280,6 +1282,9 @@ describe("withDesktopLifecycleOrigin", () => {
   });
 });
 
+const PREPARE_REMOVAL =
+  "host uninstall --prepare-removal --lifecycle-origin desktop";
+
 type PackagedMacTeardownRoute = readonly [
   string,
   (controller: HostController) => Promise<MutationOutcome<unknown>>,
@@ -1307,7 +1312,7 @@ const PACKAGED_MAC_TEARDOWN_ROUTES: readonly PackagedMacTeardownRoute[] = [
 describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
   "packaged macOS %s with a durable update attempt",
   (routeName, runRoute, submitsFullUninstall) => {
-    it("refuses an active apply before unregister or CLI uninstall and preserves its record", async () => {
+    it("refuses an active apply before unregister or full uninstall and preserves its record", async () => {
       usePackagedMacHost();
       const expectedBytes = await seedTeardownAttempt("active-applying");
       const events: string[] = [];
@@ -1318,25 +1323,21 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       vi.mocked(streamBundledTraycerCliJson).mockImplementation(
         async (opts) => {
           events.push(opts.args.join(" "));
-          return {
-            data: { removedInstallDir: true, serviceUninstalled: true },
-          };
+          return { data: { stopped: true } };
         },
       );
 
       const outcome = await runRoute(newReachableController());
 
       expect(outcome.kind).toBe("deferred");
-      expect(events).toEqual([]);
-      expect(unregisterHostLoginItemGuarded).not.toHaveBeenCalled();
-      expect(streamBundledTraycerCliJson).not.toHaveBeenCalled();
+      expect(events).toEqual(submitsFullUninstall ? [PREPARE_REMOVAL] : []);
       expect(teardownAttemptBytes()).toBe(expectedBytes);
       if (routeName === "removeTraycer") {
         expect(await isHostRemovedByUser()).toBe(false);
       }
     });
 
-    it("advances only the matching activation park sequence and orders full uninstall after unregister", async () => {
+    it("advances only the matching activation park sequence and orders a full uninstall as stop, unregister, uninstall", async () => {
       usePackagedMacHost();
       const previousBytes = await seedTeardownAttempt(
         "matching-activation-park",
@@ -1347,7 +1348,7 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       }
       const expected = { ...previous, sequence: 8 };
       const events: string[] = [];
-      const attemptsAtUninstall: string[] = [];
+      const attemptAtCliCall: string[] = [];
       vi.mocked(unregisterHostLoginItemGuarded).mockImplementation(
         async (revalidate, confirmRegistrationAbsent) => {
           events.push("unregister");
@@ -1356,10 +1357,12 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       );
       vi.mocked(streamBundledTraycerCliJson).mockImplementation(
         async (opts) => {
-          attemptsAtUninstall.push(teardownAttemptBytes());
+          attemptAtCliCall.push(teardownAttemptBytes());
           events.push(opts.args.join(" "));
           return {
-            data: { removedInstallDir: true, serviceUninstalled: true },
+            data: opts.args.includes("--prepare-removal")
+              ? { stopped: true }
+              : { removedInstallDir: true, serviceUninstalled: true },
           };
         },
       );
@@ -1369,20 +1372,17 @@ describe.each(PACKAGED_MAC_TEARDOWN_ROUTES)(
       expect(outcome.kind).toBe("ok");
       expect(events).toEqual(
         submitsFullUninstall
-          ? ["unregister", "host uninstall --all --lifecycle-origin desktop"]
+          ? [
+              PREPARE_REMOVAL,
+              "unregister",
+              "host uninstall --all --require-stopped --lifecycle-origin desktop",
+            ]
           : ["unregister"],
       );
-      expect(unregisterHostLoginItemGuarded).toHaveBeenCalledTimes(1);
-      expect(streamBundledTraycerCliJson).toHaveBeenCalledTimes(
-        submitsFullUninstall ? 1 : 0,
-      );
-      if (submitsFullUninstall) {
-        expect(
-          attemptsAtUninstall.map((bytes): unknown => JSON.parse(bytes)),
-        ).toEqual([expected]);
-      } else {
-        expect(JSON.parse(teardownAttemptBytes())).toEqual(expected);
-      }
+      expect(
+        attemptAtCliCall.map((bytes): unknown => JSON.parse(bytes)),
+      ).toEqual(submitsFullUninstall ? [previous, expected] : []);
+      expect(JSON.parse(teardownAttemptBytes())).toEqual(expected);
       if (routeName === "removeTraycer") {
         expect(await isHostRemovedByUser()).toBe(true);
       }

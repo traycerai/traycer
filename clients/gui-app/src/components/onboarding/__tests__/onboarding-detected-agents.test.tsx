@@ -247,6 +247,7 @@ const fixtures = vi.hoisted(() => {
     ),
     awaitLoginMutate: vi.fn<AwaitLoginMutate>(),
     awaitLoginReset: vi.fn(),
+    touchLoginMutate: vi.fn(),
     cancelLoginMutate: vi.fn<(vars: CancelLoginVariables) => void>(),
     // Modelled for the same reason `startLogin`'s are: the component derives
     // its "did not authenticate" row message from the mutation RESULT rather
@@ -420,7 +421,7 @@ vi.mock("@/hooks/providers/use-providers-submit-login-code-mutation", () => ({
 
 vi.mock("@/hooks/providers/use-providers-touch-login-mutation", () => ({
   useProvidersTouchLogin: () => ({
-    mutate: vi.fn(),
+    mutate: fixtures.touchLoginMutate,
     isPending: false,
     error: null,
     reset: vi.fn(),
@@ -556,6 +557,7 @@ function resetFixtures(): void {
   fixtures.awaitLoginPending = false;
   fixtures.awaitLoginSuccess = false;
   fixtures.awaitLoginData = undefined;
+  fixtures.touchLoginMutate.mockReset();
   fixtures.cancelLoginMutate.mockReset();
   fixtures.setEnabledMutate.mockReset();
   fixtures.setEnabledPending = false;
@@ -1591,6 +1593,64 @@ describe("SignInToEnableButton unauthenticated outcome", () => {
       view.rerender(<OnboardingDetectedAgents />);
     });
   }
+
+  it.each(["expired", "approved"])(
+    "keeps the short first-setup wait for Devin (%s)",
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        fixtures.providers = [
+          {
+            ...fixtures.signInProvider,
+            providerId: "devin",
+            loginCapability: {
+              oauthArgs: ["acp"],
+              token: { vars: ["WINDSURF_API_KEY"] },
+              remoteSafe: null,
+              terminalLogin: null,
+              codePaste: null,
+              selfOpensBrowser: {},
+            },
+          },
+        ];
+        const view = render(<OnboardingDetectedAgents />);
+        fireEvent.click(signInButton());
+        const [, startOptions] = latestStartLoginCall();
+        await act(() => {
+          startOptions.onSuccess({ started: true, url: null });
+          return Promise.resolve();
+        });
+        const approved = outcome === "approved";
+        await act(() =>
+          vi.advanceTimersByTimeAsync(approved ? 120_000 : 180_000),
+        );
+        expect(fixtures.touchLoginMutate).not.toHaveBeenCalled();
+        if (approved) {
+          settleWith(view, {
+            state: {
+              auth: { status: "authenticated" },
+              authPending: false,
+              profiles: [],
+            },
+          });
+          expect(fixtures.setEnabledMutate).toHaveBeenCalledWith({
+            providerId: "devin",
+            enabled: true,
+            profileAction: null,
+          });
+        } else {
+          settleWith(view, {
+            state: null,
+            refusal: { reason: "the client disconnected", actionUrl: null },
+          });
+          expect(screen.getByText("the client disconnected")).toBeDefined();
+          expect(fixtures.setEnabledMutate).not.toHaveBeenCalled();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   for (const { label, completion } of FAILED_OUTCOMES) {
     it(`states the outcome in the row after ${label}`, async () => {

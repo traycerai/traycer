@@ -618,18 +618,24 @@ function promptBounds(node: HTMLElement): {
   top: number | null;
   bottom: number | null;
 } {
-  const nodeRect = node.getBoundingClientRect();
-  let top: number | null = null;
-  let bottom: number | null = null;
-  const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
-    const content = text.textContent ?? "";
-    const rect = text.parentElement?.getBoundingClientRect();
-    if (rect === undefined) continue;
-    if (content.includes("PROBE-PROMPT")) top = rect.top - nodeRect.top;
-    if (content.includes("PROBE-END")) bottom = rect.bottom - nodeRect.top;
+  const origin = node.getBoundingClientRect().top;
+  for (const message of node.querySelectorAll("[data-user-message-display]")) {
+    const text = message.textContent;
+    if (!text.includes("PROBE-PROMPT")) continue;
+    // A long prompt folds. Its last paragraph still has a layout box
+    // beyond the clip. Measure the bubble, Show more and the floating
+    // corner actions, which can reach below the bubble itself.
+    const box = message.getBoundingClientRect();
+    let bottom = box.bottom;
+    for (const button of message.querySelectorAll("button")) {
+      bottom = Math.max(bottom, button.getBoundingClientRect().bottom);
+    }
+    return {
+      top: box.top - origin,
+      bottom: text.includes("PROBE-END") ? bottom - origin : null,
+    };
   }
-  return { top, bottom };
+  return { top: null, bottom: null };
 }
 
 function readGeometry(

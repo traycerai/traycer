@@ -1,10 +1,11 @@
 import type { ChatRunSettings } from "@traycer/protocol/host/agent/gui/subscribe";
-import { useContext, useEffect, useRef } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   QueryClientContext,
   type Query,
   type QueryCache,
 } from "@tanstack/react-query";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { useSurfacePresence } from "@/components/epic-tabs/surface-presence";
 import { useListActivity } from "@/components/home/composer/surface-activity-hooks";
 import { toast } from "sonner";
@@ -242,11 +243,27 @@ type AccountList = Query<ProvidersListResponse>;
 interface ClaudeNotice {
   recovered: boolean;
   announced: boolean;
+  check: () => void;
 }
 const claudeSignOuts = new WeakMap<AccountList, ClaudeNotice>();
 
 function observeSignOut(cache: QueryCache, entry: AccountList): ClaudeNotice {
-  const notice = { recovered: false, announced: false };
+  // After a confirmed wait, a later sign-out can rearm the shared notice
+  // only once the list has moved away from its cached sign-out.
+  function check() {
+    const claude = entry.state.data?.providers.find(
+      (row) => row.providerId === "claude-code",
+    );
+    if (
+      claude &&
+      (isProviderAmbientAuthenticated(claude) ||
+        (notice.announced && !isProviderAmbientSignedOut(claude)))
+    ) {
+      notice.recovered = true;
+      unsubscribe();
+    }
+  }
+  const notice = { recovered: false, announced: false, check };
   claudeSignOuts.set(entry, notice);
   const unsubscribe = cache.subscribe((event) => {
     if (event.query !== entry) return;
@@ -254,13 +271,7 @@ function observeSignOut(cache: QueryCache, entry: AccountList): ClaudeNotice {
       unsubscribe();
       claudeSignOuts.delete(entry);
     } else if (event.type === "updated" && event.action.type === "success") {
-      const claude = entry.state.data?.providers.find(
-        (row) => row.providerId === "claude-code",
-      );
-      if (claude && isProviderAmbientAuthenticated(claude)) {
-        notice.recovered = true;
-        unsubscribe();
-      }
+      check();
     }
   });
   return notice;
@@ -279,6 +290,21 @@ function announceSignOut(providerId: ProviderId) {
   );
 }
 
+interface ChatAttempt {
+  scope: string;
+  waiting: boolean;
+}
+export type ChatLoginEvent = "start" | "ended" | "close" | "authenticated";
+
+function announceRecovery(
+  providerId: ProviderId,
+  notice: { announced: boolean },
+) {
+  if (notice.announced) return;
+  notice.announced = true;
+  toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
+}
+
 export function useProviderReauthGate(
   harnessId: GuiHarnessId,
   profileId: string | null,
@@ -293,7 +319,7 @@ export function useProviderReauthGate(
    * `deriveReauthReason` comment above for why that distinction matters.
    */
   seedKind: ComposerSeedSourceKind,
-): ProviderReauthGate {
+) {
   const providerId = providerCliIdForHarness(harnessId);
   const enabled = active && providerId !== null;
   const activity = useListActivity(enabled);
@@ -311,10 +337,49 @@ export function useProviderReauthGate(
   const cache = useContext(QueryClientContext)?.getQueryCache();
   const { entryHash, data } = query;
   const localClaude = providerId === "claude-code" && profileId === null;
+  const seen = useRef<ClaudeNotice | null>(null);
+  const userId = useAuthStore((state) => state.profile?.userId ?? null);
+  // The list's cache key includes the computer answering this tab.
+  const scope = JSON.stringify([entryHash, userId, providerId, profileId]);
   const signedOut = reason === "provider_unauthenticated";
   const signedIn = state !== null && isProviderAmbientAuthenticated(state);
-  const seen = useRef<ClaudeNotice | null>(null);
-  const pending = useRef<ProviderId | null>(null);
+  const pending = useRef<{ scope: string; announced: boolean } | null>(null);
+  // A press keeps the form mounted without changing the send gate's verdict.
+  const [attempt, setAttempt] = useState<ChatAttempt | null>(null);
+  const onAttempt = useCallback(
+    (event: ChatLoginEvent) => {
+      if (event === "start") {
+        setAttempt({ scope, waiting: true });
+        const entry =
+          localClaude && cache?.get<ProvidersListResponse>(entryHash);
+        if (entry && cache) {
+          const notice = claudeSignOuts.get(entry);
+          seen.current =
+            !notice || notice.recovered ? observeSignOut(cache, entry) : notice;
+          seen.current.announced = false;
+        } else pending.current = { scope, announced: false };
+        return;
+      }
+      setAttempt((current) => {
+        if (current?.scope !== scope) return current;
+        return event === "ended" ? { scope, waiting: false } : null;
+      });
+      if (event !== "authenticated" || !providerId) return;
+      if (localClaude && seen.current) {
+        announceRecovery(providerId, seen.current);
+        seen.current.check();
+      } else if (pending.current?.scope === scope) {
+        announceRecovery(providerId, pending.current);
+      }
+    },
+    [scope, localClaude, cache, entryHash, providerId],
+  );
+  // Keep a delivered notice disarmed while the same sign-out is cached,
+  // including across a change of focus.
+  useEffect(() => {
+    if (!state || isProviderAmbientSignedOut(state)) return;
+    if (pending.current?.announced) pending.current = null;
+  }, [state, attempt]);
   const available =
     !query.computerNeeded && (!activity.enabled || query.isEnabled);
   const fetching = localClaude && query.isFetching;
@@ -333,12 +398,12 @@ export function useProviderReauthGate(
     if (!active || providerId === null) return;
     if (providerId !== "claude-code") {
       return presence.during(() => {
-        if (signedOut && pending.current !== providerId) {
-          pending.current = providerId;
+        if (signedOut && pending.current?.scope !== scope) {
+          pending.current = { scope, announced: false };
           announceSignOut(providerId);
-        } else if (signedIn && pending.current === providerId) {
+        } else if (signedIn && pending.current?.scope === scope) {
+          announceRecovery(providerId, pending.current);
           pending.current = null;
-          toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
         }
         return undefined;
       });
@@ -361,14 +426,8 @@ export function useProviderReauthGate(
         } else {
           seen.current = notice;
         }
-      } else if (
-        signedIn &&
-        notice?.recovered &&
-        !notice.announced &&
-        seen.current === notice
-      ) {
-        notice.announced = true;
-        toast.success(`${PROVIDER_DISPLAY_NAMES[providerId]} reconnected`);
+      } else if (signedIn && notice?.recovered && seen.current === notice) {
+        announceRecovery(providerId, notice);
         seen.current = null;
       }
       return undefined;
@@ -385,8 +444,14 @@ export function useProviderReauthGate(
     fetching,
     signedOut,
     signedIn,
+    scope,
     providerId,
   ]);
 
-  return gate;
+  return {
+    ...gate,
+    scope,
+    onAttempt,
+    attempt: enabled && !signedIn && attempt?.scope === scope ? attempt : null,
+  };
 }
