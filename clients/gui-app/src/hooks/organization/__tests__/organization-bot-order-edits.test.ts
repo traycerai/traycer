@@ -262,3 +262,50 @@ describe("createBotOrderEdits lifecycle", () => {
     expect(reads).toBe(1);
   });
 });
+
+describe("createBotOrderEdits after the host took a save", () => {
+  const sorted: BotOrderSave = { ...save("task-a", "command-a"), sorted: true };
+
+  function taken() {
+    const edits = createBotOrderEdits();
+    edits.shown(["task-a"]);
+    edits.begin(sorted);
+    edits.acknowledged(sorted);
+    return edits;
+  }
+
+  it("holds it through views that don't show it", () => {
+    const edits = taken();
+
+    edits.settle(view([order("task-a", "3", sorted.shownBefore)], [], []));
+    edits.settle(view(undefined, [], []));
+
+    expect(edits.getSnapshot().saves.get("task-a")?.save).toBe(sorted);
+    expect(heldBotOrder(edits.getSnapshot(), "task-a")).toEqual(sorted.entries);
+  });
+
+  it.each([
+    [
+      "shows it",
+      view([order("task-a", "3", sorted.entries)], [], []),
+      ["task-a"],
+    ],
+    ["serves a newer version", view([order("task-a", "4", [])], [], []), []],
+    ["no longer serves the task", view([], [], []), []],
+    [
+      "reports it failed",
+      view([order("task-a", "3", sorted.entries)], [failure(sorted)], []),
+      [],
+    ],
+  ])("releases it in one update when a view %s", (_how, next, custom) => {
+    const edits = taken();
+    const listener = vi.fn<() => void>();
+    edits.subscribe(listener);
+
+    edits.settle(next);
+
+    expect(listener).toHaveBeenCalledOnce();
+    expect(edits.getSnapshot().saves.has("task-a")).toBe(false);
+    expect([...edits.getSnapshot().custom]).toEqual(custom);
+  });
+});

@@ -731,6 +731,7 @@ function HostManagedVersionMenu(props: {
   readonly data: HostManagedVersionMenuData;
   readonly versionLabel: string;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const insets = useSafeAreaCollisionPadding();
   const [dialogContainer, setDialogContainer] = useState<HTMLElement | null>(
@@ -738,7 +739,9 @@ function HostManagedVersionMenu(props: {
   );
   return (
     <Popover
+      open={open}
       onOpenChange={(next) => {
+        setOpen(next);
         if (!next) return;
         setDialogContainer(
           triggerRef.current?.closest<HTMLElement>(
@@ -787,6 +790,7 @@ function HostManagedVersionMenu(props: {
           </div>
         ) : (
           <ProviderPackVersionManagerPanel
+            {...(open ? {} : { closing: true })}
             packId={props.data.packId}
             packDisplayName={props.data.packDisplayName}
             managedVersions={props.data.managedVersions}

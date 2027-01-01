@@ -19,18 +19,23 @@ import type { OrganizationView } from "@traycer/protocol/host/organization/contr
  *   - The pool answers once the cloud has applied the command, or refused it.
  *     It shows nothing of the save, so its answer is followed by ONE read of
  *     the task's order (`read`), awaited by its own request.
- * - **answered → released** (`release`): on the host's answer at once; on the
- *   pool's once that one read settles, served or not. The lock ends and the
- *   order the drop left is no longer shown: the served order is.
+ * - **answered → released**: the lock ends and the order the drop left is no
+ *   longer shown: the served order is.
+ *   - A save the host refused, at its answer (`release`).
+ *   - A save the host took (`acknowledged`), once the view shows it: the save
+ *     waiting, or what came of it (`settle`). The host's answer can come
+ *     before its view shows the save, and the order served until then is the
+ *     one from before the drop, which is never drawn in the drop's place.
+ *   - The pool's, once that one read settles, served or not (`release`).
  *
  * Nothing waits after that: there are no timers and no second read. One thing
- * is kept, passively, for a save the host took (`acknowledged`): the order
- * shown before the drop. If the host reports that save failed while the task
- * is still served with what it showed of the save, its lists show that order
- * again in its place; once the task is served at a newer version, or not
- * served, it is forgotten. What the host shows of a save that failed is never
- * taken again, and a task an answer shows a save waiting on (its own
- * `botOrder:<task>`) is not reordered until the wait is gone.
+ * is kept, passively, for a save the host took: the order shown before the
+ * drop. If the host reports that save failed while the task is still served
+ * with what it showed of the save, its lists show that order again in its
+ * place; once the task is served at a newer version, or not served, it is
+ * forgotten. What the host shows of a save that failed is never taken again,
+ * and a task an answer shows a save waiting on (its own `botOrder:<task>`) is
+ * not reordered until the wait is gone.
  *
  * A drop made on a sorted list (`sorted`) saves the list as it was drawn, so
  * the task's list is drawn in Custom, over the ordering the person chose,
@@ -92,22 +97,26 @@ export interface BotOrderEdits {
   readonly getSnapshot: () => BotOrderEditsSnapshot;
   /** dropped → sending; `false` while the task has a save out. */
   readonly begin: (save: BotOrderSave) => boolean;
-  /** The save's answer is in: the lock ends, and the order it left goes. */
+  /**
+   * The save was refused, or the pool's answer to it is read: the lock ends,
+   * and the order it left goes.
+   */
   readonly release: (save: BotOrderSave) => void;
   /**
-   * The host took the save, still out: kept for its failure (`settle`). Call
-   * before `release`.
+   * The host took the save, still out: kept for its failure, and released
+   * once the view shows the save or what came of it (`settle`).
    */
   readonly acknowledged: (save: BotOrderSave) => void;
   /**
    * The tasks the window shows now. A save of a task it does not show stops
-   * showing the dropped order; the lock lasts until the save's answer.
+   * showing the dropped order; the lock lasts until the save is released.
    */
   readonly shown: (taskIds: ReadonlyArray<string>) => void;
   /**
-   * The latest view: tells `onFailed`'s listeners of a save the host took and
-   * reports failed, and forgets one whose task the view serves at a newer
-   * version or not at all.
+   * The latest view: releases a save the host took once the view shows it or
+   * what came of it, tells `onFailed`'s listeners of one the host reports
+   * failed, and forgets one whose task the view serves at a newer version or
+   * not at all.
    */
   readonly settle: (view: OrganizationView | undefined) => void;
   /** Hears each save the host took and could not save; returns the unsubscribe. */
@@ -208,7 +217,9 @@ export function createBotOrderEdits(): BotOrderEdits {
   };
   // What `view` says of a save the host took: failed (restored while the
   // view still shows it), or served at a newer version, or not served.
-  const settleTaken = (save: BotOrderSave, view: OrganizationView): void => {
+  // Whether it shows the save, waiting or ended, so its order need not be
+  // held in the served order's place.
+  const settleTaken = (save: BotOrderSave, view: OrganizationView): boolean => {
     if (
       view.failures.some((failure) =>
         failure.commandIds.includes(save.commandId),
@@ -219,17 +230,21 @@ export function createBotOrderEdits(): BotOrderEdits {
       failedCommands.add(save.commandId);
       if (showsSave(view, save))
         for (const listener of [...failedListeners]) listener(save);
-      return;
+      return true;
     }
-    if (view.botOrders === undefined) return;
+    if (view.botOrders === undefined) return false;
     const served = view.botOrders.find((order) => order.taskId === save.taskId);
     if (served === undefined) {
       taken.delete(save.commandId);
       sortedDrops.delete(save.commandId);
-    } else if (newerBotOrderVersion(served.version, save.version)) {
+      return true;
+    }
+    if (newerBotOrderVersion(served.version, save.version)) {
       taken.delete(save.commandId);
       keptSortedDrop(save);
+      return true;
     }
+    return showsSave(view, save);
   };
   const notify = (): void => {
     for (const listener of [...listeners]) listener();
@@ -247,6 +262,20 @@ export function createBotOrderEdits(): BotOrderEdits {
     if (next === null) saves.delete(taskId);
     else saves.set(taskId, next);
     publish({ ...snapshot, saves });
+  };
+  // Settles `saves` the host took against `view`, and releases, in one
+  // update, the ones it shows.
+  const settleAll = (
+    saves: ReadonlyArray<BotOrderSave>,
+    view: OrganizationView,
+  ): void => {
+    const out = new Map(snapshot.saves);
+    for (const save of saves) {
+      if (settleTaken(save, view) && out.get(save.taskId)?.save === save)
+        out.delete(save.taskId);
+    }
+    if (out.size === snapshot.saves.size) publishCustom();
+    else publish({ ...snapshot, saves: out });
   };
   return {
     subscribe: (listener) => {
@@ -273,9 +302,9 @@ export function createBotOrderEdits(): BotOrderEdits {
       // store has forgotten.
       if (snapshot.saves.get(save.taskId)?.save !== save) return;
       taken.set(save.commandId, save);
-      // The view may have shown its outcome before the answer came.
-      if (latestView !== undefined) settleTaken(save, latestView);
-      publishCustom();
+      // The view may have shown the save before the answer came.
+      if (latestView === undefined) publishCustom();
+      else settleAll([save], latestView);
     },
     shown: (taskIds) => {
       shownTasks = new Set(taskIds);
@@ -287,8 +316,7 @@ export function createBotOrderEdits(): BotOrderEdits {
     settle: (view) => {
       latestView = view;
       if (view === undefined) return;
-      for (const save of [...taken.values()]) settleTaken(save, view);
-      publishCustom();
+      settleAll([...taken.values()], view);
     },
     onFailed: (listener) => {
       failedListeners.add(listener);

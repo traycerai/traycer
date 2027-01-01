@@ -18,6 +18,8 @@ const SCROLL_PILL = "[data-chat-scroll-pill]";
 const FIND_BAR = '[data-testid="tile-find-bar"]';
 
 async function openRoom(page: Page, height: number): Promise<void> {
+  // June messages have a month and day, with no year, on this date.
+  await page.clock.install({ time: new Date("2026-07-01T12:00:00Z") });
   await page.setViewportSize({ width: 1440, height });
   await page.goto(
     `${fixture("courier-bubble-line-room")}?scene=widths&width=506&font=16&messageButtons=beside`,

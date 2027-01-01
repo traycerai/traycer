@@ -1,3 +1,4 @@
+import { checkWorkerPath } from "./worker-path";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, rmSync, statSync } from "node:fs";
 import {
@@ -571,7 +572,7 @@ export async function admitProcess(input: {
   const first = gate();
   if (first.kind === "blocked") return { kind: "refused", decision: first };
 
-  const bootstrapDir = input.processResolution.bootstrapDir;
+  const bootstrapDir = checkWorkerPath(input.processResolution.bootstrapDir);
   const entryId = randomUUID();
   const path = admissionEntryPath(bootstrapDir, entryId);
   const identityRead = input.probe.ownStartIdentity().catch(() => null);

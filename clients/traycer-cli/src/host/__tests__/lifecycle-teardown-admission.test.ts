@@ -125,7 +125,9 @@ import type { CliScopedFileLockProbe } from "../../store/cli-lock";
 
 beforeAll(() => {
   expect(osHome.current).not.toBe("");
-  expect(hostHomeDir("production").startsWith(osHome.current)).toBe(true);
+  expect(hostHomeDir("production")).toBe(
+    join(osHome.current, ".traycer", "host"),
+  );
 });
 beforeEach(() => {
   mocks.pid.mockReset().mockResolvedValue(null);
@@ -143,7 +145,9 @@ afterAll(() => {
 
 afterEach(async () => {
   vi.clearAllMocks();
-  await rm(hostHomeDir("production"), { recursive: true, force: true });
+  const host = join(osHome.current, ".traycer", "host");
+  expect(hostHomeDir("production")).toBe(host);
+  await rm(host, { recursive: true, force: true });
 });
 
 const INSTALLED_VERSION = "2.0.0";

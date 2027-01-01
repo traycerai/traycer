@@ -107,6 +107,7 @@ function KernelHost(props: {
     const bridge = mountSelectionAuthorityBridge({
       client,
       kernel,
+      hostVersionOf: () => null,
     });
     return () => {
       bridge.dispose();
