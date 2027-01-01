@@ -163,12 +163,15 @@ function openIndexed(count: number) {
   );
   const placed = opened.apply(opened.window, turn(opened.turns));
   const indexRevision = opened.turns[0].placement.indexRevision;
-  const window = applySkeletonChunk({ ...placed, indexRevision }, {
-    epoch: 1,
-    fromOrdinal: 0,
-    entries,
-    isFinal: true,
-  });
+  const window = applySkeletonChunk(
+    { ...placed, indexRevision },
+    {
+      epoch: 1,
+      fromOrdinal: 0,
+      entries,
+      isFinal: true,
+    },
+  );
   return { ...opened, window, entries };
 }
 
