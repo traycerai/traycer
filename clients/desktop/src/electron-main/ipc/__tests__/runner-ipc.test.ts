@@ -1091,6 +1091,7 @@ describe("RunnerIpcBridge", () => {
           RunnerHostInvoke.cancelAuthTokenValidation,
           RunnerHostInvoke.deviceFlowStart,
           RunnerHostInvoke.deviceFlowPollNow,
+          RunnerHostInvoke.deviceFlowAccepted,
           RunnerHostInvoke.deviceFlowCancel,
           // FileTokenStore IPC includes atomic conditional delete and
           // one-time legacy migration.

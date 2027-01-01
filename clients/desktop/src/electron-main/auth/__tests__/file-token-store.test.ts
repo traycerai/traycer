@@ -12,12 +12,15 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  renameSync,
+  symlinkSync,
   rmSync,
   statSync,
   watch,
   writeFileSync,
   type FSWatcher,
 } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { homedir, tmpdir } from "node:os"; // home-use homedir read Electron data directory fixture
@@ -137,6 +140,7 @@ const diskWriteFault = vi.hoisted(() => ({
   metaTempPrefix: null as string | null,
   armed: false,
   blockedWalPrefix: null as string | null,
+  afterOpen: null as ((path: string) => void) | null,
   beforeRead: null as ((path: string) => void | Promise<void>) | null,
   beforeRename: null as ((target: string) => void) | null,
   beforeUnlink: null as ((path: string) => void) | null,
@@ -168,6 +172,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     open: async (...args: Parameters<typeof actual.open>) => {
       const handle = await actual.open(...args);
       handle.sync = () => Promise.resolve();
+      diskWriteFault.afterOpen?.(String(args[0]));
       return handle;
     },
     readFile: vi.fn(async (...args: Parameters<typeof actual.readFile>) => {
@@ -2690,6 +2695,480 @@ describe("FileTokenStore (real fs + lock/WAL)", () => {
       stop();
     }
   });
+
+  it("keeps the winning sign-in when two confirmations cross", async () => {
+    const { createCredentialsMutationStore } =
+      await import("@traycer/protocol/config/credentials-mutation");
+    const {
+      personalTakeoverFor,
+      confirmPersonalTakeover,
+      signInPairFingerprint,
+    } = await import("@traycer-clients/shared/auth/personal-takeover");
+    const path = credentialsPath();
+    const make = () =>
+      createCredentialsMutationStore({
+        paths: {
+          credentialsPath: path,
+          metaPath: path + ".meta.json",
+          lockPath: path + ".lock",
+        },
+        refresh: async () => {
+          throw new Error("unexpected refresh");
+        },
+        onDiskPressure: null,
+        lockWaitMs: 1000,
+        lockPollIntervalMs: 10,
+        continuationRetryMs: 1000,
+      });
+    const a = make(),
+      b = make();
+    onTestFinished(() => {
+      a.dispose();
+      b.dispose();
+    });
+    const dir = pausedComputer();
+    const first = await personalTakeoverFor(join(dir, "enrollment.json"));
+    const second = await personalTakeoverFor(join(dir, "enrollment.json"));
+    if (!first || !second) throw new Error("missing pause");
+    const pair = () => ({
+      user: IDENTITY,
+      token: randomUUID(),
+      refreshToken: randomUUID(),
+      savedAt: new Date().toISOString(),
+    });
+    const one = pair(),
+      two = pair();
+    expect((await a.signIn(one, false, null)).outcome).toBe("applied");
+    const entered = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const read = a.withCommittedLogin;
+    vi.spyOn(a, "withCommittedLogin").mockImplementation(async (...args) => {
+      const result = await read(...args);
+      entered.resolve();
+      await release.promise;
+      return result;
+    });
+    const finishing = confirmPersonalTakeover(
+      first,
+      randomUUID(),
+      one.token,
+      signInPairFingerprint(one),
+      a,
+      () => true,
+    );
+    try {
+      await Promise.race([
+        entered.promise,
+        finishing.then(() => {
+          throw new Error("missing committed read");
+        }),
+      ]);
+      expect((await b.signIn(two, false, null)).outcome).toBe("applied");
+      await confirmPersonalTakeover(
+        second,
+        randomUUID(),
+        two.token,
+        signInPairFingerprint(two),
+        b,
+        () => true,
+      );
+    } finally {
+      release.resolve();
+      await finishing;
+    }
+    expect(
+      JSON.parse(readFileSync(join(dir, "host-takeover.json"), "utf8"))
+        .attemptId,
+    ).toBe(second.request.attemptId);
+  });
+
+  function pausedComputer() {
+    const dir = join(homeDir, "identity");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      join(dir, "needs-reauth.json"),
+      JSON.stringify({
+        version: 1,
+        reason: "refresh-rejected",
+        since: "now",
+        superseded: {
+          hostId: randomUUID(),
+          ownerId: IDENTITY.id,
+          revision: "4",
+        },
+      }),
+      { mode: 0o600 },
+    );
+    return dir;
+  }
+
+  it.each(["directory", "oversize"])(
+    "refuses a %s at the personal pause path",
+    async (kind) => {
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const dir = pausedComputer();
+      const path = join(dir, "needs-reauth.json");
+      if (kind === "directory") {
+        rmSync(path);
+        mkdirSync(path);
+      } else {
+        writeFileSync(path, readFileSync(path, "utf8").padEnd(65537));
+      }
+      expect(
+        await personalTakeoverFor(join(dir, "enrollment.json")),
+      ).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === "win32").each(["link", "pipe", "shared"])(
+    "refuses a personal pause with a %s entry",
+    async (kind) => {
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const dir = pausedComputer();
+      const path = join(dir, "needs-reauth.json");
+      if (kind === "shared") chmodSync(path, 0o644);
+      else {
+        renameSync(path, path + ".original");
+        if (kind === "link") symlinkSync(path + ".original", path);
+        else execFileSync("mkfifo", [path]);
+      }
+      expect(
+        await personalTakeoverFor(join(dir, "enrollment.json")),
+      ).toBeNull();
+    },
+  );
+
+  it("refuses an identical pause installed after the client opened the original", async () => {
+    const { personalTakeoverFor } =
+      await import("@traycer-clients/shared/auth/personal-takeover");
+    const dir = pausedComputer();
+    const path = join(dir, "needs-reauth.json");
+    const replacement = path + ".next";
+    writeFileSync(replacement, readFileSync(path), { mode: 0o600 });
+    diskWriteFault.afterOpen = (opened) => {
+      if (opened === path) renameSync(replacement, path);
+    };
+    try {
+      expect(
+        await personalTakeoverFor(join(dir, "enrollment.json")),
+      ).toBeNull();
+      expect(existsSync(replacement)).toBe(false);
+    } finally {
+      diskWriteFault.afterOpen = null;
+    }
+  });
+
+  it.each([
+    { scope: { kind: "replaced", revision: null }, allowed: true },
+    { scope: { kind: "replaced" }, allowed: false },
+    { scope: { revision: null }, allowed: false },
+    { scope: { kind: "damaged", revision: null }, allowed: false },
+  ])(
+    "checks the explicit unknown registration marker $scope",
+    async ({ scope, allowed }) => {
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const dir = pausedComputer();
+      const marker = join(dir, "needs-reauth.json");
+      const hostId = randomUUID();
+      writeFileSync(
+        marker,
+        JSON.stringify({
+          version: 1,
+          reason: "refresh-rejected",
+          since: "now",
+          superseded: { hostId, ownerId: IDENTITY.id, ...scope },
+        }),
+      );
+      const approval = await personalTakeoverFor(join(dir, "enrollment.json"));
+      if (allowed) expect(approval?.request.hostId).toBe(hostId);
+      else expect(approval).toBeNull();
+    },
+  );
+
+  it.each([
+    "renderer replaced",
+    "ordinary restore",
+    "other refresh token",
+    "sibling accepted first",
+    "lost during verification",
+    "cancelled after delivery",
+    "sibling verified during origin verification",
+    "undo before verification",
+    "undo after acceptance",
+  ] as const)("scopes interactive approval when %s", async (mode) => {
+    const { EventEmitter } = await import("node:events");
+    const { DeviceFlowController } = await import("../device-flow-controller");
+    const { registerDeviceFlowIpc } = await import("../../ipc/device-flow-ipc");
+    const { registerAuthSessionIpc: registerSameMain } =
+      await import("../../ipc/auth-session-ipc");
+    const dir = pausedComputer();
+    const session = new DesktopAuthSession();
+    const store = await recoveredStore();
+    const owner = Object.assign(new EventEmitter(), {
+      id: 1,
+      isDestroyed: () => false,
+    });
+    const sibling = Object.assign(new EventEmitter(), {
+      id: 2,
+      isDestroyed: () => false,
+    });
+    const key = createSigningKey("device-approval", "bearer");
+    const token = key.sign(userBearerClaims(IDENTITY.id, Date.now() + 60_000));
+    const tokens = { token, refreshToken: "approval-refresh" };
+    const snapshot = {
+      status: "signed-in",
+      token,
+      profile: {
+        userId: IDENTITY.id,
+        userName: IDENTITY.name,
+        email: IDENTITY.email,
+      },
+      credentialVersion: 0,
+    } as const;
+    const origin = Promise.withResolvers<void>(),
+      resume = Promise.withResolvers<void>();
+    restoreFetch();
+    restoreFetch = installFetch(async () => {
+      origin.resolve();
+      await resume.promise;
+      return jwksResponse([key.publicJwk]);
+    });
+    const handlers = new Map<
+      string,
+      (event: { sender: typeof owner }, ...args: unknown[]) => unknown
+    >();
+    const disposeFns: Array<() => void> = [];
+    const bridge = {
+      options: {
+        authnBaseUrl: AUTHN_BASE_URL,
+        host: { identityEnrollmentFile: join(dir, "enrollment.json") },
+      },
+      authSession: session,
+      authTokenStore: store,
+      disposeFns,
+      handleInvoke: (
+        channel: string,
+        handler: (
+          event: { sender: typeof owner },
+          ...args: unknown[]
+        ) => unknown,
+      ) => {
+        handlers.set(channel, handler);
+      },
+      resolveSenderWindowId: () => "origin",
+      fanOut: () => {},
+      safeSendToWindow: () => true,
+    };
+    registerDeviceFlowIpc(bridge);
+    registerSameMain(bridge, () => {});
+    let attemptId = "";
+    let nextPair = tokens;
+    let recoveryAttempt: string | undefined;
+    let intentId = randomUUID();
+    const start = vi
+      .spyOn(DeviceFlowController.prototype, "start")
+      .mockImplementation(async (handlers) => {
+        if (!handlers.attemptId || !handlers.onApproval)
+          throw new Error("missing scoped approval");
+        attemptId = handlers.attemptId;
+        recoveryAttempt = handlers.takeover?.attemptId;
+        handlers.onApproval(nextPair.token, intentId, nextPair.refreshToken);
+        handlers.onResult(attemptId, { kind: "authorized", ...nextPair });
+        return {
+          ok: true,
+          attemptId,
+          authorization: {
+            userCode: "example",
+            verificationUri: "https://example.invalid",
+            verificationUriComplete: "https://example.invalid",
+            expiresInSeconds: 60,
+            intervalSeconds: 5,
+          },
+        };
+      });
+    onTestFinished(() => {
+      resume.resolve();
+      start.mockRestore();
+      for (const dispose of disposeFns) dispose();
+    });
+    const invoke = (
+      sender: typeof owner,
+      channel: string,
+      ...args: unknown[]
+    ) => {
+      const handler = handlers.get(channel);
+      if (!handler) throw new Error("missing channel " + channel);
+      return handler({ sender }, ...args);
+    };
+    await invoke(owner, RunnerHostInvoke.deviceFlowStart);
+    expect(await store.signIn(tokens, IDENTITY)).toBe("saved");
+    const confirmed = () => existsSync(join(dir, "host-takeover.json"));
+    const verify = (sender: typeof owner) =>
+      invoke(sender, RunnerHostInvoke.authSessionSet, snapshot);
+    if (mode === "renderer replaced") {
+      owner.emit("render-process-gone");
+      owner.emit("did-navigate");
+    }
+    if (mode === "cancelled after delivery")
+      await invoke(owner, RunnerHostInvoke.deviceFlowCancel, attemptId);
+    if (mode === "sibling accepted first") {
+      resume.resolve();
+      expect(await verify(sibling)).toMatchObject({ outcome: "accepted" });
+      expect(confirmed()).toBe(false);
+    }
+    const { log } = await import("../../app/logger");
+    vi.mocked(log.warn).mockClear();
+    const published = Promise.withResolvers<void>();
+    const confirm = store.confirmTakeover.bind(store);
+    vi.spyOn(store, "confirmTakeover").mockImplementation(async (...args) => {
+      try {
+        await confirm(...args);
+      } finally {
+        published.resolve();
+      }
+    });
+    if (mode === "other refresh token") {
+      await store.signIn({ ...tokens, refreshToken: "different" }, IDENTITY);
+    }
+    if (mode !== "ordinary restore" && mode !== "undo after acceptance")
+      await invoke(owner, RunnerHostInvoke.deviceFlowAccepted, attemptId);
+    const finish = verify(owner);
+    await origin.promise;
+    const saveAndCancelSibling = async () => {
+      const attemptA = attemptId;
+      nextPair = { token: randomUUID(), refreshToken: randomUUID() };
+      await invoke(sibling, RunnerHostInvoke.deviceFlowStart);
+      expect(await store.signIn(nextPair, IDENTITY)).toBe("saved");
+      if (mode === "undo after acceptance") {
+        await invoke(owner, RunnerHostInvoke.deviceFlowAccepted, attemptA);
+        await published.promise;
+      }
+      await invoke(sibling, RunnerHostInvoke.deviceFlowCancel, attemptId);
+      expect(
+        await store.cancelPendingSignIn(IDENTITY.id, nextPair.token),
+      ).toMatchObject({ kind: "kept", credentials: tokens });
+    };
+    if (mode === "undo before verification") await saveAndCancelSibling();
+    if (mode === "lost during verification") owner.emit("did-navigate");
+    if (mode === "sibling verified during origin verification") {
+      const generation = session.beginCredentialSet(snapshot);
+      expect(session.setVerified(snapshot, generation)).toBe(true);
+    }
+    resume.resolve();
+    await finish;
+    if (mode === "undo after acceptance") await saveAndCancelSibling();
+    if (mode.startsWith("undo ")) {
+      await published.promise;
+      expect(session.get()).toMatchObject({ verified: true, token });
+      expect(confirmed()).toBe(false);
+      expect(log.warn).toHaveBeenCalledWith(
+        "[file-token-store] personal host recovery confirmation was not saved",
+      );
+      nextPair = {
+        token: key.sign(userBearerClaims(IDENTITY.id, Date.now() + 120_000)),
+        refreshToken: randomUUID(),
+      };
+      intentId = randomUUID();
+      await invoke(owner, RunnerHostInvoke.deviceFlowStart);
+      expect(await store.signIn(nextPair, IDENTITY)).toBe("saved");
+      expect(
+        await invoke(owner, RunnerHostInvoke.authSessionSet, {
+          ...snapshot,
+          token: nextPair.token,
+        }),
+      ).toMatchObject({ outcome: "accepted" });
+      await invoke(owner, RunnerHostInvoke.deviceFlowAccepted, attemptId);
+      expect(recoveryAttempt).toBeDefined();
+      expect(
+        JSON.parse(readFileSync(join(dir, "host-takeover.json"), "utf8")),
+      ).toMatchObject({ attemptId: recoveryAttempt, intentId });
+      return;
+    }
+    if (mode.startsWith("sibling") || mode === "other refresh token")
+      await published.promise;
+    else expect(store.confirmTakeover).not.toHaveBeenCalled();
+    expect(confirmed()).toBe(mode.startsWith("sibling"));
+  });
+  it.each([
+    "accepted",
+    "cancelled",
+    "failed finalize",
+    "different pause",
+  ] as const)(
+    "confirms only this window's applied sign-in after acceptance (%s)",
+    async (mode) => {
+      const store = await recoveredStore();
+      const { personalTakeoverFor } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const { signInPairFingerprint } =
+        await import("@traycer-clients/shared/auth/personal-takeover");
+      const dir = join(homeDir, "identity");
+      mkdirSync(dir, { recursive: true });
+      const marker = join(dir, "needs-reauth.json");
+      const confirmation = join(dir, "host-takeover.json");
+      const hostId = randomUUID();
+      const record = {
+        version: 1,
+        reason: "refresh-rejected",
+        since: "now",
+        superseded: { hostId, ownerId: IDENTITY.id, revision: "4" },
+      };
+      writeFileSync(marker, JSON.stringify(record), { mode: 0o600 });
+      writeFileSync(
+        join(dir, "enrollment.json"),
+        JSON.stringify({ hostId, ownerKind: "user" }),
+      );
+      const scope = await personalTakeoverFor(join(dir, "enrollment.json"));
+      if (!scope) throw new Error("Missing scoped sign-in");
+      const intentId = randomUUID();
+      const token = unsignedJwt({ jti: intentId, familyId: "family" });
+      const tokens = { token, refreshToken: "poll-refresh" };
+      if (mode === "failed finalize") {
+        const path = credentialsPath();
+        diskWriteFault.beforeRename = (target) => {
+          if (target === path + ".meta.json" && existsSync(path))
+            throw Object.assign(new Error("meta rename failed"), {
+              code: "EACCES",
+            });
+        };
+        try {
+          await expect(store.signIn(tokens, IDENTITY)).rejects.toThrow();
+        } finally {
+          diskWriteFault.beforeRename = null;
+        }
+      } else expect(await store.signIn(tokens, IDENTITY)).toBe("saved");
+      const observer = await recoveredStore();
+      expect((await observer.get())?.token === token).toBe(true);
+      expect(existsSync(confirmation)).toBe(false);
+      if (mode === "cancelled")
+        await store.cancelPendingSignIn(IDENTITY.id, token);
+      if (mode === "different pause")
+        writeFileSync(marker, JSON.stringify({ ...record, since: "later" }));
+      await store.acceptVerifiedSignIn(token, () => 1);
+      await store.confirmTakeover(
+        { scope, intentId, pair: signInPairFingerprint(tokens) },
+        token,
+        () => true,
+      );
+      if (mode !== "accepted") {
+        expect(existsSync(confirmation)).toBe(false);
+        return;
+      }
+      const raw = readFileSync(confirmation, "utf8");
+      expect(JSON.parse(raw)).toMatchObject({
+        attemptId: scope.request.attemptId,
+        intentId,
+        pause: scope.pause,
+        login: createHash("sha256").update(token).digest("hex"),
+      });
+      expect(raw.includes(token) || raw.includes(tokens.refreshToken)).toBe(
+        false,
+      );
+    },
+  );
 
   it("keeps sign-out retryable when cancellation can restore a refreshed pair", async () => {
     const store = makeStore();

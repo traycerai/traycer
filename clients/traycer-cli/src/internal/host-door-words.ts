@@ -109,6 +109,13 @@ export function hostDoorRefusalCliError<Generic extends Error>(
   rejection: SignInRejection | null,
   generic: () => Generic,
 ): CliError | Generic | null {
+  if (refusal.recovery?.reason === "registration_superseded")
+    return cliError({
+      code: CLI_ERROR_CODES.AUTH_REJECTED,
+      message: "Sign in again",
+      details: null,
+      exitCode: 1,
+    });
   switch (hostDoorRefusalKind(refusal, rejection)) {
     case "sign-in-rejected":
       return storedCredentialRejectedCliError();

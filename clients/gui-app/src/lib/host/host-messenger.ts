@@ -21,6 +21,7 @@ import {
   type HostTokenAccess,
 } from "@traycer-clients/shared/auth/host-token-lease";
 import {
+  localHostDoorObserver,
   appHostDoorObserver,
   noteHostTokenRefusal,
 } from "@/lib/host/host-door-observer";
@@ -301,7 +302,7 @@ export function buildRawHostMessengerForTarget<
       // no-dispatch attestation when the client's timer wins that race.
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
-      doorFor: appHostDoorObserver,
+      doorFor: localHostDoorObserver,
       showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(params.hostTokens),
@@ -559,7 +560,7 @@ class RuntimeHostMessenger<
       // Same post-`openAck` attestation grace as the standalone builder above.
       hostAttestationWindowMs: HOST_POST_OPEN_ATTESTATION_WINDOW_MS,
       clientIdentity: getGuiClientIdentity(),
-      doorFor: appHostDoorObserver,
+      doorFor: localHostDoorObserver,
       showsLocalRecordStalled: true,
       ...localDoorBearers(
         localDoorHostTokens(this.hostTokens),

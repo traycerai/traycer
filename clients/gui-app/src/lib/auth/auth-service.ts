@@ -7323,11 +7323,13 @@ export class AuthService
       if (progress !== null) {
         this.setDeviceProgress({ ...progress, phase: "finalizing" });
       }
-      await this.applyTokenInternal(
+      const outcome = await this.applyTokenInternal(
         result.token,
         result.refreshToken,
         expectedEpoch,
       );
+      if (outcome === "applied") attempt.deviceSession?.accepted?.();
+      else attempt.deviceSession?.cancel();
       return;
     }
     // Terminal device failure (denied / expired / unrecoverable error).

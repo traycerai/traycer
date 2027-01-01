@@ -1,3 +1,4 @@
+import type { PendingTakeover } from "../auth/pending-takeover";
 import { HostDelivery } from "./host-delivery";
 import { scrubSupportMessage } from "@traycer/protocol/utils/text/support-scrub";
 import type { RunnerHostInvokeFailure } from "../../ipc-contracts/runner-host-fault";
@@ -427,6 +428,11 @@ export interface IpcAuthTokenStore {
     token: string,
     accept: () => number | null,
   ): Promise<number | null>;
+  confirmTakeover?(
+    approval: PendingTakeover,
+    token: string,
+    current: () => boolean,
+  ): Promise<void>;
   cancelPendingSignIn?(
     accountId: string,
     pendingToken: string,

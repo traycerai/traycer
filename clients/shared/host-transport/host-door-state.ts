@@ -9,6 +9,17 @@ import {
 } from "@traycer/protocol/framework/door-reason";
 import type { HostInstance, ReleasedHostMemory } from "./released-sign-on";
 
+/** A personal recovery reports the local registration, independently of
+ * which bearer (if any) the opening socket presented. */
+export function personalRecoveryRefusal(details: FatalErrorDetails): boolean {
+  const reason = details.recovery?.reason;
+  return (
+    reason === "registration_superseded" ||
+    reason === "personal_recovery_live" ||
+    reason === "personal_recovery_pending"
+  );
+}
+
 /**
  * Keyed on the host's `doorReason`, never its `code`; nothing a host says starts
  * sign-in recovery. `session_revoked` takes the ordinary sign-out path.

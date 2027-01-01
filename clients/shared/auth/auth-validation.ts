@@ -980,6 +980,7 @@ async function exchangeCodeForTokensWithSignal(
  */
 export type RotatedTokensOutcome =
   | {
+      readonly takeoverIntentId?: string;
       readonly kind: "ok";
       readonly token: string;
       readonly refreshToken: string;
@@ -1037,7 +1038,16 @@ export async function readRotatedTokens(
     return { kind: "invalid", readFailure: null };
   }
 
-  return { kind: "ok", token, refreshToken };
+  return {
+    kind: "ok",
+    token,
+    refreshToken,
+    ...(typeof record.takeoverIntentId === "string" &&
+      record.takeoverIntentId.length > 0 &&
+      record.takeoverIntentId.length <= 256 && {
+        takeoverIntentId: record.takeoverIntentId,
+      }),
+  };
 }
 
 function authnApiUrl(authnBaseUrl: string, path: string): string {

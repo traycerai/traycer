@@ -1,8 +1,10 @@
+import { useHostCredentialStatusStore } from "@/stores/host/host-credential-status-store";
 import {
   HOST_RESTARTING_FATAL_CODE,
   type FatalErrorDetails,
 } from "@traycer/protocol/framework/ws-protocol";
 import {
+  personalRecoveryRefusal,
   HOST_DOOR_STATE_POLICY,
   doorStateRefusesForGood,
   hostDoorStateOfRefusal,
@@ -162,10 +164,32 @@ export function appHostDoorObserver(hostId: string): HostDoorObserver {
 /** {@link appHostDoorObserver} for a transport that names the host instance each answer came from. */
 export const appStreamDoorObserver: StreamDoorObserver = {
   refused: (details, instance) => {
+    if (!processReleasedHosts.isCurrent(instance)) return;
+    if (personalRecoveryRefusal(details)) {
+      useHostCredentialStatusStore.setState({
+        stopped:
+          details.recovery?.reason === "registration_superseded"
+            ? instance
+            : null,
+      });
+      return;
+    }
     noteRefusal(instance.hostId, details);
   },
-  admitted: admit,
+  admitted: (instance) => {
+    if (useHostCredentialStatusStore.getState().stopped === instance)
+      useHostCredentialStatusStore.setState({ stopped: null });
+    return admit(instance);
+  },
 };
+
+export function localHostDoorObserver(hostId: string): HostDoorObserver {
+  const instance = processReleasedHosts.currentInstance(hostId);
+  return {
+    refused: (details) => appStreamDoorObserver.refused(details, instance),
+    admitted: () => appStreamDoorObserver.admitted(instance),
+  };
+}
 
 /** `HostTokenStateSink`: dropped while the host has a connection of this app admitted. */
 export function noteHostTokenRefusal(

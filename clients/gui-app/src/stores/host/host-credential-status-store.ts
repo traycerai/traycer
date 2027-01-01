@@ -1,3 +1,4 @@
+import type { HostInstance } from "@traycer-clients/shared/host-transport/released-sign-on";
 import { create } from "zustand";
 import type { HostCredentialState } from "@traycer/protocol/framework/stream-ws-protocol";
 import { accountUserId, useAuthStore } from "@/stores/auth/auth-store";
@@ -14,6 +15,7 @@ interface CredentialReport {
 }
 
 interface HostCredentialStatusDisplay {
+  readonly stopped?: HostInstance | null;
   /** Newest mux first, with the last legacy report at the end. */
   readonly reports: Readonly<
     Record<string, readonly CredentialReport[] | undefined>
@@ -73,5 +75,5 @@ export const useHostCredentialStatusStore = create<HostCredentialStatusDisplay>(
 
 useAuthStore.subscribe((next, previous) => {
   if (accountUserId(next) !== accountUserId(previous))
-    useHostCredentialStatusStore.setState({ reports: {} });
+    useHostCredentialStatusStore.setState({ reports: {}, stopped: null });
 });
