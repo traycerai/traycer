@@ -943,6 +943,7 @@ function writeActivationPark(fields: {
   readonly attemptId: string;
   readonly generation: number;
   readonly sequence: number;
+  readonly waitingApply?: "automatic" | "manual";
   readonly installedVersion?: string;
   readonly installGeneration?: string;
 }): void {
@@ -955,11 +956,13 @@ function writeActivationPark(fields: {
       attemptId: fields.attemptId,
       generation: fields.generation,
       sequence: fields.sequence,
-      trigger: "manual",
-      targetVersion: fields.installedVersion ?? "1.7.0",
-      phase: "waiting-to-activate",
+      trigger: fields.waitingApply ?? "manual",
+      targetVersion: fields.waitingApply
+        ? "1.8.0"
+        : (fields.installedVersion ?? "1.7.0"),
+      phase: fields.waitingApply ? "waiting-for-work" : "waiting-to-activate",
       execution: "parked",
-      continuation: "activate",
+      continuation: fields.waitingApply ? "resume-apply" : "activate",
       progress: null,
       startedAt: "2026-01-01T00:00:00.000Z",
       updatedAt: "2026-01-01T00:00:00.000Z",
@@ -969,7 +972,7 @@ function writeActivationPark(fields: {
         installedVersion: fields.installedVersion ?? "1.7.0",
         installGeneration:
           fields.installGeneration ?? activationInstallGeneration,
-        stageFingerprint: null,
+        stageFingerprint: fields.waitingApply ? "stage-1.8.0" : null,
         allowDowngrade: false,
         acceptStoreFormatLoss: false,
       },
@@ -6650,7 +6653,7 @@ describe("platform matrix", () => {
         readonly desktopActivationHandoff: "activated";
         readonly desktopActivationPreviousPid?: number;
       }
-    | { readonly desktopActivationHandoff: "not-activated" }
+    | { readonly desktopActivationHandoff: "not-activated" | "start-installed" }
     | { readonly desktopActivationHandoff: "unsupported" }
     | {
         readonly desktopActivationHandoff: "failed";
@@ -7143,6 +7146,153 @@ describe("platform matrix", () => {
       }),
     );
     expectNoNativeActivation(lifecycle);
+  });
+
+  it.each(["launch", "manual"] as const)(
+    "asks the login item to start after an unpublished host repair on %s",
+    async (trigger) => {
+      stagePackagedMacApply(
+        trigger,
+        { desktopActivationHandoff: "start-installed" },
+        "1.8.0",
+      );
+      removePidMetadata("production");
+      await newController("production").applyStaged(trigger, false);
+      expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+      expect(waitForHostReady).toHaveBeenCalled();
+    },
+  );
+
+  it("launch with automatic updates off can only resume the selected manual wait", async () => {
+    stagePackagedMacApply(
+      "launch",
+      { desktopActivationHandoff: "not-activated" },
+      "1.8.0",
+    );
+    writeActivationPark({
+      attemptId: "manual-choice",
+      generation: 1,
+      sequence: 2,
+      waitingApply: "manual",
+    });
+    const controller = newControllerWithLifecycle(
+      fakeHostLifecycle(),
+      async () => true,
+      async () => false,
+    );
+    await controller.applyStaged("launch", false);
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining([
+          "apply",
+          "--respect-hold",
+          "--resume-manual-attempt",
+          "manual-choice",
+        ]),
+      }),
+    );
+  });
+
+  it("refuses a Mac swap before invoking apply when the login item needs approval", async () => {
+    stagePackagedMacApply(
+      "manual",
+      { desktopActivationHandoff: "unsupported" },
+      "1.8.0",
+    );
+    vi.mocked(readHostLoginItemStatus).mockReturnValue("requires-approval");
+    const outcome = await newController("production").applyStaged(
+      "manual",
+      false,
+    );
+    expect(outcome).toMatchObject({
+      kind: "failed",
+      message: expect.stringContaining("disabled by macOS"),
+    });
+    expect(streamBundledTraycerCliJson).not.toHaveBeenCalledWith(
+      expect.objectContaining({ args: expect.arrayContaining(["apply"]) }),
+    );
+    expect(registerHostLoginItem).not.toHaveBeenCalled();
+  });
+
+  it.each(["launch", "manual"] as const)(
+    "confirms the CLI restart at %s without a second registration",
+    async (trigger) => {
+      stagePackagedMacApply(
+        trigger,
+        { desktopActivationHandoff: "unsupported" },
+        "1.8.0",
+      );
+      vi.mocked(streamBundledTraycerCliJson).mockImplementation(
+        async ({ args }) => {
+          if (!args.includes("apply")) return { data: {} };
+          writeInstallRecord("production", {
+            ...appliedMacInstall,
+            runtimeVersion: "1.8.0",
+          });
+          writePidMetadata("production", {
+            version: "1.8.0",
+            pid: process.pid,
+          });
+          return {
+            data: {
+              outcome: "applied",
+              record: { version: "1.8.0", runtimeVersion: "1.8.0" },
+              serviceLifecycle: {
+                stoppedBeforeSwap: true,
+                postSwapAction: "start",
+              },
+            },
+          };
+        },
+      );
+      const result = await newController("production").applyStaged(
+        trigger,
+        false,
+      );
+      expect(result).toMatchObject({
+        kind: "ok",
+        value: { runningActivated: true },
+      });
+      expect(waitForHostReady).toHaveBeenCalledTimes(1);
+      expect(registerHostLoginItem).not.toHaveBeenCalled();
+    },
+  );
+
+  it("registers again if the CLI restart after an install never becomes ready", async () => {
+    vi.mocked(hostManagesHostLoginItem).mockResolvedValue(true);
+    writeInstallRecord("production", {
+      version: "1.8.0",
+      runtimeVersion: "1.8.0",
+    });
+    vi.mocked(streamBundledTraycerCliJson).mockResolvedValue({
+      data: {
+        version: "1.8.0",
+        runtimeVersion: "1.8.0",
+        serviceLifecycle: { stoppedBeforeSwap: true, postSwapAction: "start" },
+      },
+    });
+    vi.mocked(waitForHostReady)
+      .mockResolvedValueOnce({
+        ready: false,
+        version: null,
+        pid: null,
+        startedAt: null,
+        reason: "pid metadata never appeared",
+      })
+      .mockResolvedValue({
+        ready: true,
+        version: "1.8.0",
+        pid: process.pid,
+        startedAt: "2026-01-01T00:00:00.000Z",
+        reason: "ready",
+      });
+    const result = await newController("production").installVersion(
+      "1.8.0",
+      false,
+    );
+    expect(result.kind).toBe("ok");
+    expect(waitForHostReady).toHaveBeenCalledTimes(2);
+    expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
   });
 
   it("does not start a second packaged-macOS cycle when launch apply reports the host armed its idle activation", async () => {
@@ -8329,6 +8479,11 @@ describe("platform matrix", () => {
 
     expect(outcome.kind).toBe("ok");
     expect(registerHostLoginItem).toHaveBeenCalledTimes(1);
+    expect(streamBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: expect.arrayContaining(["--force"]),
+      }),
+    );
   });
 
   // Approval can change during the wait. Diagnose timeouts with a fresh

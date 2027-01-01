@@ -251,6 +251,8 @@ export interface RestartStop {
   readonly shutdownMode?: HostShutdownMode;
   readonly stopIntent?: StopIntentIdentity;
   readonly macosRawCooperativeStop?: true;
+  /** launchd's process for the job before the stop: the old supervisor. */
+  readonly macosSupervisor?: { readonly pid: number; readonly labelId: string };
   // True when the host could not be asked to stand down - its RPC endpoint
   // was unreachable, or it acknowledged the claim and then outlived its own
   // force-exit watchdog. The old process may still be running, so the
@@ -273,6 +275,8 @@ export type BeforeCooperativeCommit = () => Promise<
 >;
 
 export interface UpdateShutdownOptions {
+  /** The replacement may already have a successor, which must not be recycled. */
+  readonly restartForUpdate?: true;
   readonly shutdownMode?: HostShutdownMode;
   readonly expectedShutdownHost?: RestartTargetHost;
 }
@@ -280,8 +284,6 @@ export interface UpdateShutdownOptions {
 export interface StopServiceOptions extends UpdateShutdownOptions {
   /** Whether the stop precedes a swap from the staged host. */
   readonly stagedUpdate: boolean;
-  /** The forced update can start the agent without recycling a confirmed successor. */
-  readonly restartForUpdate?: true;
   readonly force: boolean;
   /** Announces a granted strict stop immediately before commit. */
   readonly onBeforeCooperativeCommit?: BeforeCooperativeCommit;

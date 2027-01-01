@@ -145,7 +145,9 @@ export function runStagedHostApplyWithAttempt(
   apply: RunStagedHostApply,
 ): Promise<ApplyHostOutcome> {
   return desktopStaged === null
-    ? withCliUpdateContender(options, (capability) => apply(capability, false))
+    ? withCliUpdateContender(options, (capability) =>
+        apply(capability, false, false),
+      )
     : runDesktopStagedApply(options, desktopStaged, apply);
 }
 
