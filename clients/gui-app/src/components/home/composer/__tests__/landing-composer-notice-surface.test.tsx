@@ -382,3 +382,27 @@ it("keeps the team shortfall without an old Add credits action when billing acce
   );
   expect(add()).toBeNull();
 });
+
+it("reports a short balance read that finishes while Settings covers Start once", async () => {
+  const { show } = await surface();
+  const short = balance(0);
+  const read = Promise.withResolvers<{
+    data: typeof short;
+    isError: boolean;
+  }>();
+  host.readBalance.mockReturnValueOnce(read.promise);
+  fireEvent.click(screen.getByRole("button", { name: "Start once" }));
+  expect(host.readBalance).toHaveBeenCalledTimes(1);
+  show("covered");
+  await act(async () => {
+    host.member = short;
+    read.resolve({ data: short, isError: false });
+    await read.promise;
+  });
+  show("active");
+  expect(screen.getByTestId("composer-host-notice").textContent).toMatch(
+    /credit/i,
+  );
+  expect(host.readBalance).toHaveBeenCalledTimes(1);
+  expect(readStagedSandbox(SURFACE)?.phase).toBe("staged");
+});

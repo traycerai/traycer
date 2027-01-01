@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import type { NewBotPack } from "@/components/providers/provider-pack-readiness";
 import { WORKTREE_WAIT_HINT } from "../hooks/landing-workspace-context";
 import {
@@ -24,7 +25,8 @@ import {
 import {
   type NoticeInputs,
   type PressAnswer,
-  useStagedSendAnswer,
+  useSendAnswer,
+  landingDraftOpenNow,
   useSendNotice,
   MESSAGE_NOT_SENT_NOTICE,
   keepStagedAttempt,
@@ -1443,6 +1445,16 @@ function startsCreatingCheck(stage: StagedSandbox | null): boolean {
   );
 }
 
+function settleResult(result: boolean | Promise<boolean>, settle: SettlePress) {
+  // A refusal known now is said now, in the press's own turn.
+  if (typeof result === "boolean") settle(result);
+  else void result.then(settle, () => settle(false));
+}
+
+function toastUnsent(): void {
+  toast.error(MESSAGE_NOT_SENT_NOTICE.message);
+}
+
 /** The inline notice for a send's refusal; `null` clears it. */
 function refusalNotice(refusal: LandingPlacementRefusal | null) {
   return refusal === null
@@ -2640,7 +2652,7 @@ function ComputerLandingComposer(
     waiting: startPage.waiting,
     catalogue: stagedCatalogueNotice,
   });
-  // A staged Send or its replacement decides what to show once the handoff has settled.
+  // A Send decides what to show once the handoff has settled.
   // An earlier generic notice must never cover a pending delivery.
   const report = useCallback(
     (
@@ -2667,6 +2679,7 @@ function ComputerLandingComposer(
       hostStarting: readinessController.startPageAwaitingHost,
     }),
     signIn: stagedSignInCheck,
+    covered: !activityEnabled,
     refused: raiseSendRefusal,
     hasDraft: hasSubmittableContent,
     preparation: stagedSend.preparation,
@@ -3001,6 +3014,7 @@ function ComputerLandingComposer(
           });
         }
         if (stagedSend.intercept(launch) && stagedOwnerId !== null) {
+          report(scope, null);
           openStartPageChat({
             draftId: stagedOwnerId,
             content,
@@ -3425,8 +3439,13 @@ function ComputerLandingComposer(
     composerMountedRef.current = true;
     return () => {
       composerMountedRef.current = false;
+      // The timer and subscriptions stop on unmount. Finish any account
+      // wait here while its press still knows which draft was open.
+      const held = pressRef.current;
+      pressRef.current = null;
+      held?.settle(false);
     };
-  }, []);
+  }, [pressRef]);
   const placementPin = placement.pin;
   const captureManualAuthority = useCallback(
     (freshStagedSend: boolean): ManualSendAuthority => {
@@ -3779,7 +3798,7 @@ function ComputerLandingComposer(
     },
     [showRecoveryNotice],
   );
-  const beginAnswer = useStagedSendAnswer({
+  const beginAnswer = useSendAnswer({
     answeringRef,
     surfaceKey: composerSurfaceKey,
     ownerId: stagedOwnerId,
@@ -3788,6 +3807,7 @@ function ComputerLandingComposer(
     mounted: composerMountedRef,
     showRefusal,
     showChecking,
+    toastUnsent,
   });
 
   // Revoke both claims together. An older read cannot issue, clear a
@@ -3803,18 +3823,21 @@ function ComputerLandingComposer(
       answeringRef.current = null;
       creatingAdmission.current = null;
       stagedSubmitAttempt.current = null;
-      if (
-        call !== undefined ||
-        (older === null && (stage === null || stage.phase === "handoff"))
-      )
-        return { authority, settle: () => undefined };
+      if (call !== undefined) return { authority, settle: () => undefined };
+      const host = stage === null || stage.phase === "handoff";
+      const route = host ? "host" : "staged";
       const { answer, settle } = beginAnswer(
-        older !== null || startsCreatingCheck(stage),
+        older !== null || startsCreatingCheck(stage) ? "startup" : route,
       );
       return { authority: { ...authority, answer }, settle };
     },
     [beginAnswer, retire],
   );
+
+  // A press refused before admission cannot take another Send's answer.
+  const refusePress = useCallback(() => {
+    if (answeringRef.current === null) beginAnswer("host").settle(false);
+  }, [beginAnswer]);
 
   const holdAccountPress = useCallback(
     (
@@ -3823,8 +3846,10 @@ function ComputerLandingComposer(
       call: LandingCallSubmission | undefined,
       stage: StagedSandbox | null,
     ): boolean => {
-      if (stage !== null || runtime === null || !editorRef.current)
+      if (stage !== null || runtime === null || !editorRef.current) {
+        if (call === undefined) refusePress();
         return false;
+      }
       const source = runtime;
       const slot = {
         surface: "landing",
@@ -3876,6 +3901,7 @@ function ComputerLandingComposer(
       owner,
       pressRef,
       beginPress,
+      refusePress,
       runtime,
       setWaiting,
       toolbarStore,
@@ -4102,14 +4128,14 @@ function ComputerLandingComposer(
 
   const handleSubmit = useCallback<LandingSubmit>(
     (call, pressedAuthority) => {
-      if (
-        pressRef.current ||
-        !(call === undefined ? enabled : callAvailable) ||
-        stagedHandoffRetryBusy(composerSurfaceKey)
-      )
+      if (pressRef.current || !(call === undefined ? enabled : callAvailable))
         return false;
       if (draftSendPending()) return false;
       if (recoverOpening(call)) return false;
+      if (stagedHandoffRetryBusy(composerSurfaceKey)) {
+        if (call === undefined) refusePress();
+        return false;
+      }
       takeDraftStart();
       const authority = pressedAuthority ?? captureManualAuthority(true);
       const stage = readStagedSandbox(composerSurfaceKey);
@@ -4130,12 +4156,7 @@ function ComputerLandingComposer(
         return false;
       const { authority: next, settle } = beginPress(authority, call, stage);
       const result = routeSend(call, next, stage);
-      // A refusal known now is said now, in the press's own turn.
-      if (typeof result === "boolean") settle(result);
-      else
-        void result.then(settle, () => {
-          settle(false);
-        });
+      settleResult(result, settle);
       return result;
     },
     [
@@ -4146,6 +4167,7 @@ function ComputerLandingComposer(
       pressRef,
       draftSendPending,
       recoverOpening,
+      refusePress,
       beginPress,
       routeSend,
       captureManualAuthority,
@@ -4286,14 +4308,19 @@ function ComputerLandingComposer(
     if (runtime === null) return;
     const task = runtime.pendingTask;
     return task.registerRetry(() => {
-      if (!canSubmit || task.view.getState()?.hostId !== resolvedHostId) {
-        task.edit();
+      if (task.view.getState()?.hostId !== resolvedHostId) {
+        toast.error("Switch back to the previous computer to retry.");
+        return;
+      }
+      if (!canSubmit) {
+        if (sendHint !== null && sendNotice.current) sendNotice.current.open();
+        else toastUnsent();
         return;
       }
       if (isMobile) phoneLandingPress(() => void pressSend());
       else void pressSend();
     });
-  }, [runtime, pressSend, canSubmit, resolvedHostId, isMobile]);
+  }, [runtime, pressSend, canSubmit, resolvedHostId, isMobile, sendHint]);
 
   // A layout effect, so the staged handoff's effect (a passive one, declared
   // earlier) reads this render's submit, not the last one's. A send no host
@@ -4756,13 +4783,4 @@ function boxHoldsAnything(content: JsonContent): boolean {
   if (blocks.length > 1) return true;
   const [only] = blocks;
   return only.type !== "paragraph" || (only.content ?? []).length > 0;
-}
-
-/** Whether draft `draftId` is still open: not sent, closed or put away. */
-function landingDraftOpenNow(draftId: string | null): boolean {
-  if (draftId === null) return false;
-  const draft = useLandingDraftStore
-    .getState()
-    .drafts.find((candidate) => candidate.id === draftId);
-  return draft !== undefined && isOpenLandingDraft(draft);
 }

@@ -296,7 +296,7 @@ export interface PressAnswer {
   readonly worktreeWait: () => (shown: boolean) => void;
 }
 
-function draftOpen(draftId: string | null): boolean {
+export function landingDraftOpenNow(draftId: string | null): boolean {
   if (draftId === null) return false;
   const draft = useLandingDraftStore
     .getState()
@@ -383,7 +383,7 @@ function earlierRecords(id: string) {
   };
 }
 
-interface StagedSendAnswerInput {
+interface SendAnswerInput {
   readonly answeringRef: RefObject<PressAnswer | null>;
   readonly surfaceKey: string;
   readonly ownerId: string | null;
@@ -391,11 +391,12 @@ interface StagedSendAnswerInput {
   readonly createdDraftId: RefObject<string | null>;
   readonly mounted: RefObject<boolean>;
   readonly showRefusal: (reason: Refusal, waitFor: string | null) => void;
+  readonly toastUnsent: () => void;
   readonly showChecking: (draftId: string, startup: boolean) => void;
 }
 
-/** Each staged Send answers unless a newer admitted press has taken over. */
-export function useStagedSendAnswer(input: StagedSendAnswerInput) {
+/** Each Send answers unless a newer admitted press has taken over. */
+export function useSendAnswer(input: SendAnswerInput) {
   const {
     answeringRef,
     surfaceKey,
@@ -405,34 +406,52 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
     mounted,
     showRefusal,
     showChecking,
+    toastUnsent,
   } = input;
 
   return useCallback(
-    (startup: boolean) => {
+    (route: "startup" | "staged" | "host") => {
       let reason: ComposerHostNoticeState | "live" | null = null;
       let told = false;
       const hint = worktreeHintForPress();
       const account = signedInUserId();
       const cancelled = captureStageCancellation(readStagedSandbox(surfaceKey));
       const pressedId = currentDraftId.current ?? createdDraftId.current;
-      const wasOpen = draftOpen(pressedId);
+      const wasOpen = landingDraftOpenNow(pressedId);
       const earlier =
         pressedId !== null && landingDraftHeldBySend(pressedId)
           ? earlierRecords(pressedId)
           : null;
       const viewBefore = draftRuntime(pressedId)?.pendingTask.view.getState();
+      // The person's own Cancel, their leaving the draft, or another account.
+      const nobodyToTell = (draftId: string | null): boolean =>
+        (!mounted.current && !landingDraftOpenNow(draftId)) ||
+        cancelled() ||
+        signedInUserId() !== account ||
+        (wasOpen && !landingDraftOpenNow(pressedId)) ||
+        (draftId !== null &&
+          (currentDraftId.current ?? createdDraftId.current) !== draftId);
+      // An ordinary host refusal and a returned desktop stage are known
+      // immediately. A startup transfer can still be unwinding at this point.
+      const sayNow = () => {
+        if (
+          route === "startup" ||
+          told ||
+          !mounted.current ||
+          answeringRef.current !== answer
+        )
+          return;
+        const id = pressedId ?? createdDraftId.current;
+        if (nobodyToTell(id) || (id !== null && landingDraftHeldBySend(id)))
+          return;
+        told = true;
+        showRefusal(reason, null);
+      };
       const answer: PressAnswer = {
-        // A desktop refusal that returned the stage is known immediately.
-        // A startup transfer may still be unwinding, so wait for settlement.
-        withdrawn: () => {
-          if (startup || told || answeringRef.current !== answer) return;
-          const id = pressedId ?? createdDraftId.current;
-          if (id !== null && landingDraftHeldBySend(id)) return;
-          told = true;
-          showRefusal(null, null);
-        },
+        withdrawn: sayNow,
         refuse: (notice) => {
           reason = notice;
+          if (route === "host") sayNow();
         },
         said: () => {
           told = true;
@@ -440,14 +459,6 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
         worktreeWait: hint.requested,
       };
       answeringRef.current = answer;
-      // The person's own Cancel, their leaving the draft, or another account.
-      const nobodyToTell = (draftId: string | null): boolean =>
-        !mounted.current ||
-        cancelled() ||
-        signedInUserId() !== account ||
-        (wasOpen && !draftOpen(pressedId)) ||
-        (draftId !== null &&
-          (currentDraftId.current ?? createdDraftId.current) !== draftId);
       // A new failure explains this press. Only the one already visible at
       // Send should retire, or its Retry would cover even a pending delivery.
       const currentFailure = (draftId: string | null): boolean => {
@@ -457,6 +468,10 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
         if (view !== viewBefore) return true;
         task?.dismiss();
         return false;
+      };
+      const report = (waitFor: string | null) => {
+        if (mounted.current) showRefusal(reason, waitFor);
+        else if (waitFor === null) toastUnsent();
       };
       const finish = (accepted: boolean): void => {
         if (answeringRef.current !== answer) return;
@@ -468,7 +483,7 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
         if (draftId !== null && landingDraftHeldBySend(draftId)) {
           const held = earlier?.() ?? "new";
           if (held === "new") {
-            showChecking(draftId, startup);
+            if (mounted.current) showChecking(draftId, route === "startup");
             return;
           }
           if (held === "same") waitFor = draftId;
@@ -477,7 +492,7 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
         // Another press can silence this one only by owning its answer above.
         // A stale read alone is never evidence of a send.
         if (messageStillGoing(draftId, surfaceKey, ownerId)) return;
-        showRefusal(reason, waitFor);
+        report(waitFor);
       };
       const settle: SettlePress = (accepted) => {
         if (accepted) finish(true);
@@ -497,6 +512,7 @@ export function useStagedSendAnswer(input: StagedSendAnswerInput) {
       ownerId,
       showRefusal,
       showChecking,
+      toastUnsent,
       surfaceKey,
     ],
   );
