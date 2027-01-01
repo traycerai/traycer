@@ -590,13 +590,13 @@ describe("task move reasons", () => {
     const sharedBots: MoveInputs = {
       ...input,
       chats: [
-        { ...api, chatId: "other-id", title: "Your shared bot" },
         {
           ...notes,
           chatId: "other-id",
           title: "Priya’s shared bot",
           ownerUserId: "user-priya",
         },
+        { ...api, chatId: "other-id", title: "Your shared bot" },
       ],
       preview: {
         ...preview,
@@ -604,7 +604,12 @@ describe("task move reasons", () => {
       },
     };
     expect(reasonFor(sharedBots, {})).toMatchObject({
-      ways: [{ title: "Make yours private", action: { label: "Open bot" } }],
+      ways: [
+        {
+          title: "Make yours private",
+          action: { label: "Open bot", chat: sharedBots.chats[1] },
+        },
+      ],
     });
   });
 

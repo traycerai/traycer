@@ -4,6 +4,7 @@ import {
   type UseMutationResult,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import {
   useCallback,
   useEffect,
@@ -11,37 +12,16 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { toast } from "sonner";
 import type {
   TaskMovePlan,
   TaskMoveRefusalCode,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import { teamBillingUrl } from "@/components/settings/members/dashboard-urls";
-import { useRunnerHostOrNull } from "@/providers/use-runner-host";
-import {
-  openTaskChat,
-  openListedTaskChat,
-  showTaskPanel,
-} from "@/components/task-bots/task-panel/task-panel-open";
-import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
-import { displayPersonName } from "@/lib/identity/person-name";
-import { useOpenLink } from "@/lib/links/open-link";
-import {
-  type MoveFacts,
-  buildMoveOverview as buildMoveFacts,
-} from "@/lib/task-move/task-move-facts";
-import {
-  taskMoveReason,
-  type MoveReason,
-  type MoveRemedy,
-} from "@/lib/task-move/task-move-reason";
-import {
-  TaskMoveBlockedView,
-  type TaskMoveBlockedProps,
-} from "./task-move-blocked";
+import { showTaskPanel } from "@/components/task-bots/task-panel/task-panel-open";
 import { Dialog } from "@/components/ui/dialog";
 import { useCloudChatViewerId } from "@/hooks/chats/use-cloud-chat-queries";
+import { useOpenConnectComputer } from "@/hooks/host/use-open-connect-computer";
 import {
   useTaskMoveDeclining,
   useTaskMovePreviewQuery,
@@ -54,8 +34,12 @@ import {
 } from "@/hooks/task-move/use-task-move-calls";
 import { useTaskMoveReads } from "@/hooks/task-move/use-task-move-reads";
 import { useAcceptedRequest } from "@/hooks/task-move/use-task-move-request";
+import { openTaskChatInPane } from "@/lib/bots-in-tasks/open-task-pane";
 import { useRegisteredEpicTitle } from "@/lib/epic-selectors";
+import { displayPersonName } from "@/lib/identity/person-name";
+import { useOpenLink } from "@/lib/links/open-link";
 import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
+import { getOpenEpicRegistry } from "@/lib/registries/epic-session-registry";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
 import {
   closeSystemOverlay,
@@ -64,6 +48,10 @@ import {
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
+import {
+  type MoveFacts,
+  buildMoveOverview as buildMoveFacts,
+} from "@/lib/task-move/task-move-facts";
 import {
   formatMoveOverview,
   endsTaskMoveRequest,
@@ -74,6 +62,12 @@ import {
   type MoveInputs,
   type MovePlaceLabel,
 } from "@/lib/task-move/task-move-overview";
+import {
+  taskMoveReason,
+  type MoveReason,
+  type MoveRemedy,
+} from "@/lib/task-move/task-move-reason";
+import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
 import {
@@ -85,10 +79,14 @@ import {
 } from "@/stores/task-move/task-move-dialog-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 import {
+  TaskMoveBlockedView,
+  type TaskMoveBlockedProps,
+} from "./task-move-blocked";
+import { TaskMoveDialogContent } from "./task-move-frame";
+import {
   TaskMoveRequestClosedView,
   TaskMoveRequestDialog,
 } from "./task-move-request";
-import { TaskMoveDialogContent } from "./task-move-frame";
 import {
   TaskMoveOverviewView,
   TaskMoveSetupDetailsView,
@@ -719,6 +717,7 @@ function TaskMoveOverviewDialog(props: {
         taskTitle={taskTitle}
         target={target}
         mode={mode}
+        sourceEnvironmentId={reads.inputs.sourceEnvironmentId}
         review={{
           reason,
           now,
@@ -885,6 +884,7 @@ function BlockedDialog(props: {
   readonly taskTitle: string;
   readonly target: TaskMoveDialogTarget;
   readonly mode: TaskMoveReviewMode;
+  readonly sourceEnvironmentId: string | null;
   readonly review: Omit<
     TaskMoveBlockedProps,
     "mode" | "taskTitle" | "onRemedy"
@@ -896,6 +896,7 @@ function BlockedDialog(props: {
   const { target, mode, review } = props;
   const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
   const { taskId, environmentId } = target;
+  const destination = mode.kind === "accept" ? null : environmentId;
   const connect = useOpenConnectComputer();
   const link = useOpenLink();
   const runner = useRunnerHostOrNull();
@@ -919,21 +920,23 @@ function BlockedDialog(props: {
         const { chat } = action;
         review.onClose();
         openTask();
+        const handle = getOpenEpicRegistry().peek(taskId);
+        // Two owners can have bots with the same id. Keep the identity from the list.
         if (
-          action.label === "Open chat" &&
-          openListedTaskChat(
-            taskId,
+          !handle ||
+          !openTaskChatInPane(
             {
+              taskId,
               chatId: chat.chatId,
               name: chat.title,
               ownerHostId: chat.hostId,
               ownerUserId: chat.ownerUserId,
+              sessionHostId: handle.hostId,
             },
             null,
+            action.label === "Open chat" ? "threads" : "bots",
           )
         )
-          return;
-        if (!openTaskChat(taskId, chat.chatId, null))
           showTaskPanel(taskId, "bots", "all");
         return;
       }
@@ -949,12 +952,16 @@ function BlockedDialog(props: {
       case "Open team members":
       case "Open Sandboxes":
       case "Connect a computer": {
+        const team =
+          review.reason.code === "no-synced-copy"
+            ? props.sourceEnvironmentId
+            : destination;
         useSettingsEnvironmentPickStore
           .getState()
           .setPick(
-            mode.kind === "accept"
+            team === null
               ? PERSONAL_PICK
-              : { kind: "team", environmentId },
+              : { kind: "team", environmentId: team },
           );
         if (action === "Connect a computer") {
           review.onClose();
