@@ -5785,6 +5785,7 @@ describe("Windows startService post-/Run spawn verification", () => {
     ["late acknowledgement", 15_100, "ack", 1, 0, true],
     ["no acknowledgement", Infinity, "timeout", 1, 0, false],
     ["during the diagnostic query", 15_100, "absent", 1, 200, true],
+    ["legacy acknowledgement", Infinity, "legacy", 1, 0, false],
     ["void join", Infinity, "join", 1, 0, false],
     ["invalid supervisor PID", Infinity, "invalid", 1, 0, false],
     ["stale nonce", Infinity, "mismatch", 1, 0, false],
@@ -5847,7 +5848,10 @@ describe("Windows startService post-/Run spawn verification", () => {
       try {
         const controller = createWindowsController(run, noTimingDeps);
         const outcome = await runWithLeaseAtServiceSpawnEdge(
-          async () => (grant === "absent" ? null : { waitForSpawn, cancel }),
+          async () =>
+            grant === "absent"
+              ? null
+              : { waitForSpawn, cancel, hostSpawned: grant !== "legacy" },
           () =>
             controller.relaunchAfterRestart(serviceLabelFor("staging"), {
               forcedRecycle: false,
@@ -5868,6 +5872,9 @@ describe("Windows startService post-/Run spawn verification", () => {
         if (grant === "timeout") {
           expect(outcome).toBeInstanceOf(WindowsStartEvidenceTimeout);
           if (outcome instanceof WindowsStartEvidenceTimeout) {
+            const frames = outcome.stack?.split("\n");
+            expect(frames?.[1]).toContain("cliError");
+            expect(frames?.[2]).toContain("runTaskAndVerifyStart");
             expect(outcome.sentryTags()).toMatchObject({
               windows_start_evidence: "crashed",
               windows_start_grant: "timed-out",

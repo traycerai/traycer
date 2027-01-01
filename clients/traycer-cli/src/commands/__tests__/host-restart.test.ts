@@ -1464,7 +1464,10 @@ describe("buildHostRestartCommand", () => {
         captureBaseline: captureSpawnEvidenceBaseline,
         createEvidenceReader: () => ({
           collect: async () =>
-            binding.listening
+            // In this case the listener is already bound, but evidence
+            // becomes visible only when /Query publishes the successor.
+            binding.listening &&
+            (fault !== "successor during diagnostic" || diagnostics > 0)
               ? {
                   kind: "starting-marker",
                   reason: "fixture task started",

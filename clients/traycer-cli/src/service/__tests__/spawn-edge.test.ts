@@ -293,7 +293,11 @@ describe("runWithLeaseAtServiceSpawnEdge", () => {
       const waitForSpawn = vi.fn(async () => 123);
       await expect(
         runWithLeaseAtServiceSpawnEdge(
-          async () => ({ waitForSpawn, cancel: async () => undefined }),
+          async () => ({
+            waitForSpawn,
+            hostSpawned: true,
+            cancel: async () => undefined,
+          }),
           async () => {
             await atServiceSpawnEdge();
             recordWindowsRestartTimeout(

@@ -925,6 +925,15 @@ const defaultRunDeps: RunHostStartDeps = {
             throw cause;
           });
         child = await run();
+        // spawn() can return a ChildProcess with no PID and queue ENOENT.
+        // Leave that error to the supervisor's already attached listener.
+        // There is no child to acknowledge or to kill on loss of authority.
+        if (
+          child.pid === undefined ||
+          !Number.isSafeInteger(child.pid) ||
+          child.pid <= 0
+        )
+          return { kind: "ran", result: child };
         if (!(await grant.acknowledgeSpawn())) {
           child.kill("SIGTERM");
           throw new Error(

@@ -188,6 +188,7 @@ function describeRefusal(cause: unknown): string {
 
 /** What the lease-publishing facades hand back from their publisher. */
 export interface ServiceSpawnEdgeLease {
+  readonly hostSpawned?: boolean;
   /**
    * Resolves once the launched supervisor acknowledged the grant; rejects with
    * {@link SpawnAcknowledgementTimeoutError} when none did in time.
@@ -308,7 +309,14 @@ export async function runWithLeaseAtServiceSpawnEdge(
             Number.isSafeInteger(supervisor) &&
             supervisor > 0;
           timeout.grant = acknowledged ? "acknowledged" : "unconfirmed";
-          if (acknowledged && state.restartTimeout === timeout) return;
+          // An older supervisor could acknowledge before finding out its
+          // spawn failed. Its own PID alone cannot settle a restart timeout.
+          if (
+            acknowledged &&
+            held.lease.hostSpawned === true &&
+            state.restartTimeout === timeout
+          )
+            return;
         }
       } catch (waited) {
         const expired = waited instanceof SpawnAcknowledgementTimeoutError;

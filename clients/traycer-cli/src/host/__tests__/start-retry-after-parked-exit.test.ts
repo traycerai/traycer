@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { rmSync } from "node:fs";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import {
@@ -797,22 +798,101 @@ async function runRelauncher(controller: FakeRelauncher, stopped: RestartStop) {
 }
 
 describe("the restart/update relaunch leg", () => {
-  it("accepts the current supervisor's nonce after the Windows restart poll expires", async () => {
-    await runParkingSupervisor();
-    const { controller, calls, grants, service } = fakeManagedRelauncher();
-    service.active = false;
+  it.each(["failed spawn", "spawn then exit", "legacy supervisor"])(
+    "requires child launch evidence after the restart poll expires (%s)",
+    async (scenario) => {
+      const { spawn } = await import("node:child_process");
+      const { defaultRunHostStartDeps } =
+        await import("../../commands/host-start");
+      const { controller, calls } = fakeManagedRelauncher();
+      const timeout = windowsSpawnEvidenceTimeout();
+      const launch = controller.relaunchAfterRestart;
+      controller.relaunchAfterRestart = async (label, stop) => {
+        await launch(label, stop);
+        recordWindowsRestartTimeout(timeout);
+        const nonce = await readHostStartAdoptionNonce(ENVIRONMENT, LABEL.id);
+        const consumed = await consumeHostStartAdoption(
+          ENVIRONMENT,
+          LABEL.id,
+          nonce,
+        );
+        if (consumed.kind !== "grant") throw new Error("expected a grant");
+        if (scenario === "legacy supervisor") {
+          // The old wire acknowledgement carries only the supervisor PID.
+          await writeFile(
+            join(hostHomeDir(ENVIRONMENT), `.host-start-adoption.${nonce}.ack`),
+            JSON.stringify({ version: 2, nonce, childPid: process.pid }),
+          );
+          await consumed.grant.abandon();
+        } else {
+          const ending = Promise.withResolvers<string | number | null>();
+          const failed = scenario === "failed spawn";
+          await defaultRunHostStartDeps.admitHostStartSpawn(
+            {
+              environment: ENVIRONMENT,
+              cwd: null,
+              serviceLabel: LABEL.id,
+              adoptionNonce: nonce,
+            },
+            async () => {
+              const child = failed
+                ? spawn(osHome.current + "/does-not-exist", [], {
+                    stdio: "ignore",
+                  })
+                : spawn(process.execPath, ["-e", "process.exit(3)"], {
+                    stdio: "ignore",
+                  });
+              child.once("error", (error: NodeJS.ErrnoException) =>
+                ending.resolve(error.code ?? null),
+              );
+              child.once("exit", (code) => ending.resolve(code));
+              return child;
+            },
+            () => undefined,
+            {
+              attemptId: "test-restart",
+              isRelaunch: false,
+              consumed,
+              onGranted: () => undefined,
+              stopRequested: async () => null,
+            },
+          );
+          expect(await ending.promise).toBe(failed ? "ENOENT" : 3);
+        }
+        throw timeout;
+      };
+      // Do not let a second demand mask the result of the first.
+      controller.relaunchRegistration = async () => ({ kind: "none" });
+      const result = runRelauncher(controller, STOPPED);
+      if (scenario === "spawn then exit") {
+        await expect(result).resolves.toEqual({ kind: "started" });
+      } else {
+        await expect(result).rejects.toBe(timeout);
+        expect(timeout.grant).toBe(
+          scenario === "failed spawn" ? "timed-out" : "acknowledged",
+        );
+      }
+      expect(calls.relaunch).toBe(1);
+    },
+  );
+
+  it("withholds the retry when a live supervisor's identity cannot be checked", async () => {
+    const { controller, calls } = fakeManagedRelauncher();
     const launch = controller.relaunchAfterRestart;
     controller.relaunchAfterRestart = async (label, stop) => {
       await launch(label, stop);
+      await writeSupervisorRecords(ENVIRONMENT, {
+        record: sampleSupervisorRecord(process.pid),
+        runState: sampleRunState(process.pid, "granted", null),
+      });
       const timeout = windowsSpawnEvidenceTimeout();
       recordWindowsRestartTimeout(timeout);
       throw timeout;
     };
-    await expect(runRelauncher(controller, STOPPED)).resolves.toEqual({
-      kind: "started",
+    await expect(runRelauncher(controller, STOPPED)).rejects.toMatchObject({
+      retry: "withheld",
     });
     expect(calls.relaunch).toBe(1);
-    expect(grants.count).toBe(1);
   });
 
   it.each(["unknown", "stopped"])(

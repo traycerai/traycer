@@ -2899,7 +2899,8 @@ async function runTaskAndVerifyStart(
   } catch (cause) {
     throw markRegistrationCommitted(cause);
   }
-  const timeout = new WindowsStartEvidenceTimeout(
+  const timeout = cliError(
+    WindowsStartEvidenceTimeout,
     taskName,
     lastRunResult,
     verifyTimeoutMs,

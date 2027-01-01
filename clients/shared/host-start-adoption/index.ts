@@ -97,10 +97,15 @@ type ParsedHostStartAdoptionFile = Omit<HostStartAdoptionFile, "origin"> & {
 type HostStartAdoptionAcknowledgement = {
   readonly version: 2;
   readonly nonce: string;
+  /** Historical name: this PID is the supervisor's, not its host's. */
   readonly childPid: number;
+  /** Absent on older supervisors, which could acknowledge a failed spawn. */
+  readonly hostSpawned?: true;
 };
 
 export interface HostStartAdoptionLease {
+  /** True only after validating this grant and its explicit child launch evidence. */
+  readonly hostSpawned?: boolean;
   /**
    * Keeps the parent attempt capability held through the exact supervisor's
    * synchronous target resolution and `spawn()`. A service manager returning
@@ -204,7 +209,11 @@ export async function publishHostStartAdoption(
     await rm(temporary, { force: true }).catch(() => undefined);
   }
   let cancelled = false;
+  let hostSpawned = false;
   return {
+    get hostSpawned() {
+      return hostSpawned;
+    },
     waitForSpawn: async (): Promise<number> => {
       const deadline = Date.now() + HOST_START_ADOPTION_ACK_WAIT_MS;
       while (!cancelled && Date.now() < deadline) {
@@ -220,6 +229,7 @@ export async function publishHostStartAdoption(
           if (!parentStillLive) {
             throw new Error("host-start adoption parent capability was lost");
           }
+          hostSpawned = acknowledgementFile.hostSpawned === true;
           return acknowledgementFile.childPid;
         }
         await waitForAdoptionPoll();
@@ -482,6 +492,7 @@ export async function consumeHostStartAdoption(
                 version: 2,
                 nonce: parsed.nonce,
                 childPid: process.pid,
+                hostSpawned: true,
               } satisfies HostStartAdoptionAcknowledgement),
               { encoding: "utf8", mode: 0o600, flag: "wx" },
             );
