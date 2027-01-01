@@ -15,6 +15,14 @@ import {
 const LOAD_TIMEOUT_MS = 10_000;
 
 /**
+ * The limit is counted in steps, because a phone that puts the app to sleep, or
+ * a computer that sleeps, stops the load but not the clock: on waking, one timer
+ * for the whole limit would fire before the load could go on. A step that ends
+ * this much late was slept through and does not count.
+ */
+const LOAD_TIMEOUT_STEP_MS = 1_000;
+
+/**
  * A component whose code is not part of the app's first load.
  *
  * Unlike `React.lazy`, it never suspends. React holds a resolved Suspense
@@ -26,7 +34,8 @@ const LOAD_TIMEOUT_MS = 10_000;
  *   static import would;
  * - before that, `Component` renders nothing, starts the load, and renders
  *   again when the code arrives;
- * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`,
+ * - a load that fails, or in a built app takes longer than `LOAD_TIMEOUT_MS`
+ *   while the app is awake,
  *   is thrown from the render waiting for it to the nearest error boundary, as
  *   a failed `React.lazy` import is. As with `React.lazy`, the failure stays
  *   for the window's life, unless the slow load later succeeds.
@@ -78,15 +87,24 @@ export function deferredComponent<Props extends object>(
             : new Error("This view's code failed to load", { cause: error }),
         );
       };
-      const timer = import.meta.env.DEV
-        ? null
-        : window.setTimeout(() => {
-            fail(
-              new Error(
-                `This view's code did not load within ${LOAD_TIMEOUT_MS} ms`,
-              ),
-            );
-          }, LOAD_TIMEOUT_MS);
+      let timer: number | null = null;
+      const waitStep = (leftMs: number): void => {
+        const startedAt = Date.now();
+        timer = window.setTimeout(() => {
+          const slept = Date.now() - startedAt >= 2 * LOAD_TIMEOUT_STEP_MS;
+          const nextMs = slept ? leftMs : leftMs - LOAD_TIMEOUT_STEP_MS;
+          if (nextMs > 0) {
+            waitStep(nextMs);
+            return;
+          }
+          fail(
+            new Error(
+              `This view's code did not load within ${LOAD_TIMEOUT_MS} ms`,
+            ),
+          );
+        }, LOAD_TIMEOUT_STEP_MS);
+      };
+      if (!import.meta.env.DEV) waitStep(LOAD_TIMEOUT_MS);
       // A synchronous throw from `load` takes the same road as a rejection.
       new Promise<ComponentType<Props>>((settle) => {
         settle(load());
