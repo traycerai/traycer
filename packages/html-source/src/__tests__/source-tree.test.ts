@@ -57,7 +57,11 @@ describe("a tree that is too large", () => {
     expect(
       setAttribute(source, { kind: "tid", tid: "a" }, "title", "t").ok,
     ).toBe(false);
-    expect(stampPositions(text, { attributeName: "pos" }).text).toBe(text);
+    expect(stampPositions(text, { attributeName: "pos" })).toEqual({
+      text,
+      splices: [],
+      isMarked: false,
+    });
   });
 
   it.each([
@@ -70,13 +74,23 @@ describe("a tree that is too large", () => {
     expect(commentAnchorStatus(source, anchor)).toBe("present");
   });
 
-  it("serves a page without markers when they would make its tree too large", () => {
-    // Equal <i> tags reopen at most three times over; marked ones all reopen.
-    const paragraph = `<p>${"<i>".repeat(300)}x`;
-    const page = `${paragraph}${paragraph}`;
-    expect(new HtmlSource(page).tooLarge).toBe(false);
-    expect(stampPositions(page, { attributeName: "pos" }).text).toBe(page);
-  });
+  // Equal <i> tags reopen at most three times over; marked ones all reopen.
+  const paragraph = `<p>${"<i>".repeat(300)}x`;
+
+  it.each([
+    { what: "its tree", page: `${paragraph}${paragraph}` },
+    { what: "one of its tags", page: attributedDiv(256) },
+  ])(
+    "serves a page without markers when they would make $what too large",
+    ({ page }) => {
+      expect(new HtmlSource(page).tooLarge).toBe(false);
+      expect(stampPositions(page, { attributeName: "pos" })).toEqual({
+        text: page,
+        splices: [],
+        isMarked: false,
+      });
+    },
+  );
 });
 
 describe("the tree", () => {

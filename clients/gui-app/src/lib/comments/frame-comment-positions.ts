@@ -37,6 +37,7 @@ export function frameCommentStatus(
   source: HtmlSource,
   thread: CommentThreadWire,
 ): "present" | "missing" | "unavailable" {
+  if (source.tooLarge) return "unavailable";
   const data = thread.data;
   if (data.anchorKind === "artifact")
     return locateQuote(source, thread) === null ? "missing" : "present";

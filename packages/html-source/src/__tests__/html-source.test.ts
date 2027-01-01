@@ -1407,6 +1407,7 @@ describe("stampPositions", () => {
     expect(stampPositions(original, { attributeName: "data-src" })).toEqual({
       text: original,
       splices: [],
+      isMarked: true,
     });
   });
 

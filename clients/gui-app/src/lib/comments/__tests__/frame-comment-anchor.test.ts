@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { commentAnchorStatus, HtmlSource } from "@traycer/html-source";
+import { QueryClient } from "@tanstack/react-query";
 import {
   commentAnchorForSelection,
   htmlCommentRootArtboard,
@@ -7,9 +8,21 @@ import {
   normalizeCommentTextRange,
   resolveHtmlCommentArtboard,
 } from "@/lib/comments/frame-comment-anchor";
+import { openFrameCommentDraft } from "@/lib/comments/open-frame-comment-draft";
+import { buildArtifactDocument } from "@/lib/sandbox/artifact-serving/artifact-document";
 import {
+  closeComposedPages,
+  loaded,
+  optionsFor,
+  runComposedPage,
+  UNMARKED_PAGES,
+} from "@/lib/sandbox/artifact-serving/__tests__/composed-page-support";
+import {
+  BOARD_PATH,
+  bridgePosting,
   canvasElement,
   disposeBridges,
+  registryServing,
   realBridge,
   quotedSelection,
   textSelection,
@@ -74,6 +87,50 @@ describe("literalCommentSelection", () => {
 
     expect(await literalCommentSelection(selection, bridge)).toBeNull();
   });
+});
+
+describe("openFrameCommentDraft", () => {
+  afterEach(() => {
+    disposeBridges();
+    closeComposedPages();
+  });
+
+  // A page keeps a reader's mouse from selecting text while comments are on,
+  // so the pick is made from what the page itself says of the paragraph.
+  it.each(UNMARKED_PAGES)(
+    "says to comment on the whole page for words picked on a page $which",
+    async ({ rest }) => {
+      const page = runComposedPage(
+        buildArtifactDocument(
+          `<section data-tid="pay"><p>Pay Details</p></section>${rest}`,
+          { ...optionsFor(true), canvasLinks: "native", nonce: "n" },
+        ),
+      );
+      const bridge = bridgePosting(page.deliver);
+      page.window.postMessage = (message: unknown) => bridge.receive(message);
+      bridge.frameLoaded();
+      loaded(page);
+      const paragraph = await bridge.describeElement({ selector: "p" });
+      if (paragraph === null) throw new Error("no paragraph in the page");
+      const registry = registryServing(bridge, "sha-served");
+
+      await expect(
+        openFrameCommentDraft({
+          epicId: "epic-1",
+          tileId: "tile-1",
+          artifactType: "html",
+          selection: quotedSelection("Pay Details", 0, 3, paragraph),
+          bridge,
+          board: registry.get(BOARD_PATH),
+          registry,
+          queryClient: new QueryClient(),
+          isCurrent: () => true,
+        }),
+      ).resolves.toBe(
+        "You can't comment on this part of the page. Comment on the whole page instead.",
+      );
+    },
+  );
 });
 
 describe("resolveHtmlCommentArtboard", () => {

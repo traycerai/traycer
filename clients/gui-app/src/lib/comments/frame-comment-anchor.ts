@@ -56,7 +56,10 @@ export function frameElementLabel(element: CanvasElement): string {
   return text.length === 0 ? element.tagName : `${element.tagName} "${text}"`;
 }
 
-/** Generated nodes have no source anchor; retain the nearest literal container. */
+/**
+ * Generated nodes have no source anchor; retain the nearest literal container.
+ * Null without one, and on a page that does not say which elements are literal.
+ */
 export async function literalCommentSelection(
   selection: CanvasSelection,
   bridge: SandboxBridgeHost,

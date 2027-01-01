@@ -69,6 +69,17 @@ describe("frameCommentStatus", () => {
     });
     expect(frameCommentStatus(new HtmlSource(BOARD), thread)).toBe("present");
   });
+
+  it("is unavailable for a reader's quote on a page too large to read", () => {
+    const thread = frameThread("t", {
+      anchorKind: "artifact",
+      quotedText: "Ship it",
+      before: "Launch plan ",
+      after: "",
+    });
+    const source = new HtmlSource(`${BOARD}${"<br>".repeat(100_001)}`);
+    expect(frameCommentStatus(source, thread)).toBe("unavailable");
+  });
 });
 
 describe("deriveFrameCommentPositions", () => {

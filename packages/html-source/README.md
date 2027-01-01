@@ -44,7 +44,7 @@ if (identified.ok) {
 | Function                                              | Result / behavior                                                                                                    |
 | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
 | `parseHtmlSource(text)`                               | `{children, elements}`; `elements` is a flat source-ordered index of the tree.                                       |
-| `stampPositions(text, {attributeName})`               | `{text, splices}`; inserts markers after safe literal tag names; replaces authored markers on tree-visible tags.     |
+| `stampPositions(text, {attributeName})`               | `{text, splices, isMarked}`; marks safe literal tag names; replaces authored markers on tree-visible tags.           |
 | `locateElement(text, locator)`                        | `{ok: true, element}` or `{ok: false, reason}`.                                                                      |
 | `insertTid(text, locator, tid)`                       | Inserts one `data-tid` immediately after the tag name; refuses an existing id.                                       |
 | `setAttribute(text, locator, name, value)`            | Sets a decoded value; `null` removes the attribute and one preceding space where safe.                               |
@@ -79,8 +79,9 @@ contains the browser-effective first `data-tid`, even on a reconstructed copy.
 Adding an attribute can itself trigger formatting reconstruction. Stamping
 therefore reparses the served text and removes conflicting markers until the
 remaining inserted markers each identify exactly one element with a unique
-source range. After six unsuccessful rounds it inserts no markers. Every round
-uses the original offsets and preserves splices relative to the original input.
+source range. After six unsuccessful rounds it inserts no markers, and `isMarked`
+is `false`: an element without a marker can then be a literal one. Every round uses
+the original offsets and preserves splices relative to the original input.
 
 Authored markers on ignored start-tag tokens are unsupported: for example, in
 `<html><p>x<body data-pos=1>`, the ignored `body` token's marker survives on the
@@ -96,7 +97,8 @@ A text is not read at all when its tree has more than 100,000 elements, has more
 than 512 open at once, or has a tag with more than 256 attributes.
 `HtmlSource.tooLarge` says so, and the document is empty. Nothing is then found in
 it, every edit refuses, stamping inserts no markers, and `commentAnchorStatus` is
-`unavailable`, not `missing`.
+`unavailable`, not `missing`. Stamping inserts none either when only the marked text
+would have such a tree.
 
 Template contents appear in their element's `children`. Comments are represented explicitly so a
 text replacement cannot erase one by accident. Doctypes are left in the source.

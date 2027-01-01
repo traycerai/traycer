@@ -14,6 +14,7 @@ export type {
   SourceChange,
   SourceRange,
   SourceSplice,
+  StampedSource,
 } from "./types";
 export { HtmlSource } from "./html-source";
 export { hasCompleteHtmlTokens } from "./parse";
