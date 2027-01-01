@@ -982,6 +982,8 @@ describe("main resolves the browser.sessions host itself", () => {
       const stop = directory.subscribe(() => undefined);
       await directory.resolve("host-1");
       const first = directory.listedHostIds();
+      if (!first) throw new Error("missing initial listing");
+      expect(directory.hasCompleteListing(first)).toBe(true);
       applyHostPqKeySignal({
         kind: "held",
         hostId: "host-1",
@@ -994,9 +996,24 @@ describe("main resolves the browser.sessions host itself", () => {
 
       expect(directory.peek("host-1")).toBeNull();
       expect(directory.listedHostIds()).toEqual(new Set(["host-1", "host-2"]));
+      expect(directory.hasCompleteListing(first)).toBe(false);
       expect(directory.listedHostIds()).not.toBe(first);
       expect(first).toEqual(new Set(["host-1"]));
       stop();
+    });
+
+    it("does not treat a duplicate as a complete listing for profile removal", async () => {
+      const read = bothHosts();
+      if (read.kind !== "ok") throw new Error("missing rows");
+      const [first, second] = read.response.hosts;
+      const directory = directoryOver([
+        { kind: "ok", response: { hosts: [first, first, second] } },
+      ]);
+      await directory.resolve("host-2");
+      const listed = directory.listedHostIds();
+      if (!listed) throw new Error("missing listing");
+      expect(listed).toEqual(new Set(["host-1", "host-2"]));
+      expect(directory.hasCompleteListing(listed)).toBe(false);
     });
 
     it("keeps the last answer after a read that failed", async () => {

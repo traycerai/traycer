@@ -11,7 +11,6 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
-import { directoryLogin } from "../../host/registered-host-list";
 import { DEFAULT_INITIAL_BACKOFF_MS } from "@traycer-clients/shared/host-transport/transport-config";
 import {
   FakeNativeWebSocket,
@@ -969,10 +968,6 @@ describe("local auth-session restore", () => {
       expect(FakeNativeWebSocket.instances).toHaveLength(0);
 
       setVerifiedSession(authSession, signedInSnapshot("user-a", stored.token));
-      // This service fixture guarantees full coverage for the removal below.
-      const login = directoryLogin(authSession);
-      if (!login) throw new Error("missing verified login");
-      Object.assign(login.authority, { coverage: "coherent" });
       for (const { hosts, hostIds } of [
         {
           hosts: [buildHostListItem("remote-host")],
@@ -1016,12 +1011,9 @@ describe("local auth-session restore", () => {
       kind: "ok",
       response: { hosts: [buildHostListItem(remote)] },
     });
-    const { bridge, registry, authSession } = buildBridge({
+    const { bridge, registry } = buildBridge({
       signedIn: { userId: "user-a", token: "stored-token" },
     });
-    const login = directoryLogin(authSession);
-    if (!login) throw new Error("missing verified login");
-    Object.assign(login.authority, { coverage: "coherent" });
     const window = buildWindow();
     registry.add("window-a", 101, window);
     bridge.install();

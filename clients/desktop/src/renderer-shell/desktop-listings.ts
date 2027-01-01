@@ -99,6 +99,7 @@ export class DesktopListings implements NativeHostListings {
     this.latest = { read: ++this.serial, response, identity: push.identityKey };
     const releases = Array.from(this.stages, (stage) => stage());
     for (const release of releases) release?.();
+    return response;
   }
 
   attach(

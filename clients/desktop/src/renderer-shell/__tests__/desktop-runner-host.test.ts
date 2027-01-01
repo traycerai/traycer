@@ -1,3 +1,6 @@
+import { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { openSettingsRows } from "@/lib/host/test-support/settings-rows";
+import type { RegisteredHostList } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostPqKeySignal as MainSignal } from "../../ipc-contracts/platform-types";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -2506,6 +2509,102 @@ describe("DesktopRunnerHost.appIconBadge", () => {
     expect(setAppBadgeCount).toHaveBeenCalledTimes(1);
     expect(setAppBadgeCount).toHaveBeenCalledWith(6);
   });
+});
+
+const settingsAuth = vi.hoisted(() => ({
+  currentAuthEra: () => ({ identity: "user-a", credentialGeneration: 1 }),
+  fetchRegisteredHosts: vi.fn<() => Promise<RegisteredHostList>>(),
+}));
+vi.mock("@/lib/host", () => ({
+  useHostBinding: () => ({ auth: settingsAuth }),
+}));
+vi.mock("@/providers/use-runner-host", () => ({
+  useRunnerHostOrNull: () => ({ verifyHostKey: vi.fn() }),
+}));
+
+it("refreshes open Settings versions, updates and key alerts on the desktop minute push", async () => {
+  const fake = buildFakeBridge(null);
+  const host = new DesktopRunnerHost({
+    bridge: fake.bridge,
+    signInUrl: "https://auth.example.invalid",
+  });
+  const row: HostListItem = {
+    hostId: "office",
+    displayName: "Office",
+    owner: { kind: "user", id: "user-a" },
+    platform: null,
+    kind: "personal",
+    updatePolicy: "manual",
+    publicKey: staticKeyHex("office"),
+    pqPublicKey: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    status: {
+      connectivity: "connectable",
+      viewerReachability: "ok",
+      clientCloud: "ok",
+      updateState: "current",
+      appVersion: "2.0.0",
+      lastSeenAt: null,
+    },
+  };
+  settingsAuth.fetchRegisteredHosts
+    .mockResolvedValueOnce({ hosts: [row] })
+    .mockResolvedValue({
+      hosts: [
+        {
+          ...row,
+          displayName: "Renamed",
+          status: {
+            ...row.status,
+            appVersion: "2.0.1",
+            updateState: "available",
+          },
+        },
+      ],
+      blockedHosts: [
+        {
+          hostId: "home",
+          displayName: "Home",
+          canVerify: true,
+          staging: false,
+        },
+      ],
+    });
+  const settings = openSettingsRows();
+  const remoteFetcher = vi.fn(async () => ({
+    kind: "hosts" as const,
+    entries: [],
+  }));
+  const directory = new HostDirectoryService({
+    runnerHost: host,
+    remoteFetcher,
+    localHostIdSeeder: async () => null,
+    authContextId: () => "user-a",
+    credentialGeneration: () => 1,
+    onRegistryPollTick: settings.tick,
+  });
+  try {
+    await directory.startSeeded();
+    await settings.screen.findByText("Office 2.0.0 current");
+    const reads = remoteFetcher.mock.calls.length;
+    fake.emitRegisteredHostsChange({
+      identityKey: "user-a",
+      response: { hosts: [row] },
+      fleetRevision: 2,
+      directory: {
+        complete: true,
+        decisions: [[row.hostId, { kind: "present", observedAt: 60_000 }]],
+      },
+    });
+    await settings.screen.findByText("Renamed 2.0.1 available");
+    expect(settings.screen.getByRole("region", { name: "Home" })).toBeTruthy();
+    expect(settingsAuth.fetchRegisteredHosts).toHaveBeenCalledTimes(2);
+    expect(remoteFetcher).toHaveBeenCalledTimes(reads);
+  } finally {
+    settings.close();
+    directory.dispose();
+    host.dispose();
+  }
 });
 
 it("keeps direct and live listings distinct through first K, revision-only replacement and sign-out", async () => {

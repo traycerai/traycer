@@ -1,4 +1,3 @@
-import { directoryLogin } from "../../host/registered-host-list";
 import {
   resolveLandingPlacement,
   type LandingPlacementTarget,
@@ -573,10 +572,6 @@ describe("conditional desktop registry reads", () => {
     localHostIdentityTestDoubles.readLastKnownLocalHostId.mockResolvedValue(
       null,
     );
-    const login = directoryLogin(authSession);
-    if (!login) throw new Error("no verified test account");
-    // Only this transport fixture can supply coherent coverage.
-    Object.assign(login.authority, { coverage: "coherent" });
     const source = buildFleetSourceWithPublisher({
       identity: new FakeIdentitySource("user-a", 0),
       authSession,
@@ -2671,7 +2666,7 @@ describe("DesktopHostFleetSource acceptPushedRows", () => {
       expect(read).toHaveBeenCalledTimes(2);
       expect(read.mock.calls[1][3]).toBeUndefined();
       expect(published.at(-1)?.response.hosts).toEqual([row, other]);
-      expect(fleet.snapshot().registryComplete).toBe(false);
+      expect(fleet.confirmsAbsent(row.hostId)).toBe(false);
     } finally {
       fleet.dispose();
       clearHostKeyPinStore();
@@ -3365,7 +3360,7 @@ describe("a host whose row is withheld for its K", () => {
     clearHostKeyPinStore();
   });
 
-  it("is never reported gone when the service cannot prove omissions", async () => {
+  it("stays listed while withheld and is reported gone after a complete omission", async () => {
     const dir = await makeTempDir();
     const authSession = new DesktopAuthSession();
     setVerifiedSession(authSession, signedInSnapshot("user-a", "token-1"));
@@ -3424,7 +3419,7 @@ describe("a host whose row is withheld for its K", () => {
         engine.snapshot().fleetMembership,
         "withheld-host",
       ),
-    ).toBe(false);
+    ).toBe(true);
     engine.dispose();
     fleet.dispose();
   });
@@ -3535,7 +3530,7 @@ describe("a push never establishes that a host left the account", () => {
   }
 
   it.each([false, true])(
-    "cannot prove absence on an incomplete registry read after the personal push omits a host (stale: %s)",
+    "requires a complete registry read after the personal push omits a host (stale: %s)",
     async (stale) => {
       const world = await movingPersonalHost();
 
@@ -3569,7 +3564,8 @@ describe("a push never establishes that a host left the account", () => {
           world.engine.snapshot().fleetMembership,
           "moving-host",
         ),
-      ).toBe(false);
+      ).toBe(true);
+      expect(world.fleet.confirmsAbsent("moving-host")).toBe(true);
       world.dispose();
     },
   );
@@ -4509,7 +4505,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     return engine;
   }
 
-  it("refreshes on verification but does not select the pool from an unproved empty registry", async () => {
+  it("refreshes on verification and selects the open pool after a complete empty registry", async () => {
     const authSession = new DesktopAuthSession();
     authSession.set(signedInSnapshot("user-a", "token-1"));
     const identity = new DesktopAuthorityIdentitySource(authSession);
@@ -4537,7 +4533,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
 
     const settled = nextSnapshotWhere(
       fleet,
-      (snapshot) => snapshot.registryComplete === false,
+      (snapshot) => snapshot.registryComplete === true,
     );
     registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
     await settled;
@@ -4564,7 +4560,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     await registry.started(0);
     const settled = nextSnapshotWhere(
       fleet,
-      (snapshot) => snapshot.registryComplete === false,
+      (snapshot) => snapshot.registryComplete === true,
     );
     registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
     await settled;
@@ -4640,7 +4636,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await nextSnapshotWhere(
       fleet,
-      (snapshot) => snapshot.registryComplete === false,
+      (snapshot) => snapshot.registryComplete === true,
     );
 
     // Case 2: a newer read succeeds before an older read fails.
@@ -4691,7 +4687,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
 
     const settled = nextSnapshotWhere(
       fleet,
-      (snapshot) => snapshot.registryComplete === false,
+      (snapshot) => snapshot.registryComplete === true,
     );
     registry.calls[1]?.resolve({ kind: "ok", response: { hosts: [] } });
     await settled;
@@ -4739,7 +4735,7 @@ describe("DesktopHostFleetSource fast pool settlement", () => {
 
     const settled = nextSnapshotWhere(
       fleet,
-      (snapshot) => snapshot.registryComplete === false,
+      (snapshot) => snapshot.registryComplete === true,
     );
     registry.calls[0]?.resolve({ kind: "ok", response: { hosts: [] } });
     await settled;

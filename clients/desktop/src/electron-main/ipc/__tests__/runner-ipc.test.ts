@@ -1009,7 +1009,7 @@ describe("RunnerIpcBridge", () => {
         await fleet.refresh();
         expect(current.sentMessages.at(-1)?.payload).toMatchObject({
           response: { hosts: [numbered] },
-          directory: { complete: false },
+          directory: { complete: true },
         });
         const notices = (messages: typeof current.sentMessages) =>
           messages.filter(

@@ -1132,6 +1132,9 @@ export class DesktopRunnerHost implements IRunnerHost {
     { readonly fence: number; readonly revision: number }
   >();
   private adoptedListingFenceSeq = 0;
+  private readonly registryHandlers = new Set<
+    (push: RegisteredHostsChange) => void
+  >();
   private latestFleetRevision = 0;
   readonly nativeHostListings: DesktopListings;
 
@@ -1165,7 +1168,15 @@ export class DesktopRunnerHost implements IRunnerHost {
         }),
       ),
       toDisposable(
-        this.bridge.onRegisteredHostsChange((push) => this.publishFleet(push)),
+        this.bridge.onRegisteredHostsChange((push) => {
+          const response = this.publishFleet(push);
+          if (push.directory && !response) return;
+          for (const handler of this.registryHandlers)
+            handler({
+              identityKey: push.identityKey,
+              response: response ?? push.response,
+            });
+        }),
       ),
     );
     const revocation = this.windows.authSession.onVerificationRevoked?.(
@@ -1369,16 +1380,12 @@ export class DesktopRunnerHost implements IRunnerHost {
   onRegisteredHostsChange(
     handler: (push: RegisteredHostsChange) => void,
   ): Disposable | null {
-    return toDisposable(
-      this.bridge.onRegisteredHostsChange((push) => {
-        // Ordered pushes have already reached the native subscription.
-        if (push.directory) return;
-        handler({
-          identityKey: push.identityKey,
-          response: push.response,
-        });
-      }),
-    );
+    this.registryHandlers.add(handler);
+    return {
+      dispose: () => {
+        this.registryHandlers.delete(handler);
+      },
+    };
   }
 
   openMicrophoneSettings(): Promise<void> {
@@ -1426,7 +1433,7 @@ export class DesktopRunnerHost implements IRunnerHost {
       if (push.fleetRevision <= this.latestFleetRevision) return;
       this.latestFleetRevision = push.fleetRevision;
     }
-    this.nativeHostListings.publish(push);
+    return this.nativeHostListings.publish(push);
   }
 
   async listRegisteredHosts(
@@ -2004,6 +2011,7 @@ export class DesktopRunnerHost implements IRunnerHost {
       subscription?.dispose();
     }
     this.nativeHostListings.clear();
+    this.registryHandlers.clear();
     this.localHostHandlers.clear();
     this.systemResumedHandlers.clear();
   }

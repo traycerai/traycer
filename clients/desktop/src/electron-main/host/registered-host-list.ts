@@ -61,6 +61,9 @@ export function directoryLogin(
   const login: DirectoryLogin = {
     authority: {
       userId,
+      // Both combined list endpoints require authn's single directory
+      // snapshot across the serving pool and supported rollback versions.
+      coverage: "coherent",
       signal: lifetime.signal,
       canAccess: (_id, owner) => owner.kind === "team" || owner.id === userId,
     },

@@ -3,7 +3,6 @@ import {
   DesktopHostFleetSource,
 } from "../../selection/desktop-selection-ports";
 import { fetchRegisteredHostsUnpinned } from "@traycer-clients/shared/host-client/remote-fetcher";
-import { directoryLogin } from "../../host/registered-host-list";
 /**
  * The registry and verifyHostKey handlers over the real durable pin store: whose changed key
  * it will take to the confirmation prompt. Only Electron and the registry read
@@ -173,7 +172,7 @@ function verifiedBridge() {
   return { rotate: verify, bridge };
 }
 
-it("lets one post-verification claim adopt a just-completed read for two seconds without proving absence", async () => {
+it("lets one post-verification claim adopt a just-completed read for two seconds with its original coverage", async () => {
   const { bridge } = verifiedBridge();
   const authSession = bridge.authSession;
   const identity = new DesktopAuthorityIdentitySource(authSession);
@@ -215,9 +214,9 @@ it("lets one post-verification claim adopt a just-completed read for two seconds
       kind: "ok",
       response: { hosts: [PINNED] },
       adoptedInFleetRevision: revision,
-      directory: { complete: false },
+      directory: { complete: true },
     });
-    expect(fleet.confirmsAbsent("another")).toBe(false);
+    expect(fleet.confirmsAbsent("another")).toBe(true);
     await initial();
     expect(fetcher).toHaveBeenCalledTimes(2);
 
@@ -360,17 +359,8 @@ it("discards a delayed arrival after navigation and never pins its old key", asy
   ).toEqual({ kind: "ok", response: { hosts: [replacement] } });
 });
 
-// Conditional transport controls require a source which proves omissions.
-// The released combined source in the tests above has no such guarantee.
-function coherent(bridge: RunnerIpcBridge) {
-  const login = directoryLogin(bridge.authSession);
-  if (!login) throw new Error("missing login");
-  Object.assign(login.authority, { coverage: "coherent" });
-}
-
 it("checks a window registry independently, returning only the pinned IPC result and dropping its base on rotation", async () => {
-  const { rotate, bridge } = verifiedBridge();
-  coherent(bridge);
+  const { rotate } = verifiedBridge();
   const handler = electronState.handlers.get(
     RunnerHostInvoke.listRegisteredHosts,
   );
@@ -411,7 +401,6 @@ describe("overlapping window registry checks", () => {
 
   async function pendingCheck() {
     const { rotate, bridge } = verifiedBridge();
-    coherent(bridge);
     vi.spyOn(
       bridge.windowRegistry,
       "getRecordByWebContentsId",

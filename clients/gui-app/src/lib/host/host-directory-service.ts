@@ -1076,33 +1076,39 @@ export class HostDirectoryService implements IHostDirectoryService {
         return;
       }
       const generation = this.credentialGeneration();
-      void applyHostKeyPinsGuarded(
-        push.response.hosts,
-        () =>
-          this.started &&
-          push.identityKey === this.authContextId() &&
-          generation === this.credentialGeneration(),
-      )
-        .then((pinned) => {
-          if (
-            !this.isStarted() ||
-            push.identityKey !== this.authContextId() ||
-            generation !== this.credentialGeneration()
-          )
-            return;
-          pinned.notify();
-          if (
-            !this.isStarted() ||
-            push.identityKey !== this.authContextId() ||
-            generation !== this.credentialGeneration()
-          )
-            return;
-        })
-        .catch((error: unknown) => {
-          appLogger.warn("[host-directory] could not admit host keys", {
-            error: describeLogError(error),
+      // Main already settled and published native rows. Only the active
+      // account queries (including Settings) still need their poll tick.
+      const native = this.runnerHost.nativeHostListings?.directoryFor?.(
+        push.response,
+      );
+      if (!native)
+        void applyHostKeyPinsGuarded(
+          push.response.hosts,
+          () =>
+            this.started &&
+            push.identityKey === this.authContextId() &&
+            generation === this.credentialGeneration(),
+        )
+          .then((pinned) => {
+            if (
+              !this.isStarted() ||
+              push.identityKey !== this.authContextId() ||
+              generation !== this.credentialGeneration()
+            )
+              return;
+            pinned.notify();
+            if (
+              !this.isStarted() ||
+              push.identityKey !== this.authContextId() ||
+              generation !== this.credentialGeneration()
+            )
+              return;
+          })
+          .catch((error: unknown) => {
+            appLogger.warn("[host-directory] could not admit host keys", {
+              error: describeLogError(error),
+            });
           });
-        });
       if (
         !this.started ||
         push.identityKey !== this.authContextId() ||
@@ -1116,7 +1122,8 @@ export class HostDirectoryService implements IHostDirectoryService {
         this.pushSkippedThrough = this.latestMark;
         return;
       }
-      this.refreshRegistry("ring");
+      if (native) this.onRegistryPollTick?.("ring");
+      else this.refreshRegistry("ring");
     });
     if (subscription === null) {
       return false;
