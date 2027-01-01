@@ -293,6 +293,9 @@ afterEach(() => {
   rmSync(root, { force: true, recursive: true });
 });
 function remove(args: HostUninstallArgs) {
+  return removeThen(args, () => {});
+}
+function removeThen(args: HostUninstallArgs, afterFiles: () => void) {
   return runHostUninstall(
     args,
     { environment: "production", logger: noopLogger, progress: () => {} },
@@ -320,7 +323,11 @@ function remove(args: HostUninstallArgs) {
           : null,
       probeProcessExited: async (pid) =>
         service.running && pid === process.pid ? "current" : "dead",
-      uninstallHost,
+      uninstallHost: async (options) => {
+        const removed = await uninstallHost(options);
+        afterFiles();
+        return removed;
+      },
     },
     {
       uninstall: (controller, options) => controller.uninstall(options),
@@ -369,6 +376,38 @@ for (const os of ["darwin", "linux", "win32"]) {
     },
   );
 }
+it.each([
+  { os: "linux", retained: false },
+  { os: "win32", retained: false },
+  // launchd cannot see a login item that is registered but not loaded.
+  { os: "darwin", retained: null },
+])(
+  "says what the service manager confirmed after a clean removal on $os",
+  async ({ os, retained }) => {
+    usePlatform(os);
+    const result = await remove({ all: true, force: false });
+    expect(result.data).toMatchObject({
+      serviceManagerClear: true,
+      serviceRegistrationRetained: retained,
+    });
+    expect(result.human).toContain(
+      retained === false
+        ? "removed the OS service"
+        : "could not confirm it is gone",
+    );
+  },
+);
+it("leaves the service unconfirmed when systemd stops answering after the removal", async () => {
+  usePlatform("linux");
+  const result = await removeThen(
+    { all: true, force: false },
+    () => (systemd = "offline"),
+  );
+  expect(result).toMatchObject({
+    exitCode: 0,
+    data: { serviceManagerClear: false, serviceRegistrationRetained: null },
+  });
+});
 it.each(modes)(
   "removes a launchd job that failed to spawn, all=$all force=$force",
   async (args) => {

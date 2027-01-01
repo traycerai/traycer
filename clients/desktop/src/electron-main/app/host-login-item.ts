@@ -1495,8 +1495,7 @@ async function unregisterHostLoginItemUnserialized(
     confirmRegistrationAbsent &&
     ((process.platform === "darwin" &&
       (await readHostLaunchdJobs()) !== "neither-loaded") ||
-      !hostLoginItemRegistrationAbsent(HOST_SERVICE_NAME) ||
-      !hostLoginItemRegistrationAbsent(LEGACY_HOST_SERVICE_NAME))
+      !hostLoginItemsAbsent())
   ) {
     log.warn(
       "[host-login-item] could not confirm the host registration was removed",
@@ -1507,6 +1506,14 @@ async function unregisterHostLoginItemUnserialized(
     serviceName: HOST_SERVICE_NAME,
   });
   return true;
+}
+
+/** macOS itself says that no login item for the host is registered. */
+export function hostLoginItemsAbsent(): boolean {
+  return (
+    hostLoginItemRegistrationAbsent(HOST_SERVICE_NAME) &&
+    hostLoginItemRegistrationAbsent(LEGACY_HOST_SERVICE_NAME)
+  );
 }
 
 function hostLoginItemRegistrationAbsent(serviceName: string): boolean {

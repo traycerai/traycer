@@ -22,6 +22,7 @@ import { scrubSupportText } from "@traycer/protocol/utils/text/support-scrub";
 import { prereleaseUpdatesEnabled } from "../app/update-preferences";
 import {
   hasUnappliedPendingLoginItemRevision,
+  hostLoginItemsAbsent,
   hostManagesHostLoginItem,
   probeHostLoginItemRefresh,
   readHostLaunchdJobs,
@@ -959,9 +960,12 @@ interface UninstallResultShape {
 // `false`) is read as deregistered. `removedRecord` is an older CLI field
 // name for `removedInstallDir` - accepted for backward compatibility with a
 // CLI build that predates the rename.
+//
+// `removedLoginItem`: this app took its macOS login item away first.
 function parseUninstallResult(
   raw: unknown,
   all: boolean,
+  removedLoginItem: boolean,
 ): UninstallResultShape {
   if (!isPlainObject(raw)) {
     return {
@@ -993,14 +997,16 @@ function parseUninstallResult(
       leftInPlace === null &&
       (raw.serviceUninstalled === true ||
         (all && raw.serviceUninstalled !== false)),
-    // Additive tri-state from the CLI: `true` means its readback positively
-    // found the registration still there. Carried through rather than
-    // collapsed, because `serviceUninstalled` above cannot express "unknown"
-    // and no platform can verify absence - see `UninstallOk`.
+    // The CLI's tri-state, carried through: `null` means it could not tell.
+    // On macOS it cannot see a login item that is registered but not loaded,
+    // so its `serviceManagerClear` counts once macOS says that item is gone.
     serviceRegistrationRetained:
       raw.serviceRegistrationRetained === true
         ? true
-        : raw.serviceRegistrationRetained === false
+        : raw.serviceRegistrationRetained === false ||
+            (raw.serviceManagerClear === true &&
+              removedLoginItem &&
+              hostLoginItemsAbsent())
           ? false
           : null,
     serviceWarning:
@@ -9306,7 +9312,7 @@ export class HostController {
             removedLoginItem || (all && cliTurnedOffStartup(err)),
           );
         }
-        const result = parseUninstallResult(raw, all);
+        const result = parseUninstallResult(raw, all, removedLoginItem);
         this.hostLifecycle.ensureWatcherInstalled();
         await this.hostLifecycle.reloadSnapshotFromDisk();
         return {
@@ -9404,7 +9410,7 @@ export class HostController {
             "--require-stopped",
           ]);
           started = true;
-          const result = parseUninstallResult(raw, true);
+          const result = parseUninstallResult(raw, true, removedLoginItem);
           this.hostLifecycle.ensureWatcherInstalled();
           await this.hostLifecycle.reloadSnapshotFromDisk();
           if (
