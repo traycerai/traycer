@@ -416,7 +416,7 @@ describe("useDisplayedIndexArtifactContent on the index lane", () => {
     expect(x.shown.reader.scope).not.toBe(y.shown.reader.scope);
   });
 
-  it("names the content unavailable, under a new reader scope, once the authority changes after an answer without references", async () => {
+  it("keeps the content on show, as awaiting an answer, until a new authority answers with references", async () => {
     rig.lane.upsert([headEntry(HEAD)]);
     const view = mountHook();
     await waitFor(() => expect(view.result.current?.state).toBe("shown"));
@@ -434,7 +434,11 @@ describe("useDisplayedIndexArtifactContent on the index lane", () => {
       await Promise.resolve();
     });
 
-    expect(view.result.current?.state).toBe("unavailable");
+    const kept = view.result.current;
+    if (kept?.state !== "shown") throw new Error(`state ${kept?.state}`);
+    expect(kept.shown.content).toBe(before.shown.content);
+    expect(kept.shown.reader).toBe(before.shown.reader);
+    expect([kept.shown.answered, kept.shown.awaiting]).toEqual([false, true]);
     act(() => {
       rig.lane.upsert([headEntry(HEAD)]);
     });

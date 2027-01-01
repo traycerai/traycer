@@ -151,8 +151,6 @@ export interface SpeechScheduler {
    * by this scheduler.
    */
   withdraw(itemId: string): "unappended" | "appended" | "absent";
-  /** Withdraws a queued item only if none of it was handed to the voice. */
-  withdrawUnappended(itemId: string): boolean;
   /**
    * Withdraws an item and lets the person hear no more of it: nothing can stop
    * the voice saying what it was given, so it is silent for as long as the item
@@ -877,14 +875,6 @@ export function createSpeechScheduler(
       dispatch();
     },
     withdraw,
-    withdrawUnappended(itemId) {
-      const index = queue.findIndex(
-        ({ item, appended }) => item.id === itemId && !appended,
-      );
-      if (index === -1) return false;
-      queue.splice(index, 1);
-      return true;
-    },
     cutShort(itemId) {
       if (inFlight?.queued.item.id === itemId) {
         // Before it is withdrawn, or a pause in it would pass for its end.

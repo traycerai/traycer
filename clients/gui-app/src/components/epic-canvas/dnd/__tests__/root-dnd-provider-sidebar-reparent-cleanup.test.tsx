@@ -240,6 +240,7 @@ describe("RootDndProvider ends the drag even when commitSidebarReparentDrop thro
     });
     act(() => {
       fireEvent.pointerMove(dragSource, {
+        isPrimary: true,
         pointerId: 1,
         clientX: 30,
         clientY: 10,
@@ -247,6 +248,7 @@ describe("RootDndProvider ends the drag even when commitSidebarReparentDrop thro
     });
     act(() => {
       fireEvent.pointerMove(dragSource, {
+        isPrimary: true,
         pointerId: 1,
         clientX: 300,
         clientY: 10,
@@ -260,6 +262,7 @@ describe("RootDndProvider ends the drag even when commitSidebarReparentDrop thro
 
     act(() => {
       fireEvent.pointerUp(dragSource, {
+        isPrimary: true,
         pointerId: 1,
         clientX: 300,
         clientY: 10,

@@ -16,6 +16,7 @@ import { ConfirmDestructiveDialog } from "@/components/ui/confirm-destructive-di
 import { resolveSettingsTabIntent } from "@/lib/commands/actions/open-system-tab";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { LocalHostRestartFlow } from "@/components/host/local-host-restart-flow";
+import { waitingForWorkSentence } from "@/components/home/host-update-operation-copy";
 import { olderHostBusy } from "@/lib/host/older-host-work";
 import { HostUpdateBusyDialog } from "@/components/host/host-update-busy-dialog";
 import { useRunnerHostControllerStatusQuery } from "@/hooks/runner/use-runner-host-controller-status-query";
@@ -241,8 +242,8 @@ export function HostTrayCommandListener() {
         title="Install host update?"
         description={
           pendingInstallVersion === null
-            ? "Installing will restart the host, ending any running terminal sessions and cancelling in-flight requests."
-            : `Installing host v${pendingInstallVersion} will restart the host, ending any running terminal sessions and cancelling in-flight requests.`
+            ? ""
+            : `v${pendingInstallVersion} — ${waitingForWorkSentence(null, false)}`
         }
         cascadeSummary={null}
         actionLabel="Install update"

@@ -280,7 +280,7 @@ describe("composer host picker writes a surface pin", () => {
     expect(pinnedHostId()).toBe("host-build");
   });
 
-  it("does not replace a draft workspace during automatic host following", () => {
+  it("keeps a chosen folder on its computer until the person changes computers", () => {
     useWorkspaceFoldersStore.getState().addResolvedFolders("host-build", [
       {
         path: "/build/fallback-project",
@@ -303,6 +303,9 @@ describe("composer host picker writes a surface pin", () => {
     cleanup();
     mocks.effectiveHostId.current = "host-build";
     renderComposerPicker({ kind: "active" }, draftId);
+    expect(
+      screen.getByRole("button", { name: /^Host: Home Mac/ }),
+    ).toBeTruthy();
 
     expect(
       useLandingDraftStore.getState().drafts[0]?.workspace.folders,
