@@ -23,6 +23,7 @@ import {
   type ItemsPage,
 } from "@/hooks/environment/use-environment-items-query";
 import { useWriteSlot } from "@/hooks/use-write-slot";
+import { cn } from "@/lib/utils";
 import {
   useCanEditConfiguration,
   useCanEditConfigurationNow,
@@ -214,7 +215,7 @@ function MessageExample({
         side={below ? "bottom" : "left"}
         align="start"
         sideOffset={8}
-        className={below ? "w-(--radix-popover-trigger-width)" : "w-max"}
+        className={cn(below ? "w-(--radix-popover-trigger-width)" : "w-max")}
         aria-label="Funny message example"
         onPointerEnter={() => window.clearTimeout(timer.current)}
         onPointerLeave={leave}
