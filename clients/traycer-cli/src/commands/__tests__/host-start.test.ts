@@ -1502,6 +1502,30 @@ describe("runHostStart - label-derived reclaim probe", () => {
 });
 
 describe("runHostStart - installed-record launch path", () => {
+  it("does not hand the app's mark to the host it starts", async () => {
+    const { child, recorded, deps } = makeRunStubs(
+      sampleRecord("/opt/traycer/host/install/traycer-host"),
+      null,
+    );
+    vi.stubEnv("TRAYCER_HOST_UPDATE_INITIATOR", "desktop");
+    try {
+      await runUntilExit(
+        () =>
+          runHostStart(
+            { environment: "production", cwd: null },
+            withChildExit(deps, child, 0, null),
+          ),
+        recorded,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(recorded.spawnCalls).toHaveLength(1);
+    expect(
+      recorded.spawnCalls[0]?.env.TRAYCER_HOST_UPDATE_INITIATOR,
+    ).toBeUndefined();
+  });
+
   it("spawns record.executablePath directly with no shell wrapping and the environment env exported", async () => {
     const exec = "/opt/traycer/host/install/traycer-host";
     const { child, recorded, deps } = makeRunStubs(sampleRecord(exec), null);
@@ -5297,6 +5321,34 @@ describe("runHostStart - crash relaunch loop", () => {
     );
 
     expect(recorded.spawnCalls).toHaveLength(1);
+    expect(recorded.exited).toBe(77);
+  });
+
+  it("keeps the production supervisor alive until a delayed host exit after the restart intent, then exits restart-owed", async () => {
+    const { recorded, deps } = makeRunStubs(sampleRecord(exec), null);
+    const originalSpawn = deps.spawn;
+    if (originalSpawn === undefined)
+      throw new Error("test spawn dependency missing");
+    const started = Promise.withResolvers<void>();
+    const child = makeStubChild();
+    const completion = runHostStart(
+      { environment: "production", cwd: null },
+      {
+        ...deps,
+        hasStopIntent: (environment, nowMs, servedAtStartup) =>
+          actionableStopIntentReason(environment, nowMs, servedAtStartup),
+        spawn: (command, args, options) => {
+          originalSpawn(command, args, options);
+          setImmediate(() => started.resolve());
+          return asChildProcess(child);
+        },
+      },
+    );
+    await started.promise;
+    expect(await writeStopIntent("production", "restart")).not.toBeNull();
+    expect(recorded.exited).toBeNull();
+    child.emit("exit", null, "SIGTERM");
+    await runUntilExit(() => completion, recorded);
     expect(recorded.exited).toBe(77);
   });
 

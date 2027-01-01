@@ -1,5 +1,10 @@
 import posthog, { type CaptureResult, type PostHogConfig } from "posthog-js";
 import {
+  HOST_LOSS_REASONS,
+  type HostLossReason,
+} from "@traycer-clients/shared/host-selection/selection-authority-contract";
+import { isCanonicalReleaseVersion } from "@traycer/protocol/host/version-order";
+import {
   LAYOUT_SETTING_PROPERTY_KEYS,
   type LayoutDurationBucket,
   type LayoutSnapshotProperties,
@@ -316,6 +321,16 @@ export function analyticsCountBucket(
   if (count <= 5) return "2-5";
   if (count <= 20) return "6-20";
   return "21+";
+}
+
+/**
+ * A host version as analytics may carry it: a published release, `unknown`
+ * when the app never learned it, or `other`. A build name can hold a branch,
+ * a commit or a path, so it never leaves the app.
+ */
+export function analyticsHostVersion(version: string | null): string {
+  if (version === null || version === "unknown") return "unknown";
+  return isCanonicalReleaseVersion(version) ? version : "other";
 }
 
 export type AnalyticsDraftSurface = "start_page" | "avatar_menu";
@@ -771,12 +786,15 @@ export interface AnalyticsEventProperties {
   readonly [AnalyticsEvent.HostSetupFailed]: BlockedProperties;
   /**
    * The DERIVATION moved the app, with no gesture behind it - the selection
-   * authority's `failover` / `recovery` cause. Property-less
-   * on purpose: what happened is the whole event, and a host id here would be
-   * an identifier for a machine, attached to a signal nobody segments by.
+   * authority's `failover` cause - and the lost host serving again. The
+   * version goes through `analyticsHostVersion`. No host id: it would be an
+   * identifier for a machine.
    */
-  readonly [AnalyticsEvent.HostFailover]: null;
-  readonly [AnalyticsEvent.HostRecovered]: null;
+  readonly [AnalyticsEvent.HostFailover]: {
+    readonly reason: HostLossReason;
+    readonly host_version: string;
+  };
+  readonly [AnalyticsEvent.HostRecovered]: { readonly host_version: string };
   readonly [AnalyticsEvent.HostUpdateStarted]: SourceProperties;
   readonly [AnalyticsEvent.HostUpdateSucceeded]: null;
   readonly [AnalyticsEvent.HostUpdateFailed]: {
@@ -1800,6 +1818,8 @@ function eventKeyEntries(
 }
 
 const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
+  ...eventKeyEntries([AnalyticsEvent.HostFailover], ["reason", "host_version"]),
+  ...eventKeyEntries([AnalyticsEvent.HostRecovered], ["host_version"]),
   ...eventKeyEntries(
     [AnalyticsEvent.AppOpened],
     ["source", "launch_reason", "restored_tabs"],
@@ -2188,8 +2208,6 @@ const EVENT_PROPERTY_KEYS = new Map<AnalyticsEvent, ReadonlyArray<string>>([
 
 const EVENTS_WITHOUT_PROPERTIES = new Set<AnalyticsEvent>([
   AnalyticsEvent.SignInSucceeded,
-  AnalyticsEvent.HostFailover,
-  AnalyticsEvent.HostRecovered,
   AnalyticsEvent.HostUpdateSucceeded,
   AnalyticsEvent.TaskShared,
   AnalyticsEvent.ChatMessageEdited,
@@ -2371,6 +2389,11 @@ const EVENT_EXACT_PROPERTY_VALUES = new Map<string, ReadonlySet<string>>([
     [AnalyticsEvent.HostSetupStarted, AnalyticsEvent.HostSetupSucceeded],
     "reason",
     new Set(["launch", "recovery", "reinstall", "update"]),
+  ),
+  ...eventValueEntries(
+    [AnalyticsEvent.HostFailover],
+    "reason",
+    new Set(HOST_LOSS_REASONS),
   ),
   ...eventValueEntries(
     [AnalyticsEvent.CallStarted],
@@ -2747,6 +2770,7 @@ const EVENT_SCOPED_PROPERTY_KEYS = new Set<string>([
   "duration_seconds",
   "first_change_bucket",
   "has_more",
+  "host_version",
   "result_count_bucket",
   "status",
   "this_task",
@@ -2824,6 +2848,11 @@ const EVENT_SCOPED_PROPERTY_VALIDATORS = new Map<
     // Whole seconds. A long call has more than a count may be.
     "duration_seconds",
     (_event, value) => Number.isInteger(value) && Number(value) >= 0,
+  ],
+  [
+    "host_version",
+    (_event, value) =>
+      typeof value === "string" && analyticsHostVersion(value) === value,
   ],
   ["status", (_event, value) => isAnalyticsStatus(value)],
 ]);

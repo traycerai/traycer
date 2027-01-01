@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { RowSkeletonEntry } from "@traycer/protocol/persistence/chat-transcript/row-skeleton";
-import { createChatTranscriptRowHeightMemory } from "@/components/chat/chat-transcript-row-height-memory";
-import { placeholderRowHeight } from "@/components/chat/chat-transcript-placeholder-height";
+import {
+  createChatTranscriptRowHeightMemory,
+  type ChatTranscriptRowHeightMemory,
+} from "@/components/chat/chat-transcript-row-height-memory";
+import {
+  PLACEHOLDER_MAX_HEIGHT_PX,
+  placeholderRowHeight,
+} from "@/components/chat/chat-transcript-placeholder-height";
 
 function entry(input: {
   rowId: string;
@@ -700,30 +706,203 @@ describe("chat transcript row height memory", () => {
 });
 
 describe("row height memory across a layout width change", () => {
-  it("forgets a height measured at a different width", () => {
+  const WIDE = { width: 1200, fontSizePx: 16 };
+  const NARROW = { width: 600, fontSizePx: 16 };
+
+  /** One row of 8 KB, and a reporter for its parts. */
+  function oneRow() {
     const memory = createChatTranscriptRowHeightMemory();
     const row = entry({ rowId: "row-0", role: "assistant", byteLength: 8000 });
     memory.observeSkeleton([row]);
-    memory.observeLayoutBasis({ width: 600, fontSizePx: 16 });
-    memory.recordMeasuredHeight({
-      rowId: "row-0",
-      partIndex: 0,
-      partCount: 1,
-      ordinal: 0,
-      height: 4100,
-    });
+    memory.observeLayoutBasis(WIDE);
+    return {
+      memory,
+      held: () => memory.placeholderHeight(row),
+      report: (partIndex: number, partCount: number, height: number) =>
+        memory.recordMeasuredHeight({
+          rowId: row.rowId,
+          partIndex,
+          partCount,
+          ordinal: 0,
+          height,
+        }),
+    };
+  }
 
-    expect(memory.placeholderHeight(row)).toBe(4100);
+  /** Reports rows that are drawn whole. */
+  function wholeRowReporter(memory: ChatTranscriptRowHeightMemory) {
+    return (rowId: string, ordinal: number | null, height: number) =>
+      memory.recordMeasuredHeight({
+        rowId,
+        partIndex: 0,
+        partCount: 1,
+        ordinal,
+        height,
+      });
+  }
 
-    memory.observeLayoutBasis({ width: 1200, fontSizePx: 16 });
-
-    // Not re-scaled - discarded. A height measured in a narrow tile is not a
-    // better answer than the estimate for the same row in a wide one, so the
-    // fallback is the no-evidence cap rather than the stale exact number.
-    expect(memory.placeholderHeight(row)).toBe(UNCALIBRATED);
+  it.each([
+    ["width", NARROW],
+    ["text size", { width: 1200, fontSizePx: 18 }],
+  ])("keeps a row's height when the %s changes", (_what, basis) => {
+    const { memory, held, report } = oneRow();
+    report(0, 1, 4100);
+    memory.observeLayoutBasis(basis);
+    expect(held()).toBe(4100);
+    report(0, 1, 2000);
+    expect(held()).toBe(2000);
   });
 
-  it("drops the calibration together with the heights it was fitted from", () => {
+  it("adds up the parts of a turn whichever layout each was measured under", () => {
+    const { memory, held, report } = oneRow();
+    for (let part = 0; part < 5; part += 1) report(part, 5, 200);
+    memory.observeLayoutBasis(NARROW);
+    report(0, 5, 500);
+    report(1, 5, 600);
+    expect(held()).toBe(1700);
+  });
+
+  it("adds new parts to the old one when a turn grows after the change", () => {
+    const { memory, held, report } = oneRow();
+    report(0, 1, 100);
+    memory.observeLayoutBasis(NARROW);
+    for (let part = 1; part < 5; part += 1) report(part, 6, 400);
+    // The sixth part is not drawn yet: its share is estimated.
+    expect(held()).toBeCloseTo(1700 + UNCALIBRATED / 6);
+    report(5, 6, 400);
+    expect(held()).toBe(2100);
+  });
+
+  it("drops the old heights of parts a turn no longer has", () => {
+    const { memory, held, report } = oneRow();
+    for (let part = 0; part < 5; part += 1) report(part, 5, 200);
+    memory.observeLayoutBasis(NARROW);
+    report(0, 2, 300);
+    expect(held()).toBe(500);
+    report(1, 2, 350);
+    expect(held()).toBe(650);
+  });
+
+  it("counts a row once in the average through repeated changes and reports", () => {
+    const { memory, report } = oneRow();
+    const reportRow = wholeRowReporter(memory);
+    const average = () => memory.placeholderHeight(null);
+    const nothingMeasured = average();
+    report(0, 2, 100);
+    report(1, 2, 200);
+    expect(average()).toBe(300);
+    for (const basis of [NARROW, WIDE, NARROW]) {
+      memory.observeLayoutBasis(basis);
+      expect(average()).toBe(nothingMeasured);
+      report(0, 2, 150);
+      // Half of the row is still measured under the layout before.
+      expect(average()).toBe(nothingMeasured);
+      report(1, 2, 250);
+      report(1, 2, 250);
+      expect(average()).toBe(400);
+      reportRow("other", null, 200);
+      expect(average()).toBe(300);
+    }
+  });
+
+  it("calibrates from each row once through repeated changes and reports", () => {
+    const memory = createChatTranscriptRowHeightMemory();
+    const measured = assistantRows(4);
+    const unseen = entry({
+      rowId: "later",
+      role: "assistant",
+      byteLength: 8000,
+    });
+    memory.observeSkeleton([...measured, unseen]);
+    const reportRow = wholeRowReporter(memory);
+    const report = (ordinal: number, height: number) =>
+      reportRow(`row-${ordinal}`, ordinal, height);
+    const estimate = () => memory.placeholderHeight(unseen);
+    for (const basis of [WIDE, NARROW, WIDE, NARROW]) {
+      memory.observeLayoutBasis(basis);
+      for (const ordinal of [0, 1, 2]) {
+        report(ordinal, 400);
+        report(ordinal, 561);
+      }
+      // Three rows, however often they report, are under the sample floor.
+      expect(estimate()).toBe(UNCALIBRATED);
+      report(3, 561);
+      expect(estimate()).toBe(561);
+    }
+  });
+
+  it("takes no sample from old heights when the skeleton arrives after the change", () => {
+    const memory = createChatTranscriptRowHeightMemory();
+    const rows = assistantRows(5);
+    const reportRow = wholeRowReporter(memory);
+    const report = (ordinal: number, height: number) =>
+      reportRow(`row-${ordinal}`, ordinal, height);
+    memory.observeLayoutBasis(WIDE);
+    for (const ordinal of [0, 1, 2, 3]) report(ordinal, 561);
+    memory.observeLayoutBasis(NARROW);
+    memory.observeSkeleton(rows);
+    expect(memory.placeholderHeight(rows[4])).toBe(UNCALIBRATED);
+    for (const ordinal of [0, 1, 2, 3]) report(ordinal, 1122);
+    expect(memory.placeholderHeight(rows[4])).toBe(1122);
+  });
+
+  it("leaves the average alone when a row with an old height is evicted", () => {
+    const memory = createChatTranscriptRowHeightMemory();
+    const report = wholeRowReporter(memory);
+    const [oldest, next] = assistantRows(2);
+    memory.observeLayoutBasis(WIDE);
+    report(oldest.rowId, null, 900);
+    report(next.rowId, null, 800);
+    memory.observeLayoutBasis(NARROW);
+    for (let at = 0; at < 3998; at += 1) report(`new-${at}`, null, 300);
+    expect(memory.placeholderHeight(oldest)).toBe(900);
+    expect(memory.placeholderHeight(null)).toBe(300);
+
+    report("over-cap", null, 300);
+    expect(memory.placeholderHeight(oldest)).toBe(UNCALIBRATED);
+    expect(memory.placeholderHeight(next)).toBe(800);
+    expect(memory.placeholderHeight(null)).toBe(300);
+  });
+
+  it("evicts old heights before a row measured again after the change", () => {
+    const memory = createChatTranscriptRowHeightMemory();
+    const report = wholeRowReporter(memory);
+    const [first, second] = assistantRows(2);
+    memory.observeLayoutBasis(WIDE);
+    report(first.rowId, null, 900);
+    report(second.rowId, null, 800);
+    memory.observeLayoutBasis(NARROW);
+    report(first.rowId, null, 700);
+    for (let at = 0; at < 3998; at += 1) report(`new-${at}`, null, 300);
+    expect(memory.placeholderHeight(second)).toBe(800);
+
+    report("over-cap", null, 300);
+    expect(memory.placeholderHeight(first)).toBe(700);
+    expect(memory.placeholderHeight(second)).toBe(UNCALIBRATED);
+  });
+
+  it("does not let a tall row's old height raise the ceiling of estimates", () => {
+    const memory = createChatTranscriptRowHeightMemory();
+    const rows = assistantRows(4);
+    const tall = entry({ rowId: "tall", role: "user", byteLength: 8000 });
+    const unseen = entry({
+      rowId: "later",
+      role: "assistant",
+      byteLength: 80_000,
+    });
+    memory.observeSkeleton([...rows, tall, unseen]);
+    const report = wholeRowReporter(memory);
+    memory.observeLayoutBasis(NARROW);
+    report("tall", 4, 9000);
+    memory.observeLayoutBasis(WIDE);
+    rows.forEach((row, ordinal) => report(row.rowId, ordinal, RAW_8KB));
+    expect(memory.placeholderHeight(unseen)).toBe(PLACEHOLDER_MAX_HEIGHT_PX);
+    report("tall", 4, 200);
+    expect(memory.placeholderHeight(unseen)).toBe(PLACEHOLDER_MAX_HEIGHT_PX);
+    expect(memory.placeholderHeight(tall)).toBe(200);
+  });
+
+  it("starts the calibration again, because its rows were measured at another width", () => {
     const memory = createChatTranscriptRowHeightMemory();
     const measured = assistantRows(4);
     const unseen = entry({
@@ -774,6 +953,7 @@ describe("row height memory across a layout width change", () => {
     memory.observeLayoutBasis({ width: 600, fontSizePx: 16 });
 
     expect(memory.placeholderHeight(row)).toBe(4100);
+    expect(memory.placeholderHeight(null)).toBe(4100);
   });
 
   it("keeps its memory when the same width is reported again", () => {
@@ -794,6 +974,7 @@ describe("row height memory across a layout width change", () => {
     memory.observeLayoutBasis({ width: 600, fontSizePx: 16 });
 
     expect(memory.placeholderHeight(row)).toBe(4100);
+    expect(memory.placeholderHeight(null)).toBe(4100);
   });
 
   it("ignores a width from a container that has not been laid out", () => {
@@ -815,5 +996,6 @@ describe("row height memory across a layout width change", () => {
     memory.observeLayoutBasis({ width: 0, fontSizePx: 16 });
 
     expect(memory.placeholderHeight(row)).toBe(4100);
+    expect(memory.placeholderHeight(null)).toBe(4100);
   });
 });

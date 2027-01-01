@@ -101,6 +101,7 @@ import {
   selectHostOverviewTab,
   type OverviewHostFixture,
 } from "@/components/settings/panels/__tests__/host-overview-test-support";
+import { appFloorManifest } from "@/components/settings/panels/__tests__/host-overview-updates-fixture";
 
 const ALL_OVERVIEW_METHODS = [
   "host.status",
@@ -2271,6 +2272,39 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
     expect(
       screen.getByTestId("host-overview-operation-phase").textContent,
     ).toBe("Update waits for work to finish");
+  });
+
+  it("does not say that a waiting update waits for the app when the app is too old", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: true,
+      hostVersion: "1.3.0-rc.2",
+      installation: managedInstallation(
+        installRecord("1.3.0-rc.2", "1.3.0-rc.2"),
+        stagedRecord("1.3.0-rc.3"),
+      ),
+      overrideHandlers: {
+        "host.status": () => parkStatus("1.3.0-rc.3", 0),
+        "host.update.check": () => ({
+          outcome: "ok" as const,
+          effectiveIncludePreReleases: true,
+          includePreReleasesSource: "explicit-include" as const,
+          manifest: appFloorManifest("1.3.0-rc.3"),
+        }),
+      },
+    });
+    bindFixture(fixture, ALL_OVERVIEW_METHODS);
+    renderPanel();
+    await selectHostOverviewTab("updates");
+
+    // The app's remedy is on screen, so the floor was read.
+    await screen.findByText(/This host update needs a newer version/);
+    expect(
+      screen.getByTestId("host-overview-operation-phase").textContent,
+    ).toBe("Update waits for work to finish");
+    expect(
+      screen.queryByRole("button", { name: "Show installation help" }),
+    ).toBeNull();
   });
 
   it("(J1b) a scope that turns UNUSABLE takes the help button with it, and the retained sentence drops the floor clause", async () => {

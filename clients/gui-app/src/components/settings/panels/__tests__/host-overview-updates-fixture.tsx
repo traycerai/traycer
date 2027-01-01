@@ -20,6 +20,7 @@ import type {
   HostStagedRecord,
   StoredCliInstallManifest,
 } from "@traycer/protocol/config/installation-records";
+import { HOST_APP_FLOOR_REASON } from "@traycer-clients/shared/host-version/client-floor-reason";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
@@ -35,6 +36,10 @@ import { hostScopeOptionFixture } from "@/components/settings/host-scope/host-sc
 import { plainHostEntry } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
 import { resetHostServiceWriteLatchesForTest } from "@/components/settings/panels/host-service-write-latch-store";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
+import type {
+  DesktopAppUpdateSnapshot,
+  DesktopAppUpdatesBridge,
+} from "@/lib/windows/types";
 import { HostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
 import {
   hostInstallRecord as installRecord,
@@ -263,9 +268,16 @@ export async function waitForButton(name: string): Promise<HTMLElement> {
  * cleared without one.
  */
 export function panelElement(client: QueryClient): ReactElement {
+  return panelElementIn(client, makeRunnerHost());
+}
+
+function panelElementIn(
+  client: QueryClient,
+  runnerHost: IRunnerHost,
+): ReactElement {
   return (
     <QueryClientProvider client={client}>
-      <RunnerHostProvider runnerHost={makeRunnerHost()}>
+      <RunnerHostProvider runnerHost={runnerHost}>
         <HostSettingsPanel />
       </RunnerHostProvider>
     </QueryClientProvider>
@@ -283,6 +295,37 @@ export function renderPanel(): RenderResult & {
 } {
   const queryClient = newQueryClient();
   return { ...render(panelElement(queryClient)), queryClient };
+}
+
+/** The panel in a desktop app whose updater is in the given state. */
+export function renderPanelInDesktop(
+  snapshot: DesktopAppUpdateSnapshot,
+): RenderResult {
+  const answer = () => Promise.resolve(snapshot);
+  const appUpdates: DesktopAppUpdatesBridge = {
+    getSnapshot: answer,
+    checkForUpdates: answer,
+    downloadUpdate: answer,
+    installUpdate: answer,
+    setAllowPrerelease: () =>
+      Promise.resolve({ outcome: "unchanged", snapshot }),
+    resolveCompatRecovery: () =>
+      Promise.resolve({
+        route: "manual",
+        rcCandidateVersion: null,
+        stagedVersion: null,
+      }),
+    onChange: (handler) => {
+      queueMicrotask(() => handler(snapshot));
+      return { dispose: () => undefined };
+    },
+  };
+  return render(
+    panelElementIn(
+      newQueryClient(),
+      Object.assign(makeRunnerHost(), { appUpdates }),
+    ),
+  );
 }
 
 /** The provenance an explicit override produces — never `installed-rc`. */
@@ -443,6 +486,24 @@ export function floorManifest(
           unavailableReason: available
             ? null
             : "Needs Traycer CLI 1.3.0 or newer (this host's CLI is 1.2.0).",
+        },
+      },
+    })),
+  };
+}
+
+/** The executing CLI found the app on its computer too old for `version`. */
+export function appFloorManifest(version: string): HostAvailableManifest {
+  const base = multiVersionManifest([version]);
+  return {
+    ...base,
+    versions: base.versions.map((entry) => ({
+      ...entry,
+      platforms: {
+        "darwin-arm64": {
+          ...entry.platforms["darwin-arm64"],
+          available: false,
+          unavailableReason: HOST_APP_FLOOR_REASON,
         },
       },
     })),

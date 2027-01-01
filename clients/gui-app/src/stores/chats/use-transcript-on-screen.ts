@@ -10,10 +10,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import type { StoreApi } from "zustand";
-import type {
-  ChatSessionState,
-  ChatSessionStoreHandle,
+import { useStore, type StoreApi } from "zustand";
+import {
+  hasReadableContent,
+  type ChatSessionState,
+  type ChatSessionStoreHandle,
 } from "@/stores/chats/chat-session-store";
 import {
   transcriptIndexOf,
@@ -29,6 +30,8 @@ import {
 
 /** How long to wait before asking again and accepting a complete held screen. */
 const SWITCH_WAIT_MS = 2_000;
+/** How long the session before stands in for one that brings no rows. */
+const STAND_IN_WAIT_MS = 10_000;
 
 interface DrawnTranscript {
   readonly handle: ChatSessionStoreHandle;
@@ -45,6 +48,11 @@ interface TranscriptOnScreen {
   readonly index: TranscriptIndex;
   /** The chat's session with that view's window. */
   readonly session: StoreApi<ChatSessionState>;
+  /**
+   * The session that what is sent now goes to, and waits in until its row is
+   * there: `session`, or the one that the session before stands in for.
+   */
+  readonly sendSession: StoreApi<ChatSessionState>;
   /** Whether that view has the rows it opens on. */
   readonly loaded: boolean;
 }
@@ -110,6 +118,10 @@ export function useTranscriptAround<Session>(
  * that view where it is the one on screen, or the one the chat opens in, and
  * has its snapshot, and else where they make its opening screen; otherwise in
  * the other one.
+ *
+ * The same holds when another computer, or the cloud, takes over serving the
+ * chat: the rows of the session before stay until the new one has the rows it
+ * opens on, or for {@link STAND_IN_WAIT_MS}.
  *
  * `wanted` is `null` while it is not known which view the chat shows. What is
  * on screen then stays, and with nothing there no view is opened or drawn.
@@ -189,9 +201,98 @@ export function useTranscriptOnScreen(
       : (views?.storeOf(index) ?? handle.store);
   });
   const loaded = index !== next || nextLoaded || session !== nextSession;
+  const standsIn = usePreviousStands(drawn, handle, loaded);
+  useStandInEnd(standsIn, handle, session, setDrawn);
+  if (standsIn)
+    return {
+      index: drawn.index,
+      session: drawn.session,
+      sendSession: session,
+      loaded: true,
+    };
   const now = { handle, index, session, loaded, late: late && index !== next };
   if (drawnChanged(drawn, now)) setDrawn(now);
-  return { index, session, loaded };
+  return { index, session, sendSession: session, loaded };
+}
+
+/**
+ * Whether what is on screen stays until `handle` has `loaded` its rows: it is
+ * the same chat for the same account, read from the session before, and both
+ * may be shown. It stands in only for a
+ * session that has answered: the tile goes to one that has not when it gives
+ * the other up.
+ */
+function usePreviousStands(
+  drawn: DrawnTranscript,
+  handle: ChatSessionStoreHandle,
+  loaded: boolean,
+): boolean {
+  const before = drawn.handle;
+  const answered = useStore(handle.store, hasReadableContent);
+  const readable = useStore(before.store, hasReadableContent);
+  const held = useStore(drawn.session, (state) => state.snapshotLoaded);
+  return (
+    !loaded &&
+    before !== handle &&
+    drawn.loaded &&
+    held &&
+    readable &&
+    answered &&
+    before.epicId === handle.epicId &&
+    before.chatId === handle.chatId &&
+    before.userId === handle.userId
+  );
+}
+
+/**
+ * Ends the stand-in for a session whose first rows do not come, and once a
+ * message sent meanwhile is saved: `session` then no longer lists it as
+ * waiting, and the rows that stand in do not have it.
+ */
+function useStandInEnd(
+  standsIn: boolean,
+  handle: ChatSessionStoreHandle,
+  session: StoreApi<ChatSessionState>,
+  setDrawn: Dispatch<SetStateAction<DrawnTranscript>>,
+): void {
+  const end = useCallback(
+    (): void =>
+      setDrawn((current) => ({
+        ...current,
+        handle,
+        session: handle.store,
+        loaded: false,
+        late: false,
+      })),
+    [handle, setDrawn],
+  );
+  // Apart from `session`: a switch of view meanwhile does not start it again.
+  useEffect(() => {
+    if (!standsIn) return;
+    const timer = window.setTimeout(end, STAND_IN_WAIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [standsIn, end]);
+  useEffect(() => {
+    if (!standsIn) return;
+    return session.subscribe((state, previous) => {
+      const { messages } = state.transcriptWindow.records;
+      const before = previous.transcriptWindow.records.messages;
+      if (messages === before) return;
+      const newlySaved = (id: string): boolean =>
+        messages.has(id) && !before.has(id);
+      if (waitingMessageIds(previous).some(newlySaved)) end();
+    });
+  }, [standsIn, session, end]);
+}
+
+/** The messages a session lists as sent and not saved yet. */
+function waitingMessageIds(state: ChatSessionState): readonly string[] {
+  return [
+    ...state.pendingUserMessages,
+    ...(state.drainingUserMessages ?? []),
+    ...(state.drainingQueueItems ?? []),
+    ...state.queue.items.filter((item) => item.kind === "prompt"),
+  ].map(({ messageId }) => messageId);
 }
 
 function firstLivePage(input: {

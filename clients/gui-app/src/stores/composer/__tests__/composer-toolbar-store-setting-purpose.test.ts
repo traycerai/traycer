@@ -172,7 +172,7 @@ describe("composer toolbar store setting purpose", () => {
     expect(settingStore.getState().selectionHealedForDisplay).toBe(false);
     expect(settingEmitted).toEqual([]);
 
-    expect(runStore.getState().selection.modelSlug).toBe("default");
+    expect(runStore.getState().selection.modelSlug).toBe("current");
     expect(runStore.getState().selectionHealedForDisplay).toBe(true);
     expect(runEmitted).toEqual([]);
 

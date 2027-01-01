@@ -13,6 +13,7 @@ import {
   CURRENT,
   LIST,
   PANE,
+  expectToGoOn,
   firstChoice,
   jumpEnded,
   next,
@@ -509,11 +510,7 @@ test.describe("open request stepping on desktop", () => {
     await firstChoice.click();
     await expect(firstChoice).toHaveAttribute("aria-busy", "true");
     await page.evaluate(() => window.__needYou.settleSent());
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-2",
-      { timeout: 2_500 },
-    );
+    await expectToGoOn(page, "question-1", "question-2");
 
     await page.waitForFunction(
       () => {
@@ -548,11 +545,7 @@ test.describe("open request stepping on desktop", () => {
       .first();
     await expect(secondChoice).toHaveAttribute("aria-busy", "true");
     await page.evaluate(() => window.__needYou.settleSent());
-    await expect(page.locator(CURRENT)).toHaveAttribute(
-      "data-block-id",
-      "block-question-3",
-      { timeout: 2_500 },
-    );
+    await expectToGoOn(page, "question-2", "question-3");
     await expect(page.locator(CHIP).locator("[data-segment-words]")).toHaveText(
       "1 of 3",
     );
@@ -962,9 +955,7 @@ test.describe("reply streaming keeps a newly asked current card visible", () => 
         "data-block-id",
         `block-${requestId}`,
       );
-      await expect(
-        sharedPage.locator('[data-block-id="block-worker-restore"]'),
-      ).toHaveAttribute("data-current-request", "", { timeout: 2_500 });
+      await expectToGoOn(sharedPage, requestId, "worker-restore");
     });
   }
 });
@@ -1134,7 +1125,7 @@ test.describe("single and large request counts", () => {
     await answerQuestion(page, 1);
     await page.evaluate(() => window.__needYou.settleSent());
     await expect(page.locator(CURRENT)).toHaveCount(1);
-    await expect(page.locator(CURRENT)).toHaveCount(0, { timeout: 2_500 });
+    await expect(page.locator(CURRENT)).toHaveCount(0);
     await expect(page.locator(CHIP)).toHaveCount(0);
   });
 

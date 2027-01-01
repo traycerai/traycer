@@ -24,6 +24,7 @@ import { resolveChatStoreSurveyRoots } from "../host/chat-store-survey-roots";
 import { assertHostNotBusy } from "../host/busy-check";
 import { refuseDesktopDisruptionOfForegroundRun } from "../host/foreground-host-run";
 import type { HostStartOrigin } from "../host/lifecycle-origin";
+import type { MacSwapAdmission } from "../host/mac-swap-admission";
 import {
   assertHostStoreFormatFloor,
   floorTargetStamp,
@@ -34,7 +35,11 @@ import {
   storeFormatFloorBuildVersion,
 } from "../host/store-format-floor";
 import type { ServiceState, UpdateShutdownOptions } from "../service";
-import { createServiceInstallLifecycle } from "../service/install-lifecycle";
+import {
+  createServiceInstallLifecycle,
+  type ServiceInstallLifecycleHandle,
+} from "../service/install-lifecycle";
+import { createMacSwapLifecycle } from "../service/mac-swap-lifecycle";
 import { releasedHostUpdateShutdown } from "../service/platforms/required-cooperative-stop";
 import type { ServiceRegistrationWarning } from "../service/registration-owner";
 import {
@@ -89,18 +94,17 @@ export interface ApplyHostOptions {
    * included - not the release it belongs to.
    */
   readonly expectedStagedVersion: string | null;
-  // Skips the busy check. Does NOT affect `--no-service`'s own busy-check
-  // skip below - the two flags are independent knobs with the same effect
-  // on this one gate.
   readonly force: boolean;
   readonly shutdown?: UpdateShutdownOptions;
   readonly requireCooperativeResume?: true;
   readonly reportPostSwapDeferralInResult?: true;
   // Internal/hidden (desktop-owned packaged-macOS path): skips the busy
-  // check AND the service stop/start lifecycle entirely (a non-disruptive
-  // POSIX swap). Rejected on Windows, where the service stop is load-
+  // check AND the service stop/start lifecycle entirely, unless `macSwap` is
+  // given. Rejected on Windows, where the service stop is load-
   // bearing for releasing file handles the rename needs.
   readonly noService: boolean;
+  /** With `noService`: refuse a busy host, and restart an idle one around the swap. */
+  readonly macSwap?: MacSwapAdmission;
   /**
    * Who asked: `--lifecycle-origin`, as `host/update-mutation.ts`'s facade
    * received it. Under `desktop`, a foreground run (a `traycer host start` in
@@ -184,7 +188,6 @@ export interface ApplyHostOptions {
    * `onWillCommitStaged` precedes lifecycle creation. The disruption
    * callback's timing depends on the stop path. A rejected stop skips both
    * swap hooks.
-   * `--no-service` builds no lifecycle at all and reaches neither barrier.
    * Callers driving no attempt record pass `NO_INSTALL_PHASE_HOOKS`.
    */
   readonly hooks: InstallPhaseHooks;
@@ -198,6 +201,7 @@ export interface ApplyHostOptions {
 // `postSwapError` stays a sibling on `ApplyHostOutcome` itself, not
 // nested here, matching this function's existing no-rollback contract.
 export interface ApplyServiceLifecycleFacts {
+  readonly macSwapAction?: "start-installed" | "leave-running";
   readonly priorServiceState: ServiceState;
   readonly stoppedBeforeSwap: boolean;
   readonly postSwapAction: "restart" | "start" | "install" | "none";
@@ -218,8 +222,7 @@ export type ApplyHostOutcome =
       readonly outcome: "applied";
       readonly record: HostInstallRecord;
       readonly previous: HostInstallRecord | null;
-      // False whenever `--no-service` was set (no start was even
-      // attempted) or the post-swap start/restart failed. True means the
+      // True means the
       // start was REQUESTED and the request was accepted - NOT that the host
       // is serving: `launchctl kickstart` returns as soon as launchd accepts,
       // so an unspawnable job answers success. Nothing here probes health;
@@ -229,7 +232,7 @@ export type ApplyHostOutcome =
       // read from the record this call itself just wrote, never a later
       // disk re-read, so callers never race a subsequent mutation.
       readonly installGeneration: string;
-      // `null` iff `--no-service` skipped the lifecycle entirely - apply
+      // `null` iff `--no-service` built no lifecycle at all - apply
       // has no service facts to report, not a synthesized "not-installed"
       // guess.
       readonly serviceLifecycle: ApplyServiceLifecycleFacts | null;
@@ -429,7 +432,7 @@ export async function applyHost(
   // desktop apply never stops a host a person started in a terminal, and a
   // busy probe here would only turn that refusal into a busy prompt whose
   // `--force` answer kills it. The stage stays where it is for the next apply.
-  // `noService` stops nothing and is not refused.
+  // The Mac admission below checks foreground ownership itself.
   if (!opts.noService) {
     await refuseDesktopDisruptionOfForegroundRun(
       "host apply",
@@ -440,6 +443,7 @@ export async function applyHost(
   if (!opts.noService && !opts.force) {
     await assertHostNotBusy(opts.environment);
   }
+  await opts.macSwap?.admit();
   await requireRoomToSwitch(opts, staged);
   await requireStagedProgram(opts, staged);
   if (opts.onWillCommitStaged !== null) {
@@ -456,23 +460,32 @@ export async function applyHost(
     }
   }
   // Apply updates an existing install and never bootstraps a registration.
-  const lifecycleHandle = opts.noService
-    ? null
-    : createServiceInstallLifecycle({
-        environment: opts.environment,
-        command: opts.command,
-        bootstrap: null,
-        // A busy Desktop-managed host can still deny a cooperative stop
-        // unless the stop itself receives `force`.
-        force: opts.force,
-        stagedUpdate: true,
-        ...(shutdown === undefined ? {} : { shutdown }),
-        ...(opts.reportPostSwapDeferralInResult === true
-          ? { reportPostSwapDeferralInResult: true }
-          : {}),
-        onWillStopHost: opts.onWillDisruptHost,
-        hooks: opts.hooks,
-      });
+  let lifecycleHandle: ServiceInstallLifecycleHandle | null = null;
+  if (opts.macSwap !== undefined) {
+    lifecycleHandle = createMacSwapLifecycle({
+      environment: opts.environment,
+      command: opts.command,
+      stagedUpdate: true,
+      admission: opts.macSwap,
+      onWillStopHost: opts.onWillDisruptHost,
+    });
+  } else if (!opts.noService) {
+    lifecycleHandle = createServiceInstallLifecycle({
+      environment: opts.environment,
+      command: opts.command,
+      bootstrap: null,
+      // A busy Desktop-managed host can still deny a cooperative stop
+      // unless the stop itself receives `force`.
+      force: opts.force,
+      stagedUpdate: true,
+      ...(shutdown === undefined ? {} : { shutdown }),
+      ...(opts.reportPostSwapDeferralInResult === true
+        ? { reportPostSwapDeferralInResult: true }
+        : {}),
+      onWillStopHost: opts.onWillDisruptHost,
+      hooks: opts.hooks,
+    });
+  }
   if (lifecycleHandle !== null && opts.publishHostStartAdoption !== undefined) {
     lifecycleHandle.lifecycle.setHostStartAdoptionPublisher?.(
       opts.publishHostStartAdoption,
@@ -531,6 +544,9 @@ export async function applyHost(
       ? null
       : {
           priorServiceState: lifecycleHandle.state.priorState,
+          ...(lifecycleHandle.state.macSwapAction
+            ? { macSwapAction: lifecycleHandle.state.macSwapAction }
+            : {}),
           stoppedBeforeSwap: lifecycleHandle.state.stoppedBeforeSwap,
           postSwapAction: lifecycleHandle.state.postSwapAction,
         };

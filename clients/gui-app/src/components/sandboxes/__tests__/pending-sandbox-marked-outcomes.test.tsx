@@ -1,4 +1,6 @@
 // The harness installs the desktop bridge before the stores load: keep it first.
+import { z } from "zod";
+import { appLogger } from "@/lib/logger";
 import {
   AGENT_CHAT_NOTICE,
   CODEX_READY,
@@ -123,6 +125,11 @@ async function expectRecordedUncertainty(row: MarkedRow): Promise<void> {
 describe("a marked claimed row's create outcome, recorded by main", () => {
   it("logs one delivery timing line for a delivered marked send, with each step in order", async () => {
     const { lines } = deliveryLines();
+    const info = vi.spyOn(appLogger, "info");
+    const receipts = (): unknown[] =>
+      info.mock.calls
+        .filter(([message]) => message === "[sandbox-delivery] receipt")
+        .map(([, fields]) => fields);
     seed({
       ...SEEDED,
       send: {
@@ -146,6 +153,18 @@ describe("a marked claimed row's create outcome, recorded by main", () => {
     // Main wrote this claim: the marked path, not the window's own store.
     expect(syncCount("record-driver-receipt")).toBe(1);
     expectDeliveredLine(lines()[0], "send-marked-timing");
+    // The late ticks are read on a later task, so they follow the line.
+    await waitFor(() => {
+      expect(receipts()).toHaveLength(1);
+    });
+    const receipt = z
+      .object({
+        pendingId: z.literal("send-marked-timing"),
+        receiptRegisterMs: z.number().nonnegative(),
+        receiptIpcMs: z.number().nonnegative(),
+      })
+      .safeParse(receipts()[0]);
+    expect(receipt.error).toBeUndefined();
   });
 
   it("refuses a create answered with a refusal, on the same line a legacy row shows", async () => {

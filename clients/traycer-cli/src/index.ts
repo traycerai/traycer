@@ -1566,13 +1566,18 @@ function registerHostCommands(program: Command): void {
           "Internal: apply this exact Desktop-selected stage and leave an update attempt if busy",
         ).hideHelp(),
       )
-      // Hidden: the desktop-owned packaged-macOS path, which drives its own
-      // locked SMAppService activation cycle after this non-disruptive
-      // bytes-only apply - see commands/host-apply.ts.
+      // The packaged Mac app owns registration. The command may still
+      // restart an idle host around the swap. See commands/host-apply.ts.
       .addOption(
         new Option(
           "--no-service",
-          "Internal: skip the busy check and service stop/start; rejected on Windows",
+          "Internal: leave service registration to the app. Unavailable on Windows",
+        ).hideHelp(),
+      )
+      .addOption(
+        new Option(
+          "--resume-manual-attempt <id>",
+          "Internal: only resume this explicit staged update at launch",
         ).hideHelp(),
       )
       .addOption(
@@ -1617,6 +1622,9 @@ function registerHostCommands(program: Command): void {
           ? { desktopStagedTarget: opts.desktopStagedTarget }
           : {}),
         respectHold: opts.respectHold === true,
+        ...(typeof opts.resumeManualAttempt === "string"
+          ? { resumeManualAttempt: opts.resumeManualAttempt }
+          : {}),
         attemptAdoption: attemptAdoptionNonce(opts),
         lifecycleOrigin: hostStartOriginFromOption(opts.lifecycleOrigin),
       }),
@@ -1695,6 +1703,7 @@ function registerHostCommands(program: Command): void {
   withRunner(
     host
       .command("activation-defer", { hidden: true })
+      .addOption(new Option("--automatic-apply").hideHelp())
       .requiredOption("--attempt <id>")
       .requiredOption("--generation <generation>")
       .requiredOption("--sequence <sequence>")
@@ -1713,6 +1722,7 @@ function registerHostCommands(program: Command): void {
       return buildHostActivationDeferCommand(
         { attemptId: String(opts.attempt), generation, sequence },
         String(opts.expectedInstallGeneration),
+        opts.automaticApply === true ? "automatic-apply" : "activate",
       )(ctx);
     },
   );

@@ -39,7 +39,6 @@ import {
   ONBOARDING_DRAFT_STALE_ERROR_POLL_LANE,
   PROVIDERS_INITIAL_ERROR_POLL_LANE,
   PROVIDERS_INSTALLING_POLL_LANE,
-  PROVIDERS_LIMITED_POLL_LANE,
   PROVIDERS_PENDING_POLL_LANE,
   PROVIDERS_RETRY_OBSERVATION_GRACE_MS,
   PROVIDERS_RETRY_SCHEDULED_POLL_LANE,
@@ -555,7 +554,7 @@ describe("host method poll policy table", () => {
       }),
     ).toBe(PROVIDERS_RETRY_SCHEDULED_POLL_LANE);
   });
-  it("orders providers lanes installing, pending, retry, limited, then steady", () => {
+  it("orders providers lanes installing, pending, retry, then steady", () => {
     const policy = HOST_METHOD_POLL_TABLE["providers.list"].poll;
 
     expect(policy.classify(undefined)).toBe(false);
@@ -607,19 +606,21 @@ describe("host method poll policy table", () => {
         ],
       }),
     ).toBe(PROVIDERS_PENDING_POLL_LANE);
-    expect(
-      policy.classify({
-        providers: [
-          {
-            enabled: false,
-            authPending: false,
-            availabilityPending: false,
-            candidates: [],
-            profiles: [{ rateLimitStatus: "hard_limit" }],
-          },
-        ],
-      }),
-    ).toBe(PROVIDERS_LIMITED_POLL_LANE);
+    for (const rateLimitStatus of ["near_limit", "hard_limit"] as const) {
+      expect(
+        policy.classify({
+          providers: [
+            {
+              enabled: true,
+              authPending: false,
+              availabilityPending: false,
+              candidates: [],
+              profiles: [{ rateLimitStatus }],
+            },
+          ],
+        }),
+      ).toBe(PROVIDERS_STEADY_POLL_LANE);
+    }
     expect(policy.classify({ providers: [] })).toBe(PROVIDERS_STEADY_POLL_LANE);
   });
 
@@ -830,8 +831,7 @@ describe("host method poll policy table", () => {
           ],
         }),
       ).toBe(PROVIDERS_PENDING_POLL_LANE);
-      // ...but it outranks the rate-limit lane, which starts at the ceiling
-      // this one only decays to.
+      // ...while a limited profile stays on the steady lane, so retry-scheduled still wins.
       expect(
         policy.classify({
           providers: [

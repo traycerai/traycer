@@ -1,4 +1,5 @@
 import type { HostDirectoryService } from "@/lib/host/host-directory-service";
+import { askListing } from "@/lib/perf/remote-connect-marks";
 
 /** The shortest time between two paced reads of one directory. */
 export const DIRECTORY_REFRESH_PACE_MS = 2_000;
@@ -17,6 +18,6 @@ export function refreshDirectoryPaced(
   if (last !== undefined && Math.abs(now - last) < DIRECTORY_REFRESH_PACE_MS)
     return false;
   refreshedAt.set(directory, now);
-  void directory.refresh();
+  void askListing("timer", () => directory.refresh());
   return true;
 }

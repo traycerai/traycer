@@ -44,6 +44,13 @@ const captured = vi.hoisted<{
 
 const SURFACE_CLIENT = clientAddressing("host-a");
 
+vi.mock("@/components/epics/use-sweep-host-scope", () => ({
+  useSweepHostScope: () => ({
+    hostIds: new Set(["host-a", "host-b", "host-c", "host-z"]),
+    loading: false,
+  }),
+}));
+
 vi.mock("@/hooks/host/use-connectable-host-ids", () => ({
   useConnectableHostIds: () => ({
     hostIds: state.connectableHostIds,

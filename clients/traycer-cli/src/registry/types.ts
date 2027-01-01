@@ -38,9 +38,10 @@ export interface HostVersionEntry {
    */
   readonly storeFormats: HostStoreFormats | null;
   /**
-   * Release tooling uses the compatibility epoch to check active floors
-   * before promoting client builds. Older entries may omit it, and null
-   * means no declared floor. The host enforces its own at connection time.
+   * The oldest client generation the host accepts. Release tooling checks it
+   * before promoting client builds, and `evaluateHostClientFloor` before an
+   * install. Older entries may omit it, and null means no declared floor. The
+   * host enforces its own at connection time.
    */
   readonly minimumEpoch: number | null;
   readonly platforms: Readonly<Record<string, HostPlatformAsset>>;
