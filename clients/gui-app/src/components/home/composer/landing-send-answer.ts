@@ -41,6 +41,7 @@ function worktreeHintForPress() {
 
 /** Keep a refusal with the press until it is safe to display it. */
 export interface PressAnswer {
+  readonly withdrawn: () => void;
   readonly refuse: (reason: ComposerHostNoticeState | "live") => void;
   readonly said: () => void;
   readonly worktreeWait: () => (shown: boolean) => void;
@@ -78,25 +79,52 @@ function messageStillGoing(
   );
 }
 
-interface CreatingSendAnswerInput {
+/** The stage and press that can still answer after a balance or owner read. */
+export interface StagedAttempt {
+  readonly answer: PressAnswer | undefined;
+  readonly lineage: object;
+  readonly cancels: number;
+  readonly samePicks: () => boolean;
+}
+
+/** An edit invalidates delivery but leaves this press responsible for the notice.
+ * A changed pick can start its own admission. A creating check can be replaced
+ * up to placement, including by another Send with the same settings.
+ */
+export function keepStagedAttempt(
+  attempt: StagedAttempt | null,
+  answer: PressAnswer | null,
+  current: {
+    readonly lineage: object | null;
+    readonly cancels: number;
+    readonly creating: boolean;
+    readonly placing: boolean;
+  },
+): boolean {
+  return (
+    attempt !== null &&
+    attempt.answer === answer &&
+    attempt.lineage === current.lineage &&
+    attempt.cancels === current.cancels &&
+    (current.placing || (!current.creating && attempt.samePicks()))
+  );
+}
+
+interface StagedSendAnswerInput {
   readonly answeringRef: RefObject<PressAnswer | null>;
   readonly surfaceKey: string;
   readonly ownerId: string | null;
   readonly currentDraftId: RefObject<string | null>;
   readonly createdDraftId: RefObject<string | null>;
   readonly mounted: RefObject<boolean>;
-  /** A press waiting for the first account. */
-  readonly waitingPress: RefObject<object | null>;
-  readonly stagedAttempt: RefObject<symbol | null>;
-  readonly creatingAdmission: RefObject<object | null>;
   readonly showRefusal: (
     reason: ComposerHostNoticeState | "live" | null,
   ) => void;
-  readonly showChecking: (draftId: string) => void;
+  readonly showChecking: (draftId: string, startup: boolean) => void;
 }
 
-/** The first creating Send or the press that took over its check owns the answer. */
-export function useCreatingSendAnswer(input: CreatingSendAnswerInput) {
+/** Each staged Send answers unless a newer admitted press has taken over. */
+export function useStagedSendAnswer(input: StagedSendAnswerInput) {
   const {
     answeringRef,
     surfaceKey,
@@ -104,90 +132,92 @@ export function useCreatingSendAnswer(input: CreatingSendAnswerInput) {
     currentDraftId,
     createdDraftId,
     mounted,
-    waitingPress,
-    stagedAttempt,
-    creatingAdmission,
     showRefusal,
     showChecking,
   } = input;
 
-  return useCallback(() => {
-    let reason: ComposerHostNoticeState | "live" | null = null;
-    let told = false;
-    const hint = worktreeHintForPress();
-    const answer: PressAnswer = {
-      refuse: (notice) => {
-        reason = notice;
-      },
-      said: () => {
-        told = true;
-      },
-      worktreeWait: hint.requested,
-    };
-    answeringRef.current = answer;
-    const account = signedInUserId();
-    const cancels = personCancelCount(surfaceKey);
-    const pressedId = currentDraftId.current ?? createdDraftId.current;
-    const wasOpen = draftOpen(pressedId);
-    const viewBefore = draftRuntime(pressedId)?.pendingTask.view.getState();
-    // The person's own Cancel, their leaving the draft, or another account.
-    const nobodyToTell = (draftId: string | null): boolean =>
-      !mounted.current ||
-      personCancelCount(surfaceKey) !== cancels ||
-      signedInUserId() !== account ||
-      (wasOpen && !draftOpen(pressedId)) ||
-      (draftId !== null &&
-        (currentDraftId.current ?? createdDraftId.current) !== draftId);
-    // A new failure explains this press. Only the one already visible at
-    // Send should retire, or its Retry would cover even a pending delivery.
-    const currentFailure = (draftId: string | null): boolean => {
-      const task = draftRuntime(draftId)?.pendingTask;
-      const view = task?.view.getState();
-      if (view?.failed !== true) return false;
-      if (view !== viewBefore) return true;
-      task?.dismiss();
-      return false;
-    };
-    const finish = (accepted: boolean): void => {
-      if (answeringRef.current !== answer) return;
-      answeringRef.current = null;
-      const draftId = pressedId ?? createdDraftId.current;
-      if (accepted || nobodyToTell(draftId)) return;
-      const failed = currentFailure(draftId);
-      if (draftId !== null && landingDraftHeldBySend(draftId)) {
-        showChecking(draftId);
-        return;
-      }
-      if (told || failed) return;
-      // The message can still go: never call it unsent.
-      const othersHold = [waitingPress, stagedAttempt, creatingAdmission];
-      if (
-        othersHold.some((held) => held.current !== null) ||
-        messageStillGoing(draftId, surfaceKey, ownerId)
-      )
-        return;
-      showRefusal(reason);
-    };
-    const settle: SettlePress = (accepted) => {
-      if (accepted) finish(true);
-      else
-        hint.settle((opened) => {
-          if (opened) answer.said();
-          finish(false);
-        });
-    };
-    return { answer, settle };
-  }, [
-    answeringRef,
-    createdDraftId,
-    creatingAdmission,
-    currentDraftId,
-    mounted,
-    ownerId,
-    showRefusal,
-    showChecking,
-    stagedAttempt,
-    surfaceKey,
-    waitingPress,
-  ]);
+  return useCallback(
+    (startup: boolean) => {
+      let reason: ComposerHostNoticeState | "live" | null = null;
+      let told = false;
+      const hint = worktreeHintForPress();
+      const account = signedInUserId();
+      const cancels = personCancelCount(surfaceKey);
+      const pressedId = currentDraftId.current ?? createdDraftId.current;
+      const wasOpen = draftOpen(pressedId);
+      const viewBefore = draftRuntime(pressedId)?.pendingTask.view.getState();
+      const answer: PressAnswer = {
+        // A desktop refusal that returned the stage is known immediately.
+        // A startup transfer may still be unwinding, so wait for settlement.
+        withdrawn: () => {
+          if (startup || told || answeringRef.current !== answer) return;
+          const id = pressedId ?? createdDraftId.current;
+          if (id !== null && landingDraftHeldBySend(id)) return;
+          told = true;
+          showRefusal(null);
+        },
+        refuse: (notice) => {
+          reason = notice;
+        },
+        said: () => {
+          told = true;
+        },
+        worktreeWait: hint.requested,
+      };
+      answeringRef.current = answer;
+      // The person's own Cancel, their leaving the draft, or another account.
+      const nobodyToTell = (draftId: string | null): boolean =>
+        !mounted.current ||
+        personCancelCount(surfaceKey) !== cancels ||
+        signedInUserId() !== account ||
+        (wasOpen && !draftOpen(pressedId)) ||
+        (draftId !== null &&
+          (currentDraftId.current ?? createdDraftId.current) !== draftId);
+      // A new failure explains this press. Only the one already visible at
+      // Send should retire, or its Retry would cover even a pending delivery.
+      const currentFailure = (draftId: string | null): boolean => {
+        const task = draftRuntime(draftId)?.pendingTask;
+        const view = task?.view.getState();
+        if (view?.failed !== true) return false;
+        if (view !== viewBefore) return true;
+        task?.dismiss();
+        return false;
+      };
+      const finish = (accepted: boolean): void => {
+        if (answeringRef.current !== answer) return;
+        answeringRef.current = null;
+        const draftId = pressedId ?? createdDraftId.current;
+        if (accepted || nobodyToTell(draftId)) return;
+        const failed = currentFailure(draftId);
+        if (draftId !== null && landingDraftHeldBySend(draftId)) {
+          showChecking(draftId, startup);
+          return;
+        }
+        if (told || failed) return;
+        // Another press can silence this one only by owning its answer above.
+        // A stale read alone is never evidence of a send.
+        if (messageStillGoing(draftId, surfaceKey, ownerId)) return;
+        showRefusal(reason);
+      };
+      const settle: SettlePress = (accepted) => {
+        if (accepted) finish(true);
+        else
+          hint.settle((opened) => {
+            if (opened) answer.said();
+            finish(false);
+          });
+      };
+      return { answer, settle };
+    },
+    [
+      answeringRef,
+      createdDraftId,
+      currentDraftId,
+      mounted,
+      ownerId,
+      showRefusal,
+      showChecking,
+      surfaceKey,
+    ],
+  );
 }

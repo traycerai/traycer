@@ -22,7 +22,9 @@ import {
 } from "./first-sandbox-send";
 import {
   type PressAnswer,
-  useCreatingSendAnswer,
+  useStagedSendAnswer,
+  keepStagedAttempt,
+  type StagedAttempt,
   type SettlePress,
 } from "./landing-send-answer";
 import { shallow } from "zustand/vanilla/shallow";
@@ -271,6 +273,7 @@ import {
   readStagedSandbox,
   stagedSandboxMoveInFlight,
   stagedSandboxLineage,
+  personCancelCount,
   stagedSandboxLaunchToken,
   useStagedSandbox,
   useStagedSandboxStore,
@@ -1373,19 +1376,10 @@ function samePressedPicks(
   );
 }
 
-// A creating check can be replaced until placement. After Cancel, its
-// replacement can be busy on a fresh stage without a creating check.
-// A press needing that same slot must leave the busy Send its answer.
-function mustKeepSendAnswer(
-  answer: PressAnswer | null,
-  stage: StagedSandbox | null,
-  checking: CreatingAdmission | null,
-  attempt: symbol | null,
-): boolean {
-  // An ordinary press can wait for admission while an older attempt drains.
-  if (answer === null) return false;
-  if (checking !== null) return checking.outcome === "placing";
-  return attempt !== null && stage !== null && stage.phase !== "handoff";
+function selectedLineage(stage: StagedSandbox | null) {
+  return stage === null || stage.phase === "handoff"
+    ? null
+    : stagedSandboxLineage(stage);
 }
 
 function startsCreatingCheck(stage: StagedSandbox | null): boolean {
@@ -2605,7 +2599,7 @@ function ComputerLandingComposer(
     raiseSendRefusal,
     dismiss: dismissHostNotice,
   } = hostNotice;
-  // A creating Send or its replacement decides what to show once the handoff has settled.
+  // A staged Send or its replacement decides what to show once the handoff has settled.
   // An earlier generic notice must never cover a pending delivery.
   const report = useCallback(
     (
@@ -2879,7 +2873,7 @@ function ComputerLandingComposer(
   const recoveringSource = useRef(heldAtMount);
   const creatingAdmission = useRef<CreatingAdmission | null>(null);
   const answeringRef = useRef<PressAnswer | null>(null);
-  const stagedSubmitAttempt = useRef<symbol | null>(null);
+  const stagedSubmitAttempt = useRef<StagedAttempt | null>(null);
   const stagedIssueOwners = useRef(new WeakMap<DraftRuntime, symbol>());
   const takeStagedWritePress = useWritePress();
   const captureSetupTaskOrigin = useRecordSandboxSetupTask(draftId);
@@ -2898,7 +2892,13 @@ function ComputerLandingComposer(
       scope: ManualSendAuthority | null,
     ): Promise<boolean> => {
       if (stagedSubmitAttempt.current !== null) return Promise.resolve(false);
-      const attempt = Symbol();
+      const toolbar = toolbarStore.getState();
+      const attempt: StagedAttempt = {
+        answer: scope?.answer,
+        lineage: stagedSandboxLineage(staged),
+        cancels: personCancelCount(composerSurfaceKey),
+        samePicks: () => samePressedPicks(toolbar, toolbarStore.getState()),
+      };
       stagedSubmitAttempt.current = attempt;
       const admission =
         creatingAdmission.current?.authority === scope
@@ -2932,7 +2932,6 @@ function ComputerLandingComposer(
         pressedSource.runtime.store.getState().contentRevision ===
           pressedSource.revision;
       const account = signedInUserId();
-      const toolbar = toolbarStore.getState();
       const settings = buildChatRunSettings(toolbar);
       // A later automatic account update leaves this Send's account intact.
       // A change to the draft or to the picked values ends this preparation.
@@ -3117,8 +3116,10 @@ function ComputerLandingComposer(
           handRefused &&
           refusal === null &&
           stillCurrent()
-        )
-          report(scope, MESSAGE_NOT_SENT_NOTICE);
+        ) {
+          if (scope?.answer) scope.answer.withdrawn();
+          else report(scope, MESSAGE_NOT_SENT_NOTICE);
+        }
         if (!handed && (refusal === null || !stillCurrent())) return false;
         report(scope, refusalNotice(refusal));
         if (refusal === null) setComposerExpanded(false);
@@ -3764,28 +3765,27 @@ function ComputerLandingComposer(
   );
 
   const showChecking = useCallback(
-    (id: string) => {
-      recoveringSource.current = id;
+    (id: string, startup: boolean) => {
+      // Ordinary desktop placement checks the resting record under its
+      // reservation on the next Send. Only startup needs a separate guard.
+      if (startup) recoveringSource.current = id;
       showRecoveryNotice(id);
     },
     [showRecoveryNotice],
   );
-  const beginAnswer = useCreatingSendAnswer({
+  const beginAnswer = useStagedSendAnswer({
     answeringRef,
     surfaceKey: composerSurfaceKey,
     ownerId: stagedOwnerId,
     currentDraftId,
     createdDraftId: createdUnboundDraftIdRef,
     mounted: composerMountedRef,
-    waitingPress: pressRef,
-    stagedAttempt: stagedSubmitAttempt,
-    creatingAdmission,
     showRefusal,
     showChecking,
   });
 
-  // A first creating Send and a press that replaces its check use the same
-  // answer. A later admission on another route still retires that answer.
+  // Revoke both claims together. An older read cannot issue, clear a
+  // newer attempt, or answer for the draft after this point.
   const beginPress = useCallback(
     (
       authority: ManualSendAuthority,
@@ -3794,13 +3794,16 @@ function ComputerLandingComposer(
     ): { authority: ManualSendAuthority; settle: SettlePress } => {
       const older = creatingAdmission.current;
       answeringRef.current = null;
-      if (older !== null) {
-        creatingAdmission.current = null;
-        stagedSubmitAttempt.current = null;
-      }
-      if (call !== undefined || (older === null && !startsCreatingCheck(stage)))
+      creatingAdmission.current = null;
+      stagedSubmitAttempt.current = null;
+      if (
+        call !== undefined ||
+        (older === null && (stage === null || stage.phase === "handoff"))
+      )
         return { authority, settle: () => undefined };
-      const { answer, settle } = beginAnswer();
+      const { answer, settle } = beginAnswer(
+        older !== null || startsCreatingCheck(stage),
+      );
       return { authority: { ...authority, answer }, settle };
     },
     [beginAnswer],
@@ -4038,7 +4041,10 @@ function ComputerLandingComposer(
       const early = preparingDraft(stage)
         ? captureStagedSend(composerSurfaceKey, stage)
         : null;
-      const pressed = () => authority.current() && (early === null || early());
+      const pressed = () =>
+        answeringRef.current === authority.answer &&
+        authority.current() &&
+        (early === null || early());
       const submit = () =>
         admitThenSend(
           authority,
@@ -4100,12 +4106,12 @@ function ComputerLandingComposer(
       const authority = pressedAuthority ?? captureManualAuthority(true);
       const stage = readStagedSandbox(composerSurfaceKey);
       if (
-        mustKeepSendAnswer(
-          answeringRef.current,
-          stage,
-          creatingAdmission.current,
-          stagedSubmitAttempt.current,
-        )
+        keepStagedAttempt(stagedSubmitAttempt.current, answeringRef.current, {
+          lineage: selectedLineage(stage),
+          cancels: personCancelCount(composerSurfaceKey),
+          creating: creatingAdmission.current !== null,
+          placing: creatingAdmission.current?.outcome === "placing",
+        })
       )
         return false;
       if (heldPick !== null) {
