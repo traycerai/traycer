@@ -92,7 +92,7 @@ interface TestState {
   readonly markArtifactSelfDeleted: Mock;
   readonly unmarkArtifactSelfDeleted: Mock;
   canvasByTabId: Record<string, EpicCanvasState | undefined>;
-  ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+  ownArtifactDeletionTabs: ReadonlyMap<string, ReadonlySet<symbol>>;
   createdArtifactId: string;
   activeArtifactId: string | null;
   expandedIds: ReadonlySet<string>;
@@ -537,7 +537,10 @@ vi.mock("@/stores/epics/canvas/store", () => ({
       subscribe: () => () => undefined,
       setState: (
         update: (state: TestState) => {
-          readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+          readonly ownArtifactDeletionTabs: ReadonlyMap<
+            string,
+            ReadonlySet<symbol>
+          >;
         },
       ) => {
         testState.ownArtifactDeletionTabs =

@@ -163,7 +163,7 @@ export interface SweepRemovedCanvasTabsInput {
   readonly liveArtifactsById: Readonly<Record<string, ArtifactProjection>>;
   readonly deletedById: Readonly<Record<string, DeletedArtifactProjection>>;
   readonly selfDeletedIds: ReadonlySet<string>;
-  readonly ownArtifactDeletionTabs: ReadonlyMap<string, symbol>;
+  readonly ownArtifactDeletionTabs: ReadonlyMap<string, ReadonlySet<symbol>>;
   readonly removalNoticesSupported: boolean;
   readonly viewerUserId: string;
   readonly resolvePerson: (userId: string) => PersonIdentity | null;
