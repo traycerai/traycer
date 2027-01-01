@@ -162,7 +162,7 @@ export function useEpicSendChatDraft(
   return useHostMutation<
     HostRpcRegistry,
     "epic.createChat",
-    CreationSession,
+    void,
     SendChatDraftRequest
   >({
     client,
@@ -183,24 +183,7 @@ export function useEpicSendChatDraft(
     },
     dispatchSignalFor: (request) =>
       guardHostDispatch(AbortSignal.any([]), () => current(request)),
-    options: {
-      mutationKey: epicMutationKeys.createChat(),
-      retry: false,
-      onMutate: (request) => creationSession(request.epicId),
-      onSuccess: (response, request, session) => {
-        // A restored destination or a thread redirected to another chat
-        // isn't evidence of a new registry row on this computer.
-        if (
-          response.refusal !== undefined ||
-          response.resolution !== "created" ||
-          response.chatId !== request.chatId ||
-          !current(request) ||
-          !session.current()
-        )
-          return;
-        retainCreatedChatUntilProjected(response, request, userId, true);
-      },
-    },
+    options: { mutationKey: epicMutationKeys.createChat(), retry: false },
   });
 }
 
