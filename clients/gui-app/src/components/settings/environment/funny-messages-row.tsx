@@ -52,12 +52,16 @@ export function FunnyMessagesRow(props: {
   const { put } = useConfigurationItemWrites();
   const { holder, take } = useWriteSlot<"on" | "off">();
   const messages = read.data;
-  if (props.searching || read.isError || !messages) return null;
+  if (props.searching || !messages) return null;
 
   const row = MCP_SERVERS.definitions.funnyMessages;
   const saving = holder !== null;
   let issue: ConfigurationWriteIssue = null;
-  if (put.isError)
+  if (
+    put.isError &&
+    !saving &&
+    messagesSchema.parse(put.variables.value).funny !== messages.funny
+  )
     issue = { kind: "refused", line: "Couldn't save. Try again." };
   if (put.data !== undefined) issue = configurationWriteIssue(put.data);
   const change = (funny: boolean): void => {
@@ -74,12 +78,12 @@ export function FunnyMessagesRow(props: {
         revision: messages.revision,
         from: null,
       })
-      .then(async (answer) => {
-        // Keep the chosen value until the item read started by the save settles.
-        if (answer.outcome === "saved" && mayWrite())
-          await read.refetch({ cancelRefetch: false });
-      })
       .catch(() => undefined)
+      .then(async (answer) => {
+        // Join the write’s reread. A lost answer starts none, so ask afresh.
+        if (mayWrite())
+          await read.refetch({ cancelRefetch: answer === undefined });
+      })
       .finally(release);
   };
 
