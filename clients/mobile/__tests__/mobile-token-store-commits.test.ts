@@ -87,6 +87,7 @@ function hostAt(authnBaseUrl: string): MobileRunnerHost {
     iapKey: null,
     iapAudience: "",
     fleetHostIds: null,
+    savedHosts: null,
     pushRegistration: null,
     openPushSettings: null,
     returnScheme: null,

@@ -8,6 +8,7 @@ import {
 } from "@traycer-clients/shared/host-client/remote-fetcher";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import type { FleetHostRow } from "../mobile-runner-host";
+import type { ListedHostKey } from "../phone-listings";
 
 // The baked dev host captures the port as of Vite startup, which goes stale
 // whenever the dev host restarts; the dev-server endpoint re-reads the host's
@@ -90,6 +91,8 @@ export interface DevHostRegistrySource {
   ) => Promise<HostListFetchResult>;
   /** The relay every remote entry is dialed through. */
   readonly relayBaseUrl: string;
+  /** Whether the newest listing still admits a computer under these keys. */
+  readonly admits: (hostId: string, key: ListedHostKey) => boolean;
   readonly memory: DevHostRegistryMemory;
 }
 
@@ -139,7 +142,13 @@ export async function readDevHostDiscovery(
   if (listed.kind !== "ok") {
     const last = registry.memory.last;
     const retained =
-      last !== null && last.accountId === signIn.accountId ? last.entries : [];
+      last !== null && last.accountId === signIn.accountId
+        ? last.entries.filter(
+            (entry) =>
+              isRemoteHostDirectoryEntry(entry) &&
+              registry.admits(entry.hostId, entry),
+          )
+        : [];
     return { kind: "hosts", entries: [...devEntries, ...retained] };
   }
   const devHostIds = new Set(devEntries.map((entry) => entry.hostId));
@@ -165,6 +174,7 @@ export function fleetRowsOf(
               hostKey: {
                 publicKey: entry.publicKey,
                 pqPublicKey: entry.pqPublicKey,
+                registrationRevision: entry.registrationRevision,
               },
             }
           : {}),

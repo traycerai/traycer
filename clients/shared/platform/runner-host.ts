@@ -63,7 +63,10 @@ import type {
   DirectoryRead,
   HostListFetchResult,
 } from "../host-client/remote-fetcher";
-import type { HostListResponse } from "@traycer/protocol/host/host-status";
+import type {
+  HostListItem,
+  HostListResponse,
+} from "@traycer/protocol/host/host-status";
 import type { HostNotificationSeverity } from "@traycer/protocol/host/notifications/host-notifications";
 import type { LiveHostAvailability } from "../host-client/host-directory";
 import type {
@@ -1688,11 +1691,24 @@ export interface NativeHostListings {
         { kind: "partial" | "complete" }
       >
     | undefined;
-  /** What a connection to a computer `directoryFor` admitted must carry. */
+  /**
+   * What a connection to a computer `directoryFor` admitted must carry. With
+   * no view, what this shell vouches for itself: a computer on the saved list.
+   */
   registrationOf?(
-    view: import("../host-client/ordered-directory").DirectoryResult,
+    view: import("../host-client/ordered-directory").DirectoryResult | null,
     hostId: string,
   ): RemoteRegistration | null;
+  /**
+   * The account's computers as last saved, for a shell that keeps them.
+   * `null` where there are none. Reading them teaches no key.
+   */
+  saved?(identity: string): readonly HostListItem[] | null;
+  /** Saves the computers this view admits for the next launch. */
+  save?(
+    identity: string,
+    view: import("../host-client/ordered-directory").DirectoryResult,
+  ): void;
   started(): number;
   current(
     identity: string,

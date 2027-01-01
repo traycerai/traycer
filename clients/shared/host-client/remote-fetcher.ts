@@ -146,11 +146,16 @@ export function fetchRegisteredHostsViaHttp(
   read: OrderedHostRead | void,
 ): Promise<HostListFetchResult | DirectoryResult> {
   return read
-    ? readHostDirectory(service, bearerToken, read, orderedTransport)
+    ? readHostDirectory(
+        service,
+        bearerToken,
+        read,
+        orderedTransport("shared-client:user-action"),
+      )
     : fetchRegisteredHostsViaHttpWithSignal(service, bearerToken, null);
 }
 
-type RegistryTransport = (
+export type RegistryTransport = (
   service: string,
   bearer: string,
   check: HostRegistryCheck | undefined,
@@ -158,26 +163,21 @@ type RegistryTransport = (
   correction: boolean,
 ) => Promise<HostRegistryResult>;
 
-const orderedTransport: RegistryTransport = (
-  service,
-  token,
-  check,
-  signal,
-  correction,
-) => {
-  const label = correction
-    ? retryListRead("shared-client:user-action")
-    : "shared-client:user-action";
-  return check
-    ? readRegistry(service, token, label, check, ORDERED_INCLUDE, signal)
-    : fetchRegisteredHostsWithSignal(
-        service,
-        token,
-        signal,
-        label,
-        ORDERED_INCLUDE,
-      );
-};
+/** Asks for registration numbers. `read` names who asked. */
+export function orderedTransport(read: ListRead): RegistryTransport {
+  return (service, token, check, signal, correction) => {
+    const label = correction ? retryListRead(read) : read;
+    return check
+      ? readRegistry(service, token, label, check, ORDERED_INCLUDE, signal)
+      : fetchRegisteredHostsWithSignal(
+          service,
+          token,
+          signal,
+          label,
+          ORDERED_INCLUDE,
+        );
+  };
+}
 
 /** One issue, deadline and correction policy, including shells still on the
  * released include set. The transport never applies pins. */
