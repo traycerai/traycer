@@ -17,50 +17,6 @@ import { getActiveSyntaxTheme } from "@/lib/themes/syntax-theme";
  */
 export const MAX_HIGHLIGHT_CHARS = 100_000;
 
-/**
- * The curated grammar set. This is the ceiling: anything outside it renders
- * as plaintext - there is deliberately NO dynamic registry fallback, which is
- * what lets the build drop shiki's full ~200-grammar bundle wiring. Each
- * entry is an explicit lazy importer so Vite emits one analyzable chunk per
- * grammar. Its registration arrives with the engine so a later first use of
- * any supported language can prepare its grammar synchronously.
- * Aliases ship inside each registration (`ts`, `js`, `py`, `sh`, `golang`,
- * `c#`, `docker`, `makefile`, ...), so common fence infos resolve for free.
- * `make` is included because `languageForFileName` emits it for Makefiles.
- */
-const CURATED_LANG_IMPORTERS = [
-  () => import("shiki/langs/typescript.mjs"),
-  () => import("shiki/langs/javascript.mjs"),
-  () => import("shiki/langs/tsx.mjs"),
-  () => import("shiki/langs/jsx.mjs"),
-  () => import("shiki/langs/python.mjs"),
-  () => import("shiki/langs/json.mjs"),
-  () => import("shiki/langs/html.mjs"),
-  () => import("shiki/langs/css.mjs"),
-  () => import("shiki/langs/bash.mjs"),
-  () => import("shiki/langs/markdown.mjs"),
-  () => import("shiki/langs/go.mjs"),
-  () => import("shiki/langs/rust.mjs"),
-  () => import("shiki/langs/java.mjs"),
-  () => import("shiki/langs/c.mjs"),
-  () => import("shiki/langs/cpp.mjs"),
-  () => import("shiki/langs/yaml.mjs"),
-  () => import("shiki/langs/toml.mjs"),
-  () => import("shiki/langs/sql.mjs"),
-  () => import("shiki/langs/diff.mjs"),
-  () => import("shiki/langs/graphql.mjs"),
-  () => import("shiki/langs/csharp.mjs"),
-  () => import("shiki/langs/ruby.mjs"),
-  () => import("shiki/langs/php.mjs"),
-  () => import("shiki/langs/swift.mjs"),
-  () => import("shiki/langs/kotlin.mjs"),
-  () => import("shiki/langs/dockerfile.mjs"),
-  () => import("shiki/langs/xml.mjs"),
-  () => import("shiki/langs/powershell.mjs"),
-  () => import("shiki/langs/ini.mjs"),
-  () => import("shiki/langs/make.mjs"),
-];
-
 export type ShikiThemeId =
   | "github-dark"
   | "github-light"
@@ -204,6 +160,9 @@ function withCuratedLanguages(
   });
 }
 
+/** The engine and every grammar, which the first code block needs together. */
+export const loadHighlighterParts = () => import("@/markdown/shiki-parts");
+
 let highlighterPromise: Promise<CuratedHighlighter> | null = null;
 
 /** Boot the engine and registrations together, then construct grammars on use. */
@@ -213,30 +172,25 @@ export function getOrCreateHighlighter(): Promise<CuratedHighlighter> {
     const pair = SHIKI_BY_PRESET[preset];
     const custom = getActiveSyntaxTheme();
     highlighterPromise = Promise.all([
-      import("shiki/core"),
-      import("shiki/engine/javascript"),
+      loadHighlighterParts(),
+      custom === null
+        ? Promise.all(
+            [pair.light, pair.dark].map(async (id) => {
+              const { default: theme } = await THEME_IMPORTERS[id]();
+              return theme;
+            }),
+          )
+        : [custom],
     ])
-      .then(async ([core, engine]) => {
-        const [languages, themes] = await Promise.all([
-          Promise.all(CURATED_LANG_IMPORTERS.map((importer) => importer())),
-          custom === null
-            ? Promise.all(
-                [pair.light, pair.dark].map(async (id) => {
-                  const { default: theme } = await THEME_IMPORTERS[id]();
-                  return theme;
-                }),
-              )
-            : [custom],
-        ]);
-        const highlighter = core.createHighlighterCoreSync({
-          themes,
-          engine: engine.createJavaScriptRegexEngine(),
-        });
-        return withCuratedLanguages(
-          highlighter,
-          languages.flatMap((module) => module.default),
-        );
-      })
+      .then(([parts, themes]) =>
+        withCuratedLanguages(
+          parts.createHighlighterCoreSync({
+            themes,
+            engine: parts.createJavaScriptRegexEngine(),
+          }),
+          parts.CURATED_LANGUAGES,
+        ),
+      )
       .catch((err) => {
         highlighterPromise = null;
         throw err;

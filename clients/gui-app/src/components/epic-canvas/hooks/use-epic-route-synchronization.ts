@@ -1896,6 +1896,38 @@ function landingHasChat(
   return records.some((record) => record.type === "chat" && candidate(record));
 }
 
+/**
+ * The chat a task with an empty canvas will most likely land on, told from its
+ * chats alone, before the task's own state has answered. For reading ahead
+ * only: the landing itself decides from everything.
+ */
+export function likelyLandingChat(
+  epicState: OpenEpicState,
+  laneHostId: string,
+): { readonly id: string; readonly hostId: string } | null {
+  if (!epicState.chatRecordListAuthoritative) return null;
+  const isCandidate = landingCandidate(epicState, laneHostId);
+  const records = epicState.chats.allIds.map((id): AutoOpenRecord => {
+    const chat = epicState.chats.byId[id];
+    return {
+      id,
+      parentId: null,
+      name: chat.title,
+      type: "chat",
+      hostId: chat.hostId ?? laneHostId,
+    };
+  });
+  const landing = resolveAutoOpenTarget(
+    records.filter(isCandidate),
+    null,
+    epicState.lastFocusedArtifactId,
+    { recencyByNodeId: epicNodeRecency(epicState), cloudChat: null },
+  );
+  return landing?.kind === "record"
+    ? { id: landing.record.id, hostId: landing.record.hostId }
+    : null;
+}
+
 /** Whether a landing keeps a record among {@link autoOpenCandidates}. */
 function landingCandidate(
   epicState: OpenEpicState,

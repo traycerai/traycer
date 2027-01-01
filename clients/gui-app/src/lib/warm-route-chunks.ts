@@ -18,6 +18,7 @@ import {
   preloadDraftSurfaceProvider,
   preloadLandingDraftSurface,
 } from "@/stores/tabs/kinds/draft";
+import { loadHighlighterParts } from "@/markdown/shiki-highlighter";
 import { preloadEpicSurface } from "@/stores/tabs/kinds/epic";
 import { hostedChatSurfaces } from "@/stores/tabs/kinds/surface-code";
 import { preloadHistoryModalContent } from "@/stores/tabs/overlays/history";
@@ -32,8 +33,9 @@ import { preloadSettingsModalContent } from "@/stores/tabs/overlays/settings";
  * route render delays a restored task without improving first paint. Settings,
  * History and draft surfaces stay off the phone warm-up list.
  *
- * The website adds the Start Page and stops there: its chunks come over the
- * person's network, and the rest is megabytes nobody asked for yet.
+ * The website adds the Start Page and what the first task needs, and stops
+ * there: its chunks come over the person's network, and the rest is megabytes
+ * nobody asked for yet.
  *
  * On the desktop the first idle moment can come before the window has drawn
  * anything, and code that is here by then is drawn in the same commit as the
@@ -138,6 +140,21 @@ const LATE_PART_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   },
 ];
 
+// What the first task asks for next. Elsewhere these files are at hand.
+const WEB_TASK_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
+  {
+    module: "@/stores/epics/open-epic/runtime/worker/fetch-epic-runtime-worker",
+    load: () =>
+      import("@/stores/epics/open-epic/runtime/worker/fetch-epic-runtime-worker").then(
+        ({ fetchEpicRuntimeWorker }) => fetchEpicRuntimeWorker(),
+      ),
+  },
+  {
+    module: "@/markdown/shiki-parts",
+    load: () => loadHighlighterParts(),
+  },
+];
+
 const DESKTOP_ONLY_WARMERS: ReadonlyArray<RouteChunkWarmer> = [
   ...START_PAGE_WARMERS,
   {
@@ -175,6 +192,7 @@ const AFTER_WINDOW_MODULES: ReadonlySet<string> = new Set([
   "@/components/epic-tabs/epic-surface",
   "@/components/epic-canvas/surface-host/hosted-chat-surfaces",
   "@/components/home/landing-draft-surface",
+  ...WEB_TASK_WARMERS.map(({ module }) => module),
   ...LATE_PART_WARMERS.map(({ module }) => module),
 ]);
 
@@ -185,7 +203,7 @@ export function routeChunkWarmers(
     case "mobile":
       return EPIC_WARMERS;
     case "web":
-      return [...EPIC_WARMERS, ...START_PAGE_WARMERS];
+      return [...EPIC_WARMERS, ...START_PAGE_WARMERS, ...WEB_TASK_WARMERS];
     case "desktop":
     case "cli":
       return [...EPIC_WARMERS, ...DESKTOP_ONLY_WARMERS];
