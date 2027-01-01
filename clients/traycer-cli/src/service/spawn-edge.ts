@@ -1,7 +1,6 @@
 import {
   WindowsStartEvidenceTimeout,
   windowsLaunchVerdict,
-  windowsSpawnFailure,
 } from "./windows-start-evidence";
 import { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 export { SpawnAcknowledgementTimeoutError } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
@@ -109,8 +108,7 @@ export async function atServiceInstallEdge(): Promise<void> {
  * instead of waiting its whole acknowledgement window for a supervisor that
  * is not coming. Outside a scope it does nothing.
  *
- * A failed-to-spawn marker likewise leaves no child to wait for.
- * Another caller is a Windows install whose confirm-read found the task disabled by
+ * One caller: a Windows install whose confirm-read found the task disabled by
  * its owner DURING staging. The install edge had already published - it sits
  * in front of the first write, and the disable landed after it - and a
  * disabled task refuses `/Run`, so the install ends as a carried-over disable
@@ -290,14 +288,6 @@ export async function runWithLeaseAtServiceSpawnEdge(
       await held.lease?.waitForSpawn();
     }
   } catch (error) {
-    // The ordinary poll may already have seen "starting". A later failed
-    // spawn observed during its grant wait is conclusive on Windows too.
-    if (
-      process.platform === "win32" &&
-      error instanceof SpawnAcknowledgementTimeoutError &&
-      error.evidence?.marker === "failed-to-spawn"
-    )
-      throw windowsSpawnFailure();
     // A record-step failure after the service manager accepted the
     // registration means the supervisor is already launching and will present
     // this lease; cancelling first would refuse an admitted child. Honour the
@@ -333,7 +323,6 @@ export async function runWithLeaseAtServiceSpawnEdge(
           timeout.grant = expired ? "timed-out" : "failed";
           if (expired) {
             const marker = waited.evidence?.marker;
-            if (marker === "failed-to-spawn") throw windowsSpawnFailure();
             if (
               timeout.evidence === "none" ||
               (marker && marker !== "none" && marker !== "unknown")

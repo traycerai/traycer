@@ -46,28 +46,17 @@ export interface LiveSupervisorRun {
 export async function readLiveSupervisorRun(
   environment: Environment,
 ): Promise<LiveSupervisorRun | null | "in-motion"> {
-  const evidence = await readSupervisorRunEvidence(environment);
-  return evidence === "unknown" ? null : evidence;
-}
-
-/** A retry needs proof of absence. Keep an inconclusive read distinct
- * from no records or a process proven dead or replaced. */
-export async function readSupervisorRunEvidence(
-  environment: Environment,
-): Promise<LiveSupervisorRun | null | "in-motion" | "unknown"> {
   const [supervisor, run] = await Promise.all([
     readSupervisorRecordProvingAbsence(hostHomeDir(environment)),
     readSupervisorRunStateProvingAbsence(environment),
   ]);
   if (inMotion(supervisor) || inMotion(run)) return "in-motion";
-  if (supervisor.kind === "absent" && run.kind === "absent") return null;
-  if (supervisor.kind !== "valid" || run.kind !== "valid") return "unknown";
-  if (run.record.supervisorPid !== supervisor.record.pid) return "unknown";
+  if (supervisor.kind !== "valid" || run.kind !== "valid") return null;
+  if (run.record.supervisorPid !== supervisor.record.pid) return null;
   const verdict = await getPublishedProcessIdentityVerdict(
     run.record.supervisorPid,
     run.record.supervisorStartIdentity,
   );
-  if (verdict === "indeterminate") return "unknown";
   return verdict === "current"
     ? {
         supervisorPid: run.record.supervisorPid,

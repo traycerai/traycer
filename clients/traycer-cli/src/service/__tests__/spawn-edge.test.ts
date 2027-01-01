@@ -314,7 +314,7 @@ describe("runWithLeaseAtServiceSpawnEdge", () => {
   );
 
   it.each(["ordinary", "late"])(
-    "does not retry a Windows spawn failure learned from the %s grant wait",
+    "keeps a failed attempt eligible for the normal retry after the %s grant wait",
     async (timing) => {
       const platform = process.platform;
       Object.defineProperty(process, "platform", { value: "win32" });
@@ -336,10 +336,13 @@ describe("runWithLeaseAtServiceSpawnEdge", () => {
             throw timeout;
           },
         ).catch((error: unknown) => error);
-        expect(result).toMatchObject({
-          details: { reason: "failed-to-spawn" },
-        });
-        expect(isUnacknowledgedSpawn(result)).toBe(false);
+        if (timing === "ordinary")
+          expect(result).toBeInstanceOf(SpawnAcknowledgementTimeoutError);
+        else {
+          expect(result).toBe(timeout);
+          expect(timeout.evidence).toBe("failed-to-spawn");
+        }
+        expect(isUnacknowledgedSpawn(result)).toBe(true);
         expect(lease.cancelMock).toHaveBeenCalledOnce();
       } finally {
         Object.defineProperty(process, "platform", { value: platform });

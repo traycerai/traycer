@@ -590,18 +590,9 @@ export function createSpawnEvidenceReader(
     collect: async (environment, mode): Promise<SpawnEvidence | null> => {
       const markers = await markerReader.read();
       const terminal = findPostBaselineTerminalMarker(markers);
-      if (terminal !== null) {
-        return {
-          kind: "terminal-marker",
-          reason: terminalMarkerReason(terminal),
-          marker: terminal,
-          pid: null,
-        };
-      }
       const starting = findPostBaselineStartingMarker(markers);
-      // A late starting marker alone is inconclusive. Do not let it hide
-      // the fresh host PID published just after it.
-      if (starting === null || mode === "late") {
+      // Neither a failed attempt nor a starting line rules out a fresh PID.
+      if (mode === "late" || (starting === null && terminal === null)) {
         const pid = await hasPostBaselinePidMetadata(
           baseline.pidMetadata,
           environment,
@@ -614,6 +605,29 @@ export function createSpawnEvidenceReader(
             pid: pid.metadata.pid,
           };
         }
+      }
+      if (terminal !== null) {
+        // An older child may exit after this start's baseline. Only the late
+        // reads need a matching start and exit in the new supervisor log.
+        if (
+          mode === "late" &&
+          terminal.phase !== "failed-to-spawn" &&
+          (starting === null ||
+            starting.writer !== "supervisor" ||
+            terminal.writer !== "supervisor" ||
+            !starting.fields.attempt ||
+            !starting.fields.supervisorPid ||
+            starting.fields.attempt !== terminal.fields.attempt ||
+            starting.fields.supervisorPid !== terminal.fields.supervisorPid ||
+            markers.indexOf(starting) >= markers.indexOf(terminal))
+        )
+          return null;
+        return {
+          kind: "terminal-marker",
+          reason: terminalMarkerReason(terminal),
+          marker: terminal,
+          pid: null,
+        };
       }
       if (starting !== null) {
         return {

@@ -141,6 +141,8 @@ export interface HostStartAdoptionGrant {
    * than turning a point-in-time proof into authority.
    */
   acknowledgeSpawn(): Promise<boolean>;
+  /** A supervisor that received a host PID can also confirm child creation. */
+  acknowledgeSpawnWithPid(hostPid: number): Promise<boolean>;
   abandon(): Promise<void>;
 }
 
@@ -472,39 +474,46 @@ export async function consumeHostStartAdoption(
         reason: "host-start adoption parent was not live",
       };
     }
+    const acknowledge = async (
+      hostPid: number | undefined,
+    ): Promise<boolean> => {
+      if (!claimed) return false;
+      const parentStillLive = await publisherIsLive(parsed.adoption, home);
+      if (!parentStillLive) {
+        await abandon();
+        return false;
+      }
+      const acknowledgement = acknowledgementPath(home, parsed.nonce);
+      const temporary = `${acknowledgement}.${randomUUID()}.tmp`;
+      try {
+        await writeFile(
+          temporary,
+          JSON.stringify({
+            version: 2,
+            nonce: parsed.nonce,
+            childPid: process.pid,
+            ...(process.platform === "win32" &&
+            hostPid !== undefined &&
+            Number.isSafeInteger(hostPid) &&
+            hostPid > 0
+              ? { hostSpawned: true as const }
+              : {}),
+          } satisfies HostStartAdoptionAcknowledgement),
+          { encoding: "utf8", mode: 0o600, flag: "wx" },
+        );
+        await rename(temporary, acknowledgement);
+        return true;
+      } finally {
+        await rm(temporary, { force: true }).catch(() => undefined);
+        await abandon();
+      }
+    };
     return {
       kind: "grant",
       grant: {
         origin: parsed.origin,
-        acknowledgeSpawn: async (): Promise<boolean> => {
-          if (!claimed) return false;
-          const parentStillLive = await publisherIsLive(parsed.adoption, home);
-          if (!parentStillLive) {
-            await abandon();
-            return false;
-          }
-          const acknowledgement = acknowledgementPath(home, parsed.nonce);
-          const temporary = `${acknowledgement}.${randomUUID()}.tmp`;
-          try {
-            await writeFile(
-              temporary,
-              JSON.stringify({
-                version: 2,
-                nonce: parsed.nonce,
-                childPid: process.pid,
-                ...(process.platform === "win32"
-                  ? { hostSpawned: true as const }
-                  : {}),
-              } satisfies HostStartAdoptionAcknowledgement),
-              { encoding: "utf8", mode: 0o600, flag: "wx" },
-            );
-            await rename(temporary, acknowledgement);
-            return true;
-          } finally {
-            await rm(temporary, { force: true }).catch(() => undefined);
-            await abandon();
-          }
-        },
+        acknowledgeSpawn: () => acknowledge(undefined),
+        acknowledgeSpawnWithPid: acknowledge,
         abandon,
       },
     };

@@ -803,17 +803,24 @@ async function runRelauncher(
 describe("the restart/update relaunch leg", () => {
   it.each([
     ["poll", "starting", true],
-    ["poll", "failed-to-spawn", false],
+    ["poll", "failed-to-spawn", true],
+    ["poll", "recovered", true],
+    ["poll", "retry restart", true],
+    ["poll", "retry update", true],
     ["deadline", "failed-to-spawn", false],
     ["query", "failed-to-spawn", false],
     ["deadline", "starting", false],
     ["query", "starting", false],
     ["query", "pid", true],
+    ["query", "other attempt", false],
+    ["query", "other supervisor", false],
+    ["query", "failure then PID", true],
+    ["query", "recovered", true],
     ["query", "exited", true],
     ["query", "crashed", true],
     ["query", "killed", true],
   ] as const)(
-    "checks a legacy supervisor at %s with %s",
+    "preserves ordinary recovery and checks late launches at %s with %s",
     async (when, phase, started) => {
       const windows = await import("../../service/platforms/windows");
       const { spawn } = await import("node:child_process");
@@ -835,7 +842,10 @@ describe("the restart/update relaunch leg", () => {
         predictCli: async () => cli,
       });
       let now = Date.now();
-      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const retry = phase === "retry restart" || phase === "retry update";
+      const grants = new Set<string>();
+      const clock = vi.spyOn(Date, "now");
+      if (!retry) clock.mockImplementation(() => now);
       let elapsed = 0;
       let demands = 0;
       let queries = 0;
@@ -847,6 +857,7 @@ describe("the restart/update relaunch leg", () => {
           nonce,
         );
         if (consumed.kind !== "grant") throw new Error("expected a grant");
+        if (nonce !== null) grants.add(nonce);
         const fields = {
           attemptId: "old-supervisor",
           supervisorPid: process.pid,
@@ -860,7 +871,27 @@ describe("the restart/update relaunch leg", () => {
           report: undefined,
           stderrTail: undefined,
         };
+        if (phase === "recovered" || phase === "failure then PID") {
+          await writeBootstrapMarker(ENVIRONMENT, "failed-to-spawn", {
+            ...fields,
+            attemptId: "earlier",
+          });
+        }
         await writeBootstrapMarker(ENVIRONMENT, "starting", fields);
+        if (retry) {
+          if (demands === 1) {
+            await consumed.grant.abandon();
+            await writeBootstrapMarker(ENVIRONMENT, "failed-to-spawn", {
+              ...fields,
+              error: "spawn EBUSY",
+            });
+          } else {
+            expect(
+              await consumed.grant.acknowledgeSpawnWithPid(process.pid),
+            ).toBe(true);
+          }
+          return;
+        }
         // The old supervisor wrote its own PID even when spawn returned no child PID.
         if (phase === "failed-to-spawn" || phase === "starting") {
           const child = spawn(join(osHome.current, "missing-executable"), [], {
@@ -874,11 +905,24 @@ describe("the restart/update relaunch leg", () => {
         }
         await writeFile(
           join(hostHomeDir(ENVIRONMENT), `.host-start-adoption.${nonce}.ack`),
-          JSON.stringify({ version: 2, nonce, childPid: process.pid }),
+          JSON.stringify({
+            version: 2,
+            nonce,
+            childPid: process.pid,
+            hostSpawned: phase === "recovered" ? true : undefined,
+          }),
         );
         await consumed.grant.abandon();
-        if (phase === "pid") await writeLivePidMetadata();
-        else if (phase !== "starting")
+        if (phase === "pid" || phase === "failure then PID")
+          await writeLivePidMetadata();
+        else if (phase === "other attempt" || phase === "other supervisor")
+          await writeBootstrapMarker(ENVIRONMENT, "exited", {
+            ...fields,
+            ...(phase === "other attempt"
+              ? { attemptId: "previous" }
+              : { supervisorPid: process.pid + 1 }),
+          });
+        else if (phase !== "starting" && phase !== "recovered")
           await writeBootstrapMarker(ENVIRONMENT, phase, fields);
       };
       windows.setWindowsStartEvidenceDepsForTests({
@@ -911,24 +955,30 @@ describe("the restart/update relaunch leg", () => {
         { now: () => now * 1000 },
       );
       try {
-        const result = runRelauncher(controller, STOPPED);
+        const stopped: RestartStop =
+          phase === "retry update"
+            ? {
+                ...STOPPED,
+                shutdownMode: "require-cooperative",
+                cooperativeExit: true,
+                windowsRestartBaseline:
+                  await captureSpawnEvidenceBaseline(ENVIRONMENT),
+              }
+            : STOPPED;
+        const result = runRelauncher(controller, stopped);
         if (started) await expect(result).resolves.toEqual({ kind: "started" });
-        else if (phase === "failed-to-spawn")
+        else {
           await expect(result).rejects.toMatchObject({
             code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-            details: { reason: "failed-to-spawn", registrationCommitted: true },
-          });
-        else
-          await expect(result).rejects.toMatchObject({
-            evidence: "starting",
             grant: "acknowledged",
+            ...(phase === "failed-to-spawn" || phase === "starting"
+              ? { evidence: phase }
+              : {}),
           });
-        expect(demands).toBe(1);
-        expect(queries).toBe(
-          when === "query" || (when === "deadline" && phase === "starting")
-            ? 1
-            : 0,
-        );
+        }
+        expect(demands).toBe(retry ? 2 : 1);
+        expect(grants.size).toBe(demands);
+        expect(queries).toBe(when === "poll" ? 0 : 1);
       } finally {
         clock.mockRestore();
         windows.setWindowsStartEvidenceDepsForTests(null);
@@ -1022,11 +1072,7 @@ describe("the restart/update relaunch leg", () => {
         await expect(result).resolves.toEqual({ kind: "started" });
       } else {
         await expect(result).rejects.toBe(timeout);
-        expect(timeout.grant).toBe(
-          scenario === "failed spawn" && platform === "win32"
-            ? "timed-out"
-            : "acknowledged",
-        );
+        expect(timeout.grant).toBe("acknowledged");
       }
       expect(calls.relaunch).toBe(1);
     },
@@ -1056,13 +1102,8 @@ describe("the restart/update relaunch leg", () => {
       };
       try {
         const result = runRelauncher(controller, STOPPED);
-        if (platform === "win32") {
-          await expect(result).rejects.toMatchObject({ retry: "withheld" });
-          expect(calls.relaunch).toBe(1);
-        } else {
-          await expect(result).rejects.toThrow();
-          expect(calls.relaunch).toBe(2);
-        }
+        await expect(result).rejects.toThrow();
+        expect(calls.relaunch).toBe(2);
       } finally {
         Object.defineProperty(process, "platform", { value: original });
       }

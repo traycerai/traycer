@@ -925,17 +925,13 @@ const defaultRunDeps: RunHostStartDeps = {
             throw cause;
           });
         child = await run();
-        // spawn() can return a ChildProcess with no PID and queue ENOENT.
-        // Leave that error to the supervisor's already attached listener.
-        // There is no child to acknowledge or to kill on loss of authority.
-        if (
-          process.platform === "win32" &&
-          (child.pid === undefined ||
-            !Number.isSafeInteger(child.pid) ||
-            child.pid <= 0)
-        )
-          return { kind: "ran", result: child };
-        if (!(await grant.acknowledgeSpawn())) {
+        // spawn can queue ENOENT and return a child without a PID. Keep the
+        // supervisor acknowledgement, but only attest to a real child.
+        const acknowledged =
+          process.platform === "win32" && child.pid !== undefined
+            ? await grant.acknowledgeSpawnWithPid(child.pid)
+            : await grant.acknowledgeSpawn();
+        if (!acknowledged) {
           child.kill("SIGTERM");
           throw new Error(
             "host-start adoption parent capability was lost before spawn acknowledgement",

@@ -1,6 +1,6 @@
 import type { SpawnAckMarkerState } from "@traycer-clients/shared/host-start-adoption/spawn-acknowledgement-error";
 import type { SpawnEvidence } from "../host/spawn-evidence";
-import { CLI_ERROR_CODES, CliError, cliError } from "../runner/errors";
+import { CLI_ERROR_CODES, CliError } from "../runner/errors";
 
 /** Only an actual child counts as a launch. A supervisor can publish
  * starting and even acknowledge its grant before a failed spawn. */
@@ -38,15 +38,6 @@ export function windowsLaunchVerdict(
     default:
       return evidence.kind === "starting-marker" ? "starting" : "unknown";
   }
-}
-
-export function windowsSpawnFailure(): CliError {
-  return cliError({
-    code: CLI_ERROR_CODES.SERVICE_CONTROL_FAILED,
-    message: "The Windows supervisor could not start the host process.",
-    details: { reason: "failed-to-spawn", registrationCommitted: true },
-    exitCode: 1,
-  });
 }
 
 function resultClass(value: string | null): string {

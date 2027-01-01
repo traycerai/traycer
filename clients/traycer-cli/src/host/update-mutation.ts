@@ -110,10 +110,7 @@ import {
   type PublishedHostStartAdoptionLease,
 } from "./host-start-adoption";
 import { findLiveIncumbentHost } from "./incumbent-check";
-import {
-  readLiveSupervisorRun,
-  readSupervisorRunEvidence,
-} from "./live-supervisor-run";
+import { readLiveSupervisorRun } from "./live-supervisor-run";
 import {
   defaultSupervisorRelaunchWaitDeps,
   findLiveServiceSupervisor,
@@ -839,7 +836,7 @@ async function afterUnacknowledgedStart(
         supervisorPid: supervisor.supervisorPid,
       };
     }
-    return (await startTargetsProvablyGone(label))
+    return (await hostProcessProvablyGone(label))
       ? { kind: "stopped" }
       : { kind: "unknown" };
   } catch {
@@ -875,7 +872,7 @@ async function afterRefusedSupervisor(
     );
     if (settled.kind === "host-ready") return { kind: "running" };
     if (settled.kind === "supervisor-gone") {
-      return (await startTargetsProvablyGone(label))
+      return (await hostProcessProvablyGone(label))
         ? { kind: "stopped" }
         : { kind: "unknown" };
     }
@@ -883,14 +880,7 @@ async function afterRefusedSupervisor(
   return { kind: "unknown" };
 }
 
-async function startTargetsProvablyGone(label: ServiceLabel): Promise<boolean> {
-  // A negative live-supervisor lookup can also mean unreadable records
-  // or identity. Fence both retry paths, including a refused relaunch.
-  if (
-    process.platform === "win32" &&
-    (await readSupervisorRunEvidence(label.environment)) !== null
-  )
-    return false;
+async function hostProcessProvablyGone(label: ServiceLabel): Promise<boolean> {
   const evidence = await readHostPidMetadataEvidence(label.environment);
   switch (evidence.kind) {
     case "absent":

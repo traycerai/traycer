@@ -5783,6 +5783,8 @@ describe("Windows startService post-/Run spawn verification", () => {
     ["last regular poll", 14_750, "ack", 0, 0, true],
     ["last sleep", 14_900, "ack", 0, 0, true],
     ["late acknowledgement", 15_100, "ack", 1, 0, true],
+    ["late read unavailable", Infinity, "timeout", 1, 0, false],
+    ["zero host PID", 15_000, "legacy", 1, 0, false],
     ["no acknowledgement", Infinity, "timeout", 1, 0, false],
     ["during the diagnostic query", 15_100, "absent", 1, 200, true],
     ["legacy acknowledgement", Infinity, "legacy", 1, 0, false],
@@ -5829,15 +5831,18 @@ describe("Windows startService post-/Run spawn verification", () => {
       setWindowsStartEvidenceDepsForTests({
         captureBaseline: async () => emptySpawnBaseline(),
         createEvidenceReader: () => ({
-          collect: async () =>
-            now < at
+          collect: async (_environment, mode) => {
+            if (mode === "late" && name === "late read unavailable")
+              throw new Error("log unavailable");
+            return now < at
               ? null
               : {
                   kind: "pid-metadata",
                   reason: "fresh host PID",
                   marker: null,
-                  pid: 456,
-                },
+                  pid: name === "zero host PID" ? 0 : 456,
+                };
+          },
         }),
         verifyTimeoutMs: 15_000,
         verifyPollMs: name === "short final sleep" ? 251 : 250,
