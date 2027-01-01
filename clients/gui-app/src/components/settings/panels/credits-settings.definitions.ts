@@ -2,6 +2,7 @@
 export const CREDITS_PAGE = {
   label: "Billing",
   description: "Credits pay for model use and sandboxes.",
+  loading: "Loading credits…",
   /** The card's figure: the balance as the card formats it, then "left". */
   remaining: (balance: string): string => `${balance} left`,
   /** The named account's balance, from a server that does not say all its credit. */
@@ -44,5 +45,9 @@ export const CREDITS_PAGE = {
     "sandbox",
     "add credits",
     "spend",
+    "plan",
+    "subscription",
+    "invoices",
+    "payment",
   ],
 } as const;

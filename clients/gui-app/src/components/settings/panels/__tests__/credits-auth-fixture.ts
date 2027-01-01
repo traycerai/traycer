@@ -3,6 +3,11 @@ import { vi } from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import { projectShareableTeams } from "@/hooks/epic/use-epic-shareable-teams";
 import { useAuthStore } from "@/stores/auth/auth-store";
+import type { BillingPortalRequest } from "@traycer/protocol/auth/billing-plan";
+import type {
+  OpenBillingPortalFetchResult,
+  ReadBillingPlanFetchResult,
+} from "@traycer-clients/shared/auth/billing-plan";
 import type {
   ClaimCreditOfferFetchResult,
   ListCreditOffersFetchResult,
@@ -18,6 +23,20 @@ export class CreditsAuthFixture {
     vi.fn<(signal: AbortSignal) => Promise<ListCreditOffersFetchResult>>();
   readonly claimCreditOffer =
     vi.fn<(campaignId: string) => Promise<ClaimCreditOfferFetchResult>>();
+  /** A server without the plan read, until a test gives it a plan. */
+  readonly readBillingPlan = vi.fn<
+    (
+      account: string,
+      signal: AbortSignal,
+    ) => Promise<ReadBillingPlanFetchResult>
+  >(() => Promise.resolve({ kind: "unsupported" }));
+  readonly openBillingPortal =
+    vi.fn<
+      (
+        request: BillingPortalRequest,
+        signal: AbortSignal,
+      ) => Promise<OpenBillingPortalFetchResult>
+    >();
   readonly teamTransport = vi.fn<EnvironmentCloud["transport"]>();
   /** The environment list's two reads, apart from the team credit reads. */
   readonly listEnvironments =

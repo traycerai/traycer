@@ -162,6 +162,25 @@ export const authQueryKeys = {
     "credit-offers",
     "missing",
   ],
+  /** The role is in the key, so an admin's answer ends with the role. */
+  billingPlan: (read: {
+    readonly auth: object;
+    readonly userId: string;
+    readonly account: string;
+    readonly role: string;
+  }): readonly unknown[] => [
+    "auth",
+    "billing-plan",
+    read.auth,
+    read.userId,
+    read.account,
+    read.role,
+  ],
+  billingPlanMissing: (): readonly unknown[] => [
+    "auth",
+    "billing-plan",
+    "missing",
+  ],
   // Stable, disabled key for when no `AuthService` binding is available yet
   // (mirrors `uiQueryKeys.hostPickerMissing`).
   registeredHostsMissing: (): readonly unknown[] => [

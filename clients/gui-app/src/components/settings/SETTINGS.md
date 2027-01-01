@@ -1148,6 +1148,16 @@ Account; the rest is the app itself.
   payment. `unreadTeamCredit` tells them apart, so a failed read is an error
   with Retry, never $0.00. When only the team's shared credit is unread, the
   reader's own share stays, with that error and no link.
+  Under the credits, the **Plan** card (`usePlanCard`, `panels/plan-card.tsx`)
+  shows the plan, next bill and payment state of the same account, only while
+  the picker is on it. The two load, fail and retry apart. The server sends
+  final amounts, dates and the reader's role; the card works out none of them.
+  Its query key holds the person, account and role, and its answer leaves the
+  cache with any of them. **Invoices** and **Payment details** ask for a Stripe
+  address per press: same tab on the website, the browser on desktop. An answer
+  that comes after the account changed opens nothing. A server without the read
+  gives no card. The installed mobile app shows the plan's name, its dates and a
+  failed payment: no amount and no link.
 - **Hosts** (section id `host`, route `/settings/host`, `hosts/hosts-page.tsx`)
   sits in the Environment group, after Billing. The sidebar label is
   **Hosts**, or **Host** on a Local row. The page is the collection and the

@@ -47,6 +47,19 @@ export type BillingView =
   /** The person is not in this team. */
   | { readonly kind: "no-access" };
 
+/** The account the picker is on, which alone may show its plan. */
+export interface BillingAccount {
+  /** `personal`, or the team's id. */
+  readonly id: string;
+  /** The person's role there, as the environment list has it. */
+  readonly role: string;
+  readonly payer: AccountContext;
+  /** What the page calls a team; null for Personal. */
+  readonly teamName: string | null;
+  /** The team's name in an address; null for Personal, or while not known. */
+  readonly slug: string | null;
+}
+
 /**
  * The credits of the account the Environment picker has picked, or of the one
  * the page was opened for, which it then picks. An amount shows only for the
@@ -61,13 +74,14 @@ export function useBillingCredits() {
   const row = team?.listed.row ?? null;
   const target = asked === null ? pick : pickOf(asked.payer, row);
   useFollowAsked(asked, target, pick);
+  const picked = target !== null && samePick(target, pick);
 
   const payer = asked?.payer ?? payerOf(pick, row);
   const credits = usePayerCredits(payer, asked?.visit ?? null);
   const view = billingView({
     payer,
     team,
-    picked: target !== null && samePick(target, pick),
+    picked,
     pending: credits.pending,
     figure: credits.figure,
     unread: unreadCredit(credits.roster.data ?? null, payer),
@@ -77,8 +91,11 @@ export function useBillingCredits() {
   return {
     roster: credits.roster,
     bundle: credits.bundle,
+    isFetching: credits.roster.isFetching || credits.bundle.isFetching,
     view,
     isPersonal: payer?.type === "PERSONAL",
+    /** Known before the credits are, and whatever becomes of them. */
+    account: picked ? billingAccount(payer, team) : null,
     /** What the page says in place of an amount it can't show. */
     problem: problemLine(view, team, asked !== null),
     /** A computer in no environment, whose work the person's account pays for. */
@@ -90,6 +107,23 @@ export function useBillingCredits() {
         team?.listed.row === null ? rereadList() : null,
       ]);
     },
+  };
+}
+
+function billingAccount(
+  payer: AccountContext | null,
+  team: BillingTeam | null,
+): BillingAccount | null {
+  if (payer?.type === "PERSONAL")
+    return { id: "personal", role: "owner", payer, teamName: null, slug: null };
+  const row = team?.listed.row ?? null;
+  if (payer === null || team === null || row === null) return null;
+  return {
+    id: payer.teamId,
+    role: row.effectiveRole,
+    payer,
+    teamName: team.name,
+    slug: team.slug,
   };
 }
 
@@ -113,8 +147,8 @@ interface BillingTeam {
   readonly listed: ListedTeam;
   /** `null` for a team this page never read the name of. */
   readonly name: string | null;
-  /** The signed-in account still names the team. */
-  readonly inAccount: boolean;
+  /** Null while the signed-in account does not name the team. */
+  readonly slug: string | null;
 }
 
 function teamKeyOf(
@@ -141,13 +175,13 @@ function useBillingTeam(
   const teamId = key?.teamId ?? known?.ownerId;
   const slug = useAuthStore(
     (state) =>
-      state.shareableTeams.find((team) => team.teamId === teamId)?.slug,
+      state.shareableTeams.find((team) => team.teamId === teamId)?.slug ?? null,
   );
   if (listed === null) return null;
   return {
     listed,
-    name: known?.label ?? slug ?? null,
-    inAccount: slug !== undefined,
+    name: known?.label ?? slug,
+    slug,
   };
 }
 
@@ -216,7 +250,7 @@ function billingView(input: {
   if (team !== null && team.listed.state !== "listed")
     return {
       kind:
-        team.listed.state === "missing" && !team.inAccount
+        team.listed.state === "missing" && team.slug === null
           ? "no-access"
           : "failed",
     };

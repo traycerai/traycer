@@ -788,7 +788,7 @@ describe("OrganizationProvider -> real AuthService.revalidateCurrentContextAfter
     expect(screen.getByRole("button", { name: "Add credits" })).toBeTruthy();
     expect(teamTransport).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => expect(queue).toHaveLength(2));
     act(() => {
       queue[1]?.resolve({

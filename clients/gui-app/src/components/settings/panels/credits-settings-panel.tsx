@@ -1,7 +1,7 @@
 /**
  * Settings ▸ Billing: what the account of the picked environment has left
- * (`CreditLeftView`, or the verified balance when the server does not say) and
- * the billing link of the same account. Offers stay personal.
+ * (`CreditLeftView`, or the verified balance when the server does not say),
+ * the billing link of the same account and its plan. Offers stay personal.
  */
 import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
 import {
@@ -16,9 +16,19 @@ import type {
 import { offerIdOf } from "@traycer/protocol/auth/credit-left";
 import type { CreditOffer } from "@traycer/protocol/auth/credit-offers";
 import { formatDistanceStrict } from "date-fns";
-import { ExternalLink, Info, Timer } from "lucide-react";
+import { Info, Timer } from "lucide-react";
 import { useId, type ReactNode } from "react";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
+import {
+  BillingCard,
+  BillingCardLoading,
+  BillingLink,
+} from "@/components/settings/panels/billing-card";
+import { PlanCard } from "@/components/settings/panels/plan-card";
+import {
+  usePlanCard,
+  type BillingPlanCard,
+} from "@/components/settings/panels/use-plan-card";
 import { CreditLeftView } from "@/components/settings/panels/credit-left-views";
 import { CREDITS_PAGE } from "@/components/settings/panels/credits-settings.definitions";
 import { RefreshIconButton } from "@/components/refresh-icon-button";
@@ -149,6 +159,7 @@ export function CreditsSettingsPanel(): ReactNode {
   const listed = personal
     ? (offersQuery.data ?? NO_LISTED_OFFERS)
     : NO_LISTED_OFFERS;
+  const plan = usePlanCard(billing.account);
   const updating = useCreditsWithOffers({
     user,
     offers: listed,
@@ -168,12 +179,13 @@ export function CreditsSettingsPanel(): ReactNode {
             await Promise.all([
               billing.refresh(),
               personal ? offersQuery.refetch() : null,
+              plan.reread(),
             ]);
           }}
-          label="Refresh credits"
+          label="Refresh"
           refreshing={
-            roster.isFetching ||
-            bundle.isFetching ||
+            billing.isFetching ||
+            plan.isFetching ||
             (personal && offersQuery.isFetching)
           }
         />
@@ -201,13 +213,17 @@ export function CreditsSettingsPanel(): ReactNode {
         claimingId={claim.isPending ? claim.variables : null}
         onClaim={(campaignId) => claim.mutate(campaignId)}
         installedApp={installedApp}
+        plan={plan}
       />
     </SettingsPanelShell>
   );
 }
 
+/** What the page says of an account, once there is one to name. */
+type ShownBilling = Exclude<BillingView, { readonly kind: "unresolved" }>;
+
 function CreditsBody(props: {
-  readonly view: Exclude<BillingView, { readonly kind: "unresolved" }>;
+  readonly view: ShownBilling;
   /** What the page says in place of an amount it can't show. */
   readonly problem: string;
   readonly onRetry: () => void;
@@ -218,13 +234,53 @@ function CreditsBody(props: {
   readonly claimingId: string | null;
   readonly onClaim: (campaignId: string) => void;
   readonly installedApp: boolean;
+  readonly plan: BillingPlanCard;
+}): ReactNode {
+  const { view, plan } = props;
+  if (view.kind === "loading" && plan.card === null) {
+    return (
+      <SettingsPageLoading testId="credits-loading">
+        {CREDITS_PAGE.loading}
+      </SettingsPageLoading>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-6">
+      <CreditsCard {...props} />
+      {plan.card === null ? null : (
+        <PlanCard
+          key={plan.card.key}
+          view={plan.card.view}
+          account={plan.card.account}
+          onReread={() => void plan.reread()}
+        />
+      )}
+      {view.kind === "ready" ? (
+        <CreditOffers
+          offers={props.offers}
+          claimingId={props.claimingId}
+          onClaim={props.onClaim}
+          installedApp={props.installedApp}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+function CreditsCard(props: {
+  readonly view: ShownBilling;
+  readonly problem: string;
+  readonly onRetry: () => void;
+  readonly user: AuthenticatedUser | null;
+  readonly updating: boolean;
+  readonly installedApp: boolean;
 }): ReactNode {
   const { view } = props;
   if (view.kind === "loading") {
     return (
-      <SettingsPageLoading testId="credits-loading">
-        Loading credits…
-      </SettingsPageLoading>
+      <BillingCardLoading testId="credits-loading">
+        {CREDITS_PAGE.loading}
+      </BillingCardLoading>
     );
   }
   const problem = (
@@ -236,31 +292,20 @@ function CreditsBody(props: {
   );
   if (view.kind !== "ready") return problem;
   return (
-    <div className="flex flex-col gap-6">
-      <div
-        className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/60 bg-card/40 px-5 py-6"
-        data-testid="credits-ready"
-      >
-        <CreditsBalance
-          user={props.user}
-          figure={view.figure}
-          updating={props.updating}
-          installedApp={props.installedApp}
-        />
-        {view.sharedUnread ? (
-          <div className="w-full border-t border-border/60 pt-3">{problem}</div>
-        ) : null}
-        {props.installedApp || view.sharedUnread ? null : (
-          <BillingButton figure={view.figure} />
-        )}
-      </div>
-      <CreditOffers
-        offers={props.offers}
-        claimingId={props.claimingId}
-        onClaim={props.onClaim}
+    <BillingCard testId="credits-ready" labelledBy={undefined}>
+      <CreditsBalance
+        user={props.user}
+        figure={view.figure}
+        updating={props.updating}
         installedApp={props.installedApp}
       />
-    </div>
+      {view.sharedUnread ? (
+        <div className="w-full border-t border-border/60 pt-3">{problem}</div>
+      ) : null}
+      {props.installedApp || view.sharedUnread ? null : (
+        <BillingButton figure={view.figure} />
+      )}
+    </BillingCard>
   );
 }
 
@@ -578,22 +623,15 @@ function BillingButton(props: { readonly figure: CreditsFigure }): ReactNode {
   // Only a top-up offers the way back to the waiting composer.
   const billingUrl = canBuy ? addCreditsUrl(billingPage) : billingPage;
   return (
-    <button
-      type="button"
-      data-testid="credits-add-link"
-      onClick={(event) => {
-        void (async () => {
-          try {
-            await openLink(billingUrl, "account", event);
-          } catch (error) {
-            ignoreError(error);
-          }
-        })();
-      }}
-      className="inline-flex w-fit items-center gap-1.5 rounded px-1 text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
-    >
-      {canBuy ? CREDITS_PAGE.addCredits : CREDITS_PAGE.viewTeamBilling}
-      <ExternalLink className="size-3" />
-    </button>
+    <BillingLink
+      label={canBuy ? CREDITS_PAGE.addCredits : CREDITS_PAGE.viewTeamBilling}
+      testId="credits-add-link"
+      size="inline-xs"
+      busy={false}
+      disabled={false}
+      onClick={(event) =>
+        void openLink(billingUrl, "account", event).catch(ignoreError)
+      }
+    />
   );
 }

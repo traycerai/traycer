@@ -365,7 +365,7 @@ describe("Billing shows the account the Environment picker picked", () => {
       userIn([betaSubscription]),
     );
     listCreditsEnvironments(creditsAuth, [BETA]);
-    fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
     expect(await screen.findByText("You're no longer in acme.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();

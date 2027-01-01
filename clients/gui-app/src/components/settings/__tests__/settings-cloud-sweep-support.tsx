@@ -304,6 +304,7 @@ function signInForSection(section: SettingsSectionId): void {
   harness.auth.fetchAuthenticatedUser = () => Promise.resolve(user);
   harness.auth.listCreditOffers = () =>
     Promise.resolve({ kind: "ok", offers: [] });
+  harness.auth.readBillingPlan = () => Promise.resolve({ kind: "unsupported" });
 }
 
 export function sweepHarness(): TeamPageHarness {

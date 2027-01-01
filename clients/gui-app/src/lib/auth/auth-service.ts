@@ -162,6 +162,13 @@ import {
   type ClaimedComputersResult,
 } from "@traycer-clients/shared/auth/claimed-computers";
 import {
+  openBillingPortalViaHttp,
+  readBillingPlanViaHttp,
+  type OpenBillingPortalFetchResult,
+  type ReadBillingPlanFetchResult,
+} from "@traycer-clients/shared/auth/billing-plan";
+import type { BillingPortalRequest } from "@traycer/protocol/auth/billing-plan";
+import {
   claimCreditOfferViaHttp,
   listCreditOffersViaHttp,
   type ClaimCreditOfferFetchResult,
@@ -7534,6 +7541,40 @@ export class AuthService
       this.runnerHost.authnBaseUrl,
       bearer,
       campaignId,
+    );
+  }
+
+  /** Settings ▸ Billing: the plan of `personal` or of a team, by its id. */
+  async readBillingPlan(
+    account: string,
+    signal: AbortSignal,
+  ): Promise<ReadBillingPlanFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return readBillingPlanViaHttp(
+      this.runnerHost.authnBaseUrl,
+      bearer,
+      account,
+      signal,
+    );
+  }
+
+  /** Asks for the address of an account's invoices or saved card at Stripe. */
+  async openBillingPortal(
+    request: BillingPortalRequest,
+    signal: AbortSignal,
+  ): Promise<OpenBillingPortalFetchResult> {
+    const bearer = this.cloudBearer();
+    if (bearer === null) {
+      return { kind: "unauthorized" };
+    }
+    return openBillingPortalViaHttp(
+      this.runnerHost.authnBaseUrl,
+      bearer,
+      request,
+      signal,
     );
   }
 

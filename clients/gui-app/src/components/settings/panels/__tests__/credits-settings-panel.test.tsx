@@ -654,7 +654,7 @@ describe("CreditsSettingsPanel", () => {
       status: 200,
       text: "not-json",
     });
-    fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByTestId("credits-error")).toBeTruthy();
     expect(screen.queryByText("acme · $41.00 left")).toBeNull();
     expect(screen.queryByRole("button", { name: "Add credits" })).toBeNull();
@@ -844,7 +844,7 @@ describe("CreditsSettingsPanel", () => {
         [renamed],
       ),
     };
-    fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByText("renamed · $25.00 left")).toBeTruthy();
     expect(creditsAuth.teamTransport).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -1330,7 +1330,7 @@ describe("CreditsSettingsPanel", () => {
     creditsAuth.fetchAuthenticatedUser.mockRejectedValueOnce(
       new Error("roster unavailable"),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Refresh credits" }));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     expect(await screen.findByTestId("credits-error")).toBeTruthy();
     expect(screen.queryByText("acme · $40.00 left")).toBeNull();
     expect(
@@ -1609,7 +1609,7 @@ describe("CreditsSettingsPanel credit offers", () => {
     );
     await waitFor(() => expect(queryClient.isFetching()).toBe(0));
     const refreshButton = screen.getByRole("button", {
-      name: "Refresh credits",
+      name: "Refresh",
     });
     const termsButton = screen.getByRole("button", {
       name: "About credit offers",
