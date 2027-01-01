@@ -98,6 +98,7 @@ import {
   type StagedSandboxSend,
 } from "@/components/composer/use-staged-sandbox-send";
 import {
+  handOverStagedSandbox,
   ownerGoneOnUnmount,
   preparingDraft,
   readStagedSandbox,
@@ -4443,6 +4444,30 @@ describe("useStagedSandboxSend's preparation", () => {
       .stage(SURFACE, { ...STAGED_NEW_TARGET, account: ACME_ACCOUNT });
     mountPrepare();
     expect(preparation()?.costLine).toContain("uses Acme's credits");
+  });
+
+  it("keeps quoting who the press was shown, once the default is a team", () => {
+    useStagedSandboxStore.getState().stage("start-page", STAGED_NEW_TARGET);
+    const stage = readStagedSandbox("start-page");
+    if (stage === null) throw new Error("the sandbox was not staged");
+    handOverStagedSandbox({
+      fromSurfaceKey: "start-page",
+      toSurfaceKey: SURFACE,
+      userId: null,
+      stage,
+      current: () => true,
+      patch: {
+        clientRequestId: null,
+        ownerId: null,
+        sendTaken: false,
+        openTerminal: false,
+      },
+      pressedAccount: { type: "PERSONAL" },
+      restoreCurrent: null,
+    });
+    chooseAcme();
+    mountPrepare();
+    expect(preparation()?.costLine).toContain("uses your credits");
   });
 
   it("offers no preparation for a team's configuration", () => {

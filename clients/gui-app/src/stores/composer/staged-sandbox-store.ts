@@ -327,13 +327,19 @@ export function chosenCreateAccount(
 }
 
 /**
- * Who a key made now names: the person's choice for this sandbox, else its
- * chat's account. `null` leaves it to the default.
+ * Who a key made now names: who a waiting press was shown, else the person's
+ * choice for this sandbox, else its chat's account. `null` leaves it to the
+ * default.
  */
 export function freshCreateAccount(
   stage: StagedSandbox,
 ): AccountContext | null {
-  return chosenCreateAccount(stage.target) ?? stage.chatAccount ?? null;
+  return (
+    stage.pressedAccount ??
+    chosenCreateAccount(stage.target) ??
+    stage.chatAccount ??
+    null
+  );
 }
 
 /**
