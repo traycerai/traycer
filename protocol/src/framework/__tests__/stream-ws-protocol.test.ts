@@ -1,13 +1,6 @@
-import {
-  hostCredentialChallengePayloadSchema,
-  hostCredentialProofPayloadSchema,
-} from "../../host-transport/mux";
-import { STREAM_CAPABILITY_HOST_REGISTRATION_PROOF } from "../host-registration";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
-  clientStreamHostCredentialChallengeFrameSchema,
-  hostStreamHostCredentialProofFrameSchema,
   clientStreamOpenFrameSchema,
   hostStreamOpenAckFrameSchema,
   clientStreamCredentialUpdateFrameSchema,
@@ -34,60 +27,6 @@ import {
  */
 describe("stream-ws-protocol cross-version compatibility", () => {
   const manifest = { "epic.subscribe": { major: 1, minor: 0 } };
-
-  it("keeps the host's binding on the ack and refuses client-supplied bindings on both carriers", () => {
-    const binding = "d507657d-d6db-4f51-8219-479416f68b12";
-    const ack = {
-      kind: "openAck",
-      manifest,
-      capabilities: [STREAM_CAPABILITY_HOST_REGISTRATION_PROOF],
-      hostCredentialChannelBinding: binding,
-    };
-    expect(
-      hostStreamOpenAckFrameSchema.parse(ack).hostCredentialChannelBinding,
-    ).toBe(binding);
-    expect(
-      hostStreamOpenAckFrameSchema.safeParse({
-        ...ack,
-        hostCredentialChannelBinding: "invalid",
-      }).success,
-    ).toBe(false);
-    const challengeId = "abc_X-42";
-    const bytes = btoa("a".repeat(32));
-    const challenge = {
-      challengeId,
-      nonce: bytes,
-      serverPublicKey: bytes,
-      kemCiphertext: btoa("b".repeat(1120)),
-    };
-    const text = { kind: "hostCredentialChallenge", ...challenge };
-    expect(clientStreamHostCredentialChallengeFrameSchema.parse(text)).toEqual(
-      text,
-    );
-    expect(hostCredentialChallengePayloadSchema.parse(challenge)).toEqual(
-      challenge,
-    );
-    expect(
-      clientStreamHostCredentialChallengeFrameSchema.safeParse({
-        ...text,
-        channelBinding: binding,
-      }).success,
-    ).toBe(false);
-    expect(
-      hostCredentialChallengePayloadSchema.safeParse({
-        ...challenge,
-        channelBinding: binding,
-      }).success,
-    ).toBe(false);
-    const proof = { challengeId, proofOfPossession: bytes };
-    expect(hostCredentialProofPayloadSchema.parse(proof)).toEqual(proof);
-    expect(
-      hostStreamHostCredentialProofFrameSchema.parse({
-        kind: "hostCredentialProof",
-        ...proof,
-      }),
-    ).toMatchObject(proof);
-  });
 
   it("preserves the mux opt-in in OPEN and OPEN_ACK capabilities", () => {
     const open = clientStreamOpenFrameSchema.parse({

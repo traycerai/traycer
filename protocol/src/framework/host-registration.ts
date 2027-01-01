@@ -3,8 +3,6 @@ import { lazySchema } from "./lazy-schema";
 
 export const HOST_REGISTRATION_INCLUDE = "registrationRevision";
 export const CLIENT_CAPABILITY_HOST_RECOVERY = "hostRecovery.v1";
-export const STREAM_CAPABILITY_HOST_REGISTRATION_PROOF =
-  "hostRegistrationProof.v1";
 
 // Keep the full Postgres bigint range on JSON boundaries without rounding.
 const MAX_REVISION = "9223372036854775807";
