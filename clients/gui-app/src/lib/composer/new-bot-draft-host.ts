@@ -1,3 +1,5 @@
+import type { NewBotHostAnswer } from "./new-bot-host";
+
 /**
  * The host an unsent new-bot draft keeps. A `hold` is the rule's own answer
  * (`newBotHost`), kept once the draft has something in it so that nothing
@@ -16,4 +18,12 @@ export function parseNewBotDraftHost(value: unknown): NewBotDraftHost | null {
   return chosenBy === "hold" || chosenBy === "person"
     ? { hostId, chosenBy }
     : null;
+}
+
+/** A choice made on the host can keep it before the other lists settle. */
+export function draftCanHoldHost(
+  answer: NewBotHostAnswer,
+  choseThere: boolean,
+): boolean {
+  return answer.settled || (choseThere && answer.holdable);
 }

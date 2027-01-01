@@ -33,6 +33,7 @@ declare global {
       ) => void;
       readonly createRequests: () => number;
       readonly createdMessages: () => ReadonlyArray<string | null>;
+      readonly setComputerAway: (away: boolean) => void;
     };
   }
 }
@@ -584,4 +585,32 @@ test("a saved draft keeps its editor, selection, undo and composition through ro
   expect(
     await editor.evaluate((node, previous) => node === previous, original),
   ).toBe(true);
+});
+
+test("a typed New task waits for its computer when another starts serving", async ({
+  page,
+}) => {
+  const { first, cdp } = await open(page, "cached");
+  await page.evaluate(() => window.__newDraftShortcut?.setComputerAway(false));
+  const box = page.locator(`[data-surface-ref="${first}"]`);
+  const send = sendButton(page, first);
+  const host = box.getByRole("button", { name: /^Host:/ });
+  await expect(send).toBeEnabled();
+  const model = box.getByRole("button", { name: /GPT-/ }).first();
+  await expect(model).toBeVisible();
+  const picked = await model.innerText();
+  await page.evaluate(() => window.__newDraftShortcut?.setComputerAway(true));
+  await expect(host).toHaveText(/new-draft-shortcut-fixture.*Connecting/);
+  await expect(send).toBeDisabled();
+  await expect(box.getByText("project", { exact: true }).first()).toBeVisible();
+  await expect(model).toHaveText(picked, { useInnerText: true });
+  await queue(cdp, ENTER);
+  await nextFrames(page, 2);
+  expect(await createRequests(page)).toBe(0);
+  await page.evaluate(() => window.__newDraftShortcut?.setComputerAway(false));
+  await expect(send).toBeEnabled();
+  expect(await createRequests(page)).toBe(0);
+  expect(await textOf(page, first)).toBe("seed");
+  await queue(cdp, ENTER);
+  await expect.poll(() => createRequests(page)).toBe(1);
 });

@@ -19,6 +19,8 @@ import { readComposerHostIdSnapshot } from "@/lib/composer/composer-host-snapsho
 import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { markSuggestion } from "@/lib/sandboxes/sandbox-suggestions";
 import { STAGED_NEW_TARGET } from "@/stores/composer/__tests__/staged-sandbox-fixtures";
+import { PICKED_SETTINGS } from "@/lib/sandboxes/__tests__/pending-send-fixtures";
+import { useLandingDraftStore } from "@/stores/home/landing-draft-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useStagedSandboxStore } from "@/stores/composer/staged-sandbox-store";
 import {
@@ -91,6 +93,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useLandingDraftStore.setState({ drafts: [], activeDraftId: null });
   useAuthStore.setState({ profile: null });
   resetAccountFacts();
   useSurfaceHostSelectionStore.getState().resetForTests();
@@ -212,5 +215,88 @@ describe("a host picked on the Start page", () => {
     expect(result.current.target.resolvedHostId).toBe(MAC);
     expect(result.current.placedByRule).toBe(false);
     expect(readComposerHostIdSnapshot(null)).toBe(MAC);
+  });
+});
+
+describe("a New task draft on a computer", () => {
+  const other = "host-other";
+  const hosts = [
+    computerOption(MAC, "me", true),
+    computerOption(other, "me", false),
+  ];
+  function serving(hostId: string) {
+    accountFactsOverride.current = accountFacts({
+      hosts,
+      servingHostId: hostId,
+      unleased: [hostId === MAC ? other : MAC],
+    });
+  }
+
+  it("holds a model choice before the sandbox list settles and releases a removed computer", () => {
+    const authority = mountAccount([MAC, other]);
+    serving(MAC);
+    accountFactsOverride.current = {
+      ...accountFactsOverride.current,
+      sandboxList: "pending",
+    };
+    const drafts = useLandingDraftStore.getState();
+    const id = drafts.createDraft(null);
+    const page = startPage(id);
+    act(() => drafts.setDraftRunSelection(id, PICKED_SETTINGS, true));
+    page.unmount();
+    serving(other);
+    authority.stopComputer(MAC, "snapshot");
+    const restored = startPage(id);
+    expect(restored.result.current.target.resolvedHostId).toBe(MAC);
+    expect(restored.result.current.connecting).toBe(true);
+    expect(readComposerHostIdSnapshot(id)).toBe(MAC);
+    act(() => {
+      authority.publishFleet(
+        authority.fleetComputers().filter((host) => host.hostId === other),
+        null,
+      );
+    });
+    expect(restored.result.current.target.resolvedHostId).toBe(other);
+    expect(readComposerHostIdSnapshot(id)).toBe(other);
+  });
+
+  it("keeps typed text on its computer through an outage while an untouched draft follows", () => {
+    const authority = mountAccount([MAC, other]);
+    serving(MAC);
+    const drafts = useLandingDraftStore.getState();
+    const occupied = drafts.createDraft(null);
+    const empty = drafts.createDraft(null);
+    const one = startPage(occupied);
+    const two = startPage(empty);
+    act(() => {
+      drafts.setDraftContent(
+        occupied,
+        {
+          type: "doc",
+          content: [
+            { type: "paragraph", content: [{ type: "text", text: "hello" }] },
+          ],
+        },
+        null,
+      );
+    });
+    act(() => {
+      serving(other);
+      authority.stopComputer(MAC, "snapshot");
+    });
+    expect(one.result.current.target.resolvedHostId).toBe(MAC);
+    expect(one.result.current.submitTarget.namedHostDead).toBe(true);
+    expect(readComposerHostIdSnapshot(occupied)).toBe(MAC);
+    expect(two.result.current.target.resolvedHostId).toBe(other);
+    expect(readComposerHostIdSnapshot(empty)).toBe(other);
+    act(() => {
+      drafts.setDraftContent(
+        occupied,
+        { type: "doc", content: [{ type: "paragraph" }] },
+        null,
+      );
+    });
+    expect(one.result.current.target.resolvedHostId).toBe(other);
+    expect(readComposerHostIdSnapshot(occupied)).toBe(other);
   });
 });

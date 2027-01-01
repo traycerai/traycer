@@ -73,6 +73,11 @@ import { RemoteStreamClient } from "@traycer-clients/shared/host-transport/remot
 import { getHeaderTabs } from "@/stores/tabs/use-header-tabs";
 import { tabItemId, type PersistedTabStripLayout } from "@/stores/tabs/layout";
 import { setDefaultDetailedView } from "@/stores/courier/courier-detailed-view-store";
+import { RETURN_TO_TARGET_STABILITY_MS } from "@traycer-clients/shared/host-selection/selection-authority-engine";
+import {
+  mountTestSelectionAuthority,
+  type SelectionAuthorityFixture,
+} from "@/lib/host/test-support/selection-authority-fixture";
 import { useLayoutStore } from "@/stores/layout/layout-store";
 import { useSettingsStore } from "@/stores/settings/settings-store";
 import { useTabsStore } from "@/stores/tabs/store";
@@ -582,6 +587,7 @@ interface NewDraftShortcutApi {
   ) => void;
   readonly createRequests: () => number;
   readonly createdMessages: () => ReadonlyArray<string | null>;
+  readonly setComputerAway: (away: boolean) => void;
 }
 
 declare global {
@@ -591,6 +597,7 @@ declare global {
 }
 
 let moving: LandingDraftTab | undefined;
+let computers: SelectionAuthorityFixture | null = null;
 
 window.__newDraftShortcut = {
   backToFirst: () => router.history.push(`/draft/${firstDraftId}`),
@@ -700,6 +707,39 @@ window.__newDraftShortcut = {
           }
         : { kind: "network-error" };
     for (const resolve of heldOwnershipReads.splice(0)) resolve(result);
+  },
+  setComputerAway: (away) => {
+    const { hostId } = localHost;
+    const other = "another-computer";
+    if (computers === null) {
+      computers = mountTestSelectionAuthority({
+        hosts: [
+          { hostId, kind: "local", teamOwned: false, route: "direct" },
+          { hostId: other, kind: "remote", teamOwned: false, route: "relay" },
+        ],
+        accountId: FIXTURE_USER_ID,
+        localHostId: hostId,
+        readyComputers: [hostId, other],
+        authenticatedSessions: true,
+        pool: "disabled",
+      });
+      computers.publishRegistry([hostId, other]);
+    }
+    if (away) {
+      computers.goCold(hostId);
+      computers.stopComputer(hostId, "snapshot");
+      computers.finishReturnDamping();
+      if (
+        computers.snapshot().servingPeer?.kind !== "computer" ||
+        computers.snapshot().effectiveHostId !== other
+      )
+        throw new Error("The other computer did not take over");
+    } else if (!computers.hasLiveTransport(hostId)) {
+      computers.connectComputer(hostId);
+      computers.advance(RETURN_TO_TARGET_STABILITY_MS);
+      if (computers.snapshot().effectiveHostId !== hostId)
+        throw new Error("Local computer did not return");
+    }
   },
   createRequests: () => createdMessages.length,
   createdMessages: () => createdMessages,
