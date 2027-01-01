@@ -160,7 +160,6 @@ function KeyForm(props: {
   const copyKey = {
     part: "key",
     primary: false,
-    className: undefined,
     onCopied: () => {
       setFailure(null);
       markCopied(webhook.bindingId, "key");

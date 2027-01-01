@@ -39,7 +39,6 @@ export function WebhookCopyButton(props: {
   /** The text, or how to ask for it. */
   readonly text: string | (() => Promise<string>);
   readonly primary: boolean;
-  readonly className: string | undefined;
   readonly onCopied: () => void;
   readonly onFailed: (offline: boolean) => void;
 }) {
@@ -49,9 +48,7 @@ export function WebhookCopyButton(props: {
     onSuccess: onCopied,
     onError: null,
   });
-  const word = copied ? "Copied" : label;
-  // Holds the word drawn at the press, so the button keeps its width.
-  const slot = useWriteSlot<typeof word>();
+  const slot = useWriteSlot<"copy">();
   const asking = typeof text !== "string" && slot.holder !== null;
   const done = copied && !asking;
   const name = label === "Copy" ? `Copy ${part}` : label;
@@ -62,11 +59,11 @@ export function WebhookCopyButton(props: {
         data-copy={part}
         size="default-touch"
         variant={props.primary ? "default" : "outline"}
-        className={cn("relative", props.className)}
+        className="relative"
         aria-label={done ? undefined : name}
         aria-disabled={asking ? true : undefined}
         onClick={() => {
-          const release = slot.take(word);
+          const release = slot.take("copy");
           if (release === null) return;
           copyWith(async () => {
             const asked =
@@ -95,8 +92,15 @@ export function WebhookCopyButton(props: {
             tone="inherit"
           />
         ) : null}
-        <span className={asking ? "opacity-0" : undefined}>
-          {slot.holder ?? word}
+        {/* As wide as its longest word, so no word moves the buttons beside it. */}
+        <span
+          data-longest={label === "Copy" ? "Copied" : label}
+          className={cn(
+            "grid text-center before:invisible before:h-0 before:overflow-hidden before:content-[attr(data-longest)]",
+            asking && "opacity-0",
+          )}
+        >
+          {copied ? "Copied" : label}
         </span>
       </Button>
       <span role="status" className="sr-only">
@@ -158,7 +162,6 @@ export function WebhookAddressAndKey(props: {
             part="address"
             text={address}
             primary={next === "address"}
-            className="min-w-16.5"
             onCopied={() => markCopied(bindingId, "address")}
             onFailed={actions.copyFailed}
           />
@@ -175,7 +178,6 @@ export function WebhookAddressAndKey(props: {
             part="key"
             text={actions.revealKey}
             primary={next === "key"}
-            className="min-w-16.5"
             onCopied={() => markCopied(bindingId, "key")}
             onFailed={actions.copyFailed}
           />
