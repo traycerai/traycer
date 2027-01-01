@@ -1,16 +1,18 @@
 import { foldUnicodeCi } from "@traycer/protocol/common/mysql-unicode-ci";
 import type {
+  TaskMove,
   TaskMovePlan,
   TaskMovePreviewResponse,
 } from "@traycer/protocol/host/epic/task-move-cloud";
 import type { TaskMovePreviewRead } from "@/hooks/task-move/use-task-move-calls";
 import type { MoveChat } from "@/lib/task-move/task-move-facts";
-import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
+import { taskMoveQueryKeys } from "@/lib/query-keys/task-move-query-keys";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store";
 import type { MovePlaceLabel } from "@/lib/task-move/task-move-overview";
@@ -18,6 +20,7 @@ import { useTabsStore } from "@/stores/tabs/store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
   moveDraftKey,
+  taskMoveInstanceKey,
   useTaskMoveDialogStore,
 } from "@/stores/task-move/task-move-dialog-store";
 import {
@@ -30,6 +33,7 @@ import {
 } from "@/lib/task-move/task-move-dependencies";
 import {
   INPUTS,
+  baseMove,
   MINI,
   LAPTOP,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
@@ -54,7 +58,18 @@ const harness = vi.hoisted(() => ({
   pathname: "/",
   search: "",
   navigate: vi.fn(),
+  activate: vi.fn(),
 }));
+const auth = {
+  ...signalSource("user-me").auth,
+  taskMove: harness.taskMove,
+  chosenSignIn: () => ({
+    userId: "user-me",
+    identityGeneration: 1,
+    accountGeneration: 1,
+    sessionFamily: "fixture-session",
+  }),
+};
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
@@ -69,7 +84,11 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
     }),
 }));
 vi.mock("@/lib/host", () => ({
-  useHostBinding: () => ({ auth: { taskMove: harness.taskMove } }),
+  useHostBinding: () => ({ auth }),
+}));
+vi.mock("@/lib/tab-navigation", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tab-navigation")>()),
+  activateTabIntent: harness.activate,
 }));
 vi.mock("@/lib/settings-navigation", () => ({
   navigateToSettingsSection: (section: string) => {
@@ -172,6 +191,7 @@ beforeEach(() => {
   harness.search = "";
   useSettingsEnvironmentPickStore.getState().setPick(null);
   harness.navigate.mockReset();
+  harness.activate.mockReset();
   useTaskMoveSetupStore.setState((state) => ({
     ...state,
     records: new Map(),
@@ -1531,6 +1551,147 @@ describe("task move review", () => {
       ),
     );
     expect(useTaskMoveSetupStore.getState().records.size).toBe(1);
+  });
+
+  it("shows another active move and opens it without claiming it as this start", async () => {
+    const user = userEvent.setup();
+    const otherMoveId = "move-from-another-viewer";
+    mount();
+    await screen.findByRole("combobox", { name: "Computer" });
+    act(() => {
+      useTaskMoveDialogStore
+        .getState()
+        .setMoveHidden("task-1", otherMoveId, true);
+      queryClient.setQueryData(taskMoveQueryKeys.move("user-me", "task-1"), {
+        kind: "move",
+        move: baseMove({ moveId: otherMoveId }),
+        startsAllowed: false,
+      });
+    });
+    await screen.findByText("It’s already moving");
+    await user.click(screen.getByRole("button", { name: "Show the move" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(useTaskMoveDialogStore.getState().started).toBeNull();
+    expect(
+      useTaskMoveDialogStore
+        .getState()
+        .hiddenMoveIds.has(taskMoveInstanceKey("task-1", otherMoveId)),
+    ).toBe(false);
+  });
+
+  it("rechecks a blocker before a successful start hands off to progress once", async () => {
+    const user = userEvent.setup();
+    const inputs = harness.inputs;
+    if (!inputs?.preview) throw new Error("expected a preview");
+    harness.inputs = {
+      ...inputs,
+      preview: { ...inputs.preview, refusals: ["CO_OWNER_OUTSIDE_TEAM"] },
+    };
+    harness.pathname = "/settings";
+    let started: TaskMove | null = null;
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview")
+        return Promise.resolve({
+          kind: "preview",
+          preview: harness.inputs?.preview,
+        });
+      if (call.op === "start") started = baseMove({ moveId: call.body.moveId });
+      return Promise.resolve({
+        kind: "move",
+        move: started,
+        startsAllowed: !started,
+      });
+    });
+    mount();
+    await screen.findByTestId("task-move-blocker");
+    harness.inputs = inputs;
+    await user.click(screen.getByRole("button", { name: "Check again" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    expect(useTaskMoveDialogStore.getState().started).toBeNull();
+    await user.click(screen.getByTestId("task-move-start"));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(
+      harness.taskMove.mock.calls.filter(([call]) => call.op === "start"),
+    ).toHaveLength(1);
+    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(useTaskMoveDialogStore.getState().started).toMatchObject({
+      taskId: "task-1",
+      viewerId: "user-me",
+      teamName: "Acme Platform",
+    });
+  });
+
+  it("hands off a polled start once from outside the task and keeps it hidden", async () => {
+    const user = userEvent.setup();
+    const startAnswer = Promise.withResolvers<unknown>();
+    let observedMove: TaskMove | null = null;
+    harness.pathname = "/settings";
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview")
+        return Promise.resolve({
+          kind: "preview",
+          preview: harness.inputs?.preview ?? null,
+        });
+      if (call.op === "get")
+        return Promise.resolve({
+          kind: "move",
+          move: observedMove,
+          startsAllowed: true,
+        });
+      if (call.op === "start") return startAnswer.promise;
+      return Promise.resolve({ kind: "move", move: null, startsAllowed: true });
+    });
+    mount();
+    await waitFor(() =>
+      expect(screen.getByTestId("task-move-start")).toHaveProperty(
+        "disabled",
+        false,
+      ),
+    );
+    await user.click(screen.getByTestId("task-move-start"));
+    await waitFor(() =>
+      expect(
+        harness.taskMove.mock.calls.some(([call]) => call.op === "start"),
+      ).toBe(true),
+    );
+
+    const start = harness.taskMove.mock.calls.find(
+      ([call]) => call.op === "start",
+    )?.[0];
+    if (start?.op !== "start") throw new Error("Expected a start");
+    const { moveId } = start.body;
+    observedMove = baseMove({ moveId });
+    await queryClient.refetchQueries({
+      queryKey: taskMoveQueryKeys.move("user-me", "task-1"),
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(useTaskMoveDialogStore.getState().started).toMatchObject({
+      taskId: "task-1",
+      moveId,
+      viewerId: "user-me",
+    });
+    act(() =>
+      useTaskMoveDialogStore.getState().setMoveHidden("task-1", moveId, true),
+    );
+    startAnswer.resolve({
+      kind: "move",
+      move: observedMove,
+      startsAllowed: false,
+    });
+    await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+    expect(harness.activate).toHaveBeenCalledTimes(1);
+    expect(
+      useTaskMoveDialogStore
+        .getState()
+        .hiddenMoveIds.has(taskMoveInstanceKey("task-1", moveId)),
+    ).toBe(true);
   });
 
   it("suspends in Settings and resumes on Details with refreshed reads on the same route", async () => {

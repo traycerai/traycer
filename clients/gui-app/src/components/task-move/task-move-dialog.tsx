@@ -79,6 +79,7 @@ import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { useTabsStore, type TabsStoreState } from "@/stores/tabs/store";
 import {
+  taskMoveInstanceKey,
   moveDraftKey,
   useTaskMoveDialogStore,
   type SuspendedMoveForConnectors,
@@ -279,16 +280,25 @@ function TaskMoveAcceptDialog(props: {
   const request = useAcceptedRequest(target);
   const starting = useTaskMoveStarting();
   const showStarted = useTaskMoveDialogStore((state) => state.showStarted);
+  const viewerId = useCloudChatViewerId();
   const { startedByViewer } = request;
 
   useEffect(() => {
     if (!startedByViewer || starting) return;
     showStarted({
+      viewerId,
       taskId: target.taskId,
       moveId: target.moveId,
       teamName: "Personal",
     });
-  }, [startedByViewer, starting, showStarted, target.taskId, target.moveId]);
+  }, [
+    viewerId,
+    startedByViewer,
+    starting,
+    showStarted,
+    target.taskId,
+    target.moveId,
+  ]);
 
   const endIfRequestRefused = (code: TaskMoveRefusalCode): boolean => {
     if (!endsTaskMoveRequest(code)) return false;
@@ -1007,6 +1017,29 @@ function useStartedMoveHandOff(
   const openTask = useOpenMovingTask(target.taskId, target.taskTitle);
   const queryClient = useQueryClient();
   const { taskId, teamName } = target;
+  const handOff = useCallback(() => {
+    const dialogs = useTaskMoveDialogStore.getState();
+    // Both the poll and the reply can win. Showing progress consumes
+    // this review, so a later reply cannot navigate again or replace another.
+    if (
+      dialogs.target !== target &&
+      (dialogs.acceptTarget?.taskId !== taskId ||
+        dialogs.acceptTarget.moveId !== moveId)
+    ) {
+      // Keep watching a successful start behind another task's review.
+      if (
+        (dialogs.acceptTarget || dialogs.target) &&
+        dialogs.acceptTarget?.taskId !== taskId &&
+        dialogs.target?.taskId !== taskId &&
+        dialogs.started?.moveId !== moveId
+      )
+        showStarted({ viewerId, taskId, moveId, teamName });
+      return;
+    }
+    showStarted({ viewerId, taskId, moveId, teamName });
+    if (!dialogs.hiddenMoveIds.has(taskMoveInstanceKey(taskId, moveId)))
+      openTask();
+  }, [target, viewerId, taskId, moveId, teamName, showStarted, openTask]);
   const send = useTaskMoveSendMutation((answer, call) => {
     if (call.op !== "start") return;
     if (answer.kind === "refused") {
@@ -1024,8 +1057,7 @@ function useStartedMoveHandOff(
       toast("The move didn't start. Check it, then press Move again.");
       return;
     }
-    showStarted({ taskId, moveId, teamName });
-    openTask();
+    handOff();
   });
   const ownMoveSeen =
     current?.kind === "move" &&
@@ -1033,8 +1065,8 @@ function useStartedMoveHandOff(
     current.move.state !== "requested";
   useEffect(() => {
     if (!ownMoveSeen) return;
-    showStarted({ taskId, moveId, teamName });
-  }, [ownMoveSeen, showStarted, taskId, moveId, teamName]);
+    handOff();
+  }, [ownMoveSeen, handOff]);
   return send;
 }
 
