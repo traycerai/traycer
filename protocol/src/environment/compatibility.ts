@@ -1,5 +1,6 @@
 import type { SchemaVersion } from "../framework/index";
 import { negotiatedVersionMeetsRequirement } from "../host-transport/remote/rpc-types";
+import { sameOwner } from "./directory";
 import type {
   DirectoryPage,
   EnvironmentActor,
@@ -13,7 +14,7 @@ import type {
 } from "./environment-operations";
 
 export type ScopedMethod =
-  | `scoped.directory.${"list" | "discovery" | "standing" | "history"}`
+  | `scoped.directory.${"list" | "lookup" | "discovery" | "standing" | "history"}`
   | `scoped.environment.${"create" | "rename" | "audience" | "members" | "appoint" | "request" | "invite" | "accept" | "previewDelete" | "delete"}`
   | `scoped.access.${"snapshot" | "ack"}`
   | `scoped.host.${"identity" | "directory" | "attach" | "renew" | "open" | "dial" | "resume" | "transfer" | "install" | "redeem" | "plan" | "accept" | "settle"}`
@@ -50,12 +51,6 @@ export function dispatchScoped<T>(
   return send();
 }
 
-function sameOwner(a: Owner, b: Owner): boolean {
-  return a.kind === "personal"
-    ? b.kind === "personal" && a.userId === b.userId
-    : b.kind === "team" && a.teamId === b.teamId;
-}
-
 type Entry = DirectoryPage["authorized"][number];
 // The directory supplies a fresh authorized candidate, never a remembered
 // selection. A resource can already have a non-default canonical home.
@@ -76,9 +71,16 @@ export function resolveLegacyTarget(
     binding.environmentId === entry.environmentId &&
     binding.generation === entry.generation &&
     sameOwner(entry.owner, binding.owner) &&
-    binding.movingAcceptanceId === null
+    binding.movingAcceptanceId === null &&
+    (binding.mode !== "local" || entry.isDefault)
     ? entry
     : null;
+}
+
+function ownerKey(owner: Owner): string {
+  return owner.kind === "personal"
+    ? `personal:${owner.userId}`
+    : `team:${owner.teamId}`;
 }
 
 export type DirectorySnapshot = {
@@ -94,6 +96,16 @@ export function readDirectoryPage(
   previous: DirectorySnapshot | null,
 ): DirectorySnapshot | "lookup" | "restart" {
   if (page === undefined) return "lookup";
+  const owners = new Map(page.owners.map((row) => [ownerKey(row.owner), row]));
+  if (
+    owners.size !== page.owners.length ||
+    page.authorized.some(
+      (row) =>
+        owners.get(ownerKey(row.owner))?.directoryRevision !==
+        row.directoryRevision,
+    )
+  )
+    return "restart";
   if (!previous) return { viewer, page };
   const { viewer: prior, page: seen } = previous;
   if (
@@ -103,16 +115,15 @@ export function readDirectoryPage(
     prior.personId !== viewer.personId ||
     prior.seatId !== viewer.seatId ||
     seen.owners.length !== page.owners.length ||
-    seen.owners.some(
-      (a) =>
-        !page.owners.some(
-          (b) =>
-            sameOwner(a.owner, b.owner) &&
-            a.seatId === b.seatId &&
-            a.directoryRevision === b.directoryRevision &&
-            a.total === b.total,
-        ),
-    )
+    seen.owners.some((a) => {
+      const b = owners.get(ownerKey(a.owner));
+      return (
+        !b ||
+        a.seatId !== b.seatId ||
+        a.directoryRevision !== b.directoryRevision ||
+        a.total !== b.total
+      );
+    })
   )
     return "restart";
   const authorized = [...seen.authorized, ...page.authorized];

@@ -136,3 +136,12 @@ export type EnvironmentVersion = z.infer<typeof environmentVersionSchema>;
 export type EnvironmentActor = z.infer<typeof actorSchema>;
 export type TargetedOperation = z.infer<typeof targetedOperationSchema>;
 export type DirectoryPage = z.infer<typeof directoryPageSchema>;
+
+export function sameOwner(
+  a: EnvironmentTarget["owner"],
+  b: EnvironmentTarget["owner"],
+): boolean {
+  return a.kind === "personal"
+    ? b.kind === "personal" && a.userId === b.userId
+    : b.kind === "team" && a.teamId === b.teamId;
+}

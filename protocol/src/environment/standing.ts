@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { lazySchema } from "@traycer/protocol/framework/lazy-schema";
 import {
+  sameOwner,
   actorSchema,
   capabilitiesSchema,
   counterSchema,
@@ -99,11 +100,23 @@ export const peerGrantSchema = lazySchema(() =>
       ]),
       expiresAtMs: counterSchema,
     })
-    .refine(
-      ({ principal: p }) =>
-        p.kind === "computer" ||
-        ((p.kind !== "actor" || p.subject.personId === p.actor.personId) &&
-          (p.subject.lastCut === null ||
-            BigInt(p.grantRevision) > BigInt(p.subject.lastCut))),
-    ),
+    .refine(({ origin, destination, principal }) => {
+      if (
+        !sameOwner(origin.owner, destination.owner) ||
+        origin.environmentId !== destination.environmentId ||
+        origin.generation !== destination.generation ||
+        origin.movingAcceptanceId !== null ||
+        destination.movingAcceptanceId !== null
+      )
+        return false;
+      if (principal.kind === "computer") return true;
+      const { subject, grantRevision } = principal;
+      return (
+        subject.environmentId === origin.environmentId &&
+        (principal.kind !== "actor" ||
+          subject.personId === principal.actor.personId) &&
+        (subject.lastCut === null ||
+          BigInt(grantRevision) > BigInt(subject.lastCut))
+      );
+    }),
 ) satisfies z.ZodType<PeerGrant>;

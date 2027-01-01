@@ -112,7 +112,10 @@ export const spendSummarySchema = lazySchema(() => {
 }) satisfies z.ZodType<Wire.SpendSummary>;
 export const directoryLookupSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
-    z.strictObject({ kind: z.literal("authorized"), version }),
+    z.strictObject({
+      kind: z.literal("authorized"),
+      version: directoryEntrySchema,
+    }),
     z.strictObject({ kind: z.literal("discoverable"), entry: discoverySchema }),
     z.strictObject({ kind: z.literal("billing"), entry: spendSummarySchema }),
     z.strictObject({
