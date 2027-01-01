@@ -220,6 +220,16 @@ function rebaseArrangement(
       previous.sidebarStartCollapsed,
       next.sidebarStartCollapsed,
     ),
+    showWorkers: pick(
+      entry.showWorkers,
+      previous.showWorkers,
+      next.showWorkers,
+    ),
+    botsOrdering: pick(
+      entry.botsOrdering,
+      previous.botsOrdering,
+      next.botsOrdering,
+    ),
     taskTitleActions: pick(
       entry.taskTitleActions,
       previous.taskTitleActions,
