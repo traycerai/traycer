@@ -138,6 +138,23 @@ describe("resolveLandingPlacement", () => {
     );
   });
 
+  it("still refuses the named computer and keeps the unsent message explicit on a blocked network", () => {
+    expect(
+      resolveLandingPlacement(
+        targetWith({
+          isPinned: true,
+          namedHostDead: true,
+          hostLabel: "Build Box",
+          networkBlocked: true,
+        }),
+      ),
+    ).toEqual({
+      kind: "refused",
+      message:
+        "Message not sent. Can't reach Build Box from this network. Try again when connected.",
+    });
+  });
+
   it("refuses when the resolved host has no client to send on", () => {
     const placement = resolveLandingPlacement(targetWith({ client: null }));
     expect(placement.kind).toBe("refused");

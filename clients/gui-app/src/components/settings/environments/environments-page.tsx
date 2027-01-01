@@ -211,8 +211,8 @@ function previewTrailingStateText(
 ): string | null {
   if (host.status === "unreachable") return "Can't reach";
   if (host.localLabel !== null) return host.localLabel;
-  if (host.kind === "sandbox") return host.statusLabel;
-  if (host.status === "offline") return "Offline";
+  if (host.kind === "sandbox" || host.status === "offline")
+    return host.statusLabel;
   return null;
 }
 
@@ -369,7 +369,10 @@ function useEnvironmentsFleetData(input: {
           platformLabel: row.platformLabel,
           localLabel: row.localLabel,
           status,
-          statusLabel: status.charAt(0).toUpperCase() + status.slice(1),
+          statusLabel:
+            status === "offline" && row.offlineCause === "network"
+              ? (row.statusWord ?? "Can't reach")
+              : status.charAt(0).toUpperCase() + status.slice(1),
           canUpdate: row.canUpdate,
           environmentPick,
           environmentLabel,
@@ -418,6 +421,7 @@ function useEnvironmentsFleetData(input: {
       const isOnline =
         scopeHost === undefined ? false : isScopeHostOnline(scopeHost);
       const platform = scopeHost?.platform ?? null;
+      const offlineCause = scopeHost?.health.offlineCause ?? "offline";
       const idInfo = shortIds.get(pickerRow.hostId) ?? {
         shortId: pickerRow.hostId.slice(0, 4),
         isDuplicateName: false,
@@ -434,7 +438,9 @@ function useEnvironmentsFleetData(input: {
         isOnline,
         canUpdate: scopeHost?.updateState === "available" && isOnline,
         pickerRow,
+        offlineCause,
         subtitle: formatLocalRowSubtitle({
+          offlineCause,
           platform,
           isOnline,
           pickerRow,
@@ -1371,7 +1377,9 @@ function LocalComputersListSection(props: {
     (item) => !shownIds.has(item.hostId),
   );
   const remaining = hidden.length;
-  const remainingAllOffline = hidden.every((item) => !item.isOnline);
+  const remainingAllOffline = hidden.every(
+    (item) => !item.isOnline && item.offlineCause !== "network",
+  );
   const folds =
     !props.isSearching &&
     props.matchingLocal.length > LOCAL_COLLAPSED_THRESHOLD;

@@ -102,7 +102,11 @@ export function WorktreeAgentCreateChip(props: {
   if (gate === "absent") return null;
   if (gate !== "ready") {
     return (
-      <AgentWorktreesUnavailableChip gate={gate} hostLabel={scope.hostLabel} />
+      <AgentWorktreesUnavailableChip
+        gate={gate}
+        networkBlocked={reachability.unavailability === "network"}
+        hostLabel={scope.hostLabel}
+      />
     );
   }
   if (hostId === null) return null;
@@ -124,12 +128,17 @@ export function WorktreeAgentCreateChip(props: {
  * what is wrong with the host would be unreachable.
  */
 function AgentWorktreesUnavailableChip(props: {
+  readonly networkBlocked: boolean;
   readonly gate: Exclude<AutoCleanupGate, "absent" | "ready">;
   readonly hostLabel: string;
 }): ReactNode {
   return (
     <TooltipWrapper
-      label={agentWorktreesUnavailableCopy(props.gate, props.hostLabel)}
+      label={
+        props.networkBlocked
+          ? `Can't reach ${props.hostLabel} from this network.`
+          : agentWorktreesUnavailableCopy(props.gate, props.hostLabel)
+      }
       side="bottom"
       sideOffset={undefined}
       align="start"

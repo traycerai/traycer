@@ -19,7 +19,10 @@ const testState = vi.hoisted<{ reachability: TestReachability }>(() => ({
   },
 }));
 
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
+vi.mock("@/hooks/agent/use-host-reachability", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/agent/use-host-reachability")
+  >()),
   useHostReachability: () => testState.reachability,
   resolvedHostLabel: (r: { status: string; hostLabel: string | null }) =>
     r.status === "checking" ? null : r.hostLabel,
@@ -68,6 +71,29 @@ afterEach(cleanup);
  * Assert the rendered sentence. A blank skeleton can lack a spinner too.
  */
 describe("<LandingTerminalTile /> S5 bounded pre-bootstrap wait", () => {
+  it("keeps the terminal bound while its computer cannot be reached from this network", () => {
+    testState.reachability = {
+      ...testState.reachability,
+      status: "unreachable",
+      unavailability: "network",
+    };
+    render(
+      <LandingTerminalLegacyBootstrap
+        landingPageId="landing-1"
+        tab={TAB}
+        active
+        panelOpen
+        createEnabled={false}
+        authorityEntry={null}
+        onScreen
+      />,
+    );
+    expect(
+      screen.getByText(
+        "Host A can't be reached from this network. This terminal stays bound to that host.",
+      ),
+    ).toBeTruthy();
+  });
   it.each([
     ["checking", "the host"],
     ["host-starting", "Host A"],

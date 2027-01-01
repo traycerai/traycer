@@ -1,3 +1,4 @@
+import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
 import {
   localAttachmentEligible,
   primaryHistory,
@@ -3300,6 +3301,7 @@ interface ChatDeadTileBannerContainerProps extends ChatOfferSource {
 }
 
 interface ChatDeadTileFallbackBannerProps {
+  readonly networkBlocked: boolean;
   readonly chat: ChatOfferSource;
   readonly sourceTitle: string;
   readonly hostLabel: string | null;
@@ -3336,6 +3338,7 @@ function ChatDeadTileFallbackBanner(
   return (
     <ChatDeadTileBanner
       hostLabel={props.hostLabel}
+      networkBlocked={props.networkBlocked}
       reason={gone ? "host-gone" : props.reason}
       ownedByViewer={props.ownedByViewer}
       ownerName={props.ownerName}
@@ -3365,6 +3368,7 @@ export function ChatDeadTileBannerContainer(
     chatKind,
     offer,
   } = useChatCloneOffer(props);
+  const networkBlocked = useNetworkBlocked(props.sourceHostId);
   // These reasons come from a reachable host's answer, so an awake sandbox
   // keeps the missing-history explanation and its Clone offer.
   const hostAnswered =
@@ -3415,6 +3419,7 @@ export function ChatDeadTileBannerContainer(
   }
   return (
     <ChatDeadTileFallbackBanner
+      networkBlocked={networkBlocked}
       chat={props}
       sourceTitle={sourceTitle}
       hostLabel={props.hostLabel}

@@ -41,6 +41,9 @@ describe("what a host's page says is running", () => {
       hostRunningLine(stateOf(overrides));
     expect(line({})).toBe("Nothing right now");
     expect(line({ usable: false })).toBe("Not known while offline");
+    expect(line({ usable: false, networkBlocked: true })).toBe(
+      "Unreachable from this network",
+    );
     expect(line({ statusFailed: true })).toBe("Couldn't be read");
     expect(line({ statusLive: false })).toBe("Couldn't be read");
     expect(line({ status: undefined, statusLive: false })).toBeNull();

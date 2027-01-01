@@ -1,3 +1,4 @@
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
 import {
   sandboxOperationalLine,
   sandboxRestingTitle,
@@ -15,7 +16,7 @@ export type HostRunningState =
       readonly title: string;
       readonly line: string | null;
     }
-  | { readonly kind: "offline" }
+  | { readonly kind: "offline" | "network" }
   | { readonly kind: "connecting" }
   | { readonly kind: "unreadable" }
   /** A host too old to say. */
@@ -23,6 +24,7 @@ export type HostRunningState =
 
 export function hostRunningState(input: {
   readonly usable: boolean;
+  readonly networkBlocked?: boolean;
   readonly connecting: boolean;
   readonly sandbox: HostScopeSandbox | null;
   /** The status read: `undefined` until it answers. */
@@ -44,7 +46,8 @@ export function hostRunningState(input: {
         line: sandboxOperationalLine(sandbox.state, sandbox.frozen),
       };
     }
-    return { kind: input.connecting ? "connecting" : "offline" };
+    if (input.connecting) return { kind: "connecting" };
+    return { kind: input.networkBlocked ? "network" : "offline" };
   }
   if (input.statusFailed) return { kind: "unreadable" };
   if (input.status === undefined) return { kind: "connecting" };
@@ -62,6 +65,8 @@ export function hostRunningLine(state: HostRunningState): string | null {
       return hostRunningSummary(state.sessions);
     case "resting":
       return "None";
+    case "network":
+      return OFFLINE_LABEL.network;
     case "offline":
       return "Not known while offline";
     case "unreadable":

@@ -69,6 +69,36 @@ describe("publishedChatLockReason", () => {
     expect(reason).not.toContain("from this device");
   });
 
+  it("keeps each copy's source and the pause when the owner's network path fails", () => {
+    const owner = {
+      ownerIsReachable: false,
+      ownerNetworkBlocked: true,
+      ownerRefusesStore: false,
+      ownerIsThisHost: false,
+      ownedByViewer: true,
+      ownerName: null,
+      environmentOwned: false,
+      ownerLabel: "Ada's Mac",
+      unlabelled: false,
+      ownerReportsCurrent: false,
+      unreadableCount: 0,
+      chatKind: "agent" as const,
+    };
+    expect(
+      publishedChatLockReason({
+        ...owner,
+        fidelityNotice: null,
+        publishedAt: null,
+        refresh: { kind: "idle" },
+      }),
+    ).toContain(
+      "from this network — showing the last published copy. Sending is paused.",
+    );
+    expect(replicaChatLockReason(owner)).toContain(
+      "from this network — showing this device's synced copy. Sending is paused.",
+    );
+  });
+
   it("keeps the offline sentence for an unreachable owner regardless of whose host it is", () => {
     // Nothing answered, so there is no "the host said it is not here" to
     // report - only a host to wait for. The same-host reword is a

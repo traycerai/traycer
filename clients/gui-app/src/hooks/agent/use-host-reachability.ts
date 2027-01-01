@@ -1,3 +1,4 @@
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import {
   hasReadyRemoteSession,
@@ -83,7 +84,7 @@ export interface HostReachability {
    */
   readonly hostLabel: string;
   /** Why, when `status` is `unreachable`. `null` for every other status. */
-  readonly unavailability: HostUnavailability | null;
+  readonly unavailability: HostUnavailability | "network" | null;
   /** How strong the evidence behind `status` is. See `HostReachabilityBasis`. */
   readonly basis: HostReachabilityBasis;
   /** Whose machine the bound host is. See `HostReachabilityHostKind`. */
@@ -182,8 +183,10 @@ export function useHostReachability(hostId: string): HostReachability {
   // session takes a lease out of dead, and the return watch holds one for
   // each of these the dial gate allows (`mountReturnWatch`). A ready session
   // outranks the lease here, as it outranks the directory's own `offline`.
-  const leaseOffline =
-    lease?.status === "dead" && lease.dead.reason === "offline";
+  const leaseOffline = leaseUnavailability(
+    lease?.dead,
+    directory?.find((entry) => entry.hostId === hostId),
+  );
   const listedVerdict = useMemo<HostReachability>(() => {
     if (
       !leaseOffline ||
@@ -196,7 +199,7 @@ export function useHostReachability(hostId: string): HostReachability {
     return {
       status: "unreachable",
       hostLabel: directoryVerdict.hostLabel,
-      unavailability: "offline",
+      unavailability: leaseOffline,
       basis: "directory",
       hostKind: directoryVerdict.hostKind,
     };
@@ -219,7 +222,8 @@ export function useHostReachability(hostId: string): HostReachability {
     if (
       !restartExpected ||
       listedVerdict.status !== "unreachable" ||
-      listedVerdict.unavailability !== "offline"
+      (listedVerdict.unavailability !== "offline" &&
+        listedVerdict.unavailability !== "network")
     ) {
       return listedVerdict;
     }
@@ -281,7 +285,8 @@ export function useHostReachability(hostId: string): HostReachability {
 export function isListedHostOffline(reachability: HostReachability): boolean {
   return (
     reachability.status === "unreachable" &&
-    reachability.unavailability === "offline" &&
+    (reachability.unavailability === "offline" ||
+      reachability.unavailability === "network") &&
     reachability.hostKind !== "unknown"
   );
 }

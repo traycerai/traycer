@@ -1296,6 +1296,49 @@ describe("<ChatTile />", () => {
     expect(chatDraftPlainText()).toBe("kept words");
   });
 
+  it("pauses the draft across blocked redials, keeping Connect and withholding the sandbox suggestion", async () => {
+    // This fixture normally mirrors every dead lease into the directory.
+    // Keep the independent directory listing connectable throughout.
+    const lookup = MOCK_HOST_DIRECTORY.findById;
+    const row = remoteEntry(HOST_ID, null);
+    const listed = vi
+      .spyOn(MOCK_HOST_DIRECTORY, "findById")
+      .mockImplementation((id) => (id === HOST_ID ? row : lookup(id)));
+    onTestFinished(() => listed.mockRestore());
+    directoryListTestState.entries = [row];
+    const { authority, content } = await openChatOnComputer(
+      true,
+      "remote",
+      true,
+      "owner-1",
+    );
+    act(() => {
+      chatHarness
+        .callbacks()
+        .onConnectionStatus("reconnecting", null, null, null);
+      authority.loseSession(HOST_ID);
+      authority.failUpgrade(HOST_ID);
+      authority.advance(90_000);
+    });
+    await advanceLegendListTime(15_000);
+    await content("Cloud after block", false);
+    expect(screen.getByTestId("chat-composer-offline").textContent).toContain(
+      "from this network — sending is paused",
+    );
+    expect(
+      screen.getByRole("button", { name: "Connect a computer" }),
+    ).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: "Start a sandbox" }),
+    ).toBeNull();
+    expect(chatDraftPlainText()).toBe("kept words");
+    act(() => {
+      authority.reportAbsent(HOST_ID);
+    });
+    await advanceLegendListTime(0);
+    expect(screen.getByText(/is offline — sending is paused/)).toBeTruthy();
+  });
+
   it.each(["empty", "filled"])(
     "keeps the %s editor through the computer deadline, pool snapshot and return",
     async (draft) => {

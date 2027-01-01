@@ -1,3 +1,7 @@
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
+import { AgentStopButton } from "@/components/chat/agent-stop-button";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
+import { render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -30,10 +34,20 @@ const state = vi.hoisted(
   } => ({ hasPool: true, directory: null, sessionHostIds: new Set() }),
 );
 
-// What the app can dial at this moment, which decides an open only in a build
-// with no pool.
-vi.mock("@/hooks/agent/use-host-reachability", () => ({
-  useHostReachability: () => ({ status: "unreachable", hostLabel: "Host" }),
+vi.mock("@/hooks/host/use-host-directory-reading", () => ({
+  useHostDirectoryReading: () => ({
+    entries: state.directory ? [state.directory.findById(CHAT_HOST_ID)] : [],
+    loading: false,
+  }),
+}));
+vi.mock("@/components/epic-canvas/hooks/use-tab-host-id", () => ({
+  useTabHostId: () => SESSION_HOST_ID,
+}));
+vi.mock("@/hooks/host/use-tab-host-client", () => ({
+  useTabHostClient: () => null,
+}));
+vi.mock("@/hooks/host/use-host-client-for", () => ({
+  useHostClientFor: () => ({}),
 }));
 
 vi.mock("@/lib/host", async (importOriginal) => ({
@@ -195,11 +209,51 @@ describe.each(CLICKS)("the tile $click opens", ({ useOpenRef }) => {
     expect(ref).not.toHaveProperty("ownerUserId");
   });
 
+  it("keeps the published tile and cross-host Stop disabled while naming the network", () => {
+    state.hasPool = false;
+    state.directory = directoryOf(
+      chatHostEntry("another computer", CHAT_HOST_ID, true),
+    );
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        {
+          hostId: CHAT_HOST_ID,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        },
+      ],
+      pool: "disabled",
+    });
+    for (let i = 0; i < 3; i++) authority.failUpgrade(CHAT_HOST_ID);
+    expect(clicked(useOpenRef, true)).toMatchObject({
+      type: "published-chat",
+      hostId: SESSION_HOST_ID,
+    });
+    render(
+      <AgentStopButton
+        epicId={EPIC_ID}
+        agentId={CHAT_ID}
+        hostId={CHAT_HOST_ID}
+        label="Stop"
+        iconOnly={false}
+        scope={null}
+        testId="cross-host-stop"
+      />,
+    );
+    expect(screen.getByTestId("cross-host-stop").hasAttribute("disabled")).toBe(
+      true,
+    );
+    expect(
+      renderHook(() => useHostReachability(CHAT_HOST_ID)).result.current,
+    ).toMatchObject({ status: "unreachable", unavailability: "network" });
+  });
+
   it("is the published copy, read on the task's host, in a build with no pool when the chat's host is away", () => {
     state.hasPool = false;
     const entry = chatHostEntry("another computer", CHAT_HOST_ID, false);
     state.directory = directoryOf(entry);
-
+    publishChatHostLease(entry, false);
     expect(clicked(useOpenRef, true)).toMatchObject({
       type: "published-chat",
       hostId: SESSION_HOST_ID,

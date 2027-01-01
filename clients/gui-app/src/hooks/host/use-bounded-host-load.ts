@@ -1,3 +1,5 @@
+import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
+import { tileLease } from "@/lib/host/lease-unavailability";
 import { useMemo } from "react";
 import type { HostLeaseDeadState } from "@traycer-clients/shared/host-selection/selection-authority-contract";
 import { useHostLease } from "@/hooks/host/use-host-lease";
@@ -61,6 +63,11 @@ export function useBoundedHostLoad(
 ): BoundedHostLoad {
   const { hostId, hostLabel, pending } = args;
   const lease = useHostLease(pending ? hostId : null);
+  const entry = useHostDirectoryEntry(
+    lease?.dead?.reason === "offline" && lease.dead.relayReached === false
+      ? hostId
+      : null,
+  );
   const deadlineElapsed = useLoadDeadline(
     pending ? hostId : null,
     TILE_CONTENT_BUDGET_MS,
@@ -68,9 +75,8 @@ export function useBoundedHostLoad(
 
   return useMemo<BoundedHostLoad>(() => {
     if (!pending) return READY;
-    if (lease !== null && lease.status === "dead") {
-      return { kind: "dead", dead: lease.dead, hostLabel };
-    }
+    const dead = tileLease(lease, entry)?.dead;
+    if (dead) return { kind: "dead", dead, hostLabel };
     if (deadlineElapsed) return { kind: "timed-out", hostLabel };
     // `ready`/`degraded` mean the host itself is up, so "connecting to X"
     // would be false about the machine and would send the reader looking at
@@ -83,5 +89,5 @@ export function useBoundedHostLoad(
       return { kind: "loading", hostLabel };
     }
     return { kind: "connecting", hostLabel };
-  }, [deadlineElapsed, hostLabel, lease, pending]);
+  }, [deadlineElapsed, hostLabel, lease, pending, entry]);
 }

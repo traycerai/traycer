@@ -2179,6 +2179,7 @@ export function HostOverviewPanel(props: {
   const connecting =
     scope.status === "connecting" || host.health.state === "restarting";
   const running = hostRunningState({
+    networkBlocked: host.health.offlineCause === "network",
     usable,
     connecting,
     sandbox: host.sandbox,

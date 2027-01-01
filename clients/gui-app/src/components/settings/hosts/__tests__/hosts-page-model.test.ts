@@ -64,7 +64,7 @@ it("keeps the local 1.x host setting up on the Hosts list", () => {
   expect(envHosts[0]?.statusWord).toBe("Setting up");
 });
 
-it.each(["unknown", "connectable"] as const)(
+it.each(["unknown", "connectable", "blocked"] as const)(
   "requires positive liveness for batch updates when a 1.x computer reports %s",
   (connectivity) => {
     const item: HostListItem = {
@@ -76,7 +76,7 @@ it.each(["unknown", "connectable"] as const)(
       createdAt: "2026-01-01T00:00:00Z",
       updatePolicy: "manual",
       status: {
-        connectivity,
+        connectivity: connectivity === "blocked" ? "connectable" : connectivity,
         clientCloud: "ok",
         viewerReachability: "unknown",
         appVersion: "1.5.4",
@@ -89,7 +89,16 @@ it.each(["unknown", "connectable"] as const)(
       directory: [
         hostListItemToDirectoryEntry(item, "wss://relay.example.test/attach"),
       ],
-      leases: [],
+      leases:
+        connectivity === "blocked"
+          ? [
+              {
+                hostId: item.hostId,
+                status: "dead",
+                dead: { reason: "offline", relayReached: false },
+              },
+            ]
+          : [],
       authorityAttached: true,
       localHostId: null,
       activeHostId: null,
@@ -121,7 +130,10 @@ it.each(["unknown", "connectable"] as const)(
     });
     const listedOnline = connectivity === "connectable";
     expect(envHosts[0]).toMatchObject({
-      statusWord: "Update required",
+      statusWord:
+        connectivity === "blocked"
+          ? "Unreachable from this network"
+          : "Update required",
       isOnline: listedOnline,
       canUpdate: listedOnline,
       isQueuedForUpdate: false,

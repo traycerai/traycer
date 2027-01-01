@@ -191,6 +191,7 @@ describe("HostRuntimeProvider startup (real messenger path)", () => {
         attemptId,
         "remote-relay",
         false,
+        null,
       );
       const report = reportEvidence.mock.lastCall?.[0];
       return report?.kind === "dial" && report.attemptId === attemptId

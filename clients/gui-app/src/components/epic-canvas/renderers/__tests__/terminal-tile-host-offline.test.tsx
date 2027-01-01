@@ -463,6 +463,44 @@ describe("<TerminalTile /> bound to a computer the account lists offline", () =>
       });
     }
 
+    it("preserves a stopped computer while a second is blocked and recovers without a false close", () => {
+      const authority = mountTestSelectionAuthority({
+        hosts: [HOST_ID, "B"].map((hostId) => ({
+          hostId,
+          kind: "remote",
+          teamOwned: false,
+          route: "relay",
+        })),
+        readyComputers: [HOST_ID],
+        authenticatedSessions: true,
+      });
+      authority.loseSession(HOST_ID);
+      authority.stopComputer(HOST_ID, "snapshot");
+      const { update } = renderTile([ONLINE_ROW]);
+      act(() => {
+        for (let i = 0; i < 3; i++) authority.failUpgrade("B");
+      });
+      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
+      act(() => {
+        authority.connectComputer(HOST_ID);
+        authority.loseSession(HOST_ID);
+        authority.failUpgrade(HOST_ID);
+        authority.advance(90_000);
+      });
+      expect(screen.getByText(/from this network/)).toBeTruthy();
+      expect(testState.handleArgs).toHaveLength(0);
+      update([listedComputerEntry(HOST_ID, "Work Mac", "offline")]);
+      expect(screen.getByText(OFFLINE_LINE)).toBeTruthy();
+      update([ONLINE_ROW]);
+      expect(screen.getByText(/from this network/)).toBeTruthy();
+      act(() => {
+        authority.connectComputer(HOST_ID);
+      });
+      expect(screen.queryByText(/from this network/)).toBeNull();
+      expect(testState.handleArgs.length).toBeGreaterThan(0);
+      expect(testState.closedNotification).not.toHaveBeenCalled();
+    });
+
     it("says the computer is unreachable, shows no live terminal, and files no notification", () => {
       const authority = mountLeaseOnHost();
       act(() => {

@@ -235,6 +235,8 @@ export type SelectionDialEvidence = {
   hostInstanceId?: string;
   /** A relay upgrade failed before open. Counts only on first contact. */
   beforeRelayOpen?: true;
+  /** The connection that had already established a session was lost. */
+  admittedLoss?: true;
   /**
    * Set only on a `confirmed-refusal` the relay gave by saying it holds no
    * leg for the host at all (`host_detached` before the session was ready):
@@ -506,6 +508,13 @@ export function parseSelectionEvidenceReport(
         parseAbsentParkId(record["absentParkId"]) === null
           ? { beforeRelayOpen: true as const }
           : {}),
+        ...(inertOutcome === "confirmed-refusal" &&
+        transportKind === "remote-relay" &&
+        record["admittedLoss"] === true &&
+        record["beforeRelayOpen"] !== true &&
+        record["absentParkId"] === null
+          ? { admittedLoss: true as const }
+          : {}),
         ...(inertOutcome === "success" && isHostInstanceId(hostInstanceId)
           ? { hostInstanceId }
           : {}),
@@ -658,7 +667,8 @@ export type HostLeaseStatus =
  * verdict travels. `removed` means deregistered from the account.
  */
 export type HostLeaseDeadState =
-  | { reason: "offline" }
+  /** Display only. No new dial reached the relay since the last session. */
+  | { reason: "offline"; relayReached?: false }
   | { reason: "removed" }
   | { reason: "incompatible"; detail: SelectionIncompatibility };
 
@@ -704,6 +714,9 @@ export function leaseEquals(
   if (a.hostId !== b.hostId || a.status !== b.status) return false;
   if (a.dead === null || b.dead === null) return a.dead === b.dead;
   if (a.dead.reason !== b.dead.reason) return false;
+  if (a.dead.reason === "offline" && b.dead.reason === "offline") {
+    return a.dead.relayReached === b.dead.relayReached;
+  }
   if (a.dead.reason !== "incompatible" || b.dead.reason !== "incompatible") {
     return true;
   }
@@ -804,6 +817,9 @@ export function parseLeaseSnapshot(raw: unknown): HostLeaseSnapshot | null {
           },
         },
       };
+    }
+    if (reason === "offline" && deadRecord["relayReached"] === false) {
+      return { hostId, status: "dead", dead: { reason, relayReached: false } };
     }
     const safeReason = reason === "removed" ? reason : "offline";
     return { hostId, status: "dead", dead: { reason: safeReason } };

@@ -227,6 +227,7 @@ export function buildHostScopeOptions(
       version: item?.status.appVersion ?? entry?.version ?? null,
       health: deriveHostHealth({
         item,
+        entry,
         isLocalMachine,
         hasLiveSession: input.hasLiveSession(hostId),
         service: isLocalMachine ? input.localService : undefined,

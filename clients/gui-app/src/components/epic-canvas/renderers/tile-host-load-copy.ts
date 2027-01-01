@@ -74,6 +74,8 @@ export function tileDeadMessage(
 ): string {
   const named =
     hostLabel === null ? "The host" : `Host ${tileHostName(hostLabel)}`;
+  if (dead.reason === "offline" && dead.relayReached === false)
+    return `${named} can't be reached from this network, so this ${noun} can't be loaded.`;
   return DEAD_MESSAGE[dead.reason](noun, named);
 }
 

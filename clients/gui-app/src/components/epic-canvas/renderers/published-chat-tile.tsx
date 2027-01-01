@@ -284,7 +284,8 @@ function useOfflineOwnerRecoveryRead(
     recoveryAllowed &&
     bodyVisible &&
     ownerReachability.status === "unreachable" &&
-    ownerReachability.unavailability === "offline" &&
+    (ownerReachability.unavailability === "offline" ||
+      ownerReachability.unavailability === "network") &&
     ownerReachability.hostKind === "remote";
   return useHostQuery({
     cacheKeyIdentity: ["offline-owner-recovery"],
@@ -299,6 +300,7 @@ function useOfflineOwnerRecoveryRead(
 
 interface PublishedCopyOwnerFacts {
   readonly ownerIsReachable: boolean;
+  readonly ownerNetworkBlocked: boolean;
   readonly ownerRefusesStore: boolean;
   readonly ownerIsThisHost: boolean;
   readonly ownerRead: CopyOwnerRead;
@@ -402,6 +404,7 @@ function usePublishedChatOwner(
     lockFacts: {
       ...ownership,
       ownerName,
+      ownerNetworkBlocked: reachability.unavailability === "network",
       ownerIsReachable: reachability.status === "reachable",
       ownerRefusesStore,
       ownerIsThisHost: ownerHostIsServingHost(node.ownerHostId, node.hostId),

@@ -1221,6 +1221,7 @@ export function LandingComposer(props: LandingComposerProps) {
     const { draftId } = props;
     return (
       <PoolComposerActions
+        unavailableHostId={namedHostId}
         epicId={null}
         surfaceKey={composerSurfaceKey}
         chatAccount={namedTraycerAccount(props.initialSettings)}

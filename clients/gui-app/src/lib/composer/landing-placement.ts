@@ -59,6 +59,7 @@ export interface LandingPlacementTarget {
    * During discovery a missing lease gives no verdict (null).
    */
   readonly namedHostDead: boolean | null;
+  readonly networkBlocked?: boolean;
 }
 
 /** The local lease can arrive before the account list. A named requester
@@ -163,7 +164,9 @@ export function resolveLandingPlacement(
       kind: "refused",
       // Not "pick another device": the row-scoped modal's picker is inert, so
       // that would point at a control its reader cannot use.
-      message: `${target.hostLabel} is offline. Start this from another device, or try again once it's back.`,
+      message: target.networkBlocked
+        ? `Message not sent. Can't reach ${target.hostLabel} from this network. Try again when connected.`
+        : `${target.hostLabel} is offline. Start this from another device, or try again once it's back.`,
     };
   }
   if (

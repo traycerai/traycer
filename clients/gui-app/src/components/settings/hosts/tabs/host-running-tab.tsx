@@ -58,6 +58,8 @@ function nothingShownWords(
   switch (state.kind) {
     case "resting":
       return state;
+    case "network":
+      return { title: `Can't reach ${hostName} from this network`, line: null };
     case "offline":
       return {
         title: `Nothing shows while ${hostName} is offline`,

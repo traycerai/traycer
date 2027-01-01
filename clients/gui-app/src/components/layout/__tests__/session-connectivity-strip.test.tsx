@@ -1,3 +1,4 @@
+import { mountTestSelectionAuthority } from "@/lib/host/test-support/selection-authority-fixture";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -58,6 +59,45 @@ describe("<SessionConnectivityStrip />", () => {
     cleanup();
     mocks.wake.mockReset();
     useSurfaceSyncStore.setState({ entries: {} });
+  });
+
+  it("names only dead blocked leases, preserving the chat wake through the first relay answer", () => {
+    const authority = mountTestSelectionAuthority({
+      hosts: [
+        { hostId: "H", kind: "remote", teamOwned: false, route: "relay" },
+      ],
+      readyComputers: [],
+    });
+    const wake = vi.fn();
+    publishSurface({
+      key: "chat:c",
+      rank: SURFACE_SYNC_RANK.chat,
+      label: "Chat",
+      syncing: true,
+      escalated: true,
+      wake,
+    });
+    renderStrip("ready");
+    act(() => {
+      authority.failUpgrade("H");
+      authority.failUpgrade("H");
+    });
+    expect(strip().textContent).toContain("Still syncing");
+    act(() => {
+      authority.failUpgrade("H");
+    });
+    const words =
+      "Can't connect to your computers from this network. Still trying.";
+    expect(strip().getAttribute("aria-label")).toBe(words);
+    expect(
+      screen.getByTestId("session-connectivity-strip-text").textContent,
+    ).toBe(words);
+    screen.getByTestId("session-connectivity-strip-retry").click();
+    expect(wake).toHaveBeenCalledTimes(1);
+    act(() => {
+      authority.reportAbsent("H");
+    });
+    expect(strip().textContent).toContain("Still syncing");
   });
 
   function publishSurface(input: {

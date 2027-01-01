@@ -1,3 +1,4 @@
+import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import { isAllOs } from "@traycer-clients/shared/environment/configuration-item-os";
 import { subscribeAnyHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
@@ -71,6 +72,9 @@ export function useHostLiveReadiness(args: {
 }): HostLiveReadiness {
   const binding = useHostBinding();
   const hostClient = binding?.hostClient ?? null;
+  const computerNote = useNetworkBlocked(args.hostId)
+    ? "Can't reach this host from this network. Live settings need a connection."
+    : "Host is offline. Live host settings load when online.";
   const hostList = useConfigurationHostListQuery({
     environmentId: args.environmentId ?? "",
     enabled: args.environmentId !== null,
@@ -131,7 +135,7 @@ export function useHostLiveReadiness(args: {
       client: null,
       isSandbox,
       sandboxState,
-      offlineNote: "Host is offline. Live host settings load when online.",
+      offlineNote: computerNote,
     };
   }
 
@@ -143,7 +147,7 @@ export function useHostLiveReadiness(args: {
       client: null,
       isSandbox,
       sandboxState,
-      offlineNote: "Host is offline. Live host settings load when online.",
+      offlineNote: computerNote,
     };
   }
 

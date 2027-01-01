@@ -1983,6 +1983,19 @@ describe("PublishedChatTile - offline owner recovery", () => {
     mockUseHostReachability.mockReturnValue(OFFLINE_REMOTE_OWNER);
   });
 
+  it("keeps the recovery read when the saved copy names the network", async () => {
+    mockUseHostReachability.mockReturnValue({
+      ...OFFLINE_REMOTE_OWNER,
+      unavailability: "network",
+    });
+    render(tile(true, true));
+    await settled();
+    expect(statusCalls()).toEqual([{ hostId: "owner-host-1" }]);
+    expect(screen.getByTestId("chat-tile-session-view").textContent).toContain(
+      "from this network",
+    );
+  });
+
   it("asks the owner host for its status while the copy stays on the serving host", async () => {
     render(tile(true, true));
 

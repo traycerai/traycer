@@ -265,6 +265,7 @@ export function TerminalTile(props: TerminalTileProps) {
         destroyedLine={
           sandboxEnd?.kind === "destroyed" ? sandboxEnd.line : null
         }
+        networkBlocked={reachability.unavailability === "network"}
         hostLabel={reachability.hostLabel}
         ownerKind="terminal"
         onClose={() => closeCanvasTile("user")}

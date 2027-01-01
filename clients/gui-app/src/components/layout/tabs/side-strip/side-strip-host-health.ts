@@ -1,3 +1,5 @@
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
+import { OFFLINE_LABEL } from "@/lib/host/lease-unavailability";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 import {
   hostDirectoryEntryNeedsUpdate,
@@ -16,6 +18,7 @@ export type HostHealth =
   | "down"
   | "unknown"
   | "update-required"
+  | "network"
   | "offline";
 
 /** The word the side strip says a host's connection in. */
@@ -26,6 +29,7 @@ export const HOST_HEALTH_WORD: Readonly<Record<HostHealth, string>> = {
   down: "Unavailable",
   "update-required": "Update required",
   offline: "Offline",
+  network: OFFLINE_LABEL.network,
   unknown: "No host",
 };
 
@@ -75,12 +79,15 @@ export function hostHealthOf(
   entry: HostDirectoryEntry | null,
   messagesPausedForLong: boolean,
 ): HostHealth {
-  const reason = lease?.dead?.reason;
+  const dead = lease?.dead;
+  if (leaseUnavailability(dead, entry) === "network") return "network";
+  const reason = dead?.reason;
   if (reason === "removed") return "down";
   const older = olderComputerHealth(entry, lease);
   if (older !== null) return older;
   if (reason === "incompatible") return "update-required";
-  switch (lease?.status ?? null) {
+  if (lease === null) return "unknown";
+  switch (lease.status) {
     case "ready":
       return messagesPausedForLong ? "degraded" : "ready";
     case "connecting":
@@ -89,7 +96,5 @@ export function hostHealthOf(
       return "pending";
     case "dead":
       return "down";
-    case null:
-      return "unknown";
   }
 }

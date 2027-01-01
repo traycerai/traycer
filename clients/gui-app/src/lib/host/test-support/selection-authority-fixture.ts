@@ -63,6 +63,7 @@ export interface SelectionAuthorityFixture {
   readonly loseSession: (hostId: string) => SelectionAuthoritySnapshot;
   readonly succeedDial: (hostId: string) => SelectionAuthoritySnapshot;
   readonly reportAbsent: (hostId: string) => SelectionAuthoritySnapshot;
+  readonly failUpgrade: (hostId: string) => SelectionAuthoritySnapshot;
   readonly refuseDial: (hostId: string) => SelectionAuthoritySnapshot;
   readonly reportIncompatible: (
     hostId: string,
@@ -252,7 +253,7 @@ export function mountTestSelectionAuthority(
 
   function reportDial(
     hostId: string,
-    outcome: "success" | "confirmed-refusal",
+    outcome: "success" | "confirmed-refusal" | "blocked",
   ): void {
     const entry = fleet.snapshot().hosts.find((host) => host.hostId === hostId);
     if (entry === undefined)
@@ -261,7 +262,8 @@ export function mountTestSelectionAuthority(
       kind: "dial",
       hostId,
       attemptId: `selection-dial-${++sequence}`,
-      outcome,
+      outcome: outcome === "blocked" ? "confirmed-refusal" : outcome,
+      ...(outcome === "blocked" ? { beforeRelayOpen: true as const } : {}),
       absentParkId: null,
       transportKind: entry.kind === "local" ? "local-ws" : "remote-relay",
       at: clock.now(),
@@ -354,6 +356,10 @@ export function mountTestSelectionAuthority(
         transportKind: "remote-relay",
         at: clock.now(),
       });
+      return publish();
+    },
+    failUpgrade: (hostId) => {
+      reportDial(hostId, "blocked");
       return publish();
     },
     refuseDial: (hostId) => {

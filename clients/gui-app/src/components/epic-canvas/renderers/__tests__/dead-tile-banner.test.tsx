@@ -175,36 +175,42 @@ describe("<TerminalDeadTileBanner />", () => {
 });
 
 describe("<ChatDeadTileBanner />", () => {
-  it("offers to move the chat and names the offline host (host-offline)", () => {
-    render(
-      <ChatDeadTileBanner
-        chatKind="agent"
-        hostLabel="mac-mini"
-        reason="host-offline"
-        ownedByViewer
-        ownerName={null}
-        cloneTargetLabel={null}
-        environmentOwned={false}
-        showsPublishedCopy={false}
-        actionPending={false}
-        onAction={() => undefined}
-        testId="chat-dead"
-        className={undefined}
-      />,
-    );
+  it.each([false, true])(
+    "offers to move the chat and names the cause (network %s)",
+    (networkBlocked) => {
+      render(
+        <ChatDeadTileBanner
+          networkBlocked={networkBlocked}
+          chatKind="agent"
+          hostLabel="mac-mini"
+          reason="host-offline"
+          ownedByViewer
+          ownerName={null}
+          cloneTargetLabel={null}
+          environmentOwned={false}
+          showsPublishedCopy={false}
+          actionPending={false}
+          onAction={() => undefined}
+          testId="chat-dead"
+          className={undefined}
+        />,
+      );
 
-    expect(screen.getByTestId("chat-dead").textContent).toContain(
-      'Continue this worker on another computer while "mac-mini" is offline.',
-    );
-    expect(screen.getByTestId("chat-dead").textContent).not.toContain(
-      "on this device",
-    );
-    expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
-    // "thread" is outside the approved vocabulary.
-    expect(screen.getByTestId("chat-dead").textContent).not.toContain(
-      "Continue this thread",
-    );
-  });
+      expect(screen.getByTestId("chat-dead").textContent).toContain(
+        networkBlocked
+          ? `"mac-mini" can't be reached from this network. You can continue this worker on another computer.`
+          : 'Continue this worker on another computer while "mac-mini" is offline.',
+      );
+      expect(screen.getByTestId("chat-dead").textContent).not.toContain(
+        "on this device",
+      );
+      expect(screen.getByRole("button", { name: "Change host" })).toBeTruthy();
+      // "thread" is outside the approved vocabulary.
+      expect(screen.getByTestId("chat-dead").textContent).not.toContain(
+        "Continue this thread",
+      );
+    },
+  );
 
   it("says the host unquoted when no label has resolved, never a raw id (host-offline)", () => {
     render(

@@ -97,7 +97,11 @@ export function WorktreeAutoCleanupChip(props: {
   if (gate === "absent") return null;
   if (gate !== "ready") {
     return (
-      <AutoCleanupUnavailableChip gate={gate} hostLabel={scope.hostLabel} />
+      <AutoCleanupUnavailableChip
+        gate={gate}
+        networkBlocked={reachability.unavailability === "network"}
+        hostLabel={scope.hostLabel}
+      />
     );
   }
   // Unreachable: `resolveAutoCleanupGate` answers "absent" without a host, so
@@ -163,12 +167,17 @@ function AutoCleanupChipFace(props: {
  * handler and no popover, so nothing happens when it is pressed.
  */
 function AutoCleanupUnavailableChip(props: {
+  readonly networkBlocked: boolean;
   readonly gate: Exclude<AutoCleanupGate, "absent" | "ready">;
   readonly hostLabel: string;
 }): ReactNode {
   return (
     <TooltipWrapper
-      label={autoCleanupUnavailableCopy(props.gate, props.hostLabel)}
+      label={
+        props.networkBlocked
+          ? `Can't reach ${props.hostLabel} from this network.`
+          : autoCleanupUnavailableCopy(props.gate, props.hostLabel)
+      }
       side="bottom"
       sideOffset={undefined}
       align="start"

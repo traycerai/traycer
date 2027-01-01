@@ -529,6 +529,8 @@ interface CompatRecord {
 /** Per-host aggregated evidence. Pruned when the host leaves the fleet. */
 interface HostEvidence {
   refusalStreak: number;
+  /** Display evidence since the last session. Null until a new dial reports. */
+  relayReached: boolean | null;
   compat: CompatRecord | null;
   /** Authority-local deadline of the current tombstone episode, if any. */
   restartEpisodeEndsAt: number | null;
@@ -578,6 +580,7 @@ interface HostEvidence {
 function emptyHostEvidence(): HostEvidence {
   return {
     refusalStreak: 0,
+    relayReached: null,
     compat: null,
     restartEpisodeEndsAt: null,
     finalStop: false,
@@ -1662,6 +1665,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       evidence.awaitingAuthenticatedSession = false;
       evidence.finalStopEnsureHoldUntil = null;
     }
+    evidence.relayReached = sessionEstablished ? null : true;
     // The latch, set at the one funnel every proof kind already passes
     // through, so no producer has to remember it separately.
     evidence.provedAliveAtLeastOnce = true;
@@ -1756,6 +1760,20 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // streak resumes only once the session set for this host empties.
       this.recordDialDisposition(report, "suppressed-live-session");
       return;
+    }
+    // Losing the admitted connection is still a refusal, but says nothing
+    // about the path back. A fresh relay answer rules out the network copy
+    // for this entire outage, even if subsequent upgrades fail.
+    if (report.admittedLoss !== true) {
+      if (
+        report.beforeRelayOpen &&
+        parkId === null &&
+        report.transportKind === "remote-relay"
+      ) {
+        evidence.relayReached ??= false;
+      } else {
+        evidence.relayReached = true;
+      }
     }
     // A failed upgrade may be our own network. Once any window lost the
     // last session, let its deadline decide. On first contact there is no
@@ -1980,6 +1998,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
     // The order in which earlier dials and tear-down reports arrived is inert.
     if (!this.hasMatchingLiveSession(hostId, true)) {
       evidence.finalStop = true;
+      evidence.relayReached = true;
       evidence.awaitingAuthenticatedSession = true;
       // The stop invalidates all remaining sockets now. A successful local
       // launch alone cannot keep this computer connecting indefinitely.
@@ -3508,6 +3527,14 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
         dead: { reason: "incompatible", detail: compat.incompatibility },
       };
     }
+    const offline = (): HostLeaseSnapshot => ({
+      hostId,
+      status: "dead",
+      dead:
+        !isLocal && evidence?.relayReached === false && !evidence.finalStop
+          ? { reason: "offline", relayReached: false }
+          : { reason: "offline" },
+    });
     // An announced restart or an in-flight local launch can outlast the
     // connection. Neither keeps an already disconnected computer usable.
     if (
@@ -3515,7 +3542,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       evidence.sessionDeadline !== null &&
       now >= evidence.sessionDeadline
     ) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
+      return offline();
     }
     if (
       isLocal &&
@@ -3553,7 +3580,7 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       return { hostId, status: "ready", dead: null };
     }
     if (evidence?.finalStop === true) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
+      return offline();
     }
     if (isLocal && this.localEnsureFailedAt(now)) {
       // "The ensure path is unavailable or has failed" (registry §5), as lease
@@ -3577,13 +3604,13 @@ export class SelectionAuthorityEngineImpl implements SelectionAuthorityEngine {
       // the never-dialed conjunct), and the masking lapses the moment the
       // session drops, resurfacing a cooldown whose premise the host has since
       // refuted. Hence the clear, rather than a rule about which arm wins.
-      return { hostId, status: "dead", dead: { reason: "offline" } };
+      return offline();
     }
     if (
       evidence !== null &&
       evidence.refusalStreak >= CONFIRMED_DEATH_REFUSAL_STREAK
     ) {
-      return { hostId, status: "dead", dead: { reason: "offline" } };
+      return offline();
     }
     return { hostId, status: "connecting", dead: null };
   }

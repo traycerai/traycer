@@ -257,7 +257,7 @@ const queryMock = vi.hoisted(() => ({
         | "unreachable"
         | "host-starting";
       readonly hostLabel: string;
-      readonly unavailability: "offline" | null;
+      readonly unavailability: "offline" | "network" | null;
     }
   >(),
   concreteDefaultHostId: null as string | null,
@@ -2361,27 +2361,34 @@ describe("<HarnessModelPicker />", () => {
     expect(queryMock.calls.refresh).not.toContain("booting-host");
   });
 
-  it("surfaces a confirmed remote outage before a provider-catalog error", async () => {
-    queryMock.harnesses = [];
-    queryMock.catalogHarnesses = [];
-    queryMock.selectedModelsByHarness = new Map();
-    queryMock.reachabilityByHost.set("remote-offline", {
-      status: "unreachable",
-      hostLabel: "Remote Mac",
-      unavailability: "offline",
-    });
-    renderPicker({ createProfileHostId: "remote-offline" });
+  it.each(["network", "offline"] as const)(
+    "surfaces a confirmed remote outage before a provider-catalog error (%s)",
+    async (unavailability) => {
+      queryMock.harnesses = [];
+      queryMock.catalogHarnesses = [];
+      queryMock.selectedModelsByHarness = new Map();
+      queryMock.reachabilityByHost.set("remote-offline", {
+        status: "unreachable",
+        hostLabel: "Remote Mac",
+        unavailability,
+      });
+      renderPicker({ createProfileHostId: "remote-offline" });
 
-    await openPickerByTriggerName(/^Select model/);
-    screen.getByRole("option", { name: "Remote Mac is offline" });
-    const refreshButton = screen.getByRole("button", {
-      name: "Refresh providers & models — Remote Mac is offline",
-    });
-    expect(refreshButton.hasAttribute("disabled")).toBe(true);
-    expect(
-      screen.queryByRole("option", { name: "Couldn't load providers" }),
-    ).toBeNull();
-  });
+      await openPickerByTriggerName(/^Select model/);
+      const name =
+        unavailability === "network"
+          ? "Remote Mac can't be reached from this network"
+          : "Remote Mac is offline";
+      screen.getByRole("option", { name });
+      const refreshButton = screen.getByRole("button", {
+        name: `Refresh providers & models — ${name}`,
+      });
+      expect(refreshButton.hasAttribute("disabled")).toBe(true);
+      expect(
+        screen.queryByRole("option", { name: "Couldn't load providers" }),
+      ).toBeNull();
+    },
+  );
 
   it("hides unavailable providers that are not recoverable from the rail", async () => {
     renderPicker(undefined);

@@ -1,3 +1,4 @@
+import { hostUnavailableText } from "@/lib/host/lease-unavailability";
 import { showHostUpdateNeededForGesture } from "@/lib/host-error-toast";
 import {
   Suspense,
@@ -32,7 +33,6 @@ import type { PlainTerminalProjection } from "@traycer/protocol/host/terminal/pl
 import { Button } from "@/components/ui/button";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import {
-  hostLabelAtSentenceStart,
   useHostReachability,
   resolvedHostLabel,
   type HostReachability,
@@ -196,7 +196,7 @@ export function LandingTerminalLegacyBootstrap(
   }, [bootstrap.createError?.code, props.tab.instanceId, rekeyTab]);
 
   if (reachability.status === "unreachable") {
-    return <TerminalDeadState hostLabel={reachability.hostLabel} />;
+    return <TerminalDeadState reachability={reachability} />;
   }
   if (hostLoad.kind !== "ready") {
     // An unsettled or empty directory and an expected restart can all
@@ -409,7 +409,7 @@ function LandingTerminalDurableState(props: {
   readonly authoritativeTerminal: PlainTerminalViewModel | null;
 }): ReactNode {
   if (props.reachability.status === "unreachable") {
-    return <TerminalDeadState hostLabel={props.reachability.hostLabel} />;
+    return <TerminalDeadState reachability={props.reachability} />;
   }
   if (
     props.reachability.status === "checking" ||
@@ -665,11 +665,11 @@ function LandingTerminalWaiting(): ReactNode {
  * own evidence.
  */
 export function TerminalDeadState(props: {
-  readonly hostLabel: string;
+  readonly reachability: HostReachability;
 }): ReactNode {
   return (
     <div className="flex h-full min-h-0 w-full items-center justify-center bg-canvas p-4 text-center text-ui-sm text-muted-foreground">
-      {`${hostLabelAtSentenceStart(props.hostLabel)} is offline. This terminal stays bound to that host.`}
+      {`${hostUnavailableText(props.reachability.hostLabel, props.reachability.unavailability === "network")}. This terminal stays bound to that host.`}
     </div>
   );
 }

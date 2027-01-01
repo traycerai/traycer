@@ -1,3 +1,15 @@
+import {
+  createTestAuthority,
+  createFakeAuthorityClock,
+  fleetHost,
+} from "../../../host-selection/__tests__/selection-authority-harness";
+import {
+  EFFECTIVE_HOST_POST_SESSION_CEILING_MS,
+  silentAuthorityLog,
+} from "../../../host-selection/selection-authority-engine";
+import { createInProcessSelectionAuthorityClient } from "../../../host-selection/in-process-selection-authority";
+import { SelectionEvidenceKernel } from "../../../host-selection/selection-evidence-kernel";
+import { TransportEvidenceRelay } from "../../../host-selection/transport-evidence";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createResponderHandshake,
@@ -229,6 +241,7 @@ class FakeRelay {
    * test, "fail" errors and closes it without ever opening, as a refused
    * upgrade does.
    */
+  offerResume = true;
   autoOpen: OpenBehavior | "hold" | "fail" = "ack";
   /** The `exp` of each grant, in whole seconds, as the issuer stamps it. */
   private readonly expiries = new Map<string, number>();
@@ -380,7 +393,7 @@ class FakeRelay {
         type: "attach_ack",
         role: "client",
         sid: session.sid,
-        resumeKey: session.key,
+        resumeKey: this.offerResume ? session.key : null,
       }),
     });
   }
@@ -751,6 +764,14 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
     grantLatencyMs: number,
   ): RelayFixture {
     const evidence = new RecordingEvidence<"remote-relay">();
+    return { ...buildSession(hostId, grantLatencyMs, evidence), evidence };
+  }
+
+  function buildSession(
+    hostId: string,
+    grantLatencyMs: number,
+    evidence: RemoteSessionEvidence<"remote-relay">,
+  ) {
     const grants = countingGrants(relay, grantLatencyMs);
     let nextRequestId = 0;
     const session: Session = new RemoteSession({
@@ -774,7 +795,7 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
       livenessProbe: null,
     });
     opened.push(session);
-    return { session, evidence, grants: grants.calls };
+    return { session, grants: grants.calls };
   }
 
   /**
@@ -1025,6 +1046,68 @@ describe("RemoteSession attach-ack budget and the dial gate", () => {
 
     expect(refusalOffsets(evidence, queuedAt, 0)).toEqual([]);
     expect(relay.legs).toHaveLength(1);
+  });
+
+  it("distinguishes blocked redials after session loss from an answering relay with a silent computer", async () => {
+    const clock = createFakeAuthorityClock(0);
+    const authority = createTestAuthority({
+      initialFleet: {
+        identityGeneration: 0,
+        localHostId: null,
+        hosts: [fleetHost("H", "remote")],
+      },
+      initialIdentityKey: "acct",
+      clock,
+    });
+    const client = createInProcessSelectionAuthorityClient(
+      authority.engine,
+      silentAuthorityLog,
+    );
+    const kernel = new SelectionEvidenceKernel({
+      client,
+      now: () => clock.now(),
+      log: silentAuthorityLog,
+    });
+    const evidence = new TransportEvidenceRelay();
+    const release = evidence.bind(kernel);
+    try {
+      await kernel.start();
+      const lease = () => authority.engine.snapshot().leases[0];
+      const { session } = buildSession("H", 0, evidence);
+      relay.offerResume = false;
+      session.start();
+      await advanceUntil(() => lease()?.status === "ready", 5000);
+      relay.autoOpen = "fail";
+      relay.dropLeg(1006, "network");
+      await advanceUntil(() => relay.legs.length >= 4, 30000);
+      clock.advance(EFFECTIVE_HOST_POST_SESSION_CEILING_MS - 1);
+      expect(lease()?.status).toBe("connecting");
+      clock.advance(1);
+      const blocked = { reason: "offline", relayReached: false };
+      expect(lease()?.dead).toEqual(blocked);
+      relay.autoOpen = "plain";
+      const attempts = relay.legs.length;
+      await advanceUntil(() => relay.legs.length > attempts, 30000);
+      expect(lease()?.dead).toEqual(blocked);
+      await step(ATTACH_ACK_TIMEOUT_MS);
+      expect(lease()?.dead).toEqual({ reason: "offline" });
+
+      // With working upgrades, the loss plus two refusals still kill the lease early.
+      relay.autoOpen = "ack";
+      await advanceUntil(() => lease()?.status === "ready", 60000);
+      relay.autoOpen = "plain";
+      const before = relay.legs.length;
+      relay.dropLeg(1006, "computer off");
+      await advanceUntil(() => relay.legs.length === before + 2, 60000);
+      expect(lease()?.status).toBe("connecting");
+      await step(ATTACH_ACK_TIMEOUT_MS);
+      expect(lease()?.dead).toEqual({ reason: "offline" });
+    } finally {
+      release();
+      kernel.dispose();
+      client.dispose();
+      authority.dispose();
+    }
   });
 
   it("times the attach ack from the socket open, not from the dial request", async () => {

@@ -1,3 +1,7 @@
+import {
+  OFFLINE_LABEL,
+  type OfflineCause,
+} from "@/lib/host/lease-unavailability";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
 import {
   hostVersionNeedsUpdate,
@@ -106,6 +110,7 @@ export interface HostListRowItem {
   readonly dotTone: "online" | "idle" | "offline";
   readonly isOnline: boolean;
   readonly statusWord: string | null;
+  readonly offlineCause?: OfflineCause;
   readonly sandboxState: HostSandboxState | null;
   readonly sandboxBucket: HostSandboxBucket | null;
   readonly isAutomationSandbox: boolean;
@@ -536,15 +541,26 @@ function resolveSandboxDisplayStatus(
   return { dotTone: "offline", isOnline: false, statusWord };
 }
 
+type RowDisplayStatus = Pick<
+  HostListRowItem,
+  "dotTone" | "isOnline" | "statusWord" | "offlineCause"
+>;
+
+function computerStatus(
+  scopeHost: HostScopeOption | undefined,
+  localLabel: string | null,
+  isOnline: boolean,
+): Pick<RowDisplayStatus, "statusWord" | "offlineCause"> {
+  if (localLabel !== null || isOnline) return { statusWord: localLabel };
+  const offlineCause = scopeHost?.health.offlineCause ?? "offline";
+  return { offlineCause, statusWord: OFFLINE_LABEL[offlineCause] };
+}
+
 function resolveComputerDisplayStatus(
   scopeHost: HostScopeOption | undefined,
   record: EnvironmentHostSummary | undefined,
   localLabel: string | null,
-): {
-  readonly dotTone: HostListRowItem["dotTone"];
-  readonly isOnline: boolean;
-  readonly statusWord: string | null;
-} {
+): RowDisplayStatus {
   const isOnline = isComputerOnline(scopeHost, record?.reachable ?? null);
   if (scopeHost?.movingFrom !== undefined)
     return { dotTone: "idle", isOnline, statusWord: "Moving…" };
@@ -564,16 +580,10 @@ function resolveComputerDisplayStatus(
       statusWord: scopeHost.health.label,
     };
   }
-  let statusWord: string | null = null;
-  if (localLabel !== null) {
-    statusWord = localLabel;
-  } else if (!isOnline) {
-    statusWord = "Offline";
-  }
   return {
     dotTone: isOnline ? "online" : "offline",
     isOnline,
-    statusWord,
+    ...computerStatus(scopeHost, localLabel, isOnline),
   };
 }
 
@@ -751,11 +761,7 @@ function resolveRowDisplayStatus(input: {
   readonly scopeHost: HostScopeOption | undefined;
   readonly record: EnvironmentHostSummary | undefined;
   readonly localLabel: string | null;
-}): {
-  readonly dotTone: "online" | "idle" | "offline";
-  readonly isOnline: boolean;
-  readonly statusWord: string | null;
-} {
+}): RowDisplayStatus {
   if (input.sandboxResolved !== null) {
     return resolveSandboxDisplayStatus(
       input.sandboxResolved.sandboxBucket,
@@ -885,9 +891,7 @@ function buildSingleHostRow(
     kind,
     isStillLocal,
     platformLabel: resolveRowPlatformLabel(scopeHost, record),
-    dotTone: displayStatus.dotTone,
-    isOnline: displayStatus.isOnline,
-    statusWord: displayStatus.statusWord,
+    ...displayStatus,
     sandboxState,
     sandboxBucket,
     isAutomationSandbox,
@@ -1025,8 +1029,8 @@ export type HostsVirtualItem =
     }
   | {
       readonly kind: "more-local-offline";
+      readonly label: string;
       readonly key: string;
-      readonly hiddenCount: number;
     }
   | {
       readonly kind: "fold-group";
@@ -1274,18 +1278,24 @@ function buildComputersSegmentItems(input: {
     const hiddenOfflineLocal =
       input.stillLocalHosts.length - onlineLocal.length;
     if (hiddenOfflineLocal > 0) {
+      const status = input.stillLocalHosts.some(
+        (row) => row.offlineCause === "network",
+      )
+        ? "unavailable"
+        : "offline";
+      const label = `${hiddenOfflineLocal} ${status}`;
       virtualItems.push(
         input.localOfflineShown
           ? {
               kind: "fold-group",
               key: "more-local-offline",
               group: "local-offline",
-              label: `Hide ${hiddenOfflineLocal} offline`,
+              label: `Hide ${label}`,
             }
           : {
               kind: "more-local-offline",
               key: "more-local-offline",
-              hiddenCount: hiddenOfflineLocal,
+              label,
             },
       );
     }

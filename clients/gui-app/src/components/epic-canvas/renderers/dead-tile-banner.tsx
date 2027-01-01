@@ -126,6 +126,7 @@ function agentReportCopy(reason: DeadTileReason): {
 }
 
 export interface TerminalDeadTileBannerProps {
+  readonly networkBlocked?: boolean;
   readonly hostLabel: string;
   readonly ownerKind: DeadTileOwnerKind;
   /** Require a reason so a default cannot silently pick the wrong remedy. */
@@ -145,12 +146,14 @@ export function TerminalDeadTileBanner(
       data-testid={props.testId}
     >
       <p className="max-w-md">
-        {terminalDeadTileMessage(
-          props.reason,
-          props.ownerKind,
-          props.hostLabel,
-          props.destroyedLine,
-        )}
+        {props.networkBlocked && props.reason === "host-offline"
+          ? `${quotedHostReference(props.hostLabel, true)} can't be reached from this network. Closing this tab only removes it from the canvas.`
+          : terminalDeadTileMessage(
+              props.reason,
+              props.ownerKind,
+              props.hostLabel,
+              props.destroyedLine,
+            )}
       </p>
       <div className="flex flex-wrap justify-center gap-2">
         <Button
@@ -466,6 +469,7 @@ export interface ChatDeadTileBannerProps {
    */
   readonly hostLabel: string | null;
   readonly reason: ChatDeadTileBannerReason;
+  readonly networkBlocked?: boolean;
   /**
    * Whether the source chat belongs to the signed-in viewer. `false` is a
    * collaborator's shared chat, and every host-naming sentence in the copy
@@ -651,6 +655,7 @@ function hostAnsweredForReason(reason: ChatDeadTileBannerReason): boolean {
  */
 function foreignOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;
+
   readonly ownerName: string | null;
   readonly cloneTargetLabel: string | null;
   readonly showsPublishedCopy: boolean;
@@ -672,6 +677,7 @@ function foreignOwnerMessage(input: {
  */
 function environmentOwnerMessage(input: {
   readonly reason: ChatDeadTileBannerReason;
+
   readonly showsPublishedCopy: boolean;
   readonly chatKind: ChatTitleKind;
 }): string {
@@ -778,8 +784,22 @@ function ownerSwappedCopy(props: ChatDeadTileBannerProps): {
   return null;
 }
 
+function chatBannerCopy(
+  props: ChatDeadTileBannerProps,
+): ChatDeadTileBannerCopy {
+  return props.reason === "host-offline" && props.networkBlocked
+    ? {
+        ...CHAT_DEAD_TILE_BANNER_COPY["host-offline"],
+        message: (host: string, noun: string) =>
+          `${host} can't be reached from this network. You can continue this ${noun} on another computer.`,
+        reportTitle: "Agent host is unreachable",
+        reportMessage: "The agent's host can't be reached from this network.",
+      }
+    : CHAT_DEAD_TILE_BANNER_COPY[props.reason];
+}
+
 export function ChatDeadTileBanner(props: ChatDeadTileBannerProps): ReactNode {
-  const copy = CHAT_DEAD_TILE_BANNER_COPY[props.reason];
+  const copy = chatBannerCopy(props);
   const swapped = ownerSwappedCopy(props);
   const report = swapped === null ? copy : swapped.report;
   const onAction = copy.offersAction ? props.onAction : null;

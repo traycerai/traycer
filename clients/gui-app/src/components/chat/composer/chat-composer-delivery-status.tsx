@@ -86,11 +86,13 @@ function useReconnectTime(
 
 export function ChatComposerDeliveryStatus({
   offlineComputer,
+  networkBlocked,
   returning,
   computerMoving,
 }: {
   readonly computerMoving?: boolean;
   readonly returning?: string | null;
+  readonly networkBlocked?: boolean;
   readonly offlineComputer?: string | null;
 }): ReactNode {
   const stages = use(QueuedMessageStagesContext);
@@ -107,7 +109,9 @@ export function ChatComposerDeliveryStatus({
       >
         <WifiOff aria-hidden="true" className="size-4 shrink-0" />
         <span className="min-w-0 truncate">
-          {offlineComputer} is offline — sending is paused
+          {offlineComputer}{" "}
+          {networkBlocked ? "can't be reached from this network" : "is offline"}{" "}
+          — sending is paused
         </span>
       </div>
     );

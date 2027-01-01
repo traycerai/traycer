@@ -1,3 +1,5 @@
+import { leaseUnavailability } from "@/lib/host/lease-unavailability";
+import { useHostLease } from "@/hooks/host/use-host-lease";
 import { useMovingHost } from "@/stores/settings/move-activity";
 import { useCallback, useMemo } from "react";
 import { useLandingDraftHostPin } from "@/hooks/host/use-composer-surface-host-pin";
@@ -168,6 +170,12 @@ function useComposerPlacementForPin(
     (hostId: string | null) => composerHostLabel(entries, hostId),
     [entries],
   );
+  const namedLease = useHostLease(namedHostId);
+  const networkBlocked =
+    leaseUnavailability(
+      namedLease?.dead,
+      entries?.find((entry) => entry.hostId === namedHostId),
+    ) === "network";
   const isPinned = overrideHostId !== null || pin.isPinned;
   const target = useMemo<LandingPlacementTarget>(
     () => ({
@@ -176,8 +184,16 @@ function useComposerPlacementForPin(
       hostLabel: composerHostLabel(entries, resolvedHostId),
       isPinned,
       namedHostDead,
+      networkBlocked,
     }),
-    [entries, isPinned, namedHostDead, readClient, resolvedHostId],
+    [
+      entries,
+      isPinned,
+      namedHostDead,
+      networkBlocked,
+      readClient,
+      resolvedHostId,
+    ],
   );
   const moving = useMovingHost(resolvedHostId);
   const submitTarget = useMemo<LandingPlacementTarget>(

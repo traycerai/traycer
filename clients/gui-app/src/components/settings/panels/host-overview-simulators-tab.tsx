@@ -1,3 +1,4 @@
+import { useNetworkBlocked } from "@/hooks/host/use-network-blocked";
 /**
  * Docs: see ../SETTINGS.md (Host ▸ Overview ▸ Mobile simulators).
  * Update that file whenever this settings surface changes.
@@ -560,6 +561,7 @@ function SimulatorSetupAgent(props: {
   readonly hostName: string;
   readonly status: SimulatorStatusResponse;
 }): ReactNode {
+  const blocked = useNetworkBlocked(props.hostId);
   const { hostReachable, start } = useStartSimulatorSetupAgent(props.hostId);
   if (simulatorSetupPlatforms(props.status).length === 0) return null;
   return (
@@ -581,7 +583,9 @@ function SimulatorSetupAgent(props: {
           className="text-ui-sm text-muted-foreground"
           data-testid="settings-simulators-setup-agent-offline"
         >
-          {props.hostName} is offline. Reconnect it to set up with an agent.
+          {blocked
+            ? `Can't reach ${props.hostName} from this network. Connect to set up with an agent.`
+            : `${props.hostName} is offline. Reconnect it to set up with an agent.`}
         </span>
       )}
     </span>

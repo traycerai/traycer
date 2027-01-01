@@ -1390,6 +1390,7 @@ export function NewConversationModalBody(props: NewConversationModalBodyProps) {
       <>
         <NewConversationModalHeader inTile={props.inTile} />
         <PoolComposerActions
+          unavailableHostId={hostId}
           epicId={epicId}
           surfaceKey={newConversationSurfaceKey(epicId)}
           chatAccount={namedTraycerAccount(draftSettings)}

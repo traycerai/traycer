@@ -692,57 +692,69 @@ describe("Hosts list virtualization, search, own settings, and short ids", () =>
     expect(name.contains(shortId)).toBe(false);
   });
 
-  it("groups computers that are still local and offers their offline rows", () => {
-    const built = rowsFromRecords(
-      [record({ hostId: "in-env", hostLabel: "Studio", overrideCount: 0 })],
-      [{ hostId: "still-local", name: "Laptop" }],
-    );
-    expect(built.stillLocalHosts.map((host) => host.hostId)).toEqual([
-      "still-local",
-    ]);
-    expect(built.stillLocalHosts[0]?.isOnline).toBe(false);
-    const onShowLocalOffline = vi.fn();
-    const hidden = present({
-      envHosts: built.envHosts,
-      stillLocalHosts: built.stillLocalHosts,
-      query: "",
-      ownOnly: false,
-      localOfflineShown: false,
-    });
-    const heading = hidden.virtualItems.find(
-      (item) => item.kind === "heading" && item.title === "Still local",
-    );
-    expect(heading?.kind === "heading" ? heading.countText : null).toBe("1");
-    expect(
-      hidden.virtualItems.some((item) => item.kind === "more-local-offline"),
-    ).toBe(true);
-    expect(
-      hidden.virtualItems.some(
-        (item) => item.kind === "host" && item.host.hostId === "still-local",
-      ),
-    ).toBe(false);
-    renderPane(hidden, {
-      query: "",
-      ownOnly: false,
-      reveal: null,
-      onQueryChange: () => undefined,
-      onOwnOnlyChange: () => undefined,
-      onShowLocalOffline,
-    });
-    fireEvent.click(screen.getByTestId("hosts-more-local-offline"));
-    expect(onShowLocalOffline).toHaveBeenCalledTimes(1);
+  it.each(["network", "offline"] as const)(
+    "groups computers that are still local and offers their unavailable rows (%s)",
+    (offlineCause) => {
+      const built = rowsFromRecords(
+        [record({ hostId: "in-env", hostLabel: "Studio", overrideCount: 0 })],
+        [{ hostId: "still-local", name: "Laptop" }],
+      );
+      expect(built.stillLocalHosts.map((host) => host.hostId)).toEqual([
+        "still-local",
+      ]);
+      expect(built.stillLocalHosts[0]?.isOnline).toBe(false);
+      const onShowLocalOffline = vi.fn();
+      const hidden = present({
+        envHosts: built.envHosts,
+        stillLocalHosts: built.stillLocalHosts.map((row) => ({
+          ...row,
+          offlineCause,
+        })),
+        query: "",
+        ownOnly: false,
+        localOfflineShown: false,
+      });
+      const heading = hidden.virtualItems.find(
+        (item) => item.kind === "heading" && item.title === "Still local",
+      );
+      expect(heading?.kind === "heading" ? heading.countText : null).toBe("1");
+      expect(
+        hidden.virtualItems.some((item) => item.kind === "more-local-offline"),
+      ).toBe(true);
+      expect(
+        hidden.virtualItems.some(
+          (item) => item.kind === "host" && item.host.hostId === "still-local",
+        ),
+      ).toBe(false);
+      renderPane(hidden, {
+        query: "",
+        ownOnly: false,
+        reveal: null,
+        onQueryChange: () => undefined,
+        onOwnOnlyChange: () => undefined,
+        onShowLocalOffline,
+      });
+      expect(screen.getByTestId("hosts-more-local-offline").textContent).toBe(
+        offlineCause === "network" ? "1 unavailable" : "1 offline",
+      );
+      fireEvent.click(screen.getByTestId("hosts-more-local-offline"));
+      expect(onShowLocalOffline).toHaveBeenCalledTimes(1);
 
-    const shown = present({
-      envHosts: built.envHosts,
-      stillLocalHosts: built.stillLocalHosts,
-      query: "",
-      ownOnly: false,
-      localOfflineShown: true,
-    });
-    expect(
-      shown.virtualItems.some(
-        (item) => item.kind === "host" && item.host.hostId === "still-local",
-      ),
-    ).toBe(true);
-  });
+      const shown = present({
+        envHosts: built.envHosts,
+        stillLocalHosts: built.stillLocalHosts.map((row) => ({
+          ...row,
+          offlineCause,
+        })),
+        query: "",
+        ownOnly: false,
+        localOfflineShown: true,
+      });
+      expect(
+        shown.virtualItems.some(
+          (item) => item.kind === "host" && item.host.hostId === "still-local",
+        ),
+      ).toBe(true);
+    },
+  );
 });

@@ -1,3 +1,4 @@
+import { hostUnavailableText } from "@/lib/host/lease-unavailability";
 import {
   memo,
   useCallback,
@@ -106,10 +107,7 @@ import { TeardownForceDeleteDialog } from "@/components/worktree/teardown-force-
 import { WorktreeInsideDeleteDialog } from "@/components/worktree/worktree-inside-delete-dialog";
 import { WorktreePrPills } from "@/components/worktree/worktree-pr-metadata";
 import { type RepoScriptsSeed } from "@/components/workspaces/repo-scripts-form";
-import {
-  hostLabelAtSentenceStart,
-  useHostReachability,
-} from "@/hooks/agent/use-host-reachability";
+import { useHostReachability } from "@/hooks/agent/use-host-reachability";
 import {
   HostReadFailure,
   HostScopeConnecting,
@@ -810,7 +808,7 @@ function WorktreesBody(props: {
   } else if (!reachable) {
     content = (
       <WorktreesStateMessage tone="muted" spinner={false}>
-        {`${hostLabelAtSentenceStart(reachability.hostLabel)} is offline. Worktrees can only be managed on a reachable host.`}
+        {`${hostUnavailableText(reachability.hostLabel, reachability.unavailability === "network")}. Worktrees can only be managed on a reachable host.`}
       </WorktreesStateMessage>
     );
   } else if (client === null) {
