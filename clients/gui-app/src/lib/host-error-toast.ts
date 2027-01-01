@@ -1,3 +1,4 @@
+import { HOST_STORAGE_FULL_MESSAGE } from "@/lib/host/storage-full-copy";
 import {
   HostRequestAbortedError,
   HostRpcError,
@@ -940,7 +941,7 @@ function hostErrorToastForSimpleCode(
     return "This terminal is being deleted. Try again in a moment.";
   }
   if (code === "E_HOST_STORAGE_FULL") {
-    return "The host computer is out of disk space. Free some space on it, then try again.";
+    return HOST_STORAGE_FULL_MESSAGE;
   }
   if (code === "E_CHAT_KIND_UNSTATED") {
     return CHAT_KIND_UNSTATED_FORK_MESSAGE;
