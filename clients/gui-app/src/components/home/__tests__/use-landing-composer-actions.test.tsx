@@ -156,6 +156,7 @@ import {
   setLandingDraftDesktopProjectionBridge,
 } from "@/stores/home/landing-draft-store";
 import { createDesktopPerWindowProjectionBridge } from "@/lib/windows/per-window-projection-debounce";
+import { useModelStandInStore } from "@/stores/composer/model-stand-in-store";
 
 /** The epic and chat ids the folded `epic.create` carried. */
 function foldedCreateIds(): {
@@ -1446,6 +1447,51 @@ describe("useLandingComposerActions", () => {
         .getEpicRunSettings(firstTab.epicId, TEST_HOST_ID),
     ).toEqual(expectedSettings);
 
+    queryClient.clear();
+  });
+
+  it("notes the model that stands in for the person's own", async () => {
+    setSingleWorkspace();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, gcTime: 0 } },
+    });
+    const { result } = renderHook(
+      () => useLandingComposerActions(useTestPlacementTarget()),
+      { wrapper: queryClientWrapper(queryClient) },
+    );
+
+    act(() => {
+      result.current.submit({
+        draftId: null,
+        editor: editorHandleForPrompt(SUBMITTED_PROMPT),
+        slashCatalog: null,
+        owner: null,
+        settled: null,
+        toolbar: {
+          ...defaultToolbar(),
+          historyOverride: {
+            ...buildChatRunSettings(defaultToolbar()),
+            model: "gpt-6-codex",
+          },
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        Object.values(useModelStandInStore.getState().byChatId),
+      ).toMatchObject([
+        { chosenModel: "gpt-6-codex", usedModel: "gpt-5-codex" },
+      ]);
+    });
+    const createEpicCall = landingMocks.request.mock.calls.find(
+      (c) => c[0] === "epic.create",
+    );
+    expect(createEpicCall?.[1]).toMatchObject({
+      chat: {
+        chatId: Object.keys(useModelStandInStore.getState().byChatId)[0],
+      },
+    });
     queryClient.clear();
   });
 

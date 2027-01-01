@@ -104,10 +104,13 @@ import {
 } from "@/lib/chats/side-chat-command";
 import type { ComposerPickerStore } from "@/components/chat/composer/picker/composer-picker-store";
 import {
+  runHistoryOverride,
   stillReadyAfterCapture,
   type ComposerToolbarStore,
   type ComposerToolbarState,
+  type RunHistoryOverride,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import type { Attachment } from "@/lib/composer/types";
 import type { JsonContent } from "@traycer/protocol/common/registry";
 
@@ -343,6 +346,8 @@ export interface ChatComposerSideChatInput {
   readonly content: JsonContent;
   readonly files: SuppliedFiles;
   readonly settings: ChatRunSettings;
+  /** The person's own pick where `settings` stand in for it. */
+  readonly historyOverride: RunHistoryOverride | undefined;
   readonly draftDeliveries?: readonly DesktopDraftDelivery[];
 }
 
@@ -796,6 +801,8 @@ export function useChatComposerSubmit(
           },
         };
       }
+      // Read before the send: its settings come back as the composer's own.
+      const picked = runHistoryOverride(toolbarStore.getState());
       const accepted =
         onSubmitMessage !== null
           ? attempt(message, automaticAccount)
@@ -815,6 +822,7 @@ export function useChatComposerSubmit(
         return false;
       }
       if (accepted === true) {
+        recordModelStandIn(taskId, input.settings, picked);
         if (!draft.keepProjection) clearAcceptedDraft(deferHostDelete);
         return true;
       }
@@ -824,6 +832,7 @@ export function useChatComposerSubmit(
       const sentEdits = readBoxRevision?.();
       const sentRevision = readComposerDraftSnapshot(storedDraft).revision;
       void accepted.then((confirmed) => {
+        if (confirmed) recordModelStandIn(taskId, input.settings, picked);
         if (!confirmed || sentEdits !== readBoxRevision?.()) return;
         if (
           draft.keepProjection ||
@@ -1238,6 +1247,7 @@ export function useChatComposerSubmit(
                 content: sideChat.rest,
                 files,
                 settings,
+                historyOverride: runHistoryOverride(toolbar),
                 ...custody,
               },
               press,

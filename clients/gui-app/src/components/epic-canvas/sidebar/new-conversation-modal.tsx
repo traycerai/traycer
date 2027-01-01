@@ -337,8 +337,10 @@ import { useComposerToolbarStore } from "@/components/home/hooks/use-composer-to
 import {
   catalogSettledFor,
   chipModelName,
+  runHistoryOverride,
   withoutDefaultAccount,
 } from "@/stores/composer/composer-toolbar-store";
+import { recordModelStandIn } from "@/stores/composer/model-stand-in-store";
 import { fallbackSeedSource } from "@/lib/composer/composer-seed-source";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import { useAccountContextStore } from "@/stores/auth/account-context-store";
@@ -2451,6 +2453,7 @@ function ComputerNewConversationModalBody(
         // bot after this one.
         announceSurfaceHostPick(newBotSurfaceKey(epicId));
         const releasePin = capturedNewBotPin(epicId);
+        recordModelStandIn(chatId, settings, runHistoryOverride(toolbar));
         // Remember last-run settings on the host where the chat was created.
         // A default account is nobody's last choice, so it is not remembered.
         const lastRunSettings = withoutDefaultAccount(settings, toolbar);
