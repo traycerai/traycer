@@ -1236,7 +1236,10 @@ const NO_FILTER_MATCH_ROW: PanelVirtualRow = {
   nodeId: null,
   estimate: 40,
   content: (
-    <PanelEmpty text="No bots or threads match the filter." action={null} />
+    <PanelEmpty
+      text="No bots, threads or workers match the filter."
+      action={null}
+    />
   ),
 };
 
