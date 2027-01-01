@@ -241,11 +241,6 @@ function providerHasManagedInstallInFlight(provider: {
     (row) => row.installState.status === "downloading",
   );
 }
-export const PROVIDERS_LIMITED_POLL_LANE: ConditionPollLane = {
-  id: "providers.limited",
-  initialDelayMs: 30 * SECOND_MS,
-  maxDelayMs: 30 * SECOND_MS,
-};
 export const PROVIDERS_STEADY_POLL_LANE: ConditionPollLane = {
   id: "providers.steady",
   initialDelayMs: 15 * MINUTE_MS,
@@ -2122,7 +2117,7 @@ export const HOST_METHOD_POLL_TABLE = {
         );
         if (hasPendingProbe) return PROVIDERS_PENDING_POLL_LANE;
         // After the probe lane, which is faster off the mark and caps at the
-        // same 30s, and before the rate-limit lane, which starts there.
+        // same 30s.
         const nowMs = Date.now();
         const hasScheduledRetry = data.providers.some(
           (provider) =>
@@ -2132,14 +2127,8 @@ export const HOST_METHOD_POLL_TABLE = {
             ),
         );
         if (hasScheduledRetry) return PROVIDERS_RETRY_SCHEDULED_POLL_LANE;
-        const hasLimitedProfile = data.providers.some((provider) =>
-          provider.profiles.some(
-            (profile) =>
-              profile.rateLimitStatus === "near_limit" ||
-              profile.rateLimitStatus === "hard_limit",
-          ),
-        );
-        if (hasLimitedProfile) return PROVIDERS_LIMITED_POLL_LANE;
+        // An account at its usage limit needs no lane: the host announces the
+        // limit and its reset through `providers.changed`.
         return PROVIDERS_STEADY_POLL_LANE;
       },
       initialErrorLane: PROVIDERS_INITIAL_ERROR_POLL_LANE,
