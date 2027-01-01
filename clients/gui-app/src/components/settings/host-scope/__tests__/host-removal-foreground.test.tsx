@@ -40,7 +40,6 @@ import type {
   HostLifecycleRunAdmission,
   HostLifecycleSetResult,
   HostLifecycleView,
-  HostRemovalState,
   IHostLifecycleHost,
   IHostManagement,
   LocalHostCapability,
@@ -50,7 +49,6 @@ import {
   hostScopeFixture,
   hostScopeOptionFixture,
 } from "@/components/settings/host-scope/host-scope-fixture";
-import { makeInstalledRecord } from "@/components/settings/panels/__tests__/host-overview-test-support";
 import { HostRemovalHarness } from "@/components/settings/host-scope/__tests__/host-removal-harness";
 import { useRunnerReinstallTraycer } from "@/hooks/runner/use-runner-reinstall-traycer-mutation";
 import { RunnerHostProvider } from "@/providers/runner-host-provider";
@@ -477,90 +475,52 @@ describe("Remove Traycer's declined-uninstall notice", () => {
   });
 });
 
-describe("Remove Traycer's finish row when the page opens again", () => {
-  it("keeps the finish row after leaving the page, until Reinstall", async () => {
-    let saved: HostRemovalState = { removedByUser: false };
+describe("What a removal left, after leaving the page and coming back", () => {
+  it.each([
+    {
+      title: "Traycer removal unverified",
+      left: { serviceRegistrationRetained: null, serviceWarning: null },
+    },
+    {
+      title: "Traycer removed",
+      left: {
+        serviceRegistrationRetained: true,
+        serviceWarning: "Another Windows user's task was left in place.",
+      },
+    },
+    {
+      title: "Traycer removal incomplete",
+      left: { serviceRegistrationRetained: true, serviceWarning: null },
+    },
+  ])("keeps $title until Reinstall", async ({ title, left }) => {
     const { leaveAndReturn } = renderDangerZone({
       admittedAs: null,
       management: {
-        ...buildManagement(() => {
-          saved = { removedByUser: true };
-          return Promise.resolve({
+        ...buildManagement(() =>
+          Promise.resolve({
             kind: "removed",
             removedHost: true,
-            deregisteredService: true,
-            serviceRegistrationRetained: false,
-            serviceWarning: null,
+            deregisteredService: false,
             removedLoginItem: true,
-          });
-        }),
-        getRemovalState: () => Promise.resolve(saved),
-        clearRemoval: () => {
-          saved = { removedByUser: false };
-          return Promise.resolve();
-        },
-        convergeReady: () =>
-          Promise.resolve({
-            kind: "ok",
-            value: { running: true, version: "2.0.0" },
+            ...left,
           }),
+        ),
+        convergeReady: () => Promise.reject(new Error("No network.")),
       },
     });
     fireEvent.click(await screen.findByTestId("settings-remove-traycer"));
     fireEvent.click(await enabledConfirm());
-    await screen.findByTestId("settings-quit-after-uninstall");
+    await screen.findByText(title);
 
     leaveAndReturn();
 
-    expect(
-      await screen.findByTestId("settings-quit-after-uninstall"),
-    ).not.toBeNull();
-    expect(screen.queryByTestId("settings-retry-uninstall")).toBeNull();
+    expect(screen.getByText(title)).not.toBeNull();
+    if (left.serviceWarning !== null)
+      expect(screen.getByText(left.serviceWarning)).not.toBeNull();
 
     fireEvent.click(screen.getByText("Reinstall"));
     await waitFor(() => {
-      expect(screen.queryByTestId("settings-quit-after-uninstall")).toBeNull();
+      expect(screen.queryByText(title)).toBeNull();
     });
-  });
-
-  it("offers Remove Traycer, not the finish row, once a terminal installed a host again", async () => {
-    const installedRecord = vi.fn(() =>
-      Promise.resolve(makeInstalledRecord("2.0.0")),
-    );
-    renderDangerZone({
-      admittedAs: null,
-      management: {
-        ...buildManagement(() =>
-          Promise.reject(new Error("must not run in this test")),
-        ),
-        getRemovalState: () => Promise.resolve({ removedByUser: true }),
-        installedRecord,
-      },
-    });
-
-    await waitFor(() => {
-      expect(installedRecord).toHaveResolvedTimes(1);
-    });
-    await act(() => Promise.resolve());
-    expect(screen.queryByTestId("settings-quit-after-uninstall")).toBeNull();
-    expect(screen.getByTestId("settings-remove-traycer")).not.toBeNull();
-  });
-
-  it("offers the retry for a removal that was saved as unfinished", async () => {
-    renderDangerZone({
-      admittedAs: null,
-      management: {
-        ...buildManagement(() =>
-          Promise.reject(new Error("must not run in this test")),
-        ),
-        getRemovalState: () =>
-          Promise.resolve({ removedByUser: true, removalIncomplete: true }),
-      },
-    });
-
-    expect(
-      await screen.findByTestId("settings-retry-uninstall"),
-    ).not.toBeNull();
-    expect(screen.queryByTestId("settings-quit-after-uninstall")).toBeNull();
   });
 });

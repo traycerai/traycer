@@ -112,16 +112,13 @@ const runnerHostMock: { hostManagement: object | null } = vi.hoisted(() => ({
 }));
 
 const uninstallMock = vi.hoisted(() => ({
-  data: undefined as
-    | {
-        // The completed arm of `TraycerUninstallResult`; the row switches on it.
-        readonly kind: "removed";
-        readonly removedHost: boolean;
-        readonly serviceRegistrationRetained: boolean | null;
-        readonly serviceWarning: string | null;
-      }
-    | undefined,
-  isSuccess: false,
+  data: null as {
+    // The completed arm of `TraycerUninstallResult`; the row switches on it.
+    readonly kind: "removed";
+    readonly removedHost: boolean;
+    readonly serviceRegistrationRetained: boolean | null;
+    readonly serviceWarning: string | null;
+  } | null,
   mutate: vi.fn(),
 }));
 
@@ -140,15 +137,13 @@ vi.mock("@/hooks/host/use-local-host-foreground-run", () => ({
 
 vi.mock("@/hooks/runner/use-runner-uninstall-traycer-mutation", () => ({
   useRunnerUninstallTraycer: () => ({
-    data: uninstallMock.data,
-    isSuccess: uninstallMock.isSuccess,
     mutate: uninstallMock.mutate,
     isPending: false,
   }),
 }));
 
-vi.mock("@/hooks/runner/use-runner-host-installed-record-query", () => ({
-  useRunnerHostInstalledRecordQuery: () => ({ data: undefined }),
+vi.mock("@/hooks/runner/use-runner-traycer-removed", () => ({
+  useRunnerTraycerRemoved: () => uninstallMock.data,
 }));
 
 vi.mock("@/hooks/runner/use-runner-host-removal-state-query", () => ({
@@ -232,8 +227,7 @@ beforeEach(() => {
   removeFromAccountSpy.mockClear();
   removeFromAccountHostIds.length = 0;
   runnerHostMock.hostManagement = null;
-  uninstallMock.data = undefined;
-  uninstallMock.isSuccess = false;
+  uninstallMock.data = null;
   uninstallMock.mutate.mockClear();
 });
 
@@ -323,7 +317,6 @@ describe("removing a host", () => {
 
   it("offers a retry that asks again when the service is positively retained", () => {
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
-    uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
       removedHost: true,
@@ -352,7 +345,6 @@ describe("removing a host", () => {
 
   it("reports unknown service teardown without offering a pointless retry", () => {
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
-    uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
       removedHost: true,
@@ -376,7 +368,6 @@ describe("removing a host", () => {
   // the finished one with the warning - not "incomplete", no retry.
   it("a removal that left another Windows user's task shows the removed row with the warning, Quit, and no retry", () => {
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
-    uninstallMock.isSuccess = true;
     const warning =
       "The Traycer Host task on this PC is owned by another Windows user, so it was left in place; everything of yours was removed.";
     uninstallMock.data = {
@@ -457,7 +448,6 @@ describe("removing a host", () => {
 
   it("keeps the uninstall retry visible but blocked for a viewer, then enables it when access returns", () => {
     runnerHostMock.hostManagement = { uninstallTraycer: vi.fn() };
-    uninstallMock.isSuccess = true;
     uninstallMock.data = {
       kind: "removed",
       removedHost: true,

@@ -44,6 +44,10 @@ export function useRunnerReinstallTraycer(): UseMutationResult<
         throw new Error("Host provisioning is not available on this platform.");
       }
       await hostManagement.clearRemoval();
+      queryClient.setQueryData(
+        runnerQueryKeys.traycerRemoved(hostManagement),
+        null,
+      );
       const outcome = await hostManagement.convergeReady(false);
       // SUCCESS IS "A HOST IS RUNNING ON THIS COMPUTER", and nothing weaker.
       // Two outcomes look like success and are not, and both matter more here

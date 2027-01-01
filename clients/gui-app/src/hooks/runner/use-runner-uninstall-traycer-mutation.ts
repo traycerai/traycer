@@ -42,6 +42,11 @@ export function useRunnerUninstallTraycer(): UseMutationResult<
     onSuccess: (result) => {
       if (result.kind === "declined") {
         toastHostRepairDeclined("Remove Traycer", result.message);
+      } else if (hostManagement !== null) {
+        queryClient.setQueryData(
+          runnerQueryKeys.traycerRemoved(hostManagement),
+          result,
+        );
       }
     },
     onSettled: () => {

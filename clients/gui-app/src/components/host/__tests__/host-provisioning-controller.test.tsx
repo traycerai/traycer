@@ -302,6 +302,33 @@ describe("HostProvisioningController - staged wait and localHostState derivation
     });
   });
 
+  it("ends what the last removal left once a host runs here again", async () => {
+    const management = makeHostManagement(() =>
+      Promise.reject(new Error("must not run in this test")),
+    );
+    const host = new MockRunnerHost({
+      signInUrl: "https://auth.traycer.invalid/sign-in",
+      authnBaseUrl: "http://localhost:5005",
+      localHost: null,
+      hosts: [],
+      workspaceFolderPickerPaths: undefined,
+      hasLocalHost: undefined,
+      traycerCli: undefined,
+      hostManagement: management,
+    });
+    const { queryClient } = mountProvisioningLifecycle(host);
+    const key = runnerQueryKeys.traycerRemoved(management);
+    queryClient.setQueryData(key, { kind: "removed" });
+
+    await act(() => Promise.resolve());
+    expect(queryClient.getQueryData(key)).toEqual({ kind: "removed" });
+
+    act(() => {
+      host.setLocalHost(validSnapshot);
+    });
+    expect(queryClient.getQueryData(key)).toBeNull();
+  });
+
   it("derives ready immediately when the initial snapshot has both URLs", async () => {
     const { readLifecycle } = mountProvisioningLifecycle(
       makeHost(validSnapshot),
