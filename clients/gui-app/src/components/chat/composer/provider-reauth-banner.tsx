@@ -791,6 +791,7 @@ function OAuthReauthForm({
   }, [flow.state.kind, onAttempt]);
 
   const onAuthenticate = (): void => {
+    if (flow.busy) return;
     onAttempt?.("start");
     flow.start({ label: null, shareSkillsAndPlugins: false });
   };
@@ -848,8 +849,7 @@ function OAuthReauthForm({
     );
   }
 
-  // Show Sign in again after cancellation. Keep it disabled while starting
-  // until a longer wait replaces it with the progress row above.
+  // Cancel can bring this button back while the previous wait still refreshes the list.
   return (
     <div className="flex flex-col gap-2">
       <div>
@@ -857,7 +857,7 @@ function OAuthReauthForm({
           size="sm"
           variant="secondary"
           onClick={onAuthenticate}
-          disabled={flow.startPending}
+          disabled={flow.busy}
         >
           {flow.startPending ? <MutedAgentSpinner /> : null}
           Sign in

@@ -419,13 +419,7 @@ it.each(["devin", "claude"] as const)(
   },
 );
 
-it("honors a newer sign-out during the refresh after approval", async () => {
-  const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
-  wait.mockReturnValueOnce(result.promise);
-  const list = chat("signed-out", false, "devin");
-  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
-  await screen.findByRole("button", { name: "Cancel" });
-  list("unchecked");
+function holdListRefresh() {
   const refreshing = vi.fn();
   const finish = Promise.withResolvers<void>();
   const invalidate = queryClient.invalidateQueries.bind(queryClient);
@@ -438,6 +432,46 @@ it("honors a newer sign-out during the refresh after approval", async () => {
       }
       return invalidate(filters, options);
     });
+  return { refreshing, finish, spy };
+}
+
+it("keeps switch-back available after Cancel during the previous wait's list refresh", async () => {
+  const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
+  wait.mockReturnValueOnce(result.promise);
+  const list = chat("signed-out", false, "devin");
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  const cancel = await screen.findByRole("button", { name: "Cancel" });
+  const { refreshing, finish, spy } = holdListRefresh();
+  try {
+    await act(() => {
+      result.resolve(approved("devin"));
+      return result.promise.then(() => undefined);
+    });
+    expect(refreshing).toHaveBeenCalled();
+    fireEvent.click(cancel);
+    const retry = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Sign in",
+    });
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(start).toHaveBeenCalledTimes(1);
+    list("unchecked");
+    list("switch-back");
+    expect(screen.getByText("fallback-return")).toBeDefined();
+  } finally {
+    finish.resolve();
+    spy.mockRestore();
+  }
+});
+
+it("honors a newer sign-out during the refresh after approval", async () => {
+  const result = Promise.withResolvers<ProvidersAwaitLoginResponse>();
+  wait.mockReturnValueOnce(result.promise);
+  const list = chat("signed-out", false, "devin");
+  fireEvent.click(await screen.findByRole("button", { name: "Sign in" }));
+  await screen.findByRole("button", { name: "Cancel" });
+  list("unchecked");
+  const { refreshing, finish, spy } = holdListRefresh();
   try {
     await act(() => {
       result.resolve(approved("devin"));
