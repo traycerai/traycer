@@ -941,6 +941,18 @@ export function effectiveChatAccessVerdict(
     : state.accessVerdict;
 }
 
+/** Whether the session has content that the person may still be shown. */
+export function hasReadableContent(
+  state: Pick<
+    ChatSessionState,
+    "snapshotLoaded" | "fatalClose" | "accessVerdict" | "accessVerdictEpoch"
+  >,
+): boolean {
+  if (!state.snapshotLoaded || state.fatalClose !== null) return false;
+  const verdict = effectiveChatAccessVerdict(state);
+  return verdict.kind !== "refused" || verdict.code !== "task-denied";
+}
+
 /**
  * The access verdict the open connection itself stated: its snapshot's, or a
  * frame's after that snapshot; `pending` until then. A send held for anything

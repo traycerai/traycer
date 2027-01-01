@@ -1405,10 +1405,28 @@ function canAnswer(connection: string) {
   return connection === "connecting" || connection === "open";
 }
 
+/** Whether the panel is in use already: it showed an empty list, or a create started from it. */
+function hasShownArtifactPanel(index: SidebarIndexTree) {
+  return (
+    index.tree.rootTotal === 0 ||
+    index.pendingCreates.size > 0 ||
+    index.outstandingCreateCount > 0
+  );
+}
+
 function useFirstPageReport(index: SidebarIndexTree | null) {
   const [presented, setPresented] = useState<
     SidebarIndexTree["session"] | null
   >(null);
+  // The loading header has no Add control, and taking the control away cancels
+  // the open that a create there still owes. So a used panel never returns to
+  // loading when its first row arrives.
+  if (
+    index !== null &&
+    presented !== index.session &&
+    hasShownArtifactPanel(index)
+  )
+    setPresented(index.session);
   const [unavailable, setUnavailable] = useState<
     SidebarIndexTree["session"] | null
   >(null);
