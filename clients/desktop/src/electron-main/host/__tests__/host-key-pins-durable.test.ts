@@ -63,6 +63,8 @@ const writeFault = vi.hoisted<{
   failOnce: boolean;
   noSpace: "write" | "sync" | null;
   staged: Pause | null;
+  rename: Pause | null;
+  rejectRename: boolean;
   failSync: boolean;
   writes: number;
   completedSyncs: number;
@@ -72,6 +74,8 @@ const writeFault = vi.hoisted<{
   failOnce: false,
   noSpace: null,
   staged: null,
+  rename: null,
+  rejectRename: false,
   failSync: false,
   writes: 0,
   completedSyncs: 0,
@@ -102,6 +106,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...fs,
+    rename: async (...args: Parameters<typeof fs.rename>) => {
+      const gate = writeFault.rename;
+      if (gate) {
+        writeFault.rename = null;
+        gate.entered();
+        await gate.wait;
+        if (writeFault.rejectRename) throw new Error("rename failed");
+      }
+      return fs.rename(...args);
+    },
     readFile: (...args: Parameters<typeof fs.readFile>) => {
       if (args[0] === strictReadControl.unreadable)
         return Promise.reject(
@@ -245,6 +259,8 @@ beforeEach(() => {
   writeFault.failOnce = false;
   writeFault.failSync = false;
   writeFault.staged = null;
+  writeFault.rename = null;
+  writeFault.rejectRename = false;
   writeFault.noSpace = null;
   writeFault.writes = 0;
   writeFault.completedSyncs = 0;
@@ -831,6 +847,8 @@ describe("desktop registration settlement", () => {
         entered: entered.resolve,
         wait: gate.promise,
       };
+    else if (at === "rename")
+      writeFault.rename = { entered: entered.resolve, wait: gate.promise };
     else if (at === "sync") {
       writeFault.syncGate = gate.promise;
       writeFault.onSyncEntered = entered.resolve;
@@ -1218,6 +1236,140 @@ describe("desktop registration settlement", () => {
       expect(await list(original)).toMatchObject({ reason: "conflict" });
       reopen();
       expect(await list(replacement)).toMatchObject({ kind: "present" });
+    },
+  );
+
+  it("keeps the saved missing-key requirement when the earlier pair was classical", async () => {
+    const missing = {
+      ...fifteen,
+      registrationRevision: "19",
+      pqPublicKey: null,
+    };
+    await list({ ...seven, pqPublicKey: null });
+    writeFault.failOnce = true;
+    expect(await list(fifteen)).toMatchObject({ reason: "save-failed" });
+    expect(await list(missing)).toMatchObject({ reason: "missing-key" });
+    expect(
+      saved().registrations?.[seven.hostId][registry].pending,
+    ).toMatchObject({
+      registrationRevision: "19",
+    });
+    reopen();
+    expect(await list(missing)).toMatchObject({ reason: "missing-key" });
+    expect(
+      await list({ ...missing, registrationRevision: "20" }),
+    ).toMatchObject({
+      reason: "missing-key",
+    });
+    expect(
+      await list({ ...fifteen, registrationRevision: "20" }),
+    ).toMatchObject({
+      kind: "present",
+    });
+    expect(await list(missing)).toMatchObject({ reason: "stale" });
+  });
+
+  it.each(["success", "failed write", "failed rename"] as const)(
+    "compares returning keys with the pair installed during sync (%s)",
+    async (outcome) => {
+      await list(seven);
+      const gate = pause(outcome === "success" ? "sync" : "rename");
+      writeFault.rejectRename = outcome === "failed rename";
+      const first = list(fifteen);
+      await gate.entered;
+      const second = list({ ...seven, registrationRevision: "19" });
+      const waiting = installedStore.current?.registrations?.get(
+        registry,
+        seven.hostId,
+      );
+      writeFault.failOnce = outcome === "failed write";
+      gate.release();
+      expect(await first).toMatchObject({ kind: "withheld" });
+      const result = await second;
+      expect(waiting?.pending?.registrationRevision).toBe("19");
+      if (outcome === "failed write") {
+        expect(result).toMatchObject({
+          kind: "withheld",
+          reason: "save-failed",
+        });
+        expect(saved().pins[seven.hostId]).toBe(fifteen.publicKey);
+        expect(changes()).toHaveLength(1);
+      } else {
+        expect(result).toMatchObject({ kind: "present" });
+        expect(saved().pins[seven.hostId]).toBe(seven.publicKey);
+        expect(changes()).toHaveLength(outcome === "success" ? 2 : 0);
+      }
+    },
+  );
+
+  it("compares a first number with a manual replacement already renamed", async () => {
+    await list({ ...hostRow(pqKeyWire("old")), owner });
+    const gate = pause("sync");
+    const approval = verifyDesktopHostKey(review);
+    await gate.entered;
+    const numbered = list(fifteen);
+    gate.release();
+    expect(await approval).toBe(true);
+    expect(await numbered).toMatchObject({ kind: "present" });
+    expect(changes()).toEqual([]);
+    reopen();
+    expect(await list(replacement)).toMatchObject({ reason: "unnumbered" });
+  });
+
+  it.each(["comparison", "verification"] as const)(
+    "isolates missing pins during %s from the rest of a batch",
+    async (phase) => {
+      await list(seven);
+      await list({ ...seven, hostId: "Y" });
+      const gate = phase === "verification" ? pause("sync") : null;
+      const reader = issue();
+      const batch = () => reader.accept([fifteen, { ...fifteen, hostId: "Y" }]);
+      const writing = gate ? batch() : null;
+      if (gate) await gate.entered;
+      const damaged = saved();
+      delete damaged.pins[seven.hostId];
+      delete damaged.pqPins[seven.hostId];
+      writeFileSync(
+        join(directoryPath, "host-key-pins.json"),
+        JSON.stringify(damaged),
+      );
+      gate?.release();
+      try {
+        const result = await (writing ?? batch());
+        expect("lookup" in result && result.lookup(seven.hostId)).toMatchObject(
+          {
+            kind: "withheld",
+            reason: "disk-disagreement",
+          },
+        );
+        expect("lookup" in result && result.lookup("Y")).toMatchObject({
+          kind: "present",
+        });
+      } finally {
+        reader.finish();
+      }
+      expect(changes()).toEqual([
+        ["[host-key-pin] accepted changed key host=Y"],
+      ]);
+      const disk = saved();
+      expect(disk.pins).toEqual({ Y: fifteen.publicKey });
+      expect(disk.registrations?.[seven.hostId]).toEqual(
+        damaged.registrations?.[seven.hostId],
+      );
+    },
+  );
+
+  it.each(["retry", "first key"] as const)(
+    "allows a never-keyed pair after a failed replacement (%s)",
+    async (offer) => {
+      await list({ ...seven, pqPublicKey: null });
+      const next = { ...fifteen, pqPublicKey: null };
+      writeFault.failOnce = true;
+      expect(await list(next)).toMatchObject({ reason: "save-failed" });
+      expect(await list(offer === "retry" ? next : fifteen)).toMatchObject({
+        kind: "present",
+      });
+      expect(changes()).toHaveLength(1);
     },
   );
 
