@@ -4,11 +4,21 @@ import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-tran
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
 import type { BearerSourceProvider } from "@traycer-clients/shared/auth/bearer-source";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostGrantKey } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import {
+  FollowingStreamClient,
+  type ConnectionStanding,
+} from "@traycer-clients/shared/host-transport/following-stream-client";
 import type { HostEndpointProvider } from "@traycer-clients/shared/host-transport/ws-rpc-client";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import { subscribeStreamWakeReconnect } from "@/lib/host/stream-wake-reconnect";
+import {
+  connectionIdentity,
+  remoteAwareOwnerIdentity,
+} from "@/lib/host/transport-key";
 import { appLogger } from "@/lib/logger";
 import {
   authorizesCloudCapability,
@@ -39,48 +49,54 @@ export interface AttributableDurableStreamTransport extends DurableStreamTranspo
 
 interface DurableEndpointSource {
   readonly endpoint: HostEndpointProvider;
-  /** The version the bound host's row reports now, or null with no row. */
-  readonly hostVersion: () => string | null;
+  /** The bound host's row as the directory lists it now. */
+  readonly row: () => HostDirectoryEntry | null;
   /** Listen to directory changes, including ones that do not affect this host. */
   readonly subscribeEndpointChange: (onChange: () => void) => () => void;
 }
 
 /**
- * Session stores own this transport across tile unmounts. Keep auth, wake,
- * endpoint and availability recovery together so every durable stream can
- * revalidate on UNAUTHORIZED and reconnect on resume or coming online.
- * Read the live endpoint on each dial because a host can move while no tile
- * is mounted. Watch for changes even while awake to skip the pong timeout.
- * Wiring failures dispose subscriptions before closing the socket. Callers
- * must also close the transport if building a typed client on top throws.
+ * What happens to an open stream when its computer comes back with other keys
+ * or another address. `replaced`: its holder is built on them
+ * (`remoteAwareOwnerIdentity`) and opens a new one, so nothing is sent twice.
+ * `followed`: its holder would not notice, so the stream is opened again here.
  */
-export function openDurableStreamTransport(
-  params: DurableEndpointSource & {
-    readonly target: HostDirectoryEntry;
-    /** The signed-in user this transport is built for (S1 cache key). */
-    readonly userId: string;
-    readonly bearer: BearerSourceProvider;
-    readonly auth: StreamAuthRevalidator;
-    readonly runnerHost: IRunnerHost;
-    /** Same-user credentialUpdate keeps open host contexts current. */
-    readonly subscribeBearerRotation: (onRotation: () => void) => () => void;
-    /**
-     * On a retained context, demotion withdraws the verdict before rotating
-     * the bearer. Promotion can reuse it, so listening only for rotations
-     * could leave requests refused until redial.
-     */
-    readonly subscribeCloudVerdictChange: (onChange: () => void) => () => void;
-    /**
-     * Forward each recovery to HostClient for the host bound at open.
-     * It coalesces reports from every stream connected to that host.
-     */
-    readonly notifyRecoveredForNamedHost: (
-      kind: AvailabilityRecoveryKind,
-    ) => void;
-  },
-): AttributableDurableStreamTransport {
-  const wsStreamClient = buildHostStreamClient({
-    target: params.target,
+export type NewHostKeys = "replaced" | "followed";
+
+interface DurableStreamTransportParams extends DurableEndpointSource {
+  readonly target: HostDirectoryEntry;
+  /** The signed-in user this transport is built for (S1 cache key). */
+  readonly userId: string;
+  readonly onNewKeys: NewHostKeys;
+  readonly signedInUserId: () => string | null;
+  /** Whether the directory lets a connection open on exactly this row now. */
+  readonly isAdmitted: (row: HostDirectoryEntry) => boolean;
+  readonly bearer: BearerSourceProvider;
+  readonly auth: StreamAuthRevalidator;
+  readonly runnerHost: IRunnerHost;
+  /** Same-user credentialUpdate keeps open host contexts current. */
+  readonly subscribeBearerRotation: (onRotation: () => void) => () => void;
+  /**
+   * On a retained context, demotion withdraws the verdict before rotating
+   * the bearer. Promotion can reuse it, so listening only for rotations
+   * could leave requests refused until redial.
+   */
+  readonly subscribeCloudVerdictChange: (onChange: () => void) => () => void;
+  /**
+   * Forward each recovery to HostClient for the host bound at open.
+   * It coalesces reports from every stream connected to that host.
+   */
+  readonly notifyRecoveredForNamedHost: (
+    kind: AvailabilityRecoveryKind,
+  ) => void;
+}
+
+function buildClient(
+  params: DurableStreamTransportParams,
+  target: HostDirectoryEntry,
+): IHostStreamClient<HostStreamRpcRegistry> | null {
+  return buildHostStreamClient({
+    target,
     endpoint: params.endpoint,
     bearer: params.bearer,
     cloudAuthorized: () =>
@@ -96,6 +112,70 @@ export function openDurableStreamTransport(
     autoStart: true,
     watchHostTokens: true,
   });
+}
+
+/**
+ * The client of a remote computer. Another registration, owner or access only
+ * connects again underneath. For other keys or another address see
+ * {@link NewHostKeys}.
+ */
+function followRemoteComputer(
+  params: DurableStreamTransportParams,
+): IHostStreamClient<HostStreamRpcRegistry> | null {
+  const { target, userId } = params;
+  const peer = remoteAwareOwnerIdentity(target, userId);
+  let opened = target;
+  const open = (row: HostDirectoryEntry) => {
+    const client = params.isAdmitted(row) ? buildClient(params, row) : null;
+    if (client !== null) opened = row;
+    return client;
+  };
+  const standing = (): ConnectionStanding => {
+    if (params.signedInUserId() !== userId) return "gone";
+    const row = params.row();
+    if (row === null) return "left";
+    if (row.withheld)
+      return hostGrantKey(row) === hostGrantKey(opened) ? "waiting" : "left";
+    if (
+      params.onNewKeys === "replaced" &&
+      remoteAwareOwnerIdentity(row, userId) !== peer
+    )
+      return "gone";
+    if (connectionIdentity(row, userId) !== connectionIdentity(opened, userId))
+      return "moved";
+    return params.isAdmitted(row) ? "current" : "waiting";
+  };
+  const first = open(target);
+  // A computer that registered again is known before the list that shows it.
+  if (first === null && params.isAdmitted(target)) return null;
+  return new FollowingStreamClient(
+    {
+      open: () => {
+        const row = params.row();
+        return row === null ? null : open(row);
+      },
+      standing,
+      subscribe: params.subscribeEndpointChange,
+    },
+    first,
+  );
+}
+
+/**
+ * Session stores own this transport across tile unmounts. Keep auth, wake,
+ * endpoint and availability recovery together so every durable stream can
+ * revalidate on UNAUTHORIZED and reconnect on resume or coming online.
+ * Read the live endpoint on each dial because a host can move while no tile
+ * is mounted. Watch for changes even while awake to skip the pong timeout.
+ * Wiring failures dispose subscriptions before closing the socket. Callers
+ * must also close the transport if building a typed client on top throws.
+ */
+export function openDurableStreamTransport(
+  params: DurableStreamTransportParams,
+): AttributableDurableStreamTransport {
+  const wsStreamClient = isRemoteHostDirectoryEntry(params.target)
+    ? followRemoteComputer(params)
+    : buildClient(params, params.target);
   if (wsStreamClient === null) {
     // Callers gate missing targets. A supplied target can still fail before
     // dialing on minimum version or a malformed remote registry key.
@@ -178,14 +258,16 @@ export function openDurableStreamTransport(
  */
 function subscribeEndpointRedial(
   client: IHostStreamClient<HostStreamRpcRegistry>,
-  { endpoint, hostVersion, subscribeEndpointChange }: DurableEndpointSource,
+  { endpoint, row, subscribeEndpointChange }: DurableEndpointSource,
   notifyRedial: () => void,
 ): () => void {
   let lastWebsocketUrl = endpoint()?.websocketUrl ?? null;
-  let lastVersion = hostVersion();
+  let lastVersion = row()?.version ?? null;
   return subscribeEndpointChange(() => {
+    // The directory cannot say where the computer is, so it has not moved.
+    if (row()?.withheld === true) return;
     const nextWebsocketUrl = endpoint()?.websocketUrl ?? null;
-    const nextVersion = hostVersion();
+    const nextVersion = row()?.version ?? null;
     const versionChanged = nextVersion !== lastVersion;
     lastVersion = nextVersion;
     if (nextWebsocketUrl === lastWebsocketUrl) {

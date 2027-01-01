@@ -204,6 +204,176 @@ describe("webview guest birth remote partition proxy gate", () => {
     await rm(state.userDataDir, { recursive: true, force: true });
   });
 
+  it("refuses a guest when the owner changed while setProxy was pending", async () => {
+    const restoredPartition = remotePartitionFor("user-a", "host-a");
+    await writeFile(
+      browserRemotePartitionsFilePath(),
+      JSON.stringify({
+        entries: [
+          {
+            userId: "user-a",
+            hostId: "host-a",
+            partition: restoredPartition,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+    const deferred = Promise.withResolvers<void>();
+    state.setProxyDeferred = deferred;
+    let row = makeRemoteEntry("host-a");
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      fetchTrustAnchor: async () => null,
+      onPartitionDelta: () => false,
+    });
+    networksList.push(networks);
+
+    const ensurePromise = networks.ensure("host-a");
+    await vi.waitFor(() => {
+      const sess = getOrCreateSession(restoredPartition);
+      expect(sess.proxyConfigs).toHaveLength(1);
+    });
+
+    const host = new FakeHost(10);
+    installWebviewAttachGuards(host as WebContents, "win-1");
+    const onAttached = vi.fn(async () => undefined);
+    const granted = mintAttachmentGrant({
+      windowId: "win-1",
+      partition: restoredPartition,
+      onAttached,
+      onExpired: null,
+    });
+    const guest = new FakeGuest(
+      101,
+      host,
+      getOrCreateSession(restoredPartition),
+    );
+    const event = { preventDefault: vi.fn() };
+    host.emit("will-attach-webview", event, makeWebPreferences(), {
+      src: `about:blank#${granted.mount.registrationId}`,
+      partition: restoredPartition,
+    });
+    expect(event.preventDefault).not.toHaveBeenCalled();
+
+    for (const listener of state.createdListeners) listener({}, guest);
+    host.emit("did-attach-webview", {}, guest);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const dispose = state.gateDisposers.at(-1);
+    if (dispose === undefined) throw new Error("expected gate disposer");
+    expect(onAttached).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(guest.close).not.toHaveBeenCalled();
+
+    row = { ...row, owner: { kind: "user", id: "user-b" } };
+    networks.followDirectory();
+    deferred.resolve();
+    const [result, birth] = await Promise.allSettled([
+      ensurePromise,
+      granted.ready,
+    ]);
+    expect(result).toMatchObject({
+      status: "fulfilled",
+      value: { kind: "unavailable" },
+    });
+    expect.soft(onAttached).not.toHaveBeenCalled();
+    expect(birth.status).toBe("rejected");
+  });
+
+  it("keeps the gate closed when the owner changes while the tab is set up", async () => {
+    const restoredPartition = remotePartitionFor("user-a", "host-a");
+    await writeFile(
+      browserRemotePartitionsFilePath(),
+      JSON.stringify({
+        entries: [
+          {
+            userId: "user-a",
+            hostId: "host-a",
+            partition: restoredPartition,
+          },
+        ],
+      }),
+      "utf8",
+    );
+    await initRemotePartitionStore(browserRemotePartitionsFilePath());
+
+    const deferred = Promise.withResolvers<void>();
+    state.setProxyDeferred = deferred;
+    let row = makeRemoteEntry("host-a");
+    const networks = new RemoteNetworks({
+      userId: () => "user-a",
+      directory: {
+        resolve: async () => row,
+        peek: () => row,
+      },
+      openSession: () => new FakeTunnelSessionPort(true, "supported"),
+      closeGuests: async () => undefined,
+      lookup: async () => [],
+      fetchTrustAnchor: async () => null,
+      onPartitionDelta: () => false,
+    });
+    networksList.push(networks);
+
+    const ensurePromise = networks.ensure("host-a");
+    await vi.waitFor(() => {
+      const sess = getOrCreateSession(restoredPartition);
+      expect(sess.proxyConfigs).toHaveLength(1);
+    });
+
+    const host = new FakeHost(10);
+    installWebviewAttachGuards(host as WebContents, "win-1");
+    const settingUp = Promise.withResolvers<void>();
+    const onAttached = vi.fn(() => settingUp.promise);
+    const granted = mintAttachmentGrant({
+      windowId: "win-1",
+      partition: restoredPartition,
+      onAttached,
+      onExpired: null,
+    });
+    const guest = new FakeGuest(
+      101,
+      host,
+      getOrCreateSession(restoredPartition),
+    );
+    const event = { preventDefault: vi.fn() };
+    host.emit("will-attach-webview", event, makeWebPreferences(), {
+      src: `about:blank#${granted.mount.registrationId}`,
+      partition: restoredPartition,
+    });
+    expect(event.preventDefault).not.toHaveBeenCalled();
+
+    for (const listener of state.createdListeners) listener({}, guest);
+    host.emit("did-attach-webview", {}, guest);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const dispose = state.gateDisposers.at(-1);
+    if (dispose === undefined) throw new Error("expected gate disposer");
+    expect(onAttached).not.toHaveBeenCalled();
+    expect(dispose).not.toHaveBeenCalled();
+    expect(guest.close).not.toHaveBeenCalled();
+
+    deferred.resolve();
+    expect((await ensurePromise).kind).toBe("ready");
+    await vi.waitFor(() => expect(onAttached).toHaveBeenCalledTimes(1));
+    row = { ...row, owner: { kind: "user", id: "user-b" } };
+    networks.followDirectory();
+    settingUp.resolve();
+    await expect(granted.ready).rejects.toThrow();
+    expect(guest.close).toHaveBeenCalledTimes(1);
+  });
+
   it("holds the guest request gate until setProxy resolves, including for a partition restored from disk", async () => {
     const restoredPartition = remotePartitionFor("user-a", "host-a");
     await writeFile(

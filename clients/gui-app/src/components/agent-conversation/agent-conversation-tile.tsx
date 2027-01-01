@@ -259,7 +259,7 @@ function PairConversationBody(
     onExhausted: source.kind === "pair" ? leave : null,
   });
   const { relay, undeliverable, nobodyToAsk, retry, exhausted } = delivery;
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("followed");
   const openerOverride = getCommGraphCloudSubscriptionOpenerOverride();
   const opener = useMemo(
     () =>

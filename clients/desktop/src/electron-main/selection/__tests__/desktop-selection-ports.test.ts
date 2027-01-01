@@ -612,6 +612,7 @@ describe("membership across desktop directory deliveries", () => {
       return native.directoryFor(response);
     };
     return {
+      native,
       read,
       deliver,
       serialize: (view: DesktopView) => registeredHostList(view, []),
@@ -723,6 +724,26 @@ describe("membership across desktop directory deliveries", () => {
       expect(held?.lookup(z.hostId).kind).toBe("present");
     },
   );
+
+  it("gives every connection of one login the same authority, and ends it with the login", async () => {
+    const { native, read, deliver, serialize } = await windowReader();
+    const x = { ...buildHostListItem("office"), registrationRevision: "7" };
+    const team = buildTeamHostListItem("shared");
+    const first = deliver(serialize(await read([x, team], {})), true);
+    const next = deliver(serialize(await read([x], {})), true);
+    if (!first || !next) throw new Error("missing fleet");
+    const held = native.registrationOf(first, x.hostId);
+    const renewed = native.registrationOf(next, x.hostId);
+    expect(held?.admission.row.registrationRevision).toBe("7");
+    expect(renewed?.authority).toBe(held?.authority);
+    expect(held?.authority.userId).toBe("user-a");
+    expect(native.registrationOf(first, team.hostId)).toBeNull();
+
+    native.clear();
+    expect(held?.authority.signal.aborted).toBe(true);
+    expect(held?.admission.access()).toBe(false);
+    expect(native.registrationOf(next, x.hostId)).toBeNull();
+  });
 
   it("reprojecting an old fleet after an owner transfer cannot withdraw the new grant", async () => {
     const { read, deliver, serialize } = await windowReader();

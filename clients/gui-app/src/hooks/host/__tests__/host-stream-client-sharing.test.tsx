@@ -37,6 +37,7 @@ vi.mock("@/lib/host/runtime", () => {
     // The binding supplies the request context for the user ID.
     // Use the same client for both hooks.
     useHostBinding: () => ({ hostClient: spine(), hostId: null }),
+    getHostBindingSnapshot: () => null,
   };
 });
 

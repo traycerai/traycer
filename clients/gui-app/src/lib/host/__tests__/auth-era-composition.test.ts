@@ -13,7 +13,11 @@
  * a request using the wrong credential.
  */
 import { NO_SERVING_PEER_DECISION } from "@traycer-clients/shared/host-client/host-rpc-routing";
-import { staticKeyHex } from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import {
+  pqKeyWire,
+  staticKeyHex,
+} from "@traycer-clients/shared/test-fixtures/pq-public-keys";
+import { isRemoteHostDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { hostDirectoryVerdict } from "@/hooks/agent/host-directory-verdict";
 import type { BlockedHost } from "@traycer-clients/shared/host-client/remote-fetcher";
 import { DesktopListings } from "../../../../../desktop/src/renderer-shell/desktop-listings";
@@ -492,13 +496,17 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     restoreFetch = () => undefined;
   });
 
-  async function orderedWindow(mode: "local" | "remote" | "settings") {
+  async function orderedWindow(
+    mode: "local" | "remote" | "settings" | "coherent",
+  ) {
     restoreFetch = installFetch(hostsEndpoint().handler);
     onTestFinished(clearHostKeyPinStore);
     const lifetime = new AbortController();
     const authority = {
       userId: "user-a",
-      ...(mode === "settings" ? { coverage: "coherent" as const } : {}),
+      ...(mode === "settings" || mode === "coherent"
+        ? { coverage: "coherent" as const }
+        : {}),
       signal: lifetime.signal,
       canAccess: () => true,
     };
@@ -520,6 +528,12 @@ describe("auth-era composition — the credential a refresh actually uses", () =
         };
       },
       directoryFor: (response) => views.get(response),
+      registrationOf: (view, hostId) => {
+        const admission = "lookup" in view ? view.lookup(hostId) : null;
+        return admission?.kind === "present"
+          ? { registry: hostRegistryUrl(AUTHN_BASE_URL), authority, admission }
+          : null;
+      },
     };
     const runner = Object.assign(makeRunner(mode === "local"), {
       nativeHostListings: listings,
@@ -743,6 +757,56 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     ring(response);
     expect(tick.mock.calls).toEqual([["ring"]]);
     expect(read).not.toHaveBeenCalled();
+  });
+
+  it("gives a row from before the access ended no registration, also once the same one is listed again", async () => {
+    const { directory, answer, listing, publish, lifetime } =
+      await orderedWindow("coherent");
+    const listed = () => {
+      const row = directory.findById(registeredHost.hostId);
+      if (row === null) throw new Error("the computer is not listed");
+      return row;
+    };
+    publish(await answer("Fleet"));
+    const before = listed();
+    const opened = directory.registrationOf(before);
+    expect(opened?.admission.access()).toBe(true);
+
+    publish(await listing([]));
+    expect(opened?.admission.access()).toBe(false);
+    publish(await answer("Fleet"));
+
+    expect(listed().access).not.toBe(before.access);
+    expect(directory.registrationOf(listed())?.admission.access()).toBe(true);
+    expect(directory.registrationOf(before)).toBeNull();
+    lifetime.abort();
+  });
+
+  it("connects under the listing it shows, never a direct answer's or a withdrawn one", async () => {
+    const { directory, answer, wait, publish, lifetime } =
+      await orderedWindow("remote");
+    const resolve = wait();
+    const direct = directory.refresh();
+    const original = await answer("Direct");
+    publish(await answer("Fleet"));
+    resolve(original);
+    await direct;
+    const row = directory.findById(registeredHost.hostId);
+    if (!row || !isRemoteHostDirectoryEntry(row))
+      throw new Error("expected the listed row");
+    const registration = directory.registrationOf(row);
+    expect(registration?.admission.row.displayName).toBe("Fleet");
+    for (const stale of [
+      { ...row, registrationRevision: "6" },
+      { ...row, publicKey: staticKeyHex("other") },
+      { ...row, pqPublicKey: pqKeyWire("other") },
+      { ...row, websocketUrl: "wss://elsewhere.invalid" },
+      { ...row, owner: { kind: "team" as const, id: "team", name: "Team" } },
+    ])
+      expect(directory.registrationOf(stale)).toBeNull();
+    lifetime.abort();
+    expect(registration?.admission.access()).toBe(false);
+    expect(directory.registrationOf(row)).toBeNull();
   });
 
   it("returns the direct answer while a newer partial push stays in the directory", async () => {

@@ -3,6 +3,7 @@ import type { HostRpcRegistry } from "@traycer/protocol/host";
 import { POOL_HOST_ID } from "@traycer-clients/shared/host-client/host-directory";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { subscribeHostRowChanged } from "@traycer-clients/shared/host-client/host-connection-registry";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostClientForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostDirectoryEntryForHostId } from "@/hooks/host/use-host-client-for-host-id";
 import { useHostMethodSupport } from "@/hooks/host/use-host-supports-method";
@@ -47,7 +48,10 @@ export function useDraftMirrorForHost(hostId: string | null): void {
     (state) => state.contextMetadata?.userId ?? null,
   );
   const requestAccountId = useRequestContextUserId(client);
-  const transportKey = remoteAwareOwnerIdentityKey(entry, accountId);
+  const transportKey = remoteAwareOwnerIdentityKey(
+    useHeldHostEntry(entry, accountId),
+    accountId,
+  );
   const unarySupport = useHostMethodSupport(hostId, "drafts.upsert");
   const cloudSupport = useHostMethodSupport(POOL_HOST_ID, "drafts.saveForHost");
   const readiness = useReactiveHostReadiness(client);

@@ -24,10 +24,7 @@ import {
   useFrozenSandboxRebuildPark,
   useRegistrySandboxFreeze,
 } from "@/lib/host/frozen-sandbox-rebuild-park";
-import {
-  hostTransportKey,
-  remoteAwareOwnerIdentity,
-} from "@/lib/host/transport-key";
+import { hostTransportKey, connectionIdentity } from "@/lib/host/transport-key";
 import { buildHostStreamClient } from "@/hooks/host/use-host-stream-client-for";
 import { useCloudCapabilityRestored } from "@/hooks/host/use-cloud-capability-restored";
 import { useStreamAuthRevalidator } from "@/lib/host/stream-auth-revalidator";
@@ -61,9 +58,10 @@ export interface HostStreamProviderProps {
  * (notifications, git-diff, voice dictation, migration) bound to the active
  * host + `RequestContext`.
  *
- * The client is keyed on host IDENTITY (`remoteAwareOwnerIdentity`: hostId +
- * signed-in user, plus - for a remote host - its public key and relay attach
- * URL), NOT on the endpoint URL. A host restart keeps the same identity: the
+ * The client is keyed on host IDENTITY (`connectionIdentity`: hostId +
+ * signed-in user, plus - for a remote host - its public key, relay attach
+ * URL, registration, owner and access), NOT on the endpoint URL. A host
+ * restart keeps the same identity: the
  * directory row's endpoint fields move while its id does not, so the live
  * `endpoint()` provider re-dials the new address on the SAME client instead of
  * the client being rebuilt-and-closed (which churns every consumer and can
@@ -118,6 +116,8 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // teardown-close apart from a genuine underneath-close and skip a redundant
   // (and otherwise infinitely-looping) rebuild.
   const teardownInProgressRef = useRef(false);
+  // Set while there is no client because the directory withheld the row.
+  const awaitsRowRef = useRef(false);
   // Backoff for the liveness guard's rebuilds. Held via `useState`'s one-shot
   // initializer rather than `useRef(create())`, which would rebuild and
   // discard the closure on every render.
@@ -133,6 +133,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
   // in production.
   useEffect(() => {
     if (viewerGeneration !== currentViewerGeneration()) return;
+    awaitsRowRef.current = false;
     if (binding === null) {
       setValue(null);
       return;
@@ -163,6 +164,7 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
       watchHostTokens: true,
     });
     if (wsStreamClient === null) {
+      awaitsRowRef.current = target.withheld === true;
       setValue(null);
       return;
     }
@@ -187,11 +189,11 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     // Not `target.hostId` either: identity includes the authenticated user and
     // a remote host's public key / relay coordinates, so a new user or a
     // rotated remote identity on the SAME machine is a different endpoint.
-    // `remoteAwareOwnerIdentity` is the same helper `useReactiveOwnerIdentityKey`
+    // `connectionIdentity` is the same helper `useReactiveOwnerIdentityKey`
     // projects through, so successive builds compare like for like.
     rebuildBackoff.markBuilt(
       Date.now(),
-      remoteAwareOwnerIdentity(target, requestContextUserId),
+      connectionIdentity(target, requestContextUserId),
     );
     // The client and the host it dials are published in ONE value, so no
     // consumer can observe the new host beside the old client.
@@ -245,6 +247,12 @@ export function HostStreamProvider(props: HostStreamProviderProps): ReactNode {
     frozenParkReleases,
     viewerGeneration,
   ]);
+  // The row can come back under the very identity it had, so nothing above runs
+  // again for it. A client that stayed open is left alone.
+  useEffect(() => {
+    if (transportKey === null || !awaitsRowRef.current) return;
+    setRebuildNonce((nonce) => nonce + 1);
+  }, [transportKey]);
   // Liveness guard: a CLOSED client must be replaced, not left unavailable
   // until the window reloads. Legitimate closes (identity change / unmount)
   // are always paired with a value change or teardown, so this effect's

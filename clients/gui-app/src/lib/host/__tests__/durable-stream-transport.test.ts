@@ -10,6 +10,8 @@ import { createAppQueryClient } from "@/lib/query-client";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import type { StreamAuthRevalidator } from "@traycer-clients/shared/auth/bearer-revalidator";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostListItemToDirectoryEntry } from "@traycer-clients/shared/host-client/remote-fetcher";
+import { registeredHost } from "@/lib/host/test-support/listed-computer-entries";
 import type { AvailabilityRecoveryKind } from "@traycer-clients/shared/host-transport/availability-recovery-kind";
 
 // `openDurableStreamTransport` is the single place "durable stream = transport +
@@ -30,7 +32,10 @@ vi.mock("@/lib/host/stream-wake-reconnect", () => ({
 }));
 
 import { FakeBrowserViewBridge } from "@/lib/browser-view/__tests__/fake-browser-view-bridge";
-import { openDurableStreamTransport } from "@/lib/host/durable-stream-transport";
+import {
+  openDurableStreamTransport,
+  type NewHostKeys,
+} from "@/lib/host/durable-stream-transport";
 
 const RUNNER_HOST = new MockRunnerHost({
   signInUrl: "https://auth.traycer.invalid/sign-in",
@@ -102,7 +107,10 @@ function buildParams() {
       // No case in this suite exercises a verdict change; a no-op satisfies
       // the port without a second listener to drive.
       subscribeCloudVerdictChange: (_onChange: () => void) => () => undefined,
-      hostVersion: () => null,
+      row: () => null,
+      onNewKeys: "replaced" as const,
+      signedInUserId: () => "user-a",
+      isAdmitted: () => true,
       // No endpoint ever moves in these assembly tests; return a no-op disposer.
       subscribeEndpointChange: () => () => undefined,
       notifyRecoveredForNamedHost,
@@ -269,7 +277,10 @@ describe("openDurableStreamTransport", () => {
       userId: "user-a",
       endpoint: () =>
         websocketUrl === null ? null : { hostId: "host-a", websocketUrl },
-      hostVersion: () => hostVersion,
+      row: () => ({ ...FAKE_TARGET, version: hostVersion }),
+      onNewKeys: "replaced" as const,
+      signedInUserId: () => "user-a",
+      isAdmitted: () => true,
       bearer: () => null,
       auth: AUTH,
       runnerHost: RUNNER_HOST,
@@ -319,6 +330,153 @@ describe("openDurableStreamTransport", () => {
     expect(reconnectAll).toHaveBeenCalledTimes(2);
 
     transport.close();
+  });
+
+  describe("a remote computer that is listed anew", () => {
+    type Listed = Partial<typeof registeredHost>;
+    const TEAM = { kind: "team", id: "team-1", name: "Team" } as const;
+    const row = (change: Listed, access: number): HostDirectoryEntry => ({
+      ...hostListItemToDirectoryEntry(
+        { ...registeredHost, registrationRevision: "1", ...change },
+        "wss://relay.test/attach",
+      ),
+      access,
+    });
+
+    function open(onNewKeys: NewHostKeys) {
+      let listed: HostDirectoryEntry | null = row({}, 1);
+      let userId: string | null = "user-a";
+      let admitted = true;
+      const reconnectAll = vi.fn();
+      let changed: Array<() => void> = [];
+      const connections: Array<{
+        readonly target: HostDirectoryEntry;
+        closed: boolean;
+      }> = [];
+      const { params } = buildParams();
+      mocks.buildHostStreamClient.mockReset();
+      mocks.buildHostStreamClient.mockImplementation(
+        ({ target }: { readonly target: HostDirectoryEntry }) => {
+          const connection = { target, closed: false };
+          connections.push(connection);
+          return {
+            instanceId: `connection-${connections.length}`,
+            close: () => {
+              connection.closed = true;
+            },
+            isClosed: () => connection.closed,
+            getClosedReason: () => null,
+            onClosed: () => () => undefined,
+            subscribeMethodSupport: () => () => undefined,
+            subscribeAvailabilityRecovered: () => () => undefined,
+            reconnectAll,
+          };
+        },
+      );
+      mocks.subscribeStreamWakeReconnect.mockReturnValue(() => undefined);
+      const transport = openDurableStreamTransport({
+        ...params,
+        target: row({}, 1),
+        onNewKeys,
+        row: () => listed,
+        endpoint: () =>
+          listed?.websocketUrl
+            ? { hostId: listed.hostId, websocketUrl: listed.websocketUrl }
+            : null,
+        signedInUserId: () => userId,
+        isAdmitted: () => admitted,
+        subscribeEndpointChange: (onChange) => {
+          changed.push(onChange);
+          return () => {
+            changed = changed.filter((listener) => listener !== onChange);
+          };
+        },
+      });
+      return {
+        connections,
+        transport,
+        reconnectAll,
+        admit: (next: boolean) => {
+          admitted = next;
+        },
+        list: (next: HostDirectoryEntry | null) => {
+          listed = next;
+          for (const listener of [...changed]) listener();
+        },
+        signOut: () => {
+          userId = null;
+        },
+      };
+    }
+
+    it.each([
+      [
+        "registered again with the same keys",
+        row({ registrationRevision: "2" }, 1),
+      ],
+      ["moved to the person's team", row({ owner: TEAM }, 2)],
+      ["came back after the access to it ended", row({}, 2)],
+    ])("connects again under what is open when it %s", (_name, next) => {
+      const { connections, transport, list } = open("replaced");
+      list(next);
+      expect(connections.map(({ closed }) => closed)).toEqual([true, false]);
+      expect(connections[1].target).toBe(next);
+      expect(transport.wsStreamClient.isClosed()).toBe(false);
+      transport.close();
+      expect(connections[1].closed).toBe(true);
+    });
+
+    it("sends nothing to it once it belongs to somebody else, and leaves it", () => {
+      const { connections, list } = open("replaced");
+      list(null);
+      expect(connections).toHaveLength(1);
+      expect(connections[0].closed).toBe(true);
+    });
+
+    it("leaves the connection alone for a renamed computer and while the list cannot say", () => {
+      const { connections, list, reconnectAll } = open("replaced");
+      list(row({ displayName: "Another name" }, 1));
+      list({
+        ...row({}, 1),
+        websocketUrl: null,
+        transportDialability: "not-dialable",
+        withheld: true,
+      });
+      list(row({}, 1));
+      expect(connections).toHaveLength(1);
+      expect(connections[0].closed).toBe(false);
+      expect(reconnectAll).not.toHaveBeenCalled();
+    });
+
+    it("waits with a new connection until the directory admits the computer", () => {
+      const { connections, list, admit } = open("replaced");
+      const again = row({ registrationRevision: "2" }, 1);
+      admit(false);
+      list(again);
+      expect(connections.map(({ closed }) => closed)).toEqual([true]);
+      admit(true);
+      list(again);
+      expect(connections.map(({ closed }) => closed)).toEqual([true, false]);
+      expect(connections[1].target).toBe(again);
+    });
+
+    it.each([
+      ["leaves new keys to a holder built on them", "replaced", 1],
+      ["follows new keys for a holder that is not", "followed", 2],
+    ] as const)("%s", (_name, onNewKeys, opened) => {
+      const { connections, list } = open(onNewKeys);
+      list(row({ publicKey: "b".repeat(64), registrationRevision: "2" }, 1));
+      expect(connections).toHaveLength(opened);
+    });
+
+    it("opens nothing after the person signed out", () => {
+      const { connections, transport, list, signOut } = open("replaced");
+      signOut();
+      list(row({ registrationRevision: "2" }, 2));
+      expect(connections).toHaveLength(1);
+      transport.close();
+      expect(connections[0].closed).toBe(true);
+    });
   });
 
   describe("recovery reported by two tabs on one host", () => {

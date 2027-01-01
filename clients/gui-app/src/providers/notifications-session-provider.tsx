@@ -16,6 +16,7 @@ import {
 import type { IHostStreamClient } from "@traycer-clients/shared/host-transport/host-stream-client";
 import { subscribeNegotiatedManifests } from "@traycer-clients/shared/host-transport/negotiated-manifest-registry";
 import type { HostStreamRpcRegistry } from "@traycer/protocol/host/registry";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostStreamClientBindingFor } from "@/hooks/host/use-host-stream-client-for";
 import { useHostClientFor } from "@/hooks/host/use-host-client-for";
 import { useReactiveLocalHostId } from "@/hooks/host/use-reactive-local-host-id";
@@ -294,7 +295,7 @@ function useNotificationsFeedComposition(requestContextUserId: string | null) {
   // released client can still reach a shared live session. Match ownership
   // before using it for either negotiation or subscriptions.
   const servingOwnerIdentity = remoteAwareOwnerIdentityKey(
-    servingHostEntry,
+    useHeldHostEntry(servingHostEntry, requestContextUserId),
     requestContextUserId,
   );
   const servingStreamClient =

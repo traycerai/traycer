@@ -254,7 +254,7 @@ export function useCommGraphComposition(
   // Stable for this component's lifetime, and reads every host dependency live
   // on each dial - but only while this component is mounted to keep refreshing
   // them, which is why the claim below hands it back on unmount.
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("followed");
 
   const cloudOpenerOverride = getCommGraphCloudSubscriptionOpenerOverride();
   const cloudOpener = useMemo(

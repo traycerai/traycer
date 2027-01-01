@@ -1,4 +1,5 @@
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
+import { hostGrantKey } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { admittedHostKeyIdentity } from "@traycer-clients/shared/host-client/host-key-pin";
 import { localStreamOwnerIdentity } from "@traycer-clients/shared/host-transport/local-stream-owner-identity";
 import {
@@ -79,16 +80,7 @@ export function hostTransportKeyFor(
     return null;
   if (entry.websocketUrl === null) return null;
   if (isConfirmedTransportRefusal(entry, hasReadySession)) return null;
-  return [
-    entry.hostId,
-    entry.kind,
-    entry.websocketUrl,
-    // Kind and id only: a rename is the same owner. An owner change reopens this
-    // stream; the host's close ends one another holder still holds.
-    isRemoteHostDirectoryEntry(entry) && entry.owner !== null
-      ? `${entry.owner.kind}:${entry.owner.id}`
-      : "",
-  ].join(SEPARATOR);
+  return [entry.hostId, entry.kind, entry.websocketUrl].join(SEPARATOR);
 }
 
 /**
@@ -232,8 +224,36 @@ export function remoteAwareOwnerIdentityKey(
   target: HostDirectoryEntry | null,
   userId: string | null,
 ): string | null {
-  if (target === null || userId === null) {
+  // A withheld row names no connection to own one on.
+  if (target === null || target.withheld === true || userId === null) {
     return null;
   }
   return remoteAwareOwnerIdentity(target, userId);
+}
+
+/** A computer can register again with the same keys; only this tells. */
+export function remoteRegistrationRevisionOf(
+  entry: HostDirectoryEntry | null,
+): string | null {
+  return entry !== null && isRemoteHostDirectoryEntry(entry)
+    ? (entry.registrationRevision ?? null)
+    : null;
+}
+
+/**
+ * Names one CONNECTION: the identity above, and under which registration,
+ * owner and access it was opened. Only what opens a connection compares it
+ * (the durable opener, the leased stream clients, the request messenger).
+ * Whatever shows or keeps something builds on {@link remoteAwareOwnerIdentity},
+ * so a change here costs it a reconnect and nothing else.
+ */
+export function connectionIdentity(
+  target: HostDirectoryEntry,
+  userId: string,
+): string {
+  return [
+    remoteAwareOwnerIdentity(target, userId),
+    hostGrantKey(target) ?? "",
+    remoteRegistrationRevisionOf(target) ?? "",
+  ].join(SEPARATOR);
 }

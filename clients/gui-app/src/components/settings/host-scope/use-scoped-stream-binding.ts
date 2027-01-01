@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import {
   streamTransportRetain,
   useHostStreamClientBindingFor,
@@ -55,9 +56,10 @@ export function useScopedStreamBinding(
   const auth = useStreamAuthRevalidator();
   const ambientClient = useHostClient();
   const binding = useHostStreamClientBindingFor(target, auth);
+  const userId = useRequestContextUserId(ambientClient);
   const expectedKey = remoteAwareOwnerIdentityKey(
-    target,
-    useRequestContextUserId(ambientClient),
+    useHeldHostEntry(target, userId),
+    userId,
   );
   const matched =
     binding !== null && binding.transportKey === expectedKey ? binding : null;

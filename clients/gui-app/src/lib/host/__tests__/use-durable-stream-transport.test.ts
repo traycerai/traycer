@@ -25,6 +25,8 @@ const mocks = vi.hoisted(() => {
         transportDialability: "dialable",
       }),
       onChange: () => ({ dispose: () => undefined }),
+      registrationOf: vi.fn(),
+      hasMovedOn: vi.fn(),
     },
   };
 });
@@ -55,6 +57,29 @@ vi.mock("@/lib/host/durable-stream-transport", () => ({
 import { useDurableStreamTransportFactory } from "@/lib/host/use-durable-stream-transport";
 
 describe("useDurableStreamTransportFactory", () => {
+  it("opens only on a row the directory admits, and not once it knows a later one", () => {
+    const { directory } = mocks;
+    let isAdmitted = (_row: unknown): boolean => false;
+    mocks.openDurableStreamTransport.mockImplementation(
+      (params: { readonly isAdmitted: (row: unknown) => boolean }) => {
+        isAdmitted = params.isAdmitted;
+        return null;
+      },
+    );
+    renderHook(() =>
+      useDurableStreamTransportFactory("replaced"),
+    ).result.current("host-a");
+    const row = directory.findById("host-a");
+
+    expect(isAdmitted(row)).toBe(true);
+    directory.registrationOf.mockReturnValueOnce(null);
+    expect(isAdmitted(row)).toBe(false);
+    expect(directory.registrationOf).toHaveBeenLastCalledWith(row);
+    directory.hasMovedOn.mockReturnValueOnce(true);
+    expect(isAdmitted(row)).toBe(false);
+    mocks.openDurableStreamTransport.mockReset();
+  });
+
   it("routes a transport's recovery to the host it was opened for, with the kind the transport reported", () => {
     const captured: {
       notify: ((kind: AvailabilityRecoveryKind) => void) | null;
@@ -73,7 +98,9 @@ describe("useDurableStreamTransportFactory", () => {
         };
       },
     );
-    const { result } = renderHook(() => useDurableStreamTransportFactory());
+    const { result } = renderHook(() =>
+      useDurableStreamTransportFactory("replaced"),
+    );
 
     result.current("host-a");
     expect(mocks.openDurableStreamTransport).toHaveBeenCalledTimes(1);

@@ -144,6 +144,7 @@ vi.mock("../../browser-sessions/browser-sessions-transport", async () => {
       captured.transportOpens.push(userId);
       return {
         wsStreamClient: new FakeStreamClient(false),
+        isHostAttached: () => true,
         close: (): void => {
           captured.transportCloses += 1;
         },

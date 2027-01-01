@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { clearHostKeyPinStore } from "@traycer-clients/shared/host-client/host-key-pin";
 import { EventEmitter } from "node:events";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostListItem } from "@traycer/protocol/host/host-status";
@@ -312,6 +313,7 @@ describe("open browser tabs when their machine stops and starts again", () => {
   afterEach(() => {
     for (const dispose of disposers.splice(0)) dispose();
     retireAllRemoteSessions();
+    clearHostKeyPinStore();
     state.socketFactory = null;
     state.remoteNetworksDeps = null;
     vi.unstubAllGlobals();

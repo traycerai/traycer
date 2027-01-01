@@ -3224,6 +3224,44 @@ describe("scoped directory", () => {
     },
   );
 
+  it("names one access across new numbers, and another once it ended, even for the same listing", async () => {
+    const { directory, list } = await open(null);
+    const accessNow = () => directory.findById(first.hostId)?.access;
+    await list([first], true);
+    const access = accessNow();
+    expect(access).toBeTypeOf("number");
+    await list([next], true);
+    expect(accessNow()).toBe(access);
+    await list([], true);
+    expect(accessNow()).toBeUndefined();
+    await list([next], true);
+    expect(accessNow()).toBeTypeOf("number");
+    expect(accessNow()).not.toBe(access);
+  });
+
+  it("knows that a computer registered again before its own listing says so", async () => {
+    const { directory, list, registry, coherent } = await open(null);
+    await list([first], true);
+    const shown = directory.findById(first.hostId);
+    if (!shown) throw new Error("missing row");
+    expect(directory.hasMovedOn(shown)).toBe(false);
+
+    const elsewhere = new DirectoryIssue(
+      registry,
+      { authority: coherent, caller: {}, current: () => true, info: () => {} },
+      false,
+    );
+    await elsewhere.accept([next]);
+    elsewhere.finish();
+
+    expect(directory.hasMovedOn(shown)).toBe(true);
+    await list([next], true);
+    const listed = directory.findById(first.hostId);
+    if (!listed) throw new Error("missing row");
+    expect(listed.access).toBe(shown.access);
+    expect(directory.hasMovedOn(listed)).toBe(false);
+  });
+
   it("announces confirmed zero after an empty partial answer and revokes it with the login", async () => {
     const { directory, list, login } = await open(null);
     await list([], false);

@@ -2,6 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { TerminalStreamClient } from "@traycer-clients/shared/host-transport/terminal-stream-client";
 import { useHostClient } from "@/lib/host";
+import { useHeldHostEntry } from "@/hooks/host/use-held-host-entry";
 import { useHostDirectoryEntry } from "@/hooks/host/use-host-directory-entry";
 import { hostStreamTransportKeyFor } from "@/hooks/host/use-host-stream-client-for";
 import { useRetryOnHostUpdate } from "@/hooks/host/use-retry-on-host-update";
@@ -94,13 +95,16 @@ export interface UseTerminalSessionHandleArgs {
 export function useTerminalSessionHandle(
   args: UseTerminalSessionHandleArgs,
 ): TerminalSessionStoreHandle | null {
-  const hostEntry = useHostDirectoryEntry(args.hostId);
   const globalClient = useHostClient();
   const requestContextUserId = useRequestContextUserId(globalClient);
+  const hostEntry = useHeldHostEntry(
+    useHostDirectoryEntry(args.hostId),
+    requestContextUserId,
+  );
   // The store owns transport and auth/wake recovery through the warm
   // linger window. Closing on tile unmount would strand a revived session
   // with a closed socket. Dispose closes it instead.
-  const openTransport = useDurableStreamTransportFactory();
+  const openTransport = useDurableStreamTransportFactory("replaced");
   const queryClient = useQueryClient();
   const creationConfigRef = useRef({
     cols: args.cols,

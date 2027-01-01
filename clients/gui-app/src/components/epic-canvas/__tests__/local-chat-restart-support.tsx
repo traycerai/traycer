@@ -639,7 +639,10 @@ export function testLocalChatRestart(
             ? { ...ep, websocketUrl: "ws://127.0.0.1:3/rpc" }
             : ep;
         },
-        hostVersion: () => row.version,
+        row: () => row,
+        signedInUserId: () => owner,
+        onNewKeys: "replaced",
+        isAdmitted: () => true,
         userId: owner,
         bearer: liveBearer(provider),
         auth: {

@@ -237,6 +237,7 @@ function callThroughMessenger(input: {
   const { hostId, resolveTarget, confirm, disposers } = input;
   const binding = buildRuntimeHostMessenger({
     registry,
+    registrationOf: () => undefined,
     resolveTarget,
     confirmRowBeforeSignIn: confirm,
     auth: null,

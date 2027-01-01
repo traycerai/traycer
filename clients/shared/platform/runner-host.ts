@@ -4,6 +4,7 @@ import type {
   RemoteMcpLoginResult,
 } from "@traycer/protocol/host/mcp-remote-login";
 import { loggableIpcError } from "./desktop-state-fault";
+import type { RemoteRegistration } from "../host-transport/remote/remote-registration";
 import { type SandboxSetupBuildCalls } from "./sandbox-setup-builds";
 import type { HostOwnershipResult } from "../host-client/host-ownership";
 import type { EnvironmentTransport } from "../environment/environment-cloud";
@@ -1687,6 +1688,11 @@ export interface NativeHostListings {
         { kind: "partial" | "complete" }
       >
     | undefined;
+  /** What a connection to a computer `directoryFor` admitted must carry. */
+  registrationOf?(
+    view: import("../host-client/ordered-directory").DirectoryResult,
+    hostId: string,
+  ): RemoteRegistration | null;
   started(): number;
   current(
     identity: string,
