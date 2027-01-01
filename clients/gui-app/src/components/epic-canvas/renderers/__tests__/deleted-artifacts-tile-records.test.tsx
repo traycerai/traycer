@@ -2143,7 +2143,10 @@ describe("the Deleted tile when the person can do something about a failed reque
         },
       },
     });
+  /** The computer's answer when the cloud couldn't be reached. */
   const unreachable = failure("E_CLOUD_UNREACHABLE", false);
+  /** Its answer when the cloud could, and reported an error. */
+  const cloudFailed = failure("RPC_ERROR", false);
 
   /** What the computer says of its own connection to the cloud. */
   const CLOUD = {
@@ -2157,11 +2160,17 @@ describe("the Deleted tile when the person can do something about a failed reque
       cloudSyncStatus: "disconnected",
       liveUpdatesDelayed: false,
     },
-    "cut off while the task is open": {
+    "without live updates": {
       cloudSyncStatus: "connected",
       liveUpdatesDelayed: true,
     },
   } as const;
+  const CLOUDS = [
+    "connected",
+    "reconnecting",
+    "disconnected",
+    "without live updates",
+  ] as const;
   const cloudIs = (cloud: keyof typeof CLOUD) =>
     act(() =>
       task.handle.store.setState({
@@ -2194,36 +2203,32 @@ describe("the Deleted tile when the person can do something about a failed reque
     },
   );
 
-  it.each(["disconnected", "cut off while the task is open"] as const)(
-    "asks for a connection to list only while the computer has none (%s), and lists on Retry",
-    async (lost) => {
-      state.failingCursors.add(null);
-      state.readError = unreachable;
-      await renderTile([]);
-      for (const cloud of ["connected", "reconnecting"] as const) {
-        cloudIs(cloud);
-        await screen.findByText("Couldn't load deleted artifacts.");
-        expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
-      }
-
-      cloudIs(lost);
-      expect(screen.getByText(CONNECT_TO_LIST)).toBeTruthy();
-      expect(screen.queryByText("No deleted artifacts")).toBeNull();
-
-      state.failingCursors.clear();
-      state.pages.set(null, { entries: [plan], nextCursor: null });
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await find("Plan");
-      expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
-    },
-  );
-
-  it("does not ask for a connection when the computer has none but the request failed otherwise", async () => {
+  it("asks for a connection to list when the computer couldn't reach the cloud, and lists on Retry", async () => {
     state.failingCursors.add(null);
+    state.readError = unreachable;
     await renderTile([]);
-    cloudIs("disconnected");
+    for (const cloud of CLOUDS) {
+      cloudIs(cloud);
+      await screen.findByText(CONNECT_TO_LIST);
+    }
+    expect(screen.queryByText("No deleted artifacts")).toBeNull();
 
-    await screen.findByText("Couldn't load deleted artifacts.");
+    state.failingCursors.clear();
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await find("Plan");
+    expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
+  });
+
+  it("does not ask for a connection to list when the cloud reported an error", async () => {
+    state.failingCursors.add(null);
+    state.readError = cloudFailed;
+    await renderTile([]);
+    for (const cloud of CLOUDS) {
+      cloudIs(cloud);
+      await screen.findByText("Couldn't load deleted artifacts.");
+      expect(screen.queryByText(CONNECT_TO_LIST)).toBeNull();
+    }
   });
 
   it("keeps the rows of a refresh that lost the connection, and the text through a retry", async () => {
@@ -2235,10 +2240,7 @@ describe("the Deleted tile when the person can do something about a failed reque
     state.failingCursors.add(null);
     state.readError = unreachable;
     await task.restored(gone);
-    cloudIs("connected");
-    await screen.findByText("Couldn't refresh deleted artifacts.");
-    cloudIs("disconnected");
-    expect(screen.getByText(CONNECT_TO_LIST)).toBeTruthy();
+    await screen.findByText(CONNECT_TO_LIST);
     expect(listedTitles()).toEqual(["Plan", "Older"]);
 
     state.failingCursors.clear();
@@ -2252,61 +2254,63 @@ describe("the Deleted tile when the person can do something about a failed reque
     await waitForElementToBeRemoved(() => screen.queryByText(CONNECT_TO_LIST));
   });
 
-  it("asks for a connection for a later page only while the computer has none", async () => {
+  it("asks for a connection for a later page that couldn't reach the cloud", async () => {
     state.pages.set(null, { entries: [plan], nextCursor: "after-plan" });
     state.failingCursors.add("after-plan");
     state.readError = unreachable;
     await renderTile([]);
-    cloudIs("connected");
     await find("Plan");
     fireEvent.click(loadMoreButton());
 
-    await screen.findByText(loadMoreError);
-    cloudIs("disconnected");
-    expect(screen.getByText(CONNECT_TO_LIST)).toBeTruthy();
+    await screen.findByText(CONNECT_TO_LIST);
     expect(listedTitles()).toEqual(["Plan"]);
   });
 
-  it.each([
-    { when: "the request fails", today: "Couldn't load this preview." },
-    {
-      when: "the computer has no copy",
-      today: "No saved body is available to preview.",
-    },
-  ])(
-    "asks for a connection to preview only while the computer has none, when $when",
-    async ({ when, today }) => {
-      state.pages.set(null, { entries: [plan], nextCursor: null });
-      state.failPreview = when === "the request fails";
-      state.readError = unreachable;
-      state.previews.set(planKey, {
-        source: "records",
-        kind: "unavailable",
-        reason: "notHeldOffline",
-      });
-      await renderTile([]);
-      for (const cloud of ["connected", "reconnecting"] as const) {
-        cloudIs(cloud);
-        await screen.findByText(today);
-        expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
-      }
-
-      cloudIs("disconnected");
-      // The preview is read again for the changed connection.
-      await screen.findByText(CONNECT_TO_PREVIEW);
-      expect(screen.queryByText(today)).toBeNull();
-
-      state.failPreview = false;
-      state.previews.set(planKey, {
-        source: "records",
-        kind: "markdown",
-        markdown: "Held text.",
-      });
-      fireEvent.click(screen.getByRole("button", { name: "Retry" }));
-      await screen.findByText("Held text.");
+  it("asks for a connection to preview what the computer doesn't hold only while it has none", async () => {
+    const today = "No saved body is available to preview.";
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.previews.set(planKey, {
+      source: "records",
+      kind: "unavailable",
+      reason: "notHeldOffline",
+    });
+    await renderTile([]);
+    for (const cloud of [
+      "connected",
+      "reconnecting",
+      "without live updates",
+    ] as const) {
+      cloudIs(cloud);
+      await screen.findByText(today);
       expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
-    },
-  );
+    }
+
+    cloudIs("disconnected");
+    // The preview is read again for the changed connection.
+    await screen.findByText(CONNECT_TO_PREVIEW);
+    expect(screen.queryByText(today)).toBeNull();
+
+    state.previews.set(planKey, {
+      source: "records",
+      kind: "markdown",
+      markdown: "Held text.",
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByText("Held text.");
+    expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
+  });
+
+  it("does not ask for a connection to preview when the cloud reported an error", async () => {
+    state.pages.set(null, { entries: [plan], nextCursor: null });
+    state.failPreview = true;
+    state.readError = cloudFailed;
+    await renderTile([]);
+    for (const cloud of CLOUDS) {
+      cloudIs(cloud);
+      await screen.findByText("Couldn't load this preview.");
+      expect(screen.queryByText(CONNECT_TO_PREVIEW)).toBeNull();
+    }
+  });
 
   it("says what a retry of the preview failed with, in place of the answer before it", async () => {
     state.pages.set(null, { entries: [plan], nextCursor: null });
@@ -2362,23 +2366,18 @@ describe("the Deleted tile when the person can do something about a failed reque
   );
 
   it.each([
-    { cloud: "connected", shown: "Couldn't restore this artifact" },
-    { cloud: "reconnecting", shown: "Couldn't restore this artifact" },
-    { cloud: "disconnected", shown: "Connect to restore this artifact." },
-    {
-      cloud: "cut off while the task is open",
-      shown: "Connect to restore this artifact.",
-    },
-  ] as const)(
-    "says '$shown' when a restore can't reach the cloud and the computer is $cloud",
-    async ({ cloud, shown }) => {
+    { failed: unreachable, shown: "Connect to restore this artifact." },
+    { failed: cloudFailed, shown: cloudFailed.message },
+  ])(
+    "says '$shown' when a restore fails with $failed.code, and offers it again",
+    async ({ failed, shown }) => {
       state.pages.set(null, { entries: [plan], nextCursor: null });
       const refused = Promise.withResolvers<void>();
       toast.error.mockImplementation(() => refused.resolve());
-      state.answerRevive = () => Promise.reject(unreachable);
+      state.answerRevive = () => Promise.reject(failed);
       await renderTile([]);
       const planRow = await row("Plan");
-      cloudIs(cloud);
+      cloudIs("without live updates");
       fireEvent.click(restoreIn(planRow));
       await act(() => refused.promise);
 

@@ -14,10 +14,7 @@ import {
 } from "@/lib/host/version-skew-copy";
 import { readHostDirectoryEntry } from "@traycer-clients/shared/host-client/host-connection-registry";
 import { getClientAppVersion } from "@/lib/app-version";
-import {
-  isTaskCloudCutOff,
-  useTaskCloudCutOff,
-} from "@/hooks/epic/use-task-cloud-down";
+import { useTaskCloudDown } from "@/hooks/epic/use-task-cloud-down";
 import { redialHostForRetry } from "@/lib/host/session-connectivity";
 import {
   hashKey,
@@ -134,21 +131,19 @@ const CONNECT_TO_RESTORE_COPY = "Connect to restore this artifact.";
 
 /**
  * What the person can do about a failed request, or `null` when nothing is
- * known to help. A computer also says that it can't reach the cloud when the
- * cloud answers with an error, so `connectCopy` needs its connection to be down.
+ * known to help.
  */
 function useRemedyCopy(
   connectCopy: string,
 ): (error: HostRpcError | null) => string | null {
   const hostId = useTabHostId();
-  const isCutOff = useTaskCloudCutOff();
-  return (error) => remedyCopy(error, hostId, isCutOff ? connectCopy : null);
+  return (error) => remedyCopy(error, hostId, connectCopy);
 }
 
 function remedyCopy(
   error: HostRpcError | null,
   hostId: string,
-  connectCopy: string | null,
+  connectCopy: string,
 ): string | null {
   switch (error?.code) {
     case "E_CLOUD_UNREACHABLE":
@@ -1186,14 +1181,11 @@ function RecordsDeletedArtifactsTile(props: {
         }
       },
       onError: (error, { hostId }) => {
-        const connectCopy = isTaskCloudCutOff(handle.store.getState())
-          ? CONNECT_TO_RESTORE_COPY
-          : null;
         // The shared toast has its own words for a method the computer lacks.
         const remedy =
           error.code === "E_HOST_UNSUPPORTED"
             ? null
-            : remedyCopy(error, hostId, connectCopy);
+            : remedyCopy(error, hostId, CONNECT_TO_RESTORE_COPY);
         if (remedy === null) toastFromHostError(error, RESTORE_FAILED_COPY);
         else toast.error(remedy);
       },
@@ -1535,11 +1527,12 @@ function usePreviewFailure(
   answer: DeletedArtifactsReadResponseV20 | undefined,
   error: HostRpcError | null,
 ): string | null {
-  const isCutOff = useTaskCloudCutOff();
+  const cloudIsDown = useTaskCloudDown();
   const remedy = useRemedyCopy(CONNECT_TO_PREVIEW_COPY);
   // The answer can be an earlier one that the failed request left in place.
   if (error !== null) return remedy(error) ?? "Couldn't load this preview.";
-  return isCutOff &&
+  // A computer also answers `notHeldOffline` when the cloud reports an error.
+  return cloudIsDown &&
     answer?.source === "records" &&
     answer.kind === "unavailable" &&
     answer.reason === "notHeldOffline"

@@ -63,6 +63,16 @@ describe("PendingArtifactTabBody", () => {
     expect(shown()).toBe("Loading…");
   });
 
+  it("keeps loading while only the computer's live updates are delayed", () => {
+    task.store.setState({
+      hasFreshCloudSyncStatus: true,
+      cloudSyncStatus: "connected",
+      liveUpdatesDelayed: true,
+    });
+    renderBody(true);
+    expect(shown()).toBe("Loading…");
+  });
+
   it("keeps loading while the computer has not said whether it is connected", () => {
     task.store.setState({
       hasFreshCloudSyncStatus: false,
