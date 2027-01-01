@@ -459,6 +459,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
           cliBinaryPath: "/home/u/.local/bin/traycer",
           cliVersion: "1.2.0",
           requiredCliVersion: "1.3.0",
+          needsNewerApp: false,
           desktopUpdate: null,
           hostName: "host-a",
         }),
@@ -583,6 +584,7 @@ describe("<HostOverviewAnswerCard/> draws only an answer with something to say, 
       cliBinaryPath: "/home/u/.local/bin/traycer",
       cliVersion: "1.2.0",
       requiredCliVersion: "1.3.0",
+      needsNewerApp: false,
       desktopUpdate: null,
       hostName: "host-a",
     });
@@ -626,7 +628,7 @@ describe("<HostOverviewOperationCard/> force controls are destructive, Restart s
         onForceRestart={null}
         onRestart={vi.fn()}
         onForceUpdate={null}
-        cliFloorBlocked={false}
+        floorBlocker={null}
         foregroundHeldFinish={null}
         completion={completion}
       />,
@@ -649,7 +651,7 @@ describe("<HostOverviewOperationCard/> force controls are destructive, Restart s
         onForceRestart={null}
         onRestart={null}
         onForceUpdate={vi.fn()}
-        cliFloorBlocked={false}
+        floorBlocker={null}
         foregroundHeldFinish={null}
         completion={completion}
       />,
@@ -670,7 +672,7 @@ describe("<HostOverviewOperationCard/> force controls are destructive, Restart s
         onForceRestart={vi.fn()}
         onRestart={null}
         onForceUpdate={null}
-        cliFloorBlocked={false}
+        floorBlocker={null}
         foregroundHeldFinish={null}
         completion={completion}
       />,
@@ -692,7 +694,7 @@ describe("<HostOverviewOperationCard/> tone", () => {
         onForceRestart={null}
         onRestart={null}
         onForceUpdate={null}
-        cliFloorBlocked={false}
+        floorBlocker={null}
         foregroundHeldFinish={null}
         completion={completion}
       />,

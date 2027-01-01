@@ -54,6 +54,7 @@ vi.mock("sonner", () => ({
   },
 }));
 
+import { HOST_APP_FLOOR_REASON } from "@traycer-clients/shared/host-version/client-floor-reason";
 import type { ReactNode } from "react";
 import {
   act,
@@ -438,6 +439,24 @@ function splitFloorManifest(): HostAvailableManifest {
       floorStagedManifest("1.3.0-rc.4").versions[0],
       clearStagedManifest("1.3.0-rc.3").versions[0],
     ],
+  };
+}
+
+/** The staged version refuses the Traycer app on that computer. */
+function appFloorStagedManifest(version: string): HostAvailableManifest {
+  const manifest = clearStagedManifest(version);
+  return {
+    ...manifest,
+    versions: manifest.versions.map((entry) => ({
+      ...entry,
+      platforms: {
+        "darwin-arm64": {
+          ...entry.platforms["darwin-arm64"],
+          available: false,
+          unavailableReason: HOST_APP_FLOOR_REASON,
+        },
+      },
+    })),
   };
 }
 
@@ -2144,6 +2163,23 @@ describe("HostOverviewOperationCard — a work park under an unmet CLI floor", (
     });
   }
 
+  it("names the app, and offers no command-line help, when the app is what is too old", async () => {
+    const fixture = floorParkFixture(appFloorStagedManifest("1.3.0-rc.3"));
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderPanel();
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("host-overview-operation-phase").textContent,
+      ).toBe("Update waits for a newer version of the Traycer app");
+    });
+    expect(
+      screen.queryByTestId("host-overview-operation-installation-help"),
+    ).toBeNull();
+  });
+
   it("reads the command-line-tools sentence, not the zero-session count", async () => {
     const fixture = floorParkFixture(floorStagedManifest("1.3.0-rc.3"));
     recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
@@ -2230,7 +2266,7 @@ describe("HostOverviewOperationCard — the floor sentence and its affordance", 
     // `installDegrade` (no `host.update.install` negotiated) retires the
     // region: `HostOverviewUpdatesRegion` short-circuits to the degraded
     // notice and renders no remedy row at all. The card is behind no such
-    // gate. Falsifies `cliFloorBlocked = updates.cliFloor !== null`, which is
+    // gate. Falsifies a blocker read from `updates.cliFloor` alone, which is
     // true here — the check still runs and the walk still finds the floor.
     let checks = 0;
     const fixture = buildOverviewHostFixture({

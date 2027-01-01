@@ -28,6 +28,7 @@ import {
 import { hostHomeDir } from "../store/paths";
 import { MLDSA_SIDECAR_SUFFIX } from "@traycer-clients/shared/release-verify/mldsa";
 import { resolveCliVersion } from "../cli-version";
+import { installedAppEpoch } from "./app-epoch";
 import {
   evaluateHostClientFloor,
   hostClientFloorRefusalMessage,
@@ -262,6 +263,8 @@ export async function createRegistryClient(
       const floor = evaluateHostClientFloor({
         cliVersion: resolveCliVersion(process.env),
         requiredCliVersion: entry.requiredCliVersion,
+        minimumEpoch: entry.minimumEpoch,
+        appEpoch: await installedAppEpoch(opts.environment),
       });
       if (floor.kind === "unreleased-cli") {
         // Named exemption, and loud on purpose: a dev build IS below every
@@ -275,18 +278,19 @@ export async function createRegistryClient(
         });
       }
       if (isHostClientFloorRefusal(floor)) {
-        logger.warn("Registry refused a version this CLI cannot run", {
+        const { kind: verdict, ...requirement } = floor;
+        logger.warn("Registry refused a version this computer cannot use", {
           environment: opts.environment,
           resolvedVersion,
-          requiredCliVersion: floor.requiredCliVersion,
-          verdict: floor.kind,
+          ...requirement,
+          verdict,
         });
         throw cliError({
           code: CLI_ERROR_CODES.HOST_CLIENT_FLOOR_UNMET,
           message: hostClientFloorRefusalMessage(floor, resolvedVersion),
           details: {
             resolvedVersion,
-            requiredCliVersion: floor.requiredCliVersion,
+            ...requirement,
             cliVersion: resolveCliVersion(process.env),
           },
           exitCode: 1,

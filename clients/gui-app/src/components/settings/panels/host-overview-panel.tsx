@@ -1,3 +1,4 @@
+import type { UpdateFloorBlocker } from "@/components/home/host-update-operation-copy";
 import { MoveBackdrop } from "@/components/settings/move/move-backdrop";
 import { TEAM_MEMBERSHIP_REQUIRED_MESSAGE } from "@traycer-clients/shared/host-transport/local-open-auth";
 import { DOOR_STATE_TITLES } from "@/lib/host/door-state-titles";
@@ -1794,7 +1795,7 @@ export function HostOverviewPanel(props: {
   const remedyRowRendered =
     usable && updates.degrade === null && updates.summary.remedy !== null;
 
-  // Whether the card's park sentence may name the CLI floor. THREE conditions,
+  // Whether the card's park sentence may name the floor. THREE conditions,
   // and each one is a defect that shipped without it:
   //
   // 1. The affordance is on screen (above). A sentence that names a way
@@ -1817,11 +1818,13 @@ export function HostOverviewPanel(props: {
   //    other direction. `offersForceRestart` is half the test because it is
   //    what decides the button RENDERS: at a zero count it does not, which is
   //    the observed hardware case and must still substitute.
-  const cliFloorBlocked =
+  const parkFloor =
     operationView !== null &&
     remedyRowRendered &&
-    !(parkForceControl !== null && offersForceRestart(operationView)) &&
-    updates.cliFloorForVersion(operationView.targetVersion) !== null;
+    !(parkForceControl !== null && offersForceRestart(operationView))
+      ? updates.cliFloorForVersion(operationView.targetVersion)
+      : null;
+  const floorBlocker = parkFloor === null ? null : floorBlockerOf(parkFloor);
 
   // The header is one cluster for every host. The verbs that need a live host
   // to answer are left out while it can't be reached rather than disabled:
@@ -2048,7 +2051,7 @@ export function HostOverviewPanel(props: {
               hostName: displayName,
               // Resolved above, where the three conditions behind it are
               // stated.
-              cliFloorBlocked,
+              floorBlocker,
               automaticActivation: matchesActivationPark(
                 automaticActivation,
                 operationView,
@@ -2112,7 +2115,7 @@ export function HostOverviewPanel(props: {
               // Otherwise today's staged-wait force.
               onForceUpdate: localForegroundRun ? null : parkForceControl,
               onInstallationHelp:
-                cliFloorBlocked && props.tab !== "updates"
+                floorBlocker === "cli" && props.tab !== "updates"
                   ? () => setDoctorOpen(true)
                   : null,
               foregroundHeldFinish,
@@ -2841,6 +2844,12 @@ interface BoundDispatchConfirmation extends BoundDispatchOffer {
  * Returns the OFFER rather than a boolean so the sentence the dialog states is
  * built from the same view that satisfied the condition, in one place.
  */
+function floorBlockerOf(floor: {
+  readonly needsNewerApp: boolean;
+}): UpdateFloorBlocker {
+  return floor.needsNewerApp ? "app" : "cli";
+}
+
 function deriveActivationAutoOpen(input: {
   readonly usable: boolean;
   /** The page-wide lifecycle gate. See the call site for why this defers. */

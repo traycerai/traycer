@@ -20,6 +20,7 @@ import {
   managedInstallationWithCli,
   stagedRecord,
   managedInstallationWithCliAndStage,
+  appFloorManifest,
   floorManifest,
   floorManifestWithoutRequiredVersion,
   lowerRcFallbackManifest,
@@ -722,6 +723,40 @@ describe("Overview updates — CLI floor remedy", () => {
     // fabricated Update now that ignores both remedy and asset eligibility.
     expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
     screen.getByRole("button", { name: "Copy command" });
+  });
+
+  it("sends a person whose app is too old for the host to the app's update", async () => {
+    const fixture = buildOverviewHostFixture({
+      hostId: "host-a",
+      isLocalMachine: false,
+      hostVersion: "1.2.0",
+      installation: managedInstallationWithCli(
+        installRecord("1.2.0", null),
+        "1.2.0",
+        "desktop",
+        "/home/u/.traycer/cli/bin/traycer",
+      ),
+      overrideHandlers: {
+        "host.update.check": () =>
+          Promise.resolve({
+            outcome: "ok" as const,
+            effectiveIncludePreReleases: false,
+            includePreReleasesSource: "stable-default" as const,
+            manifest: appFloorManifest("1.3.0"),
+          }),
+      },
+    });
+    recordNegotiatedHostMethods("host-a", ALL_OVERVIEW_METHODS);
+    hostBindingMock.current = bindingWith(fixture.client);
+    scopeOverrides.current = scopeFrom("host-a", fixture);
+    renderPanel();
+    await selectHostOverviewTab("updates");
+
+    await screen.findByText(
+      "Update Traycer first. This host update needs a newer version of the Traycer app on host-a: update the app there and open it once. This page rechecks while it is open.",
+    );
+    expect(screen.queryByRole("button", { name: "Update now" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Copy command" })).toBeNull();
   });
 
   it("retains the remedy when the stored CLI is new, with the older-copy sentence", async () => {

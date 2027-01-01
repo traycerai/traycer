@@ -20,6 +20,7 @@ import type {
   HostStagedRecord,
   StoredCliInstallManifest,
 } from "@traycer/protocol/config/installation-records";
+import { HOST_APP_FLOOR_REASON } from "@traycer-clients/shared/host-version/client-floor-reason";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { useDesktopDialogStore } from "@/stores/dialogs/desktop-dialog-store";
 import { __resetAppLocalNotificationsStoreForTests } from "@/stores/notifications/app-local-notifications-store";
@@ -443,6 +444,24 @@ export function floorManifest(
           unavailableReason: available
             ? null
             : "Needs Traycer CLI 1.3.0 or newer (this host's CLI is 1.2.0).",
+        },
+      },
+    })),
+  };
+}
+
+/** The executing CLI found the app on its computer too old for `version`. */
+export function appFloorManifest(version: string): HostAvailableManifest {
+  const base = multiVersionManifest([version]);
+  return {
+    ...base,
+    versions: base.versions.map((entry) => ({
+      ...entry,
+      platforms: {
+        "darwin-arm64": {
+          ...entry.platforms["darwin-arm64"],
+          available: false,
+          unavailableReason: HOST_APP_FLOOR_REASON,
         },
       },
     })),

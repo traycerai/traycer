@@ -75,6 +75,7 @@ import {
   smAppServiceAgentLabelId,
 } from "../host/host-paths";
 import { backfillSubstrateOwnerAtLaunch } from "../host/substrate-backfill-contender";
+import { recordInstalledDesktopApp } from "../host/desktop-app-record";
 import { HostLifecyclePolicyStore } from "../host/host-lifecycle-policy";
 import { probeLocalHostActivity } from "../host/host-state";
 import {
@@ -1222,6 +1223,7 @@ async function runWindowPhase(state: BootState): Promise<AppServices> {
     rev: bootPolicy.rev,
     reason: localHostCapability === "none" ? "no-local-host" : "managed",
   });
+  void recordInstalledDesktopApp(hostLayout.rootDir);
   // Desktop never bundles or supervises the host binary - the CLI is the
   // lifecycle authority. This lifecycle is metadata-first: it watches the
   // environment-scoped pid.json and connects.

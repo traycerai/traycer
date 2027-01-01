@@ -49,13 +49,16 @@ export interface UpdateOperationCopy {
   readonly needsQualifiedMarker: boolean;
 }
 
+/** What is too old on a machine for the release its update is waiting to run. */
+export type UpdateFloorBlocker = "cli" | "app";
+
 export function describeUpdateOperation(input: {
   readonly view: FleetUpdateView;
   readonly hostName: string;
   /**
-   * Whether this surface's CLI-FLOOR lane is active — the executing CLI on that
-   * machine is below the projected release's floor, so the region is rendering
-   * the remedy row and its `Show installation help` instead of Update now.
+   * Set while this surface's FLOOR lane is active — the executing CLI on that
+   * machine, or its Traycer app, is too old for the projected release, so the
+   * region is rendering the remedy row instead of Update now.
    *
    * It changes exactly one sentence: a work park's. See
    * {@link waitingForWorkSentence}. Everything else about a floor-blocked host
@@ -64,19 +67,19 @@ export function describeUpdateOperation(input: {
    * flight is not blocked by a floor the summary walk found on some other
    * candidate.
    *
-   * `false` from the landing banner, and that is not an oversight: the banner
+   * `null` from the landing banner, and that is not an oversight: the banner
    * has no floor lane and no installation-help affordance, so the substituted
    * sentence would name a way forward that is nowhere on that screen. The
    * count sentence is at least honest there, and Settings is one click away.
    */
-  readonly cliFloorBlocked: boolean;
+  readonly floorBlocker: UpdateFloorBlocker | null;
   readonly automaticActivation?: boolean;
 }): UpdateOperationCopy {
   const { view, hostName } = input;
   const primary =
     input.automaticActivation && view.kind === "waiting-to-activate"
-      ? waitingForWorkSentence(view.blockingSessionCount, false)
-      : primarySentence(view, input.cliFloorBlocked);
+      ? waitingForWorkSentence(view.blockingSessionCount, null)
+      : primarySentence(view, input.floorBlocker);
   return {
     primary,
     accessibleLabel: `${hostName}: ${primary}`,
@@ -96,7 +99,7 @@ function carriesQualificationInline(view: FleetUpdateView): boolean {
 
 function primarySentence(
   view: FleetUpdateView,
-  cliFloorBlocked: boolean,
+  floorBlocker: UpdateFloorBlocker | null,
 ): string {
   if (view.kind === "unknown") {
     const lastKnown = view.lastKnownKind;
@@ -109,9 +112,9 @@ function primarySentence(
     // experience contract's offline row asks for the last known state, and
     // before the view carried it the only available answer was the generic
     // unknown above.
-    return `Last seen: ${phaseSentence(lastKnown, view, cliFloorBlocked)}`;
+    return `Last seen: ${phaseSentence(lastKnown, view, floorBlocker)}`;
   }
-  return phaseSentence(view.kind, view, cliFloorBlocked);
+  return phaseSentence(view.kind, view, floorBlocker);
 }
 
 /**
@@ -145,7 +148,7 @@ function versionSuffix(target: string | null): string {
  */
 interface PhaseSentenceContext {
   readonly view: FleetUpdateView;
-  readonly cliFloorBlocked: boolean;
+  readonly floorBlocker: UpdateFloorBlocker | null;
   /** `view.targetVersion`, hoisted because most arms need it. */
   readonly target: string | null;
   /** ` to v<target>`, or "" when the host reported no target. */
@@ -163,8 +166,8 @@ const PHASE_SENTENCE: Record<
   downloading: ({ to }) => `Downloading update${to}`,
   preparing: ({ to }) => `Preparing update${to}`,
   applying: ({ to }) => `Installing update${to}`,
-  "waiting-for-work": ({ view, cliFloorBlocked }) =>
-    waitingForWorkSentence(view.blockingSessionCount, cliFloorBlocked),
+  "waiting-for-work": ({ view, floorBlocker }) =>
+    waitingForWorkSentence(view.blockingSessionCount, floorBlocker),
   // A parked activation must NOT
   // keep saying "Updating". It is placed, it is waiting for a restart, and the
   // host is still serving in the meantime.
@@ -218,12 +221,12 @@ const PHASE_SENTENCE: Record<
 function phaseSentence(
   kind: FleetUpdateViewKind,
   view: FleetUpdateView,
-  cliFloorBlocked: boolean,
+  floorBlocker: UpdateFloorBlocker | null,
 ): string {
   const target = view.targetVersion;
   return PHASE_SENTENCE[kind]({
     view,
-    cliFloorBlocked,
+    floorBlocker,
     target,
     to: versionSuffix(target),
   });
@@ -290,7 +293,7 @@ export function describeLastSeenUpdateClause(
   const target = view.targetVersion;
   return clause({
     view,
-    cliFloorBlocked: false,
+    floorBlocker: null,
     target,
     to: versionSuffix(target),
   });
@@ -304,9 +307,9 @@ export function describeLastSeenUpdateClause(
  */
 function waitingForWorkSentence(
   blockingSessionCount: number | null,
-  cliFloorBlocked: boolean,
+  floorBlocker: UpdateFloorBlocker | null,
 ): string {
-  // A CLI version block makes the session count misleading, even at zero.
+  // A version block makes the session count misleading, even at zero.
   // Point to the existing installation help instead of repeating its remedy.
   //
   // That the row is the ONLY way forward is the CALLER's finding, not a fact
@@ -321,8 +324,11 @@ function waitingForWorkSentence(
   // Only the WORK park. `waiting-to-activate` names a restart, and a restart
   // into bytes that are already placed is not something a CLI upgrade unblocks;
   // substituting there would trade one wrong sentence for another.
-  if (cliFloorBlocked) {
+  if (floorBlocker === "cli") {
     return "Update waits for Traycer's command-line tools to be updated — see installation help";
+  }
+  if (floorBlocker === "app") {
+    return "Update waits for a newer version of the Traycer app";
   }
   // "Waits", not "will continue": the park is a fact about the stage, and
   // what resumes it is the next update run - a host's own automatic check

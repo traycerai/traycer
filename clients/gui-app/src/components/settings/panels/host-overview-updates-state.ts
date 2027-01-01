@@ -36,6 +36,7 @@ import {
 } from "@traycer-clients/shared/host-version/compare-host-versions";
 import {
   HOST_CLIENT_FLOOR_REASON_PREFIX,
+  isHostAppFloorRefusedAsset,
   isHostClientFloorRefusedAsset,
 } from "@traycer-clients/shared/host-version/client-floor-reason";
 import {
@@ -1698,6 +1699,8 @@ interface CliFloor {
    * clears it, so the remedy is help only and the recheck does not run.
    */
   readonly repairable: boolean;
+  /** The Traycer app on that computer is too old, whatever its CLI. */
+  readonly needsNewerApp: boolean;
 }
 
 interface ForceUpdateRefusal {
@@ -1754,6 +1757,7 @@ function deriveCliFloorAndForceGate(input: {
             cliBinaryPath: input.cliManifest?.binaryPath ?? null,
             cliVersion: input.cliManifest?.version ?? null,
             requiredCliVersion: cliFloor.requiredCliVersion,
+            needsNewerApp: cliFloor.needsNewerApp,
             desktopUpdate: input.desktopUpdate,
             hostName: input.hostName,
           }),
@@ -1787,6 +1791,9 @@ function readCliFloor(
 ): CliFloor | null {
   if (entry === undefined) return null;
   const asset = platformAssetFor(entry.platforms, platformKey);
+  if (isHostAppFloorRefusedAsset(asset)) {
+    return { requiredCliVersion: null, repairable: true, needsNewerApp: true };
+  }
   if (!isHostClientFloorRefusedAsset(asset)) return null;
   // The version decorates the verdict; it never decides it. Older payloads
   // can omit the field while the authored refusal still names the requirement.
@@ -1798,6 +1805,7 @@ function readCliFloor(
     requiredCliVersion,
     repairable:
       requiredCliVersion === null || isValidHostVersion(requiredCliVersion),
+    needsNewerApp: false,
   };
 }
 
@@ -1859,6 +1867,9 @@ function describeForceUpdateRefusal(input: {
     return `Traycer couldn't verify the command-line tools version v${input.version} needs on ${input.hostName}: its catalog entry declares a requirement this page cannot read.`;
   }
   const floor = readCliFloor(entry, input.platformKey);
+  if (floor?.needsNewerApp) {
+    return `v${input.version} needs a newer version of the Traycer app on ${input.hostName}. Update Traycer first.`;
+  }
   if (floor !== null) {
     return floor.repairable && floor.requiredCliVersion !== null
       ? `v${input.version} needs Traycer CLI ${floor.requiredCliVersion} or newer on ${input.hostName}. Update the command-line tools first.`

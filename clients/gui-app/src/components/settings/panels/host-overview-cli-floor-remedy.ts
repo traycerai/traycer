@@ -79,6 +79,8 @@ export interface CliFloorRemedyInput {
   readonly cliBinaryPath: string | null;
   readonly cliVersion: string | null;
   readonly requiredCliVersion: string | null;
+  /** The refusal is about the Traycer app on that computer, not its CLI. */
+  readonly needsNewerApp: boolean;
   readonly desktopUpdate: DesktopAppUpdateSnapshot | null;
   readonly hostName: string;
 }
@@ -87,6 +89,7 @@ export interface CliFloorRemedyInput {
 export function describeCliFloorRemedy(
   input: CliFloorRemedyInput,
 ): CliFloorRemedy {
+  if (input.needsNewerApp) return describeAppFloorRemedy(input);
   // Reject invalid floors before routing. Older projectors can mark them
   // repairable, but no upgrade can satisfy them. Match CliFloor.repairable
   // so the recheck also stops.
@@ -144,6 +147,28 @@ export function describeCliFloorRemedy(
     posixCliUpgradeCommand(input.cliBinaryPath),
     "Copy command",
   );
+}
+
+// Only the app on the host's own computer counts, so how the CLI got there
+// does not matter, and another computer's app can only be updated over there.
+function describeAppFloorRemedy(input: CliFloorRemedyInput): CliFloorRemedy {
+  const { desktopUpdate, hostName } = input;
+  if (!input.isLocalMachine || desktopUpdate === null) {
+    return {
+      sentence: `Update Traycer first. This host update needs a newer version of the Traycer app on ${hostName}: update the app there and open it once. This page rechecks while it is open.`,
+      actions: [],
+    };
+  }
+  if (desktopUpdate.status === "up-to-date") {
+    return {
+      sentence:
+        "This host update needs a newer version of Traycer Desktop, and there is none for you yet. Your current host keeps working.",
+      actions: [
+        { kind: "desktop-check", label: "Check again", checkOnMount: false },
+      ],
+    };
+  }
+  return describeDesktopRemedy(desktopUpdate, input);
 }
 
 function describePackageManagerRemedy(

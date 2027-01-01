@@ -98,6 +98,7 @@ function input(options: {
     cliBinaryPath: "/home/u/.local/bin/traycer",
     cliVersion: "1.2.0",
     requiredCliVersion: "1.3.0",
+    needsNewerApp: false,
     desktopUpdate: options.desktopUpdate,
     hostName: "build-host",
     ...options.overrides,
@@ -1072,6 +1073,70 @@ describe("describeCliFloorRemedy", () => {
             `& 'C:\\Users\\O${quoteChar}${quoteChar}Brien\\cli\\traycer.exe' host restart`,
         },
       ]);
+    },
+  );
+});
+
+describe("a host that needs a newer app", () => {
+  function remedy(options: {
+    isLocalMachine: boolean;
+    source: CliInstallSource | null;
+    desktopUpdate: DesktopAppUpdateSnapshot | null;
+  }) {
+    return describeCliFloorRemedy(
+      input({
+        ...options,
+        platform: "darwin-arm64",
+        overrides: { needsNewerApp: true, requiredCliVersion: null },
+      }),
+    );
+  }
+
+  // The app is what is too old, so how the CLI was installed changes nothing.
+  it.each(sources)(
+    "offers the app update when one is available (CLI from %s)",
+    (source) => {
+      const result = remedy({
+        isLocalMachine: true,
+        source,
+        desktopUpdate: snapshot("available", { latestVersion: "2.0.0" }),
+      });
+      expect(result.sentence).toBe(
+        "Update Traycer Desktop to 2.0.0 to install this host update.",
+      );
+      expect(result.actions.map((action) => action.kind)).toEqual([
+        "desktop-download",
+      ]);
+    },
+  );
+
+  it("says there is none yet instead of asking for a restart", () => {
+    const result = remedy({
+      isLocalMachine: true,
+      source: "desktop",
+      desktopUpdate: snapshot("up-to-date", {}),
+    });
+    expect(result.sentence).toContain("needs a newer version of Traycer");
+    expect(result.sentence).toContain("keeps working");
+    expect(result.actions).toEqual([
+      { kind: "desktop-check", label: "Check again", checkOnMount: false },
+    ]);
+  });
+
+  it.each([
+    ["another computer", false, snapshot("available", {})],
+    ["a browser on the same computer", true, null],
+  ])(
+    "sends %s to the app on the host's computer",
+    (_case, isLocalMachine, desktopUpdate) => {
+      const result = remedy({
+        isLocalMachine,
+        source: "desktop",
+        desktopUpdate,
+      });
+      expect(result.sentence).toMatch(/^Update Traycer first\./);
+      expect(result.sentence).toContain("build-host");
+      expect(result.actions).toEqual([]);
     },
   );
 });

@@ -610,6 +610,7 @@ import {
   type HostUpdateParkReason,
 } from "../host-update-park-latch";
 import { encodeStageFingerprint } from "@traycer-clients/shared/host-version/stage-fingerprint";
+import { HOST_APP_FLOOR_REASON } from "@traycer-clients/shared/host-version/client-floor-reason";
 import { readHostTeardownProcesses } from "@traycer-clients/shared/host-lifecycle";
 import { HOST_UPDATE_SERVICE_UNSTARTABLE_EXIT_CODE } from "@traycer/protocol/host/lifecycle-constants";
 import {
@@ -1031,6 +1032,25 @@ async function flushMicrotasks(): Promise<void> {
 // platformKey }`, NOT a flat `{latest, versions[].platformAsset}` shape
 // (fixup A1 - every fixture using the old flat shape validated the parsing
 // bug rather than catching it).
+function unavailableSnapshotFixture(version: string, reason: string): unknown {
+  return {
+    manifest: {
+      latest: version,
+      versions: [
+        {
+          version,
+          yanked: false,
+          platforms: {
+            "darwin-arm64": { available: false, unavailableReason: reason },
+          },
+        },
+      ],
+    },
+    manifestUrl: "https://example.com/versions.json",
+    platformKey: "darwin-arm64",
+  };
+}
+
 function availableSnapshotFixture(
   latest: string,
   availableVersions: readonly string[],
@@ -1946,6 +1966,33 @@ describe("coalescing: duplicate in-flight submissions join rather than re-execut
 // host, and re-kicks once the mutation completes.
 // ---------------------------------------------------------------------------
 describe("two lanes: mutation vs download independence", () => {
+  // The CLI marks a host that would refuse this app unavailable.
+  it("stageLatest downloads nothing when the latest host is unavailable here", async () => {
+    const controller = newController("production");
+    await writeInstallRecord("production", {
+      version: "1.7.0",
+      runtimeVersion: "1.7.0",
+    });
+    vi.mocked(runBundledTraycerCliJson).mockImplementation(async (args) =>
+      args.includes("available")
+        ? unavailableSnapshotFixture("1.8.0", HOST_APP_FLOOR_REASON)
+        : {},
+    );
+    const downloads: string[][] = [];
+    vi.mocked(streamBundledTraycerCliJson).mockImplementation(async (opts) => {
+      if (opts.args.includes("download")) downloads.push([...opts.args]);
+      return { data: {} };
+    });
+
+    await controller.stageLatest();
+
+    expect(runBundledTraycerCliJson).toHaveBeenCalledWith(
+      expect.arrayContaining(["available"]),
+      expect.anything(),
+    );
+    expect(downloads).toEqual([]);
+  });
+
   it("stageLatest defers starting a new download while a mutation is active, then re-kicks once it settles", async () => {
     const controller = newController("production");
     writeInstallRecord("production", {
