@@ -35,6 +35,8 @@ declare global {
       boot(name: string): void;
       give(mountId: string): Promise<void>;
       openPage(mountId: string): Promise<void>;
+      openForms(mountId: string): Promise<void>;
+      onlyFramePages(): void;
       hold(offset: number): void;
       release(): void;
       refuse(path: string): void;
@@ -402,4 +404,27 @@ test.describe("in the real frame", () => {
       .toContain("traycer/notifications/document-ready");
     await expect(heading(page, "First page")).toBeVisible();
   });
+});
+
+// Chrome asks the framing page's `frame-src` before the page's own
+// `form-action 'none'`, and paints its error page over the frame.
+test("a form that points off the site leaves the page where it is", async ({
+  page,
+}) => {
+  await boot(page);
+  await page.evaluate(() => window.__artifactApp?.onlyFramePages());
+  await page.evaluate(() => window.__artifactApp?.openForms("m1"));
+  const frame = page.frame({ name: "m1" });
+  if (frame === null) throw new Error("no frame for m1");
+
+  await frame.getByRole("button", { name: "Send out" }).click();
+  await frame.getByRole("button", { name: "Handled" }).click();
+  // The page's own handler ran first, and found nothing refused yet.
+  await expect(frame.locator("#own")).toHaveAttribute("data-seen", "false");
+  await frame.evaluate(() => document.forms[0].submit());
+  await frame.getByRole("button", { name: "Close" }).click();
+  await page.waitForTimeout(1_000);
+
+  expect(frame.url()).toContain("/m/m1/forms.html");
+  await expect(frame.locator("p")).toHaveText("hi");
 });

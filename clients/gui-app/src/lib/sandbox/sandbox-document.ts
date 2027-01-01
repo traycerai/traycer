@@ -844,6 +844,36 @@ function bootstrapMain(config: BootstrapConfig): void {
     anchor.setAttribute("target", "_self");
   };
 
+  // A sandbox page may send a form nowhere (`form-action 'none'`), but Chrome
+  // asks the framing page's `frame-src` first and paints its error page over a
+  // served page that tries. So the send is refused here, before it starts.
+  // `method="dialog"` sends nothing and closes its dialog. Bubble phase, as
+  // for clicks below: a page's own handlers see the event untouched.
+  // ponytail: a handler that stops propagation without preventing the default
+  // still reaches the error page.
+  const closesDialog = (method: string | null | undefined): boolean =>
+    method?.toLowerCase() === "dialog";
+  window.addEventListener("submit", (event: SubmitEvent) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    const method =
+      event.submitter?.getAttribute("formmethod") ??
+      form.getAttribute("method");
+    if (!closesDialog(method)) event.preventDefault();
+  });
+  // `form.submit()` fires no event.
+  const nativeSubmit: unknown = Reflect.get(
+    HTMLFormElement.prototype,
+    "submit",
+  );
+  HTMLFormElement.prototype.submit = function (this: HTMLFormElement): void {
+    if (
+      closesDialog(this.getAttribute("method")) &&
+      typeof nativeSubmit === "function"
+    )
+      Reflect.apply(nativeSubmit, this, []);
+  };
+
   // Bubble phase on window, so a page that handles its own clicks (and calls
   // preventDefault) keeps them.
   window.addEventListener("click", (event) => {

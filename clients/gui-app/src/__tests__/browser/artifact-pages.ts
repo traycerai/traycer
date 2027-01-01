@@ -8,6 +8,7 @@ import {
   type AppReadMessage,
   type PortMessage,
 } from "@/lib/sandbox/artifact-pages/messages";
+import { buildArtifactDocument } from "@/lib/sandbox/artifact-serving/artifact-document";
 
 interface AppRead {
   readonly mountId: string;
@@ -25,6 +26,10 @@ interface ArtifactApp {
   /** A new channel for a mount; settles when the worker has it. */
   give(mountId: string): Promise<void>;
   openPage(mountId: string): Promise<void>;
+  /** As the app frames a page with forms: its own document, posting allowed. */
+  openForms(mountId: string): Promise<void>;
+  /** Refuses every frame but the pages sites, as the website's policy does. */
+  onlyFramePages(): void;
   /** Reads at or past `offset` are acked and kept until `release`. */
   hold(offset: number): void;
   release(): void;
@@ -62,10 +67,39 @@ function fileAt(
       '<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"/>',
     ],
     "who.txt": ["text/plain", mountId],
+    "forms.html": ["text/html", formsPage()],
   };
   if (!Object.hasOwn(files, path)) return null;
   const [mediaType, body] = files[path];
   return { mediaType, body: text(body) };
+}
+
+/** A page the way the app composes it, with forms that point off the site. */
+function formsPage(): string {
+  return buildArtifactDocument(
+    `<link rel="icon" href="data:,"><p>hi</p>
+    <form method="post" action="https://outside.invalid/collect"><button>Send out</button></form>
+    <form id="own" action="https://outside.invalid/own"><button>Handled</button></form>
+    <form method="dialog"><button>Close</button></form>
+    <script>
+      document.getElementById("own").addEventListener("submit", (event) => {
+        event.target.dataset.seen = String(event.defaultPrevented);
+        event.preventDefault();
+      });
+    </script>`,
+    {
+      policySource: "http:",
+      csp: null,
+      theme: {
+        appliesToRoot: false,
+        colorScheme: "light",
+        background: null,
+        variables: {},
+      },
+      nonce: "n",
+      shortcuts: [],
+    },
+  );
 }
 
 const log: string[] = [];
@@ -150,6 +184,21 @@ window.addEventListener("message", (event: MessageEvent<unknown>) => {
   }
 });
 
+async function frameAt(
+  mountId: string,
+  page: string,
+  permissions: readonly string[],
+): Promise<void> {
+  await give(mountId);
+  const frame = document.createElement("iframe");
+  frame.sandbox.add(...permissions);
+  frame.name = mountId;
+  frame.src = `${origin}/m/${mountId}/${page}`;
+  const loaded = new Promise((resolve) => (frame.onload = resolve));
+  document.body.append(frame);
+  await loaded;
+}
+
 window.__artifactApp = {
   log,
   reads,
@@ -162,15 +211,19 @@ window.__artifactApp = {
     document.body.append(starter);
   },
   give,
-  openPage: async (mountId) => {
-    await give(mountId);
-    const frame = document.createElement("iframe");
-    frame.sandbox.add("allow-scripts", "allow-same-origin");
-    frame.name = mountId;
-    frame.src = `${origin}/m/${mountId}/index.html`;
-    const loaded = new Promise((resolve) => (frame.onload = resolve));
-    document.body.append(frame);
-    await loaded;
+  openPage: (mountId) =>
+    frameAt(mountId, "index.html", ["allow-scripts", "allow-same-origin"]),
+  openForms: (mountId) =>
+    frameAt(mountId, "forms.html", [
+      "allow-scripts",
+      "allow-forms",
+      "allow-same-origin",
+    ]),
+  onlyFramePages: () => {
+    const meta = document.createElement("meta");
+    meta.httpEquiv = "Content-Security-Policy";
+    meta.content = `frame-src http://*.localhost:${window.location.port}`;
+    document.head.append(meta);
   },
   hold: (offset) => {
     holdFrom = offset;
