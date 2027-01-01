@@ -392,7 +392,7 @@ const censusRows: ReadonlyArray<{
       {
         name: "Phone switcher artifact Delete",
         source: "src/components/epic-canvas/mobile/switcher-row-actions.tsx",
-        evidence: "onDeleted: closeOpenTile,",
+        evidence: "else if (isArtifact) remove();",
       },
     ],
   },

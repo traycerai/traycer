@@ -3,6 +3,7 @@ import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
 
 interface ArtifactDeletionCards {
+  readonly ownsOpenTile: (instanceId: string) => boolean;
   readonly acknowledge: () => readonly string[];
   readonly release: () => void;
 }
@@ -27,7 +28,11 @@ export function beginArtifactDeletionCards(
         : [],
   );
   if (targets.length === 0 && wholeList === null) {
-    return { acknowledge: () => artifactIds, release() {} };
+    return {
+      ownsOpenTile: () => false,
+      acknowledge: () => artifactIds,
+      release() {},
+    };
   }
 
   const marker = Symbol();
@@ -107,6 +112,10 @@ export function beginArtifactDeletionCards(
     targets.length === 0 ? undefined : store.subscribe(stopWhenCardsClose);
 
   return {
+    // Closing a tile clears its mark, including a tile Back can reopen
+    // under the same instance ID.
+    ownsOpenTile: (instanceId) =>
+      store.getState().ownArtifactDeletionTabs.get(instanceId) === marker,
     acknowledge() {
       acknowledged = true;
       const artifacts = wholeList?.store.getState().artifacts;
