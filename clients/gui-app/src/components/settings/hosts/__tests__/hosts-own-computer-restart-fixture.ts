@@ -6,17 +6,6 @@ vi.mock("@/lib/analytics", async () =>
     await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
   ).analyticsModule(),
 );
-vi.mock(
-  "@/components/settings/environment/use-hosts-running-configuration",
-  async (importOriginal) =>
-    (
-      await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
-    ).hostsRunningConfigurationModule(
-      await importOriginal<
-        typeof import("@/components/settings/environment/use-hosts-running-configuration")
-      >(),
-    ),
-);
 vi.mock("@/hooks/chats/use-cloud-chat-queries", async (importOriginal) =>
   (
     await import("@/components/settings/personal/__tests__/local-pick-computer-away-mocks")
@@ -243,6 +232,10 @@ export function mountOwnHostSettingsTree(): () => ReactNode {
       hosts: [],
     }),
   });
+  return ownHostSettingsTree(harness);
+}
+
+export function ownHostSettingsTree(harness: TeamPageHarness): () => ReactNode {
   answerDirectoryFromWorld();
   return () =>
     createElement(

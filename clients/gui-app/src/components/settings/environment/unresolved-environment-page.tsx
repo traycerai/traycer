@@ -1,4 +1,10 @@
-import { use, useCallback, useSyncExternalStore, type ReactNode } from "react";
+import {
+  use,
+  useCallback,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   HostReadFailure,
@@ -9,6 +15,8 @@ import {
   type HostScopeOption,
 } from "@/components/settings/host-scope/host-scope-model";
 import {
+  type SettingsHostScope,
+  type HostScope,
   useHostScopeFor,
   WINDOW_HOST_SELECTION,
 } from "@/components/settings/host-scope/use-host-scope";
@@ -23,6 +31,14 @@ import { hostScopeNeedsUpdate } from "@/components/settings/host-scope/host-scop
 import { HostUpdateRequiredSlot } from "@/components/settings/host-scope/host-update-required-slot";
 import { SettingsPanelShell } from "@/components/settings/settings-panel-shell";
 import { SettingsSectionContext } from "@/components/settings/settings-section-context";
+import {
+  currentViewerGeneration,
+  subscribeViewerGeneration,
+} from "@/stores/auth/viewer-generation";
+import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
+import { useHostReadRefusal } from "@/components/settings/host-scope/use-host-read-refusal";
+import { SingleHostSettingsPanel } from "@/components/settings/panels/host-settings-panel";
+import { useHostsPageTabSelection } from "@/components/settings/panels/host-overview-tab-state";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import type { HostRpcRegistry } from "@/lib/host";
 import type { HostRpcError } from "@traycer-clients/shared/host-transport/host-messenger";
@@ -66,27 +82,8 @@ function useHostAwaitingUpdate(
   };
 }
 
-/** No configuration is known yet: never mount a configuration's editors. */
-export function UnresolvedEnvironmentPage(): ReactNode {
-  const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
+function useStatusFailure(hostId: string | null) {
   const queryClient = useQueryClient();
-  const { hostId, isOwnComputer } = useSettingsEnvironmentDefaultHost(
-    scope,
-    scope.activeHostId,
-  );
-  const awaitedHost = isOwnComputer
-    ? findHostOption(scope.hosts, hostId)
-    : scope.host;
-  const awaitedScope =
-    awaitedHost === scope.host && hostId === scope.hostId
-      ? scope
-      : {
-          ...scope,
-          host: awaitedHost,
-          hostId: awaitedHost?.hostId ?? null,
-          hostLabel: awaitedHost?.name ?? scope.hostLabel,
-          isViewingActive: hostId !== null && hostId === scope.activeHostId,
-        };
   const subscribe = useQueryEntrySubscribe(
     hostId === null ? null : statusQueryKey(hostId),
   );
@@ -107,6 +104,30 @@ export function UnresolvedEnvironmentPage(): ReactNode {
     }
     void queryClient.invalidateQueries({ queryKey: statusQueryKey(hostId) });
   };
+  return { failure, retry };
+}
+
+/** No configuration is known yet: never mount a configuration's editors. */
+export function UnresolvedEnvironmentPage(): ReactNode {
+  const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
+  const { hostId, isOwnComputer } = useSettingsEnvironmentDefaultHost(
+    scope,
+    scope.activeHostId,
+  );
+  const awaitedHost = isOwnComputer
+    ? findHostOption(scope.hosts, hostId)
+    : scope.host;
+  const awaitedScope =
+    awaitedHost === scope.host && hostId === scope.hostId
+      ? scope
+      : {
+          ...scope,
+          host: awaitedHost,
+          hostId: awaitedHost?.hostId ?? null,
+          hostLabel: awaitedHost?.name ?? scope.hostLabel,
+          isViewingActive: hostId !== null && hostId === scope.activeHostId,
+        };
+  const { failure, retry } = useStatusFailure(hostId);
   const updateHost = useHostAwaitingUpdate(scope.hosts, hostId, scope.nowMs);
   if (updateHost !== null) {
     return (
@@ -151,5 +172,72 @@ export function UnresolvedEnvironmentPage(): ReactNode {
       </HostReadFailure>
     );
   }
+  if (
+    isOwnComputer &&
+    awaitedHost !== null &&
+    use(SettingsSectionContext) === "host"
+  ) {
+    return <UnresolvedOwnHost host={awaitedHost} scope={awaitedScope} />;
+  }
   return <SettingsPageLoading testId="environment-source-loading" />;
+}
+
+// The service can confirm an outage without knowing the environment. Hold
+// only the identity through startup, never a client or another host's controls.
+function UnresolvedOwnHost({
+  host,
+  scope,
+}: {
+  readonly host: HostScopeOption;
+  readonly scope: HostScope;
+}): ReactNode {
+  const viewer = useSyncExternalStore(
+    subscribeViewerGeneration,
+    currentViewerGeneration,
+  );
+  const pending = useSettingsHostScopeStore(
+    (state) => state.pendingHostId !== null || state.editing !== null,
+  );
+  const refusal = useHostReadRefusal(host.hostId);
+  const owner = JSON.stringify([viewer, host.hostId]);
+  const [held, setHeld] = useState<string | null>(null);
+  const down =
+    !host.connectable &&
+    (host.health.state === "not-installed" || host.health.state === "stopped");
+  if (
+    pending ||
+    scope.listsFailed ||
+    refusal.refused ||
+    refusal.outdated ||
+    (!down && held !== owner)
+  ) {
+    if (held !== null) setHeld(null);
+    return <SettingsPageLoading testId="environment-source-loading" />;
+  }
+  if (held !== owner) setHeld(owner);
+  const row = { ...host, connectable: false };
+  const recovery: SettingsHostScope = {
+    ...scope,
+    host: row,
+    hosts: [row],
+    readHostAtDispatch: () => null,
+    status: down ? "unreachable" : "connecting",
+    client: null,
+    shownFromRow: true,
+    ...(down ? { localRecovery: true } : {}),
+    waitingPersonalHost: false,
+    accountListsAnswered: !scope.isLoading,
+  };
+  return <LocalHostRecovery key={owner} scope={recovery} />;
+}
+
+function LocalHostRecovery({
+  scope,
+}: {
+  readonly scope: SettingsHostScope;
+}): ReactNode {
+  const { tab, selectTab, scopePending } = useHostsPageTabSelection(scope);
+  return scopePending ? null : (
+    <SingleHostSettingsPanel scope={scope} tab={tab} onSelectTab={selectTab} />
+  );
 }

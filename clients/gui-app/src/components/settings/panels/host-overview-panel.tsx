@@ -196,7 +196,10 @@ import {
   hostListedOffline,
   isHostScopeUsable,
 } from "@/components/settings/host-scope/host-scope-status";
-import type { HostScope } from "@/components/settings/host-scope/use-host-scope";
+import type {
+  HostScope,
+  SettingsHostScope,
+} from "@/components/settings/host-scope/use-host-scope";
 import {
   isUnenrolledSandboxOption,
   type HostScopeOption,
@@ -265,12 +268,7 @@ const LOCAL_RECORD_TICK_MS = 1_000;
 // this replaced, for the same reason.
 // eslint-disable-next-line complexity
 export function HostOverviewPanel(props: {
-  readonly scope: HostScope;
-  /**
-   * Settings shows the host from its account row while it still places it
-   * (`SettingsHostScope.shownFromRow`).
-   */
-  readonly shownFromRow: boolean;
+  readonly scope: SettingsHostScope;
   /** True when this shell has a CLI bridge for the local-only doctor repairs. */
   readonly hasLocalBridge: boolean;
   readonly onLocalDoctorFix: (
@@ -360,7 +358,7 @@ export function HostOverviewPanel(props: {
   // however well a gate hides the result.
   const usable = isHostScopeUsable(scope.status) && client !== null;
   const { binding: inventoryBinding, retry: retryInventory } =
-    useOverviewInventoryBinding(scope, usable && !props.shownFromRow);
+    useOverviewInventoryBinding(scope, usable && !scope.shownFromRow);
   // THIS machine's host, affirmatively down, with the bridge right here.
   // `unreachable` only — while `connecting` the route may still resolve. What
   // this state gets is NOT a Start verb: this machine's host is brought back
@@ -371,13 +369,13 @@ export function HostOverviewPanel(props: {
   // forgot to start my host". It gets the bridge doctor, and — in the one
   // state the automation deliberately leaves alone, the user having removed
   // Traycer from this computer — the consent-reversing Reinstall.
-  // A computer shown from its account row is refused or too old, not down:
-  // it gets no bridge doctor and no Reinstall.
+  // An account row alone only allows recovery on the local service's word.
+  // A refusal, a version block and a returning host keep the bridge closed.
   const localDown =
     scope.status === "unreachable" &&
     (host?.isLocalMachine ?? false) &&
     props.hasLocalBridge &&
-    !props.shownFromRow;
+    (!scope.shownFromRow || scope.localRecovery === true);
 
   const [doctorOpen, setDoctorOpen] = useState(false);
   const [updateStatusSlot, setUpdateStatusSlot] =
@@ -385,7 +383,7 @@ export function HostOverviewPanel(props: {
   // A sheet opened before the page turned into a computer's account-row view
   // closes, with any repair it had open: its logs and fixes reach the host.
   // Adjust-during-render, like the restart confirm's closes below.
-  if (doctorOpen && props.shownFromRow) {
+  if (doctorOpen && scope.shownFromRow && !localDown) {
     setDoctorOpen(false);
   }
   // The status read the offline notice's "Try again" started, still in flight.
@@ -438,7 +436,7 @@ export function HostOverviewPanel(props: {
     host.isLocalMachine &&
     props.hasLocalBridge &&
     management !== null &&
-    !props.shownFromRow
+    !scope.shownFromRow
       ? host.hostId
       : null;
 
@@ -2214,7 +2212,7 @@ export function HostOverviewPanel(props: {
       hostName={displayName}
       usable={usable}
       connecting={connecting}
-      shownFromRow={props.shownFromRow}
+      shownFromRow={scope.shownFromRow}
       hasPageContext={pageCtx !== null}
       duplicateNameCount={pageCtx?.duplicateNameCount ?? 1}
       canEdit={mayChangeConfiguration}
@@ -2744,14 +2742,7 @@ export function HostOverviewPanel(props: {
           localDown
             ? {
                 kind: "bridge",
-                // Non-null in this branch by construction, and the `??` is
-                // unreachable: `localDown` requires `hasLocalBridge`, which the
-                // parent defines as `management !== null && isLocalMachine` —
-                // every conjunct `forceRestartLocalHostId` needs. Not a
-                // fail-closed default: an empty id is ALLOWED against a host
-                // with no identity machinery (the `unenrolled` arm), so this
-                // rests on the proof above, not on the fallback.
-                expectedHostId: forceRestartLocalHostId ?? "",
+                expectedHostId: host.hostId,
               }
             : {
                 kind: "rpc",

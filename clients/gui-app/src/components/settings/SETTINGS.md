@@ -840,12 +840,18 @@ The Environment default stays unresolved until the window's own computer is
 listed and its status has answered. The picker shows a spinner, and every
 Environment page waits without mounting its editors. Failed host lists reuse
 `HostScopeGate`; failed status reads show the existing settings read error and
-Retry. An answered host keeps its Local or Personal default. When this
-computer's own service says its host is stopped or not installed, no status is
-waited for: once Personal's host list has answered, the default is that
-computer's Local row, or Personal when the list names it, so its Host page
-opens with Reinstall or the doctor. A window with no
-host (Traycer cloud serves, or the desktop's own computer is off) waits until
+Retry. An answered host keeps its Local or Personal default.
+
+With nothing picked, Hosts can show this computer while the default stays
+unresolved. Its own service must report **Stopped** or **Not installed** and
+the computer must have no route. With a local management bridge, the page
+offers **Run doctor** and, when the bridge reports that the person removed
+Traycer, **Reinstall Traycer**. Reinstall stays visible during an attempt
+and after a failed attempt. The page keeps this computer's row while it
+starts and its first status is pending. The row has no client and never
+writes a pick. Other Environment pages keep waiting.
+
+A window with no target computer or serving host waits until
 Personal's host list has answered, so it never opens on Personal and then
 moves. Any host on Personal, computer or sandbox, keeps Personal. When none
 is, the account's computers still run their own settings, so it opens on the
@@ -2141,11 +2147,10 @@ refuses for good, or its status read settled on a non-retryable error that is
 not a first `not_admitted`. If that computer has an account registry row, the
 scope is that row alone (`hostRowDemotion`, `shownFromRow`): `unreachable`, no
 client, listed once with the picked environment's members. The Overview shows
-its account-backed rows and the menu's removal; for this computer it is not
-"down" (`localDown` reads `shownFromRow`), so the header offers no Run doctor or
-Reinstall, and the
-environment section reads no owner. Its other bridge reads stay: the
-Command-line tools hint and its tab dot. The page can turn into this view
+its account-backed rows and the menu's removal. A refusal or version block
+offers neither Run doctor nor Reinstall. The environment section reads no
+owner. The Command-line tools hint and its tab dot still use the bridge.
+The page can turn into this view
 without remounting (a named entry for the computer already placed), so what
 was open is withdrawn: the force-restart id is null on this view, which closes
 a bridge restart confirm and the force offer, and the Doctor sheet closes,
@@ -2155,17 +2160,17 @@ or abandons the computer, or the default resolves, the scope is the usual one
 again. A rail pick of another computer is the way out; re-picking the shown
 one does nothing, and returning to the active host only ends the named entry
 it was offered for (`abandonHostEntry`, fenced on `pendingAct`), never
-clearing another computer's pin. A computer with no route is left to the
-wait, as every offline computer is. While a computer is shown this way the
+clearing another computer's pin. An offline registry row alone cannot start
+local recovery. While a computer is shown this way the
 rail reads no row's environment label or update badge, as during the wait: a
 new read there would re-read the computer whose read failed. The phone line
 drops its environment prefix.
 
-`useHostScope()` (`host-scope/use-host-scope.ts`) holds no state of its own:
-every input is a shared store, the query cache, the door store or the
-negotiated manifests, so the rail and every panel that calls it resolve the
-same host in the same render. It is the single hook every panel under the
-picker reads; `usePersonalHostScope()` beside it is the same
+`UnresolvedEnvironmentPage` holds the recovery row for this viewer and
+computer until the default resolves. `useHostScope()`
+(`host-scope/use-host-scope.ts`) remains stateless. The rail and every panel
+under the picker read the shared selection through it.
+`usePersonalHostScope()` beside it is the same
 host model over a fixed "follow the active host" selection, for the Personal
 and Account pages. Its status enum is the safety contract, because three
 of its states look identical if you only check `client !== null`:
