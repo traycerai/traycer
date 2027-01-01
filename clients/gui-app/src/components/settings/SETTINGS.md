@@ -7323,7 +7323,9 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
       Environment, **Stays on** (`host-stays-on-row.tsx`: a sandbox's idle rule,
       or on this computer what quitting Traycer does, each with Change; another
       computer does not report it, so it has no row, and nor has an agent's
-      sandbox known only from a cached list) and, on a sandbox, **Cost**
+      sandbox known only from a cached list), **While asleep** for a sleeping
+      Linux sandbox with a current program status (saving, the local time
+      programs expire, or files only) and, on a sandbox, **Cost**
       (`host-cost-row.tsx`: rate and today, and the ledger folds open under it;
       a team's sandbox with no price has no row). The open ledger names who
       pays for one of the person's own sandboxes, **You** or **{team}, for
