@@ -4,7 +4,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ReadBillingPlanFetchResult } from "@traycer-clients/shared/auth/billing-plan";
-import { useReadOnReturn } from "@/hooks/bot-connectors/use-read-on-return";
+import { useOnceOnReturn } from "@/hooks/use-once-on-return";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useAuthService } from "@/lib/host";
@@ -63,6 +63,10 @@ export function useAuthReadBillingPlan(
   const auth = useAuthService();
   const userId = useAuthStore(signedInUserId);
   const plan = useQuery(billingPlanQueryOptions(auth, userId, account));
-  useReadOnReturn(plan.refetch, userId !== null && account !== null);
+  // Not joined to a read under way, which can be older than what they changed.
+  useOnceOnReturn(
+    userId !== null && account !== null,
+    () => void plan.refetch({ cancelRefetch: true }),
+  );
   return plan;
 }

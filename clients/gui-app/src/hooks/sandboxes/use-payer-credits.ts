@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 import { createStore, useStore, type StoreApi } from "zustand";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import {
@@ -10,6 +10,7 @@ import {
 import { readTeamCredits } from "@traycer-clients/shared/environment/team-bundle-balance";
 import { teamBundleBalanceMc } from "@/components/hosts/sandbox-create-model";
 import { useAuthUserWhen } from "@/hooks/auth/use-auth-user-query";
+import { useOnceOnReturn } from "@/hooks/use-once-on-return";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useHostBinding } from "@/lib/host";
@@ -79,33 +80,6 @@ function useVisit(payer: Payer, handoff: CreditsVisit | null) {
       visit.setState({ ...payer, id: crypto.randomUUID() });
   }, [visit, payer]);
   return { visit, verification, matches };
-}
-
-function useRefreshOnReturn(visit: CreditsVisit, active: boolean) {
-  useEffect(() => {
-    if (!active) return;
-    let returned = false;
-    function leave() {
-      returned = false;
-    }
-    function resume() {
-      if (document.visibilityState === "hidden") {
-        leave();
-        return;
-      }
-      if (returned) return;
-      returned = true;
-      restart(visit);
-    }
-    window.addEventListener("blur", leave);
-    window.addEventListener("focus", resume);
-    document.addEventListener("visibilitychange", resume, true);
-    return () => {
-      window.removeEventListener("blur", leave);
-      window.removeEventListener("focus", resume);
-      document.removeEventListener("visibilitychange", resume, true);
-    };
-  }, [active, visit]);
 }
 
 function matchesRoster(check: Verification, user: AuthenticatedUser) {
@@ -182,7 +156,7 @@ export function usePayerCredits(
   );
   const { visit, verification, matches } = useVisit(payer, handoff);
   const active = requested !== null && auth !== null && userId !== null;
-  useRefreshOnReturn(visit, active);
+  useOnceOnReturn(active, () => restart(visit));
   const read = () => verify(client, visit, verification).catch(() => null);
   const options = queryOptions({
     queryKey: sandboxQueryKeys.payerCredits(verification),
