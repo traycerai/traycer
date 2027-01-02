@@ -27,7 +27,7 @@ import {
 import { useState, type ReactElement } from "react";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import { formatChordForDisplay } from "@/lib/keybindings/chord";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
+import { useOpenPlanPage } from "@/hooks/buying/use-buying-offer";
 import { useOpenLink } from "@/lib/links/open-link";
 import { showsPlans } from "@/lib/buying/buying-offer";
 import { isMobileApp } from "@/lib/mobile-app";
@@ -71,6 +71,7 @@ export function UserMenuAvatar(props: {
 export function UserMenu(props: UserMenuProps) {
   const placement = useColumnOverlayPlacement("foot");
   const openLink = useOpenLink();
+  const openPlanPage = useOpenPlanPage();
   const [open, setOpen] = useState<boolean>(false);
   const settingsChord = useShownChord("app.settings.open");
   const manageSubscriptionUrl = usePlatformBillingUrl();
@@ -196,15 +197,15 @@ export function UserMenu(props: UserMenuProps) {
               onSelect={() => {
                 setOpen(false);
                 // Tracked on the RESOLVED open only: a failed OS handoff is not
-                // a subscription-management visit. The failure toast is
-                // the link seam's, so the rejection is ignored here.
-                void openLink(manageSubscriptionUrl, "account", null).then(
-                  () =>
+                // a subscription-management visit.
+                void openPlanPage(manageSubscriptionUrl, null).then(
+                  (opened) => {
+                    if (!opened) return;
                     Analytics.getInstance().track(
                       AnalyticsEvent.SubscriptionManagementOpened,
                       { source: "direct_ui" },
-                    ),
-                  ignoreError,
+                    );
+                  },
                 );
               }}
             >

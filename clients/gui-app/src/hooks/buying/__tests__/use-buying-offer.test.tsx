@@ -14,6 +14,7 @@ import { CreditRemedy } from "@/components/buying/credit-remedy";
 import {
   useBuyingOffer,
   useOpenBillingPage,
+  useOpenPlanPage,
 } from "@/hooks/buying/use-buying-offer";
 import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
 import { RunnerHostContext } from "@/providers/runner-host-context";
@@ -21,11 +22,14 @@ import { RunnerHostContext } from "@/providers/runner-host-context";
 const BILLING_URL = "https://example.test/billing";
 
 const opened = vi.hoisted<string[]>(() => []);
+const seam = vi.hoisted(() => ({ fails: false }));
 
 vi.mock("@/lib/links/open-link", () => ({
   useOpenLink: () => (url: string) => {
     opened.push(url);
-    return Promise.resolve();
+    return seam.fails
+      ? Promise.reject(new Error("no browser"))
+      : Promise.resolve();
   },
 }));
 
@@ -45,6 +49,7 @@ function inIphoneStore(country: string | null): FakeAppStorefront {
 
 beforeEach(() => {
   opened.length = 0;
+  seam.fails = false;
 });
 
 afterEach(() => {
@@ -83,6 +88,27 @@ describe.each(BUYING_CASES)("$name", (buyingCase) => {
     result.current(BILLING_URL, null);
 
     expect(opened).toEqual(buyingCase.offer === "link" ? [BILLING_URL] : []);
+  });
+
+  it("opens a plan's page only outside an installed app, and says whether it did", async () => {
+    enterBuyingCase(buyingCase);
+    const { result } = renderHook(() => useOpenPlanPage());
+    const showsPlans = buyingCase.platform === null;
+
+    await expect(result.current(BILLING_URL, null)).resolves.toBe(showsPlans);
+
+    expect(opened).toEqual(showsPlans ? [BILLING_URL] : []);
+  });
+});
+
+describe("a plan's page that cannot be opened", () => {
+  it("is answered as not opened", async () => {
+    seam.fails = true;
+    const { result } = renderHook(() => useOpenPlanPage());
+
+    await expect(result.current(BILLING_URL, null)).resolves.toBe(false);
+
+    expect(opened).toEqual([BILLING_URL]);
   });
 });
 

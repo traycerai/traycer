@@ -57,11 +57,12 @@ import {
   offerName,
   selectCreditLeft,
 } from "@/lib/auth/traycer-subscription-content";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
-import { useOpenLink } from "@/lib/links/open-link";
 import { cn } from "@/lib/utils";
 import { CreditRemedy } from "@/components/buying/credit-remedy";
-import { useOpenBillingPage } from "@/hooks/buying/use-buying-offer";
+import {
+  useOpenBillingPage,
+  useOpenPlanPage,
+} from "@/hooks/buying/use-buying-offer";
 import { showsPlans } from "@/lib/buying/buying-offer";
 import { useSampledNow } from "@/lib/relative-time";
 import { createReportIssueContext } from "@/lib/report-issue-context";
@@ -617,8 +618,8 @@ function CreditOfferTimeLeft(props: { readonly endsAt: string }): ReactNode {
 function BillingButton(props: { readonly figure: CreditsFigure }): ReactNode {
   const { payer, name, canBuy } = props.figure;
   const { signInUrl } = useRunnerHost();
-  const openLink = useOpenLink();
   const openBillingPage = useOpenBillingPage();
+  const openPlanPage = useOpenPlanPage();
   const billingPage = resolvePlatformBillingUrl(
     signInUrl,
     payer,
@@ -648,9 +649,7 @@ function BillingButton(props: { readonly figure: CreditsFigure }): ReactNode {
       size="inline-xs"
       busy={false}
       disabled={false}
-      onClick={(event) =>
-        void openLink(billingPage, "account", event).catch(ignoreError)
-      }
+      onClick={(event) => void openPlanPage(billingPage, event)}
     />
   );
 }

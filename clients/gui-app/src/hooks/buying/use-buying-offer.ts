@@ -1,6 +1,10 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { ignoreError } from "@/lib/browser-view/ignore-error";
-import { buyingOfferOf, type BuyingOffer } from "@/lib/buying/buying-offer";
+import {
+  buyingOfferOf,
+  showsPlans,
+  type BuyingOffer,
+} from "@/lib/buying/buying-offer";
 import { useOpenLink, type LinkClickEvent } from "@/lib/links/open-link";
 import { useRunnerHostOrNull } from "@/providers/use-runner-host";
 
@@ -34,5 +38,27 @@ export function useOpenBillingPage(): (
       void openLink(url, "account", event).catch(ignoreError);
     },
     [runnerHost, openLink],
+  );
+}
+
+/**
+ * Opens the website's page of a plan, for the apps that show plans. Says
+ * whether it opened.
+ */
+export function useOpenPlanPage(): (
+  url: string,
+  event: LinkClickEvent | null,
+) => Promise<boolean> {
+  const openLink = useOpenLink();
+  return useCallback(
+    (url, event) =>
+      showsPlans()
+        ? openLink(url, "account", event).then(
+            () => true,
+            // The link seam says what failed.
+            () => false,
+          )
+        : Promise.resolve(false),
+    [openLink],
   );
 }

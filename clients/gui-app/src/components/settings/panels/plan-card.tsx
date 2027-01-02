@@ -34,8 +34,7 @@ import {
   type BillingPortalPage,
 } from "@/hooks/auth/use-open-billing-portal-mutation";
 import { resolvePlatformBillingUrl } from "@/lib/auth/platform-base-url";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
-import { useOpenLink } from "@/lib/links/open-link";
+import { useOpenPlanPage } from "@/hooks/buying/use-buying-offer";
 import { showsPlans } from "@/lib/buying/buying-offer";
 import { useRunnerHost } from "@/providers/use-runner-host";
 
@@ -310,7 +309,7 @@ function ManagePlanLink(props: {
   const { plan, account } = props;
   const { payer, slug } = account;
   const { signInUrl } = useRunnerHost();
-  const openLink = useOpenLink();
+  const openPlanPage = useOpenPlanPage();
   const offered =
     payer.type === "PERSONAL"
       ? plan.kind === "current"
@@ -330,9 +329,7 @@ function ManagePlanLink(props: {
       size="inline-xs"
       busy={false}
       disabled={false}
-      onClick={(event) =>
-        void openLink(url, "account", event).catch(ignoreError)
-      }
+      onClick={(event) => void openPlanPage(url, event)}
     />
   );
 }

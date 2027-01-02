@@ -25,6 +25,7 @@ import { isMobileApp, isWebApp } from "@/lib/mobile-app";
 import { isCoarsePointer } from "@/hooks/ui/use-coarse-pointer";
 import { isEditableEventTarget } from "@/lib/keybindings/editable-target";
 import { usePlatformBillingUrl } from "@/hooks/auth/use-platform-billing-url";
+import { useOpenPlanPage } from "@/hooks/buying/use-buying-offer";
 import { useOpenLink } from "@/lib/links/open-link";
 import { startNewTask } from "@/components/task-bots/new-conversation-actions";
 import { cn } from "@/lib/utils";
@@ -59,6 +60,7 @@ export function MobileNavDrawer(): ReactNode {
   const { openSettings } = useSystemTabModalActions();
   const billingUrl = usePlatformBillingUrl();
   const openLink = useOpenLink();
+  const openPlanPage = useOpenPlanPage();
   const siteUrl = webAppSiteUrl();
   // Latched on the first open: closing before the first task paint must not
   // unmount the list (and its query) out from under the closing panel.
@@ -107,7 +109,7 @@ export function MobileNavDrawer(): ReactNode {
   };
   const handleManageSubscription = () => {
     close();
-    void openLink(billingUrl, "account", null);
+    void openPlanPage(billingUrl, null);
     Analytics.getInstance().track(AnalyticsEvent.SubscriptionManagementOpened, {
       source: "direct_ui",
     });

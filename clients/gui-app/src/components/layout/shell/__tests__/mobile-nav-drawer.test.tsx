@@ -250,7 +250,7 @@ vi.mock(
   },
 );
 
-const openLink = vi.hoisted(() => vi.fn());
+const openLink = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 vi.mock("@/lib/links/open-link", () => ({ useOpenLink: () => openLink }));
 
 const trackMock = vi.hoisted(() => vi.fn());

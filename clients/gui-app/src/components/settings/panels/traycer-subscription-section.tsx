@@ -36,7 +36,7 @@ import {
   TraycerAccountSelect,
   TraycerSubscriptionView,
 } from "@/components/settings/panels/traycer-subscription-views";
-import { ignoreError } from "@/lib/browser-view/ignore-error";
+import { useOpenPlanPage } from "@/hooks/buying/use-buying-offer";
 import { resolvePlatformBillingUrl } from "@/lib/auth/platform-base-url";
 import { Analytics, AnalyticsEvent } from "@/lib/analytics";
 import {
@@ -57,7 +57,6 @@ import { useAddressableHostId } from "@/hooks/host/use-addressable-host-id";
 import { useTeamBillingAdmin } from "@/hooks/sandboxes/use-team-billing-admin";
 import { useNamesTraycerAccounts } from "@/hooks/traycer-accounts/use-traycer-accounts";
 import { showsPlans } from "@/lib/buying/buying-offer";
-import { useOpenLink } from "@/lib/links/open-link";
 import { providerDisplayName } from "@/lib/provider-ordering";
 import { SHOW_CREDIT_FOR } from "@/lib/traycer-accounts/traycer-account-hint";
 import {
@@ -79,7 +78,7 @@ export function TraycerSubscriptionSection() {
   const query = useAuthUser();
   useRefreshCreditsOnTraycerTurn();
   const runnerHost = useRunnerHost();
-  const openLink = useOpenLink();
+  const openPlanPage = useOpenPlanPage();
   const hostId = useAddressableHostId();
   const namesAccounts = useNamesTraycerAccounts(hostId);
   const stored = useAccountContextStore((s) => s.accountContext);
@@ -123,14 +122,13 @@ export function TraycerSubscriptionSection() {
               onClick={(event) => {
                 // Same as the user menu: the event carries the modifiers (L9),
                 // and the analytics event means "opened", not "asked".
-                void openLink(manageUrl, "account", event).then(
-                  () =>
-                    Analytics.getInstance().track(
-                      AnalyticsEvent.SubscriptionManagementOpened,
-                      { source: "direct_ui" },
-                    ),
-                  ignoreError,
-                );
+                void openPlanPage(manageUrl, event).then((opened) => {
+                  if (!opened) return;
+                  Analytics.getInstance().track(
+                    AnalyticsEvent.SubscriptionManagementOpened,
+                    { source: "direct_ui" },
+                  );
+                });
               }}
               className="inline-flex w-fit items-center gap-1.5 rounded px-1 text-ui-xs font-medium text-primary transition-colors hover:text-primary/80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
             >
