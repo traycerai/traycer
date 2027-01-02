@@ -119,9 +119,11 @@ import { createEpicBodiesReplica } from "./epic-bodies-replica";
 import { createEpicControlReplica } from "./epic-control-replica";
 import type {
   ArtifactStreamClientFactory,
+  EpicStateAheadStreamClientFactory,
   EpicStateStreamClientFactory,
   EpicStatusStreamClientFactory,
 } from "@traycer-clients/shared/epic-lanes";
+import { createRecordsAheadOfStatus } from "./records-ahead-of-status";
 import { createEpicLaneArm } from "./epic-lane-arm";
 import { EPIC_LANE_METHODS } from "@traycer-clients/shared/epic-lanes";
 import type {
@@ -192,6 +194,9 @@ export interface EpicLaneSelectionSources {
   readonly subscribeSupport: (listener: () => void) => () => void;
   readonly taskSelectedState?: (() => boolean) | undefined;
   readonly stateStreamClientFactory: EpicStateStreamClientFactory;
+  readonly stateAheadStreamClientFactory?:
+    | EpicStateAheadStreamClientFactory
+    | undefined;
   readonly statusStreamClientFactory: EpicStatusStreamClientFactory;
   /**
    * One body lane per artifact whose body is being shown. Over the SAME
@@ -1744,7 +1749,15 @@ export function createEpicReplicaRuntime(
     });
   }
 
+  const recordsAhead = createRecordsAheadOfStatus({
+    epicId,
+    environment,
+    // A pool connection settles which lanes it can serve by its status alone.
+    openAhead: onPool ? undefined : laneSelection.stateAheadStreamClientFactory,
+    open: laneSelection.stateStreamClientFactory,
+  });
   const laneArm = createEpicLaneArm({
+    recordsAhead,
     onRetainedRowsChanged: (size) => {
       laneRowSize = size;
       settleReplicaData();
@@ -1752,7 +1765,7 @@ export function createEpicReplicaRuntime(
     epicId,
     environment,
     stateStreamClientFactory: (id, callbacks, resume, taskSelection) =>
-      laneSelection.stateStreamClientFactory(
+      recordsAhead.streamClientFactory(
         id,
         {
           ...callbacks,

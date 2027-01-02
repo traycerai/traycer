@@ -521,6 +521,7 @@ describe("composer top-corner join under the dock frame", () => {
 
     renderInChatTile(
       <OpeningChatComposerOwner
+        returning={false}
         tile={binding.tile}
         hostId={binding.hostId}
         preLive={null}

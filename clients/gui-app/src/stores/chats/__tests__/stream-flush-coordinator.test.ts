@@ -3,6 +3,7 @@ import {
   createStreamFlushCoordinator,
   FRAME_TIMEOUT_FALLBACK_MS,
   HIDDEN_FLUSH_INTERVAL_MS,
+  VISIBLE_FLUSH_MAX_REST_MS,
   VISIBLE_FLUSH_MIN_INTERVAL_MS,
   type StreamFlushCoordinator,
   type StreamFlushLease,
@@ -13,6 +14,8 @@ interface FakeTimers {
   readonly timers: StreamFlushTimers;
   readonly advance: (ms: number) => void;
   readonly fireFrame: () => void;
+  /** Ends the drawing of the frame just fired, which took this long. */
+  readonly drawFor: (ms: number) => void;
   readonly frameCount: () => number;
   readonly timerCount: () => number;
 }
@@ -22,6 +25,7 @@ function createFakeTimers(): FakeTimers {
   let nextHandle = 1;
   const frames = new Map<number, () => void>();
   const timeouts = new Map<number, { runAt: number; run: () => void }>();
+  const drawing: Array<() => void> = [];
   return {
     timers: {
       now: () => now,
@@ -43,6 +47,13 @@ function createFakeTimers(): FakeTimers {
       clearTimer: (handle) => {
         timeouts.delete(handle);
       },
+      afterDrawing: (run) => {
+        drawing.push(run);
+      },
+    },
+    drawFor: (ms) => {
+      now += ms;
+      for (const run of drawing.splice(0)) run();
     },
     advance: (ms) => {
       now += ms;
@@ -713,5 +724,49 @@ describe("stream flush coordinator", () => {
     expect(store.flushCount()).toBe(2);
     expect(fake.frameCount()).toBe(0);
     expect(fake.timerCount()).toBe(0);
+  });
+
+  it.each([
+    [
+      "as soon as the floor allows after a quick one",
+      5,
+      VISIBLE_FLUSH_MIN_INTERVAL_MS,
+    ],
+    ["after twice the time a slow one took", 60, 120],
+    [
+      "after the longest rest once it took even longer",
+      900,
+      900 + VISIBLE_FLUSH_MAX_REST_MS,
+    ],
+  ])("draws the next piece %s", (_name, drawMs, intervalMs) => {
+    const fake = createFakeTimers();
+    const store = registerFakeStore(createStreamFlushCoordinator(fake.timers));
+    store.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(drawMs);
+    store.bufferDelta();
+    fake.advance(intervalMs - drawMs - 1);
+    expect(fake.frameCount()).toBe(0);
+    fake.advance(1);
+    expect(fake.frameCount()).toBe(1);
+    fake.fireFrame();
+    expect(store.flushCount()).toBe(2);
+  });
+
+  it("does not hold text that came while a quick piece was drawn to a slow one's rest", () => {
+    const fake = createFakeTimers();
+    const store = registerFakeStore(createStreamFlushCoordinator(fake.timers));
+    store.bufferDelta();
+    fake.fireFrame();
+    fake.drawFor(900);
+    store.bufferDelta();
+    fake.advance(VISIBLE_FLUSH_MAX_REST_MS);
+    fake.fireFrame();
+    store.bufferDelta();
+    fake.drawFor(5);
+
+    fake.advance(VISIBLE_FLUSH_MIN_INTERVAL_MS - 5);
+
+    expect(fake.frameCount()).toBe(1);
   });
 });

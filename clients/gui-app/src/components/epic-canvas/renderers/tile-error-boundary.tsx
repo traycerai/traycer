@@ -4,6 +4,7 @@ import { cn } from "@/lib/utils";
 import { isMarkdownArtifactKind } from "@/lib/artifacts/node-display";
 import { useMaybeOpenEpicHandle } from "@/providers/use-open-epic-handle";
 import type { EpicCanvasTileRef } from "@/stores/epics/canvas/types";
+import { WebViewLoadError } from "@/lib/deferred-component";
 import { appLogger } from "@/lib/logger";
 import { captureReportIssueError } from "@/lib/report-issue-error-capture";
 
@@ -76,6 +77,12 @@ export class TileErrorBoundary extends Component<
   }
 
   private readonly reload = (): void => {
+    if (this.state.error instanceof WebViewLoadError) {
+      // The page keeps a failed download for its whole life. Its own reload,
+      // so the browser asks about unsaved work.
+      window.location.reload();
+      return;
+    }
     this.props.onReload?.();
     this.setState(CLEARED);
   };
@@ -84,6 +91,7 @@ export class TileErrorBoundary extends Component<
     if (this.state.error === null) {
       return this.props.children;
     }
+    const loadFailed = this.state.error instanceof WebViewLoadError;
     return (
       <div
         role="alert"
@@ -93,10 +101,12 @@ export class TileErrorBoundary extends Component<
         )}
       >
         <div className="text-ui font-medium text-foreground">
-          This tab hit an error.
+          {loadFailed ? "This tab couldn't load." : "This tab hit an error."}
         </div>
         <div className="max-w-md text-ui-sm text-muted-foreground">
-          The rest of your tabs are unaffected. Reload to rebuild this one.
+          {loadFailed
+            ? "Check your connection and reload Traycer."
+            : "The rest of your tabs are unaffected. Reload to rebuild this one."}
         </div>
         <Button type="button" variant="outline" size="sm" onClick={this.reload}>
           Reload

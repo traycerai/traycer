@@ -316,7 +316,7 @@ function toggle(selection: CourierTouchSelection, key: string): void {
 export function CourierBubbleTouchLine(props: {
   readonly align: "start" | "end";
   readonly actions: ReactNode;
-  readonly bubble: HTMLElement | null;
+  readonly bubble: HTMLElement;
 }): ReactNode {
   const layer = use(CourierTouchLayerContext);
   if (layer === null) return null;
@@ -334,7 +334,7 @@ export function CourierBubbleTouchLine(props: {
 function TouchLine(props: {
   readonly align: "start" | "end";
   readonly actions: ReactNode;
-  readonly bubble: HTMLElement | null;
+  readonly bubble: HTMLElement;
   readonly selection: CourierTouchSelection;
   readonly holdView: () => () => void;
 }): ReactNode {
@@ -349,7 +349,6 @@ function TouchLine(props: {
 
   // Known to the conversation's one set of listeners by its bubble.
   useLayoutEffect(() => {
-    if (bubble === null) return;
     const unregister = selection.register(key, bubble);
     // Space on it shows or hides its actions, so the chat does not scroll.
     bubble.setAttribute("data-space-activates", "");
@@ -363,7 +362,7 @@ function TouchLine(props: {
   // The view holds still under the open actions, and is let go however they
   // close: the release runs on every path out, unmounting included.
   useLayoutEffect(() => {
-    if (!selected || bubble === null) return;
+    if (!selected) return;
     return holdView();
   }, [bubble, holdView, selected]);
 
@@ -396,7 +395,7 @@ function TouchLine(props: {
     />
   );
 
-  if (bubble === null || (!selected && !fading)) return trigger;
+  if (!selected && !fading) return trigger;
   return (
     <>
       {trigger}

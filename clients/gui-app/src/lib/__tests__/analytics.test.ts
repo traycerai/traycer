@@ -1,11 +1,11 @@
-import { PostHog, type CaptureResult } from "posthog-js";
+import { PostHog, type CaptureResult } from "posthog-js/dist/module.slim";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 // The SDK ignores a second init, and its default instance survives resetModules.
 function useFreshPostHog(): void {
-  vi.doMock("posthog-js", () => ({ default: new PostHog() }));
+  vi.doMock("posthog-js/dist/module.slim", () => ({ default: new PostHog() }));
   onTestFinished(() => {
-    vi.doUnmock("posthog-js");
+    vi.doUnmock("posthog-js/dist/module.slim");
   });
 }
 
@@ -19,7 +19,7 @@ const UUID_PATTERN =
 // MODE === "test" in vitest, so analytics is disabled and posthog never boots.
 describe("analytics", () => {
   it("is a no-op when MODE is test", async () => {
-    const posthog = await import("posthog-js");
+    const posthog = await import("posthog-js/dist/module.slim");
     const initSpy = vi.spyOn(posthog.default, "init");
     const identifySpy = vi.spyOn(posthog.default, "identify");
     const captureSpy = vi.spyOn(posthog.default, "capture");
@@ -385,7 +385,7 @@ describe("analytics", () => {
     vi.stubEnv("MODE", "development");
     vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
     try {
-      const posthog = (await import("posthog-js")).default;
+      const posthog = (await import("posthog-js/dist/module.slim")).default;
       vi.spyOn(posthog, "init").mockImplementation(() => posthog);
       vi.spyOn(posthog, "register").mockImplementation(() => undefined);
       const capture = vi
@@ -456,7 +456,7 @@ describe("analytics", () => {
       vi.fn(() => Promise.resolve(new Response("{}"))),
     );
     try {
-      const posthog = (await import("posthog-js")).default;
+      const posthog = (await import("posthog-js/dist/module.slim")).default;
       const { Analytics, AnalyticsEvent } = await import("@/lib/analytics");
       const analytics = Analytics.getInstance();
       const captured: CaptureResult[] = [];
@@ -700,7 +700,7 @@ describe("analytics", () => {
     vi.stubEnv("MODE", "development");
     vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
     try {
-      const posthog = (await import("posthog-js")).default;
+      const posthog = (await import("posthog-js/dist/module.slim")).default;
       const initSpy = vi.spyOn(posthog, "init").mockImplementation(() => {
         throw new Error("storage denied");
       });
@@ -733,7 +733,7 @@ describe("analytics", () => {
     vi.stubEnv("MODE", "development");
     vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
     try {
-      const posthog = (await import("posthog-js")).default;
+      const posthog = (await import("posthog-js/dist/module.slim")).default;
       vi.spyOn(posthog, "init").mockImplementation(() => posthog);
       vi.spyOn(posthog, "register").mockImplementation(() => undefined);
       vi.spyOn(posthog, "capture").mockImplementation(() => {
@@ -775,7 +775,7 @@ describe("analytics", () => {
     vi.stubEnv("MODE", "development");
     vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
     try {
-      const posthog = (await import("posthog-js")).default;
+      const posthog = (await import("posthog-js/dist/module.slim")).default;
       const calls: string[] = [];
       // Simulate a cold start on ANOTHER account's persisted SDK state:
       // distinct_id differs from $device_id (= identified) and from the
@@ -815,7 +815,7 @@ describe("analytics", () => {
     vi.stubEnv("MODE", "development");
     vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
     try {
-      const posthog = (await import("posthog-js")).default;
+      const posthog = (await import("posthog-js/dist/module.slim")).default;
       const calls: string[] = [];
       vi.spyOn(posthog, "init").mockImplementation(() => posthog);
       vi.spyOn(posthog, "register").mockImplementation(() => undefined);
@@ -1818,7 +1818,7 @@ describe("release channel", () => {
       vi.stubEnv("MODE", "production");
       vi.stubEnv("VITE_POSTHOG_KEY", "phc_test_project_key");
       try {
-        const posthog = (await import("posthog-js")).default;
+        const posthog = (await import("posthog-js/dist/module.slim")).default;
         vi.spyOn(posthog, "init").mockImplementation(() => posthog);
         const register = vi
           .spyOn(posthog, "register")
@@ -2169,7 +2169,7 @@ describe("the library's settings per shell", () => {
     vi.stubEnv("VITE_POSTHOG_KEY", KEY);
     const { setWebApp } = await import("@/lib/mobile-app");
     setWebApp(web);
-    const posthog = (await import("posthog-js")).default;
+    const posthog = (await import("posthog-js/dist/module.slim")).default;
     const analytics = await import("@/lib/analytics");
     return { posthog, ...analytics };
   }

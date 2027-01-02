@@ -62,6 +62,7 @@ import {
 } from "./epic-artifact-body-lanes";
 import { isMethodIncompatibleClose } from "@traycer-clients/shared/host-transport/i-stream-session";
 import { legacyControlEventOf } from "./lane-control-translation";
+import type { RecordsAheadOfStatus } from "./records-ahead-of-status";
 import {
   createEpicLaneStateReplica,
   type EpicLaneStateReplica,
@@ -95,6 +96,10 @@ export interface EpicLaneArmSources {
   readonly epicId: string;
   readonly environment: RuntimeEnvironment;
   readonly stateStreamClientFactory: EpicStateStreamClientFactory;
+  /** Opened beside the status; `stateStreamClientFactory` hands it over. */
+  readonly recordsAhead?:
+    | Pick<RecordsAheadOfStatus, "open" | "drop">
+    | undefined;
   readonly statusStreamClientFactory: EpicStatusStreamClientFactory;
   readonly getCurrentUserId: () => string | null;
   readonly isDisposed: () => boolean;
@@ -1085,6 +1090,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
     if (statusAttached) return;
     attachStatus();
     statusAttached = true;
+    if (stateReplica.appliedCursor() === null) sources.recordsAhead?.open();
   }
 
   return {
@@ -1129,6 +1135,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       statusServesPair = null;
       recordsAttempt += 1;
       forgetRecordsLead();
+      sources.recordsAhead?.drop();
       // A bare probe has only a status stream to retire.
       if (statusAttached) {
         statusAdapter.detach(reason);
@@ -1153,6 +1160,7 @@ export function createEpicLaneArm(sources: EpicLaneArmSources): EpicLaneArm {
       activeTaskSelection = null;
       recordsAttempt += 1;
       forgetRecordsLead();
+      sources.recordsAhead?.drop();
       if (statusAttached) statusAdapter.closeTransport();
       if (stateAttached) closeRecordsTransport();
       bodies.closeTransport();

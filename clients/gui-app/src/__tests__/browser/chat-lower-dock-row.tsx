@@ -1278,6 +1278,7 @@ export function LowerDockRowFixture(): ReactElement {
           <CourierWorkingContext value={botWorks(state)}>
             <CourierBotDoingContext value={state.doing}>
               <OpeningChatComposerOwner
+                returning={false}
                 tile={RESTORED_BINDING.tile}
                 hostId={RESTORED_BINDING.hostId}
                 preLive={null}

@@ -31,6 +31,8 @@ device-flow loop are `clients/shared/host-client/in-page-runner-host.ts` and
 - `src/crash-reports.ts` starts crash reporting, with the phone's strict rules
   (`clients/shared/crash-reports/`). Only `app.tsx` may import it: `main.tsx`
   stays free of the crash library.
+- `scripts/start-files.ts` joins what the app always loads first into about a
+  hundred files, in running order, cut where a release moves few of them.
 - `scripts/shipped-config.ts` holds the web app's own addresses. Those every
   shell shares are in `clients/gui-app/vite/shipped-backends.ts`.
 
@@ -52,6 +54,8 @@ device-flow loop are `clients/shared/host-client/in-page-runner-host.ts` and
 - The page's safety headers are `scripts/page-headers.ts`, the only copy. Vite's
   servers send them, and a build writes them to `page-headers.json` for the
   server that serves it. No inline script in the page: the policy refuses it.
+  The import map is the one exception, and the build puts its hash in the
+  policy.
 - `app-assets/`, not `assets/`: the dashboard serves `/assets/*` on the same
   address.
 - The oldest browsers are in `clients/mobile/platform-floor.json`, for every
@@ -72,4 +76,6 @@ builds for `production` and everything else runs as `dev`.
   sign-in server can allow it.
 - One test file: `bunx vitest run <path>` from `clients/web`.
 - `node scripts/start-size.mjs dist` prints what a finished build downloads
-  before its first screen.
+  before its first screen. `scripts/check-web-build.mjs` fails a build that
+  passes the ceiling. Keep a part that is not on the first screen out of it:
+  list it in `clients/gui-app/src/components/late-parts.ts`.

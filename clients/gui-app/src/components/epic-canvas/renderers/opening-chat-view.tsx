@@ -120,6 +120,7 @@ export function OpeningChatView(props: {
           <OpeningChatComposerOwner
             tile={tile}
             hostId={hostId}
+            returning={false}
             preLive={preLive}
             topJoin={null}
             routeMatches

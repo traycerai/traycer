@@ -30,14 +30,15 @@ const HASH_ONLY_IMAGE_TWIN_SELECTOR = `${CHIP_CLIPBOARD_TWIN_SELECTOR}[${COMPOSE
  */
 export function useSentMessageSelection(
   contentRef: RefObject<HTMLElement | null>,
-  /** What holds the text and the cards above it; `null` until mounted. */
-  message: HTMLElement | null,
+  /** What holds the text and the cards above it. */
+  messageRef: RefObject<HTMLElement | null>,
   resolveImageBytes: (hash: string) => Promise<Uint8Array | null>,
   imageBytes: SentImageBytes,
 ): void {
   useEffect(() => {
     const content = contentRef.current;
     if (content === null) return;
+    const copiedFrom = messageRef.current ?? content;
     const fetchImageBytes = () => {
       for (const image of content.querySelectorAll(
         HASH_ONLY_IMAGE_TWIN_SELECTOR,
@@ -54,8 +55,7 @@ export function useSentMessageSelection(
     const onMouseDown = (event: MouseEvent) =>
       selectParagraphOnTripleClick(content, event);
     const onCopy = (event: ClipboardEvent) =>
-      copySelection(content, message ?? content, event);
-    const copiedFrom = message ?? content;
+      copySelection(content, copiedFrom, event);
     content.addEventListener("pointerdown", fetchImageBytes);
     document.addEventListener("selectionchange", fetchImageBytesOnceSelected);
     content.addEventListener("mousedown", onMouseDown);
@@ -69,7 +69,7 @@ export function useSentMessageSelection(
       content.removeEventListener("mousedown", onMouseDown);
       copiedFrom.removeEventListener("copy", onCopy);
     };
-  }, [contentRef, imageBytes, message, resolveImageBytes]);
+  }, [contentRef, imageBytes, messageRef, resolveImageBytes]);
 }
 
 function selectParagraphOnTripleClick(

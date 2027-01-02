@@ -391,6 +391,12 @@ export interface StreamClosePayload {
 
 export interface FatalPayload {
   readonly details: FatalErrorDetails;
+  /**
+   * This session served what it was sent. A peer that sent ahead of the
+   * `openAck` may not know: this verdict drops what was queued, the `openAck`
+   * too.
+   */
+  readonly ranRequests?: true | undefined;
 }
 
 export interface CreditPayload {
@@ -517,6 +523,7 @@ export const streamClosePayloadSchema: z.ZodType<StreamClosePayload> =
 export const fatalPayloadSchema: z.ZodType<FatalPayload> = lazySchema(() =>
   z.object({
     details: fatalErrorDetailsSchema,
+    ranRequests: z.literal(true).optional(),
   }),
 );
 
@@ -644,6 +651,15 @@ export const SESSION_CAPABILITY_RESUME = "session.resume";
  * any SUBSCRIBE goes out.
  */
 export const SESSION_CAPABILITY_TUNNEL_STREAMS = "tunnel.streams";
+
+/**
+ * Advertised in `openAck.capabilities` by a host that holds the requests and
+ * subscriptions it receives between `open` and its own `openAck`, and serves
+ * them in order once the session is admitted. A host without it discards them.
+ * A client reads it from an earlier `openAck` (`KeptHostHello`), since it has
+ * to send before this one's.
+ */
+export const SESSION_CAPABILITY_EARLY_REQUESTS = "session.earlyRequests";
 
 /**
  * Both peers use credits for end-to-end backpressure. A synchronous

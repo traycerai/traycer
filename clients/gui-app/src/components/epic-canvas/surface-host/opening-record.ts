@@ -2,17 +2,25 @@ import { useState, useSyncExternalStore } from "react";
 import type { TranscriptShownListener } from "@/components/chat/transcript-shown-context";
 import type { OpeningChat } from "@/components/epic-canvas/renderers/chat-tile-opening";
 import type { TileSurfaceEnvironment } from "@/components/epic-canvas/surface-host/tile-surface-environment-registry";
+import { useReturningBox } from "@/components/epic-canvas/hooks/use-returning-box";
 import type { StartupChatTile } from "@/lib/composer/startup-keys";
+import type { ChatRunSettings } from "@traycer/protocol/persistence/epic/foundation";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   selectOpeningHandoff,
   useInitialChatHandoffStore,
 } from "@/stores/epics/initial-chat-handoff-store";
 
-/** The new task's first chat a hosted record was drawn for before its task opened. */
+/** The chat a hosted record was drawn for before its task opened. */
 export interface OpeningRecord {
   readonly chat: OpeningChat;
   readonly tile: StartupChatTile;
+  /**
+   * What the chat's message box runs on, for a chat the person returns to:
+   * its box stands before the chat arrives. `null` for a new task's first
+   * chat, whose handoff says it.
+   */
+  readonly returning: ChatRunSettings | null;
 }
 
 /**
@@ -44,14 +52,26 @@ export function useRecordOpening(
             viewTabId: environment.placement.viewTabId,
             tileInstanceId: environment.identity.instanceId,
           },
+          returning: null,
         }
       : null;
+  const returning = useReturningBox(
+    environment?.placement.epicId ?? null,
+    environment === null
+      ? null
+      : {
+          type: environment.identity.tileKind,
+          hostId: environment.identity.hostId,
+          id: environment.identity.contentId,
+        },
+  );
   const awaited = useInitialChatHandoffStore(
     (state) =>
       candidate !== null &&
       selectOpeningHandoff(state, candidate.chat) !== null,
   );
-  if (candidate !== null && awaited) setLatched(candidate);
+  if (candidate !== null && (awaited || returning !== null))
+    setLatched(awaited ? candidate : { ...candidate, returning });
   return latched;
 }
 

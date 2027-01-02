@@ -204,6 +204,15 @@ function withCuratedLanguages(
   });
 }
 
+/** The engine and every grammar, which the first code block needs together. */
+export function loadHighlighterParts() {
+  return Promise.all([
+    import("shiki/core"),
+    import("shiki/engine/javascript"),
+    Promise.all(CURATED_LANG_IMPORTERS.map((importer) => importer())),
+  ]);
+}
+
 let highlighterPromise: Promise<CuratedHighlighter> | null = null;
 
 /** Boot the engine and registrations together, then construct grammars on use. */
@@ -213,21 +222,17 @@ export function getOrCreateHighlighter(): Promise<CuratedHighlighter> {
     const pair = SHIKI_BY_PRESET[preset];
     const custom = getActiveSyntaxTheme();
     highlighterPromise = Promise.all([
-      import("shiki/core"),
-      import("shiki/engine/javascript"),
+      loadHighlighterParts(),
+      custom === null
+        ? Promise.all(
+            [pair.light, pair.dark].map(async (id) => {
+              const { default: theme } = await THEME_IMPORTERS[id]();
+              return theme;
+            }),
+          )
+        : [custom],
     ])
-      .then(async ([core, engine]) => {
-        const [languages, themes] = await Promise.all([
-          Promise.all(CURATED_LANG_IMPORTERS.map((importer) => importer())),
-          custom === null
-            ? Promise.all(
-                [pair.light, pair.dark].map(async (id) => {
-                  const { default: theme } = await THEME_IMPORTERS[id]();
-                  return theme;
-                }),
-              )
-            : [custom],
-        ]);
+      .then(([[core, engine, languages], themes]) => {
         const highlighter = core.createHighlighterCoreSync({
           themes,
           engine: engine.createJavaScriptRegexEngine(),

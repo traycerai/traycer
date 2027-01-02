@@ -50,6 +50,14 @@ const mockState = vi.hoisted<{
   handle: ChatSessionStoreHandle | null;
 }>(() => ({ handle: null }));
 
+// A bubble's actions are drawn when the page is idle, which it is here at once.
+vi.mock("@/lib/when-idle", () => ({
+  whenIdle: (run: () => void) => {
+    run();
+    return () => undefined;
+  },
+}));
+
 vi.mock("@/lib/registries/chat-session-registry", async (importOriginal) => ({
   ...(await importOriginal<
     typeof import("@/lib/registries/chat-session-registry")

@@ -54,6 +54,7 @@ import {
   useState,
   type ChangeEvent,
   type ReactNode,
+  type RefObject,
 } from "react";
 import type { WebhookRequestDrawing } from "@traycer/protocol/environment/connector-webhooks";
 import { connectorHeaderLabel } from "@traycer/protocol/environment/connector-provider-labels";
@@ -766,12 +767,12 @@ function ExternalEventDisplayView(props: {
   readonly event: ExternalEvent;
 }): ReactNode {
   const { message, sender, event } = props;
-  const [card, setCard] = useState<HTMLDivElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const touch = useCourierTouchLine();
   const scoped = useCourierChatScope() !== null;
   const copyText = useMemo(() => userMessageCopyText(message), [message]);
-  const courierLine: Omit<UserMessageCourierInput, "place"> = {
+  const courierLine: Omit<UserMessageCourierInput, "place" | "bubbleRef"> = {
     messageId: message.id,
     at: message.sentAt ?? message.createdAt,
     unstored: false,
@@ -782,7 +783,6 @@ function ExternalEventDisplayView(props: {
     details: true,
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
-    bubble: card,
   };
   return (
     // Nobody in this chat wrote it, so it stands where the others' messages do.
@@ -793,7 +793,7 @@ function ExternalEventDisplayView(props: {
         data-courier-bubble-group=""
       >
         <div
-          ref={setCard}
+          ref={cardRef}
           data-courier-bubble-box=""
           tabIndex={userBubbleTabIndex({
             courierSkin,
@@ -816,10 +816,18 @@ function ExternalEventDisplayView(props: {
             copyText={copyText}
             structuredContent={message.structuredContent}
           />
-          <UserMessageCourierLine place="edge" {...courierLine} />
+          <UserMessageCourierLine
+            place="edge"
+            bubbleRef={cardRef}
+            {...courierLine}
+          />
         </div>
         <CourierPersonMessageReaction messageId={message.id} />
-        <UserMessageCourierLine place="below" {...courierLine} />
+        <UserMessageCourierLine
+          place="below"
+          bubbleRef={cardRef}
+          {...courierLine}
+        />
       </div>
     </CourierOtherPersonContext>
   );
@@ -836,14 +844,14 @@ function WebhookMessageDisplayView(props: {
   readonly request: WebhookRequestDrawing;
 }): ReactNode {
   const { message, request } = props;
-  const [box, setBox] = useState<HTMLDivElement | null>(null);
+  const boxRef = useRef<HTMLDivElement | null>(null);
   const courierSkin = useCourierSkin();
   const scoped = useCourierChatScope() !== null;
   const touch = useCourierTouchLine();
   const parts = useMemo(() => webhookRequestParts(request), [request]);
   const inConversation = useOutsideConversation();
   const shownSentAt = userMessageShownSentAt(message);
-  const line: Omit<UserMessageCourierInput, "place"> = {
+  const line: Omit<UserMessageCourierInput, "place" | "bubbleRef"> = {
     messageId: message.id,
     at: message.sentAt ?? message.createdAt,
     unstored: false,
@@ -854,7 +862,6 @@ function WebhookMessageDisplayView(props: {
     details: true,
     author: parts.name,
     shownSentAt,
-    bubble: box,
   };
   return (
     // It stands at the row's start in every chat, and so do its actions.
@@ -866,7 +873,7 @@ function WebhookMessageDisplayView(props: {
       >
         <UserMessageSteerBadgeRow badge={visibleUserSteerBadge(message)} />
         <div
-          ref={setBox}
+          ref={boxRef}
           data-courier-bubble-box=""
           tabIndex={
             courierSkin && scoped ? courierBubbleTabIndex(touch) : undefined
@@ -895,10 +902,10 @@ function WebhookMessageDisplayView(props: {
             copyText={line.copyText}
             structuredContent={null}
           />
-          <UserMessageCourierLine place="edge" {...line} />
+          <UserMessageCourierLine place="edge" bubbleRef={boxRef} {...line} />
         </div>
         <CourierPersonMessageReaction messageId={message.id} />
-        <UserMessageCourierLine place="below" {...line} />
+        <UserMessageCourierLine place="below" bubbleRef={boxRef} {...line} />
       </div>
     </CourierOtherPersonContext>
   );
@@ -1023,7 +1030,7 @@ function ActionableRequestAnswer(props: {
   readonly copyText: string;
   readonly children: ReactNode;
 }): ReactNode {
-  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
   // Read once for the frame and its focus: off a touch screen the frame keeps
   // a pointer's width, as `useCourierPointerBubbles` has a person's own
   // bubble do in a bot's conversation.
@@ -1039,7 +1046,6 @@ function ActionableRequestAnswer(props: {
     onEdit: null,
     details: false,
     shownSentAt: props.sentAt,
-    bubble,
   };
   return (
     <div
@@ -1049,18 +1055,19 @@ function ActionableRequestAnswer(props: {
       data-courier-bubble-group=""
     >
       <div
-        ref={setBubble}
+        ref={bubbleRef}
         data-courier-bubble-box=""
         tabIndex={courierBubbleTabIndex(touch)}
         className={userBubbleFrameClass(true, !touch, undefined)}
       >
         {props.children}
         {otherPerson ? (
-          <OtherPersonAnswerActions line={line} />
+          <OtherPersonAnswerActions line={line} bubbleRef={bubbleRef} />
         ) : (
           <CourierUserMessageLine
             place="edge"
             {...line}
+            bubbleRef={bubbleRef}
             author={COURIER_PERSON_REPLY_AUTHOR}
           />
         )}
@@ -1069,6 +1076,7 @@ function ActionableRequestAnswer(props: {
       <CourierUserMessageLine
         place="below"
         {...line}
+        bubbleRef={bubbleRef}
         author={COURIER_PERSON_REPLY_AUTHOR}
       />
     </div>
@@ -1076,7 +1084,10 @@ function ActionableRequestAnswer(props: {
 }
 
 /** An answer's line, before the name a reply to it gives its author. */
-type AnswerCourierInput = Omit<UserMessageCourierInput, "place" | "author">;
+type AnswerCourierInput = Omit<
+  UserMessageCourierInput,
+  "place" | "bubbleRef" | "author"
+>;
 
 /**
  * Another person's answer's actions, whose Reply names them as their row
@@ -1085,6 +1096,7 @@ type AnswerCourierInput = Omit<UserMessageCourierInput, "place" | "author">;
  */
 function OtherPersonAnswerActions(props: {
   readonly line: AnswerCourierInput;
+  readonly bubbleRef: RefObject<HTMLElement | null>;
 }): ReactNode {
   const memberId =
     useCourierThreadMarks()?.otherPersonRows.get(props.line.messageId) ?? null;
@@ -1093,21 +1105,30 @@ function OtherPersonAnswerActions(props: {
       <CourierUserMessageLine
         place="edge"
         {...props.line}
+        bubbleRef={props.bubbleRef}
         author={COURIER_TEAMMATE_REPLY_AUTHOR}
       />
     );
   }
-  return <MemberAnswerActions line={props.line} memberId={memberId} />;
+  return (
+    <MemberAnswerActions
+      line={props.line}
+      bubbleRef={props.bubbleRef}
+      memberId={memberId}
+    />
+  );
 }
 
 function MemberAnswerActions(props: {
   readonly line: AnswerCourierInput;
+  readonly bubbleRef: RefObject<HTMLElement | null>;
   readonly memberId: string;
 }): ReactNode {
   return (
     <CourierUserMessageLine
       place="edge"
       {...props.line}
+      bubbleRef={props.bubbleRef}
       author={useMemberName(props.memberId)}
     />
   );
@@ -1598,7 +1619,7 @@ function UserMessageDisplayView({
   batch: boolean;
 }): ReactNode {
   const contentRef = useRef<HTMLDivElement | null>(null);
-  const [bubble, setBubble] = useState<HTMLDivElement | null>(null);
+  const bubbleRef = useRef<HTMLDivElement | null>(null);
   // Null until measured, and capped until then: the transcript measures a row
   // in the commit that mounts it, and one first drawn at its full height moves
   // the reader by that height.
@@ -1673,13 +1694,13 @@ function UserMessageDisplayView({
   const copyText = useMemo(() => userMessageCopyText(message), [message]);
   const resolveImageBytes = useSentImageBytesResolver();
   const [imageBytes] = useState(createSentImageBytes);
-  useSentMessageSelection(contentRef, bubble, resolveImageBytes, imageBytes);
+  useSentMessageSelection(contentRef, bubbleRef, resolveImageBytes, imageBytes);
   // The host has stored no message for it yet: in a bot's conversation it
   // offers only to copy its text.
   const unstored = isUnstoredLocalSend(message);
   // The line under the bubble in a bot's conversation, which draws on the
   // bubble's edge or below it.
-  const courierLine: Omit<UserMessageCourierInput, "place"> = {
+  const courierLine: Omit<UserMessageCourierInput, "place" | "bubbleRef"> = {
     messageId: message.id,
     at: message.sentAt ?? message.createdAt,
     unstored,
@@ -1690,7 +1711,6 @@ function UserMessageDisplayView({
     details: true,
     author: userMessageReplyAuthor(message),
     shownSentAt: userMessageShownSentAt(message),
-    bubble,
   };
 
   return (
@@ -1706,7 +1726,7 @@ function UserMessageDisplayView({
         // it from (`courierBubbleTabIndex`). A markdown quote there is an
         // inset card on the chat's ground, without a side bar; the ground, not
         // a tint over the fill, keeps its text 4.5:1 in every preset.
-        ref={setBubble}
+        ref={bubbleRef}
         data-courier-bubble-box=""
         tabIndex={userBubbleTabIndex({
           courierSkin,
@@ -1786,11 +1806,19 @@ function UserMessageDisplayView({
           copyText={copyText}
           structuredContent={message.structuredContent}
         />
-        <UserMessageCourierLine place="edge" {...courierLine} />
+        <UserMessageCourierLine
+          place="edge"
+          bubbleRef={bubbleRef}
+          {...courierLine}
+        />
       </div>
       <HeldSendActions held={held} />
       <CourierPersonMessageReaction messageId={message.id} />
-      <UserMessageCourierLine place="below" {...courierLine} />
+      <UserMessageCourierLine
+        place="below"
+        bubbleRef={bubbleRef}
+        {...courierLine}
+      />
       <UserMessageTombstonedProfileSlot sessionAnchor={message.sessionAnchor} />
     </div>
   );
@@ -2128,7 +2156,7 @@ interface UserMessageCourierInput {
   /** The send time Message details names; differs from `at` only for an external message. */
   readonly shownSentAt: number;
   /** The bubble's frame anchors its actions. */
-  readonly bubble: HTMLElement | null;
+  readonly bubbleRef: RefObject<HTMLElement | null>;
 }
 
 /** Who a reply to a person's message names, as the viewer sees it. */
@@ -2203,7 +2231,7 @@ function CourierUserMessageActionsLine(props: {
     <CourierBubbleLine
       align={props.align}
       actions={userMessageCourierLineActions(props.scope, input, more)}
-      bubble={input.bubble}
+      bubbleRef={input.bubbleRef}
     />
   );
 }

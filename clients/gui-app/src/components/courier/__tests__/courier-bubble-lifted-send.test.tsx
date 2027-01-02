@@ -50,6 +50,14 @@ import {
 } from "@/components/courier/__tests__/thread-draft-tiles";
 
 const mobile = vi.hoisted(() => ({ phone: false }));
+// A bubble's actions are drawn when the page is idle, which it is here at once.
+vi.mock("@/lib/when-idle", () => ({
+  whenIdle: (run: () => void) => {
+    run();
+    return () => undefined;
+  },
+}));
+
 vi.mock("@/hooks/ui/use-mobile-viewport", () => ({
   useIsMobileViewport: () => mobile.phone,
 }));

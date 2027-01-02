@@ -66,13 +66,14 @@ export function usePanelWait(
 
 export function useFirstChatCover(id: string | null): void {
   useLayoutEffect(() => {
-    if (id === null) return;
-    const release = covers.hold(id);
-    const resumePresence = holdChatNotificationPresence(id);
-    return () => {
-      release();
-      resumePresence();
-    };
+    if (id !== null) return covers.hold(id);
+  }, [id]);
+}
+
+/** Nobody has read a chat whose messages are still on their way. */
+export function useUnreadWhileWaiting(id: string | null): void {
+  useLayoutEffect(() => {
+    if (id !== null) return holdChatNotificationPresence(id);
   }, [id]);
 }
 

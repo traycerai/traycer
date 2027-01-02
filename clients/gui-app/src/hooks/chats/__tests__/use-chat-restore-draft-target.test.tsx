@@ -29,6 +29,7 @@ function confirmedBinding(overrides: Partial<OpeningBinding>): OpeningBinding {
   return {
     hostId: HOST,
     tile: TILE,
+    returning: false,
     ...overrides,
   };
 }

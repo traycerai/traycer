@@ -220,6 +220,7 @@ describe("new task composer under the phone's single chip", () => {
               <TabHostProvider hostId={HOST_ID}>
                 <CourierSkinContext value>
                   <OpeningChatComposerOwner
+                    returning={false}
                     tile={binding.tile}
                     hostId={binding.hostId}
                     preLive={null}

@@ -5,12 +5,13 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { LineSeriesOption } from "echarts/charts";
 import {
   clearEChartsMockInstances,
   getEChartsMockInstances,
 } from "../../../../__tests__/test-browser-apis";
+import { eChartsChart } from "@/components/late-parts";
 import { UsageDailyChart } from "@/components/usage-analytics/usage-daily-chart";
 import {
   buildUsageChartColumns,
@@ -18,6 +19,8 @@ import {
 } from "@/lib/usage-analytics/usage-chart-data";
 import type { UsageChartOption } from "@/lib/usage-analytics/usage-chart-option";
 import { buildUsageSeriesScale } from "@/lib/usage-analytics/usage-series-scale";
+
+beforeAll(() => eChartsChart.preload());
 
 beforeEach(() => {
   clearEChartsMockInstances();

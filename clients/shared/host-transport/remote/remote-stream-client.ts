@@ -30,6 +30,7 @@ export class RemoteStreamClient<
   StreamRegistry extends VersionedStreamRpcRegistry,
 > implements IHostStreamClient<StreamRegistry> {
   private readonly session: IRemoteSession<RpcRegistry, StreamRegistry>;
+  readonly sharesRemoteConnection = true;
   readonly instanceId = `remote-stream-client-${nextRemoteStreamClientId++}`;
 
   constructor(session: IRemoteSession<RpcRegistry, StreamRegistry>) {

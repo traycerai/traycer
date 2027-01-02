@@ -60,7 +60,12 @@ export const emptyStreamRegistry: VersionedStreamRpcRegistry =
 
 export type OpenDecision =
   | { readonly kind: "ack" }
-  | { readonly kind: "fatal"; readonly details: FatalErrorDetails };
+  | {
+      readonly kind: "fatal";
+      readonly details: FatalErrorDetails;
+      /** The host admitted the session and served it before this verdict. */
+      readonly ranRequests?: true;
+    };
 export class FakeSocket implements StreamWebSocketLike {
   onopen: ((event: WebSocketOpenEvent) => void) | null = null;
   onmessage: ((event: StreamWebSocketMessageEvent) => void) | null = null;
@@ -844,7 +849,10 @@ export class FakeRelayHost {
       type: MuxFrameType.FATAL,
       streamId: SESSION_CONTROL_STREAM_ID,
       qos: QosClass.INTERACTIVE,
-      json: { details: { ...decision.details } },
+      json: {
+        details: { ...decision.details },
+        ranRequests: decision.ranRequests,
+      },
       binary: null,
     });
   }

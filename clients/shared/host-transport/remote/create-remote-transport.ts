@@ -23,6 +23,7 @@ import {
   HOST_STATUS_LIVENESS_PROBE,
   RemoteSession,
   type IRemoteSession,
+  type KeptHostHello,
   type SignInBudgetedGrantProvider,
   type DialSequence,
 } from "./remote-session";
@@ -57,6 +58,9 @@ import {
   acceptHostPqKeyForPendingDial,
   firstHostPqRead,
 } from "../../host-client/host-key-pin";
+import { hostVersionInflatesFrames } from "@traycer/protocol/host/minimum-host-version";
+import { readHostDirectoryEntry } from "../../host-client/host-connection-registry";
+import { isRemoteHostDirectoryEntry } from "../../host-client/remote-fetcher";
 import { RELAY_DIAL_TIMEOUT_MS } from "./config";
 import { processReleasedHosts } from "../released-sign-on";
 import {
@@ -129,6 +133,8 @@ export interface CreateRemoteTransportOptions<
   readonly takesOwnDeleteVerdict?: boolean;
   /** `RemoteSessionOptions.readsProfileRefusalCodes`: absent where no consumer reads a profile refusal by its code. */
   readonly readsProfileRefusalCodes?: boolean;
+  /** `RemoteSessionOptions.keptHello`: absent where nothing outlives the session to keep it in. */
+  readonly keptHello?: KeptHostHello | null;
   readonly onState: HostTokenStateSink;
   /**
    * Whether this client currently holds a CLOUD capability - a session the
@@ -732,6 +738,15 @@ export function createRemoteHostTransport<
           hostStaticPqPublicKey,
           grantProvider,
           identityAdmitted,
+          hostReadsCompressedOpen: () => {
+            const entry = readHostDirectoryEntry(options.hostId);
+            return (
+              entry !== null &&
+              isRemoteHostDirectoryEntry(entry) &&
+              hostVersionInflatesFrames(entry.remoteStatus.appVersion)
+            );
+          },
+          keptHello: options.keptHello,
           takeOpenHostToken: (grant) => {
             const opening = openingTokens.get(grant) ?? null;
             openingTokens.delete(grant);

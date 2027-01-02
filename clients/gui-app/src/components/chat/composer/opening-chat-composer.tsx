@@ -193,7 +193,12 @@ export type OpeningComposerPreLive = Pick<
   | "activeTurnStatus"
   | "stopDisabled"
 > &
-  Partial<Pick<ChatComposerProps, "onStopTurn" | "queueWhileStopping">>;
+  Partial<
+    Pick<
+      ChatComposerProps,
+      "awaitsAccess" | "onStopTurn" | "queueWhileStopping"
+    >
+  >;
 
 /**
  * The dock a new task's chat record owns from before its task opens: the
@@ -205,6 +210,7 @@ export type OpeningComposerPreLive = Pick<
 export function OpeningChatComposerOwner(props: {
   readonly tile: StartupChatTile;
   readonly hostId: string;
+  readonly returning: boolean;
   /** The box before the live chat draws its own; `null` draws none. */
   readonly preLive: OpeningComposerPreLive | null;
   /** What the record's dock stands on that box's top edge. */
@@ -219,7 +225,7 @@ export function OpeningChatComposerOwner(props: {
   readonly composing: boolean;
   readonly children: ReactNode;
 }): ReactNode {
-  const { tile, hostId } = props;
+  const { tile, hostId, returning } = props;
   const [live, setLive] = useState<LiveOpeningComposerSlot | null>(null);
   // The early box ends for good once the live chat's box takes its place, or
   // the live chat rules out a person's message: a terminal refusal, or lower
@@ -232,8 +238,9 @@ export function OpeningChatComposerOwner(props: {
     () => ({
       tile,
       hostId,
+      returning,
     }),
-    [hostId, tile],
+    [hostId, returning, tile],
   );
   const owner = useMemo<OpeningComposerOwner>(
     () => ({
