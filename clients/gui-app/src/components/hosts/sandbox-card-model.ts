@@ -111,10 +111,13 @@ const TEAM_POD_ACTIONS_BY_STATE: Record<
  * next shell starts it.
  */
 export function sandboxCardActions(
-  state: HostSandboxState | null,
-  frozen: boolean,
+  {
+    state,
+    frozen,
+    teamOwned,
+  }: Pick<HostScopeSandbox, "state" | "frozen" | "teamOwned">,
   summary: SandboxSummary,
-  teamOwned: boolean,
+  now: number | void,
 ): readonly SandboxCardAction[] {
   const { kind, os } = summary;
   if (state === null) return NO_ACTIONS;
@@ -131,7 +134,8 @@ export function sandboxCardActions(
         (action) =>
           action !== "suspend" &&
           action !== "resume" &&
-          (action !== "start" || macStartEligible(summary, Date.now())),
+          (action !== "start" ||
+            (typeof now === "number" && macStartEligible(summary, now))),
       )
     : actions;
 }

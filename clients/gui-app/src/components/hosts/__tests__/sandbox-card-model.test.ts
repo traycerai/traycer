@@ -1,3 +1,4 @@
+import { BOOKED_MAC_ROW } from "@traycer/protocol/host/__tests__/__fixtures__/sandbox-booking";
 import { sandboxOperationFixture } from "@/hooks/sandboxes/__tests__/sandbox-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -109,18 +110,14 @@ describe("a Mac's card", () => {
   it("offers no Suspend while awake, and keeps the other verbs", () => {
     expect(
       sandboxCardActions(
-        "awake",
-        false,
+        { state: "awake", frozen: false, teamOwned: false },
         summaryOf({ kind: "agent", os: "macos" }),
-        false,
       ),
     ).toEqual(["stop", "destroy"]);
     expect(
       sandboxCardActions(
-        "awake",
-        false,
+        { state: "awake", frozen: false, teamOwned: false },
         summaryOf({ kind: "agent", os: "windows" }),
-        false,
       ),
     ).toEqual(["suspend", "stop", "destroy"]);
   });
@@ -128,12 +125,31 @@ describe("a Mac's card", () => {
   it.each(HOST_SANDBOX_STATES)("offers no Suspend when %s", (state) => {
     expect(
       sandboxCardActions(
-        state,
-        false,
+        { state, frozen: false, teamOwned: false },
         summaryOf({ kind: "agent", os: "macos" }),
-        false,
       ),
     ).not.toContain("suspend");
+  });
+
+  it("only offers Start on a current Mac before the work cutoff", () => {
+    const summary = {
+      ...BOOKED_MAC_ROW,
+      state: "stopped",
+      macCost: {
+        state: "covered",
+        paidUntilMs: BOOKED_MAC_ROW.booking.paidUntil,
+        workCutoffAtMs: BOOKED_MAC_ROW.booking.workCutoffAt,
+      },
+    } as const;
+    const actions = (now: number | void) =>
+      sandboxCardActions(
+        { state: "stopped", frozen: false, teamOwned: false },
+        summary,
+        now,
+      );
+    expect(actions()).not.toContain("start");
+    expect(actions(summary.booking.workCutoffAt - 1)).toContain("start");
+    expect(actions(summary.booking.workCutoffAt)).not.toContain("start");
   });
 
   it("has no idle rule to state", () => {
@@ -177,10 +193,8 @@ describe("sandboxCardActions", () => {
     for (const state of HOST_SANDBOX_STATES) {
       expect(
         sandboxCardActions(
-          state,
-          false,
+          { state, frozen: false, teamOwned: false },
           summaryOf({ kind: "agent", os: "linux" }),
-          false,
         ),
       ).toEqual(THAWED_ACTIONS[state]);
     }
@@ -198,10 +212,8 @@ describe("sandboxCardActions", () => {
     ] as const) {
       expect(
         sandboxCardActions(
-          state,
-          true,
+          { state, frozen: true, teamOwned: false },
           summaryOf({ kind: "agent", os: "linux" }),
-          false,
         ),
       ).toEqual(["destroy"]);
     }
@@ -217,10 +229,8 @@ describe("sandboxCardActions", () => {
     ] as const) {
       expect(
         sandboxCardActions(
-          state,
-          true,
+          { state, frozen: true, teamOwned: false },
           summaryOf({ kind: "agent", os: "linux" }),
-          false,
         ),
       ).toEqual([]);
     }
@@ -229,10 +239,8 @@ describe("sandboxCardActions", () => {
   it("never offers a wake verb to a frozen row, which would only answer sandbox_frozen", () => {
     for (const state of HOST_SANDBOX_STATES) {
       const actions = sandboxCardActions(
-        state,
-        true,
+        { state, frozen: true, teamOwned: false },
         summaryOf({ kind: "agent", os: "linux" }),
-        false,
       );
       expect(actions).not.toContain("resume");
       expect(actions).not.toContain("start");
@@ -243,18 +251,14 @@ describe("sandboxCardActions", () => {
     for (const state of HOST_SANDBOX_STATES) {
       expect(
         sandboxCardActions(
-          state,
-          false,
+          { state, frozen: false, teamOwned: false },
           summaryOf({ kind: "automation", os: "linux" }),
-          false,
         ),
       ).toEqual([]);
       expect(
         sandboxCardActions(
-          state,
-          true,
+          { state, frozen: true, teamOwned: false },
           summaryOf({ kind: "automation", os: "linux" }),
-          false,
         ),
       ).toEqual([]);
     }
@@ -264,10 +268,8 @@ describe("sandboxCardActions", () => {
     for (const state of HOST_SANDBOX_STATES) {
       expect(
         sandboxCardActions(
-          state,
-          false,
+          { state, frozen: false, teamOwned: true },
           summaryOf({ kind: "automation", os: "linux" }),
-          true,
         ),
       ).toEqual(TEAM_POD_ACTIONS[state]);
     }
@@ -277,10 +279,8 @@ describe("sandboxCardActions", () => {
     for (const state of HOST_SANDBOX_STATES) {
       expect(
         sandboxCardActions(
-          state,
-          true,
+          { state, frozen: true, teamOwned: true },
           summaryOf({ kind: "automation", os: "linux" }),
-          true,
         ),
       ).toEqual(TEAM_POD_ACTIONS[state].includes("destroy") ? ["destroy"] : []);
     }
@@ -289,18 +289,14 @@ describe("sandboxCardActions", () => {
   it("offers an unknown state nothing, frozen or not", () => {
     expect(
       sandboxCardActions(
-        null,
-        false,
+        { state: null, frozen: false, teamOwned: false },
         summaryOf({ kind: "agent", os: "linux" }),
-        false,
       ),
     ).toEqual([]);
     expect(
       sandboxCardActions(
-        null,
-        true,
+        { state: null, frozen: true, teamOwned: false },
         summaryOf({ kind: "agent", os: "linux" }),
-        false,
       ),
     ).toEqual([]);
   });

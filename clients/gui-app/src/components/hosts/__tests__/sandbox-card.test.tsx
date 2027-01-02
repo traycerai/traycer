@@ -3341,6 +3341,11 @@ describe("Overview Costs and Secrets tabs", () => {
       "Booked until 3 Jan, 18:05",
     );
     cleanup();
+    renderCard({ ...sandbox, lifecycleFromRegistry: true });
+    expect(screen.getByTestId("sandbox-header-cost").textContent).toBe(
+      "Not known yet",
+    );
+    cleanup();
     mocks.costs = {
       sandboxes: [
         {

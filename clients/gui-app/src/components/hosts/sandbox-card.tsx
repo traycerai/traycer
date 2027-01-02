@@ -224,12 +224,20 @@ export function SandboxSecretsPanel(props: {
 
 const COST_NOT_KNOWN = "Not known yet";
 
+function staleMacSummary(sandbox: HostScopeSandbox): boolean {
+  return (
+    sandbox.summary?.os === "macos" &&
+    (sandbox.cachedListOnly === true || sandbox.lifecycleFromRegistry === true)
+  );
+}
+
 /** The Cost row's words: a team's sandbox has a rate and no personal ledger. */
 export function SandboxCostSummary(props: {
   readonly sandbox: HostScopeSandbox;
 }): ReactNode {
   const { summary, state, frozen, teamOwned, ownerKind } = props.sandbox;
   if (summary === null) return null;
+  if (!teamOwned && staleMacSummary(props.sandbox)) return COST_NOT_KNOWN;
   return teamOwned ||
     (summary.kind === "automation" && ownerKind !== "user") ? (
     (formatHeaderRate({
@@ -402,7 +410,7 @@ export function SandboxHeaderNotices(props: {
   readonly teamName: string | null;
   readonly onDestroyed: (() => void) | null;
 }): ReactNode {
-  const { summary, state, frozen, teamOwned } = props.sandbox;
+  const { summary, state, frozen } = props.sandbox;
   const failure = sandboxHeaderFailureLine(props.sandbox);
   const now = useSampledNow();
   return (
@@ -440,12 +448,9 @@ export function SandboxHeaderNotices(props: {
           ) : null}
           <SandboxGuestConfigFailure
             summary={summary}
-            canStop={sandboxCardActions(
-              state,
-              frozen,
-              summary,
-              teamOwned,
-            ).includes("stop")}
+            canStop={sandboxCardActions(props.sandbox, summary, now).includes(
+              "stop",
+            )}
           />
         </>
       )}
@@ -1835,11 +1840,11 @@ function useSandboxHeaderVerbs(
   sandbox: HostScopeSandbox,
 ): SandboxHeaderVerbs {
   const { summary } = useSetupSummary(listed, useSandboxList(false).isError);
+  const now = useSampledNow();
   const actions = sandboxCardActions(
-    sandbox.state,
-    sandbox.frozen,
+    sandbox,
     summary,
-    sandbox.teamOwned,
+    staleMacSummary(sandbox) ? undefined : now,
   );
   const operation = sandboxOperationShown(
     summary.kind,

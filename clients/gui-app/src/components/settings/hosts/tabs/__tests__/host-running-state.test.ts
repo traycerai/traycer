@@ -69,6 +69,33 @@ describe("what a host's page says is running", () => {
     },
   );
 
+  it.each(["macos", "linux", "windows"] as const)(
+    "only promises a generic restart on hourly hosts (%s)",
+    (os) => {
+      const summary = sandboxSummaryFixture({
+        os,
+        state: "stopped",
+        ...(os === "macos"
+          ? {
+              macCost: {
+                state: "kept" as const,
+                diskHourlyMc: 16,
+                keptUntilMs: Date.UTC(2099, 0, 10),
+              },
+            }
+          : {}),
+      });
+      const result = stateOf({
+        usable: false,
+        sandbox: { ...sandbox("stopped", false), summary },
+      });
+      expect(result).toMatchObject({ kind: "resting" });
+      if (result.kind !== "resting") throw new Error("Expected a resting host");
+      if (os === "macos") expect(result.line).toBeNull();
+      else expect(result.line).toContain("Start boots it again");
+    },
+  );
+
   it("does not call a sandbox at rest from a cached list alone", () => {
     expect(
       stateOf({

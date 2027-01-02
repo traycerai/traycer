@@ -473,10 +473,9 @@ function settingsRowActions(
       : matrix;
   if (props.pod === null || !props.pod.lifecycle) return actions;
   const lifecycle = sandboxCardActions(
-    summary.state,
-    summary.frozen,
+    { state: summary.state, frozen: summary.frozen, teamOwned: true },
     summary,
-    true,
+    props.now,
   ).filter(
     (action) =>
       action === "destroy" ||

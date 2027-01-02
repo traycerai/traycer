@@ -21,6 +21,16 @@ export type HostRunningState =
   /** A host too old to say. */
   | { readonly kind: "unsupported" };
 
+function restingLine(sandbox: HostScopeSandbox): string | null {
+  if (
+    !sandbox.teamOwned &&
+    sandbox.summary?.os === "macos" &&
+    sandbox.state === "stopped"
+  )
+    return null;
+  return sandboxOperationalLine(sandbox.state, sandbox.frozen);
+}
+
 export function hostRunningState(input: {
   readonly usable: boolean;
   readonly connecting: boolean;
@@ -41,7 +51,7 @@ export function hostRunningState(input: {
       return {
         kind: "resting",
         title,
-        line: sandboxOperationalLine(sandbox.state, sandbox.frozen),
+        line: restingLine(sandbox),
       };
     }
     return { kind: input.connecting ? "connecting" : "offline" };
