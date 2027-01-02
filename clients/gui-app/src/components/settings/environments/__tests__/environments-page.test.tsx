@@ -80,6 +80,7 @@ import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-st
 import { useMoveSheetStore } from "@/stores/settings/move-sheet-store";
 import { useOnePlanMoveStore } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { setSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
 import type {
@@ -418,6 +419,7 @@ function resetStores(): void {
     useSettingsEnvironmentPickStore.getInitialState(),
     true,
   );
+  useHostsPageStore.getState().reset();
   useSettingsHostScopeStore.setState(
     useSettingsHostScopeStore.getInitialState(),
     true,
@@ -1747,7 +1749,15 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       "Open CI Runner · dup1 in Acme Eng",
     );
 
+    useHostsPageStore.getState().setQuery("Previous computer");
+    useHostsPageStore.getState().selectTab("ports");
     fireEvent.click(openHostBtn);
+    expect(useHostsPageStore.getState()).toMatchObject({
+      query: "",
+      tab: "overview",
+      mobileDetailOpen: true,
+      reveal: { hostId: dupId1 },
+    });
     const teamPick: EnvironmentPick = {
       kind: "team",
       environmentId: "env-acme",

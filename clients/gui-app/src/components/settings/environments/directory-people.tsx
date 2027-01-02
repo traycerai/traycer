@@ -15,10 +15,12 @@ export function JoinedActions({
   identity,
   picker,
   home,
+  onDelete,
 }: {
   identity: DirectoryIdentity;
   picker: SettingsDirectory;
   home: JoinedEnvironment;
+  onDelete: (() => void) | null;
 }) {
   function select(section: "members" | "host") {
     if (picker.selected?.id === home.id || picker.onSelect(home.id))
@@ -31,6 +33,7 @@ export function JoinedActions({
   return (
     <EnvironmentOptions
       home={home}
+      onDelete={onDelete}
       onSettings={() => select("host")}
       onMembers={members ? () => select("members") : null}
     />

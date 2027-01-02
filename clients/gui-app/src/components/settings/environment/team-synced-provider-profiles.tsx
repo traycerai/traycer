@@ -1,3 +1,5 @@
+import { useItemContext } from "./scoped-items";
+import { ScopedProviderSignIn } from "./scoped-provider-sign-in";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
 import { useEffect, useState, type ReactNode } from "react";
 import {
@@ -218,6 +220,15 @@ export function TeamSyncedProviderProfiles(props: {
         matchedHostProfile={props.matchedHostProfile}
         renderProfileLimits={props.renderProfileLimits}
       />
+      {selected ? (
+        <ScopedProviderSignIn
+          profile={selected}
+          itemKey={
+            providerIdToGuiHarnessId(providerId) + ":" + selected.profileId
+          }
+          provider={providerDisplayName(providerId)}
+        />
+      ) : null}
       {canEdit && edited !== null ? (
         <TeamProfileEditor
           key={edited.openedId}
@@ -535,7 +546,9 @@ function TeamSelectedProfileActionsRow(props: {
   readonly onSignIn: () => void;
   readonly onManage: () => void;
 }): ReactNode {
+  const scoped = useItemContext();
   const showSignInAgain =
+    !scoped &&
     props.profile.apiKey?.configured !== true &&
     !profileSignInWithheld(props.profile);
   return (

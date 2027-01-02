@@ -1,3 +1,6 @@
+import type { DirectoryPage } from "@traycer/protocol/environment/directory";
+import { scopedBytes } from "@traycer/protocol/environment/__tests__/environment-operations-fixtures";
+import { taskMoveSchema } from "@traycer/protocol/environment/operation-codecs";
 import {
   computeMovePlan,
   type MoveSkills,
@@ -701,5 +704,48 @@ export function applyPlanOperationsToEffectiveSnapshot(input: {
       skills: [],
       modelProviders: directives.modelProviders,
     },
+  };
+}
+
+export function namedComputerPage(): DirectoryPage {
+  const { source, operation } = taskMoveSchema.parse(
+    JSON.parse(scopedBytes.move),
+  );
+  const owner = { kind: "personal" as const, userId: TEST_USER_ID };
+  const base = {
+    owner,
+    audience: "personal" as const,
+    role: "editor",
+    directoryRevision: source.directoryRevision,
+  };
+  return {
+    nextCursor: null,
+    owners: [
+      {
+        owner,
+        seatId: null,
+        total: 2,
+        capabilities: [],
+        directoryRevision: source.directoryRevision,
+      },
+    ],
+    authorized: [
+      {
+        ...source,
+        ...base,
+        name: "Default",
+        isDefault: true,
+        orderKey: "1",
+        capabilities: ["read", "moveComputerOut", "useComputer"],
+      },
+      {
+        ...operation.target,
+        ...base,
+        name: "Projects",
+        isDefault: false,
+        orderKey: "2",
+        capabilities: ["read", "moveComputerIn", "useComputer"],
+      },
+    ],
   };
 }

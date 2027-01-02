@@ -1,3 +1,4 @@
+import { TaskEnvironmentContext } from "@/components/environments/task-environment-context";
 import {
   act,
   cleanup,
@@ -615,6 +616,29 @@ describe("useHistoryQuery", () => {
       expect(titles).toEqual([...shown]);
     },
   );
+
+  it("drops a revoked task during debounce and while waiting for the replacement page", () => {
+    function view(query: string, unavailableTaskIds: Set<string>) {
+      return (
+        <TaskEnvironmentContext
+          value={{ joined: [], byTask: new Map(), unavailableTaskIds }}
+        >
+          <HistoryQueryHarness
+            search={patchHistorySearch(DEFAULT_HISTORY_SEARCH, { query })}
+          />
+        </TaskEnvironmentContext>
+      );
+    }
+    const { rerender } = render(view("", new Set()));
+    const titles = screen.getByRole("status", { name: "History titles" });
+    expect(titles.textContent).toContain("Beta search flow");
+    const revoked = new Set(["epic-beta"]);
+    rerender(view("beta", revoked));
+    expect(titles.textContent).toBe("");
+    testState.isPlaceholderData = true;
+    rerender(view("", revoked));
+    expect(titles.textContent).toBe("Alpha workbench");
+  });
 
   it("locally narrows existing rows while a new search query is debouncing", () => {
     const { rerender } = render(
