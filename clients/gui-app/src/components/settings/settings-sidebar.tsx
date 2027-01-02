@@ -1,3 +1,4 @@
+import { useSpendScope } from "./panels/use-spend-scope";
 import {
   useOnboardingStore,
   onboardingCompletedCount,
@@ -85,6 +86,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
   const setQuery = useSettingsSearchStore((state) => state.setQuery);
   useEffect(() => () => setQuery(""), [setQuery]);
   const searching = isSettingsSearchActive(query);
+  const spend = useSpendScope();
   const sections = visibleSettingsSections();
   const environmentPick = useEnvironmentPick();
   const canReviewMessages = useCanReviewMessages(environmentPick);
@@ -125,6 +127,7 @@ export function SettingsSidebar(props: SettingsSidebarProps) {
                 {sections.map((section, index) =>
                   section.group === group.id &&
                   section.id !== "environments" &&
+                  (section.id !== "spend" || spend !== null) &&
                   (section.id !== "message-review" || canReviewMessages) &&
                   (group.id !== "personal" ||
                     environmentSectionShown(environmentPick, section.id)) ? (
