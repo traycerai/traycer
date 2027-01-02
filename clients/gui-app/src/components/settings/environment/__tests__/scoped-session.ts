@@ -89,5 +89,5 @@ export function scopedSession(
     home: label,
     homes: [label],
   };
-  return { ctx, requests };
+  return { ctx, requests, cloud };
 }

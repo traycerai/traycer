@@ -30,6 +30,7 @@ import {
   openCloud,
   useEnvironmentCloud,
 } from "@/hooks/environment/use-environment-cloud";
+import { useHostBinding } from "@/lib/host";
 import { useWriteSlot } from "@/hooks/use-write-slot";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { connectorServicesViewerFilter } from "@/hooks/environment/use-connector-services";
@@ -502,25 +503,52 @@ export function ScopedConnectors({
     !supports(ctx, "scoped.connector.inventory") ||
     (ctx.home.personal && ctx.home.isDefault && ctx.owner.total === 1);
   const enabled = source !== null && !released;
-  const queryFn = async () =>
-    verifyInventory(
-      await scopedAuthn(openCloud(source), ctx.identity, {
-        method: "scoped.connector.inventory",
-        path:
-          connectorPath(ctx.owner.owner) +
-          "?environmentId=" +
-          encodeURIComponent(ctx.home.id),
-        schema: connectorInventorySchema,
+  const auth = useHostBinding()?.auth;
+  const client = useQueryClient();
+  const queryKey = environmentQueryKeys.connectorInventory(
+    itemsKey(ctx),
+    itemVisit(ctx),
+    enabled,
+  );
+  const refreshDirectory = async () => {
+    if (!auth) return;
+    await client.fetchQuery(
+      queryOptions({
+        queryKey: [...queryKey, "directory"],
+        queryFn: () => auth.revalidateEnvironmentDirectory(),
+        retry: false,
+        gcTime: 0,
+        meta: signInReadMeta(ctx.identity.userId, null),
       }),
-      ctx.target,
     );
+  };
+  const queryFn = async () => {
+    const result = await scopedAuthn(openCloud(source), ctx.identity, {
+      method: "scoped.connector.inventory",
+      path:
+        connectorPath(ctx.owner.owner) +
+        "?environmentId=" +
+        encodeURIComponent(ctx.home.id),
+      schema: connectorInventorySchema,
+    });
+    // A rename elsewhere can advance the owner's directory between visits.
+    // The new itemVisit mounts its own read with the refreshed rights.
+    if (
+      sameOwner(result.owner, ctx.target.owner) &&
+      result.environmentId === ctx.target.environmentId &&
+      BigInt(result.directoryRevision) > BigInt(ctx.target.directoryRevision)
+    )
+      await refreshDirectory();
+    return verifyInventory(result, ctx.target);
+  };
+  const retry = async () => {
+    await refreshDirectory().catch(() => undefined);
+    // A changed visit already started its own request.
+    await client.refetchQueries({ queryKey, exact: true, type: "active" });
+  };
   const query = useQuery(
     queryOptions({
-      queryKey: environmentQueryKeys.connectorInventory(
-        itemsKey(ctx),
-        itemVisit(ctx),
-        enabled,
-      ),
+      queryKey,
       queryFn,
       enabled,
       gcTime: 0,
@@ -534,7 +562,7 @@ export function ScopedConnectors({
     <ItemRead
       failed={!enabled || query.isError}
       busy={query.isPending}
-      retry={() => void query.refetch()}
+      retry={() => void retry()}
     >
       {inventory ? (
         <ConnectorSetupPanel
