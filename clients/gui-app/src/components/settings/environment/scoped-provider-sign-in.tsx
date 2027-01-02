@@ -16,6 +16,7 @@ import {
   useCurrentReach,
   useItemWrite,
   type ItemContext,
+  type Reviewed,
 } from "./scoped-items";
 
 interface ProfileProps {
@@ -116,24 +117,9 @@ function canDisconnectHere(ctx: ItemContext) {
   );
 }
 
-function ProfileActions({
-  ctx,
-  item,
-  provider,
-  replace,
-}: {
-  ctx: ItemContext;
-  item: Item;
-  provider: string;
-  replace: (() => void) | null;
-}) {
+function useAffectedHomes(ctx: ItemContext, info: Reviewed | undefined) {
   const directory = useHostDirectory();
-  const reach = useCurrentReach(ctx, item);
-  const write = useItemWrite(ctx, item);
-  const busy = write.locked;
-  const here = { kind: "here" as const, environmentId: ctx.home.id };
-  const info = reach.isSuccess ? reach.data : undefined;
-  const affected =
+  return (
     info?.result.preview.before.flatMap((row) => {
       const home = ctx.homes.find(
         (entry) => entry.id === row.target.environmentId,
@@ -147,8 +133,28 @@ function ProfileActions({
           ),
         },
       ];
-    }) ?? [];
-  const canDisconnect = !busy && canDisconnectHere(ctx);
+    }) ?? []
+  );
+}
+
+function ProfileActions({
+  ctx,
+  item,
+  provider,
+  replace,
+}: {
+  ctx: ItemContext;
+  item: Item;
+  provider: string;
+  replace: (() => void) | null;
+}) {
+  const reach = useCurrentReach(ctx, item);
+  const write = useItemWrite(ctx, item);
+  const busy = write.locked;
+  const here = { kind: "here" as const, environmentId: ctx.home.id };
+  const info = reach.isSuccess ? reach.data : undefined;
+  const affected = useAffectedHomes(ctx, info);
+  const canDisconnect = canDisconnectHere(ctx);
   const canRetire = ctx.owner.capabilities.includes("retireEverywhere");
   const remove = () =>
     void write.save({ action: "remove", scope: here }, undefined);
@@ -181,19 +187,15 @@ function ProfileActions({
           home={ctx.home}
           affected={affected}
           ownerRetire={canRetire}
-          disconnectHere={canDisconnect ? remove : null}
+          disconnectHere={canDisconnect && !busy ? remove : null}
           disconnectEverywhere={retire}
         />
-      ) : (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={!canDisconnect}
-          onClick={remove}
-        >
+      ) : null}
+      {affected.length === 0 && canDisconnect ? (
+        <Button variant="outline" size="sm" disabled={busy} onClick={remove}>
           Disconnect here
         </Button>
-      )}
+      ) : null}
       {write.enabled ? (
         <ItemSharing
           key={write.revision}

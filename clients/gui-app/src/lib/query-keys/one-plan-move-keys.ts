@@ -2,6 +2,21 @@ import type { MoveDirection } from "@traycer/protocol/environment/move-plan";
 
 /** The move dialog's plan read (`move-plan`) and its Confirm. */
 export const onePlanMoveKeys = {
+  placements: (
+    session: string,
+    opening: number,
+    id: string,
+    revision: unknown,
+  ) =>
+    [
+      "environment",
+      "move",
+      "placements",
+      session,
+      opening,
+      id,
+      revision,
+    ] as const,
   /** One per dialog opening: every opening reads the plan afresh. */
   plan: (input: {
     readonly viewerId: string;

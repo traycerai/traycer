@@ -9,7 +9,11 @@ import {
   ItemFailure,
   ItemSharing,
 } from "../environment/item-sharing";
-import { itemScope, type Item } from "../environment/scoped-item-intent";
+import {
+  itemScope,
+  localValueAction,
+  type Item,
+} from "../environment/scoped-item-intent";
 import {
   type Reviewed,
   itemVisit,
@@ -62,7 +66,7 @@ function SecretDetails({ ctx, item }: Props) {
   const sharedVersion = shared?.version ?? item.itemRevision;
   const locked = write.locked;
   return (
-    <div className="grid gap-3">
+    <div className="grid min-w-0 grid-cols-1 gap-3 wrap-anywhere">
       {write.error ? <ItemFailure retry={write.retry} /> : null}
       {reach.isError ? (
         <ItemFailure retry={() => void reach.refetch()} />
@@ -84,8 +88,12 @@ function SecretDetails({ ctx, item }: Props) {
           if (target.kind === "shared") {
             if (info?.action === "replace" && version === sharedVersion)
               void write.save(info, value);
-          } else if (target.id === current.id)
-            void write.save({ action: "onlyHere", scope: here }, value);
+          } else if (target.id === current.id) {
+            void write.save(
+              { action: localValueAction(item), scope: here },
+              value,
+            );
+          }
         }}
       />
       {write.enabled ? (

@@ -1,6 +1,9 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { environmentPath } from "@traycer-clients/shared/environment/environment-cloud";
-import { joinRequestListSchema } from "@traycer/protocol/environment/operation-codecs";
+import {
+  joinRequestListSchema,
+  joinRequestSchema,
+} from "@traycer/protocol/environment/operation-codecs";
 import type {
   HostNotificationEnvironmentJoinAnsweredPayload,
   HostNotificationEnvironmentJoinRequestedPayload,
@@ -17,41 +20,60 @@ import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { getSystemTabModalApi } from "@/stores/tabs/system-tab-modal-bridge";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { moveSettingsTo } from "@/lib/settings-navigation";
+import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 
 export type JoinNotification =
   | HostNotificationEnvironmentJoinRequestedPayload
   | HostNotificationEnvironmentJoinAnsweredPayload;
 
-function canOpenHome(
-  identity: DirectoryIdentity,
-  payload: JoinNotification,
-  revision: string,
-) {
+function joinContext(identity: DirectoryIdentity, payload: JoinNotification) {
+  if (
+    identity.actingEnvironmentId ||
+    !negotiated(identity, "scoped.environment.request")
+  )
+    return null;
   const owner = identity.directory.owners.find(
     (row) => row.owner.kind === "team" && row.owner.teamId === payload.teamId,
   );
-  return Boolean(
-    owner?.seatId &&
-    owner.directoryRevision === revision &&
-    useAuthStore
+  if (
+    !owner?.seatId ||
+    !useAuthStore
       .getState()
       .shareableTeams.some(
         (team) => team.teamId === payload.teamId && team.slug,
-      ),
+      )
+  )
+    return null;
+  const entry = identity.directory.authorized.find(
+    (row) =>
+      row.owner.kind === "team" &&
+      row.owner.teamId === payload.teamId &&
+      row.environmentId === payload.environmentId,
   );
+  if (entry && entry.directoryRevision !== owner.directoryRevision) return null;
+  return { seatId: owner.seatId, capabilities: entry?.capabilities ?? [] };
 }
 
-function mayReviewRequests(
+async function matchesAnswer(
+  auth: AuthService,
   identity: DirectoryIdentity,
-  capabilities: readonly string[],
+  payload: HostNotificationEnvironmentJoinAnsweredPayload,
+  seatId: string,
 ) {
+  const answer = await scopedAuthn(auth.environmentCloud(), identity, {
+    method: "scoped.environment.request",
+    path:
+      environmentPath(payload.environmentId) +
+      "/requests/" +
+      encodeURIComponent(payload.requestId),
+    schema: joinRequestSchema,
+  });
   return (
-    !identity.actingEnvironmentId &&
-    capabilities.includes("answerRequests") &&
-    capabilities.includes("readPeople") &&
-    negotiated(identity, "scoped.environment.members") &&
-    negotiated(identity, "scoped.environment.request")
+    answer.seatId === seatId &&
+    answer.requestId === payload.requestId &&
+    answer.environmentId === payload.environmentId &&
+    answer.state === payload.state
   );
 }
 
@@ -82,30 +104,25 @@ async function readDestination(
   if (fresh?.kind !== "valid" || fresh.user.user.id !== userId) return null;
   const identity = scopedIdentity(useAuthStore.getState().contextMetadata);
   if (!identity || identity.userId !== userId) return null;
-  const entry = identity.directory.authorized.find(
-    (row) =>
-      row.owner.kind === "team" &&
-      row.owner.teamId === payload.teamId &&
-      row.environmentId === payload.environmentId,
-  );
-  if (
-    payload.kind === "environment_join_answered" &&
-    payload.state === "declined"
-  )
-    return { identity, openMembers: false };
-  if (
-    !entry?.capabilities.includes("read") ||
-    !canOpenHome(identity, payload, entry.directoryRevision)
-  )
-    return null;
+  const context = joinContext(identity, payload);
+  if (!context) return null;
+  const { seatId, capabilities } = context;
+  const readable = capabilities.includes("read");
   if (payload.kind === "environment_join_requested") {
-    if (!mayReviewRequests(identity, entry.capabilities)) return null;
-    if (!(await isPendingRequest(auth, identity, payload))) return null;
+    if (
+      !readable ||
+      !capabilities.includes("answerRequests") ||
+      !capabilities.includes("readPeople") ||
+      !negotiated(identity, "scoped.environment.members") ||
+      !(await isPendingRequest(auth, identity, payload))
+    )
+      return null;
+    return { identity, section: "members" as const, readable };
   }
-  return {
-    identity,
-    openMembers: payload.kind === "environment_join_requested",
-  };
+  // A later request may have granted access since this one was declined.
+  if (!readable && payload.state === "approved") return null;
+  if (!(await matchesAnswer(auth, identity, payload, seatId))) return null;
+  return { identity, section: "environments" as const, readable };
 }
 
 // The feed carries an address only. Never acknowledge a withdrawn request
@@ -116,6 +133,7 @@ export async function openJoinNotification(
   payload: JoinNotification,
   current: () => boolean,
 ) {
+  const { acts } = useSettingsEnvironmentPickStore.getState();
   const viewer = currentViewerGeneration();
   const userId = signedInUserId(useAuthStore.getState());
   if (!userId) return false;
@@ -129,21 +147,28 @@ export async function openJoinNotification(
     viewer !== currentViewerGeneration() ||
     userId !== signedInUserId(state) ||
     !getSystemTabModalApi() ||
+    acts !== useSettingsEnvironmentPickStore.getState().acts ||
     identity?.directory !== destination.identity.directory ||
     identity.scopedMethods !== destination.identity.scopedMethods ||
     identity.actingEnvironmentId !== destination.identity.actingEnvironmentId
   )
     return false;
-  if (
-    payload.kind === "environment_join_answered" &&
-    payload.state === "declined"
-  ) {
-    return navigateToSettingsSection("environments");
+  const { section, readable } = destination;
+  const page = useEnvironmentsPageStore.getState();
+  if (section === "environments") page.clearAfterSwitch();
+  if (readable) {
+    const pick = {
+      kind: "team" as const,
+      environmentId: payload.environmentId,
+    };
+    useSettingsEnvironmentPickStore.getState().setPick(pick);
+    if (section === "environments") page.previewEnvironment(pick);
   }
-  useSettingsEnvironmentPickStore
-    .getState()
-    .setPick({ kind: "team", environmentId: payload.environmentId });
-  return navigateToSettingsSection(
-    destination.openMembers ? "members" : "environments",
-  );
+  return new Promise<boolean>((resolve) => {
+    const accepted = moveSettingsTo(section, {
+      onShown: () => resolve(current() && viewer === currentViewerGeneration()),
+      onRejected: () => resolve(false),
+    });
+    if (!accepted) resolve(false);
+  });
 }

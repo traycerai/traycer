@@ -37,6 +37,32 @@ export function createCliWebSocketFactory(): IWebSocketFactory {
   );
 }
 
+// A relay can outlive the command without replying to the close frame.
+// Give Bun's native socket the same bounded shutdown as the Node transport.
+function bunSocket(url: string): WebSocket {
+  const ws = new WebSocket(url);
+  const close = ws.close.bind(ws);
+  let timer: NodeJS.Timeout | null = null;
+  ws.addEventListener("close", () => {
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  });
+  ws.close = (code, reason) => {
+    close(code, reason);
+    if (ws.readyState === ws.CLOSED || timer !== null) return;
+    timer = setTimeout(() => {
+      if (
+        ws.readyState !== ws.CLOSED &&
+        "terminate" in ws &&
+        typeof ws.terminate === "function"
+      )
+        ws.terminate();
+    }, CLOSE_GRACE_MS);
+    timer.unref();
+  };
+  return ws;
+}
+
 function createCliWebSocket(url: string, local: boolean): WebSocket {
   if (local) {
     if (!URL.canParse(url)) throw new Error("Invalid local host URL");
@@ -54,7 +80,7 @@ function createCliWebSocket(url: string, local: boolean): WebSocket {
   // Bun (`traycer/Makefile`, `scripts/dev-desktop.js`), whose `undici` is a
   // stand-in: its Agent cannot dispatch, compose or destroy, and its WebSocket
   // takes no dispatcher. Only the runtime's own socket connects there.
-  if (process.versions.bun !== undefined) return new WebSocket(url);
+  if (process.versions.bun !== undefined) return bunSocket(url);
   let socket: Duplex | null = null;
   let timer: NodeJS.Timeout | null = null;
   let graceExpired = false;

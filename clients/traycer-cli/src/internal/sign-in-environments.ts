@@ -7,6 +7,7 @@ import type {
 import { readLeaseBearer } from "@traycer-clients/shared/auth/bearer-source";
 import { hostSignInKey } from "@traycer-clients/shared/auth/host-token-source";
 import {
+  followSignInDirectory,
   validateAuthTokenIdentityAccessOnly,
   type AuthIdentityValidResult,
 } from "../../../shared/auth/auth-validation";
@@ -25,7 +26,7 @@ import {
 export type SignInEnvironment = Pick<
   EnvironmentDescriptor,
   "environmentId" | "ownerKind" | "ownerId" | "label"
->;
+> & { readonly named?: true };
 
 const PERSONAL_ENVIRONMENT_LABEL = "Personal";
 
@@ -93,16 +94,60 @@ export interface SignedInEnvironments {
  * refreshed once, as a mint's. `notConfirmed` is the caller's line when the
  * sign-in cannot be judged as this person's.
  */
+async function signInForSelection(
+  notConfirmed: () => CliError,
+): Promise<ValidatedSignIn> {
+  const auth = await resolveHostAuth("required");
+  if (auth === null) throw hostTokenFailureCliError({ kind: "no-sign-in" });
+  return storedSignInAsAuthnTakesIt(auth, notConfirmed);
+}
+
+// A released slug selects only its original Default, even during pagination.
+export async function readSignInDefaults(
+  notConfirmed: () => CliError,
+): Promise<SignedInEnvironments> {
+  const { auth, user } = await signInForSelection(notConfirmed);
+  return {
+    userId: auth.userId,
+    environments: describeSignInEnvironments(user),
+  };
+}
+
 export async function readSignInEnvironments(
   notConfirmed: () => CliError,
 ): Promise<SignedInEnvironments> {
-  const auth = await resolveHostAuth("required");
-  if (auth === null) throw hostTokenFailureCliError({ kind: "no-sign-in" });
-  const signedIn = await storedSignInAsAuthnTakesIt(auth, notConfirmed);
-  return {
-    userId: auth.userId,
-    environments: describeSignInEnvironments(signedIn.user),
-  };
+  const { auth, ...first } = await signInForSelection(notConfirmed);
+  const identity =
+    first.user.environments.directory?.nextCursor != null
+      ? await followSignInDirectory(auth.authnBaseUrl, auth.token, first, null)
+      : first;
+  const user = readSignInDirectory(identity.user);
+  if (!user) throw unreachable();
+  const environments = describeSignInEnvironments(user);
+  const directory = user.environments.directory;
+  if (directory) {
+    if (user.user.id !== auth.userId) throw notConfirmed();
+    if (directory.nextCursor !== null) throw unreachable();
+    const slugs = new Map(
+      user.teamSubscriptions.map(({ team }) => [team.id, team.slug]),
+    );
+    for (const row of directory.authorized) {
+      if (row.isDefault || !row.capabilities.includes("read")) continue;
+      const { owner, environmentId, name } = row;
+      const personal = owner.kind === "personal";
+      const ownerId = personal ? owner.userId : owner.teamId;
+      const label = personal ? PERSONAL_ENVIRONMENT_LABEL : slugs.get(ownerId);
+      if (!label || (personal && ownerId !== auth.userId)) continue;
+      environments.push({
+        ownerKind: personal ? "user" : "organization",
+        ownerId,
+        environmentId,
+        label: label + " / " + name,
+        named: true,
+      });
+    }
+  }
+  return { userId: auth.userId, environments };
 }
 
 export async function readSignInEnvironmentLabel(

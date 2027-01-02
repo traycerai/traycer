@@ -1,3 +1,4 @@
+import { useSelectedNamedTeam } from "./use-configuration-target";
 import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 import { useConfigurationSource } from "./configuration-source";
@@ -11,10 +12,11 @@ import { useConfigurationSource } from "./configuration-source";
  */
 export function usePickedTeamLabel(environmentId: string): string | null {
   const query = useEnvironmentListQuery(true);
+  const selected = useSelectedNamedTeam(environmentId);
   const entry = query.data?.environments.find(
     (row) => row.environmentId === environmentId,
   );
-  if (entry === undefined) return null;
+  if (entry === undefined) return selected?.owner ?? null;
   return entry.ownerKind === "user" ? "Personal" : entry.label;
 }
 
@@ -54,10 +56,10 @@ export function useConfigurationName(): string {
 /** The account's team route key; never substitute its environment id in a command. */
 export function usePickedTeamHandle(environmentId: string): string | null {
   const query = useEnvironmentListQuery(true);
-  return (
-    query.data?.environments.find(
-      (row) =>
-        row.environmentId === environmentId && row.ownerKind === "organization",
-    )?.providerHandle ?? null
+  const selected = useSelectedNamedTeam(environmentId);
+  const entry = query.data?.environments.find(
+    (row) =>
+      row.environmentId === environmentId && row.ownerKind === "organization",
   );
+  return entry ? entry.providerHandle : (selected?.owner ?? null);
 }

@@ -1,6 +1,5 @@
 import { ItemUndoProvider } from "./item-undo";
 import { useConfigurationTarget } from "./use-configuration-target";
-import { environmentReadData } from "@/hooks/environment/environment-read-data";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -16,7 +15,6 @@ import { seeButNotChangeLine } from "@/components/settings/members/copy";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { Button } from "@/components/ui/button";
-import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   cancelEnvironmentInvitationReads,
   useEnvironmentInvitationsEntryHash,
@@ -314,16 +312,11 @@ export function GoneTeamPickUpkeep(props: {
   readonly environmentId: string;
 }): ReactNode {
   const { environmentId } = props;
-  const list = useEnvironmentListQuery(true);
-  const descriptor = environmentReadData(list)?.environments.find(
-    (entry) =>
-      entry.environmentId === environmentId &&
-      entry.ownerKind === "organization",
-  );
   const target = useMemo<CloudConfigurationTarget>(
     () => ({ kind: "team", environmentId }),
     [environmentId],
   );
+  const { list, descriptor } = useConfigurationTarget(target);
   useGoneConfiguration({
     target,
     listed: descriptor?.label ?? null,

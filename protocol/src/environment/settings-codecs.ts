@@ -440,6 +440,7 @@ export const settingCommitRequestSchema = lazySchema(() => {
   const ordinaryReplace = commit
     .omit({ inverseOf: true })
     .extend({ action: z.literal("replace") });
+  const unset = { kind: z.literal("variable"), value: z.null() };
   const otherKind = id.refine((kind) => kind !== "managed_profile");
   const profile = {
     kind: z.literal("managed_profile"),
@@ -449,6 +450,8 @@ export const settingCommitRequestSchema = lazySchema(() => {
     // The server restores the previous value from the checked receipt.
     commit.extend({ action: z.literal("replace"), inverseOf: id }),
     ordinaryReplace.extend(profile),
+    ordinaryReplace.extend(unset),
+    commit.extend({ ...unset, action: z.enum(["create", "onlyHere"]) }),
     ordinaryReplace.extend({ kind: otherKind, value: z.string() }),
     commit.extend({ ...profile, action: z.literal("onlyHere") }),
     commit.extend({

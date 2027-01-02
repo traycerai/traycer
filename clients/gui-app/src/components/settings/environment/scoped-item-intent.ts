@@ -28,6 +28,15 @@ export function itemScope(item: Item, environmentId: string): ShareScope {
   return { kind: "here", environmentId };
 }
 
+// Fixed scope can hide other destinations. Only an explicit here source
+// can be replaced without changing a sibling's value.
+export function localValueAction(item: Item) {
+  return item.state === "following" &&
+    (!item.source || item.source.scope.kind === "here")
+    ? "replace"
+    : "onlyHere";
+}
+
 function sameVersion(a: EnvironmentVersion, b: EnvironmentVersion) {
   return (
     sameOwner(a.owner, b.owner) &&
@@ -49,6 +58,16 @@ export function validateItemPreview(
     previewRef,
     preview: { operation, conflicts },
   } = result;
+  if (request.action === "replace" && request.scope.kind === "here") {
+    const { source, after } = result.preview;
+    const id = expected.target.environmentId;
+    if (
+      source.scope.kind !== "here" ||
+      source.scope.environmentId !== id ||
+      after.some((row) => row.target.environmentId !== id)
+    )
+      throw new Error(SETTINGS_REFUSED_MESSAGE);
+  }
   if (
     !previewRef ||
     result.preview.inverseOf !== (request.inverseOf ?? null) ||

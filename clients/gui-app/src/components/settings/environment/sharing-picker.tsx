@@ -49,6 +49,7 @@ export function SharingPicker(props: Props) {
         <Button
           variant="outline"
           size="sm"
+          className="min-w-0 max-w-full"
           disabled={props.busy}
           onClick={() => {
             props.onOpen?.();
@@ -57,7 +58,7 @@ export function SharingPicker(props: Props) {
         >
           Who gets it
           {initial.kind === "includingFuture" ? (
-            <span className="text-muted-foreground">
+            <span className="min-w-0 truncate text-muted-foreground">
               Every {ctx.home.owner} environment
             </span>
           ) : null}
@@ -68,7 +69,7 @@ export function SharingPicker(props: Props) {
   const disabled = props.busy || Boolean(props.review);
   const available = canApply(props, kind, chosen);
   return (
-    <section className="grid gap-3 rounded-lg border border-border p-3 text-ui-sm">
+    <section className="grid min-w-0 grid-cols-1 gap-3 rounded-lg border border-border p-3 wrap-anywhere text-ui-sm">
       <h3 className="font-medium">Who gets it</h3>
       <RadioGroup
         aria-label="Who gets it"

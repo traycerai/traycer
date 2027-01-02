@@ -1,4 +1,8 @@
 import { use, useState } from "react";
+import {
+  ITEM_READS,
+  refreshReadsAfterItemWrite,
+} from "@/hooks/environment/revision-rereads";
 import { ItemUndoContext } from "./item-undo-context";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -338,18 +342,20 @@ async function status(
   if (answer.kind !== "applied") throw new Error(SETTINGS_REFUSED_MESSAGE);
 }
 
-async function commit(
+export async function commitItem(
   cloud: EnvironmentCloud,
   ctx: ItemContext,
   review: Reviewed,
-  value: string | SignInAuthorization | undefined,
+  value: string | null | SignInAuthorization | undefined,
 ) {
   const { request, result } = review;
   validateItemPreview(request, result);
   const { operationId } = request.operation;
   const body = { ...request, previewRef: result.previewRef };
   const material =
-    typeof value === "string" ? { value } : { signInAuthorization: value };
+    typeof value === "string" || value === null
+      ? { value }
+      : { signInAuthorization: value };
   const payload = settingCommitRequestSchema.parse(
     value === undefined ? body : { ...body, ...material },
   );
@@ -411,7 +417,7 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
   // preview bodies, query keys, persisted drafts or retry state.
   const save = async (
     intent: Intent | Reviewed | null,
-    value: string | SignInAuthorization | undefined,
+    value: string | null | SignInAuthorization | undefined,
   ): Promise<boolean> => {
     if (!enabled) return false;
     const release = slot.take("commit");
@@ -440,13 +446,15 @@ export function useItemWrite(ctx: ItemContext, item: Item) {
           request.itemRevision !== item.itemRevision
         )
           throw new Error(SETTINGS_REFUSED_MESSAGE);
-        await commit(cloud, ctx, input, value);
+        await commitItem(cloud, ctx, input, value);
         offerUndo?.(cloud, ctx, input);
       } else return false;
       setPending(null);
       setReview(null);
       setRevision((n) => n + 1);
       await client.invalidateQueries({ queryKey: itemsKey(ctx) });
+      if (item.kind === "variable" || item.kind === "env_override")
+        await refreshReadsAfterItemWrite(client, ctx.home.id, true, ITEM_READS);
       return true;
     };
     return perform()
