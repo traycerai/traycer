@@ -32,6 +32,7 @@ import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 const REPLY = "Deploy finished";
 const NEXT = "Tests passed";
+const SHORT = "Done.";
 
 beforeEach(async () => {
   await setUpCall();
@@ -52,6 +53,20 @@ function speakingOn(ms: number): Promise<void> {
 }
 
 /**
+ * The voice says {@link SHORT}, or its owed line, in 800 ms, `pass` giving the
+ * microphone's levels meanwhile.
+ */
+async function sayShortly(
+  line: string,
+  pass: () => Promise<void>,
+): Promise<void> {
+  remoteSpeaking(true);
+  voiceSays(line);
+  await pass();
+  remoteSpeaking(false);
+}
+
+/**
  * Hands nothing over until the person has been quiet for 1.2 s, counted from
  * their last loud level, which the case has just given.
  */
@@ -64,6 +79,16 @@ async function expectHandedOverAfterTheQuiet(
 
   await hearLevels(QUIET, 100);
   expect(appendedTexts()).toEqual([...before, line]);
+}
+
+/** {@link REPLY} held for 2 s, the quiet that ends the hold included, and read. */
+async function holdAndReadReply(): Promise<void> {
+  await dialHearing();
+  await speakingOn(200);
+  reply("one", REPLY);
+  await speakingOn(800);
+  await expectHandedOverAfterTheQuiet([], REPLY);
+  await readAloud(REPLY, (ms) => hearLevels(QUIET, ms));
 }
 
 describe("what waits while the microphone hears the person", () => {
@@ -163,42 +188,155 @@ describe("what waits while the microphone hears the person", () => {
   it("holds no reply for more than 3.4 s in all, over several sounds", async () => {
     await dialHearing();
     await speakingOn(200);
-    reply("one", REPLY);
+    reply("one", SHORT);
     reply("two", NEXT);
-    await speakingOn(400);
-    await hearLevels(QUIET, 800);
-    await speakingOn(800);
-    // The quiet lets the first reply go, 3.2 s after both were queued.
-    await expectHandedOverAfterTheQuiet([], REPLY);
+    await speakingOn(200);
+    await hearLevels(QUIET, 400);
+    await speakingOn(200);
+    // The quiet lets the first reply go, 2 s after both were queued.
+    await expectHandedOverAfterTheQuiet([], SHORT);
 
     // The second sound begins under the voice and counts from its end.
-    await readAloud(REPLY, async (ms) => {
-      await hearLevels(QUIET, ms - 200);
+    await sayShortly(SHORT, async () => {
+      await hearLevels(QUIET, 600);
       await speakingOn(200);
     });
-    await speakingOn(100);
-    expect(appendedTexts()).toEqual([REPLY]);
+    await speakingOn(1_300);
+    expect(appendedTexts()).toEqual([SHORT]);
     await speakingOn(100);
 
-    expect(appendedTexts()).toEqual([REPLY, NEXT]);
+    expect(appendedTexts()).toEqual([SHORT, NEXT]);
   });
 
-  it("starts the limit anew with each word, so a person who speaks on is not spoken over", async () => {
+  it("gives a queued reply no more time for a word", async () => {
     await dialHearing();
     await speakingOn(200);
     reply("one", REPLY);
     await speakingOn(1_800);
     speak("and");
-    await speakingOn(2_000);
-    speak(" then");
-    await speakingOn(2_000);
-    speak(" the rest");
-    await speakingOn(3_300);
+    // 1.8 s held before the word, its 1.2 s, then the 1.6 s that were left.
+    await speakingOn(2_700);
     expect(appendedTexts()).toEqual([]);
 
     await speakingOn(100);
 
     expect(appendedTexts()).toEqual([REPLY]);
+  });
+
+  it("ends a hold that is going on 4.9 s after the reply was first held", async () => {
+    await dialHearing();
+    await speakingOn(200);
+    reply("one", REPLY);
+    await speakingOn(1_000);
+    speak("and");
+    await speakingOn(1_500);
+    speak(" then");
+    await speakingOn(2_300);
+    expect(appendedTexts()).toEqual([]);
+
+    await speakingOn(100);
+
+    expect(appendedTexts()).toEqual([REPLY]);
+  });
+
+  it("gives a reply once, after the word its 4.9 s passed in, while a television talks", async () => {
+    const wordsEveryTwoSeconds = async (count: number): Promise<void> => {
+      for (let word = 0; word < count; word += 1) {
+        speak(" news");
+        await speakingOn(2_000);
+      }
+    };
+    await dialHearing();
+    await speakingOn(200);
+    reply("one", SHORT);
+    await speakingOn(600);
+    await wordsEveryTwoSeconds(2);
+    speak(" news");
+    // The third word came 4.6 s after the reply was first held.
+    await speakingOn(1_100);
+    expect(appendedTexts()).toEqual([]);
+    await speakingOn(100);
+    expect(appendedTexts()).toEqual([SHORT]);
+
+    await sayShortly(SHORT, () => speakingOn(800));
+    await wordsEveryTwoSeconds(27);
+
+    expect(appendedTexts()).toEqual([SHORT]);
+  });
+
+  it("stops holding the owed line once the reply behind it has waited 4.9 s", async () => {
+    await dialHearing();
+    reply("one", REPLY);
+    voiceSays("Deploy");
+    speak("Wait, stop.");
+    reply("two", NEXT);
+    // Each word puts the line off, and it is held again 3 s after it.
+    await speakingOn(3_300);
+    speak(" and");
+    await speakingOn(3_300);
+    speak(" then");
+    await speakingOn(2_900);
+    expect(appendedTexts()).toEqual([REPLY]);
+
+    await speakingOn(100);
+
+    expect(appendedTexts()).toEqual([REPLY, "Okay."]);
+    await sayShortly("Okay.", () => speakingOn(800));
+    await speakingOn(100);
+    // The reading the person spoke over goes again, then the reply behind it.
+    expect(appendedTexts()).toEqual([REPLY, "Okay.", REPLY]);
+    await readAloud(REPLY, speakingOn);
+    await speakingOn(100);
+    expect(appendedTexts()).toEqual([REPLY, "Okay.", REPLY, NEXT]);
+  });
+
+  it("gives a later reply its own 3.4 s, whatever earlier ones waited", async () => {
+    await holdAndReadReply();
+    await hearLevels(QUIET, 1_100);
+    await speakingOn(200);
+    reply("two", NEXT);
+    await speakingOn(3_300);
+    expect(appendedTexts()).toEqual([REPLY]);
+
+    await speakingOn(100);
+
+    expect(appendedTexts()).toEqual([REPLY, NEXT]);
+  });
+
+  it("counts the owed line's limit from the person's last word", async () => {
+    await holdAndReadReply();
+    reply("two", NEXT);
+    voiceSays("Tests");
+    speak("Wait, stop.");
+    await hearLevels(QUIET, 2_700);
+    // The line is due 3 s after the word, and is held for 2 s from then.
+    await speakingOn(2_300);
+    expect(appendedTexts()).toEqual([REPLY, NEXT]);
+
+    await expectHandedOverAfterTheQuiet([REPLY, NEXT], "Okay.");
+  });
+
+  it("holds the owed line for 3.4 s in all, over two holds", async () => {
+    await dialHearing();
+    reply("one", REPLY);
+    // Spoken over as it ends, the reply is said whole and nothing is queued.
+    await readAloud(REPLY, async (ms) => {
+      await hearLevels(QUIET, ms);
+      speak("Wait, stop.");
+    });
+    await hearLevels(QUIET, 2_700);
+    // Held for 1.5 s once it is due.
+    await speakingOn(1_800);
+    // The voice's sound ends the hold, and the person's counts anew after it.
+    remoteSpeaking(true);
+    await speakingOn(300);
+    remoteSpeaking(false);
+    await speakingOn(1_800);
+    expect(appendedTexts()).toEqual([REPLY]);
+
+    await speakingOn(100);
+
+    expect(appendedTexts()).toEqual([REPLY, "Okay."]);
   });
 
   it("gives a card that came during the hold first, and the reply after it, once each", async () => {

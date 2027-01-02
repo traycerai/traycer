@@ -1,14 +1,22 @@
 import { LEVEL_EVERY_MS } from "./microphone-level-protocol";
 
+/** A limit as the levels keep it: at the last one within. */
+const lastLevelWithin = (ms: number): number => ms - LEVEL_EVERY_MS;
+
 /**
  * How long a sound counts as the person without a transcribed word, and how long
  * a text waits for such sounds in all. In the probe the first word of 766
  * utterances came at most 3.15 s after their first sound.
  */
 const SOUND_WITHOUT_WORDS_MS = 3_500;
-/** That limit as the levels keep it: at the last one within. */
-export const LAST_LEVEL_WITHOUT_WORDS_MS =
-  SOUND_WITHOUT_WORDS_MS - LEVEL_EVERY_MS;
+export const LAST_LEVEL_WITHOUT_WORDS_MS = lastLevelWithin(
+  SOUND_WITHOUT_WORDS_MS,
+);
+/**
+ * How long after it first waited for a sound a text can wait for one. A
+ * television is transcribed too, so no word gives a text more time.
+ */
+export const LAST_LEVEL_OF_A_WAIT_MS = lastLevelWithin(5_000);
 /**
  * How long a sound counts after its end. In the probe the first word came at
  * most 1.10 s after the last sound, however short the utterance.

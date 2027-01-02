@@ -1,6 +1,10 @@
 import { SPEAKING_HANGOVER_MS } from "./audio-level";
 import { hasSpokenWords } from "./said-words";
-import { createPersonSound, LAST_LEVEL_WITHOUT_WORDS_MS } from "./person-sound";
+import {
+  createPersonSound,
+  LAST_LEVEL_OF_A_WAIT_MS,
+  LAST_LEVEL_WITHOUT_WORDS_MS,
+} from "./person-sound";
 import { aroundWhole, type MayPrecede } from "./said-whole";
 import { spokenLength } from "./spoken-length";
 import { ONES, spokenInteger, TENS } from "./spoken-numbers";
@@ -36,9 +40,11 @@ import {
  * vendor refuses has nothing after it to be read first, and one that a lost
  * connection cut off is known, with all that follows it.
  *
- * A sound of the person's only holds back what is not handed over yet, and no
- * text for longer than {@link LAST_LEVEL_WITHOUT_WORDS_MS} in all unless a word of
- * theirs comes. Whether a text in flight was said is judged without it.
+ * A sound of the person's only holds back what is not handed over yet: a text
+ * for {@link LAST_LEVEL_WITHOUT_WORDS_MS} in all, and not once
+ * {@link LAST_LEVEL_OF_A_WAIT_MS} have passed since it first did. From then on
+ * only words hold the text back, and no word gives it more time. Whether a text
+ * in flight was said is judged without the sound.
  *
  * The voice is done with a text once it has read it through
  * ({@link TextReading}), or has fallen quiet for longer than a reading pauses
@@ -135,7 +141,7 @@ export interface SpeechActivity {
 /** How often texts waited for a sound of the person's alone. */
 export interface SoundHolds {
   readonly texts: number;
-  /** The holds that ended because no word came. */
+  /** The holds that ended because a limit was reached, not in quiet or words. */
   readonly endedByLimit: number;
   readonly longestMs: number;
   /** Whether the microphone's level could be relied on at any time. */
@@ -242,7 +248,10 @@ export interface SpeechScheduler {
    */
   handoff(): void;
   activity(): SpeechActivity;
-  /** Whether nobody speaks, no text is out, and no acknowledgement is owed. */
+  /**
+   * Whether nobody speaks, by the words and by the microphone's level, no text
+   * is out, and no acknowledgement is owed.
+   */
   isClear(): boolean;
   /** Items waiting or in flight. */
   pendingCount(): number;
@@ -450,6 +459,8 @@ interface QueuedItem {
   appended: boolean;
   /** How long texts had waited for the person's sounds when it was queued. */
   readonly heldBeforeMs: number;
+  /** When it first waited for one; `null` while it has not. */
+  firstHeldAt: number | null;
 }
 
 /** The first text of an item, from its append until the voice is done with it. */
@@ -922,17 +933,18 @@ export function createSpeechScheduler(
   const holdMs = (): number =>
     heldSince === null ? 0 : deps.now() - heldSince;
 
-  /**
-   * How long the text that has waited the longest did so for the person's
-   * sounds, since their last word. A line is owed only from that word on.
-   */
-  const waitedMs = (line: string | null): number => {
-    const queuedAt =
-      line === null
-        ? Math.min(...queue.map(({ heldBeforeMs }) => heldBeforeMs))
-        : heldToLastWordMs;
-    return heldMs + holdMs() - Math.max(queuedAt, heldToLastWordMs);
-  };
+  /** Whether what has waited for the person's sounds since then did so long enough. */
+  const isHeldLongEnough = (heldBeforeMs: number): boolean =>
+    heldMs + holdMs() - heldBeforeMs >= LAST_LEVEL_WITHOUT_WORDS_MS;
+
+  /** Whether only words hold it back from here on. */
+  const hasWaitedEnough = ({
+    heldBeforeMs,
+    firstHeldAt,
+  }: QueuedItem): boolean =>
+    isHeldLongEnough(heldBeforeMs) ||
+    (firstHeldAt !== null &&
+      deps.now() - firstHeldAt >= LAST_LEVEL_OF_A_WAIT_MS);
 
   /** Whether it has waited for a sound of the person's and never went. */
   const wasHeldBack = (queued: QueuedItem): boolean =>
@@ -950,12 +962,16 @@ export function createSpeechScheduler(
 
   /**
    * Whether what is due waits for a sound of the person's. It is asked again
-   * with each level, so the limit ends a hold at the last one before it.
+   * with each level, so a limit ends a hold at the last one before it. What is
+   * queued waits behind a line, so its limits are the line's too. The line has
+   * its own from the person's last word on, which is when it became owed.
    */
   const isHeldForSound = (line: string | null): boolean => {
     if (line === null && queue.length === 0) return false;
     const isOverLimit =
-      personSound.isNoSpeech() || waitedMs(line) >= LAST_LEVEL_WITHOUT_WORDS_MS;
+      personSound.isNoSpeech() ||
+      queue.some(hasWaitedEnough) ||
+      (line !== null && isHeldLongEnough(heldToLastWordMs));
     if (!isOverLimit && personSound.until() !== null) return true;
     if (isOverLimit && heldSince !== null) {
       soundHolds = { ...soundHolds, endedByLimit: soundHolds.endedByLimit + 1 };
@@ -981,6 +997,7 @@ export function createSpeechScheduler(
     lineOwed = isHeld && line !== null;
     if (isHeld) {
       heldSince ??= deps.now();
+      for (const queued of queue) queued.firstHeldAt ??= deps.now();
       return null;
     }
     endHold();
@@ -1259,7 +1276,8 @@ export function createSpeechScheduler(
       notify();
     },
     activity,
-    isClear: () => canHandOver() && owedLine() === null,
+    isClear: () =>
+      canHandOver() && owedLine() === null && personSound.until() === null,
     pendingCount: () => queue.length + (inFlight === null ? 0 : 1),
     lastAppended: () => lastAppendedId,
     soundHolds: () => ({
@@ -1345,6 +1363,7 @@ function queuedItem(
     first,
     appended: false,
     heldBeforeMs,
+    firstHeldAt: null,
   };
 }
 

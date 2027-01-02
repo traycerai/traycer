@@ -13,12 +13,15 @@ import {
   events,
   hearVoiceWithLevelDetection,
   loseVoiceLevelDetection,
+  nextSessionExpiresIn,
   phase,
   renew,
   setUpCall,
   settle,
+  speak,
   tearDownCall,
   voiceSays,
+  world,
 } from "./call-controller-harness";
 import {
   MUTED,
@@ -39,7 +42,11 @@ import { appLogger } from "@/lib/logger";
 import {
   callUnreachableLine,
   FIRST_HAND_OVER_DELAY_MS,
+  REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS,
+  REMINT_BEFORE_EXPIRY_MS,
+  REMINT_CONTEXT_USAGE_RATIO,
 } from "@/lib/voice/call";
+import { useVoiceSessionStore } from "@/stores/voice/voice-session-store";
 
 const REPLY = "Deploy finished";
 const NEXT = "Tests passed";
@@ -283,6 +290,77 @@ describe("a microphone level that never proves itself", () => {
   );
 });
 
+function reportNearlyFullSession(): void {
+  act(() =>
+    events().onUsage({
+      seconds: 60,
+      contextUsageRatio: REMINT_CONTEXT_USAGE_RATIO,
+    }),
+  );
+}
+
+describe("renewing a session while the microphone hears the person", () => {
+  it("replaces it only once they have been quiet, and gives the waiting reply to the new one alone", async () => {
+    await holdReply();
+    const [old] = engines;
+
+    reportNearlyFullSession();
+    await speakingOn(500);
+    await hearLevels(QUIET, 1_100);
+    expect(world().mint).toHaveBeenCalledTimes(1);
+    await hearLevels(QUIET, 100);
+    await settle();
+
+    expect(world().mint).toHaveBeenCalledTimes(2);
+    await hearLevels(QUIET, FIRST_HAND_OVER_DELAY_MS);
+    expect(engines).toHaveLength(2);
+    expect(old.appendCommentary).not.toHaveBeenCalled();
+    expect(appendedTexts()).toEqual([REPLY]);
+  });
+
+  it("waits for their quiet with no text waiting either", async () => {
+    await dialHearing();
+    await speakingOn(500);
+
+    reportNearlyFullSession();
+    await hearLevels(QUIET, 1_100);
+    expect(world().mint).toHaveBeenCalledTimes(1);
+    await hearLevels(QUIET, 100);
+    await settle();
+
+    expect(world().mint).toHaveBeenCalledTimes(2);
+  });
+
+  it("replaces it at the latest time before it expires, though they still sound", async () => {
+    const untilDueMs = 4_000;
+    const untilLatestMs =
+      untilDueMs +
+      REMINT_BEFORE_EXPIRY_MS -
+      REMINT_AT_THE_LATEST_BEFORE_EXPIRY_MS;
+    nextSessionExpiresIn(REMINT_BEFORE_EXPIRY_MS + untilDueMs);
+    const mintedAt = Date.now();
+    await dialHearing();
+    await speakingOn(mintedAt + untilDueMs - Date.now());
+    expect(world().mint).toHaveBeenCalledTimes(1);
+    // A word each 3 s keeps the sound counting, with none near the end.
+    while (Date.now() + 3_000 < mintedAt + untilLatestMs) {
+      speak(" and");
+      await speakingOn(3_000);
+    }
+    speak(" and");
+    await speakingOn(mintedAt + untilLatestMs - 100 - Date.now());
+    expect(world().mint).toHaveBeenCalledTimes(1);
+    expect(
+      useVoiceSessionStore.getState().activity.inputActiveUntil,
+    ).not.toBeNull();
+
+    await speakingOn(100);
+
+    expect(world().mint).toHaveBeenCalledTimes(2);
+    expect(phase()).toBe("live");
+  });
+});
+
 describe("the end of a call that listens to the microphone", () => {
   it("ends at once when the person hangs up while a reply waits", async () => {
     await holdReply();
@@ -353,6 +431,28 @@ describe("the end of a call that listens to the microphone", () => {
         { texts: 0, endedByLimit: 0, longestMs: 0, wasReliable: false },
       ],
     ]);
+  });
+
+  it("logs a hold that ran to 4.9 s as ended by the limit", async () => {
+    const info = vi.spyOn(appLogger, "info");
+    await holdReply();
+    await speakingOn(500);
+    speak("and");
+    await speakingOn(1_500);
+    speak(" then");
+    await speakingOn(2_400);
+    expect(appendedTexts()).toEqual([REPLY]);
+
+    await endCall();
+
+    expect(info.mock.calls.filter(([message]) => message === HELD_LOG)).toEqual(
+      [
+        [
+          HELD_LOG,
+          { texts: 1, endedByLimit: 1, longestMs: 1_200, wasReliable: true },
+        ],
+      ],
+    );
   });
 
   it("lets go of everything it took to listen, and asked for the microphone once", async () => {
