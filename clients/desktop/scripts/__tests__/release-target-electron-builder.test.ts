@@ -161,16 +161,18 @@ describe("release-target-electron-builder", () => {
       },
       deb: { packageName: "traycer-staging" },
       rpm: { packageName: "traycer-staging" },
-      publish: [
-        {
-          provider: "github",
-          owner: "acme",
-          repo: "private-traycer",
-          channel: "latest",
-        },
-      ],
       nsis: { include: ".release-target-uninstall-host-autostart.nsh" },
     });
+    // Exact: a `publisherName` here would be written into app-update.yml
+    // whatever `win.verifyUpdateCodeSignature` says.
+    expect(config.publish).toEqual([
+      {
+        provider: "github",
+        owner: "acme",
+        repo: "private-traycer",
+        channel: "latest",
+      },
+    ]);
     expect(config.mac).toMatchObject({
       executableName: "Traycer Staging",
       // Only a staging target names both uses; every other key of the base
@@ -181,7 +183,10 @@ describe("release-target-electron-builder", () => {
         LSFixtureKey: "kept",
       },
     });
-    expect(config.win).toMatchObject({ executableName: "Traycer-Staging" });
+    expect(config.win).toMatchObject({
+      executableName: "Traycer-Staging",
+      verifyUpdateCodeSignature: false,
+    });
     expect(config.linux).toMatchObject({ executableName: "traycer-staging" });
     const nsis = readFileSync(fixture.generatedPath, "utf8");
     expect(nsis).toContain(
@@ -215,6 +220,21 @@ describe("release-target-electron-builder", () => {
     );
     expect(nsis).toContain(
       '!define TRAYCER_HOST_LAUNCHER "$PROFILE\\.traycer\\cli\\host-start-hidden.vbs"',
+    );
+  });
+
+  it("keeps the update publisher check for a production target", () => {
+    const fixture = createProject("production");
+    expect(run(fixture.projectDir).win).not.toHaveProperty(
+      "verifyUpdateCodeSignature",
+    );
+    // The fixture's build block is synthetic; a release packages from the
+    // real one, which must not turn the check off either.
+    const realPackage = JSON.parse(
+      readFileSync(join(process.cwd(), "package.json"), "utf8"),
+    ) as { build: { win: Record<string, unknown> } };
+    expect(realPackage.build.win).not.toHaveProperty(
+      "verifyUpdateCodeSignature",
     );
   });
 

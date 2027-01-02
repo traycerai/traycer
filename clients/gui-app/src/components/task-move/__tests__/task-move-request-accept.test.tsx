@@ -25,6 +25,7 @@ import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
 import {
   baseMove,
   INPUTS,
+  LARGE_MOVE,
   MOVE_ID,
 } from "@/lib/task-move/__tests__/task-move-fixtures";
 import { INITIAL_MOVE_CHOICES } from "@/lib/task-move/task-move-overview";
@@ -40,6 +41,7 @@ import { TaskMoveSubmenu } from "../task-move-submenu";
 
 const harness = vi.hoisted(() => ({
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
+  large: false,
   loading: false,
   personalAvailable: true,
   requesterId: "user-dana" as string | null,
@@ -154,9 +156,14 @@ vi.mock("@/hooks/task-move/use-task-move-reads", () => ({
       direction: "team-to-person",
       sourceEnvironmentId: "env-acme",
       teamName: "Personal",
-      chats: INPUTS.chats
-        .filter((c) => !c.isPrivate && c.hostId === INPUTS.chats[0].hostId)
-        .map((c) => ({ ...c, ownerUserId: "env-acme" })),
+      chats: harness.large
+        ? LARGE_MOVE.chats.map((chat) => ({
+            ...chat,
+            ownerUserId: chat.chatId === "c-pool" ? "user-dana" : "env-acme",
+          }))
+        : INPUTS.chats
+            .filter((c) => !c.isPrivate && c.hostId === INPUTS.chats[0].hostId)
+            .map((c) => ({ ...c, ownerUserId: "env-acme" })),
       environmentId: "env-personal",
       targets: harness.noPersonalComputer ? [] : INPUTS.targets,
       preview: null,
@@ -205,6 +212,7 @@ function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
 }
 beforeEach(() => {
   queryClient = new QueryClient();
+  harness.large = false;
   harness.loading = false;
   harness.personalAvailable = true;
   harness.requesterId = "user-dana";
@@ -265,6 +273,23 @@ afterEach(() => {
 });
 
 describe("task move request acceptance", () => {
+  it.each([
+    ["user-me", "Cancel"],
+    ["user-dana", "Decline"],
+  ])(
+    "lets %s end a large request from the first question",
+    async (id, label) => {
+      const user = userEvent.setup();
+      harness.large = true;
+      harness.requesterId = id;
+      mountAccept();
+      await screen.findByText(/Only 1,000 chats/);
+      await user.click(screen.getByRole("button", { name: label }));
+      await waitFor(() => expect(calls("decline")).toHaveLength(1));
+      expect(calls("start")).toHaveLength(0);
+    },
+  );
+
   it("cancels a move back to the viewer and says nothing was moved", async () => {
     const user = userEvent.setup();
     harness.requesterId = "user-me";

@@ -11,6 +11,7 @@ import { plural } from "@/lib/task-move/task-move-dependencies";
 import { savedOn } from "@/lib/task-move/task-move-overview";
 import {
   pickCopies,
+  selectBot,
   type ChangeChoices,
   type OfflineComputer,
   type OfflineBot,
@@ -405,15 +406,7 @@ export function SizeQuestion({
                 <Checkbox
                   checked={checked}
                   disabled={!tree.canExclude}
-                  onCheckedChange={() => {
-                    const pendingExclusions = new Set(left);
-                    if (checked) pendingExclusions.add(root.chatId);
-                    else pendingExclusions.delete(root.chatId);
-                    onChoices((current) => ({
-                      ...current,
-                      pendingExclusions,
-                    }));
-                  }}
+                  onCheckedChange={() => onChoices(selectBot(root, !checked))}
                 />
                 <BotMascot
                   taskId={taskId}

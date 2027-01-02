@@ -698,7 +698,7 @@ function endScenario() {
     saved && savedRoot
       ? buildMoveOverview(inputs, {
           ...INITIAL_MOVE_CHOICES,
-          offline: { a3: { copyKey: savedRoot.copyKey } },
+          answers: { a3: { copyKey: savedRoot.copyKey } },
         })
       : initialFacts;
   const move = baseMove({
@@ -1263,7 +1263,7 @@ function OverviewFixture(): ReactElement {
     const { trees } = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES);
     return {
       targetHostId: "host-box",
-      offline: Object.fromEntries(
+      answers: Object.fromEntries(
         trees
           .filter((tree) => tree.offline)
           .map((tree) => [tree.root.chatId, { copyKey: tree.copyKey }]),

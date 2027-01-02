@@ -1,11 +1,7 @@
 import { listWords } from "./task-move-overview";
 import { TASK_MOVE_MAX_ITEMS } from "@traycer/protocol/host/epic/task-move-cloud";
-import type {
-  MoveChoices,
-  MoveFacts,
-  MoveTree,
-  OfflineAnswer,
-} from "./task-move-facts";
+import { moveChatKey } from "./task-move-facts";
+import type { MoveChoices, MoveFacts, MoveTree } from "./task-move-facts";
 
 export type ChangeChoices = (choices: MoveChoices) => MoveChoices;
 export type OfflineBot = MoveTree & {
@@ -26,7 +22,7 @@ export function pickCopies(
   pick: "sync" | "leave" | null,
 ): ChangeChoices {
   return (choices) => {
-    const pendingOffline = { ...choices.offline, ...choices.pendingOffline };
+    const answers = { ...choices.answers };
     const privateTicked = new Set(choices.privateTicked);
     for (const bot of bots) {
       if (bot.offline.disabledBy) continue;
@@ -35,18 +31,75 @@ export function pickCopies(
         if (pick === "sync") privateTicked.add(id);
         else privateTicked.delete(id);
       }
-      pendingOffline[id] = pick === "sync" ? { copyKey: bot.copyKey } : pick;
+      answers[id] = pick === "sync" ? { copyKey: bot.copyKey } : pick;
     }
-    return { ...choices, privateTicked, offline: {}, pendingOffline };
+    return { ...choices, privateTicked, answers, editingCopies: true };
+  };
+}
+
+export function changeBotChoice(
+  current: MoveChoices,
+  chatId: string,
+  action: "toggle" | "undo",
+): MoveChoices {
+  const key = moveChatKey(chatId);
+  const other = (id: string) => moveChatKey(id) !== key;
+  const privateTicked = new Set([...current.privateTicked].filter(other));
+  if (action === "toggle" && privateTicked.size === current.privateTicked.size)
+    privateTicked.add(chatId);
+  const answers = Object.fromEntries(
+    Object.entries(current.answers).filter(([id]) => other(id)),
+  );
+  return { ...current, answers, privateTicked };
+}
+
+/** Only an observed change to a copy can invalidate its answer. The list
+ * can temporarily omit a whole bot while its computer is being rechecked. */
+export function reconcileCopies(
+  choices: MoveChoices,
+  trees: readonly MoveTree[],
+): MoveChoices {
+  const answers = { ...choices.answers };
+  let changed = false;
+  for (const tree of trees) {
+    const id = tree.root.chatId;
+    const answer = answers[id];
+    if (answer === "leave" || answer === "excluded" || answer === undefined)
+      continue;
+    if (
+      answer === null
+        ? tree.offline?.disabledBy || choices.editingCopies
+        : tree.offline &&
+          !tree.offline.disabledBy &&
+          tree.copyKey === answer.copyKey
+    )
+      continue;
+    delete answers[id];
+    changed = true;
+  }
+  return changed ? { ...choices, answers } : choices;
+}
+
+export function selectBot(
+  root: MoveTree["root"],
+  include: boolean,
+): ChangeChoices {
+  return (choices) => {
+    const answers = { ...choices.answers };
+    const privateTicked = new Set(choices.privateTicked);
+    if (include) {
+      delete answers[root.chatId];
+      if (root.isPrivate) privateTicked.add(root.chatId);
+    } else {
+      answers[root.chatId] = "excluded";
+      privateTicked.delete(root.chatId);
+    }
+    return { ...choices, answers, privateTicked, editingSize: true };
   };
 }
 
 function editOffline(choices: MoveChoices): MoveChoices {
-  return {
-    ...choices,
-    pendingOffline: choices.offline,
-    offline: {},
-  };
+  return { ...choices, editingCopies: true };
 }
 
 function computersFor(
@@ -98,26 +151,20 @@ function computersFor(
 }
 
 function offlineQuestion(facts: MoveFacts, bots: readonly OfflineBot[]) {
-  const answers: Record<string, OfflineAnswer | null> = {};
-  let complete = true;
-  for (const bot of bots) {
-    const { pick, disabledBy } = bot.offline;
-    const id = bot.root.chatId;
-    if (disabledBy) answers[id] = pick === "leave" ? "leave" : null;
-    else if (!pick) complete = false;
-    else answers[id] = pick === "sync" ? { copyKey: bot.copyKey } : "leave";
-  }
+  const complete = bots.every(
+    ({ offline }) => offline.disabledBy || offline.pick,
+  );
   const computers = computersFor(facts, bots);
-  const submit: ChangeChoices = (choices) => ({
-    ...choices,
-    offline: { ...choices.pendingOffline, ...choices.offline, ...answers },
-    pendingOffline: {},
-    privateTicked: new Set(
-      [...choices.privateTicked].filter(
-        (id) => answers[id] !== null && answers[id] !== "leave",
-      ),
-    ),
-  });
+  const submit: ChangeChoices = (choices) => {
+    const answers = { ...choices.answers };
+    const privateTicked = new Set(choices.privateTicked);
+    for (const { root, offline } of bots) {
+      if (!offline.disabledBy || answers[root.chatId] === "leave") continue;
+      answers[root.chatId] = null;
+      privateTicked.delete(root.chatId);
+    }
+    return { ...choices, answers, privateTicked, editingCopies: false };
+  };
   return {
     kind: "offline",
     computers,
@@ -139,17 +186,19 @@ export function moveSteps(facts: MoveFacts) {
   if (selection && selection.fixed <= TASK_MOVE_MAX_ITEMS) {
     const edit: ChangeChoices = (current) => ({
       ...current,
-      pendingExclusions: selection.left,
+      editingSize: true,
     });
     if (!selection.editing)
       return { kind: "review", back: edit, label: "Last step" } as const;
     const submit: ChangeChoices = (current) => ({
       ...current,
-      pendingExclusions: undefined,
-      excluded: selection.left,
+      editingSize: false,
     });
-    const leaveCount = selection.bots.filter(
-      (tree) => !tree.root.isPrivate && selection.left.has(tree.root.chatId),
+    const leaveCount = facts.trees.filter(
+      (tree) =>
+        !tree.root.isPrivate &&
+        tree.fate.kind === "stays" &&
+        tree.fate.reason === "choice",
     ).length;
     return {
       kind: "size",

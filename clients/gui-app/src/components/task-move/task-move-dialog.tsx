@@ -55,6 +55,10 @@ import {
   navigateToSettingsSection,
   navigateToSettingsAnchor,
 } from "@/lib/settings-navigation";
+import {
+  changeBotChoice,
+  reconcileCopies,
+} from "@/lib/task-move/task-move-questions";
 import { parseSystemTabOverlayView } from "@/lib/system-tab-overlay-search";
 import { activateTabIntent } from "@/lib/tab-navigation";
 import { openEpicFromListIntent } from "@/lib/tab-navigation/intents";
@@ -428,34 +432,6 @@ function reviewModeOf(
     kind: "direct",
     teamName,
     source,
-  };
-}
-
-function changeBotChoice(
-  current: MoveChoices,
-  chatId: string,
-  action: "toggle" | "undo",
-): MoveChoices {
-  const key = moveChatKey(chatId);
-  const other = (id: string) => moveChatKey(id) !== key;
-  const without = (ids: ReadonlySet<string> | undefined) =>
-    ids && new Set([...ids].filter(other));
-  const privateTicked = new Set([...current.privateTicked].filter(other));
-  if (
-    action === "toggle" &&
-    (current.excluded?.has(chatId) ||
-      privateTicked.size === current.privateTicked.size)
-  )
-    privateTicked.add(chatId);
-  const offline = Object.fromEntries(
-    Object.entries(current.offline).filter(([id]) => other(id)),
-  );
-  return {
-    ...current,
-    offline,
-    privateTicked,
-    kept: without(current.kept),
-    excluded: without(current.excluded),
   };
 }
 
@@ -833,41 +809,9 @@ function TaskMoveOverviewDialog(props: {
       previewAnswer?.kind !== "preview"
     )
       return;
-    const active = new Map(
-      facts.trees.flatMap((tree) =>
-        tree.offline ? [[tree.root.chatId, tree] as const] : [],
-      ),
-    );
-    const stale = (id: string, answer: MoveChoices["offline"][string]) => {
-      const tree = active.get(id);
-      if (answer === null)
-        return (
-          !tree || (choices.offline[id] === null && !tree.offline?.disabledBy)
-        );
-      return (
-        !tree ||
-        (answer !== "leave" &&
-          (tree.offline?.disabledBy || tree.copyKey !== answer?.copyKey))
-      );
-    };
-    const prune = (answers: MoveChoices["offline"]) => {
-      const entries = Object.entries(answers);
-      return entries.some(([id, answer]) => stale(id, answer))
-        ? Object.fromEntries(
-            entries.filter(([id, answer]) => !stale(id, answer)),
-          )
-        : answers;
-    };
-    const offline = prune(choices.offline);
-    const pendingOffline =
-      choices.pendingOffline && prune(choices.pendingOffline);
-    if (
-      offline !== choices.offline ||
-      pendingOffline !== choices.pendingOffline
-    )
-      updateChoices((current) =>
-        current === choices ? { ...current, offline, pendingOffline } : current,
-      );
+    const next = reconcileCopies(choices, facts.trees);
+    if (next !== choices)
+      updateChoices((current) => (current === choices ? next : current));
   }, [
     choices,
     checking,
@@ -1066,8 +1010,11 @@ function TaskMoveOverviewDialog(props: {
           send.reset();
           updateChoices((current) =>
             chatId === null
-              ? { ...current, pendingExclusions: current.excluded ?? new Set() }
-              : { ...current, kept: new Set(current.kept).add(chatId) },
+              ? { ...current, editingSize: true }
+              : {
+                  ...current,
+                  answers: { ...current.answers, [chatId]: "leave" },
+                },
           );
         }}
         onTakeBack={(chatId) => {

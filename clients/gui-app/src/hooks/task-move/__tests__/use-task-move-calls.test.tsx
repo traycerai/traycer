@@ -562,6 +562,68 @@ describe("useTaskMoveSendMutation", () => {
     ).toEqual(done);
     expect(getCalls()).toHaveLength(2);
   });
+  it.each(["done", "cancelled", "unchanged"] as const)(
+    "checks a lost start against a cached move when the latest result is %s",
+    async (state) => {
+      const { taskId, moveId } = startBody;
+      const previous = baseMove({
+        moveId: "previous",
+        state: "done",
+        endReason: "moved",
+      });
+      const latest =
+        state === "unchanged"
+          ? previous
+          : baseMove({
+              moveId: "later",
+              state,
+              endReason: state === "done" ? "moved" : "auto-cancelled",
+            });
+      harness.taskMove
+        .mockResolvedValueOnce(answered(previous, true))
+        .mockResolvedValueOnce({ kind: "unavailable" })
+        .mockResolvedValue(answered(latest, true));
+      renderHook(() => useTaskMoveQuery(taskId, "while-moving"), { wrapper });
+      await waitForMoveQuery("success", true);
+      const store = useTaskMoveDialogStore.getState;
+      store().captureStart({
+        taskId,
+        moveId,
+        viewerId: "user-me",
+        facts: buildMoveOverview(INPUTS, INITIAL_MOVE_CHOICES),
+        taskTitle: "Title",
+      });
+      const send = renderHook(() => useTaskMoveSendMutation(null), { wrapper });
+      await act(async () => {
+        await expect(
+          send.result.current.mutateAsync({ op: "start", body: startBody }),
+        ).rejects.toThrow();
+      });
+      await act(() => vi.advanceTimersByTimeAsync(TASK_MOVE_TIMEOUT_MS));
+      expect(store().attempts.get(taskId)?.previousMoveId).toBe(
+        previous.moveId,
+      );
+      expect(rememberedMove("user-me", taskId)).toBe(moveId);
+      expect(harness.toast).not.toHaveBeenCalled();
+      expect(harness.toastError).not.toHaveBeenCalled();
+      await act(() => vi.advanceTimersByTimeAsync(TASK_MOVE_TIMEOUT_MS));
+      expect(store().attempts.size).toBe(0);
+      expect(store().reviews.size).toBe(0);
+      expect(rememberedMove("user-me", taskId)).toBeNull();
+      if (state === "unchanged") {
+        expect(harness.toastError).toHaveBeenCalledExactlyOnceWith(
+          "Couldn't start the move. Try again.",
+        );
+        expect(harness.toast).not.toHaveBeenCalled();
+      } else {
+        expect(harness.toast).toHaveBeenCalledExactlyOnceWith(
+          "We couldn't confirm this move. Check the task.",
+        );
+        expect(harness.toastError).not.toHaveBeenCalled();
+      }
+    },
+  );
+
   it.each(["refused", "empty", "offline"] as const)(
     "limits checks for a lost start when the server is %s",
     async (mode) => {

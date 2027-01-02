@@ -995,7 +995,7 @@ describe("task move review", () => {
       .getState()
       .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
         ...INITIAL_MOVE_CHOICES,
-        offline: { "c-pool": { copyKey: pool.copyKey } },
+        answers: { "c-pool": { copyKey: pool.copyKey } },
       });
     mount();
     await waitFor(() => expect(plans).toEqual([facts.draftPlan]));
@@ -1176,6 +1176,60 @@ describe("task move review", () => {
     expect(
       screen.getByRole("radio", { name: /Keep Find the p99.*private to you/ }),
     ).toBeTruthy();
+  });
+
+  it("remembers the private untick while the bot is absent from another size edit", async () => {
+    const user = userEvent.setup();
+    const shared = [...LARGE_MOVE.chats.slice(0, 999), INPUTS.chats[2]];
+    const inputs = {
+      ...INPUTS,
+      sources: INPUTS.sources.slice(0, 1),
+      chats: [...shared, INPUTS.chats[3]],
+    };
+    harness.inputs = inputs;
+    const view = mount();
+    await user.click(
+      await screen.findByRole("button", { name: /Add private bots/ }),
+    );
+    const scratch = () =>
+      screen.getByRole("checkbox", { name: /Flame graph scratch/ });
+    await user.click(scratch());
+    await screen.findByText(/Only 1,000 chats/);
+    await user.click(scratch());
+    await continueMove(user);
+    await user.click(await screen.findByRole("button", { name: "Back" }));
+    harness.inputs = { ...inputs, chats: shared };
+    view.rerender(reviewDialog());
+    await user.click(
+      screen.getByRole("checkbox", { name: /Compare pool sizes/ }),
+    );
+    await continueMove(user);
+    harness.inputs = inputs;
+    view.rerender(reviewDialog());
+    expect(await startMove(user)).toMatchObject({
+      leaveChatIds: ["c-pool"],
+      privateChatIds: [],
+    });
+  });
+
+  it("does not assign other people's private bots to the viewer", async () => {
+    const user = userEvent.setup();
+    if (!INPUTS.preview) throw new Error("Missing preview");
+    harness.inputs = {
+      ...LARGE_MOVE,
+      sources: INPUTS.sources.slice(0, 1),
+      preview: { ...INPUTS.preview, stayingChats: 1002 },
+    };
+    mount();
+    await user.click(
+      await screen.findByRole("checkbox", { name: /Find the p99/ }),
+    );
+    await user.click(
+      screen.getByRole("checkbox", { name: /Compare pool sizes/ }),
+    );
+    await continueMove(user);
+    await screen.findByText(/1 private chat stays with its owner/);
+    expect(screen.queryByText(/Every bot stays with you/)).toBeNull();
   });
 
   it("counts saved copies, keeps size picks on Back and starts an artifacts-only move on the default computer", async () => {
@@ -1600,7 +1654,7 @@ describe("task move review", () => {
     inputs: MoveInputs,
     mine: MoveChat,
     answer: "sync" | "leave" | null,
-  ): MoveChoices["offline"] {
+  ): MoveChoices["answers"] {
     if (!answer) return {};
     if (answer === "leave") return { [mine.chatId]: answer };
     const original = buildMoveOverview(inputs, INITIAL_MOVE_CHOICES).trees.find(
@@ -1678,7 +1732,7 @@ describe("task move review", () => {
       .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
         ...INITIAL_MOVE_CHOICES,
         privateTicked,
-        offline: clashAnswer(harness.inputs, mine, answer),
+        answers: clashAnswer(harness.inputs, mine, answer),
       });
     mount();
     return { mine, other, hidden, held };
@@ -1864,7 +1918,7 @@ describe("task move review", () => {
         .setDraftChoices(moveDraftKey("task-1", INPUTS.environmentId), {
           ...INITIAL_MOVE_CHOICES,
           privateTicked: new Set(["c-scratch"]),
-          offline: { [mine.chatId]: "leave" },
+          answers: { [mine.chatId]: "leave" },
         }),
     );
     await user.click(

@@ -9,8 +9,8 @@ import { Button } from "@/components/ui/button";
 import { DialogDescription } from "@/components/ui/dialog";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useSampledNowWhen } from "@/lib/relative-time";
-import { teamPlace } from "@/lib/task-move/task-move-overview";
-import type { BotSelection, MoveFacts } from "@/lib/task-move/task-move-facts";
+import { onlyViewerBots, teamPlace } from "@/lib/task-move/task-move-overview";
+import type { MoveFacts } from "@/lib/task-move/task-move-facts";
 import { requestTimeLeftLabel } from "@/lib/task-move/task-move-progress";
 import {
   MoveRoute,
@@ -91,25 +91,19 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
           step.kind === "size"
             ? {
                 id: noteId,
-                content: (
-                  <SizeNote
-                    selection={step.selection}
-                    team={overview.teamName}
-                  />
-                ),
+                content: <SizeNote facts={overview} />,
               }
             : null
         }
         strip={null}
         footer={
           <>
-            <Button
-              type="button"
-              variant="ghost"
-              onClick={goBack ?? actions.onCancel}
-            >
-              {goBack ? "Back" : "Cancel"}
-            </Button>
+            <PreviousAction
+              mode={mode}
+              busy={busy}
+              back={goBack}
+              onCancel={actions.onCancel}
+            />
             <Button
               type="button"
               disabled={!next || busy || rechecking}
@@ -156,20 +150,14 @@ export function TaskMoveOverviewView(props: TaskMoveOverviewProps): ReactNode {
   );
 }
 
-function SizeNote({
-  selection,
-  team,
-}: {
-  readonly selection: BotSelection;
-  readonly team: string;
-}): ReactNode {
+function SizeNote({ facts }: { readonly facts: MoveFacts }): ReactNode {
   return (
     <p className="flex items-start gap-2 pb-5">
       <Info aria-hidden className="mt-0.5 size-3.75 shrink-0" />
       <span>
         A bot takes all its chats along.{" "}
-        {selection.bots.every((tree) => tree.owner === "viewer") &&
-          `Bots that stay become private to you: ${team} can’t see them.`}
+        {onlyViewerBots(facts) &&
+          `Bots that stay become private to you: ${facts.teamName} can’t see them.`}
       </span>
     </p>
   );
@@ -344,6 +332,31 @@ export function DeclineMove({
   );
 }
 
+function PreviousAction({
+  mode,
+  busy,
+  back,
+  onCancel,
+}: {
+  readonly mode: TaskMoveReviewMode;
+  readonly busy: boolean;
+  readonly back: (() => void) | null;
+  readonly onCancel: () => void;
+}): ReactNode {
+  if (mode.kind === "accept" && !back)
+    return <DeclineMove mode={mode} busy={busy} hasNextAction />;
+  return (
+    <Button
+      type="button"
+      variant="ghost"
+      disabled={busy}
+      onClick={back ?? onCancel}
+    >
+      {back ? "Back" : "Cancel"}
+    </Button>
+  );
+}
+
 function ReviewFooter(
   props: Pick<
     TaskMoveOverviewProps,
@@ -359,18 +372,12 @@ function ReviewFooter(
   const { mode, actions, busy, overview, disabled } = props;
   return (
     <>
-      {mode.kind === "accept" && !props.back ? (
-        <DeclineMove mode={mode} busy={busy} hasNextAction />
-      ) : (
-        <Button
-          type="button"
-          variant="ghost"
-          disabled={busy}
-          onClick={props.back ?? actions.onCancel}
-        >
-          {props.back ? "Back" : "Cancel"}
-        </Button>
-      )}
+      <PreviousAction
+        mode={mode}
+        busy={busy}
+        back={props.back}
+        onCancel={actions.onCancel}
+      />
       {overview === null && mode.kind === "direct" ? null : (
         <Button
           type="button"

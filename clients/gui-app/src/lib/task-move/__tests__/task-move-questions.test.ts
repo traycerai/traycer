@@ -4,8 +4,16 @@ import {
   INITIAL_MOVE_CHOICES,
   type MoveInputs,
   type MoveChoices,
+  type MoveFacts,
 } from "../task-move-facts";
-import { moveSteps, pickCopies } from "../task-move-questions";
+import { taskMoveReason } from "../task-move-reason";
+import {
+  changeBotChoice,
+  reconcileCopies,
+  moveSteps,
+  pickCopies,
+  selectBot,
+} from "../task-move-questions";
 import { INPUTS, LARGE_MOVE } from "./task-move-fixtures";
 
 describe("move questions", () => {
@@ -258,7 +266,7 @@ describe("move chat limit", () => {
       expect(facts.ready.plan).toBeNull();
       const smaller = buildMoveOverview(inputs, {
         ...INITIAL_MOVE_CHOICES,
-        excluded: new Set(["c-api"]),
+        answers: { "c-api": "excluded" },
       });
       expect(smaller.ready.plan?.leaveChatIds).toEqual(["c-api"]);
       expect(smaller.setupSnapshot.movingBots.map((bot) => bot.chatId)).toEqual(
@@ -267,6 +275,47 @@ describe("move chat limit", () => {
       expect(moveSteps(smaller).back).not.toBeNull();
     },
   );
+
+  it.each([false, true])(
+    "keeps an excluded tree out of later offline questions (private %s)",
+    (isPrivate) => {
+      const id = "c-pool";
+      const inputs = {
+        ...LARGE_MOVE,
+        chats: LARGE_MOVE.chats.map((chat) =>
+          chat.chatId === id ? { ...chat, isPrivate } : chat,
+        ),
+      };
+      const facts = buildMoveOverview(inputs, {
+        ...INITIAL_MOVE_CHOICES,
+        answers: { [id]: "excluded" },
+      });
+      expect(moveSteps(facts).kind).toBe("review");
+      expect(facts.ready.plan).toMatchObject({
+        privateChatIds: [],
+        leaveChatIds: isPrivate ? [] : [id],
+      });
+    },
+  );
+
+  it("counts a previous Keep against the bot ID limit", () => {
+    const extra = Array.from({ length: 1001 }, (_, i) => ({
+      ...INPUTS.chats[0],
+      chatId: String(i),
+    }));
+    const inputs = { ...INPUTS, chats: [INPUTS.chats[2], ...extra] };
+    const facts = buildMoveOverview(inputs, {
+      ...INITIAL_MOVE_CHOICES,
+      answers: {
+        "c-pool": "leave",
+        ...Object.fromEntries(
+          extra.slice(1).map((c) => [c.chatId, "excluded" as const]),
+        ),
+      },
+      editingSize: true,
+    });
+    expect(moveSteps(facts)).toMatchObject({ kind: "size", next: null });
+  });
 
   it("never previews or sends more than 1,000 root IDs", () => {
     const inputs = {
@@ -277,10 +326,12 @@ describe("move chat limit", () => {
         chatId: String(i),
       })),
     };
-    const excluded = new Set(inputs.chats.map((chat) => chat.chatId));
+    const answers = Object.fromEntries(
+      inputs.chats.map((chat) => [chat.chatId, "excluded" as const]),
+    );
     const facts = buildMoveOverview(inputs, {
       ...INITIAL_MOVE_CHOICES,
-      excluded,
+      answers,
     });
     expect(facts.draftPlan).toBeNull();
     expect(facts.ready.plan).toBeNull();
@@ -288,7 +339,8 @@ describe("move chat limit", () => {
       moveSteps(
         buildMoveOverview(inputs, {
           ...INITIAL_MOVE_CHOICES,
-          pendingExclusions: excluded,
+          answers,
+          editingSize: true,
         }),
       ),
     ).toMatchObject({ kind: "size", next: null });
@@ -301,7 +353,7 @@ describe("move chat limit", () => {
     expect(initial.kind).toBe("offline");
     const kept = {
       ...INITIAL_MOVE_CHOICES,
-      offline: { "c-pool": "leave" } as const,
+      answers: { "c-pool": "leave" } as const,
     };
     const review = buildMoveOverview(LARGE_MOVE, kept);
     expect(moveSteps(review)).toMatchObject({
@@ -312,7 +364,7 @@ describe("move chat limit", () => {
       leaveChatIds: ["c-pool"],
       cloudCopyChatIds: [],
     });
-    const previous = { ...kept, pendingExclusions: new Set(["c-api"]) };
+    const previous = selectBot(INPUTS.chats[0], false)(kept);
     const size = moveSteps(buildMoveOverview(LARGE_MOVE, previous));
     expect(size).toMatchObject({
       kind: "size",
@@ -334,7 +386,7 @@ describe("move chat limit", () => {
     };
     const choices = {
       ...INITIAL_MOVE_CHOICES,
-      excluded: new Set(["c-api", "c-pool"]),
+      answers: { "c-api": "excluded", "c-pool": "excluded" } as const,
     };
     const fits = buildMoveOverview(inputs, choices);
     expect(fits.ready.plan).toMatchObject({
@@ -359,3 +411,163 @@ describe("move chat limit", () => {
     expect(moveSteps(blocked).kind).not.toBe("size");
   });
 });
+
+// The oracle remembers actions independently of which roots a refresh returns.
+function checkSelection(
+  facts: MoveFacts,
+  kept: Set<string>,
+  shared: Set<string>,
+) {
+  const reason = taskMoveReason(facts, {
+    viewerUserId: INPUTS.viewerUserId,
+    names: INPUTS.names,
+    sourceAdmin: false,
+    targetCanEdit: true,
+    planHandle: null,
+    move: null,
+    refusals: [],
+    failed: false,
+  });
+  if (reason?.kind === "blocked") {
+    expect(
+      reason.retry ||
+        reason.canChoose ||
+        reason.ways.some((way) => way.action !== null),
+    ).toBe(true);
+    return;
+  }
+  const plan = facts.ready.plan;
+  if (!plan) return;
+  for (const id of plan.privateChatIds) expect(shared.has(id)).toBe(true);
+  for (const { root } of facts.trees) {
+    if (!kept.has(root.chatId)) continue;
+    expect(plan.cloudCopyChatIds).not.toContain(root.chatId);
+    if (root.isPrivate) expect(plan.privateChatIds).not.toContain(root.chatId);
+    else expect(plan.leaveChatIds).toContain(root.chatId);
+  }
+}
+
+it.each([107, 293, 571, 919])(
+  "protects per-bot answers across changing inventories (seed %i)",
+  (seed) => {
+    let n = seed;
+    function draw(length: number) {
+      n = (n * 48271) % 2147483647;
+      return n % length;
+    }
+    const kept = new Set<string>();
+    const shared = new Set<string>();
+    const roots = [
+      INPUTS.chats[0],
+      INPUTS.chats[2],
+      { ...INPUTS.chats[3], hostId: INPUTS.chats[2].hostId },
+    ];
+    const hidden = new Set<string>();
+    let off = true,
+      copy = true,
+      revision = 1,
+      connected = true;
+    let choices: MoveChoices = { ...INITIAL_MOVE_CHOICES, editingSize: true };
+    function decide(id: string, include: boolean) {
+      if (include) {
+        kept.delete(id);
+        shared.add(id);
+      } else {
+        kept.add(id);
+        shared.delete(id);
+      }
+    }
+    const inventory = (): MoveInputs => {
+      const preview = INPUTS.preview;
+      if (!preview) throw new Error("Missing preview");
+      const chats = roots
+        .filter((root) => !hidden.has(root.chatId))
+        .map((root) => ({ ...root, publishedAt: revision }));
+      return {
+        ...INPUTS,
+        chats,
+        targets: connected ? INPUTS.targets : [],
+        sources: off ? INPUTS.sources : INPUTS.sources.slice(0, 1),
+        preview: {
+          ...preview,
+          blockingChats:
+            off && !copy
+              ? chats
+                  .filter((chat) => chat.hostId === roots[1].hostId)
+                  .map(({ chatId }) => ({
+                    chatId,
+                    reason: "no-synced-copy" as const,
+                  }))
+              : [],
+        },
+      };
+    };
+    for (let i = 0; i < 96; i++) {
+      const inputs = inventory();
+      const facts = buildMoveOverview(inputs, choices);
+      choices = reconcileCopies(choices, facts.trees);
+      checkSelection(facts, kept, shared);
+      const step = moveSteps(facts);
+      const toggleVisibility = () => {
+        const { chatId } = roots[draw(roots.length)];
+        if (hidden.has(chatId)) hidden.delete(chatId);
+        else hidden.add(chatId);
+      };
+      const events: Array<() => void> = [
+        toggleVisibility,
+        () => {
+          off = !off;
+        },
+        () => {
+          copy = !copy;
+        },
+        () => {
+          revision++;
+        },
+        () => {
+          connected = !connected;
+        },
+      ];
+      if (step.back)
+        events.push(() => {
+          choices = step.back?.(choices) ?? choices;
+        });
+      if (step.kind !== "review" && step.next) {
+        const submit = step.next;
+        events.push(() => {
+          choices = submit(choices);
+        });
+      }
+      if (step.kind === "size")
+        for (const { root } of step.selection.bots)
+          events.push(() => {
+            const include = step.selection.left.has(root.chatId);
+            choices = selectBot(root, include)(choices);
+            decide(root.chatId, include);
+          });
+      if (step.kind === "offline")
+        for (const bot of step.computers.flatMap((group) => group.bots)) {
+          if (bot.offline.disabledBy) continue;
+          for (const pick of ["leave", "sync"] as const)
+            events.push(() => {
+              choices = pickCopies([bot], pick)(choices);
+              decide(bot.root.chatId, pick === "sync");
+            });
+        }
+      if (step.kind === "review") {
+        events.push(() => {
+          choices = { ...choices, editingSize: true };
+        });
+        const id = roots[2].chatId;
+        if (!hidden.has(id))
+          events.push(() => {
+            const tick = !choices.privateTicked.has(id);
+            choices = changeBotChoice(choices, id, "toggle");
+            decide(id, tick);
+          });
+      }
+      events[draw(events.length)]();
+    }
+    checkSelection(buildMoveOverview(inventory(), choices), kept, shared);
+  },
+);

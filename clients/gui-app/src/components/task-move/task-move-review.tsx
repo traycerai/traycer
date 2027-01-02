@@ -14,6 +14,7 @@ import {
   savedOn,
   dirty,
   staySummary,
+  onlyViewerBots,
 } from "@/lib/task-move/task-move-overview";
 import { workspaceFolderName } from "@/lib/worktree/workspace-folder-name";
 import {
@@ -109,7 +110,7 @@ function goesSummary(facts: MoveFacts, moving: readonly MoveTree[]): ReactNode {
     return (
       <>
         Only the task and its artifacts
-        {facts.trees.every((t) => t.owner === "viewer") && (
+        {onlyViewerBots(facts) && (
           <span className="block text-ui-xs text-muted-foreground">
             Every bot stays with you, private.
           </span>
