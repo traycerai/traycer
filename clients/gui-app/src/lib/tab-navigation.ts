@@ -105,6 +105,7 @@ import { openRetiredLayout } from "@/stores/settings/appearance-page-store";
 import {
   askAddressedPage,
   retireAskedAccount,
+  standingAsk,
 } from "@/stores/settings/settings-scope-store";
 import {
   ACCOUNT_PARAM,
@@ -2140,6 +2141,24 @@ export class TabNavigationController {
       state: isRecord(state) ? state : {},
     });
     return { ...location, search, hash };
+  }
+
+  /**
+   * Puts what the open page is still asked for back into the address. The
+   * website signs in on another page, which comes back to the address alone.
+   */
+  returnAskedAccount(navigate: NavigateFn): void {
+    const ask = standingAsk();
+    if (ask === null) return;
+    const { section, payer, part } = ask;
+    const account = payer?.type === "TEAM" ? payer.teamId : "personal";
+    const search: Readonly<Record<string, unknown>> =
+      payer === null ? {} : { [ACCOUNT_PARAM]: account };
+    this.rewriteEntry(navigate, {
+      to: addressedPath(section),
+      search,
+      hash: part ?? "",
+    });
   }
 
   /**

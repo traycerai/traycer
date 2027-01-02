@@ -1155,6 +1155,10 @@ Account; the rest is the app itself.
   (`ADDRESSED_PAGES`, `useAskedAccount`), and until the picker is on the account
   `AskedAccountPageOr` waits or names what is wrong with Retry, over the Local
   offer and the frame: never another account's page.
+  On the website a sign-in the server refuses after the app opened leads to the
+  sign-in page, which returns to the address alone. What the page is still asked
+  for goes back into the address first (`returnAskedAccount`), unless the person
+  signed out. A reload before the picker is on the account loses the ask.
   A team's amount and link show only while the environment list holds the team
   and the picker is on it (`useListedTeam`, which the picker reads too). Until
   then the page waits, or says what is wrong with the team it was asked for. A

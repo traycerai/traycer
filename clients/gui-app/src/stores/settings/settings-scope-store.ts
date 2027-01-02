@@ -8,6 +8,7 @@ import type {
   AddressedPart,
   AddressedSection,
 } from "@/lib/settings/account-address";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { clearOnAccountChange } from "@/stores/auth/clear-on-account-change";
 import { create } from "zustand";
 import type { ProviderId } from "@traycer/protocol/host/provider-schemas";
@@ -111,6 +112,21 @@ export function askAddressedPage(
   useSettingsScopeStore.setState({ asked: { section, act, account, part } });
 }
 
+/** What the open page was asked for, while it is the person's latest act. */
+export function standingAsk(): {
+  readonly section: AddressedSection;
+  readonly payer: AccountContext | null;
+  readonly part: AddressedPart | null;
+} | null {
+  const { credits, asked } = useSettingsScopeStore.getState();
+  const { acts } = useSettingsEnvironmentPickStore.getState();
+  if (credits?.act === acts)
+    return { section: "credits", payer: credits.payer, part: null };
+  if (asked?.act !== acts) return null;
+  const { section, account, part } = asked;
+  return { section, payer: account?.payer ?? null, part };
+}
+
 /**
  * A step through the history leaves the page an account was asked for, also for
  * an entry of the same page. A page on its way to the modal is not left.
@@ -139,9 +155,12 @@ function startPageFollow(): number {
 }
 
 // Signing out removes the shell before its visit hook can observe the change.
-clearOnAccountChange(() =>
-  useSettingsScopeStore.setState({ credits: null, asked: null }),
-);
+// A refused sign-in says nobody left: what was asked can still go back into
+// the address (`returnAskedAccount`).
+clearOnAccountChange(() => {
+  if (useAuthStore.getState().signedOutCause === "unclassified") return;
+  useSettingsScopeStore.setState({ credits: null, asked: null });
+});
 
 /** Only the window knows when a visit ends. A retained pane can outlive
  * a phone route, and an evicted pane can die before its desktop tab. */

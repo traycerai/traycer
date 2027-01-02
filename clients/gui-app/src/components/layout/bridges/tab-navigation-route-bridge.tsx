@@ -5,11 +5,13 @@ import {
   routersWithoutAuthAdmission,
   runWhenRouterSettled,
 } from "@/lib/router-settled";
+import { hostedSignIn } from "@/lib/auth/hosted-flag";
 import { isWebApp } from "@/lib/mobile-app";
 import { readDraftIdFromPath } from "@/lib/routes";
 import { tabNavigationController } from "@/lib/tab-navigation";
 import { isStartupNavigationIntent } from "@/lib/host/startup-navigation-intent";
 import { useWindowsBridgeHydrated } from "@/providers/windows-bridge-context";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import {
   isOpenLandingDraft,
   subscribeDraftEndedElsewhere,
@@ -186,6 +188,8 @@ export function TabNavigationRouteBridge(): null {
       unsubscribe();
       tabNavigationController.setLocationReader(null);
       tabNavigationController.setNavigator(null);
+      if (hostedSignIn() && useAuthStore.getState().status !== "signed-in")
+        tabNavigationController.returnAskedAccount(router.navigate);
     };
   }, [router]);
 
