@@ -18,6 +18,7 @@ import {
   getEpicSessionHandleHostId,
 } from "@/lib/registries/epic-session-registry";
 import { forgetChatCreatedHere } from "@/lib/bots-in-tasks/created-here";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import {
   CHAT_ARTIFACT,
   chatHarness,
@@ -321,4 +322,23 @@ export function hostQueuesAndFolds(): void {
       { ...queuedPromptItem(HER_ITEM_ID, QUEUED_CONTENT), createdAt: 9_000 },
     ]);
   });
+}
+
+/** A view choice this device stored for `chatId`, or `null` when it stored none. */
+export function storedViewChoice(chatId: string): "detailed" | "conversation" | null {
+  const raw = localStorage.getItem(persistKey(STORE_KEYS.courierDetailedView));
+  if (raw === null) return null;
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const state: unknown = Reflect.get(parsed, "state");
+  if (typeof state !== "object" || state === null) return null;
+  const owns = (field: string): boolean => {
+    const ids: unknown = Reflect.get(state, field);
+    return (
+      typeof ids === "object" && ids !== null && Object.hasOwn(ids, chatId)
+    );
+  };
+  if (owns("detailedChatIds")) return "detailed";
+  if (owns("conversationChatIds")) return "conversation";
+  return null;
 }
