@@ -76,7 +76,7 @@ function same(a: unknown, b: unknown) {
   return canonicalJsonSha256(a) === canonicalJsonSha256(b);
 }
 
-async function hostPlacement(
+export async function hostPlacement(
   session: EnvironmentSession,
   row: EnvironmentRow,
   hostId: string,
