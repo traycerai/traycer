@@ -51,6 +51,23 @@ describe("shared client Sentry scrub", () => {
     ]);
   });
 
+  it("keeps worktree frames and debug images matched without the checkout name", () => {
+    const file = "/data/worktrees/example__sample/topic/src/module.js";
+    const event: ClientSentryEvent = {
+      exception: { values: [{ stacktrace: { frames: [{ filename: file }] } }] },
+      debug_meta: { images: [{ code_file: file }] },
+      message: "Reading /data/worktrees-backup/other",
+    };
+    scrubSentryEventInPlace(event);
+    expect(event.exception?.values?.[0].stacktrace?.frames?.[0].filename).toBe(
+      "/data/worktrees/<redacted>",
+    );
+    expect(event.debug_meta?.images?.[0].code_file).toBe(
+      "/data/worktrees/<redacted>",
+    );
+    expect(event.message).toBe("Reading /data/worktrees-backup/other");
+  });
+
   it("redacts the exception message an unhandled error uploads", () => {
     const event: ClientSentryEvent = {
       exception: {

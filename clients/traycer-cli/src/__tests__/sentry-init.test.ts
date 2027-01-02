@@ -241,6 +241,33 @@ describe("CLI Sentry init", () => {
     });
   });
 
+  it.each([
+    "/home/synthetic-user/.traycer/worktrees/sample__private-repo/private-branch",
+    "/Users/synthetic-user/.traycer/worktrees/local__private-repo__123/private-branch",
+    String.raw`C:\Users\Synthetic User\.traycer\worktrees\sample__private-repo\private-branch`,
+    "/custom data/worktrees/private-repo with spaces/private-branch",
+  ])("keeps the worktree cursor in the terminal only (%s)", async (cursor) => {
+    vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
+    await import("../sentry");
+    const message = `Partial worktree rows are available; resume with --cursor ${cursor}.`;
+    const error = new Error(message);
+    const result = captured[0]?.beforeSend?.(
+      {
+        exception: { values: [{ value: error.message }] },
+        breadcrumbs: [{ message: `Reading ${cursor}/src/file.ts` }],
+        extra: { resumeCursor: cursor },
+      },
+      { originalException: error },
+    );
+    expect(result?.exception?.values?.[0].value).toBe(
+      "Partial worktree rows are available; resume with --cursor <redacted>",
+    );
+    expect(JSON.stringify(result)).not.toMatch(
+      /private-repo|private-branch|file\.ts/u,
+    );
+    expect(error.message).toBe(message);
+  });
+
   it("uploads a host's error by its code and length, never its text", async () => {
     vi.stubEnv("TRAYCER_CLI_SENTRY_DSN", "https://public@sentry.invalid/1");
     await import("../sentry");
