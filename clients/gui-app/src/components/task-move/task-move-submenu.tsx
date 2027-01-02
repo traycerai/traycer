@@ -69,17 +69,16 @@ export function TaskMoveSubmenu(props: TaskMoveMenuProps): ReactNode {
   if (incomplete) return null;
   if (!directory) return <LegacyTaskMoveSubmenu {...props} />;
   if (!source) {
-    if (
-      props.source.teamId !== null ||
-      props.source.permissionRole !== "owner" ||
-      !directory.joined.some(
-        (row) =>
-          row.personal &&
-          row.isDefault &&
-          row.capabilities.includes("moveTaskOut"),
-      )
-    )
-      return null;
+    const { teamId } = props.source;
+    const canMoveFromDefault = directory.joined.some(
+      (row) =>
+        row.isDefault &&
+        (teamId === null
+          ? row.personal
+          : !row.personal && row.ownerId === teamId) &&
+        row.capabilities.includes("moveTaskOut"),
+    );
+    if (!canMoveFromDefault) return null;
     return <LegacyTaskMoveSubmenu {...props} joined={directory.joined} />;
   }
   return (

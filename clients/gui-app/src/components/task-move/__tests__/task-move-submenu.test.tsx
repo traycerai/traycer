@@ -161,6 +161,37 @@ describe("TaskMoveSubmenu", () => {
     });
   });
 
+  it.each(["unstamped", "stamped"] as const)(
+    "routes %s tasks between team Defaults through the Admin menu",
+    async (placement) => {
+      harness.teams.adminOf.add(ACME.teamId);
+      const north = {
+        ...acme,
+        id: NORTH.environmentId,
+        ownerId: NORTH.teamId,
+        owner: NORTH.name,
+      };
+      const stamped = placement === "stamped";
+      await openMenu({
+        teamId: ACME.teamId,
+        permissionRole: "editor",
+        directory: {
+          joined: [acme, north],
+          byTask: new Map(stamped ? [["task-1", acme]] : []),
+        },
+      });
+      await userEvent.setup().click(screen.getByText("Move to…"));
+      fireEvent.click(screen.getByRole("menuitem", { name: NORTH.name }));
+      expect(useTaskMoveDialogStore.getState().target).toEqual({
+        taskId: "task-1",
+        taskTitle: "Checkout latency",
+        environmentId: north.id,
+        teamName: north.owner,
+        ...(stamped ? { sourceEnvironmentId: acme.id } : {}),
+      });
+    },
+  );
+
   it("opens a scoped review without an invitation when the source Admin picks Personal", async () => {
     harness.teams.adminOf.add(ACME.teamId);
     await openMenu({
