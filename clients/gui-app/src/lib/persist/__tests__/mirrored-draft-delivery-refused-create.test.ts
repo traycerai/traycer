@@ -239,3 +239,51 @@ it.each([
     expect(content).not.toContain("not confirmed after reconnect");
   },
 );
+
+it("tells the window that was refused once the account's other window has saved the message to Drafts", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const driver = await o.saveDisplaced();
+  const sibling = await o.openSibling();
+  o.typeInBox(OTHER);
+  // The sibling asks for the message's lock first.
+  sibling.start();
+  o.refuse();
+  await Promise.resolve();
+  driver.start();
+  expect(o.backs()).toBe(0);
+
+  await vi.waitFor(() => expect(o.backs()).toBe(1));
+  expect(o.drafts()).toEqual([]);
+  expect(JSON.stringify(sibling.drafts())).toContain("fix the login bug");
+  await o.main.flush();
+  expect(o.backs()).toBe(1);
+});
+
+it("tells nothing when the person clears the drafts before any window has saved the message", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const driver = await o.saveDisplaced();
+  o.typeInBox(OTHER);
+  o.refuse();
+  await o.main.service.clear({ requestId: "clear-before-save" });
+  driver.start();
+  await o.main.flush();
+  await new Promise((done) => setImmediate(done));
+
+  expect(o.mainForgotIt()).toBe(true);
+  expect(o.backs()).toBe(0);
+  expect(o.drafts()).toEqual([]);
+});
+
+it("tells nothing of a message that turned out to have arrived", async () => {
+  const o = await sentNewBot(PICKED_AT_SEND);
+  const driver = await o.saveDisplaced();
+  o.arrived();
+  await o.main.flush();
+  o.refuse();
+  driver.start();
+  await o.main.flush();
+  await new Promise((done) => setImmediate(done));
+
+  expect(o.mainForgotIt()).toBe(true);
+  expect(o.backs()).toBe(0);
+});

@@ -22,7 +22,8 @@ import { mockLocalHostEntry } from "@traycer-clients/shared/host-client/mock/moc
 import type { JsonContent } from "@traycer/protocol/common/registry";
 import type { ComposerPromptEditorHandle } from "@/components/chat/composer/composer-prompt-editor";
 import { createAccountHost } from "@/lib/host/__tests__/account-host-fixtures";
-import { HOST_OWNER_CHANGED_MESSAGE } from "@/lib/host/host-owner";
+import { HOST_OWNER_CHANGED_MESSAGE, pressedHost } from "@/lib/host/host-owner";
+import { useInitialChatHandoffStore } from "@/stores/epics/initial-chat-handoff-store";
 import {
   deviceFile,
   docOfDeviceFiles,
@@ -209,6 +210,34 @@ describe("home Send while its computer changes owner", () => {
       expect(uploads()).toBe(before + 1);
       expect(shown.lines).toEqual([]);
     });
+  });
+
+  it("is saved with the owner from the press, also when the press had to wait", () => {
+    const host = createAccountHost({});
+    host.signIn("user-a");
+    const { view } = mountLanding(host);
+    useLandingDraftStore.getState().createDraftWithId("draft-waited", null);
+    const runtime = draftRuntimeRegistry.attach("draft-waited");
+    if (runtime === null) throw new Error("Expected the draft's runtime");
+    onTestFinished(() => draftRuntimeRegistry.detachRuntime(runtime));
+    const atPress = pressedHost(host.hostId);
+    installHostDirectoryRows([TEAM]);
+    act(() => {
+      view.result.current.beginTask({
+        runtime,
+        content: editorHandleForPrompt(PROMPT).getJSON(),
+        hostId: host.hostId,
+        pressedHost: atPress,
+        toolbar: defaultToolbar(),
+        slashCatalog: null,
+      });
+    });
+    expect(atPress.owner).not.toBeNull();
+    expect(
+      Object.values(useInitialChatHandoffStore.getState().handoffs).map(
+        ({ hostOwner }) => hostOwner,
+      ),
+    ).toEqual([atPress.owner]);
   });
 
   describe("again, after the first create's answer was lost", () => {

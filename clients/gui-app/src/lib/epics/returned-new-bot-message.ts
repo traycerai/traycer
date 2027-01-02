@@ -2,8 +2,14 @@ import type { ChatDraftSendScope } from "@traycer-clients/shared/landing-send-op
 import {
   consumeMainDraftHandBack,
   desktopLandingSends,
+  readDesktopDraftReturn,
   returnDesktopDraftTake,
 } from "@/lib/persist/landing-sends-port";
+import {
+  accountWriteLifetimeCurrent,
+  captureAccountWriteLifetime,
+  currentDesktopClearRevision,
+} from "@/lib/persist/preference-storage";
 import {
   type ReturnedNewBotMessage,
   showReturnedNewBotMessage,
@@ -11,11 +17,17 @@ import {
 import { recordNewChatEditsSinceSend } from "@/stores/epics/new-conversation-modal-store";
 import { redrawNewBotBoxes } from "@/stores/sandboxes/opening-send-store";
 
+interface ReturningMessage {
+  readonly onBack: () => void;
+  /** Whether main has put it in the box, or a window has saved it to Drafts. */
+  readonly isBack: () => boolean;
+}
+
 /**
  * By the action that sent them, the creates this window heard a refusal of,
- * each with what to run once its message is back.
+ * each with its message until that is back.
  */
-const refusedCreates = new Map<string, () => void>();
+const refusedCreates = new Map<string, ReturningMessage | null>();
 
 export function newBotCreateRefused(clientActionId: string): boolean {
   return refusedCreates.has(clientActionId);
@@ -23,10 +35,37 @@ export function newBotCreateRefused(clientActionId: string): boolean {
 
 /** Its message is back, in the New bot box or in Drafts. */
 export function newBotMessageBack(clientActionId: string): void {
-  const onBack = refusedCreates.get(clientActionId);
-  if (onBack === undefined) return;
-  refusedCreates.set(clientActionId, () => undefined);
-  onBack();
+  const message = refusedCreates.get(clientActionId);
+  if (!message) return;
+  refusedCreates.set(clientActionId, null);
+  message.onBack();
+}
+
+/** Another window can be the one that saves a message refused here. */
+export function noteNewBotMessagesBack(): void {
+  for (const [clientActionId, message] of refusedCreates)
+    if (message?.isBack()) newBotMessageBack(clientActionId);
+}
+
+/**
+ * Main forgets a send once its message is in a box or in Drafts, and also when
+ * the person clears the drafts or signs out: then nothing is back.
+ */
+function messageIsBack(
+  scope: ChatDraftSendScope,
+  messageId: string,
+  clientActionId: string,
+): () => boolean {
+  const lifetime = captureAccountWriteLifetime();
+  const clearRevision = currentDesktopClearRevision();
+  return () => {
+    const returned = readDesktopDraftReturn(scope, messageId, clientActionId);
+    return (
+      (returned === "slot" || returned === "saved" || returned === "gone") &&
+      accountWriteLifetimeCurrent(lifetime) &&
+      currentDesktopClearRevision() === clearRevision
+    );
+  };
 }
 
 /**
@@ -44,9 +83,15 @@ export function returnRefusedNewBotMessage(
   onBack: () => void,
 ): void {
   const { epicId, userId, messageId, clientActionId } = message;
-  refusedCreates.set(clientActionId, onBack);
   recordNewChatEditsSinceSend(epicId, userId, sentDraftId);
   const returned = returnDesktopDraftTake(scope, messageId, { clientActionId });
+  const mainHasIt = returned === "displaced" || returned === "held";
+  refusedCreates.set(clientActionId, {
+    onBack,
+    isBack: mainHasIt
+      ? messageIsBack(scope, messageId, clientActionId)
+      : () => false,
+  });
   if (returned !== "slot") {
     if (!desktopLandingSends()) newBotMessageBack(clientActionId);
     return;

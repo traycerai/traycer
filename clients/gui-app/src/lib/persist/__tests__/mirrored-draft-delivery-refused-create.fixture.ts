@@ -168,6 +168,11 @@ async function sentNewBot({
       newBot.getState().setContent(address.epicId, composerDoc(text)),
     /** How often the window was told that the message is back. */
     backs: () => backs,
+    /** As the chat shows a message it has. */
+    arrived: () =>
+      renderer.port.observeDesktopChatDraftSends(scope, [message.messageId]),
+    mainForgotIt: () =>
+      renderer.port.readDesktopChatDraftTakes(target.accountId)?.length === 0,
     /** As the modal does on a refusal. */
     refuse: () => {
       returnRefusedNewBotMessage(scope, message, patch.draftId, onBack);
@@ -179,6 +184,26 @@ async function sentNewBot({
           message.clientActionId,
           "Couldn't create the bot.",
         );
+    },
+    /** The same account's other window, where the same driver runs. */
+    openSibling: async () => {
+      await openRendererBeforeSnapshot(main, ledger, "sibling", sends);
+      const sibling = await openRecoveryDrafts(ledger, "sibling");
+      const { installDesktopLandingSends } =
+        await import("@/lib/persist/landing-sends-port");
+      installDesktopLandingSends(sibling.window.landingSends);
+      const { startHeldChatDraftTakes } =
+        await import("@/lib/epics/held-chat-draft-takes");
+      return {
+        drafts: () => sibling.landing.useLandingDraftStore.getState().drafts,
+        start: () =>
+          void cleanup.push(
+            startHeldChatDraftTakes({
+              clientFor: () => null,
+              windowStartedAt: Date.now(),
+            }),
+          ),
+      };
     },
     /** Starts saving what main could not put back, and resolves at its draft. */
     saveDisplaced: async () => {

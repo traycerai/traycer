@@ -3864,6 +3864,7 @@ function ComputerLandingComposer(
             runtime: source,
             content: editorRef.current.getJSON(),
             hostId: resolvedHostId,
+            pressedHost: authority.host,
             toolbar: liveSubmitToolbar(toolbarStore),
             slashCatalog: pickerStore.getState().knownSlashCommands,
             worktreeWait: authority.answer?.worktreeWait,

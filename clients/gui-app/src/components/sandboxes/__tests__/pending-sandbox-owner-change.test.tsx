@@ -61,6 +61,7 @@ import {
   sandboxHostEntry,
   sandboxHostEntryWithoutOwner,
 } from "@/lib/sandboxes/__tests__/sandbox-host-directory-fixture";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { useUnsentMessageStore } from "@/stores/chats/unsent-message-store";
 import {
   readComposerDraftSnapshot,
@@ -87,23 +88,6 @@ vi.mock("@/lib/reportable-error-toast", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/reportable-error-toast")>()),
   reportableWarningToast: (line: string) => void shown.lines.push(line),
 }));
-
-const saving = vi.hoisted(() => ({ refused: false, tries: 0 }));
-vi.mock("@/stores/chats/unsent-message-store", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/stores/chats/unsent-message-store")
-    >();
-  return {
-    ...actual,
-    moveToUnsentMessages: (
-      message: Parameters<typeof actual.moveToUnsentMessages>[0],
-    ) => {
-      saving.tries++;
-      return !saving.refused && actual.moveToUnsentMessages(message);
-    },
-  };
-});
 
 /** What a return answers in place of its own run. */
 const back = vi.hoisted(() => ({
@@ -168,7 +152,6 @@ const newChatDraft = () =>
 
 beforeEach(() => {
   shown.lines.length = 0;
-  saving.tries = 0;
   back.answer = null;
   back.asked = 0;
   installHostDirectoryRows([PERSONAL]);
@@ -581,18 +564,25 @@ describe("a message for a chat whose sandbox is waking", () => {
   it("still stays in the chat when it is finished later, with no owner to read", async () => {
     waitsInChat(undefined, null);
     useComposerDraftStore.getState().setSnapshot(CHAT, TYPED, null);
-    saving.refused = true;
-    onTestFinished(() => {
-      saving.refused = false;
+    const write = Storage.prototype.setItem;
+    const refused = vi.fn((): void => {
+      throw new DOMException("full", "QuotaExceededError");
     });
+    const full = vi
+      .spyOn(Storage.prototype, "setItem")
+      .mockImplementation(function (this: Storage, key, value) {
+        if (key.startsWith(persistKey(STORE_KEYS.unsentMessages))) refused();
+        write.call(this, key, value);
+      });
+    onTestFinished(() => full.mockRestore());
     act(() => {
       installHostDirectoryRows([TEAM]);
       answerHost(SANDBOX_HOST, CODEX_READY);
     });
-    await waitFor(() => expect(saving.tries).toBeGreaterThan(0));
+    await waitFor(() => expect(refused).toHaveBeenCalled());
     expect(waiting().content).toEqual(MESSAGE_CONTENT);
 
-    saving.refused = false;
+    full.mockRestore();
     act(() => installHostDirectoryRows([UNREADABLE]));
     await act(() => resumePendingSandboxMessageReturn(SEND_ID));
 

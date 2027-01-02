@@ -3027,6 +3027,7 @@ function DraftEditor(props: {
         setProblem("Check the model and task folders before sending.");
         return;
       }
+      const hostOwner = pressedHostOwner(pressedFor, submitHostId);
       // A refused attachment must leave a draft, without sending its files
       // or recording a first-send attempt.
       const prepareTarget = async (
@@ -3036,12 +3037,17 @@ function DraftEditor(props: {
         const team = readHostOwner(submitHostId);
         const stillSelected = () =>
           currentTarget(submitHostId) &&
+          !hostOwnerChanged(hostOwner, submitHostId) &&
           team?.kind === "team" &&
           readHostOwner(submitHostId)?.id === team.id;
         const attached = await attach(stillSelected);
         if (!stillSelected()) {
           if (!writePressEnded(press))
-            setProblem("Reconnect to this computer and retry.");
+            setProblem(
+              hostOwnerChanged(hostOwner, submitHostId)
+                ? heldBackProblem(current)
+                : "Reconnect to this computer and retry.",
+            );
           return false;
         }
         return attached;
@@ -3051,7 +3057,6 @@ function DraftEditor(props: {
         current.content,
         pickerStore.getState().knownSlashCommands,
       );
-      const hostOwner = pressedHostOwner(pressedFor, submitHostId);
       const supplied = await supplyMessageFiles(
         draftFilesToSupply({
           current,

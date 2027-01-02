@@ -23,6 +23,7 @@ import {
 import {
   newBotCreateRefused,
   newBotMessageBack,
+  noteNewBotMessagesBack,
 } from "@/lib/epics/returned-new-bot-message";
 import {
   observeDesktopChatDraftSends,
@@ -82,6 +83,7 @@ export function startHeldChatDraftTakes(
     if (accountId === null) return;
     const takes = readDesktopChatDraftTakes(accountId);
     if (takes === null) return;
+    noteNewBotMessagesBack();
     const remaining = new Set(takes.map(takeKey));
     for (const id of requested) if (!remaining.has(id)) requested.delete(id);
     for (const take of takes) {

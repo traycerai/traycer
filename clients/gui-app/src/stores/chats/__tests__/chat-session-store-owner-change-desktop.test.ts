@@ -9,6 +9,7 @@ import {
   hostWithdrawal,
 } from "@traycer/protocol/host-transport/dispatch-lifetime";
 import type { LandingSendsResponse } from "@traycer-clients/shared/landing-send-operations";
+import { persistKey, STORE_KEYS } from "@/lib/persist";
 import { installFreshIndexedDb } from "@/lib/composer/__tests__/fake-idb";
 import { sendable } from "@/lib/composer/__tests__/supply-files-fixtures";
 import {
@@ -48,28 +49,19 @@ vi.mock("@/lib/reportable-error-toast", async (importOriginal) => ({
   reportableWarningToast: (line: string) => void shown.lines.push(line),
 }));
 
-const saving = vi.hoisted(() => ({ refused: false }));
-vi.mock("@/stores/chats/unsent-message-store", async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import("@/stores/chats/unsent-message-store")
-    >();
-  return {
-    ...actual,
-    keepUnsentMessage: (
-      message: Parameters<typeof actual.keepUnsentMessage>[0],
-    ) => {
-      if (!saving.refused) return actual.keepUnsentMessage(message);
-      // As a refused write leaves it: this window alone holds the row.
-      const { messageId } = message;
-      actual.useUnsentMessageStore.setState({
-        messages: { [messageId]: message },
-        unsavedIds: new Set([messageId]),
-      });
-      return false;
-    },
-  };
-});
+/** Only the storage is full: what the store then keeps is its own doing. */
+function fillStorage(): void {
+  const write = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+    this: Storage,
+    key,
+    value,
+  ) {
+    if (key.startsWith(persistKey(STORE_KEYS.unsentMessages)))
+      throw new DOMException("full", "QuotaExceededError");
+    write.call(this, key, value);
+  });
+}
 
 const main = { asked: [] as string[] };
 let chat: LegacyChatSessionHarness;
@@ -94,7 +86,6 @@ beforeEach(() => {
   vi.useFakeTimers();
   shown.lines.length = 0;
   main.asked.length = 0;
-  saving.refused = false;
   installFreshIndexedDb();
   installHostDirectoryRows([sandboxHostEntry(ADDRESS.hostId, null)]);
   installDesktopLandingSends({
@@ -110,6 +101,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   chat.handle.dispose();
   useUnsentMessageStore.setState(useUnsentMessageStore.getInitialState());
   useLandingDraftStore.setState(useLandingDraftStore.getInitialState());
@@ -117,8 +109,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function heldBack(refused: boolean): Promise<void> {
-  saving.refused = refused;
+async function heldBack(): Promise<void> {
   state().sendMessage({
     content: sendable(CONTENT),
     sender: { type: "user", userId: ADDRESS.userId },
@@ -148,7 +139,7 @@ async function nowhereElse(): Promise<void> {
 }
 
 it("stays in the chat as not sent, and the desktop lets go of its draft", async () => {
-  await heldBack(false);
+  await heldBack();
   expect(kept()).toMatchObject([
     { content: CONTENT, settings: SETTINGS, reason: LINE },
   ]);
@@ -178,10 +169,12 @@ it("leaves the desktop its copy when the chat can't save one", async () => {
       },
     ],
   });
-  await heldBack(true);
+  fillStorage();
+  await heldBack();
 
   // This window still shows it; only the desktop's copy outlives the window.
   expect(kept()).toMatchObject([{ content: CONTENT, reason: LINE }]);
+  expect(useUnsentMessageStore.getState().unsavedIds.size).toBe(1);
   expect(state().failedSendRestoration).toBeNull();
   expect(readStagedWorktreeIntent(key)).toBeNull();
   expect(main.asked).not.toContain("confirm-chat-draft-sends");

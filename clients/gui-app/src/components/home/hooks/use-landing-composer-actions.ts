@@ -437,6 +437,8 @@ export interface LandingTaskBeginArgs {
   /** The editor's document at the press. */
   readonly content: JsonContent;
   readonly hostId: string;
+  /** The computer Send was pressed for; this call is the press when left out. */
+  readonly pressedHost?: PressedHost | undefined;
   readonly toolbar: LandingComposerSubmitArgs["toolbar"];
   readonly slashCatalog: SlashCommandCatalog | null;
 }
@@ -4249,6 +4251,7 @@ export function useLandingComposerActions(
         hostId,
       );
       const createdAt = Date.now();
+      const hostOwner = pressedHostOwner(input.pressedHost, hostId);
       const begun = runtime.pendingTask.begin({
         stopDeadline: input.stopDeadline ?? null,
         content,
@@ -4261,6 +4264,7 @@ export function useLandingComposerActions(
         saveHandoff: (ids) =>
           saveInitialChatHandoff({
             hostId,
+            hostOwner,
             userId,
             epicId: ids.epicId,
             chatId: ids.chatId,
