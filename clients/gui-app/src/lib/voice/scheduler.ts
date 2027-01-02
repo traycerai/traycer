@@ -610,6 +610,10 @@ export function createSpeechScheduler(
     return null;
   };
 
+  /** By when the voice has said the words of the run, at a usual pace. */
+  const runSaidBy = (): number =>
+    outputRun.began + estimateSpeechMs(outputRun.said);
+
   /**
    * Arms the quiet deadline: the hangover in force, measured from the last
    * transcript delta, and with no detector not before what was transcribed can
@@ -618,12 +622,9 @@ export function createSpeechScheduler(
    */
   function armOutputQuiet(): void {
     if (lastOutputTranscriptAt === null) return;
-    const saidBy = levelDetection
-      ? 0
-      : outputRun.began + estimateSpeechMs(outputRun.said);
     const deadline = Math.max(
       lastOutputTranscriptAt + outputHangoverMs(),
-      saidBy,
+      levelDetection ? 0 : runSaidBy(),
     );
     outputTranscriptUntil = deadline;
     if (outputTimer !== null) deps.clearTimer(outputTimer);
@@ -1194,7 +1195,10 @@ export function createSpeechScheduler(
         unsounded = "";
       }
       if (inFlight !== null) inFlight.soundAt = deps.now();
-      if (!outputPlaying()) outputRun = { began: deps.now(), said: "" };
+      // A pause in the sound is no new run while its words can still be said.
+      if (!outputPlaying() && deps.now() >= runSaidBy()) {
+        outputRun = { began: deps.now(), said: "" };
+      }
       outputLevelPlaying = playing;
       personSound.noteVoice(playing);
       if (inFlight !== null) {
