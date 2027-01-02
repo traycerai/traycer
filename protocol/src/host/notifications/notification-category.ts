@@ -30,4 +30,6 @@ export const NOTIFICATION_CATEGORY_BY_HOST_KIND: Readonly<
   "connector.approved": "collaboration",
   "connector.request.ended": "collaboration",
   "team.computer.claimed": "collaboration",
+  "environment.join.requested": "collaboration",
+  "environment.join.answered": "collaboration",
 };

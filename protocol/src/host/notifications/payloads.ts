@@ -1714,6 +1714,32 @@ export type HostNotificationTeamComputerClaimedPayload = z.infer<
   typeof hostNotificationTeamComputerClaimedPayloadSchema
 >;
 
+// The durable entry is an address. The reader fetches names and pending
+// state under current permissions before offering any action.
+export const hostNotificationEnvironmentJoinRequestedPayloadSchema = lazySchema(
+  () =>
+    z.strictObject({
+      kind: z.literal("environment_join_requested"),
+      teamId: idSchema,
+      environmentId: idSchema,
+      requestId: idSchema,
+    }),
+);
+export type HostNotificationEnvironmentJoinRequestedPayload = z.infer<
+  typeof hostNotificationEnvironmentJoinRequestedPayloadSchema
+>;
+
+export const hostNotificationEnvironmentJoinAnsweredPayloadSchema = lazySchema(
+  () =>
+    hostNotificationEnvironmentJoinRequestedPayloadSchema.extend({
+      kind: z.literal("environment_join_answered"),
+      state: z.enum(["approved", "declined"]),
+    }),
+);
+export type HostNotificationEnvironmentJoinAnsweredPayload = z.infer<
+  typeof hostNotificationEnvironmentJoinAnsweredPayloadSchema
+>;
+
 export const hostNotificationKnownPayloadSchema = lazySchema(() =>
   z.discriminatedUnion("kind", [
     hostNotificationChatStoppedPayloadSchema,
@@ -1767,6 +1793,8 @@ export const hostNotificationKnownPayloadSchema = lazySchema(() =>
     hostNotificationConnectorApprovedPayloadSchema,
     hostNotificationConnectorRequestEndedPayloadSchema,
     hostNotificationTeamComputerClaimedPayloadSchema,
+    hostNotificationEnvironmentJoinRequestedPayloadSchema,
+    hostNotificationEnvironmentJoinAnsweredPayloadSchema,
   ]),
 );
 export type HostNotificationKnownPayload = z.infer<
@@ -1912,6 +1940,10 @@ function payloadKindMatchesNotificationKind(
       return payloadKind === "connector_approved";
     case "connector.request.ended":
       return payloadKind === "connector_request_ended";
+    case "environment.join.requested":
+      return payloadKind === "environment_join_requested";
+    case "environment.join.answered":
+      return payloadKind === "environment_join_answered";
     case "team.computer.claimed":
       return payloadKind === "team_computer_claimed";
   }

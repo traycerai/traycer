@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV217,
+  type HostNotificationCloudEntryV218,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -47,7 +47,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -69,7 +69,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -384,6 +384,18 @@ export function formatKnownHostNotificationPresentation(
       return known?.kind === "connector_request_ended"
         ? connectorRequestEndedPresentation(known)
         : { title: "Connectors", body: "Settings" };
+    case "environment.join.answered":
+      return {
+        title:
+          known?.kind === "environment_join_answered"
+            ? known.state === "approved"
+              ? "Request to join approved"
+              : "Request to join declined"
+            : "Request to join answered",
+        body: "",
+      };
+    case "environment.join.requested":
+      return { title: "Request to join an environment", body: "" };
     case "team.computer.claimed":
       return known?.kind === "team_computer_claimed"
         ? {
@@ -1076,6 +1088,8 @@ export function hostOperationKnownCopy(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return null;
     // The host no longer writes the worktree operations; readers drop them.
@@ -1281,6 +1295,8 @@ function knownTaskTitle(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return null;
   }
@@ -1339,6 +1355,8 @@ function knownAgentName(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return null;
   }
@@ -1397,6 +1415,8 @@ function knownChatTitle(payload: HostNotificationKnownPayload): string | null {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return null;
   }
@@ -1460,6 +1480,8 @@ function knownStoppedReason(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return null;
   }
@@ -1522,6 +1544,8 @@ function knownProviderId(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return null;
   }
@@ -1603,6 +1627,8 @@ function knownUnverified(payload: HostNotificationKnownPayload): boolean {
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return false;
   }
@@ -1667,6 +1693,8 @@ function knownAgentStoppedPending(
     case "bot_told":
     case "connector_approved":
     case "connector_request_ended":
+    case "environment_join_requested":
+    case "environment_join_answered":
     case "team_computer_claimed":
       return "none";
   }
