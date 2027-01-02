@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import * as paths from "../../store/paths";
 import {
+  discoveryActionSchema,
+  requestAnswerSchema,
   environmentCreateDraftSchema,
   environmentCreateSchema,
   statusRequestSchema,
@@ -827,15 +829,17 @@ function answerStatus() {
   });
 }
 
+async function privateHome() {
+  const home = await mkdtemp(join(tmpdir(), "traycer-environment-"));
+  const override = vi.spyOn(paths, "cliHomeDir").mockReturnValue(home);
+  return async () => {
+    override.mockRestore();
+    await rm(home, { recursive: true, force: true });
+  };
+}
+
 describe("traycer environment create", () => {
-  beforeEach(async () => {
-    const home = await mkdtemp(join(tmpdir(), "traycer-environment-create-"));
-    const override = vi.spyOn(paths, "cliHomeDir").mockReturnValue(home);
-    return async () => {
-      override.mockRestore();
-      await rm(home, { recursive: true, force: true });
-    };
-  });
+  beforeEach(privateHome);
 
   it("previews me as the only Editor, submits that preview and prints the refreshed environment", async () => {
     mocks.storedSignInAsAuthnTakesIt.mockResolvedValueOnce(creationIdentity());
@@ -1110,4 +1114,454 @@ describe("traycer environment create", () => {
     ).rejects.toMatchObject({ details: { kind: "stalePreview" } });
     expect(mocks.transport).toHaveBeenCalledTimes(2);
   });
+});
+
+const ASK = { kind: "request", environment: EXTRA_ID } as const;
+const REQUEST_STATUS = { kind: "requestStatus", requestId: "req_15" } as const;
+const APPROVE = {
+  kind: "approve",
+  requestId: "req_16",
+  role: "viewer",
+  revision: "8",
+} as const;
+const pendingRequest = {
+  requestId: "req_16",
+  seatId: "seat-kai",
+  environmentId: PRODUCTION_ID,
+  state: "pending",
+  name: "Kai",
+};
+const waiting = {
+  ...eligible(EXTRA_ID, "Finance"),
+  ownRequest: "pending",
+  ownRequestId: "req_15",
+};
+const peoplePath = AUTHN_BASE_URL + "/api/v3/environments/" + PRODUCTION_ID;
+
+function peopleIdentity() {
+  const user = signedInUser({
+    productionCapabilities: ["read", "readPeople", "answerRequests"],
+  });
+  const directory = user.environments.directory;
+  if (!directory) throw new Error("Missing fixture directory");
+  directory.authorized[1].rosterRevision = "8";
+  const scopedMethods = new Map(METHODS);
+  for (const method of [
+    "scoped.directory.discovery",
+    "scoped.environment.request",
+    "scoped.environment.members",
+    "scoped.operation.status",
+  ])
+    scopedMethods.set(method, { major: 1, minor: 0 });
+  const identity = { user, auth, scopedMethods };
+  mocks.storedSignInAsAuthnTakesIt.mockResolvedValue(identity);
+  return { directory, identity };
+}
+
+describe("traycer environment requests and access", () => {
+  beforeEach(privateHome);
+  it("keeps a declined request distinct from a later approval on the same seat after admission", async () => {
+    const { directory } = peopleIdentity();
+    respondWith([eligible(EXTRA_ID, "Finance")]);
+    mocks.transport.mockImplementationOnce(async ({ body }) => {
+      const { operationId } = discoveryActionSchema.parse(body);
+      return {
+        status: 200,
+        text: JSON.stringify({ operationId, kind: "pending" }),
+      };
+    });
+    respondWith([waiting]);
+    const result = await buildEnvironmentCommand(ASK)(makeCtx());
+    const post = mocks.transport.mock.calls[1][0];
+    expect(post).toMatchObject({
+      method: "POST",
+      url: AUTHN_BASE_URL + "/api/v3/environments/" + EXTRA_ID + "/discovery",
+      body: {
+        kind: "askToJoin",
+        environmentId: EXTRA_ID,
+        actor: { personId: PERSON_ID, seatId: "seat", actingAs: null },
+      },
+    });
+    const { operationId } = discoveryActionSchema.parse(post.body);
+    expect(result).toEqual({
+      exitCode: 0,
+      human: "req_15   Acme / Finance    Waiting for an Editor",
+      data: {
+        environmentId: EXTRA_ID,
+        status: "pending",
+        requestId: "req_15",
+        operationId,
+      },
+    });
+    respondWith([waiting]);
+    expect(
+      (await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx())).data,
+    ).toEqual({
+      requestId: "req_15",
+      environmentId: EXTRA_ID,
+      status: "pending",
+    });
+    respondWith([{ ...waiting, ownRequest: "declined" }]);
+    expect(
+      (await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx())).human,
+    ).toBe("req_15   Acme / Finance    Declined");
+    const second = { ...REQUEST_STATUS, requestId: "req_17" };
+    respondWith([{ ...waiting, ownRequestId: second.requestId }]);
+    expect(
+      (await buildEnvironmentCommand(second)(makeCtx())).data,
+    ).toMatchObject({ status: "pending" });
+    directory.owners[0].total++;
+    directory.authorized.push({
+      ...directory.authorized[1],
+      name: "Finance",
+      environmentId: EXTRA_ID,
+      orderKey: "c",
+    });
+
+    const decision = { seatId: "seat", environmentId: EXTRA_ID };
+    respondWith([]);
+    respondWith({
+      ...decision,
+      requestId: REQUEST_STATUS.requestId,
+      state: "declined",
+    });
+    expect(
+      await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).toMatchObject({
+      data: {
+        requestId: "req_15",
+        environmentId: EXTRA_ID,
+        status: "declined",
+      },
+      human: "req_15   Acme / Finance    Declined",
+    });
+    respondWith([]);
+    respondWith({
+      ...decision,
+      requestId: second.requestId,
+      state: "approved",
+      role: "viewer",
+    });
+    expect(await buildEnvironmentCommand(second)(makeCtx())).toMatchObject({
+      data: {
+        requestId: "req_17",
+        environmentId: EXTRA_ID,
+        status: "approved",
+      },
+      human: "req_17   Acme / Finance    Approved",
+    });
+    expect(
+      mocks.transport.mock.calls
+        .filter(([call]) => call.url.includes("/requests/"))
+        .map(([call]) => [call.method, call.url]),
+    ).toEqual(
+      ["req_15", "req_17"].map((id) => [
+        "GET",
+        AUTHN_BASE_URL + "/api/v3/environments/" + EXTRA_ID + "/requests/" + id,
+      ]),
+    );
+    respondWith([]);
+    await expect(
+      buildEnvironmentCommand({ ...REQUEST_STATUS, requestId: "req_missing" })(
+        makeCtx(),
+      ),
+    ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+    directory.owners[0].seatId = "replacement";
+    respondWith([]);
+    await expect(
+      buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+  });
+
+  it.each([
+    { requestId: "another" },
+    { environmentId: PRODUCTION_ID },
+    { seatId: "replacement" },
+  ])("rejects mismatched requester evidence %o", async (mismatch) => {
+    peopleIdentity();
+    respondWith([waiting]);
+    await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx());
+    respondWith([{ ...waiting, ownRequestId: "later" }]);
+    respondWith({
+      requestId: REQUEST_STATUS.requestId,
+      environmentId: EXTRA_ID,
+      seatId: "seat",
+      state: "approved",
+      role: "viewer",
+      ...mismatch,
+    });
+    await expect(
+      buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).rejects.toMatchObject({ details: { kind: "unavailable" } });
+  });
+  it("does not infer approval when the exact lookup is unavailable or unnegotiated", async () => {
+    const { identity } = peopleIdentity();
+    respondWith([waiting]);
+    await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx());
+    respondWith([eligible(EXTRA_ID, "Finance")]);
+    mocks.transport.mockResolvedValueOnce({ status: 404, text: null });
+    await expect(
+      buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+    identity.scopedMethods.delete("scoped.environment.request");
+    respondWith([eligible(EXTRA_ID, "Finance")]);
+    await expect(
+      buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).rejects.toMatchObject({
+      details: {
+        kind: "upgradeRequired",
+        capability: "scoped.environment.request",
+      },
+    });
+    expect(
+      mocks.transport.mock.calls.filter(([call]) =>
+        call.url.includes("/requests/"),
+      ),
+    ).toHaveLength(1);
+  });
+  it("recovers a dropped request response by operation status without creating another request", async () => {
+    peopleIdentity();
+    respondWith([eligible(EXTRA_ID, "Finance")]);
+    mocks.transport.mockRejectedValueOnce(new Error("reply lost"));
+    mocks.transport.mockImplementationOnce(async ({ body }) => {
+      const { operationId } = statusRequestSchema.parse(body);
+      return {
+        status: 200,
+        text: JSON.stringify({ kind: "pending", operationId }),
+      };
+    });
+    respondWith([waiting]);
+    const result = await buildEnvironmentCommand(ASK)(makeCtx());
+    expect(result.data).toMatchObject({ requestId: "req_15" });
+    const { operationId, actor, fingerprint } = discoveryActionSchema.parse(
+      mocks.transport.mock.calls[1][0].body,
+    );
+    expect(mocks.transport.mock.calls[2][0]).toMatchObject({
+      url: AUTHN_BASE_URL + "/api/v3/environments/operations/status",
+      body: { operationId, actor, fingerprint },
+    });
+    respondWith({ operationId, kind: "pending" });
+    expect(
+      (
+        await buildEnvironmentCommand({ kind: "status", operationId })(
+          makeCtx(),
+        )
+      ).data,
+    ).toEqual({ operationId, kind: "pending" });
+    expect(
+      mocks.transport.mock.calls.filter(
+        ([call]) => call.method === "POST" && call.url.endsWith("/discovery"),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("replays the identical ask only when a fresh status check confirms no receipt", async () => {
+    peopleIdentity();
+    const eligibleRows = [eligible(EXTRA_ID, "Finance")];
+    respondWith(eligibleRows);
+    mocks.transport.mockRejectedValueOnce(new Error("never delivered"));
+    mocks.transport.mockResolvedValueOnce({ status: 404, text: null });
+    await expect(buildEnvironmentCommand(ASK)(makeCtx())).rejects.toMatchObject(
+      { code: "E_HOST_REQUEST_OUTCOME_UNKNOWN" },
+    );
+    const original = mocks.transport.mock.calls[1][0];
+    const { operationId, actor, fingerprint } = discoveryActionSchema.parse(
+      original.body,
+    );
+    respondWith(eligibleRows);
+    mocks.transport.mockResolvedValueOnce({ status: 503, text: null });
+    await expect(buildEnvironmentCommand(ASK)(makeCtx())).rejects.toMatchObject(
+      { details: { kind: "unknown", operationId } },
+    );
+    respondWith(eligibleRows);
+    mocks.transport.mockResolvedValueOnce({ status: 404, text: null });
+    respondWith({ operationId, kind: "pending" });
+    respondWith([waiting]);
+    const result = await buildEnvironmentCommand(ASK)(makeCtx());
+    expect(result.data).toMatchObject({
+      operationId,
+      requestId: waiting.ownRequestId,
+      status: "pending",
+    });
+    const posts = mocks.transport.mock.calls
+      .map(([call]) => call)
+      .filter((call) => call.method === "POST")
+      .map(({ url, body }) => ({ url, body }));
+    const lookup = {
+      url: AUTHN_BASE_URL + "/api/v3/environments/operations/status",
+      body: { operationId, actor, fingerprint },
+    };
+    const ask = { url: original.url, body: original.body };
+    expect(posts).toEqual([ask, lookup, lookup, lookup, ask]);
+  });
+
+  it("reports a lost stale approval as a refusal when recovered by operation status", async () => {
+    peopleIdentity();
+    respondWith([pendingRequest]);
+    mocks.transport.mockRejectedValueOnce(new Error("lost approval reply"));
+    mocks.transport.mockRejectedValueOnce(
+      new Error("lost immediate status reply"),
+    );
+    await expect(
+      buildEnvironmentCommand(APPROVE)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_HOST_REQUEST_OUTCOME_UNKNOWN" });
+    const { operationId } = requestAnswerSchema.parse(
+      mocks.transport.mock.calls[1][0].body,
+    );
+    const receipt = {
+      operationId,
+      kind: "stalePreview",
+      changed: ["rosterRevision"],
+    };
+    respondWith(receipt);
+    await expect(
+      buildEnvironmentCommand({ kind: "status", operationId })(makeCtx()),
+    ).rejects.toMatchObject({
+      code: "E_INVALID_ARGUMENT",
+      message: "Review the changes and try again.",
+      exitCode: 1,
+      details: receipt,
+    });
+    expect(mocks.transport.mock.calls[3][0]).toMatchObject({
+      url: AUTHN_BASE_URL + "/api/v3/environments/operations/status",
+      body: mocks.transport.mock.calls[2][0].body,
+    });
+  });
+  it("lists authorized names and only pending requests for an Editor", async () => {
+    peopleIdentity();
+    respondWith([]);
+    respondWith(
+      ["Ravi", "Meera", "Jon", "Asha", "Lena"].map((name, i) => ({
+        memberId: "user-" + i,
+        seatId: "seat-" + i,
+        teamRole: "member",
+        name,
+        role: i < 3 ? "editor" : "viewer",
+        provenance: "explicit",
+      })),
+    );
+    respondWith([
+      pendingRequest,
+      { ...pendingRequest, requestId: "old", state: "declined" },
+    ]);
+    const result = await buildEnvironmentCommand({
+      kind: "access",
+      environment: "Acme / Production",
+    })(makeCtx());
+    expect(result.human).toBe(
+      "Acme / Production · 5 people · revision 8\nEditors   Ravi, Meera, Jon\nViewers   Asha, Lena\nPending   Kai (req_16)",
+    );
+    expect(result.data).toMatchObject({ pending: [pendingRequest] });
+    expect(
+      mocks.transport.mock.calls.slice(1).map(([call]) => call.url),
+    ).toEqual([peoplePath + "/roster", peoplePath + "/requests"]);
+  });
+
+  it("does not read requests or accept approvals on a Viewer grant", async () => {
+    const { directory } = peopleIdentity();
+    directory.authorized[1].capabilities = ["read", "readPeople"];
+    directory.authorized[1].role = "viewer";
+    respondWith([]);
+    await buildEnvironmentCommand({
+      kind: "access",
+      environment: PRODUCTION_ID,
+    })(makeCtx());
+    await expect(
+      buildEnvironmentCommand(APPROVE)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_FORBIDDEN" });
+    expect(mocks.transport.mock.calls.map(([call]) => call.url)).toEqual([
+      peoplePath + "/roster",
+    ]);
+  });
+
+  it("approves the exact pending request at the roster revision and reports the refreshed revision", async () => {
+    const { directory } = peopleIdentity();
+    respondWith([pendingRequest]);
+    mocks.transport.mockImplementationOnce(async ({ body }) => {
+      const { operationId } = requestAnswerSchema.parse(body);
+      directory.authorized[1].rosterRevision = "9";
+      return {
+        status: 200,
+        text: JSON.stringify({
+          kind: "applied",
+          operationId,
+          receiptId: "event",
+          effectIds: [PRODUCTION_ID],
+        }),
+      };
+    });
+    const result = await buildEnvironmentCommand(APPROVE)(makeCtx());
+    expect(result.human).toBe(
+      "Kai joined Acme / Production as a Viewer. Revision 9.",
+    );
+    expect(mocks.transport.mock.calls[1][0]).toMatchObject({
+      method: "POST",
+      url: peoplePath + "/requests/req_16",
+      body: {
+        requestId: "req_16",
+        role: "viewer",
+        answer: "approve",
+        target: {
+          environmentId: PRODUCTION_ID,
+          rosterRevision: "8",
+          owner: TEAM_OWNER,
+        },
+      },
+    });
+    const { operationId } = requestAnswerSchema.parse(
+      mocks.transport.mock.calls[1][0].body,
+    );
+    const receipt = {
+      kind: "applied",
+      operationId,
+      receiptId: "event",
+      effectIds: [PRODUCTION_ID],
+    };
+    respondWith(receipt);
+    expect(
+      (
+        await buildEnvironmentCommand({ kind: "status", operationId })(
+          makeCtx(),
+        )
+      ).data,
+    ).toEqual(receipt);
+  });
+  it("does not overwrite a stale roster or a competing Editor's answer", async () => {
+    peopleIdentity();
+    respondWith([pendingRequest]);
+    await expect(
+      buildEnvironmentCommand({ ...APPROVE, revision: "7" })(makeCtx()),
+    ).rejects.toMatchObject({ details: { kind: "stalePreview" } });
+    respondWith([pendingRequest]);
+    mocks.transport.mockImplementationOnce(async ({ body }) => {
+      const { operationId } = requestAnswerSchema.parse(body);
+      return {
+        status: 200,
+        text: JSON.stringify({ kind: "alreadyAnswered", operationId }),
+      };
+    });
+    await expect(
+      buildEnvironmentCommand(APPROVE)(makeCtx()),
+    ).rejects.toMatchObject({ details: { kind: "alreadyAnswered" } });
+    expect(mocks.transport.mock.calls.map(([call]) => call.method)).toEqual([
+      "GET",
+      "GET",
+      "POST",
+    ]);
+  });
+  it.each(["scoped.environment.request", "scoped.operation.status"])(
+    "does not post an ask without %s",
+    async (method) => {
+      peopleIdentity().identity.scopedMethods.delete(method);
+      respondWith([eligible(EXTRA_ID, "Finance")]);
+      await expect(
+        buildEnvironmentCommand(ASK)(makeCtx()),
+      ).rejects.toMatchObject({
+        details: { kind: "upgradeRequired", capability: method },
+      });
+      expect(mocks.transport.mock.calls.map(([call]) => call.method)).toEqual([
+        "GET",
+      ]);
+    },
+  );
 });

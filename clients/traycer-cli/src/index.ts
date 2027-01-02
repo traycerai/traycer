@@ -927,6 +927,35 @@ function registerEnvironmentCommands(program: Command): void {
         members: String(opts.members),
       }),
   );
+  for (const kind of ["request", "access"] as const) {
+    withRunner(
+      environment.command(kind).argument("<environment>"),
+      (_, [selector]) =>
+        buildEnvironmentCommand({ kind, environment: selector ?? "" }),
+    );
+  }
+  withRunner(
+    environment.command("request-status").argument("<request-id>"),
+    (_, [requestId]) =>
+      buildEnvironmentCommand({
+        kind: "requestStatus",
+        requestId: requestId ?? "",
+      }),
+  );
+  withRunner(
+    environment
+      .command("approve")
+      .argument("<request-id>")
+      .requiredOption("--role <role>")
+      .requiredOption("--revision <revision>"),
+    (opts, [requestId]) =>
+      buildEnvironmentCommand({
+        kind: "approve",
+        requestId: requestId ?? "",
+        role: String(opts.role),
+        revision: String(opts.revision),
+      }),
+  );
   withRunner(
     environment.command("status").argument("<operation-id>"),
     (_, [operationId]) =>
