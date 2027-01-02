@@ -20,6 +20,7 @@ import {
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV115,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV116,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
+  hostNotificationsCloudFeedSubscribeServerFrameSchemaV118,
   hostNotificationsCloudFeedSubscribeServerFrameSchemaV19,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { hostNotificationEntrySchemaV21 } from "@traycer/protocol/host/notifications/contracts";
@@ -751,6 +752,7 @@ describe("a reply on an artifact of a kind this reader may not know", () => {
     ["1.15", hostNotificationsCloudFeedSubscribeServerFrameSchemaV115],
     ["1.16", hostNotificationsCloudFeedSubscribeServerFrameSchemaV116],
     ["1.17", hostNotificationsCloudFeedSubscribeServerFrameSchemaV117],
+    ["1.18", hostNotificationsCloudFeedSubscribeServerFrameSchemaV118],
   ])("keeps every row of a cloudFeed @%s snapshot", (_line, schema) => {
     const frame = schema.parse({
       kind: "snapshot",

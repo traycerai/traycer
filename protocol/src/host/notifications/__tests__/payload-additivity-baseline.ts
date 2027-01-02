@@ -1653,4 +1653,25 @@ export const PAYLOAD_FINGERPRINT_BASELINE = {
       "computerName",
     ],
   },
+  environment_join_requested: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "environment_join_requested" },
+      teamId: { type: "string", minLength: 1 },
+      environmentId: { type: "string", minLength: 1 },
+      requestId: { type: "string", minLength: 1 },
+    },
+    required: ["kind", "teamId", "environmentId", "requestId"],
+  },
+  environment_join_answered: {
+    type: "object",
+    properties: {
+      kind: { type: "string", const: "environment_join_answered" },
+      teamId: { type: "string", minLength: 1 },
+      environmentId: { type: "string", minLength: 1 },
+      requestId: { type: "string", minLength: 1 },
+      state: { type: "string", enum: ["approved", "declined"] },
+    },
+    required: ["kind", "teamId", "environmentId", "requestId", "state"],
+  },
 } satisfies Record<HostNotificationKnownPayloadKind, JsonSchemaFingerprint>;

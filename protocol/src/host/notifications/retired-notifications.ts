@@ -61,6 +61,8 @@ export const SILENT_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   "a2a.review.decided",
   "a2a.review.pending",
   "team.computer.claimed",
+  "environment.join.requested",
+  "environment.join.answered",
 ];
 
 const SILENT_KINDS: ReadonlySet<string> = new Set(

@@ -3337,6 +3337,8 @@ const ROW_COMPLETE_PAYLOAD_KINDS = [
   "readonly_access_retired",
   "team_host_returned",
   "team_computer_claimed",
+  "environment_join_requested",
+  "environment_join_answered",
   "secret_removed",
   "sandbox_notice",
   "bot_thread_verdict",

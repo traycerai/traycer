@@ -167,7 +167,9 @@ describe("visibility of the five environments-redesign kinds", () => {
             kind !== "bot.told" &&
             kind !== "connector.approved" &&
             kind !== "connector.request.ended" &&
-            kind !== "team.computer.claimed",
+            kind !== "team.computer.claimed" &&
+            kind !== "environment.join.requested" &&
+            kind !== "environment.join.answered",
         ),
       ).toEqual([
         "access.readonly.retired",
