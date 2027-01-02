@@ -26,7 +26,12 @@ export type NotificationLifecycleClassification =
 
 /** What another person asks of the reader, with no agent waiting on it. */
 const INVITATION_KINDS: ReadonlySet<NotificationLifecycleInput["hostKind"]> =
-  new Set(["collab.invited", "task.move.requested", "setup.proposal.sent"]);
+  new Set([
+    "collab.invited",
+    "task.move.requested",
+    "setup.proposal.sent",
+    "setup.macos.proposal.sent",
+  ]);
 
 /**
  * The single lifecycle classifier: every feed row belongs to Attention or

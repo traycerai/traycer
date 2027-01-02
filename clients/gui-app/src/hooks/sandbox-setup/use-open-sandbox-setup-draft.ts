@@ -52,6 +52,7 @@ export function useOpenSandboxSetupDraft(
       ) => void)
     | null => {
     if (
+      os === "macos" ||
       !environments.isSuccess ||
       environment === undefined ||
       catalogue === undefined

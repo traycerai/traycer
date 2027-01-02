@@ -45,6 +45,13 @@ vi.mock("@/hooks/sandbox-setup/use-sandbox-setup-reads", () => ({
   ) => ({ data: versionId === null ? undefined : base.answer }),
 }));
 
+vi.mock("@/hooks/sandboxes/use-sandbox-list-query", () => ({
+  useSandboxRow: (_by: string, id: string | null) =>
+    id === "source-mac"
+      ? { environmentId: "environment-1", os: "macos", displayName: "nightly" }
+      : undefined,
+}));
+
 const api = { owner: "acme", repo: "api" };
 const web = { owner: "acme", repo: "web" };
 
@@ -467,6 +474,33 @@ describe("sandbox setup version card", () => {
     expect(screen.getAllByText("+ new")).toHaveLength(2);
     expect(screen.queryByText(/OS packages/)).toBeNull();
   });
+
+  it.each(["ready", "sent", "approved", "discarded"] as const)(
+    "describes the script's effects for a %s Mac proposal with and without a source name",
+    (state) => {
+      const proposal = {
+        ...version({ installed: [{ tool: "cocoapods", version: "1.16" }] }, []),
+        os: "macos" as const,
+        state,
+      };
+      const view = render(card({ ...proposal, sourceHostId: "source-mac" }));
+      open("Installs");
+      expect(
+        screen.getByText(
+          "Checked on nightly. What the script changed there stays, also after Discard.",
+        ),
+      ).toBeTruthy();
+      view.rerender(card(proposal));
+      expect(
+        screen.getByText(
+          "Checked on the Mac. What the script changed there stays, also after Discard.",
+        ),
+      ).toBeTruthy();
+      expect(view.container.textContent).not.toMatch(
+        /already has them|still has them|were installed/,
+      );
+    },
+  );
 
   it("does not call the sandbox a proposal was sent from this one", () => {
     render(card({ ...version({ systemPackages: ["jq"] }, []), state: "sent" }));

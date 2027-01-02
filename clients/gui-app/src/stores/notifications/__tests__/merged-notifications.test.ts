@@ -3,7 +3,7 @@ import type {
   HostNotificationEntry,
   HostNotificationsCloudFeedRow,
   HostNotificationsCloudFeedRowV111,
-  HostNotificationsCloudFeedRowV117,
+  HostNotificationsCloudFeedRowV118,
 } from "@traycer/protocol/host/notifications/contracts";
 import {
   appLocalFeedId,
@@ -1412,7 +1412,7 @@ describe("merged notifications feed", () => {
   describe("a team's waiting review count cloud rows", () => {
     const pendingRow = (
       payload: Record<string, unknown>,
-    ): HostNotificationsCloudFeedRowV117 => ({
+    ): HostNotificationsCloudFeedRowV118 => ({
       entryId: "review-pending-1",
       originHostId: "00000000-0000-0000-0000-000000000000",
       coalesceKey: "a2a-review-queue:env-1",
@@ -1559,7 +1559,7 @@ describe("merged notifications feed", () => {
     });
 
     it("strips markdown from personReply preview on cloud rows", () => {
-      const feedRow: HostNotificationsCloudFeedRowV117 = {
+      const feedRow: HostNotificationsCloudFeedRowV118 = {
         entryId: "cloud-reply-md-1",
         originHostId: "00000000-0000-0000-0000-000000000000",
         coalesceKey: "agent.stopped:chat-1",
@@ -1576,7 +1576,7 @@ describe("merged notifications feed", () => {
   describe("bot.told and connector.approved rows", () => {
     function botToldEntry(
       blockId: string | undefined,
-    ): HostNotificationsCloudFeedRowV117["entry"] {
+    ): HostNotificationsCloudFeedRowV118["entry"] {
       return {
         id: "told-1",
         updatedAt: 320,

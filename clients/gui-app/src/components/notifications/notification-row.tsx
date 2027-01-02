@@ -914,6 +914,7 @@ const HOST_KIND_GLYPHS: Record<
   "setup.image.failed": FAILED_CHAT,
   // Waits for the reader to save it, as an invitation waits for an answer.
   "setup.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
+  "setup.macos.proposal.sent": { icon: Package, colorClassName: INVITE_COLOR },
   "bot.told": NEUTRAL_BELL,
   "connector.approved": { icon: CheckCircle2, colorClassName: SUCCESS_COLOR },
   // Drawn only for a service this build has no mark for.

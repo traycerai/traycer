@@ -132,6 +132,7 @@ vi.mock("@/hooks/sandbox-setup/use-open-sandbox-setup-draft", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({ auth: state.auth }),
+  useOptionalHostClient: () => null,
 }));
 
 vi.mock("@/stores/auth/auth-store", async (importOriginal) => ({
@@ -246,6 +247,14 @@ function responseFor(
   operation: string,
   request: Parameters<EnvironmentCloud["transport"]>[0],
 ): { readonly status: number; readonly body: unknown } {
+  if (operation === "macos-settings") {
+    return (
+      state.accountResponses.get("macos-settings") ?? {
+        status: 404,
+        body: { error: "Not Found" },
+      }
+    );
+  }
   const windowsSettings = operation === "settings" && isWindowsRequest(request);
   const configured =
     (windowsSettings
@@ -293,7 +302,16 @@ export function makeCloud(): EnvironmentCloud {
     bearer: { kind: "cloud", getBearerToken: () => "sandbox-setup-test-token" },
     onOriginSignIn: () => true,
     transport: (request) => {
-      const operation = operationOf(new URL(request.url));
+      const route = operationOf(new URL(request.url));
+      // Hold and count the two image reads separately from the Mac read.
+      const operation =
+        route === "settings" &&
+        typeof request.body === "object" &&
+        request.body !== null &&
+        "os" in request.body &&
+        request.body.os === "macos"
+          ? "macos-settings"
+          : route;
       state.accountCalls.push({
         operation,
         method: request.method,
@@ -570,10 +588,17 @@ export function cacheReaches(
 }
 
 export function renderStampedProposal(client: QueryClient) {
+  return renderStampedProposalFor(client, sandboxSetupProposalStamp);
+}
+
+export function renderStampedProposalFor(
+  client: QueryClient,
+  stamp: typeof sandboxSetupProposalStamp,
+) {
   return render(
     <QueryClientProvider client={client}>
       <StampedSandboxSetupProposal
-        stamp={sandboxSetupProposalStamp}
+        stamp={stamp}
         nextStepActions={null}
         findUnitId="proposal-unit"
       />

@@ -2333,7 +2333,7 @@ describe("chat.subscribe registry membership", () => {
     // full snapshots. Check both the registry ceiling and the frame shape.
     // Older decoders can ignore optional fields such as 1.16's approval
     // tier. Project Slack messages to plain user rows below 1.43.
-    expect(entry[1].latestMinor).toBe(84);
+    expect(entry[1].latestMinor).toBe(85);
     expect(entry[1].versions[6].contract).toBe(chatSubscribeV16);
     expect(entry[1].versions[7].contract).toBe(chatSubscribeV17);
     expect(entry[1].versions[8].contract).toBe(chatSubscribeV18);

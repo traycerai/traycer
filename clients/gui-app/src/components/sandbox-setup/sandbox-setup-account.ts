@@ -5,7 +5,7 @@ import {
   type EnvironmentCloud,
 } from "@traycer-clients/shared/environment/environment-cloud";
 
-const osSchema = z.enum(["linux", "windows"]);
+const osSchema = z.enum(["linux", "windows", "macos"]);
 export type SandboxSetupOs = z.infer<typeof osSchema>;
 
 export function sandboxSetupRepositoryKey(
@@ -327,12 +327,27 @@ async function accountSetup<T>(
   return schema.parse(body);
 }
 
+// A previous account service accepted just the two image systems in
+// Settings and a strict two-field version request. A coded refusal always
+// belongs to the requested setup and must survive negotiation.
+function olderSetupRequest(status: number, body: unknown): boolean {
+  return (
+    status === 400 &&
+    !hasStringCode(body) &&
+    typeof body === "object" &&
+    body !== null &&
+    "error" in body &&
+    body.error === "Sandbox setup request is invalid"
+  );
+}
+
 export async function readSandboxSetupSettings(
   cloud: EnvironmentCloud,
   target: SandboxSetupTarget,
 ): Promise<SandboxSetupSettings | null> {
   const { status, body } = await requestAccountSetup(cloud, "settings", target);
   if (status === 404 && !hasStringCode(body)) return null;
+  if (target.os === "macos" && olderSetupRequest(status, body)) return null;
   if (status !== 200)
     throw new SandboxSetupAccountError(status, errorBodyCode(body));
   return settingsSchema.parse(body);
@@ -343,10 +358,14 @@ export async function readSandboxSetupVersion(
   environmentId: string,
   versionId: string,
 ): Promise<SandboxSetupProposalRead | null> {
-  const { status, body } = await requestAccountSetup(cloud, "version", {
-    environmentId,
-    versionId,
+  const request = { environmentId, versionId };
+  const negotiated = await requestAccountSetup(cloud, "version", {
+    ...request,
+    supportsMacOS: true,
   });
+  const { status, body } = olderSetupRequest(negotiated.status, negotiated.body)
+    ? await requestAccountSetup(cloud, "version", request)
+    : negotiated;
   const code = errorBodyCode(body);
   if (
     status === 404 &&

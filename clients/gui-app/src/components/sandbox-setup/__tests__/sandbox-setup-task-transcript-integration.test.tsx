@@ -582,6 +582,16 @@ function makeSetupAuth() {
       );
       if (operation === "settings") {
         const body = request.body;
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          "os" in body &&
+          body.os === "macos"
+        )
+          return Promise.resolve({
+            status: 404,
+            text: JSON.stringify({ error: "Not Found" }),
+          });
         const windows =
           typeof body === "object" &&
           body !== null &&

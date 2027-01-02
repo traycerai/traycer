@@ -140,7 +140,7 @@ const SCHEMAS = [
 describe("chat.subscribe@1.75", () => {
   it("keeps the 1.76 wire contract for the owner's other computers at 1.77", () => {
     expect(CHAT_SUBSCRIBE_OPENING_TRANSCRIPT_MINOR).toBe(75);
-    expect(line.latestMinor).toBe(84);
+    expect(line.latestMinor).toBe(85);
     const elsewhere = line.versions[77].contract;
     expect(elsewhere.openRequestSchema).toBe(
       chatSubscribeV176.openRequestSchema,

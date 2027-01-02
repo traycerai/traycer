@@ -200,6 +200,18 @@ const cloud: EnvironmentCloud = {
     const body: unknown = JSON.parse(JSON.stringify(request.body));
     state.calls.push({ operation, body });
     if (state.held.has(operation)) return new Promise(() => undefined);
+    if (operation === "settings") {
+      if (
+        typeof body === "object" &&
+        body !== null &&
+        "os" in body &&
+        body.os === "macos"
+      )
+        return Promise.resolve({
+          status: 404,
+          text: JSON.stringify({ error: "Not Found" }),
+        });
+    }
     // Windows can be answered apart, under "windows-settings".
     const windows =
       typeof body === "object" &&

@@ -13,21 +13,34 @@ export function SandboxSetupOnSave(props: {
     <div className="flex min-w-0 gap-x-2 gap-y-0.5 border-t border-border/40 pt-2 @max-md:flex-col">
       <span className="w-16 shrink-0 text-muted-foreground">On save</span>
       <div className="flex min-w-0 flex-1 flex-col gap-1 text-ui-xs text-muted-foreground wrap-anywhere">
-        <p>
-          <Lead>New sandboxes</Lead> start with this setup once its image is
-          built
-          {facts.usual === null
-            ? "."
-            : `: ${sandboxSetupUsualWords(facts.usual)}.`}
-        </p>
+        {facts.os === "macos" ? (
+          <p>
+            <Lead>New macOS sandboxes</Lead> run this script when they are
+            created. Saving is free.
+          </p>
+        ) : (
+          <p>
+            <Lead>New sandboxes</Lead> start with this setup once its image is
+            built
+            {facts.usual === null
+              ? "."
+              : `: ${sandboxSetupUsualWords(facts.usual)}.`}
+          </p>
+        )}
         {facts.running === 0 ? null : (
           <p>
             <Lead>
               Running sandboxes
               {facts.running === null ? null : ` (${facts.running})`}
             </Lead>{" "}
-            {runningEffect(facts)}
-            {facts.packages ? packagesEffect(facts) : null}
+            {facts.os === "macos" ? (
+              "run the script now if it changed. New terminals get the new tools; open ones keep theirs."
+            ) : (
+              <>
+                {runningEffect(facts)}
+                {facts.packages ? packagesEffect(facts) : null}
+              </>
+            )}
           </p>
         )}
       </div>

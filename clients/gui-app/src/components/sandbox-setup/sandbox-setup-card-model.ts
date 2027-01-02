@@ -458,6 +458,7 @@ export function setupFixPrompt(failing: readonly SandboxSetupCheck[]): string {
 export const sandboxSetupScriptLanguages = {
   linux: "shell",
   windows: "powershell",
+  macos: "shell",
 } as const;
 
 /** Names the script's language to the diff; no such file is read. */

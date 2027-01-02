@@ -67,7 +67,7 @@ import type {
   HostNotificationEntry,
   HostNotificationEntryV23,
   HostNotificationsCloudFeedRow,
-  HostNotificationsCloudFeedRowV117,
+  HostNotificationsCloudFeedRowV118,
 } from "@traycer/protocol/host/notifications/contracts";
 import { ALL_NOTIFICATION_CATEGORIES } from "@/lib/notifications/notification-category";
 import { ALL_NOTIFICATION_SEVERITIES } from "@/lib/notifications/notification-severity";
@@ -655,7 +655,7 @@ const STALE_ORIGIN_LAST_SEEN = "2026-07-03T11:59:50.000Z";
 /** A team's waiting review count: ended only by the cloud, never by a client. */
 function cloudReviewPending(
   entryId: string,
-): HostNotificationsCloudFeedRowV117 {
+): HostNotificationsCloudFeedRowV118 {
   return {
     entryId,
     originHostId: "00000000-0000-0000-0000-000000000000",
@@ -1194,7 +1194,7 @@ describe("NotificationsPopover", () => {
       threadId: "thread",
       updatedAt: 40,
     });
-    const mention: HostNotificationsCloudFeedRowV117 = {
+    const mention: HostNotificationsCloudFeedRowV118 = {
       ...reply,
       entryId: "mention",
       coalesceKey: "collab:comment:threadCreated:thread",
@@ -1219,7 +1219,7 @@ describe("NotificationsPopover", () => {
       },
     };
     let local = [hostDone("local", 10, null)];
-    let cloudRows: HostNotificationsCloudFeedRowV117[] = [invite];
+    let cloudRows: HostNotificationsCloudFeedRowV118[] = [invite];
     let version = 1;
     const receiveCloud = (): void => {
       const unread = cloudRows.filter((row) => row.entry.readAt === null);

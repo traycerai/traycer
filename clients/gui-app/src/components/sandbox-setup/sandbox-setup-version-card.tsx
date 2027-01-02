@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useSandboxRow } from "@/hooks/sandboxes/use-sandbox-list-query";
 import { COURIER_BOT_BUBBLE } from "@/components/courier/courier-cards";
 import { Badge } from "@/components/ui/badge";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
@@ -84,12 +85,14 @@ export function SandboxSetupVersionCard(props: {
   readonly footer: ReactNode;
 }) {
   const { version, message, lastRow } = props;
-  const name = sandboxSetupVersionName(props.versionNumber);
+  const mac = version?.os === "macos";
+  const Rows = mac ? MacRows : VersionRows;
+  const name = mac ? null : sandboxSetupVersionName(props.versionNumber);
   const environment = useSandboxSetupEnvironment(props.environmentId, false);
   const title = `Setup for ${sandboxSetupRepositoryWords(props.repositories, version)}`;
   const about = [
-    environment.name,
-    props.note ?? (version === null ? null : sandboxSetupAbout(version)),
+    mac ? null : environment.name,
+    props.note ?? (version === null || mac ? null : sandboxSetupAbout(version)),
   ].filter((part) => part !== null && part !== "");
   return (
     <section
@@ -103,6 +106,7 @@ export function SandboxSetupVersionCard(props: {
     >
       <div className="flex min-w-0 flex-wrap items-center gap-2">
         <div className="me-auto min-w-0 font-medium wrap-anywhere">{title}</div>
+        {mac ? <Badge variant="outline">macOS</Badge> : null}
         {name === null ? null : <Badge variant="outline">{name}</Badge>}
         {props.badge}
       </div>
@@ -123,22 +127,52 @@ export function SandboxSetupVersionCard(props: {
         // hover to bring it up.
         <div className="-mx-1 flex min-w-0 flex-col [&_[data-row-caret]]:translate-x-0 [&_[data-row-caret]]:opacity-100">
           {version === null ? null : (
-            <>
-              <SandboxSetupInstallsRow
-                environmentId={props.environmentId}
-                version={version}
-              />
-              <SandboxSetupChecksRow
-                content={version.content}
-                past={props.past}
-              />
-              <SandboxSetupScriptRow version={version} />
-            </>
+            <Rows
+              environmentId={props.environmentId}
+              version={version}
+              past={props.past}
+            />
           )}
           {lastRow}
         </div>
       )}
       {props.footer}
     </section>
+  );
+}
+
+interface RowProps {
+  readonly environmentId: string;
+  readonly version: SandboxSetupVersion;
+  readonly past: boolean;
+}
+
+function MacRows(props: RowProps) {
+  const sourceId = props.version.sourceHostId;
+  const row = useSandboxRow("hostId", sourceId, sourceId !== null);
+  const source =
+    row?.environmentId === props.environmentId && row.os === "macos"
+      ? row.displayName
+      : null;
+  return <VersionRows {...props} source={source} />;
+}
+function VersionRows(props: RowProps & { readonly source?: string | null }) {
+  const { version } = props;
+  const source = props.source ?? null;
+  return (
+    <>
+      <SandboxSetupInstallsRow
+        environmentId={props.environmentId}
+        version={version}
+        source={source}
+      />
+      <SandboxSetupChecksRow
+        mac={version.os === "macos"}
+        source={source}
+        content={version.content}
+        past={props.past}
+      />
+      <SandboxSetupScriptRow version={version} />
+    </>
   );
 }

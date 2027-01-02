@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
-import type { HostNotificationsCloudFeedRowV117 } from "@traycer/protocol/host/notifications/contracts";
+import type { HostNotificationsCloudFeedRowV118 } from "@traycer/protocol/host/notifications/contracts";
 import {
   answerTitles,
   requestTitles,
@@ -68,7 +68,7 @@ const INPUT = {
   threadId: "thread-1",
 };
 
-function renderRow(feedRow: HostNotificationsCloudFeedRowV117): void {
+function renderRow(feedRow: HostNotificationsCloudFeedRowV118): void {
   const row = rowFromCloudFeedRow(feedRow);
   mocks.state.row = row;
   render(

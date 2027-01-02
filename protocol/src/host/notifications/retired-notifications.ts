@@ -44,7 +44,7 @@ const RETIRED_OPERATIONS: ReadonlySet<string> = new Set(
 /**
  * Kinds every surface holds and shows without announcing: no toast, no chime,
  * no phone alert. Role and access changes, a computer claimed from a team,
- * resolved and deleted comment threads, a team's review decisions on a
+ * macOS setup proposals, resolved and deleted comment threads, a team's review decisions on a
  * person's agent messages and the count of messages waiting for a team's
  * review are records for the center:
  * that count is a new entry on every change, down as well as up. An
@@ -61,6 +61,7 @@ export const SILENT_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   "a2a.review.decided",
   "a2a.review.pending",
   "team.computer.claimed",
+  "setup.macos.proposal.sent",
 ];
 
 const SILENT_KINDS: ReadonlySet<string> = new Set(

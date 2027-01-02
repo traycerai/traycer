@@ -1,5 +1,5 @@
 import {
-  type HostNotificationCloudEntryV217,
+  type HostNotificationCloudEntryV218,
   type HostNotificationOutcome,
 } from "@traycer/protocol/host/notifications/host-notifications";
 import { NOTIFICATION_EVENT_TYPES } from "@traycer/protocol/notifications/notification-entry";
@@ -47,7 +47,7 @@ export interface HostNotificationPresentation {
  * generic copy instead of throwing or exposing untrusted raw error text.
  */
 export function formatHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
 ): HostNotificationPresentation {
   const known = parseKnownHostNotificationPayloadForKind(
     entry.kind,
@@ -69,7 +69,7 @@ export function formatHostNotificationPresentation(
  * kind. Use the same result for display and navigation, including null for
  * unknown or malformed payloads. */
 export function formatKnownHostNotificationPresentation(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
   known: HostNotificationKnownPayload | null,
   sender: HostNotificationChatSender | null,
   common: HostOperationCommonPayload | null,
@@ -368,6 +368,7 @@ export function formatKnownHostNotificationPresentation(
       };
     }
     case "setup.proposal.sent":
+    case "setup.macos.proposal.sent":
       return setupProposalSentPresentation(known);
     case "bot.told":
       return known?.kind === "bot_told"

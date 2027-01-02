@@ -71,11 +71,14 @@ interface SavedSandboxSetupProps {
 export function SavedSandboxSetup(
   props: SavedSandboxSetupProps & { readonly readFailed: boolean },
 ) {
-  const builds = useSandboxSetupBuilds(props.environmentId, true);
+  const builds = useSandboxSetupBuilds(
+    props.environmentId,
+    props.version.os !== "macos",
+  );
   return (
     <>
       <SavedSetup {...props} builds={builds.data ?? null} />
-      {props.readFailed || builds.isError ? (
+      {props.readFailed || (props.version.os !== "macos" && builds.isError) ? (
         <SandboxSetupError operation="load" />
       ) : null}
     </>
@@ -111,7 +114,7 @@ function useSavedStanding(
     mine: userId !== null && approver?.userId === userId,
     toolsHere: useSandboxSetupToolsHere(versionId),
     build,
-    image: imageOf(build, known !== null && current),
+    image: os === "macos" ? null : imageOf(build, known !== null && current),
     usual: sandboxSetupUsualBuild(builds, os),
   };
 }
@@ -133,7 +136,8 @@ function SavedSetup(
     builds: props.builds ?? [],
     build: standing.build,
   });
-  const waiting = onSandbox && !standing.inUse ? "waiting" : null;
+  const waiting =
+    version.os !== "macos" && onSandbox && !standing.inUse ? "waiting" : null;
   // Its sender waited for this, so the line says when it came.
   const when = useSetupTime(
     version.sentAt === undefined ? undefined : version.approvedAt,

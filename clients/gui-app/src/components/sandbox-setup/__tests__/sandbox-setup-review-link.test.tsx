@@ -32,6 +32,7 @@ vi.mock("@/hooks/sandbox-setup/use-open-sandbox-setup-draft", () => ({
 
 vi.mock("@/lib/host", () => ({
   useHostBinding: () => ({ auth: state.auth }),
+  useOptionalHostClient: () => null,
 }));
 
 vi.mock("@/stores/auth/auth-store", () => {
@@ -130,14 +131,23 @@ function makeCloud(): EnvironmentCloud {
       state.accountReads += 1;
       const operation = new URL(request.url).pathname.split("/").at(-1) ?? "";
       const body = request.body;
-      const windows =
-        typeof body === "object" &&
-        body !== null &&
-        "os" in body &&
-        body.os === "windows";
+      const os =
+        typeof body === "object" && body !== null && "os" in body
+          ? body.os
+          : null;
       const answer = state.accountResponses.get(
-        windows && operation === "settings" ? "windows-settings" : operation,
+        operation === "settings" && (os === "windows" || os === "macos")
+          ? `${os}-settings`
+          : operation,
       );
+      if (operation === "settings" && os === "macos" && answer === undefined)
+        return Promise.resolve({
+          status: 400,
+          text: JSON.stringify({
+            error: "Sandbox setup request is invalid",
+            statusCode: 400,
+          }),
+        });
       return Promise.resolve({
         status: answer === undefined ? 404 : 200,
         text: JSON.stringify(answer ?? { code: "setup_request_unavailable" }),
@@ -187,6 +197,7 @@ async function renderHolding(held: object): Promise<QueryClient> {
   vi.useFakeTimers({ toFake: ["Date"] });
   state.accountResponses.set("settings", held);
   state.accountResponses.set("windows-settings", unlisted);
+  state.accountResponses.set("macos-settings", unlisted);
   state.accountResponses.set("version", proposal);
   const client = new QueryClient({
     defaultOptions: {
@@ -225,6 +236,18 @@ afterEach(() => {
 });
 
 describe("a review Settings is asked to open", () => {
+  it("opens a Mac proposal even when neither image platform lists it", async () => {
+    await renderHolding(unlisted);
+    state.accountResponses.set("macos-settings", listed);
+    state.accountResponses.set("version", {
+      ...proposal,
+      version: { ...proposal.version, os: "macos" },
+    });
+    askForReview();
+    const dialog = await screen.findByRole("dialog");
+    expect(await within(dialog).findByText("macOS")).toBeTruthy();
+  });
+
   it("reads the setup again and opens Review on the version that answer has, staying closed once closed", async () => {
     const client = await renderHolding(unlisted);
     expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
@@ -269,6 +292,7 @@ describe("a review Settings is asked to open", () => {
     const client = await renderHolding(unlisted);
     state.accountResponses.set("settings", off);
     state.accountResponses.set("windows-settings", off);
+    state.accountResponses.delete("macos-settings");
     notifyManager.setScheduler((callback) => callback());
     await act(() => client.refetchQueries({ queryKey: ["sandbox-setup"] }));
     expect(screen.queryByRole("region", { name: "Setup" })).toBeNull();

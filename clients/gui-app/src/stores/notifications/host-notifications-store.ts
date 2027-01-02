@@ -15,7 +15,7 @@ import {
   hostNotificationsSubscribeClientFrameSchemaV15,
   hostNotificationsSubscribeClientFrameSchemaV19,
   hostNotificationsSubscribeServerFrameSchemaV112,
-  type HostNotificationCloudEntryV217,
+  type HostNotificationCloudEntryV218,
   type HostNotificationsCloudLanePresenceV19,
   type HostNotificationsAttentionCursor,
   type HostNotificationsChronologicalCursor,
@@ -63,7 +63,7 @@ export const HOST_NOTIFICATIONS_PRESENCE_HEARTBEAT_MS = 5_000;
  * Rejecting a new row kind can trigger repeated reconnects to the
  * same snapshot.
  */
-export type HostNotificationFeedEntry = HostNotificationCloudEntryV217;
+export type HostNotificationFeedEntry = HostNotificationCloudEntryV218;
 
 export type HostNotificationsFeedFrame = Extract<
   HostNotificationsSubscribeServerFrameV112,

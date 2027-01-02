@@ -64,7 +64,7 @@ import {
   type HostNotificationEntryV29,
   type HostNotificationsCloudFeedRow,
   type HostNotificationsCloudFeedRowV112,
-  type HostNotificationsCloudFeedRowV117,
+  type HostNotificationsCloudFeedRowV118,
   type HostNotificationsCloudFeedRowV17,
   type HostNotificationsIndicatorStateResponse,
   type HostNotificationsMarkReadRequest,
@@ -2642,7 +2642,7 @@ describe("<NotificationsSessionProvider />", () => {
     );
     const snapshot = (
       version: number,
-      rows: ReadonlyArray<HostNotificationsCloudFeedRowV117>,
+      rows: ReadonlyArray<HostNotificationsCloudFeedRowV118>,
     ): void => {
       act(() => {
         session.emitServerFrame({

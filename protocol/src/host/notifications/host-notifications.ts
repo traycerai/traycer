@@ -84,6 +84,7 @@ export const hostNotificationKindSchema = lazySchema(() =>
     "connector.approved",
     "connector.request.ended",
     "team.computer.claimed",
+    "setup.macos.proposal.sent",
   ]),
 );
 export type HostNotificationKind = z.infer<typeof hostNotificationKindSchema>;
@@ -1020,8 +1021,7 @@ const teamComputerClaimedEntryArm = lazySchema(() =>
   }),
 );
 
-/** Latest cloud entry union: cloudFeed `@1.16`'s arms plus
- * `team.computer.claimed`; cloudFeed `@1.17`. */
+/** Frozen cloudFeed @1.17 adds team computer claims. */
 export const hostNotificationCloudEntrySchemaV217 = lazySchema(() =>
   z.discriminatedUnion("kind", [
     ...hostNotificationCloudEntrySchemaV216.options,
@@ -1032,6 +1032,19 @@ export type HostNotificationCloudEntryV217 = z.infer<
   typeof hostNotificationCloudEntrySchemaV217
 >;
 
+/** CloudFeed @1.18 adds setup notices for readers that can open a Mac proposal. */
+export const hostNotificationCloudEntrySchemaV218 = lazySchema(() =>
+  z.discriminatedUnion("kind", [
+    ...hostNotificationCloudEntrySchemaV217.options,
+    setupProposalSentEntryArm.extend({
+      kind: z.literal("setup.macos.proposal.sent"),
+    }),
+  ]),
+);
+export type HostNotificationCloudEntryV218 = z.infer<
+  typeof hostNotificationCloudEntrySchemaV218
+>;
+
 /**
  * Narrows a widest-union entry to the released union. Derived from
  * {@link RELEASED_HOST_NOTIFICATION_KINDS} rather than listing the exclusions:
@@ -1040,7 +1053,7 @@ export type HostNotificationCloudEntryV217 = z.infer<
  * excluded by DEFAULT, not by remembering to name it here.
  */
 export function isReleasedHostNotificationEntry(
-  entry: HostNotificationCloudEntryV217,
+  entry: HostNotificationCloudEntryV218,
 ): entry is HostNotificationEntry {
   return RELEASED_HOST_NOTIFICATION_KINDS.includes(entry.kind);
 }
@@ -1233,10 +1246,15 @@ export const V216_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V215_CLOUD_NOTIFICATION_KINDS,
   "connector.request.ended",
 ];
-/** Every kind this build can carry, on the newest version of each surface. */
-export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+/** Frozen cloudFeed @1.17 vocabulary. */
+export const V217_CLOUD_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
   ...V216_CLOUD_NOTIFICATION_KINDS,
   "team.computer.claimed",
+];
+/** Every kind this build can carry, on the newest version of each surface. */
+export const ALL_HOST_NOTIFICATION_KINDS: readonly HostNotificationKind[] = [
+  ...V217_CLOUD_NOTIFICATION_KINDS,
+  "setup.macos.proposal.sent",
 ];
 
 /**
@@ -1313,7 +1331,8 @@ export function visibleHostNotificationKinds(
     // compatibility buckets from here rather than re-deciding `minor >= 1`.
     case "host.notifications.cloudFeed.subscribe":
       if (schemaVersion.major === 1) {
-        if (schemaVersion.minor >= 17) return ALL_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor >= 18) return ALL_HOST_NOTIFICATION_KINDS;
+        if (schemaVersion.minor === 17) return V217_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 16) return V216_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 15) return V215_CLOUD_NOTIFICATION_KINDS;
         if (schemaVersion.minor === 14) return V214_CLOUD_NOTIFICATION_KINDS;
@@ -4564,6 +4583,55 @@ export const hostNotificationsCloudFeedSubscribeV117 = defineStreamRpcContract({
   schemaVersion: { major: 1, minor: 17 } as const,
   openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
   serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV117,
+  clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
+});
+
+export const hostNotificationsCloudFeedRowSchemaV118 = lazySchema(() =>
+  z.object({
+    ...hostNotificationsCloudFeedRowSchema.shape,
+    entry: hostNotificationCloudEntrySchemaV218,
+  }),
+);
+export type HostNotificationsCloudFeedRowV118 = z.infer<
+  typeof hostNotificationsCloudFeedRowSchemaV118
+>;
+
+const hostNotificationsCloudFeedSnapshotSchemaV118 = lazySchema(() =>
+  z.object({
+    kind: z.literal("snapshot"),
+    ...textFrameFields,
+    connectionState: z.literal("connected"),
+    version: z.number().int().nonnegative(),
+    rows: z.array(hostNotificationsCloudFeedRowSchemaV118),
+    summary: hostNotificationsCloudFeedSummarySchema,
+  }),
+);
+const hostNotificationsCloudFeedPartitionSnapshotSchemaV118 = lazySchema(() =>
+  hostNotificationsCloudFeedSnapshotSchemaV118.extend({
+    kind: z.literal("partitionSnapshot"),
+    partition: hostNotificationsCloudPartitionSchema,
+  }),
+);
+export const hostNotificationsCloudFeedSubscribeServerFrameSchemaV118 =
+  lazySchema(() =>
+    z.discriminatedUnion("kind", [
+      hostNotificationsCloudFeedPartitionSnapshotSchemaV118,
+      hostNotificationsCloudFeedSnapshotSchemaV118,
+      hostNotificationsCloudFeedConnectionStateSchemaV10,
+      hostNotificationsCloudFeedPongSchemaV10,
+    ]),
+  );
+export type HostNotificationsCloudFeedSubscribeServerFrameV118 = z.infer<
+  typeof hostNotificationsCloudFeedSubscribeServerFrameSchemaV118
+>;
+
+/** Additive minor: `@1.17`'s open request and client frames; the entry union
+ * widens by `setup.macos.proposal.sent`. */
+export const hostNotificationsCloudFeedSubscribeV118 = defineStreamRpcContract({
+  method: "host.notifications.cloudFeed.subscribe",
+  schemaVersion: { major: 1, minor: 18 } as const,
+  openRequestSchema: hostNotificationsCloudFeedSubscribeOpenRequestSchemaV10,
+  serverFrameSchema: hostNotificationsCloudFeedSubscribeServerFrameSchemaV118,
   clientFrameSchema: hostNotificationsCloudFeedSubscribeClientFrameSchemaV10,
 });
 

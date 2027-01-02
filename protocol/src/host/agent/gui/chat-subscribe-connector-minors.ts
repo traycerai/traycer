@@ -142,3 +142,6 @@ export const CHAT_SUBSCRIBE_RECORDS_MINOR = 83;
  * (`keptAnnotationIds`). The host holds their records, so only ids travel.
  */
 export const CHAT_SUBSCRIBE_EDIT_COMMENTS_MINOR = 84;
+
+/** The reader understands setup proposals from a Mac. */
+export const CHAT_SUBSCRIBE_MACOS_SETUP_PROPOSAL_MINOR = 85;

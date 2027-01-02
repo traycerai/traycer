@@ -54,6 +54,7 @@ export interface SandboxSetupRepositoriesEdit {
 export function useSandboxSetupRepositoriesEdit(input: {
   readonly environmentId: string | null;
   readonly platforms: readonly PlatformSetupSettings[];
+  readonly bases: SandboxSetupRepositoriesChange["bases"];
   /** The systems missing from `platforms` until a read answers for them. */
   readonly unanswered: Readonly<Record<SandboxSetupOs, boolean>>;
   readonly blocked: SandboxSetupRepositoriesBlock | null;
@@ -135,11 +136,7 @@ export function useSandboxSetupRepositoriesEdit(input: {
         .mutateAsync({
           environmentId: first.target.environmentId,
           turnOnCount: first.settings.setup.turnOnCount,
-          bases: platforms.flatMap(({ target, settings }) =>
-            settings.approved === null
-              ? []
-              : [{ os: target.os, baseVersionId: settings.approved.versionId }],
-          ),
+          bases: input.bases,
           add: kind === "add" ? [repository] : [],
           remove: kind === "remove" ? [repository] : [],
         })
