@@ -154,8 +154,7 @@ export function createStreamFlushCoordinator(
    * Rests after a flush for as long as its drawing took. A rest already longer
    * stands: stores with text have their timers set to it.
    */
-  function restAfterDrawing(startedAt: number): void {
-    const current = rest;
+  function restAfterDrawing(current: typeof rest, startedAt: number): void {
     timers.afterDrawing(() => {
       const now = timers.now();
       current.until = Math.max(
@@ -268,6 +267,7 @@ export function createStreamFlushCoordinator(
     disarm();
     fallbackDueAt = preservedFallbackDueAt;
     const now = timers.now();
+    const current = rest; // a flush can close the last store
     let drew = false;
     for (const entry of entries) {
       if (!isEntryDue(entry, now)) continue;
@@ -278,7 +278,7 @@ export function createStreamFlushCoordinator(
       entry.lastFlushAt = now;
       entry.flush();
     }
-    if (drew && source === "frame") restAfterDrawing(now);
+    if (drew && source === "frame") restAfterDrawing(current, now);
     rearm();
   }
 

@@ -808,17 +808,23 @@ describe("stream flush coordinator", () => {
     expect(store.flushCount()).toBe(3);
   });
 
-  it.each(["before", "after"])(
-    "keeps no rest for a chat that opens when the last one closed %s its slow piece was drawn",
+  it.each(["on its last flush", "while that is drawn", "once that is drawn"])(
+    "keeps no rest for a chat that opens after the last one closed %s",
     (closes) => {
       const fake = createFakeTimers();
       const coordinator = createStreamFlushCoordinator(fake.timers);
-      const closed = registerFakeStore(coordinator);
-      closed.bufferDelta();
+      const closed = coordinator.register({
+        flush: () => {
+          if (closes === "on its last flush") closed.unregister();
+        },
+        hasPending: () => true,
+        pendingIsDrawn: () => true,
+      });
+      closed.requestFlush();
       fake.fireFrame();
-      if (closes === "before") closed.unregister();
+      if (closes === "while that is drawn") closed.unregister();
       fake.drawFor(900);
-      if (closes === "after") closed.unregister();
+      if (closes === "once that is drawn") closed.unregister();
 
       const opened = registerFakeStore(coordinator);
       opened.bufferDelta();
