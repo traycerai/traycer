@@ -844,6 +844,7 @@ export const HOST_UNARY_RPC_ROUTES = {
   "epic.hydrateChat": "target-host",
   "epic.listChatPublicationTargets": "target-host",
   "epic.listArchivedChatRecords": "addressed-peer",
+  "epic.searchChatTitles": "addressed-peer",
   "epic.listChatRecords": "addressed-peer",
   "epic.listChatsDuringMigration": "target-host",
   "epic.listCloudChatPayloads": "target-host",
