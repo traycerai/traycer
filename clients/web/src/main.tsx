@@ -1,4 +1,5 @@
 import { BrowserKeyUnavailableError } from "@traycer-clients/shared/auth/web-session/browser-key";
+import { readTaskAddress } from "@traycer-clients/shared/task-address";
 import { connectEarly } from "./early-start";
 import { signInInsteadOfApp } from "./signed-out-start";
 
@@ -25,8 +26,23 @@ if (blocked !== null) {
         // Prints it, and reaches the crash reports when they have started.
         reportError(error);
       });
+    if (readTaskAddress(location.pathname) !== null) fetchTaskPageFiles();
   } else {
     location.replace(signIn);
+  }
+}
+
+/**
+ * Fetches and compiles them, and runs none: that waits for the app's settings.
+ * A development page lists no files.
+ */
+function fetchTaskPageFiles(): void {
+  const list = document.getElementById("task-page-files")?.textContent ?? "";
+  for (const file of list.split(" ").filter(Boolean)) {
+    const link = document.createElement("link");
+    link.rel = "modulepreload";
+    link.href = file;
+    document.head.append(link);
   }
 }
 

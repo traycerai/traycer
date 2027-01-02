@@ -38,6 +38,7 @@ import {
 } from "./scripts/page-headers";
 import { joinedGrammars } from "./scripts/joined-grammars";
 import { joinedStartFiles } from "./scripts/start-files";
+import { listedTaskPageFiles } from "./scripts/task-page-files";
 import {
   resolveWebEnvironment,
   shippedConfig,
@@ -59,15 +60,18 @@ const protocolRoot = resolve(clientsRoot, "..", "protocol");
 const htmlSourceRoot = resolve(clientsRoot, "..", "packages", "html-source");
 const outDir = resolve(webRoot, "dist");
 
+const APP = resolve(webRoot, "src", "app.tsx");
+const TASK_PAGE = [
+  "epic-tabs/epic-surface.tsx",
+  "epic-canvas/surface-host/hosted-chat-surfaces.tsx",
+].map((file) => resolve(guiAppRoot, "src", "components", file));
+
 /** What a browser always loads, in the order it does (`joinedStartFiles`). */
 export const START_ROOTS: ReadonlyArray<string> = [
   resolve(webRoot, "src", "index.html"),
-  resolve(webRoot, "src", "app.tsx"),
-  // The task page, which the app warms as soon as it is idle.
-  ...[
-    "epic-tabs/epic-surface.tsx",
-    "epic-canvas/surface-host/hosted-chat-surfaces.tsx",
-  ].map((file) => resolve(guiAppRoot, "src", "components", file)),
+  APP,
+  // The app warms it as soon as it is idle.
+  ...TASK_PAGE,
 ];
 
 async function devConfig(
@@ -249,6 +253,9 @@ export default defineConfig(async ({ command, isPreview }) => {
             base: resolve(clientsRoot, ".."),
             roots: START_ROOTS,
           }),
+      bundledDevelopment
+        ? null
+        : listedTaskPageFiles({ app: APP, taskPage: TASK_PAGE }),
       joinedGrammars(resolve(guiAppRoot, "src/markdown/shiki-highlighter.ts")),
       // Emitted JS as pure ASCII: one character above U+00FF makes the engine
       // keep a whole chunk's source as UTF-16 (see the plugin).

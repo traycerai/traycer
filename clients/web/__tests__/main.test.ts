@@ -10,7 +10,25 @@ describe("the web entry", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.resetModules();
+    document.head.replaceChildren();
     document.body.replaceChildren();
+  });
+
+  it.each([
+    ["/task/one/two", ["/app-assets/surface.js", "/app-assets/rows.js"]],
+    ["/", []],
+  ])("at %s asks beside the app for %j", async (pathname, asked) => {
+    vi.stubGlobal("location", { pathname });
+    vi.stubGlobal("reportError", vi.fn());
+    document.body.innerHTML =
+      '<script type="text/plain" id="task-page-files">/app-assets/surface.js /app-assets/rows.js</script>';
+
+    await vi.importActual("../src/main");
+
+    const links = document.head.querySelectorAll('link[rel="modulepreload"]');
+    expect([...links].map((link) => link.getAttribute("href"))).toEqual(asked);
+    await vi.dynamicImportSettled();
   });
 
   it("says so and waits for the person when the app cannot be loaded", async () => {
