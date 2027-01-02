@@ -18,7 +18,7 @@ import {
   operationPath,
   readSaved,
   uncertain,
-  requestReceipt,
+  requestStatus,
 } from "../internal/environment-operations";
 import { ensurePrivateDir } from "../store/paths";
 import { withCliScopedFileLock } from "../store/cli-lock";
@@ -296,7 +296,7 @@ export async function creationCommand(
   if (input.kind === "create") return create(session, input);
   const saved = await readSaved(session, input.operationId);
   const data = saved.requestEnvironmentId
-    ? await requestReceipt(session, saved.identity, saved.requestEnvironmentId)
+    ? await requestStatus(session, saved.identity, saved.requestEnvironmentId)
     : await status(session, saved.identity);
   if (data.kind === "denied") throw denied();
   return { data, human: input.operationId + "   " + data.kind, exitCode: 0 };

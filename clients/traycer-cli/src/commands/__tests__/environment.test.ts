@@ -1160,7 +1160,7 @@ function peopleIdentity() {
 
 describe("traycer environment requests and access", () => {
   beforeEach(privateHome);
-  it("reads a successful pending ask back from fresh discovery and associates only that request with admission", async () => {
+  it("keeps a declined request distinct from a later approval on the same seat after admission", async () => {
     const { directory } = peopleIdentity();
     respondWith([eligible(EXTRA_ID, "Finance")]);
     mocks.transport.mockImplementationOnce(async ({ body }) => {
@@ -1201,6 +1201,15 @@ describe("traycer environment requests and access", () => {
       environmentId: EXTRA_ID,
       status: "pending",
     });
+    respondWith([{ ...waiting, ownRequest: "declined" }]);
+    expect(
+      (await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx())).human,
+    ).toBe("req_15   Acme / Finance    Declined");
+    const second = { ...REQUEST_STATUS, requestId: "req_17" };
+    respondWith([{ ...waiting, ownRequestId: second.requestId }]);
+    expect(
+      (await buildEnvironmentCommand(second)(makeCtx())).data,
+    ).toMatchObject({ status: "pending" });
     directory.owners[0].total++;
     directory.authorized.push({
       ...directory.authorized[1],
@@ -1208,14 +1217,49 @@ describe("traycer environment requests and access", () => {
       environmentId: EXTRA_ID,
       orderKey: "c",
     });
+
+    const decision = { seatId: "seat", environmentId: EXTRA_ID };
     respondWith([]);
-    expect(
-      (await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx())).data,
-    ).toEqual({
-      requestId: "req_15",
-      environmentId: EXTRA_ID,
-      status: "approved",
+    respondWith({
+      ...decision,
+      requestId: REQUEST_STATUS.requestId,
+      state: "declined",
     });
+    expect(
+      await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).toMatchObject({
+      data: {
+        requestId: "req_15",
+        environmentId: EXTRA_ID,
+        status: "declined",
+      },
+      human: "req_15   Acme / Finance    Declined",
+    });
+    respondWith([]);
+    respondWith({
+      ...decision,
+      requestId: second.requestId,
+      state: "approved",
+      role: "viewer",
+    });
+    expect(await buildEnvironmentCommand(second)(makeCtx())).toMatchObject({
+      data: {
+        requestId: "req_17",
+        environmentId: EXTRA_ID,
+        status: "approved",
+      },
+      human: "req_17   Acme / Finance    Approved",
+    });
+    expect(
+      mocks.transport.mock.calls
+        .filter(([call]) => call.url.includes("/requests/"))
+        .map(([call]) => [call.method, call.url]),
+    ).toEqual(
+      ["req_15", "req_17"].map((id) => [
+        "GET",
+        AUTHN_BASE_URL + "/api/v3/environments/" + EXTRA_ID + "/requests/" + id,
+      ]),
+    );
     respondWith([]);
     await expect(
       buildEnvironmentCommand({ ...REQUEST_STATUS, requestId: "req_missing" })(
@@ -1229,6 +1273,52 @@ describe("traycer environment requests and access", () => {
     ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
   });
 
+  it.each([
+    { requestId: "another" },
+    { environmentId: PRODUCTION_ID },
+    { seatId: "replacement" },
+  ])("rejects mismatched requester evidence %o", async (mismatch) => {
+    peopleIdentity();
+    respondWith([waiting]);
+    await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx());
+    respondWith([{ ...waiting, ownRequestId: "later" }]);
+    respondWith({
+      requestId: REQUEST_STATUS.requestId,
+      environmentId: EXTRA_ID,
+      seatId: "seat",
+      state: "approved",
+      role: "viewer",
+      ...mismatch,
+    });
+    await expect(
+      buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).rejects.toMatchObject({ details: { kind: "unavailable" } });
+  });
+  it("does not infer approval when the exact lookup is unavailable or unnegotiated", async () => {
+    const { identity } = peopleIdentity();
+    respondWith([waiting]);
+    await buildEnvironmentCommand(REQUEST_STATUS)(makeCtx());
+    respondWith([eligible(EXTRA_ID, "Finance")]);
+    mocks.transport.mockResolvedValueOnce({ status: 404, text: null });
+    await expect(
+      buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_NOT_FOUND" });
+    identity.scopedMethods.delete("scoped.environment.request");
+    respondWith([eligible(EXTRA_ID, "Finance")]);
+    await expect(
+      buildEnvironmentCommand(REQUEST_STATUS)(makeCtx()),
+    ).rejects.toMatchObject({
+      details: {
+        kind: "upgradeRequired",
+        capability: "scoped.environment.request",
+      },
+    });
+    expect(
+      mocks.transport.mock.calls.filter(([call]) =>
+        call.url.includes("/requests/"),
+      ),
+    ).toHaveLength(1);
+  });
   it("recovers a dropped request response by operation status without creating another request", async () => {
     peopleIdentity();
     respondWith([eligible(EXTRA_ID, "Finance")]);
@@ -1265,6 +1355,78 @@ describe("traycer environment requests and access", () => {
     ).toHaveLength(1);
   });
 
+  it("replays the identical ask only when a fresh status check confirms no receipt", async () => {
+    peopleIdentity();
+    const eligibleRows = [eligible(EXTRA_ID, "Finance")];
+    respondWith(eligibleRows);
+    mocks.transport.mockRejectedValueOnce(new Error("never delivered"));
+    mocks.transport.mockResolvedValueOnce({ status: 404, text: null });
+    await expect(buildEnvironmentCommand(ASK)(makeCtx())).rejects.toMatchObject(
+      { code: "E_HOST_REQUEST_OUTCOME_UNKNOWN" },
+    );
+    const original = mocks.transport.mock.calls[1][0];
+    const { operationId, actor, fingerprint } = discoveryActionSchema.parse(
+      original.body,
+    );
+    respondWith(eligibleRows);
+    mocks.transport.mockResolvedValueOnce({ status: 503, text: null });
+    await expect(buildEnvironmentCommand(ASK)(makeCtx())).rejects.toMatchObject(
+      { details: { kind: "unknown", operationId } },
+    );
+    respondWith(eligibleRows);
+    mocks.transport.mockResolvedValueOnce({ status: 404, text: null });
+    respondWith({ operationId, kind: "pending" });
+    respondWith([waiting]);
+    const result = await buildEnvironmentCommand(ASK)(makeCtx());
+    expect(result.data).toMatchObject({
+      operationId,
+      requestId: waiting.ownRequestId,
+      status: "pending",
+    });
+    const posts = mocks.transport.mock.calls
+      .map(([call]) => call)
+      .filter((call) => call.method === "POST")
+      .map(({ url, body }) => ({ url, body }));
+    const lookup = {
+      url: AUTHN_BASE_URL + "/api/v3/environments/operations/status",
+      body: { operationId, actor, fingerprint },
+    };
+    const ask = { url: original.url, body: original.body };
+    expect(posts).toEqual([ask, lookup, lookup, lookup, ask]);
+  });
+
+  it("reports a lost stale approval as a refusal when recovered by operation status", async () => {
+    peopleIdentity();
+    respondWith([pendingRequest]);
+    mocks.transport.mockRejectedValueOnce(new Error("lost approval reply"));
+    mocks.transport.mockRejectedValueOnce(
+      new Error("lost immediate status reply"),
+    );
+    await expect(
+      buildEnvironmentCommand(APPROVE)(makeCtx()),
+    ).rejects.toMatchObject({ code: "E_HOST_REQUEST_OUTCOME_UNKNOWN" });
+    const { operationId } = requestAnswerSchema.parse(
+      mocks.transport.mock.calls[1][0].body,
+    );
+    const receipt = {
+      operationId,
+      kind: "stalePreview",
+      changed: ["rosterRevision"],
+    };
+    respondWith(receipt);
+    await expect(
+      buildEnvironmentCommand({ kind: "status", operationId })(makeCtx()),
+    ).rejects.toMatchObject({
+      code: "E_INVALID_ARGUMENT",
+      message: "Review the changes and try again.",
+      exitCode: 1,
+      details: receipt,
+    });
+    expect(mocks.transport.mock.calls[3][0]).toMatchObject({
+      url: AUTHN_BASE_URL + "/api/v3/environments/operations/status",
+      body: mocks.transport.mock.calls[2][0].body,
+    });
+  });
   it("lists authorized names and only pending requests for an Editor", async () => {
     peopleIdentity();
     respondWith([]);

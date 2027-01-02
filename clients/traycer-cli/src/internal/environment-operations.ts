@@ -120,7 +120,7 @@ export function outcomeUncertain(error: unknown): boolean {
   );
 }
 
-export async function requestReceipt(
+async function requestReceipt(
   session: EnvironmentSession,
   identity: Identity,
   environmentId: string,
@@ -140,6 +140,29 @@ export async function requestReceipt(
     throw unavailable();
   return receipt;
 }
+
+function checkedRequest(result: z.infer<typeof operationOutcomeSchema>) {
+  if (result.kind === "unknown" || result.kind === "pendingRecovery")
+    throw uncertain(result.operationId);
+  if (result.kind === "denied") throw denied();
+  if (result.kind !== "pending" && result.kind !== "applied")
+    throw cliError({
+      code: CLI_ERROR_CODES.INVALID_ARGUMENT,
+      message: "Review the changes and try again.",
+      details: result,
+      exitCode: 1,
+    });
+  return result;
+}
+
+export async function requestStatus(
+  session: EnvironmentSession,
+  identity: Identity,
+  environmentId: string,
+) {
+  return checkedRequest(await requestReceipt(session, identity, environmentId));
+}
+
 export async function submitRequest(
   session: EnvironmentSession,
   input: {
@@ -185,12 +208,17 @@ export async function submitRequest(
       const intent = saved?.identity ?? identity;
       const { operationId } = intent;
       const lookup = () =>
-        requestReceipt(session, intent, environmentId).catch(() => {
-          throw uncertain(operationId);
-        });
-      let result;
-      if (saved) result = await lookup();
-      else {
+        requestReceipt(session, intent, environmentId).catch(
+          (error: unknown) => {
+            if (
+              error instanceof CliError &&
+              error.code === CLI_ERROR_CODES.NOT_FOUND
+            )
+              return null;
+            throw uncertain(operationId);
+          },
+        );
+      if (!saved) {
         await writeFileAtomic(
           operationPath(session, operationId),
           JSON.stringify({
@@ -200,11 +228,16 @@ export async function submitRequest(
           }),
         );
         await writeFileAtomic(pending, operationId);
+      }
+      // Only a missing receipt on a later invocation authorizes replay.
+      // A failed status read leaves the original operation pending.
+      let result = saved ? await lookup() : null;
+      if (result === null) {
         try {
           result = await request(
             session,
             method,
-            { path, body: { ...identity, ...body } },
+            { path, body: { ...intent, ...body } },
             operationOutcomeSchema,
           );
           if (result.operationId !== operationId || result.kind === "unknown")
@@ -218,6 +251,7 @@ export async function submitRequest(
         }
       }
       if (
+        !result ||
         result.kind === "unknown" ||
         result.kind === "pendingRecovery" ||
         (!asking && result.kind === "pending")
@@ -229,15 +263,7 @@ export async function submitRequest(
       )
         throw uncertain(operationId);
       await rm(pending, { force: true });
-      if (result.kind === "denied") throw denied();
-      if (result.kind !== "pending" && result.kind !== "applied")
-        throw cliError({
-          code: CLI_ERROR_CODES.INVALID_ARGUMENT,
-          message: "Review the changes and try again.",
-          details: result,
-          exitCode: 1,
-        });
-      return result;
+      return checkedRequest(result);
     },
   );
   if (locked.kind === "busy")

@@ -4,9 +4,14 @@ import { writeFileAtomic } from "@traycer/protocol/config/data-bootstrap-records
 import { ensurePrivateDir } from "../store/paths";
 import { environmentPath } from "@traycer-clients/shared/environment/environment-cloud";
 import {
+  joinRequestSchema,
   joinRequestListSchema,
   rosterListSchema,
 } from "@traycer/protocol/environment/operation-codecs";
+import type {
+  JoinRequest,
+  Owner,
+} from "@traycer/protocol/environment/environment-operations";
 import { sameOwner } from "@traycer/protocol/environment/directory";
 import {
   actor,
@@ -78,17 +83,17 @@ export async function people(
   return showRequest(session, current, receipt.operationId);
 }
 
-// Once a request succeeds the environment leaves discovery. Preserve only
-// the exact request association, scoped to this sign-in and accepted seat.
+// Discovery shows only the latest request and omits admitted members.
+// Remember where to look up an ID, never the decision itself.
 function requestFile(
   session: EnvironmentSession,
-  row: EnvironmentRow,
+  owner: Owner,
   requestId: string,
 ) {
-  const { seatId } = actor(session, row.owner);
+  const { seatId } = actor(session, owner);
   return operationPath(
     session,
-    JSON.stringify(["request", seatId, row.owner, requestId]),
+    JSON.stringify(["request", seatId, owner, requestId]),
   );
 }
 
@@ -100,11 +105,18 @@ async function showRequest(
   const { environmentId, discovery } = row;
   if (!discovery?.ownRequestId) throw missing();
   const { ownRequestId: requestId, ownRequest: status } = discovery;
-  if (status === "pending") {
-    const file = requestFile(session, row, requestId);
-    await ensurePrivateDir(dirname(file));
-    await writeFileAtomic(file, environmentId);
-  }
+  const file = requestFile(session, row.owner, requestId);
+  await ensurePrivateDir(dirname(file));
+  await writeFileAtomic(file, environmentId);
+  return requestResult(row, { requestId, state: status }, operationId);
+}
+
+function requestResult(
+  row: EnvironmentRow,
+  { requestId, state: status }: Pick<JoinRequest, "requestId" | "state">,
+  operationId: string | null,
+): CommandResult {
+  const { environmentId } = row;
   return {
     data: {
       environmentId,
@@ -131,29 +143,33 @@ async function requestStatus(
   );
   if (rows.length === 1) return showRequest(session, rows[0], null);
   if (rows.length > 1) throw unavailable();
-  for (const { owner } of session.owners) {
+  for (const { owner, seatId } of session.owners) {
     if (owner.kind !== "team") continue;
-    const row = session.rows.find(
-      (item) => item.entry && sameOwner(owner, item.owner),
-    );
-    if (!row) continue;
     const environmentId = await readFile(
-      requestFile(session, row, requestId),
+      requestFile(session, owner, requestId),
       "utf8",
     ).catch(() => null);
-    const joined = session.rows.find(
+    if (!environmentId) continue;
+    const row = session.rows.find(
       (item) =>
-        item.environmentId === environmentId &&
-        sameOwner(owner, item.owner) &&
-        item.entry &&
-        item.capabilities.includes("readPeople"),
+        item.environmentId === environmentId && sameOwner(owner, item.owner),
     );
-    if (joined)
-      return {
-        data: { environmentId, requestId, status: "approved" },
-        human: requestId + "   " + joined.label + "    Approved",
-        exitCode: 0,
-      };
+    if (!row) throw missing();
+    const result = await request(
+      session,
+      "scoped.environment.request",
+      environmentPath(environmentId) +
+        "/requests/" +
+        encodeURIComponent(requestId),
+      joinRequestSchema,
+    );
+    if (
+      result.environmentId !== environmentId ||
+      result.requestId !== requestId ||
+      result.seatId !== seatId
+    )
+      throw unavailable();
+    return requestResult(row, result, null);
   }
   throw missing();
 }
