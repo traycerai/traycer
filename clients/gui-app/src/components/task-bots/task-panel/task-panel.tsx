@@ -1,6 +1,7 @@
 import { NotificationWatch } from "@/components/notifications/notification-watch-menu";
 import { CopyTaskLinkMenuItem } from "@/components/epics/copy-task-link-menu-item";
 import { TaskChatsMenuItem } from "@/components/chat-role-change/task-chats-window";
+import { OpenTaskMoveSubmenu } from "@/components/organization/task-organization-menu";
 import {
   createContext,
   use,
@@ -63,6 +64,7 @@ import {
   useEpicShown,
   useEpicSnapshotLoaded,
   useEpicWriteCommands,
+  useRegisteredEpicTitle,
 } from "@/lib/epic-selectors";
 import { isRailPanelId, type RailPanelId } from "@/lib/left-panel-ids";
 import {
@@ -89,6 +91,7 @@ import {
 } from "./task-rail-context";
 import {
   useTaskPanelDrawerClose,
+  useTaskPanelDrawerCloseThen,
   useTaskPanelDrawerFrontItems,
 } from "./task-panel-drawer-context";
 import { TaskPanelSection } from "./task-panel-sections";
@@ -549,8 +552,9 @@ function TaskPanelDialogs(props: {
  * pressed, with outstanding changes and the paused export under it while
  * either applies; then, in the phone's drawer, the Detailed view of the chat
  * behind it; then Dashboard, or Usage on a computer without one,
- * the window of the task's chats and worktree cleanup; then the music. A status
- * that wants a person to look marks the button ({@link useMenuMark}).
+ * the window of the task's chats, where the task can move and worktree cleanup;
+ * then the music. A status that wants a person to look marks the button
+ * ({@link useMenuMark}).
  *
  * In the column's title row (`titleRow`) the actions the person chose also
  * stand as buttons before the "…", each chosen by a pin on its row. On the
@@ -694,6 +698,8 @@ function TaskPanelMoreMenuBody(props: {
 }): ReactNode {
   const { epicId, tabId, titleRow, shown, status } = props;
   const inDrawer = useTaskPanelDrawerClose() !== null;
+  const closeDrawerThen = useTaskPanelDrawerCloseThen();
+  const title = useRegisteredEpicTitle(epicId);
   const frontItems = useTaskPanelDrawerFrontItems();
   const placement = useMoreMenuPlacement(titleRow);
   const sharedOpenDialog = use(TaskPanelDialogContext);
@@ -703,7 +709,9 @@ function TaskPanelMoreMenuBody(props: {
   // focuses the "…" before the dialog opens, so the dialog records the "…"
   // and hands the focus back there when it closes, not to the row, which is
   // gone by then.
-  const chosenDialog = useRef<TaskPanelDialog | "chats" | null>(null);
+  const chosenDialog = useRef<TaskPanelDialog | "chats" | (() => void) | null>(
+    null,
+  );
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const mark = useMenuMark(status, inDrawer);
   const canPin = titleRow || sharedOpenDialog !== null;
@@ -773,7 +781,8 @@ function TaskPanelMoreMenuBody(props: {
             chosenDialog.current = null;
             event.preventDefault();
             triggerRef.current?.focus();
-            if (chosen === "chats") openTaskChatsWindow(tabId);
+            if (typeof chosen === "function") chosen();
+            else if (chosen === "chats") openTaskChatsWindow(tabId);
             else openDialog(chosen);
           }}
         >
@@ -810,6 +819,19 @@ function TaskPanelMoreMenuBody(props: {
                 epicId={epicId}
                 onSelect={() => {
                   chosenDialog.current = "chats";
+                }}
+              />
+              <OpenTaskMoveSubmenu
+                epicId={epicId}
+                title={title}
+                dropdown
+                inBackground={false}
+                launch={(open) => {
+                  // The phone's drawer lies over the task's move progress.
+                  chosenDialog.current =
+                    closeDrawerThen === null
+                      ? open
+                      : () => closeDrawerThen(open);
                 }}
               />
               {pinnableRow("cleanUpWorktrees")}

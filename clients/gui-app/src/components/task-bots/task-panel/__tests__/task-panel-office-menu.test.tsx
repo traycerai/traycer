@@ -1,15 +1,57 @@
 /**
  * The task's "..." menu keeps its task actions and the actions a person
  * pins in it stand as buttons beside the title. The real menu over a real
- * open-epic store; only the tile opener is a spy.
+ * open-epic store; the tile opener is a spy, and the reads "Move to…" makes
+ * over the network are stood in for.
  */
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  onTestFinished,
+  vi,
+} from "vitest";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  type RenderResult,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { GetTaskContextsResponse } from "@traycer/protocol/host/epic/unary-schemas";
+import {
+  OrganizationContext,
+  type OrganizationContextValue,
+} from "@/hooks/organization/organization-context";
+import {
+  directHistoryGrant,
+  organizationHistoryGrant,
+  taskContextsAt14,
+} from "@/lib/history-composition/test-support/history-wire-fixtures";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { useTaskMoveDialogStore } from "@/stores/task-move/task-move-dialog-store";
+import {
+  ACME,
+  moveHarness,
+  NORTH,
+  organizationFixture,
+  resetMoveHarness,
+} from "@/components/layout/tabs/__tests__/task-menu-test-support";
+import type { PermissionDto } from "@traycer/protocol/host/epic/unary-schemas";
+import type { TaskMoveCall } from "@traycer-clients/shared/host-client/task-move";
+import { signalSource } from "@/lib/auth/__tests__/sign-in-moves-fixture";
+import { baseMove } from "@/lib/task-move/__tests__/task-move-fixtures";
+import { TaskPanelDrawerCloseThenContext } from "../task-panel-drawer-context";
 import {
   coolAllEpics,
+  titleWarmEpic,
   warmEpic,
 } from "@/components/layout/tabs/side-strip/__tests__/warm-epic-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -30,6 +72,47 @@ import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-acti
 
 const tileNavigation = vi.hoisted(() => ({ openTile: vi.fn() }));
 const taskChatsEntry = vi.hoisted(() => ({ enabled: false }));
+const moveReads = vi.hoisted(() => ({
+  taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
+  /** What `useHostBinding` gives the move's own calls. */
+  binding: null as { readonly auth: unknown } | null,
+  /** The phone drawer's close-then, `null` in the desktop's column. */
+  closeThen: null as ((then: () => void) => void) | null,
+  organization: null as OrganizationContextValue | null,
+  loadTaskContext: vi.fn<() => Promise<GetTaskContextsResponse>>(),
+}));
+vi.mock(
+  "@/hooks/epic/use-epic-get-task-contexts-query",
+  async (importOriginal) => {
+    const support =
+      await import("@/components/layout/tabs/__tests__/task-menu-test-support");
+    return {
+      ...(await importOriginal<
+        typeof import("@/hooks/epic/use-epic-get-task-contexts-query")
+      >()),
+      useEpicGetTaskContexts: support.taskContextsHookFrom(() =>
+        moveReads.loadTaskContext(),
+      ),
+    };
+  },
+);
+vi.mock("@/hooks/task-move/use-task-move-teams", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/task-move/use-task-move-teams")
+  >()),
+  useTaskMoveTeams: () => moveHarness.teams,
+}));
+vi.mock("@/hooks/task-move/use-task-move-calls", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/hooks/task-move/use-task-move-calls")
+  >()),
+  useTaskMoveAvailable: (taskId: string | null) =>
+    taskId === null ? false : moveHarness.available,
+}));
+vi.mock("@/lib/host", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/host")>()),
+  useHostBinding: () => moveReads.binding,
+}));
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigation,
 }));
@@ -106,7 +189,7 @@ function mountMenu(
   snapshotLoaded: boolean,
   host: HostKind,
   titleRow: boolean,
-): void {
+): RenderResult {
   warmEpic(EPIC_ID, []);
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
@@ -115,22 +198,26 @@ function mountMenu(
   act(() => {
     handle.store.setState({ snapshotLoaded });
   });
-  render(
+  return render(
     <QueryClientProvider client={new QueryClient()}>
-      <TooltipProvider>
-        <EpicSessionContext value={handle}>
-          <TabSurfaceActivityProvider
-            activity={{ visible: true, focused: true }}
-          >
-            <TaskPanelMoreMenu
-              epicId={EPIC_ID}
-              tabId={TAB_ID}
-              titleRow={titleRow}
-            />
-            <TaskChatsWindowMount epicId={EPIC_ID} tabId={TAB_ID} />
-          </TabSurfaceActivityProvider>
-        </EpicSessionContext>
-      </TooltipProvider>
+      <OrganizationContext value={moveReads.organization}>
+        <TooltipProvider>
+          <EpicSessionContext value={handle}>
+            <TabSurfaceActivityProvider
+              activity={{ visible: true, focused: true }}
+            >
+              <TaskPanelDrawerCloseThenContext value={moveReads.closeThen}>
+                <TaskPanelMoreMenu
+                  epicId={EPIC_ID}
+                  tabId={TAB_ID}
+                  titleRow={titleRow}
+                />
+              </TaskPanelDrawerCloseThenContext>
+              <TaskChatsWindowMount epicId={EPIC_ID} tabId={TAB_ID} />
+            </TabSurfaceActivityProvider>
+          </EpicSessionContext>
+        </TooltipProvider>
+      </OrganizationContext>
     </QueryClientProvider>,
   );
 }
@@ -150,6 +237,12 @@ function resizeTo(width: number): void {
 beforeEach(() => {
   tileNavigation.openTile.mockClear();
   taskChatsEntry.enabled = false;
+  moveReads.organization = null;
+  moveReads.binding = null;
+  moveReads.closeThen = null;
+  moveReads.taskMove.mockReset();
+  moveReads.loadTaskContext.mockReset();
+  resetMoveHarness();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
@@ -202,6 +295,170 @@ describe.each([
       ).toBeNull(),
     );
     expect(document.activeElement).toBe(more);
+  });
+});
+
+describe("Move to… in the task's More menu", () => {
+  beforeEach(() => {
+    resizeTo(1280);
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: { userId: "user-1", username: "user-1" },
+    });
+    useTaskMoveDialogStore.setState(
+      useTaskMoveDialogStore.getInitialState(),
+      true,
+    );
+    moveReads.organization = organizationFixture(undefined);
+  });
+
+  afterEach(() => {
+    // Unmount first: a menu still mounted would follow the sign-out.
+    cleanup();
+    useAuthStore.setState({ status: "signed-out", contextMetadata: null });
+  });
+
+  function answerTaskLookup(grant: PermissionDto): void {
+    moveReads.loadTaskContext.mockResolvedValue(
+      taskContextsAt14(
+        [EPIC_ID],
+        [
+          {
+            kind: "cloud-found",
+            taskId: EPIC_ID,
+            title: "Before the rename",
+            grant,
+            recentAt: undefined,
+            pinned: false,
+          },
+        ],
+      ),
+    );
+  }
+
+  /** The drawer's close-then, holding what it is given until it is run. */
+  function holdDrawerClose(): Array<() => void> {
+    const held: Array<() => void> = [];
+    moveReads.closeThen = (then) => {
+      held.push(then);
+    };
+    return held;
+  }
+
+  /** Opens "…" and "Move to…", and chooses `item` of it. */
+  async function choose(item: string): Promise<void> {
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("task-panel-more"));
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("menuitem", { name: "Move to…" })
+          .getAttribute("aria-disabled"),
+      ).not.toBe("true"),
+    );
+    await user.click(screen.getByRole("menuitem", { name: "Move to…" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: item }));
+  }
+
+  const overviewTarget = () => useTaskMoveDialogStore.getState().target;
+
+  it("opens the chosen team under the task's current name once the menu has closed and the … has focus", async () => {
+    answerTaskLookup(directHistoryGrant("owner", "user-1"));
+    mountMenu(true, "with-usage", true);
+    titleWarmEpic(EPIC_ID, "Checkout latency");
+    const more = screen.getByTestId("task-panel-more");
+    const opened: Array<{ menuOpen: boolean; focused: Element | null }> = [];
+    onTestFinished(
+      useTaskMoveDialogStore.subscribe((state, previous) => {
+        if (state.target === previous.target) return;
+        opened.push({
+          menuOpen: screen.queryByRole("menu") !== null,
+          focused: document.activeElement,
+        });
+      }),
+    );
+
+    await choose(NORTH.name);
+
+    await waitFor(() =>
+      expect(overviewTarget()).toEqual({
+        taskId: EPIC_ID,
+        taskTitle: "Checkout latency",
+        environmentId: NORTH.environmentId,
+        teamName: NORTH.name,
+      }),
+    );
+    expect(opened).toEqual([{ menuOpen: false, focused: more }]);
+  });
+
+  it("waits for the phone's drawer to close before it opens the chosen team", async () => {
+    answerTaskLookup(directHistoryGrant("owner", "user-1"));
+    const held = holdDrawerClose();
+    const view = mountMenu(true, "with-usage", false);
+
+    await choose(NORTH.name);
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(overviewTarget()).toBeNull();
+
+    view.unmount();
+    act(() => held[0]());
+    expect(overviewTarget()).toMatchObject({
+      taskId: EPIC_ID,
+      teamName: NORTH.name,
+    });
+  });
+
+  it("sends Personal's request from the drawer after its menu item has gone", async () => {
+    const move = baseMove({
+      from: { kind: "team", environmentId: ACME.environmentId },
+      to: { kind: "personal", userId: "user-1" },
+      targetHostId: null,
+      state: "requested",
+    });
+    moveReads.taskMove.mockResolvedValue({
+      kind: "move",
+      move,
+      startsAllowed: true,
+    });
+    moveReads.binding = {
+      auth: {
+        ...signalSource("user-1").auth,
+        taskMove: moveReads.taskMove,
+        chosenSignIn: () => ({
+          userId: "user-1",
+          identityGeneration: 1,
+          accountGeneration: 1,
+          sessionFamily: "fixture-session",
+        }),
+      },
+    };
+    moveHarness.teams = {
+      ...moveHarness.teams,
+      adminOf: new Set([ACME.teamId]),
+    };
+    answerTaskLookup(organizationHistoryGrant("owner", ACME.teamId, "user-2"));
+    const held = holdDrawerClose();
+    const view = mountMenu(true, "with-usage", false);
+
+    await choose("Personal");
+    await waitFor(() => expect(held).toHaveLength(1));
+    expect(moveReads.taskMove).not.toHaveBeenCalled();
+
+    view.unmount();
+    act(() => held[0]());
+
+    await waitFor(() =>
+      expect(useTaskMoveDialogStore.getState().acceptTarget).toEqual({
+        taskId: EPIC_ID,
+        moveId: move.moveId,
+        taskTitle: "Before the rename",
+      }),
+    );
+    expect(moveReads.taskMove).toHaveBeenCalledOnce();
+    expect(moveReads.taskMove.mock.calls[0][0]).toMatchObject({
+      op: "request",
+      body: { taskId: EPIC_ID, recipientUserId: "user-1" },
+    });
   });
 });
 

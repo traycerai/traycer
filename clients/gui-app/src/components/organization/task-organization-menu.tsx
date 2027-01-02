@@ -12,6 +12,7 @@ import {
   type TaskMoveSource,
 } from "@/components/task-move/task-move-submenu";
 import { historyItemIsOrganizable } from "@/components/epics/history-row-facts";
+import { useOpenTaskHistoryItem } from "@/components/layout/tabs/tab-task-rights";
 import type { HistoryItem } from "@/components/home/data/home-page.data";
 import {
   DropdownMenuItem,
@@ -158,6 +159,35 @@ export function HistoryTaskOrganizationMenu({
         rightsUnknown={false}
       />
     </>
+  );
+}
+
+/** History's "Move to…" in the menu of an open task, on screen or not. */
+export function OpenTaskMoveSubmenu(props: {
+  readonly epicId: string;
+  /** The task's name where the menu opens, which a cached lookup can trail. */
+  readonly title: string | null;
+  /** Drawn in a dropdown menu rather than a context menu. */
+  readonly dropdown: boolean;
+  /** Leaves the task on screen alone when the move starts. */
+  readonly inBackground: boolean;
+  /** Runs what was chosen, for a menu that has to get out of its way first. */
+  readonly launch: (open: () => void) => void;
+}): ReactNode {
+  const { item, current } = useOpenTaskHistoryItem(props.epicId);
+  if (item === null || !historyItemIsOrganizable(item)) return null;
+  return (
+    <TaskMoveSubmenu
+      taskId={props.epicId}
+      title={props.title ?? item.title}
+      source={moveSourceOf(item)}
+      dropdown={props.dropdown}
+      openTask={{
+        current,
+        inBackground: props.inBackground,
+        launch: props.launch,
+      }}
+    />
   );
 }
 

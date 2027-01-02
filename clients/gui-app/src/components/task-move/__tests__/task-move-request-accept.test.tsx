@@ -42,6 +42,8 @@ import { useTaskMoveSetupStore } from "@/stores/task-move/task-move-setup-store"
 import { TaskMoveSubmenu } from "../task-move-submenu";
 
 const harness = vi.hoisted(() => ({
+  pathname: "/epics/task-1/chat",
+  navigate: vi.fn(),
   taskMove: vi.fn<(call: TaskMoveCall) => Promise<unknown>>(),
   generation: 1,
   loading: false,
@@ -87,14 +89,14 @@ vi.mock("sonner", () => ({
 }));
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-router")>()),
-  useNavigate: () => vi.fn(),
+  useNavigate: () => harness.navigate,
   useRouterState: (options: {
     readonly select: (state: {
       readonly location: { readonly pathname: string; readonly search: string };
     }) => unknown;
   }) =>
     options.select({
-      location: { pathname: "/epics/task-1/chat", search: "" },
+      location: { pathname: harness.pathname, search: "" },
     }),
 }));
 vi.mock("@/lib/host", () => ({
@@ -262,6 +264,8 @@ function calls(op: TaskMoveCall["op"]): ReadonlyArray<TaskMoveCall> {
 beforeEach(() => {
   queryClient = new QueryClient();
   harness.generation = 1;
+  harness.pathname = "/epics/task-1/chat";
+  harness.navigate.mockReset();
   harness.loading = false;
   harness.personalAvailable = true;
   harness.requesterId = "user-dana";
@@ -367,6 +371,50 @@ describe("task move request acceptance", () => {
       expect(harness.toast).toHaveBeenCalledWith("Nothing was moved."),
     );
     expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("starts a move asked for from a tab's menu without leaving the screen", async () => {
+    harness.pathname = "/epics/task-2/chat";
+    harness.taskMove.mockImplementation((call) => {
+      if (call.op === "preview")
+        return Promise.resolve({ kind: "preview", preview: INPUTS.preview });
+      return Promise.resolve({
+        kind: "move",
+        move:
+          call.op === "start"
+            ? { ...request(), state: "preparing" }
+            : request(),
+        startsAllowed: true,
+      });
+    });
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={queryClient}>
+        <TaskMoveDialogHost />
+      </QueryClientProvider>,
+    );
+    act(() =>
+      useTaskMoveDialogStore.getState().openAccept({
+        taskId: "task-1",
+        moveId: MOVE_ID,
+        taskTitle: "Checkout latency",
+        inBackground: true,
+      }),
+    );
+    const accept = await screen.findByRole("button", {
+      name: "Accept and move",
+    });
+    await waitFor(() => expect(accept).toHaveProperty("disabled", false));
+
+    await user.click(accept);
+
+    await waitFor(() =>
+      expect(harness.toast).toHaveBeenCalledExactlyOnceWith(
+        "Started moving “Checkout latency” to Personal.",
+        expect.anything(),
+      ),
+    );
+    expect(harness.navigate).not.toHaveBeenCalled();
   });
 
   it("shows the requesting team and Personal, with Decline in place of Cancel", async () => {

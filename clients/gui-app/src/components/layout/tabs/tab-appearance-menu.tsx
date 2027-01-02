@@ -8,7 +8,10 @@ import {
   authorizesCloudCapability,
   useAuthStore,
 } from "@/stores/auth/auth-store";
-import { TaskOrganizationMenu } from "@/components/organization/task-organization-menu";
+import {
+  OpenTaskMoveSubmenu,
+  TaskOrganizationMenu,
+} from "@/components/organization/task-organization-menu";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import type { CSSProperties } from "react";
 import { useId } from "react";
@@ -139,6 +142,13 @@ function EpicOrganizationMenu(props: {
           isFetching={rights.isFetching}
         />
       ) : null}
+      <OpenTaskMoveSubmenu
+        epicId={epicId}
+        title={props.tab.name}
+        dropdown={false}
+        inBackground
+        launch={(open) => open()}
+      />
       <TaskOrganizationMenu
         taskId={epicId}
         poolLabelFallback

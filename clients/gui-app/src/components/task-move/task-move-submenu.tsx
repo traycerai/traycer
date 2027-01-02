@@ -53,6 +53,21 @@ const MENU_PARTS = {
   },
 };
 
+/** What an open task's menu adds to a list row's. */
+export interface OpenTaskMoveMenu {
+  /** Whether `source` is a fresh answer; a move is not offered on an old one. */
+  readonly current: boolean;
+  /** {@link TaskMoveDialogTarget.inBackground}. */
+  readonly inBackground: boolean;
+  readonly launch: (open: () => void) => void;
+}
+
+const LIST_ROW: OpenTaskMoveMenu = {
+  current: true,
+  inBackground: false,
+  launch: (open) => open(),
+};
+
 /**
  * A task menu's "Move to…": the teams the person may move the task to and,
  * for an Admin of the owning team, Personal and "A person…".
@@ -63,8 +78,12 @@ export function TaskMoveSubmenu(props: {
   readonly title: string;
   readonly source: TaskMoveSource;
   readonly dropdown: boolean;
+  /** Set by an open task's own menus; absent in a task list's. */
+  readonly openTask?: OpenTaskMoveMenu;
 }): ReactNode {
   const { source } = props;
+  const { current, inBackground, launch } = props.openTask ?? LIST_ROW;
+  const background = inBackground ? { inBackground: true as const } : {};
   // Decided from the row at first paint; the seats and the server's answer
   // only take the item away or enable it.
   const rowAllows = rowAllowsTaskMove(source);
@@ -83,12 +102,16 @@ export function TaskMoveSubmenu(props: {
           taskTitle: props.title,
           environmentId: toPerson.environmentId,
           teamName: toPerson.name,
+          ...background,
         };
   const { Sub, SubTrigger, SubContent, Label, Item, Separator } =
     MENU_PARTS[props.dropdown ? "dropdown" : "context"];
   return (
     <Sub>
-      <SubTrigger data-testid="task-move-menu" disabled={available !== true}>
+      <SubTrigger
+        data-testid="task-move-menu"
+        disabled={available !== true || !current}
+      >
         <Move />
         Move to…
       </SubTrigger>
@@ -96,7 +119,7 @@ export function TaskMoveSubmenu(props: {
         {requestTarget === null ? null : (
           <>
             <Label>You</Label>
-            <PersonalItem target={requestTarget} Item={Item} />
+            <PersonalItem target={requestTarget} Item={Item} launch={launch} />
             <Separator />
           </>
         )}
@@ -105,12 +128,15 @@ export function TaskMoveSubmenu(props: {
           <Item
             key={team.environmentId}
             onSelect={() =>
-              openOverview({
-                taskId: props.taskId,
-                taskTitle: props.title,
-                environmentId: team.environmentId,
-                teamName: team.name,
-              })
+              launch(() =>
+                openOverview({
+                  taskId: props.taskId,
+                  taskTitle: props.title,
+                  environmentId: team.environmentId,
+                  teamName: team.name,
+                  ...background,
+                }),
+              )
             }
           >
             {team.name}
@@ -121,7 +147,7 @@ export function TaskMoveSubmenu(props: {
             {targets.length === 0 ? null : <Separator />}
             <Item
               data-testid="task-move-to-person"
-              onSelect={() => openRequest(requestTarget)}
+              onSelect={() => launch(() => openRequest(requestTarget))}
             >
               A person…
             </Item>
@@ -135,15 +161,26 @@ export function TaskMoveSubmenu(props: {
 function PersonalItem(props: {
   readonly target: TaskMoveDialogTarget & { readonly taskTitle: string };
   readonly Item: typeof ContextMenuItem | typeof DropdownMenuItem;
+  readonly launch: (open: () => void) => void;
 }): ReactNode {
-  const { Item } = props;
-  const { viewerId, request, sending } = useSendTaskMoveRequest(
+  const { Item, launch } = props;
+  const { viewerId, request, sending, reset } = useSendTaskMoveRequest(
     props.target,
     props.target.taskTitle,
     null,
   );
   return (
-    <Item disabled={sending} onSelect={() => request(viewerId)}>
+    <Item
+      disabled={sending}
+      onSelect={() =>
+        launch(() => {
+          request(viewerId);
+          // The menu may have unmounted by now, and nothing else would let go
+          // of the mutation. It still answers.
+          reset();
+        })
+      }
+    >
       {sending ? (
         <AgentSpinningDots
           className="h-4 min-w-4"

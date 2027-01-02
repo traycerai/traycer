@@ -878,6 +878,7 @@ export function useSendTaskMoveRequest(
           taskId: target.taskId,
           moveId: held.moveId,
           taskTitle,
+          ...(target.inBackground ? { inBackground: target.inBackground } : {}),
         };
         if (moveDialogInTheWay()) {
           toast(`“${taskTitle}” is ready to review.`, {
@@ -919,6 +920,7 @@ export function useSendTaskMoveRequest(
         taskId: target.taskId,
         moveId: move.moveId,
         taskTitle,
+        ...(target.inBackground ? { inBackground: target.inBackground } : {}),
       });
       return;
     }
