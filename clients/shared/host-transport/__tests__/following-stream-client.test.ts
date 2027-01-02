@@ -288,6 +288,10 @@ describe("FollowingStreamClient", () => {
     list("gone");
     expect(client.isClosed()).toBe(true);
     expect(statuses).toEqual(["reconnecting", "closed"]);
+    const late = client.subscribe("epic.subscribe", { epicId: "late" });
+    const seen: string[] = [];
+    late.onStatusChange((status) => seen.push(status));
+    expect(seen).toEqual(["closed"]);
   });
 
   it("passes on a stream the computer ended, and does not open it again", () => {

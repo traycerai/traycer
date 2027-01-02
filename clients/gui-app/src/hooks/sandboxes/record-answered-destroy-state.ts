@@ -183,15 +183,15 @@ function rewriteRegisteredHosts(
 ): unknown {
   if (!isHostListResponse(current)) return undefined;
   const frozen = isSandboxFrozenInEffect(row.state, row.frozen);
+  if (current instanceof ScopedRegisteredHosts)
+    return current.mapHosts((host) => rewriteRegisteredHost(host, row, frozen));
   const previous = current.hosts;
   const hosts = previous.map((host) =>
     rewriteRegisteredHost(host, row, frozen),
   );
   for (let index = 0; index < hosts.length; index += 1) {
     if (hosts[index] !== previous[index]) {
-      return current instanceof ScopedRegisteredHosts
-        ? current.withHosts(hosts)
-        : { ...current, hosts };
+      return { ...current, hosts };
     }
   }
   return undefined;

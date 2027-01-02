@@ -802,6 +802,102 @@ describe("main resolves the browser.sessions host itself", () => {
       };
     }
 
+    it.each([
+      // The first or second listing starts for the target, or the target borrows the second.
+      ["first", "failure", "before", "after"],
+      ["second", "failure", "after", "after"],
+      ["shared", "failure", "before", "after"],
+      ["shared", "failure", "after", "after"],
+      ["shared", "other", "after", "after"],
+      ["shared", "overlap", "after", "before"],
+      ["second", "other", "after", "before"],
+    ] as const)(
+      "%s listing, other result=%s, join %s other settles, renew %s target settles",
+      async (listing, outcome, join, renew) => {
+        const next = Promise.withResolvers<HostListFetchResult>();
+        const { directory, gets, firstRead } = directoryWithFirstReadHeld(
+          next.promise,
+        );
+        const first = directory.resolve(
+          listing === "first" ? "host-1" : "other",
+        );
+        const second = directory.resolve(
+          listing === "second" ? "host-1" : "host-2",
+        );
+        const target =
+          listing === "shared"
+            ? directory.resolve("host-1")
+            : listing === "first"
+              ? first
+              : second;
+        const early = join === "before" ? directory.resolve("host-1") : null;
+        const otherFirst = listing !== "first";
+        (otherFirst ? firstRead : next).resolve(
+          outcome === "overlap"
+            ? bothHosts()
+            : outcome === "other"
+              ? remoteResponse("other")
+              : { kind: "network-error" },
+        );
+        expect((await (otherFirst ? first : second))?.hostId).toBe(
+          outcome === "other" ? "other" : undefined,
+        );
+        const joined = early ?? directory.resolve("host-1");
+        if (renew === "before") directory.reset(true);
+        (otherFirst ? next : firstRead).resolve(bothHosts());
+        const expected = renew === "before" ? undefined : "host-1";
+        expect((await target)?.hostId).toBe(expected);
+        expect((await joined)?.hostId).toBe(expected);
+        if (listing === "shared")
+          expect((await second)?.hostId).toBe(
+            renew === "before" ? undefined : "host-2",
+          );
+        if (renew === "after") directory.reset(true);
+        expect(await directory.resolve("unknown")).toBeNull();
+        expect(gets()).toBe(2);
+      },
+    );
+
+    it("honours each invalidation during the same cooldown", async () => {
+      const { directory, gets, firstRead } = directoryWithFirstReadHeld({
+        kind: "network-error",
+      });
+      const first = directory.resolve("host-1");
+      firstRead.resolve(bothHosts());
+      await first;
+      directory.invalidate("host-1");
+      directory.invalidate("host-2");
+      await directory.resolve("host-1");
+      expect(gets()).toBe(2);
+      await directory.resolve("host-2");
+      await directory.resolve("host-1");
+      await directory.resolve("host-2");
+      expect(gets()).toBe(3);
+    });
+
+    it("retries an invalidation interrupted beside an ordinary miss only once", async () => {
+      const next = Promise.withResolvers<HostListFetchResult>();
+      const { directory, gets, firstRead } = directoryWithFirstReadHeld(
+        next.promise,
+      );
+      const first = directory.resolve("host-1");
+      firstRead.resolve(remoteResponse("host-1"));
+      await first;
+      now += 30_001;
+      directory.invalidate("host-1");
+      const original = directory.resolve("host-1");
+      const miss = directory.resolve("host-2");
+      await vi.waitFor(() => expect(gets()).toBe(3));
+      directory.reset(true);
+      next.resolve({ kind: "network-error" });
+      await Promise.all([original, miss]);
+      await directory.resolve("host-2");
+      expect(gets()).toBe(3);
+      await directory.resolve("host-1");
+      await directory.resolve("host-1");
+      expect(gets()).toBe(4);
+    });
+
     it("serves the first cold browser request when it answers before the second", async () => {
       const next = Promise.withResolvers<HostListFetchResult>();
       const { directory, gets, firstRead } = directoryWithFirstReadHeld(
@@ -825,8 +921,8 @@ describe("main resolves the browser.sessions host itself", () => {
         directoryWithFirstReadHeld(bothHosts());
       const first = directory.resolve("host-1");
       await vi.waitFor(() => expect(gets()).toBe(1));
+      const joined = directory.resolve("host-1");
       try {
-        expect(await directory.resolve("host-1")).toBeNull();
         expect((await directory.resolve("host-2"))?.hostId).toBe("host-2");
         expect(await directory.resolve("unknown")).toBeNull();
         expect(gets()).toBe(2);
@@ -834,6 +930,7 @@ describe("main resolves the browser.sessions host itself", () => {
         firstRead.resolve(bothHosts());
       }
       expect((await first)?.hostId).toBe("host-1");
+      expect((await joined)?.hostId).toBe("host-1");
       expect(directory.peek("host-2")?.hostId).toBe("host-2");
     });
 

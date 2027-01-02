@@ -22,17 +22,8 @@ export function hostDocument(event: IpcMainInvokeEvent) {
   if (existing) return existing;
   const state = { recovery: false };
   documents.set(frame, state);
-  const navigate = (
-    _event: Electron.Event,
-    _url: string,
-    inPlace: boolean,
-    main: boolean,
-  ) => {
-    if (!main || inPlace) return;
-    documents.delete(frame);
-    event.sender.removeListener("did-start-navigation", navigate);
-  };
-  event.sender.on?.("did-start-navigation", navigate);
+  // An aborted navigation leaves this page and its pending requests alive.
+  event.sender.once?.("did-navigate", () => documents.delete(frame));
   return state;
 }
 

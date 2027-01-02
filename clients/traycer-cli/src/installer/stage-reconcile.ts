@@ -18,6 +18,7 @@ import {
 import { mldsaCountersignatureRequired } from "../registry/trusted-keys";
 import {
   assertTeamCustodyFloor,
+  refuseTeamCustodyFloor,
   isStoreFormatFloorRefusal,
 } from "../host/team-custody-floor";
 import { hostHomeDir, hostInstallDir, hostStagedDir } from "../store/paths";
@@ -66,6 +67,7 @@ export type StagedAsideOutcome = "deleted" | "restored" | "none";
 
 export interface StageReconcileResult {
   readonly stageChecked: boolean;
+  readonly heldByFloor?: boolean;
   readonly targetMissingRecovered: boolean;
   readonly installTrashSwept: boolean;
   readonly stageDeletedReason: StageDeletionReason | null;
@@ -357,6 +359,7 @@ async function reconcileHostStageWithVerifier(
   if (installRestore.kind === "unread" || installRestore.kind === "held") {
     return {
       stageChecked: false,
+      heldByFloor: installRestore.kind === "held",
       targetMissingRecovered,
       installTrashSwept: false,
       stageDeletedReason: null,
@@ -447,6 +450,7 @@ export async function requireSafeStageMutation(
     (await listAsideDirsNewestFirst(dir, "old-")).length === 0
   )
     return;
+  if (reconciliation.heldByFloor) refuseTeamCustodyFloor();
   throw cliError({
     code: CLI_ERROR_CODES.HOST_INSTALL_RECORD_INVALID,
     message:

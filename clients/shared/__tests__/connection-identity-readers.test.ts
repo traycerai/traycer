@@ -23,6 +23,7 @@ it("only what opens a connection reads the registration, owner and access it is 
         CONNECTION_FACTS.test(readFileSync(join(CLIENTS_ROOT, file), "utf8")),
     );
   expect(readers).toEqual([
+    "gui-app/src/hooks/host/use-held-host-entry.ts",
     "gui-app/src/hooks/host/use-host-stream-client-for.ts",
     "gui-app/src/hooks/host/use-reactive-owner-identity-key.ts",
     // The card of a sandbox being set up, by the row it is about.

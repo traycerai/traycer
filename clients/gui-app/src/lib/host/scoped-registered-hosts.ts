@@ -46,7 +46,14 @@ export class ScopedRegisteredHosts {
     return this.snapshot().blockedHosts;
   }
 
-  withHosts(hosts: RegisteredHostList["hosts"]) {
+  mapHosts(
+    update: (
+      host: RegisteredHostList["hosts"][number],
+    ) => RegisteredHostList["hosts"][number],
+  ) {
+    const hosts = this.response.hosts.map(update);
+    if (hosts.every((host, i) => host === this.response.hosts[i]))
+      return undefined;
     return new ScopedRegisteredHosts({ ...this.response, hosts }, this.view);
   }
 }

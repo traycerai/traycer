@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { hostDirectoryEntryEquals } from "@traycer-clients/shared/host-client/host-connection-registry";
+import {
+  hostDirectoryEntryEquals,
+  hostGrantKey,
+} from "@traycer-clients/shared/host-client/host-connection-registry";
 import type { HostDirectoryEntry } from "@traycer-clients/shared/host-client/host-directory";
 
 /**
@@ -19,6 +22,7 @@ export function useHeldHostEntry(
     last !== null &&
     last.withheld !== true &&
     last.hostId === entry.hostId &&
+    hostGrantKey(last) === hostGrantKey(entry) &&
     held.userId === userId
       ? last
       : entry;

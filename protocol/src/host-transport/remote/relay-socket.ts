@@ -165,16 +165,18 @@ type RelayOperation =
   | "maintenance"
   | "reauth";
 
+export interface RelayPermission {
+  readonly kind: RelayOperation;
+  readonly leg: object;
+  readonly attached: boolean;
+  readonly streamId: number | null;
+}
+
 interface RelayLegOptions {
   // permit and dialCurrent are synchronous state reads that neither close the relay nor throw.
   /** The opening generation or the particular claim that owns this dial. */
   readonly dialCurrent?: () => boolean;
-  readonly permit?: (operation: {
-    readonly kind: RelayOperation;
-    readonly leg: object;
-    readonly attached: boolean;
-    readonly streamId: number | null;
-  }) => boolean;
+  readonly permit?: (operation: RelayPermission) => boolean;
   readonly attached?: (leg: RelaySocket) => boolean;
   readonly priority?: DialPriority;
   readonly attachBaseUrl: string;

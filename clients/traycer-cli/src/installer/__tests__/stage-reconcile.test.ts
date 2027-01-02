@@ -507,7 +507,10 @@ describe("reconcileHostStage", () => {
     await expect(
       restoreInstallFromAside(ENV, testMutationVerifier, "preserve"),
     ).rejects.toMatchObject({ code: "E_HOST_STORE_FORMAT_FLOOR" });
-    await reconcileHostStage(ENV);
+    const held = await reconcileHostStage(ENV);
+    await expect(requireSafeStageMutation(ENV, held)).rejects.toMatchObject({
+      code: "E_HOST_STORE_FORMAT_FLOOR",
+    });
     expect(existsSync(join(aside, "install.json"))).toBe(true);
     expect(existsSync(join(stagedDirFor(ENV), stage.executablePath))).toBe(
       true,
@@ -616,6 +619,9 @@ describe("reconcileHostStage", () => {
     await writeStagedAt(stageAside, "3.0.0", {});
 
     const result = await reconcileHostStage(ENV);
+    await expect(requireSafeStageMutation(ENV, result)).rejects.toMatchObject({
+      code: "E_HOST_INSTALL_RECORD_INVALID",
+    });
 
     expect(result.stageDeletedReason).toBeNull();
     expect(

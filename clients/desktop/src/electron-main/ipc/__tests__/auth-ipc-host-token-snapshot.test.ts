@@ -1096,14 +1096,20 @@ describe("a desktop session's token handoff", () => {
     expect(r.mint).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["legacy", "numbered"] as const)(
-    "keeps a retired joiner from installing a shared mint after the writer reloads (%s)",
-    async (mode) => {
+  it.each([
+    ["legacy", false],
+    ["numbered", false],
+    ["numbered", true],
+  ] as const)(
+    "keeps a retired joiner from installing a shared mint after the writer reloads (%s, pending navigation=%s)",
+    async (mode, navigating) => {
       const r = await rig(mode);
       const writer = {
         sender: Object.assign(new EventEmitter(), { id: 0 }),
         senderFrame: { parent: null },
       };
+      if (navigating)
+        writer.sender.emit("did-start-navigation", {}, "", false, true);
       const first = invokeHandler(RunnerHostInvoke.hostTokensObtain)(
         writer,
         userId,
@@ -1116,7 +1122,7 @@ describe("a desktop session's token handoff", () => {
       await r.entered;
       r.save();
       await r.saved;
-      writer.sender.emit("did-start-navigation", {}, "", false, true);
+      writer.sender.emit("did-navigate", {}, "app://index", 200, "OK");
       r.retire();
       r.publish();
       expect(await first).toMatchObject({ outcome: { kind: "superseded" } });
@@ -1155,6 +1161,8 @@ describe("a desktop session's token handoff", () => {
     const r = await rig("memory");
     const answer = r.adopt();
     await r.entered;
+    RENDERER.sender.emit("did-start-navigation", {}, "", false, true);
+    RENDERER.sender.emit("did-fail-load", {}, -3, "ERR_ABORTED");
     r.save();
     r.publish();
     expect(await answer).toBe(true);
@@ -1172,7 +1180,7 @@ describe("a desktop session's token handoff", () => {
     };
     expect(delivery.forFrame(RENDERER.senderFrame)).toBeUndefined();
     expect(delivery.forFrame({})).toEqual(change);
-    RENDERER.sender.emit("did-start-navigation", {}, "", false, true);
+    RENDERER.sender.emit("did-navigate", {}, "app://index", 200, "OK");
     expect(delivery.forFrame(RENDERER.senderFrame)).toEqual(change);
   });
 

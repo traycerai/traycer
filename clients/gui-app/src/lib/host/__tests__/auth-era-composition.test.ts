@@ -1130,6 +1130,29 @@ describe("auth-era composition — the credential a refresh actually uses", () =
     }
   });
 
+  it("returns a destroy answer received during a native listing", async () => {
+    const sandbox = {
+      ...office,
+      kind: "sandbox" as const,
+      sandboxState: "awake" as const,
+      sandboxFrozen: false,
+    };
+    const { directory, seed } = await desktopWindow(true, [sandbox]);
+    const entered = Promise.withResolvers<void>();
+    const done = Promise.withResolvers<string | null>();
+    seed.mockImplementationOnce(() => {
+      entered.resolve();
+      return done.promise;
+    });
+    const direct = directory.refresh();
+    await entered.promise;
+    directory.noteAnsweredSandboxState(sandbox.hostId, "destroying");
+    done.resolve(null);
+    expect(
+      (await direct).find((row) => row.hostId === sandbox.hostId),
+    ).toMatchObject({ sandbox: { state: "destroying" } });
+  });
+
   it("announces desktop zero when a fleet push takes over during local seeding", async () => {
     const { directory, listings, seed, read, answer } = await desktopWindow(
       true,

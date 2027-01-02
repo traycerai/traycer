@@ -2542,6 +2542,47 @@ describe("a leg already under way when its session is superseded", () => {
     return view;
   }
 
+  it.each(["released", "refreshed"] as const)(
+    "checks the queued grant's own lease after another mint (%s)",
+    async (mode) => {
+      const gate = await holdTheGate();
+      const sessions = await import("../remote-session");
+      const constructors = vi.spyOn(sessions, "RemoteSession");
+      const input = gated("lease", gate.factory);
+      let token = "first";
+      const original = {
+        identity: BEARER_SOURCE.identity,
+        getBearerToken: () => token,
+      };
+      let source: OpenFrameBearerSource = original;
+      await queueLeg({
+        ...input,
+        get bearerSource() {
+          return source;
+        },
+      });
+      const options = constructors.mock.calls[0]?.[0];
+      if (!options || !("grantProvider" in options))
+        throw new Error("Missing relay session");
+      token = mode === "released" ? "" : "refreshed";
+      if (mode === "released") source = BEARER_SOURCE;
+      const { processReleasedHosts } = await import("../../released-sign-on");
+      const next = await options.grantProvider(
+        {
+          owner: processReleasedHosts.currentInstance(input.hostId),
+          spend: async () => "spent",
+        },
+        { current: () => true, leg: "admitted" },
+      );
+      expect(next.kind).toBe("ok");
+      gate.freeOneSlot();
+      await advanceUntilSettled(() => hostDialGate.stats().queued === 0);
+      expect(gate.built).toEqual(
+        mode === "released" ? [] : [input.relayAttachUrl],
+      );
+    },
+  );
+
   it("hands an acquire whose sweep started a newer route a closed view that dials nothing", async () => {
     const gate = await holdTheGate();
     const base: TransportInput = {

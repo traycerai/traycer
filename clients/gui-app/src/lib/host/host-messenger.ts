@@ -622,34 +622,16 @@ class RuntimeHostMessenger<
     }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
-      if (
-        isRemoteHostDirectoryEntry(target) &&
-        !acceptHostPqKeyForDial(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        )
-      ) {
-        return Promise.reject(
-          markRequestNotSent(
-            new HostRpcError({
-              code: "RPC_ERROR",
-              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-              requestId: this.requestId(),
-              method,
-              fatalDetails: null,
-            }),
-          ),
-        );
-      }
       return Promise.reject(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-          requestId: this.requestId(),
-          method,
-          fatalDetails: null,
-        }),
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
       );
     }
     return remoteMessenger.request(method, params, options);
@@ -716,34 +698,16 @@ class RuntimeHostMessenger<
     }
     const remoteMessenger = this.remoteMessengerFor(target, authority);
     if (remoteMessenger === null) {
-      if (
-        isRemoteHostDirectoryEntry(target) &&
-        !acceptHostPqKeyForDial(
-          target.hostId,
-          target.publicKey,
-          target.pqPublicKey,
-        )
-      ) {
-        return Promise.reject(
-          markRequestNotSent(
-            new HostRpcError({
-              code: "RPC_ERROR",
-              message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-              requestId: this.requestId(),
-              method,
-              fatalDetails: null,
-            }),
-          ),
-        );
-      }
       return Promise.reject(
-        new HostRpcError({
-          code: "RPC_ERROR",
-          message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
-          requestId: this.requestId(),
-          method,
-          fatalDetails: null,
-        }),
+        markRequestNotSent(
+          new HostRpcError({
+            code: "RPC_ERROR",
+            message: `Remote host '${target.hostId}' has no usable remote transport right now (malformed directory entry, or no presentable credential mid auth transition)`,
+            requestId: this.requestId(),
+            method,
+            fatalDetails: null,
+          }),
+        ),
       );
     }
     return remoteMessenger.requestWithResponseTimeout(

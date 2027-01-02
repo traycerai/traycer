@@ -146,8 +146,8 @@ export interface MobileRunnerHostOptions {
    * out of this module's web-safe dependency set.
    */
   readonly authSheet: MobileAuthSheet | null;
-  /** The dev stack's own fleet, or `null` for the account's registry list. */
   readonly savedHosts: InPageRunnerHostOptions["savedHosts"];
+  /** The dev stack's own fleet, or `null` for the account's registry list. */
   readonly fleetHostIds: InPageRunnerHostOptions["fleetHostIds"];
   /**
    * Native QR scanner for link-login sign-in, or `null` where no camera

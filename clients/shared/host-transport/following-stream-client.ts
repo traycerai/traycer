@@ -168,7 +168,8 @@ export class FollowingStreamClient<
   ): IStreamSession {
     const stream = new FollowedStream(this, declare);
     this.streams.add(stream);
-    if (this.inner !== null) stream.declareOn(this.inner);
+    if (this.closed) stream.close();
+    else if (this.inner !== null) stream.declareOn(this.inner);
     return stream;
   }
 
