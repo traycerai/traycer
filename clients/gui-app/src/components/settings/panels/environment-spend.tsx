@@ -31,7 +31,7 @@ function SpendThreshold({
   if (!progress?.warned) return null;
   const hold = scope.group.personal
     ? "New work waits until next month or until the limit is raised."
-    : `New work waits until next month or until an ${home.owner} admin raises the limit.`;
+    : `New work waits until next month or until an admin of ${home.owner} raises the limit.`;
   return (
     <section className="grid gap-1 rounded-lg border border-warning/30 bg-warning/10 p-3">
       <strong className="font-medium">
