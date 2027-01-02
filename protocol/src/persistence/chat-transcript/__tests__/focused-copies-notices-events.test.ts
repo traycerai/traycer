@@ -11,7 +11,7 @@ import { openChatEventSchema } from "@traycer/protocol/persistence/epic/open-har
  *     - sandbox refusals (`sandboxRefusalCopyFor`) carry the matched `code`
  *       and `""` (or `"<code>: <hostDetail>"` when `hostDetail` is non-null);
  *     - otherwise `message` is kept, and `code` is kept only when vouched
- *       (`presentationForUntypedCode` or `ENV_CREDENTIAL_AUTH_ERROR_CODE`),
+ *       (a known presentation, credential settings or a spending limit),
  *       else `"-"`.
  * - Notice (`noticeCopy(block, role)`):
  *   `harnessId` `"traycer"`, `details` `[]`, `metadata` `null`, `text` `""`.
