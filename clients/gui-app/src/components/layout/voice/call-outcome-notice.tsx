@@ -6,7 +6,7 @@ import {
   useBuyingOffer,
   useOpenBillingPage,
 } from "@/hooks/buying/use-buying-offer";
-import { creditLine } from "@/lib/buying/buying-offer";
+import { ADD_CREDIT_ON_WEBSITE } from "@/lib/buying/buying-offer";
 import { onceNothingRaised } from "@/lib/sandbox/overlay-owner";
 import {
   callOutcomeLine,
@@ -40,21 +40,25 @@ export function CallOutcomeNotice(): null {
       return null;
     }
     const needsCredits = callOutcomeNeedsCredits(state);
-    const line = needsCredits ? creditLine(outcome, null, offer) : outcome;
     const id = toast(
       <button
         type="button"
         data-notification-toast-action=""
-        aria-label={`${line} Return to the conversation.`}
+        aria-label={`${outcome} Return to the conversation.`}
         className="min-w-0 text-left"
         onClick={() => {
           toast.dismiss(id);
           returnToCall();
         }}
       >
-        {line}
+        {outcome}
       </button>,
       {
+        // Beside the button, which leads to the conversation and not to buying.
+        description:
+          needsCredits && offer === "words" ? (
+            <span data-toast-words-only="">{ADD_CREDIT_ON_WEBSITE}</span>
+          ) : undefined,
         action:
           needsCredits && offer === "link"
             ? {

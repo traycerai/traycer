@@ -235,14 +235,12 @@ describe("<CallOutcomeNotice />", () => {
       await renew();
       await settle();
 
-      expect(
-        screen.getByRole("button", { name: /Return to the conversation/ })
-          .textContent,
-      ).toBe(
-        buyingCase.offer === "words"
-          ? "Call ended: out of credits. You can add credit on our website."
-          : "Call ended: out of credits.",
-      );
+      const back = screen.getByRole("button", {
+        name: "Call ended: out of credits. Return to the conversation.",
+      });
+      expect(back.textContent).toBe("Call ended: out of credits.");
+      const sentence = screen.queryByText("You can add credit on our website.");
+      expect(sentence === null).toBe(buyingCase.offer !== "words");
       expect(
         screen.queryByRole("button", { name: "Get credits" }) === null,
       ).toBe(buyingCase.offer !== "link");
@@ -251,4 +249,38 @@ describe("<CallOutcomeNotice />", () => {
       }
     },
   );
+
+  it("does nothing at a press on the words beside the button on Android", async () => {
+    notice.unmount();
+    enterBuyingCase({
+      name: "Android",
+      offer: "words",
+      platform: "android",
+      website: false,
+      country: null,
+    });
+    mountNotice();
+    await dialLive(CALL);
+    world().mint.mockImplementation(() =>
+      Promise.resolve({ kind: "credits-exhausted" }),
+    );
+    await renew();
+    await settle();
+    const sentence = screen.getByText("You can add credit on our website.");
+    expect(sentence.closest("button")).toBeNull();
+    expect([...toasts()].map((drawn) => drawn.contains(sentence))).toEqual([
+      true,
+    ]);
+
+    fireEvent.click(sentence);
+
+    expect(edges.route).not.toHaveBeenCalled();
+    expect(edges.openLink).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Return to the conversation/ }),
+    );
+
+    expect(edges.route).toHaveBeenCalledTimes(1);
+  });
 });
