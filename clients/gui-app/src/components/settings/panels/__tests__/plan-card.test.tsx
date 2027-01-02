@@ -797,6 +797,42 @@ describe("the plan read when the person comes back", () => {
     expect(creditsAuth.readBillingPlan).toHaveBeenCalledTimes(3);
   });
 
+  it("reads again past a first read that has not answered, and shows only the new plan", async () => {
+    const first = Promise.withResolvers<ReadBillingPlanFetchResult>();
+    const second = Promise.withResolvers<ReadBillingPlanFetchResult>();
+    creditsAuth.readBillingPlan
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    pickFor(OWNER);
+    mountPanel();
+    await waitFor(() =>
+      expect(creditsAuth.readBillingPlan).toHaveBeenCalledTimes(1),
+    );
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    await waitFor(() =>
+      expect(creditsAuth.readBillingPlan).toHaveBeenCalledTimes(2),
+    );
+    await act(async () => {
+      first.resolve({ kind: "ok", plan: OWNER });
+      await first.promise;
+    });
+    expect(screen.queryByText("Sync")).toBeNull();
+
+    await act(async () => {
+      second.resolve({
+        kind: "ok",
+        plan: { ...OWNER, plan: { ...SYNC, name: "Pro" } },
+      });
+      await second.promise;
+    });
+
+    expect(await screen.findByText("Pro")).toBeTruthy();
+    expect(screen.queryByText("Sync")).toBeNull();
+  });
+
   it("reads once where one return shows as a visible page and a focus", async () => {
     await showCard(OWNER);
     await settled();

@@ -45,6 +45,7 @@ import { useThreadOpening } from "@/components/courier/use-thread-opening";
 import { TileFindContext } from "@/components/epic-canvas/tile-find/tile-find-adapter-context";
 import { mentionRootsFromWorktreeBinding } from "@/hooks/composer/use-workspace-mention-roots";
 import { shownPath } from "@traycer/protocol/host/agent/gui/path-display";
+import { useBuyingOffer } from "@/hooks/buying/use-buying-offer";
 import { useRegionShown } from "@/lib/layout-overrides";
 import { DrawnMarkdownTexts } from "@/markdown/drawn-markdown-text";
 import { isThinkingShown } from "@/stores/layout/layout-store";
@@ -269,6 +270,8 @@ export function useChatFindController(
   const readChipLabels = useReferenceChipLabels();
   const readCourierNames = useCourierNames();
   const botName = outsideBotName(useOutsideBot());
+  // A failed turn's text says what this offer lets it say.
+  const buyingOffer = useBuyingOffer();
   const chatFindAdapterRef = useRef<ChatFindAdapter | null>(null);
   const proposalText = useProposalFindText(
     useCallback(() => {
@@ -755,6 +758,7 @@ export function useChatFindController(
   }, [
     args.pieces,
     botName,
+    buyingOffer,
     backgroundToolBlockIds,
     drawnReplyQuote,
     isBotConversationRow,

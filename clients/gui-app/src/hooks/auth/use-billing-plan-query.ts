@@ -1,6 +1,7 @@
 import {
   queryOptions,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { ReadBillingPlanFetchResult } from "@traycer-clients/shared/auth/billing-plan";
@@ -8,6 +9,7 @@ import { useOnceOnReturn } from "@/hooks/use-once-on-return";
 import type { AuthService } from "@/lib/auth/auth-service";
 import { signInReadMeta } from "@/lib/auth/sign-in-moves";
 import { useAuthService } from "@/lib/host";
+import { rereadMountedQueries } from "@/lib/host/reread-mounted-queries";
 import { authQueryKeys } from "@/lib/query-keys";
 import { signedInUserId, useAuthStore } from "@/stores/auth/auth-store";
 
@@ -62,11 +64,13 @@ export function useAuthReadBillingPlan(
 ): UseQueryResult<BillingPlanAnswer> {
   const auth = useAuthService();
   const userId = useAuthStore(signedInUserId);
-  const plan = useQuery(billingPlanQueryOptions(auth, userId, account));
+  const queryClient = useQueryClient();
+  const options = billingPlanQueryOptions(auth, userId, account);
+  const plan = useQuery(options);
   // Not joined to a read under way, which can be older than what they changed.
   useOnceOnReturn(
     userId !== null && account !== null,
-    () => void plan.refetch({ cancelRefetch: true }),
+    () => void rereadMountedQueries(queryClient, options.queryKey),
   );
   return plan;
 }

@@ -28,21 +28,29 @@ interface HostRemovalMutationContext {
 
 const NOT_REMOVED = "Couldn't remove this host.";
 
-/** The removal's answer was lost, and so was the list that would have told. */
+const LOOK_IN_HOSTS = "Check whether it's still in Hosts before you try again.";
+const CAN_COME_BACK =
+  "It's no longer in your account, but signing in on it may bring it back.";
+
+/** The removal's answer was lost, and nothing else says it was made. */
 class RemovalUnconfirmedError extends Error {
-  constructor() {
-    super("Check whether it's still in Hosts before you try again.");
+  constructor(says: string) {
+    super(says);
     this.name = "RemovalUnconfirmedError";
   }
 }
 
-/** What to say of a removal that didn't end as one. */
-function notRemovedText(error: Error): string {
-  const unconfirmed =
+function isUnconfirmed(error: Error): boolean {
+  return (
     error instanceof RemovalUnconfirmedError ||
     (error instanceof SettingsSaveSignInEndedError &&
-      hostWriteFailureOutcome(error, null) === "unknown");
-  return unconfirmed
+      hostWriteFailureOutcome(error, null) === "unknown")
+  );
+}
+
+/** What to say of a removal that didn't end as one. */
+function notRemovedText(error: Error): string {
+  return isUnconfirmed(error)
     ? "Couldn't confirm that this host was removed."
     : NOT_REMOVED;
 }
@@ -79,7 +87,7 @@ async function settleLostRemoval(
   if (listed === true) listed = await stillListed(auth, hostId);
   // The list of whoever has signed in since says nothing of this removal.
   if (listed === null || writePressEnded(write)) {
-    throw new RemovalUnconfirmedError();
+    throw new RemovalUnconfirmedError(LOOK_IN_HOSTS);
   }
   if (listed) throw new Error("It's still in your account. Try again.");
 }
@@ -164,9 +172,15 @@ export function useRemoveHostForGood(
     writeName: "hosts.remove",
     remove: async (auth, write) => {
       const result = await auth.removeHostForGood(hostId);
-      if (result.kind === "network-error")
-        await settleLostRemoval(auth, hostId, write);
-      else unwrapRemoveHostResult(result);
+      if (result.kind !== "network-error") {
+        unwrapRemoveHostResult(result);
+        return;
+      }
+      await settleLostRemoval(auth, hostId, write);
+      // "Remove from account" takes a host off the list too, and its id can
+      // sign in again. Asking once more changes nothing if this was done.
+      const again = await auth.removeHostForGood(hostId);
+      if (again.kind !== "ok") throw new RemovalUnconfirmedError(CAN_COME_BACK);
     },
   });
 }
@@ -243,6 +257,14 @@ function useHostRemovalMutation(
       });
     },
     onSettled: () => refreshComputerPlacementReads(queryClient, hostId),
-    onError: (error) => toastFromAuthError(error, notRemovedText(error)),
+    onError: (error, _variables, context) => {
+      toastFromAuthError(error, notRemovedText(error));
+      if (!isUnconfirmed(error) || !context?.auth) return;
+      // It may have been made, and the toast sends the person to the list.
+      void context.directory?.refresh();
+      void invalidateListAfterMutation(queryClient, {
+        queryKey: authQueryKeys.registeredHosts(context.auth, context.userId),
+      });
+    },
   });
 }

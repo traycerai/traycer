@@ -23,15 +23,16 @@ export function SandboxesUnreadTeam(props: {
     )?.ownerId ?? null;
   const user = useAuthUser();
   const environment = useTeamEnvironment(teamId);
+  const { refetch: readList } = list;
   const { refetch: readUser } = user;
   const { refetch: readEnvironment } = environment;
   const refetch = useCallback(
-    () => Promise.all([readUser(), readEnvironment()]),
-    [readUser, readEnvironment],
+    () => Promise.all([readList(), readUser(), readEnvironment()]),
+    [readList, readUser, readEnvironment],
   );
-  // Once both have answered and the team is still not named, that is a failure
-  // whatever they said.
-  const reading = user.isFetching || environment.isFetching;
+  // Once all have answered and the team is still not named, that is a failure
+  // whatever they said. The list is read elsewhere, so it can still be to come.
+  const reading = list.isPending || user.isFetching || environment.isFetching;
   const read = useBoundedRead({
     isPending: reading,
     isError: !reading,

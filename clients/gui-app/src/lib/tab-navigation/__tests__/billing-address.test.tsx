@@ -52,6 +52,7 @@ import { useAuthStore } from "@/stores/auth/auth-store";
 import { useEpicCanvasStore } from "@/stores/epics/canvas/store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import {
+  creditsDestination,
   useSettingsScopeStore,
   useSettingsVisit,
 } from "@/stores/settings/settings-scope-store";
@@ -69,6 +70,7 @@ import {
   useSystemTabModalController,
   type SystemTabModalApi,
 } from "@/stores/tabs/use-system-tab-modal";
+import { holdEnvironmentList } from "./settings-address-test-support";
 
 vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
@@ -341,6 +343,45 @@ describe.each(WIDTHS)("a Billing address as the $surface", ({ width }) => {
       environmentId: BETA.environmentId,
     });
     expect(router.state.location.search).not.toHaveProperty("account");
+  });
+
+  it("shows the saved account after a later address names no account", async () => {
+    pickTeam(BETA);
+    const release = holdEnvironmentList();
+    const router = openRouter([seedTask(), billingAddress(ACME.teamId)]);
+    await waitFor(() =>
+      expect(useSettingsScopeStore.getState().credits).not.toBeNull(),
+    );
+
+    await act(() => router.navigate({ href: billingAddress("acme") }));
+    release();
+
+    expect(await screen.findByText("beta · $25.00 left")).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: BETA.environmentId,
+    });
+  });
+
+  it("follows an in-app ask at an address that names no account", async () => {
+    pickTeam(BETA);
+    const router = openRouter([seedTask()]);
+    act(() =>
+      useSettingsScopeStore.setState({
+        credits: creditsDestination(
+          { type: "TEAM", teamId: ACME.teamId },
+          null,
+        ),
+      }),
+    );
+
+    await act(() => router.navigate({ href: "/settings/credits" }));
+
+    expect(await screen.findByText("acme · $18.25 left")).toBeTruthy();
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual({
+      kind: "team",
+      environmentId: ACME.environmentId,
+    });
   });
 
   it("opens the team an address names in capitals", async () => {

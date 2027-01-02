@@ -167,6 +167,18 @@ export function pick() {
   return useSettingsEnvironmentPickStore.getState().pick;
 }
 
+/** Holds the environment list until the returned release. */
+export function holdEnvironmentList(): () => void {
+  const held = Promise.withResolvers<void>();
+  const listed = creditsAuth.listEnvironments.getMockImplementation();
+  if (listed === undefined) throw new Error("No environment list is set.");
+  creditsAuth.listEnvironments.mockImplementation(async () => {
+    await held.promise;
+    return listed();
+  });
+  return () => held.resolve();
+}
+
 /** The account's teams become `teams`, and the environment list says so. */
 export async function teamsBecome(
   queryClient: QueryClient,

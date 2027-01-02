@@ -36,6 +36,7 @@ import {
   STRANGER,
   addressRouter,
   endSettingsAddress,
+  holdEnvironmentList,
   pick,
   resetSettingsAddress,
   seedTask,
@@ -137,18 +138,6 @@ function tabOf(account: string): SandboxesTab {
 
 const asked = () => useSettingsScopeStore.getState().asked;
 
-/** Holds the environment list until the returned release. */
-function holdEnvironmentList(): () => void {
-  const held = Promise.withResolvers<void>();
-  const listed = creditsAuth.listEnvironments.getMockImplementation();
-  if (listed === undefined) throw new Error("No environment list is set.");
-  creditsAuth.listEnvironments.mockImplementation(async () => {
-    await held.promise;
-    return listed();
-  });
-  return () => held.resolve();
-}
-
 /** The list has answered, and the page has done what it does with it. */
 async function listAnswers(queryClient: QueryClient): Promise<void> {
   await teamsBecome(queryClient, [ACME, BETA]);
@@ -193,6 +182,23 @@ describe.each(PAGES)("a $name address", (page) => {
         expect(router.state.location.search).not.toHaveProperty("account");
       },
     );
+
+    it("shows the saved account after a later address names no account", async () => {
+      pickTeam(BETA);
+      const release = holdEnvironmentList();
+      const { router, queryClient } = openRouter([
+        seedTask(),
+        `${page.path}?account=${ACME.teamId}`,
+      ]);
+      await waitFor(() => expect(asked()).not.toBeNull());
+
+      await act(() => router.navigate({ href: `${page.path}?account=acme` }));
+      release();
+      await listAnswers(queryClient);
+
+      expect(screen.getByText(page.line(valueOf(BETA)))).toBeTruthy();
+      expect(pick()).toEqual(BETA_PICK);
+    });
 
     it("drops what it still asks when another section is opened", async () => {
       pickTeam(BETA);

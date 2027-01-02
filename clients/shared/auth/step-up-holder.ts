@@ -124,8 +124,13 @@ export class StepUpHolder {
     }
   }
 
-  /** Forgets the credential, whatever it was confirmed for. */
+  /**
+   * Forgets the credential, whatever it was confirmed for, and a confirm still
+   * waiting for its code once the person who started it is no longer signed in.
+   * A renewed sign-in of the same person leaves that one waiting.
+   */
   clear(): void {
     this.held = null;
+    if (this.started?.userId !== this.signedInUserId()) this.started = null;
   }
 }

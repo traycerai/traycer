@@ -531,6 +531,41 @@ export function describeHeldStepUpContract<
       expect(bearers).toEqual([`Bearer ${held}`]);
     });
 
+    it("drops a confirm that waits for its code when the person signs out", async () => {
+      const purpose = PURPOSES["session-sign-out"];
+      const { host } = await holdingStepUp(purpose);
+      await host.requestStepUpChallenge(STORED, purpose);
+
+      await expect(host.tokenStore.delete(STORED)).resolves.not.toBe("kept");
+      // Signed out, a code for that confirm is not even sent.
+      sent.length = 0;
+      await expect(
+        host.verifyStepUpChallenge(STORED, "123456"),
+      ).resolves.toEqual({ kind: "invalid" });
+      expect(
+        sent.filter((request) =>
+          request.url.endsWith("/api/v3/user/step-up/verify"),
+        ),
+      ).toEqual([]);
+      await host.tokenStore.signIn(
+        { token: "next-token", refreshToken: "next-refresh" },
+        { id: userIdFor(purpose), email: CHANGE.email, name: "Ada" },
+      );
+
+      await expect(
+        host.verifyStepUpChallenge(STORED, "123456"),
+      ).resolves.toEqual({ kind: "invalid" });
+      await host.revokeUserSession(CALLER, "family-1", true);
+      // Signing in again reads the fleet too, on its own bearer.
+      expect(
+        sent.flatMap((request) =>
+          request.url.endsWith("/api/v3/user/sessions/family-1")
+            ? [request.authorization]
+            : [],
+        ),
+      ).toEqual([`Bearer ${CALLER}`]);
+    });
+
     it("does not send a confirm for another person with the same name and email", async () => {
       const { before, after, bearers } = await signOutAfterStoring({
         id: "another-person",

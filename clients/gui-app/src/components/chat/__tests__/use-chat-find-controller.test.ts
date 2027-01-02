@@ -53,6 +53,15 @@ import {
   EpicSessionContext,
 } from "@/lib/registries/epic-session-registry";
 import type { OpenEpicStoreHandle } from "@/stores/epics/open-epic/store";
+import type { IRunnerHost } from "@traycer-clients/shared/platform/runner-host";
+import { installRunnerHostSnapshot } from "@/lib/host/runner-host-snapshot";
+import { setMobileApp, setMobileAppPlatform } from "@/lib/mobile-app";
+import { RunnerHostContext } from "@/providers/runner-host-context";
+import {
+  FakeAppStorefront,
+  leaveBuyingCase,
+} from "../../../../__tests__/buying-cases";
+import { createFakeRunnerHost } from "../../../../__tests__/create-fake-runner-host";
 
 const TILE_INSTANCE_ID = "find-controller-tile";
 const EMPTY_BACKGROUND_TOOL_BLOCK_IDS: ReadonlySet<string> = new Set<string>();
@@ -178,6 +187,8 @@ describe("useChatFindController - chain-open on reveal", () => {
     /** What the list draws; `null` is the whole transcript. */
     readonly drawn: ReadonlyArray<ChatMessageModel> | null;
     readonly visible: boolean;
+    /** The shell, for a turn whose words depend on it. Fixed at mount. */
+    readonly runnerHost: IRunnerHost | null;
   }
 
   const TRANSCRIPT_SCOPE: ControllerScope = {
@@ -185,6 +196,7 @@ describe("useChatFindController - chain-open on reveal", () => {
     getSubagentViewRoot: () => null,
     drawn: null,
     visible: true,
+    runnerHost: null,
   };
 
   function renderController(
@@ -239,15 +251,19 @@ describe("useChatFindController - chain-open on reveal", () => {
 
     function Wrapper(props: { readonly children: ReactNode }) {
       return createElement(
-        ChatFindForceTileInstanceIdContext.Provider,
-        { value: TILE_INSTANCE_ID },
+        RunnerHostContext.Provider,
+        { value: initialScope.runnerHost },
         createElement(
-          ChatFindForceStoreContext.Provider,
-          { value: forceStore },
+          ChatFindForceTileInstanceIdContext.Provider,
+          { value: TILE_INSTANCE_ID },
           createElement(
-            TileFindContext.Provider,
-            { value: tileFindContext },
-            props.children,
+            ChatFindForceStoreContext.Provider,
+            { value: forceStore },
+            createElement(
+              TileFindContext.Provider,
+              { value: tileFindContext },
+              props.children,
+            ),
           ),
         ),
       );
@@ -365,6 +381,48 @@ describe("useChatFindController - chain-open on reveal", () => {
         .getState()
         .forcedKeyIds.has(serializeChatCollapsibleKey(expectedKey)),
     ).toBe(true);
+  });
+
+  it("counts a refused turn's matches again when the store's country changes", () => {
+    const storefront = new FakeAppStorefront("USA");
+    const runnerHost = createFakeRunnerHost({ appStorefront: storefront });
+    installRunnerHostSnapshot(runnerHost);
+    setMobileApp(true);
+    setMobileAppPlatform("ios");
+    onTestFinished(leaveBuyingCase);
+    const refused: ChatMessageModel = {
+      ...makeMessage(2, "assistant"),
+      segments: [
+        {
+          id: "refused",
+          kind: "error",
+          hostTimestamp: null,
+          message:
+            "You're out of credits. Please purchase credits or upgrade your plan to continue using Traycer.",
+          recoverable: false,
+          code: "RUNTIME_THROWN",
+          failure: null,
+        },
+      ],
+    };
+    const { getAdapter } = renderController([refused], {
+      ...TRANSCRIPT_SCOPE,
+      runnerHost,
+    });
+    act(() => {
+      void getAdapter().search({
+        requestId: 1,
+        query: "purchase",
+        matchCase: false,
+      });
+    });
+    expect(getAdapter().getSnapshot().total).toBe(1);
+
+    act(() => storefront.change("DEU"));
+    expect(getAdapter().getSnapshot().total).toBe(0);
+
+    act(() => storefront.change("USA"));
+    expect(getAdapter().getSnapshot().total).toBe(1);
   });
 
   it("does not scroll for a search made while the chat is off screen", () => {

@@ -7,7 +7,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type Mock,
+  type MockInstance,
+} from "vitest";
 import type { AuthenticatedUser } from "@traycer/protocol/auth";
 import type { EnvironmentDescriptorV11 } from "@traycer/protocol/host/environment/contracts";
 import {
@@ -23,6 +31,7 @@ import {
   type TeamPageHarness,
 } from "@/components/settings/environment/__tests__/team-configuration-test-support";
 import { SandboxesSettingsPanel } from "@/components/settings/panels/sandboxes-settings-panel";
+import { useEnvironmentListQuery } from "@/hooks/environment/use-environment-list-query";
 import {
   resetSandboxesPage,
   selectSandboxesTab,
@@ -36,6 +45,8 @@ vi.mock("@tanstack/react-router", async (importOriginal) => ({
 }));
 
 const READ_FAILED = "Couldn't read Acme's sandboxes.";
+/** Whatever the page calls the team. */
+const ANY_READ_FAILED = /^Couldn't read .+ sandboxes\.$/;
 const TEAM_UNREAD: TeamEnvironmentFetchResult = {
   kind: "network-error",
   detail: "The transport did not answer.",
@@ -102,6 +113,9 @@ function memberOfAcme(): AuthenticatedUser {
 
 interface Reads {
   readonly harness: TeamPageHarness;
+  readonly list: Mock<
+    () => Promise<{ environments: EnvironmentDescriptorV11[] }>
+  >;
   readonly user: MockInstance<
     TeamPageHarness["auth"]["fetchAuthenticatedUser"]
   >;
@@ -110,8 +124,9 @@ interface Reads {
 
 /** A Viewer of Acme, who owns Personal, with Acme picked. */
 function signIn(): Reads {
+  const list = vi.fn(() => Promise.resolve({ environments: ROWS }));
   const harness = mountSignedInTeamPage(poolSource("viewer"), {
-    "environment.list": () => ({ environments: ROWS }),
+    "environment.list": list,
     "environment.members": () => ({
       members: [],
       nextCursor: null,
@@ -128,11 +143,27 @@ function signIn(): Reads {
   useSettingsEnvironmentPickStore.setState({
     pick: { kind: "team", environmentId: "env-a" },
   });
-  return { harness, user, team };
+  return { harness, list, user, team };
 }
 
 function open(reads: Reads): void {
   render(<SandboxesSettingsPanel />, { wrapper: reads.harness.Wrapper });
+}
+
+function ListReader(): null {
+  useEnvironmentListQuery(true);
+  return null;
+}
+
+/** The page beside the Settings sidebar's read of the environment list. */
+function openBesideSidebar(reads: Reads): void {
+  render(
+    <>
+      <ListReader />
+      <SandboxesSettingsPanel />
+    </>,
+    { wrapper: reads.harness.Wrapper },
+  );
 }
 
 /** What the page would ask Personal about, were Personal standing in. */
@@ -200,6 +231,47 @@ describe("Settings › Sandboxes while the picked team is unread", () => {
 
     expect(await teamTab()).toBeTruthy();
     expect(screen.queryByText(READ_FAILED)).toBeNull();
+  });
+
+  it("shows no failure while the environment list is still to come", async () => {
+    const reads = signIn();
+    const heldList = Promise.withResolvers<{
+      environments: EnvironmentDescriptorV11[];
+    }>();
+    const heldTeam = Promise.withResolvers<TeamEnvironmentFetchResult>();
+    reads.list.mockReturnValue(heldList.promise);
+    reads.team.mockReturnValue(heldTeam.promise);
+    openBesideSidebar(reads);
+    await waitFor(() => expect(reads.list).toHaveBeenCalled());
+    // A team is asked for only once the signed-in user's read has settled.
+    await waitFor(() => expect(reads.team).toHaveBeenCalledWith("team-a"));
+
+    expectNothingOfPersonal(reads.harness);
+    expect(screen.queryByText(ANY_READ_FAILED)).toBeNull();
+
+    act(() => heldList.resolve({ environments: ROWS }));
+    act(() => heldTeam.resolve({ kind: "ok", environmentId: "env-a" }));
+
+    expect(await teamTab()).toBeTruthy();
+  });
+
+  it("reads the environment list again on Retry when that read failed", async () => {
+    const reads = signIn();
+    reads.list.mockRejectedValue(new Error("The list read failed."));
+    reads.team.mockResolvedValue(TEAM_UNREAD);
+    openBesideSidebar(reads);
+    // Without the list, the page has no name for the team.
+    expect(
+      await screen.findByText("Couldn't read this team's sandboxes."),
+    ).toBeTruthy();
+    expectNothingOfPersonal(reads.harness);
+
+    reads.list.mockResolvedValue({ environments: ROWS });
+    reads.team.mockResolvedValue({ kind: "ok", environmentId: "env-a" });
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    expect(await teamTab()).toBeTruthy();
+    expect(screen.queryByText(ANY_READ_FAILED)).toBeNull();
   });
 
   it("says the same when the signed-in user can't be read, so no team is known", async () => {

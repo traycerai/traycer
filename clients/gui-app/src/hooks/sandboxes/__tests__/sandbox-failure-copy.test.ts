@@ -506,11 +506,7 @@ describe.each(BUYING_CASES)(
       });
 
       expect(message).toBe(
-        {
-          link: "Your team allowance doesn't cover an hour of this sandbox. Add $1.25 and try again.",
-          words: "Your team allowance doesn't cover an hour of this sandbox.",
-          nothing: "Your team allowance doesn't cover an hour of this sandbox.",
-        }[buyingCase.offer],
+        "Your team allowance doesn't cover an hour of this sandbox.",
       );
     });
 

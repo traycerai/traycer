@@ -82,8 +82,7 @@ function insufficientCreditCopy(
   const cover = failure.creditSource === "team-allowance" ? "doesn't" : "don't";
   const sentence = `${pot} ${cover} cover an hour of this sandbox.`;
   // An admin raises an allowance; nobody adds credit to one.
-  if (offer === "words" && failure.creditSource === "team-allowance")
-    return sentence;
+  if (failure.creditSource === "team-allowance") return sentence;
   return creditLine(
     sentence,
     failure.shortfallMc === null

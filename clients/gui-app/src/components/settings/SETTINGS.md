@@ -7568,7 +7568,7 @@ means the drain UI renders NOTHING - never a zero, which would offer to end
     leave a host removed and expect it back.
     When the answer to a removal is lost, the account's list is read again:
     gone is a success, still there is a failure, and a list that can't be read
-    gets **Couldn't confirm that this host was removed**. A successful removal returns Settings to the active
+    (or a Remove for good that isn't confirmed when it is sent once more) gets **Couldn't confirm that this host was removed**. A successful removal returns Settings to the active
     host (`scope.returnToActive`): left pinned to the removed id, the page fell
     to the `vanished` notice ("<uuid> is no longer registered") as soon as the
     lists refreshed. `vanished` stays the answer for a host that disappears

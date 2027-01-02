@@ -521,9 +521,9 @@ export abstract class InPageRunnerHost {
       return;
     }
     this.listChecks.clear();
+    this.selectionIdentity.set(userId);
     // It acts as the person who confirmed, whoever asks.
     this.stepUp.clear();
-    this.selectionIdentity.set(userId);
     void this.refreshHostFleet();
   }
 

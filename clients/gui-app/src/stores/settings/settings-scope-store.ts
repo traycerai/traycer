@@ -95,20 +95,25 @@ export function creditsDestination(
   return { payer, act: startPageFollow(), visit };
 }
 
-/** Counts the person's act of opening `section` by an address, and asks it. */
+/**
+ * Counts the person's act of opening `section` by an address, and asks it. An
+ * address that names nothing leaves the page on the saved pick.
+ */
 export function askAddressedPage(
   section: AddressedSection,
   payer: AccountContext | null,
   part: AddressedPart | null,
 ): void {
   if (section === "credits") {
-    if (payer !== null)
-      useSettingsScopeStore.setState({
-        credits: creditsDestination(payer, null),
-      });
+    useSettingsScopeStore.setState({
+      credits: payer === null ? null : creditsDestination(payer, null),
+    });
     return;
   }
-  if (payer === null && part === null) return;
+  if (payer === null && part === null) {
+    useSettingsScopeStore.setState({ asked: null });
+    return;
+  }
   const act = startPageFollow();
   const account = payer === null ? null : { payer, act };
   useSettingsScopeStore.setState({
