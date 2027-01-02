@@ -81,15 +81,6 @@ vi.mock("@/hooks/agent/use-stop-agent-mutation", () => ({
 vi.mock("@/hooks/host/use-tab-host-client", () => ({
   useTabHostClient: () => null,
 }));
-vi.mock("../use-chat-clone-offer", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../use-chat-clone-offer")>()),
-  useChatCloneOffer: () => ({
-    sourceOwnerUserId: "user-1",
-    sourceTitle: "Review chat",
-    offer: { cloning: false, hasOtherComputer: false, clone: () => undefined },
-  }),
-  useMayMoveChat: () => false,
-}));
 
 import {
   ChatDockWorkspaceControls,
@@ -137,6 +128,7 @@ import type { ChatRestoreContextValue } from "@/components/chat/chat-restore-con
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TabHostProvider } from "@/components/epic-canvas/tab-host-provider";
 import { WithTestQueryClient } from "@/__tests__/with-test-query-client";
+import { HeldValueHostRuntime } from "@/components/settings/personal/__tests__/held-value-host-runtime";
 
 const EPIC_ID = "epic-1";
 const CHAT = "chat-1";
@@ -384,7 +376,7 @@ describe("the view eye in a chat tile's lower surface", () => {
     },
   );
 
-  it("draws no eye in lower surfaces in any non-composer state", () => {
+  it("draws no eye in lower surfaces in any non-composer state", async () => {
     // Viewer read-only row
     render(
       <ChatLowerInteractionSurfaces
@@ -394,8 +386,9 @@ describe("the view eye in a chat tile's lower surface", () => {
         )}
       />,
       "bot",
-      (inner) => inner,
+      (inner) => <HeldValueHostRuntime>{inner}</HeldValueHostRuntime>,
     );
+    await screen.findByRole("button", { name: "Change host" });
     expect(screen.queryByTestId("composer-stub")).toBeNull();
     expect(eyes()).toHaveLength(0);
     cleanup();
@@ -415,8 +408,9 @@ describe("the view eye in a chat tile's lower surface", () => {
         )}
       />,
       "bot",
-      (inner) => inner,
+      (inner) => <HeldValueHostRuntime>{inner}</HeldValueHostRuntime>,
     );
+    await screen.findByRole("button", { name: "Change host" });
     expect(eyes()).toHaveLength(0);
     cleanup();
     coolAllEpics();
