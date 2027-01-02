@@ -202,7 +202,9 @@ export function EnvironmentPickUpkeep(): ReactNode {
   const configuration = configurationOf(pick);
   return (
     <>
-      {pick.kind === "personal" && local !== undefined ? (
+      {pick.kind === "personal" &&
+      pick.environmentId === undefined &&
+      local !== undefined ? (
         <FollowLocalEditor host={local} />
       ) : null}
       {moved === null ? null : (

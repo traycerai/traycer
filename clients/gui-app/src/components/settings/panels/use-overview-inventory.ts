@@ -328,12 +328,13 @@ function selectedEnvironment(
   binding: EnvironmentHostBinding,
 ): boolean {
   const { environment } = binding;
+  if (
+    pick.environmentId !== undefined &&
+    environment.environmentId !== pick.environmentId
+  )
+    return false;
   if (pick.kind === "team") {
-    if (
-      environment.ownerKind !== "organization" ||
-      environment.environmentId !== pick.environmentId
-    )
-      return false;
+    if (environment.ownerKind !== "organization") return false;
   } else if (
     environment.ownerKind !== "user" ||
     environment.ownerId !== viewer

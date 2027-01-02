@@ -466,7 +466,10 @@ export function environmentMatchesSearch(input: {
   )
     return true;
   if (pick.kind === "personal") {
-    return "personal".includes(normalizedQuery);
+    const label = pick.environmentId
+      ? teamLabelById.get(pick.environmentId)
+      : "Personal";
+    return label?.toLowerCase().includes(normalizedQuery) ?? false;
   }
   if (pick.kind === "team") {
     const label = teamLabelById.get(pick.environmentId) ?? "";
@@ -503,7 +506,7 @@ function isVanishedPreviewCandidate(
   if (environmentPickValue(activePick) === environmentPickValue(candidate)) {
     return false;
   }
-  if (candidate.kind === "team") {
+  if (candidate.kind !== "local" && candidate.environmentId !== undefined) {
     return !teamLabelById.has(candidate.environmentId);
   }
   if (candidate.kind === "local") {

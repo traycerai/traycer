@@ -21,7 +21,11 @@ import {
   useEnvironmentInvitationsEntryHash,
   useEnvironmentInvitationsQuery,
 } from "@/hooks/environment/use-environment-invitations";
-import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
+import {
+  PERSONAL_PICK,
+  environmentPickValue,
+  type ConfigurationPick,
+} from "@/lib/settings-environment-pages";
 import type { SettingsSectionId } from "@/lib/settings-sections";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
 import { TeamReadFailed } from "./team-read-failed";
@@ -88,9 +92,7 @@ function invitedInsteadLine(invitation: EnvironmentInvitation): string {
 const CONFIGURATION_UNAVAILABLE = "These settings are no longer available.";
 
 /** The configuration a cloud-read page shows: a team's, or Personal. */
-export type CloudConfigurationTarget =
-  | { readonly kind: "team"; readonly environmentId: string }
-  | { readonly kind: "personal" };
+export type CloudConfigurationTarget = ConfigurationPick;
 
 /**
  * Pages read `target` from the cloud. Nothing mounts with the host source
@@ -125,14 +127,20 @@ export function ConfigurationSourceBoundary(props: {
   const onTeamComputer = ownership !== "not-team";
   const registryPending = useRegisteredHosts().isPending;
   const ownershipPending = ownership === "unknown" && registryPending;
-  const { list, descriptor } = useConfigurationTarget(target);
+  const { list, descriptor, readOnly } = useConfigurationTarget(target);
   const listFailed = list.isError;
+  const selectionKey = environmentPickValue(target);
   const source = useMemo<ConfigurationSource>(
     () =>
       descriptor === undefined
         ? { kind: "host" }
-        : configurationSourceOf(descriptor, { listFailed, onTeamComputer }),
-    [descriptor, listFailed, onTeamComputer],
+        : configurationSourceOf(descriptor, {
+            listFailed,
+            onTeamComputer,
+            readOnly,
+            selectionKey,
+          }),
+    [descriptor, listFailed, onTeamComputer, readOnly, selectionKey],
   );
   useConfigurationRevision(descriptor?.environmentId ?? null, target.kind);
   const gone = useGoneConfiguration({

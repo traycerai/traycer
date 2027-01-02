@@ -264,6 +264,22 @@ describe("<SettingsEnvironmentPickPersistLifecycleBridge />", () => {
     expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(ALICE_TEAM);
   });
 
+  it("restores the exact Personal sibling and its own host selection", () => {
+    const pick = { kind: "personal", environmentId: "env-other" } as const;
+    const host = { environment: "personal:env-other", ...LAPTOP };
+    saveBeforeReload(ALICE_ID, { pick, host });
+    mountBridge();
+    signIn(ALICE_ID);
+    expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(pick);
+    expect(
+      useSettingsHostScopeStore.getState().hostByEnvironment[host.environment],
+    ).toMatchObject(LAPTOP);
+    act(() => useSettingsHostScopeStore.getState().selectHost(pick, LAPTOP));
+    expect(savedFor(ALICE_ID, "tab-1")).toMatchObject({
+      state: { pick, host },
+    });
+  });
+
   it("saves the person's pick and the computer chosen inside it for this window and account", () => {
     mountBridge();
     signIn(ALICE_ID);

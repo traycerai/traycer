@@ -1,3 +1,4 @@
+import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import { useCallback } from "react";
 import type { EnvironmentHostSummaries } from "@traycer-clients/shared/environment/configuration-hosts";
 import { environmentStatusQueryOptions } from "@/hooks/environment/use-registered-host-environment-statuses";
@@ -75,9 +76,7 @@ function firsthandHost(host: HostScopeOption): FirsthandHost {
  * the polled `environment.host.list` read for a result it discards.
  */
 export function useHostsRunningConfiguration(
-  target:
-    | { readonly kind: "personal" }
-    | { readonly kind: "team"; readonly environmentId: string },
+  target: ConfigurationPick,
   enabled: boolean,
 ): LiveConfigurationMembership {
   return useHostsRunningConfigurationRead(target, enabled).membership;
@@ -131,15 +130,13 @@ export interface HostsRunningConfigurationRead {
 
 /** {@link useHostsRunningConfiguration}, with the read behind it. */
 export function useHostsRunningConfigurationRead(
-  target:
-    | { readonly kind: "personal" }
-    | { readonly kind: "team"; readonly environmentId: string },
+  target: ConfigurationPick,
   enabled: boolean,
 ): HostsRunningConfigurationRead {
-  const personalTarget = target.kind === "personal";
+  // Status-only Personal membership belongs to the original Default.
+  const personalTarget = target.environmentId === undefined;
   const personal = usePersonalEnvironment(personalTarget);
-  const environmentId =
-    target.kind === "team" ? target.environmentId : personal.environmentId;
+  const environmentId = target.environmentId ?? personal.environmentId;
   const viewerId = useCloudChatViewerId();
   const queryClient = useQueryClient();
   const list = useConfigurationHostListQuery({
@@ -204,7 +201,9 @@ export function useHostsRunningConfigurationRead(
     unreadHostIds,
     localHostIds,
   });
-  const runningByStatus = computers.participants.map(firsthandHost);
+  const runningByStatus = personalTarget
+    ? computers.participants.map(firsthandHost)
+    : [];
   const firsthand = scope.hosts.map(firsthandHost);
   const modelForRows = (rows: EnvironmentHostSummaries["hosts"]) =>
     hostsRunningConfiguration({

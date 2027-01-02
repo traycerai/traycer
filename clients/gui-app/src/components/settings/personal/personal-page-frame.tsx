@@ -47,7 +47,10 @@ import { hostRunsPersonal } from "@/components/settings/environment/environment-
 import { SettingsPageLoading } from "@/components/settings/settings-page-loading";
 import { useHostNegotiatedMethodVersion } from "@/hooks/host/use-host-negotiated-method-version";
 import { useTeamViewingHost } from "@/hooks/environment/team/use-team-viewing-host";
-import type { EnvironmentPick } from "@/lib/settings-environment-pages";
+import {
+  configurationOf,
+  type EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { UnresolvedEnvironmentPage } from "@/components/settings/environment/unresolved-environment-page";
 import { GoneTeamPickUpkeep } from "@/components/settings/environment/configuration-source-boundary";
 
@@ -136,13 +139,14 @@ export function PersonalPageFrame(props: {
     return <UnresolvedEnvironmentPage />;
   }
   if (props.section !== "skills") {
-    if (pick.kind === "team" && environmentPage) {
+    const addressed = configurationOf(pick);
+    if (environmentPage && addressed?.environmentId !== undefined) {
       return (
         <CloudPageFrame
-          key={pick.environmentId}
+          key={addressed.environmentId}
           section={props.section}
           pick={pick}
-          target={{ kind: "team", environmentId: pick.environmentId }}
+          target={addressed}
         >
           {props.children}
         </CloudPageFrame>

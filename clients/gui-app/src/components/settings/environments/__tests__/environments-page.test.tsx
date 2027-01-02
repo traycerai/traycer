@@ -1,3 +1,7 @@
+import { directory } from "@traycer/protocol/environment/__tests__/multi-environment-fixtures";
+import { directoryPageSchema } from "@traycer/protocol/environment/directory";
+import { useAuthStore } from "@/stores/auth/auth-store";
+import { NamedSettingsProvider } from "../named-settings-provider";
 import {
   QueryClient,
   QueryClientProvider,
@@ -2047,6 +2051,81 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       moveButtonLabel: "Move when online",
       openSettingsDisabled: false,
     });
+  });
+
+  it("keeps invitation review and preview-only search with a complete named directory", () => {
+    const saved = useAuthStore.getState();
+    const owner = { kind: "personal", userId: "user-1" };
+    const page = directoryPageSchema.parse({
+      ...directory,
+      owners: [
+        { ...directory.owners[0], owner, seatId: null, total: 1 },
+        directory.owners[0],
+      ],
+      authorized: [
+        {
+          ...directory.authorized[0],
+          owner,
+          role: "owner",
+          audience: "personal",
+          environmentId: "env_00000000000000000000000007",
+        },
+        { ...directory.authorized[0], name: "Engineering", isDefault: false },
+      ],
+    });
+    const id = page.authorized[1].environmentId;
+    harnessState.invitations = [
+      {
+        environmentId: "env-invited",
+        teamName: "Orbit Labs",
+        role: "editor",
+        paidPlan: false,
+      },
+    ];
+    harnessState.hostLists = {
+      ...harnessState.hostLists,
+      hostsByEnvironmentId: new Map([[id, []]]),
+    };
+    useAuthStore.setState({
+      status: "signed-in",
+      contextMetadata: {
+        userId: "user-1",
+        username: "Meera",
+        directory: page,
+        scopedMethods: new Map([
+          ["scoped.directory.list", { major: 1, minor: 0 }],
+        ]),
+      },
+      shareableTeams: [{ teamId: "team", slug: "Acme", avatarUrl: null }],
+    });
+    try {
+      renderWithProviders(
+        <NamedSettingsProvider>
+          <EnvironmentsPage />
+        </NamedSettingsProvider>,
+      );
+      const search = screen.getByTestId("environments-search-input");
+      fireEvent.change(search, { target: { value: "Engineering" } });
+      expect(screen.queryByTestId(page.authorized[0].environmentId)).toBeNull();
+      fireEvent.click(screen.getByTestId(id));
+      expect(
+        screen.getByTestId("environments-open-settings").textContent,
+      ).toContain("Acme / Engineering");
+      expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(
+        PERSONAL_PICK,
+      );
+      expect(screen.getByTestId("environments-add-host")).not.toBeNull();
+      fireEvent.change(search, { target: { value: "" } });
+      fireEvent.click(
+        screen.getByTestId("environments-invitation-review-env-invited"),
+      );
+      expect(screen.getByTestId("invite-accept-dialog").textContent).toContain(
+        "Orbit Labs",
+      );
+    } finally {
+      cleanup();
+      useAuthStore.setState(saved, true);
+    }
   });
 
   it("handles Create team, invitation Review & Accept reset, retry notices, and Finish moving", () => {

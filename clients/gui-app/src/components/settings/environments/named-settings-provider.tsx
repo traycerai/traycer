@@ -1,5 +1,10 @@
+import { configurationForHome } from "./configuration-for-home";
 import { useMemo, type ReactNode } from "react";
-import type { ConfigurationPick } from "@/lib/settings-environment-pages";
+import type { JoinedEnvironment } from "@/components/environments/environment-view";
+import type {
+  ConfigurationPick,
+  EnvironmentPick,
+} from "@/lib/settings-environment-pages";
 import { useEnvironmentsPageStore } from "@/stores/settings/environments-page-store";
 import { useAuthStore } from "@/stores/auth/auth-store";
 import {
@@ -7,12 +12,31 @@ import {
   useSettingsEnvironmentPickStore,
 } from "@/stores/settings/settings-environment-pick-store";
 import {
+  negotiated,
   scopedIdentity,
   type DirectoryIdentity,
 } from "@/hooks/environment/scoped-authn";
 import { authorizedHomes } from "@/components/environments/authorized-homes";
 import { SettingsPickerContext } from "./settings-picker-context";
 import type { SettingsPickerProps } from "./environment-picker";
+
+function supportsDirectory(identity: DirectoryIdentity) {
+  return (
+    negotiated(identity, "scoped.host.directory") ||
+    negotiated(identity, "scoped.environment.counts") ||
+    negotiated(identity, "scoped.environment.create") ||
+    negotiated(identity, "scoped.directory.list")
+  );
+}
+
+function matchesPick(home: JoinedEnvironment, pick: EnvironmentPick) {
+  if (pick.kind === "team")
+    return !home.personal && home.id === pick.environmentId;
+  if (!home.personal || pick.kind === "unresolved") return false;
+  if (pick.kind === "personal" && pick.environmentId)
+    return home.id === pick.environmentId;
+  return home.isDefault;
+}
 
 function useNamedPicker(
   identity: DirectoryIdentity | null,
@@ -30,14 +54,10 @@ function useNamedPicker(
   const clearAfterSwitch = useEnvironmentsPageStore(
     (state) => state.clearAfterSwitch,
   );
-  const selected = homes.find((home) =>
-    pick.kind === "team"
-      ? home.id === pick.environmentId
-      : (pick.kind === "personal" || pick.kind === "local") &&
-        home.personal &&
-        home.isDefault,
-  );
-  if (!identity || !selected) return null;
+  if (!identity || !supportsDirectory(identity)) return null;
+  const selected = homes.find((home) => matchesPick(home, pick));
+  if (!selected) return null;
+  const currentId = selected.id;
   const groups: SettingsPickerProps["groups"] =
     identity.directory.owners.flatMap(({ owner, directoryRevision }) => {
       const personal = owner.kind === "personal";
@@ -52,11 +72,9 @@ function useNamedPicker(
     });
   function onSelect(id: string): ConfigurationPick | null {
     const home = homes.find((item) => item.id === id);
-    if (!home) return null;
-    const target: ConfigurationPick =
-      home.personal && home.isDefault
-        ? { kind: "personal" }
-        : { kind: "team", environmentId: id };
+    // A local settings source can share the Personal Default placement.
+    if (!home || currentId === id) return null;
+    const target = configurationForHome(home);
     setPick(target);
     clearAfterSwitch();
     return target;

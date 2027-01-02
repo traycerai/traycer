@@ -40,7 +40,7 @@ export interface EnvironmentPageAddress {
  */
 export type EnvironmentPick =
   | { readonly kind: "unresolved" }
-  | { readonly kind: "personal" }
+  | { readonly kind: "personal"; readonly environmentId?: string }
   | {
       readonly kind: "local";
       readonly hostId: string;
@@ -60,11 +60,11 @@ export type ConfigurationPick = Extract<
  * configuration's own list stops naming it, while the account still lists it:
  * the Host pages show the configuration as if none were chosen, and the
  * choice is dropped once a fresh answer confirms it (`EnvironmentPickUpkeep`).
- * A team's page so stays on the team. Personal keeps "<name> is no longer
+ * An explicitly addressed configuration stays selected. Personal Default keeps "<name> is no longer
  * here." with its Forget.
  */
 export function leavesWithConfiguration(pick: ConfigurationPick): boolean {
-  return pick.kind === "team";
+  return pick.environmentId !== undefined;
 }
 
 /** The pick as a configuration, or `null` for a Local row or no pick yet. */
@@ -83,7 +83,9 @@ export function environmentPickValue(pick: EnvironmentPick): string {
   if (pick.kind === "unresolved") return "";
   if (pick.kind === "local") return `local:${pick.hostId}`;
   if (pick.kind === "team") return `team:${pick.environmentId}`;
-  return "personal";
+  return pick.environmentId === undefined
+    ? "personal"
+    : `personal:${pick.environmentId}`;
 }
 
 /** Maps each Environment page to its Settings section. */

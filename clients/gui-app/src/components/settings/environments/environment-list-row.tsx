@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { Server, Monitor, Laptop, Users, Cloud, Check } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
@@ -37,7 +37,7 @@ export function EnvironmentListRow(props: {
   readonly localLabel: string | null;
   readonly tileKind: "personal" | "team" | "local";
   readonly hostIcon: "computer" | "sandbox" | null;
-  readonly title: string;
+  readonly title: string | ReactElement;
   readonly shortId: string | null;
   readonly subtitle: string;
   readonly trailingAction: ReactNode;
@@ -75,10 +75,16 @@ export function EnvironmentListRow(props: {
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="flex min-w-0 items-center gap-1.5">
-            <TruncatedTextWithTooltip
-              text={props.title}
-              className="min-w-0 truncate text-ui-sm font-medium text-foreground"
-            />
+            {typeof props.title === "string" ? (
+              <TruncatedTextWithTooltip
+                text={props.title}
+                className="min-w-0 truncate text-ui-sm font-medium text-foreground"
+              />
+            ) : (
+              <span className="min-w-0 text-ui-sm font-medium text-foreground">
+                {props.title}
+              </span>
+            )}
             {props.defaultBadge ? (
               <Badge size="xs" variant="muted">
                 {props.defaultBadge}

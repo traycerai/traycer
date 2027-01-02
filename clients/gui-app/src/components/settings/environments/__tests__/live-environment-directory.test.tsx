@@ -123,6 +123,12 @@ it("keeps an unbound computer in Personal during Move and clears its label when 
       <TooltipProvider>
         <NamedSettingsProvider>
           <LiveEnvironmentDirectory
+            controls={{
+              query: "",
+              preview: vi.fn(),
+              localRow: null,
+              remainingLocal: () => null,
+            }}
             computer={{ hostId: ACCESS_HOST_ID, localLabel: "This computer" }}
           />
         </NamedSettingsProvider>
@@ -177,9 +183,61 @@ it("keeps unsaved settings when the remaining directory pages arrive", () => {
     target: { value: "Edited while loading" },
   });
   act(() => {
-    useAuthStore.setState({ contextMetadata: { ...account, directory: page } });
+    useAuthStore.setState({
+      contextMetadata: {
+        ...account,
+        directory: page,
+        scopedMethods: new Map([
+          ["scoped.directory.list", { major: 1, minor: 0 }],
+        ]),
+      },
+    });
   });
   expect(screen.getByRole("textbox", { name: original.name })).toBe(
     screen.getByDisplayValue("Edited while loading"),
   );
+});
+
+function CurrentSelection() {
+  const picker = use(SettingsPickerContext);
+  if (!picker) return null;
+  return (
+    <button type="button" onClick={() => picker.onSelect(picker.selected.id)}>
+      {picker.selected.name}
+    </button>
+  );
+}
+it("keeps the local Shell source when the checked Personal placement is pressed", () => {
+  const pick = {
+    kind: "local",
+    hostId: ACCESS_HOST_ID,
+    hostName: "My computer",
+  } as const;
+  useSettingsEnvironmentPickStore.setState({ pick });
+  const metadata = {
+    userId: personal.userId,
+    username: "Meera",
+    directory: page,
+  };
+  useAuthStore.setState({ status: "signed-in", contextMetadata: metadata });
+  render(
+    <NamedSettingsProvider>
+      <CurrentSelection />
+    </NamedSettingsProvider>,
+  );
+  expect(screen.queryByRole("button")).toBeNull();
+  act(() => {
+    useAuthStore.setState({
+      contextMetadata: {
+        ...metadata,
+        scopedMethods: new Map([
+          ["scoped.host.directory", { major: 1, minor: 0 }],
+        ]),
+      },
+    });
+  });
+  const acts = useSettingsEnvironmentPickStore.getState().acts;
+  fireEvent.click(screen.getByRole("button", { name: original.name }));
+  expect(useSettingsEnvironmentPickStore.getState().pick).toEqual(pick);
+  expect(useSettingsEnvironmentPickStore.getState().acts).toBe(acts);
 });

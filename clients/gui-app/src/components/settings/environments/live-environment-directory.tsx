@@ -1,5 +1,5 @@
 import type { HostOwnership } from "@traycer-clients/shared/host-client/host-ownership";
-import { use } from "react";
+import { use, type ReactNode } from "react";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
 import { environmentCountsListSchema } from "@traycer/protocol/environment/operation-codecs";
 import type { EnvironmentCounts } from "@traycer/protocol/environment/environment-operations";
@@ -19,7 +19,8 @@ import {
 } from "@/hooks/environment/use-environment-cloud";
 import { currentViewerGeneration } from "@/stores/auth/viewer-generation";
 import { useAuthStore } from "@/stores/auth/auth-store";
-import { navigateToSettingsSection } from "@/lib/settings-navigation";
+import { configurationForHome } from "./configuration-for-home";
+import type { ConfigurationPick } from "@/lib/settings-environment-pages";
 import { SettingsPickerContext } from "./settings-picker-context";
 import { EnvironmentDirectory } from "./environment-directory";
 import type { SettingsPickerProps } from "./environment-picker";
@@ -190,48 +191,80 @@ function useThisComputer(
   };
 }
 
+interface DirectoryControls {
+  readonly query: string;
+  readonly preview: (pick: ConfigurationPick) => void;
+  readonly localRow: ReactNode;
+  readonly remainingLocal: (placed: boolean) => ReactNode;
+}
 function NamedDirectory({
+  controls,
   identity,
   picker,
   computer,
 }: {
+  controls: DirectoryControls;
   identity: DirectoryIdentity;
   picker: SettingsPickerProps;
   computer: LocalComputer | null;
 }) {
   const counts = useDirectoryFacts(identity, picker);
   const here = useThisComputer(computer, identity, picker);
-  const groups = picker.groups.map((group) => ({
-    ownerId: group.id,
-    name: group.name,
-    personal: group.personal,
-    rows: group.choices.map((home) => ({
-      id: home.id,
-      name: home.name,
-      isDefault: home.isDefault,
-      description: description(
-        group.personal,
-        home.everyone,
-        counts.get(home.id),
-        here?.id === home.id ? here.label : null,
-      ),
-    })),
-  }));
+  const groups = picker.groups
+    .map((group) => ({
+      ownerId: group.id,
+      name: group.name,
+      personal: group.personal,
+      rows: group.choices
+        .filter((home) =>
+          (group.name + " / " + home.name)
+            .toLowerCase()
+            .includes(controls.query),
+        )
+        .map((home) => ({
+          id: home.id,
+          name: home.name,
+          isDefault: home.isDefault,
+          description: description(
+            group.personal,
+            home.everyone,
+            counts.get(home.id),
+            here?.id === home.id ? here.label : null,
+          ),
+        })),
+    }))
+    .filter((group) => group.rows.length);
   return (
-    <EnvironmentDirectory
-      location={here?.location ?? null}
-      groups={groups}
-      selectedId={picker.selected.id}
-      onSelect={(id) => {
-        if (picker.onSelect(id)) navigateToSettingsSection("host");
-      }}
-    />
+    <>
+      <EnvironmentDirectory
+        computerRow={
+          here
+            ? {
+                id: here.id,
+                content: controls.query ? null : controls.localRow,
+              }
+            : null
+        }
+        location={here?.location ?? null}
+        groups={groups}
+        selectedId={picker.selected.id}
+        onSelect={(id) => {
+          const home = picker.groups
+            .flatMap((group) => group.choices)
+            .find((entry) => entry.id === id);
+          if (home) controls.preview(configurationForHome(home));
+        }}
+      />
+      {controls.remainingLocal(!!here && !controls.query)}
+    </>
   );
 }
 
 export function LiveEnvironmentDirectory({
   computer,
+  controls,
 }: {
+  controls: DirectoryControls;
   computer: LocalComputer | null;
 }) {
   const metadata = useAuthStore((state) => state.contextMetadata);
@@ -241,6 +274,7 @@ export function LiveEnvironmentDirectory({
   return (
     <NamedDirectory
       key={identity.userId}
+      controls={controls}
       picker={picker}
       identity={identity}
       computer={computer}

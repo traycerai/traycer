@@ -42,6 +42,27 @@ export interface SettingsPickerProps {
   readonly onSelect: (id: string) => ConfigurationPick | null;
 }
 
+function PhoneEnvironmentLabel({
+  home,
+  computer,
+}: {
+  home: JoinedEnvironment;
+  computer: string | null;
+}) {
+  const label = environmentLabel(home);
+  return (
+    <span className="flex min-w-0 items-baseline text-left">
+      <span className="min-w-0 truncate">{home.owner}</span>
+      {label !== home.owner && (
+        <span className="max-w-full shrink-0 wrap-anywhere whitespace-pre-wrap">{` / ${home.name}`}</span>
+      )}
+      {computer ? (
+        <span className="max-w-1/3 min-w-0 truncate whitespace-pre">{` · ${computer}`}</span>
+      ) : null}
+    </span>
+  );
+}
+
 export function PhoneEnvironmentPicker(props: SettingsPickerProps) {
   const [open, setOpen] = useState(false);
   return (
@@ -51,12 +72,12 @@ export function PhoneEnvironmentPicker(props: SettingsPickerProps) {
           data-testid="settings-phone-scope-line"
           variant="muted"
           size="sm"
-          className="-ml-2 max-w-full"
+          className="-ml-2 h-auto min-h-7 min-w-0 max-w-full"
         >
-          <span className="truncate">
-            {environmentLabel(props.selected)}
-            {props.computer ? ` · ${props.computer}` : null}
-          </span>
+          <PhoneEnvironmentLabel
+            home={props.selected}
+            computer={props.computer}
+          />
           <ChevronDown />
         </Button>
       </SheetTrigger>
@@ -75,7 +96,7 @@ export function PhoneEnvironmentPicker(props: SettingsPickerProps) {
                 localLabel={null}
                 tileKind={group.personal ? "personal" : "team"}
                 hostIcon={null}
-                title={environmentLabel(home)}
+                title={<PhoneEnvironmentLabel home={home} computer={null} />}
                 shortId={null}
                 subtitle=""
                 trailingAction={null}

@@ -119,7 +119,6 @@ export function EnvironmentSidebarGroupTop(
     environments,
   });
   const returnTarget =
-    !named &&
     thisMac !== null &&
     pick.kind !== "unresolved" &&
     environmentPickValue(pick) !== environmentPickValue(thisMac.pick)

@@ -1,4 +1,6 @@
 import { EnvironmentListRow } from "./environment-list-row";
+import { environmentLabel } from "@/components/environments/environment-view";
+import { configurationForHome } from "./configuration-for-home";
 import { SettingsPickerContext } from "./settings-picker-context";
 import { LiveEnvironmentDirectory } from "./live-environment-directory";
 import { hostOsOfPlatform } from "@traycer/protocol/host/environment/host-os";
@@ -214,7 +216,7 @@ interface EnvironmentsFleetData {
   readonly teams: ReadonlyArray<TeamEnvironmentRowItem>;
   readonly teamLabelById: ReadonlyMap<string, string>;
   readonly personalHosts: ReadonlyArray<EnvironmentHostPreviewItem>;
-  readonly teamHostsById: ReadonlyMap<
+  readonly hostsById: ReadonlyMap<
     string,
     ReadonlyArray<EnvironmentHostPreviewItem>
   >;
@@ -233,6 +235,11 @@ function useEnvironmentsFleetData(input: {
 }): EnvironmentsFleetData {
   const { globalScope, status, personal, rawEnvironments } = input;
   const personalRunningHosts = useListedHosts(personal);
+  const picker = use(SettingsPickerContext);
+  const homes = useMemo(
+    () => picker?.groups.flatMap((group) => group.choices),
+    [picker],
+  );
 
   const scopeByHostId = useMemo(() => {
     const map = new Map<string, HostScopeOption>();
@@ -243,6 +250,16 @@ function useEnvironmentsFleetData(input: {
   }, [globalScope.hosts]);
 
   const teams: readonly TeamEnvironmentRowItem[] = useMemo(() => {
+    if (homes)
+      return homes
+        .filter((home) => !home.personal)
+        .map((home): TeamEnvironmentRowItem => ({
+          environmentId: home.id,
+          label: environmentLabel(home),
+          effectiveRole: home.role === "Editor" ? "editor" : "viewer",
+          hostCount: null,
+          memberCount: null,
+        }));
     const entries = rawEnvironments ?? [];
     return entries
       .filter((entry) => entry.ownerKind === "organization")
@@ -253,39 +270,41 @@ function useEnvironmentsFleetData(input: {
         hostCount: entry.hostCount,
         memberCount: entry.memberCount ?? null,
       }));
-  }, [rawEnvironments]);
+  }, [rawEnvironments, homes]);
 
   const teamLabelById = useMemo(() => {
     const map = new Map<string, string>();
+    for (const home of homes ?? []) map.set(home.id, environmentLabel(home));
     for (const team of teams) {
       map.set(team.environmentId, team.label);
     }
     return map;
-  }, [teams]);
+  }, [teams, homes]);
 
   const { preview, searching } = input;
-  const environmentIds = useMemo(
-    () =>
-      (rawEnvironments ?? [])
-        .filter(
-          (entry) =>
-            entry.ownerKind === "user" ||
-            searching ||
-            (preview.kind === "team" &&
-              preview.environmentId === entry.environmentId),
-        )
-        .map((entry) => entry.environmentId),
-    [rawEnvironments, preview, searching],
-  );
+  const personalId = homes
+    ? homes.find((home) => home.personal && home.isDefault)?.id
+    : rawEnvironments?.find((entry) => entry.ownerKind === "user")
+        ?.environmentId;
+  const environmentIds = useMemo(() => {
+    const ids =
+      homes?.map((home) => home.id) ??
+      rawEnvironments?.map((env) => env.environmentId) ??
+      [];
+    const selected =
+      preview.kind === "team" || preview.kind === "personal"
+        ? preview.environmentId
+        : undefined;
+    return ids.filter(
+      (id) => id === personalId || searching || id === selected,
+    );
+  }, [homes, rawEnvironments, preview, searching, personalId]);
   const { hostsByEnvironmentId, failedEnvironmentIds, retryFailed } =
     useEnvironmentHostLists(
       environmentIds,
       environmentIds.length > 0,
       "left-out",
     );
-  const personalId = rawEnvironments?.find(
-    (entry) => entry.ownerKind === "user",
-  )?.environmentId;
   // Host scope already reads the sandbox list. Observe its existing answer.
   const sandboxList = useSandboxList(false).data ?? null;
 
@@ -316,7 +335,7 @@ function useEnvironmentsFleetData(input: {
     teams,
   ]);
 
-  const { personalHosts, teamHostsById } = useMemo(() => {
+  const { personalHosts, hostsById } = useMemo(() => {
     // Use the sidebar's inventory and update rules. Only the picker knows
     // about duplicate names across environments, so keep its global IDs.
     const listedSandboxes =
@@ -327,7 +346,9 @@ function useEnvironmentsFleetData(input: {
       envRecords: BuildHostsPageRowsInput["envRecords"],
     ): readonly EnvironmentHostPreviewItem[] {
       const fallbackMembers: readonly ListedHost[] =
-        environmentPick.kind === "personal" ? personalRunningHosts : [];
+        environmentPick.kind === "personal" && !environmentPick.environmentId
+          ? personalRunningHosts
+          : [];
       const { envHosts } = buildHostsPageRows({
         isTeamEnvironment: environmentPick.kind === "team",
         envRecords,
@@ -363,17 +384,14 @@ function useEnvironmentsFleetData(input: {
     }
     // A listed computer can still be waiting on its first placement answer.
     const personalRecords =
-      personalId === undefined || personalRunningHosts.length === 0
+      personalId === undefined || (!homes && personalRunningHosts.length === 0)
         ? []
         : (hostsByEnvironmentId.get(personalId) ?? []);
-    const teamHostsById = new Map<
-      string,
-      readonly EnvironmentHostPreviewItem[]
-    >();
+    const hostsById = new Map<string, readonly EnvironmentHostPreviewItem[]>();
     for (const team of teams) {
       const records = hostsByEnvironmentId.get(team.environmentId);
       if (records === undefined) continue;
-      teamHostsById.set(
+      hostsById.set(
         team.environmentId,
         preview(
           { kind: "team", environmentId: team.environmentId },
@@ -382,14 +400,29 @@ function useEnvironmentsFleetData(input: {
         ),
       );
     }
+    for (const home of homes ?? []) {
+      if (!home.personal || home.isDefault) continue;
+      const records = hostsByEnvironmentId.get(home.id);
+      if (records)
+        hostsById.set(
+          home.id,
+          preview(configurationForHome(home), environmentLabel(home), records),
+        );
+    }
     return {
-      personalHosts: preview(PERSONAL_PICK, "Personal", personalRecords),
-      teamHostsById,
+      personalHosts: preview(
+        PERSONAL_PICK,
+        (personalId && teamLabelById.get(personalId)) || "Personal",
+        personalRecords,
+      ),
+      hostsById,
     };
   }, [
     globalScope.hosts,
     hostsByEnvironmentId,
     names,
+    homes,
+    teamLabelById,
     personalId,
     personalRunningHosts,
     sandboxList,
@@ -456,12 +489,12 @@ function useEnvironmentsFleetData(input: {
       teams.map((team) => ({
         ...team,
         hostCount: teamHostCount(
-          teamHostsById.get(team.environmentId)?.length,
+          hostsById.get(team.environmentId)?.length,
           team.hostCount,
           typeof team.memberCount === "number",
         ),
       })),
-    [teams, teamHostsById],
+    [teams, hostsById],
   );
 
   return {
@@ -470,7 +503,7 @@ function useEnvironmentsFleetData(input: {
     retryFailed,
     teamLabelById,
     personalHosts,
-    teamHostsById,
+    hostsById,
     localItems,
     localById,
     thisMac,
@@ -503,33 +536,6 @@ function useEnvironmentsPageLifecycle(): void {
 export function EnvironmentsPage(): ReactNode {
   useEnvironmentsPageLifecycle();
   const named = use(SettingsPickerContext);
-  return named ? <NamedEnvironmentsPage /> : <LegacyEnvironmentsPage />;
-}
-
-function NamedEnvironmentsPage() {
-  const scope = useHostScopeFor(WINDOW_HOST_SELECTION);
-  const local = scope.hosts.find((host) => host.isLocalMachine);
-  return (
-    <LiveEnvironmentDirectory
-      computer={
-        local
-          ? {
-              hostId: local.hostId,
-              localLabel: thisComputerLabel(hostOsOfPlatform(local.platform)),
-            }
-          : null
-      }
-    />
-  );
-}
-
-/**
- * Settings ▸ Environments: two-pane master-detail environment switcher and
- * preview surface. Selecting any row or typing in search is strictly
- * preview-only — the active edited environment never changes until the person
- * presses an explicit `Open …` action button.
- */
-function LegacyEnvironmentsPage(): ReactNode {
   useRereadEnvironmentListOnFocus(true);
 
   const isMobile = useIsMobileViewport();
@@ -613,7 +619,8 @@ function LegacyEnvironmentsPage(): ReactNode {
     const localGone =
       selectedEnv?.kind === "local" && !fleet.localById.has(selectedEnv.hostId);
     const teamGone =
-      selectedEnv?.kind === "team" &&
+      (selectedEnv?.kind === "team" || selectedEnv?.kind === "personal") &&
+      selectedEnv.environmentId !== undefined &&
       envListQuery.isSuccess &&
       !fleet.teamLabelById.has(selectedEnv.environmentId);
     if (!localGone && !teamGone) return;
@@ -638,14 +645,13 @@ function LegacyEnvironmentsPage(): ReactNode {
     for (const host of fleet.personalHosts) {
       if (hostMatchesSearch(host, normalizedQuery)) hits.push(host);
     }
-    for (const team of fleet.teams) {
-      const rows = fleet.teamHostsById.get(team.environmentId) ?? [];
+    for (const rows of fleet.hostsById.values()) {
       for (const host of rows) {
         if (hostMatchesSearch(host, normalizedQuery)) hits.push(host);
       }
     }
     return hits;
-  }, [fleet.personalHosts, fleet.teamHostsById, fleet.teams, normalizedQuery]);
+  }, [fleet.personalHosts, fleet.hostsById, normalizedQuery]);
 
   const matchesEnvironment = (pick: EnvironmentPick): boolean =>
     environmentMatchesSearch({
@@ -664,6 +670,13 @@ function LegacyEnvironmentsPage(): ReactNode {
   );
   const anySearchMatch =
     personalMatches ||
+    named?.groups.some((group) =>
+      group.choices.some((home) =>
+        (home.owner + " / " + home.name)
+          .toLowerCase()
+          .includes(normalizedQuery),
+      ),
+    ) ||
     matchingTeams.length > 0 ||
     matchingLocal.length > 0 ||
     matchingCloudHosts.length > 0;
@@ -675,12 +688,12 @@ function LegacyEnvironmentsPage(): ReactNode {
   const searchPending =
     envListQuery.isPending ||
     personalRunning.state === "loading" ||
-    fleet.teams.some((team) => !fleet.teamHostsById.has(team.environmentId));
+    fleet.teams.some((team) => !fleet.hostsById.has(team.environmentId));
   const personalCountKnown =
     personalRunning.state === "ready" && !personalRunning.thisComputerUnread;
   const inventoryForEnv = (env: ConfigurationPick): HostInventory => {
-    if (env.kind === "team") {
-      const hosts = fleet.teamHostsById.get(env.environmentId);
+    if (env.environmentId !== undefined) {
+      const hosts = fleet.hostsById.get(env.environmentId);
       const unreadState = fleet.failedEnvironmentIds.has(env.environmentId)
         ? "failed"
         : "loading";
@@ -763,6 +776,8 @@ function LegacyEnvironmentsPage(): ReactNode {
 
   const leftListPane = (
     <EnvironmentsListPane
+      named={!!named}
+      computer={globalScope.hosts.find((host) => host.isLocalMachine)}
       searchQuery={searchQuery}
       onSearchQueryChange={setSearchQuery}
       isSearching={normalizedQuery.length > 0}
@@ -833,7 +848,9 @@ function LegacyEnvironmentsPage(): ReactNode {
         title={ENVIRONMENTS.page.label}
         description={
           <span data-testid="environments-page-subtitle">
-            {formatPageSubtitle(fleet.thisMac)}
+            {named
+              ? ENVIRONMENTS.page.description
+              : formatPageSubtitle(fleet.thisMac)}
           </span>
         }
         fillHeight={!isMobile}
@@ -894,6 +911,8 @@ interface QueryStatusHandle {
 }
 
 function EnvironmentsListPane(props: {
+  readonly named: boolean;
+  readonly computer: HostScopeOption | undefined;
   readonly searchQuery: string;
   readonly onSearchQueryChange: (value: string) => void;
   readonly isSearching: boolean;
@@ -940,6 +959,29 @@ function EnvironmentsListPane(props: {
     );
   };
   const invitations = props.invitationsQuery.data?.invitations ?? [];
+  function localRows(area: "placed" | "remaining" | "all") {
+    const items = props.matchingLocal.filter(
+      (item) =>
+        area === "all" ||
+        (item.hostId === props.computer?.hostId) === (area === "placed"),
+    );
+    return (
+      <LocalComputersListSection
+        isSearching={props.isSearching}
+        placed={area === "placed"}
+        matchingLocal={items}
+        showMoreLocal={props.showMoreLocal}
+        onToggleLocal={props.onToggleLocal}
+        personalFailed={area !== "placed" && props.personalFailed}
+        onRetryPersonalHosts={props.onRetryPersonalHosts}
+        activeValue={activeValue}
+        isRowSelected={isRowSelected}
+        onPreviewEnvironment={props.onPreviewEnvironment}
+        onOpenMoveSheet={props.onOpenMoveSheet}
+        onFinishMoving={props.onFinishMoving}
+      />
+    );
+  }
 
   return (
     <div
@@ -966,7 +1008,28 @@ function EnvironmentsListPane(props: {
       </div>
 
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-2.5 pt-1.5 pb-3">
-        {props.personalMatches ? (
+        {props.named ? (
+          <LiveEnvironmentDirectory
+            computer={
+              props.computer
+                ? {
+                    hostId: props.computer.hostId,
+                    localLabel: thisComputerLabel(
+                      hostOsOfPlatform(props.computer.platform),
+                    ),
+                  }
+                : null
+            }
+            controls={{
+              query: props.searchQuery.trim().toLowerCase(),
+              preview: props.onPreviewEnvironment,
+              localRow: localRows("placed"),
+              remainingLocal: (placed) =>
+                localRows(placed ? "remaining" : "all"),
+            }}
+          />
+        ) : null}
+        {!props.named && props.personalMatches ? (
           <EnvironmentListRow
             testId="environments-row-personal"
             selected={isRowSelected(PERSONAL_PICK)}
@@ -988,7 +1051,7 @@ function EnvironmentsListPane(props: {
 
         <TeamsListSection
           isSearching={props.isSearching}
-          matchingTeams={props.matchingTeams}
+          matchingTeams={props.named ? [] : props.matchingTeams}
           showMoreTeams={props.showMoreTeams}
           onToggleTeams={props.onToggleTeams}
           envListQuery={props.envListQuery}
@@ -1008,19 +1071,7 @@ function EnvironmentsListPane(props: {
           />
         ) : null}
 
-        <LocalComputersListSection
-          isSearching={props.isSearching}
-          matchingLocal={props.matchingLocal}
-          showMoreLocal={props.showMoreLocal}
-          onToggleLocal={props.onToggleLocal}
-          personalFailed={props.personalFailed}
-          onRetryPersonalHosts={props.onRetryPersonalHosts}
-          activeValue={activeValue}
-          isRowSelected={isRowSelected}
-          onPreviewEnvironment={props.onPreviewEnvironment}
-          onOpenMoveSheet={props.onOpenMoveSheet}
-          onFinishMoving={props.onFinishMoving}
-        />
+        {!props.named && localRows("all")}
 
         {props.matchingCloudHosts.length > 0 ? (
           <SearchHostsListSection
@@ -1353,6 +1404,7 @@ function selectShownLocalItems(
 }
 
 function LocalComputersListSection(props: {
+  readonly placed: boolean;
   readonly isSearching: boolean;
   readonly matchingLocal: ReadonlyArray<LocalEnvironmentRowItem>;
   readonly showMoreLocal: boolean;
@@ -1391,11 +1443,13 @@ function LocalComputersListSection(props: {
 
   return (
     <section className="flex min-w-0 flex-col gap-1">
-      <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
-        {props.matchingLocal.length > 0
-          ? `Local · ${props.matchingLocal.length}`
-          : "Local"}
-      </h3>
+      {!props.placed && (
+        <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
+          {props.matchingLocal.length > 0
+            ? `Local · ${props.matchingLocal.length}`
+            : "Local"}
+        </h3>
+      )}
       {shownLocal.map((item) => {
         const localPick: EnvironmentPick = {
           kind: "local",
@@ -1778,13 +1832,22 @@ function CloudEnvironmentDetailView(props: {
     env.kind === "team"
       ? props.teams.find((entry) => entry.environmentId === env.environmentId)
       : undefined;
-  const { envName, metaLine } = buildCloudDetailMetaLine({
+  const picker = use(SettingsPickerContext);
+  const selectedHome = picker?.groups
+    .flatMap((group) => group.choices)
+    .find(
+      (home) =>
+        environmentPickValue(configurationForHome(home)) ===
+        environmentPickValue(env),
+    );
+  const { envName: fallbackName, metaLine } = buildCloudDetailMetaLine({
     env,
     team,
     hosts: inventory.hasExactCount ? hosts : undefined,
     memberCount: team?.memberCount ?? null,
   });
 
+  const envName = selectedHome ? environmentLabel(selectedHome) : fallbackName;
   const selectedHostId = selectedHost === null ? null : selectedHost.hostId;
   const previewHosts = sortPreviewHosts(hosts, selectedHostId).slice(
     0,

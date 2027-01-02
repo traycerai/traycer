@@ -125,7 +125,8 @@ function resolvePageEnvironmentId(
 ): string | null {
   if (configEnvId !== null) return configEnvId;
   if (pick.kind === "team") return pick.environmentId;
-  if (pick.kind === "personal") return personalEnvironmentId;
+  if (pick.kind === "personal")
+    return pick.environmentId ?? personalEnvironmentId;
   return null;
 }
 
@@ -308,7 +309,7 @@ function useHostsPageInventory(
   const isLocalPick = pick.kind === "local";
 
   const personalEnv = usePersonalEnvironment(
-    isPersonalPick && configEnvId === null,
+    isPersonalPick && pick.environmentId === undefined && configEnvId === null,
   );
   const resolvedEnvironmentId = resolvePageEnvironmentId(
     configEnvId,
@@ -342,8 +343,11 @@ function useHostsPageInventory(
   });
 
   const stillLocalRows = useMemo(
-    () => (isPersonalPick ? pickerModel.picker.localRows : []),
-    [isPersonalPick, pickerModel.picker.localRows],
+    () =>
+      pick.kind === "personal" && pick.environmentId === undefined
+        ? pickerModel.picker.localRows
+        : [],
+    [pick, pickerModel.picker.localRows],
   );
 
   const listedMembers = useListedHosts(membership);
