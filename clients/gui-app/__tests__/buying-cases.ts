@@ -1,5 +1,5 @@
 /**
- * The five places a person can be when a screen offers to sell them credit.
+ * The places a person can be when a screen offers to sell them credit.
  * `offer` is what that screen may show there.
  *
  * `enterBuyingCase` in a test, hand the returned storefront to the runner host
@@ -12,6 +12,7 @@ import { installRunnerHostSnapshot } from "@/lib/host/runner-host-snapshot";
 import {
   setMobileApp,
   setMobileAppPlatform,
+  setWebApp,
   type MobileAppPlatform,
 } from "@/lib/mobile-app";
 
@@ -45,25 +46,53 @@ export interface BuyingCase {
   readonly offer: BuyingOffer;
   /** `null` is the desktop app and the website. */
   readonly platform: MobileAppPlatform | null;
+  readonly website: boolean;
   readonly country: string | null;
 }
 
 export const BUYING_CASES: ReadonlyArray<BuyingCase> = [
-  { name: "desktop or website", offer: "link", platform: null, country: null },
-  { name: "iPhone, US store", offer: "link", platform: "ios", country: "USA" },
+  {
+    name: "desktop",
+    offer: "link",
+    platform: null,
+    website: false,
+    country: null,
+  },
+  {
+    name: "the website",
+    offer: "link",
+    platform: null,
+    website: true,
+    country: null,
+  },
+  {
+    name: "iPhone, US store",
+    offer: "link",
+    platform: "ios",
+    website: false,
+    country: "USA",
+  },
   {
     name: "iPhone, another store",
     offer: "nothing",
     platform: "ios",
+    website: false,
     country: "DEU",
   },
   {
     name: "iPhone, store unknown",
     offer: "nothing",
     platform: "ios",
+    website: false,
     country: null,
   },
-  { name: "Android", offer: "words", platform: "android", country: null },
+  {
+    name: "Android",
+    offer: "words",
+    platform: "android",
+    website: false,
+    country: null,
+  },
 ];
 
 /** The storefront is the iPhone app's alone: `null` everywhere else. */
@@ -72,6 +101,7 @@ export function enterBuyingCase(
 ): FakeAppStorefront | null {
   setMobileApp(buyingCase.platform !== null);
   setMobileAppPlatform(buyingCase.platform);
+  setWebApp(buyingCase.website);
   return buyingCase.platform === "ios"
     ? new FakeAppStorefront(buyingCase.country)
     : null;
@@ -80,6 +110,7 @@ export function enterBuyingCase(
 export function leaveBuyingCase(): void {
   setMobileApp(false);
   setMobileAppPlatform(null);
+  setWebApp(false);
   installRunnerHostSnapshot(null);
 }
 

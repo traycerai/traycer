@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, screen } from "@testing-library/react";
 import { renderWithQueryClient } from "@/components/composer/__tests__/composer-query-wrapper";
 import { AddCreditsLink } from "@/components/composer/add-credits-link";
-import { setHostedSignIn } from "@/lib/auth/hosted-flag";
 import type { StageConfiguration } from "@/lib/sandboxes/sandbox-stage-model";
 import type { IAppStorefrontHost } from "@traycer-clients/shared/platform/runner-host";
 import {
@@ -56,7 +55,6 @@ describe("<AddCreditsLink />", () => {
     vi.mocked(mocks.openLink).mockReset();
     mocks.storefront = null;
     leaveBuyingCase();
-    setHostedSignIn(false);
     useAuthStore.setState({ shareableTeams: [] });
   });
 
@@ -72,17 +70,6 @@ describe("<AddCreditsLink />", () => {
 
     expect(screen.queryByTestId("add-credits")).toBeNull();
     expect(mocks.openLink).not.toHaveBeenCalled();
-  });
-
-  it("on the website, stays on the page's own address and says so", () => {
-    setHostedSignIn(true);
-
-    openAddCredits({ kind: "personal" });
-
-    expect(mocks.openLink).toHaveBeenCalledWith(
-      `${window.location.origin}/dashboard/billing?from=web`,
-      "account",
-    );
   });
 
   it("opens the person's own billing page for Personal", () => {
