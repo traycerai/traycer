@@ -104,6 +104,8 @@ import {
 import type { MoveSheetTarget } from "@/stores/settings/move-sheet-store";
 import { openMoveDialog } from "@/stores/settings/one-plan-move-store";
 import { useSettingsEnvironmentPickStore } from "@/stores/settings/settings-environment-pick-store";
+import { useLocalMovePicker } from "@/hooks/environment/computer-placement";
+import { useHostsPageStore } from "@/stores/settings/hosts-page-store";
 import { useSettingsHostScopeStore } from "@/stores/settings/settings-host-scope-store";
 import { useLocalSettingsCounts } from "./use-local-settings-counts";
 import { ENVIRONMENTS } from "./environments.definitions";
@@ -598,11 +600,12 @@ export function EnvironmentsPage(): ReactNode {
   );
 
   const openAddHost = useAddHostDialogStore((state) => state.openDialog);
+  const choose = useLocalMovePicker();
   const openMoveSheet = (target: MoveSheetTarget): void => {
     openMoveDialog({
       hostId: target.hostId,
       from: "local",
-      to: { kind: "personal" },
+      to: choose ? null : { kind: "personal" },
     });
   };
   const openCreateTeam = useDashboardPageOpener(
@@ -759,10 +762,11 @@ export function EnvironmentsPage(): ReactNode {
     targetEnv: ResolvedEnvironmentPick,
     host: EnvironmentHostPreviewItem,
   ): void => {
-    const envVal = environmentPickValue(targetEnv);
-    if (environmentPickValue(activePick) !== envVal) {
-      setPick(targetEnv);
-    }
+    // An explicit open also ends any outstanding follow of another computer.
+    setPick(targetEnv);
+    useHostsPageStore
+      .getState()
+      .openTarget({ hostId: host.hostId, tab: "overview", returnTo: null });
     useSettingsHostScopeStore
       .getState()
       .selectHost(targetEnv, { hostId: host.hostId, name: host.name });
@@ -1741,6 +1745,7 @@ function LocalEnvironmentDetailView(props: {
   readonly onFinishMoving: (hostId: string) => void;
 }): ReactNode {
   const { env, local } = props;
+  const choose = useLocalMovePicker();
   const settingsCounts = useLocalSettingsCounts(env.hostId);
   const view = buildLocalDetailViewModel(env, local, settingsCounts);
   const verb =
@@ -1807,7 +1812,9 @@ function LocalEnvironmentDetailView(props: {
                 })
               }
             >
-              {view.moveButtonLabel}
+              {choose && !view.moveButtonDisabled
+                ? "Move to…"
+                : view.moveButtonLabel}
             </Button>
           )}
 

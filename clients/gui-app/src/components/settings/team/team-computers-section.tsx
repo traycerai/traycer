@@ -1,3 +1,7 @@
+import { authorizedHomes } from "@/components/environments/authorized-homes";
+import { environmentLabel } from "@/components/environments/environment-view";
+import { canInstallComputer } from "@/hooks/environment/computer-placement";
+import { scopedIdentity } from "@/hooks/environment/scoped-authn";
 import { TeamComputerUnattendedSetup } from "./team-computer-unattended-setup";
 import { AgentSpinningDots } from "@/components/ui/agent-spinning-dots";
 import { useState, type ReactNode } from "react";
@@ -29,16 +33,36 @@ export function TeamComputersSection(props: {
   );
 }
 
+function useTeamInstall(id: string) {
+  const metadata = useAuthStore((state) => state.contextMetadata);
+  const teams = useAuthStore((state) => state.shareableTeams);
+  const canEdit = useCanEditConfiguration();
+  const teamName = usePickedTeamLabel(id) ?? "this team";
+  const teamHandle = usePickedTeamHandle(id);
+  if (metadata?.directoryIncomplete) return null;
+  if (!metadata?.directory)
+    return canEdit && teamHandle !== null
+      ? { teamName, teamSelector: teamHandle, named: false }
+      : null;
+  const identity = scopedIdentity(metadata);
+  if (!identity || !canInstallComputer(identity, id)) return null;
+  const home = authorizedHomes(identity.directory, teams, identity.userId).find(
+    (row) => row.id === id && !row.personal,
+  );
+  return home
+    ? { teamName: environmentLabel(home), teamSelector: id, named: true }
+    : null;
+}
+
 function TeamComputers(props: { readonly environmentId: string }): ReactNode {
   const { read, claim } = useTeamComputers(props.environmentId);
-  const canEdit = useCanEditConfiguration();
+  const install = useTeamInstall(props.environmentId);
+
   const source = useConfigurationSource();
   const mayClaim =
     source.kind === "pool" &&
     source.environmentId === props.environmentId &&
     mayChangeConfiguration(source.effectiveRole);
-  const teamName = usePickedTeamLabel(props.environmentId) ?? "this team";
-  const teamHandle = usePickedTeamHandle(props.environmentId);
   const [claiming, setClaiming] = useState<TeamComputer | null>(null);
   const computers = (read.data ?? []).filter(
     (host) => host.hostKind === "personal",
@@ -109,10 +133,9 @@ function TeamComputers(props: { readonly environmentId: string }): ReactNode {
             ) : null}
             Refresh
           </Button>
-          {canEdit && teamHandle !== null ? (
+          {install ? (
             <AddComputerDialog
-              teamName={teamName}
-              teamSelector={teamHandle}
+              {...install}
               unattended={
                 <TeamComputerUnattendedSetup
                   environmentId={props.environmentId}
