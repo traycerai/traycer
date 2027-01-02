@@ -66,6 +66,11 @@ import {
   DEFAULT_LAYOUT_SNAPSHOT,
   useLayoutStore,
 } from "@/stores/layout/layout-store";
+import {
+  createRealSignInBinding,
+  type RealSignInBinding,
+} from "@/hooks/environment/__tests__/real-sign-in-binding";
+import { HostRuntimeContext } from "@/lib/host/runtime";
 import { TaskPanelMoreMenu } from "../task-panel";
 import { TaskChatsWindowMount } from "@/components/chat-role-change/task-chats-window";
 import { TabSurfaceActivityProvider } from "@/components/layout/tab-surface-activity";
@@ -113,6 +118,51 @@ vi.mock("@/lib/host", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/host")>()),
   useHostBinding: () => moveReads.binding,
 }));
+const avatar = vi.hoisted(() => ({ save: vi.fn() }));
+vi.mock(
+  "@/components/task-bots/use-task-sprite-sheet-source",
+  async (original) => ({
+    ...(await original<
+      typeof import("@/components/task-bots/use-task-sprite-sheet-source")
+    >()),
+    useTaskSpriteSheetSource: () => ({
+      client: null,
+      hostId: "host-test",
+      environmentId: "env-1",
+      supported: true,
+    }),
+  }),
+);
+vi.mock("@/hooks/environment/use-sprite-sheet-queries", async (original) => ({
+  ...(await original<
+    typeof import("@/hooks/environment/use-sprite-sheet-queries")
+  >()),
+  useSpriteSheetsListQuery: () => ({
+    data: {
+      outcome: "listed",
+      sheets: [
+        {
+          fileName: "cats.avatars-2x2.png",
+          columns: 2,
+          rows: 2,
+          sha256: "a".repeat(64),
+          byteLength: 10,
+        },
+      ],
+      defaults: { environment: null, tasks: {} },
+    },
+  }),
+}));
+vi.mock(
+  "@/hooks/environment/use-sprite-sheet-set-default-mutation",
+  async (original) => ({
+    ...(await original<
+      typeof import("@/hooks/environment/use-sprite-sheet-set-default-mutation")
+    >()),
+    useSpriteSheetSetDefault: () => ({ isPending: false, mutate: avatar.save }),
+  }),
+);
+let signIn: RealSignInBinding | null = null;
 vi.mock("@/hooks/epic/use-epic-tile-navigation", () => ({
   useEpicTileNavigation: () => tileNavigation,
 }));
@@ -194,30 +244,40 @@ function mountMenu(
   const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
   if (handle === null) throw new Error(`${EPIC_ID} is not warm`);
   handleHostIds.set(handle, "host-test");
-  recordNegotiatedHostMethods("host-test", HOST_METHODS[host]);
+  recordNegotiatedHostMethods(
+    "host-test",
+    signIn !== null
+      ? [
+          ...HOST_METHODS[host],
+          "environment.configuration.spriteSheets.setDefault",
+        ]
+      : HOST_METHODS[host],
+  );
   act(() => {
     handle.store.setState({ snapshotLoaded });
   });
   return render(
     <QueryClientProvider client={new QueryClient()}>
-      <OrganizationContext value={moveReads.organization}>
-        <TooltipProvider>
-          <EpicSessionContext value={handle}>
-            <TabSurfaceActivityProvider
-              activity={{ visible: true, focused: true }}
-            >
-              <TaskPanelDrawerCloseThenContext value={moveReads.closeThen}>
-                <TaskPanelMoreMenu
-                  epicId={EPIC_ID}
-                  tabId={TAB_ID}
-                  titleRow={titleRow}
-                />
-              </TaskPanelDrawerCloseThenContext>
-              <TaskChatsWindowMount epicId={EPIC_ID} tabId={TAB_ID} />
-            </TabSurfaceActivityProvider>
-          </EpicSessionContext>
-        </TooltipProvider>
-      </OrganizationContext>
+      <HostRuntimeContext.Provider value={signIn?.binding ?? null}>
+        <OrganizationContext value={moveReads.organization}>
+          <TooltipProvider>
+            <EpicSessionContext value={handle}>
+              <TabSurfaceActivityProvider
+                activity={{ visible: true, focused: true }}
+              >
+                <TaskPanelDrawerCloseThenContext value={moveReads.closeThen}>
+                  <TaskPanelMoreMenu
+                    epicId={EPIC_ID}
+                    tabId={TAB_ID}
+                    titleRow={titleRow}
+                  />
+                </TaskPanelDrawerCloseThenContext>
+                <TaskChatsWindowMount epicId={EPIC_ID} tabId={TAB_ID} />
+              </TabSurfaceActivityProvider>
+            </EpicSessionContext>
+          </TooltipProvider>
+        </OrganizationContext>
+      </HostRuntimeContext.Provider>
     </QueryClientProvider>,
   );
 }
@@ -243,12 +303,19 @@ beforeEach(() => {
   moveReads.taskMove.mockReset();
   moveReads.loadTaskContext.mockReset();
   resetMoveHarness();
+  avatar.save.mockReset();
   useLayoutStore.setState({ ...DEFAULT_LAYOUT_SNAPSHOT });
 });
 
 afterEach(() => {
   cleanup();
   coolAllEpics();
+  if (signIn !== null) {
+    signIn.dispose();
+    signIn = null;
+    useAuthStore.getState().setSignedOut();
+    vi.unstubAllGlobals();
+  }
 });
 
 describe.each([
@@ -257,6 +324,43 @@ describe.each([
 ])("the task's More menu $name", ({ width }) => {
   beforeEach(() => {
     resizeTo(width);
+  });
+
+  async function openSheetChoices(permissionRole: "owner" | null) {
+    signIn = await createRealSignInBinding();
+    mountMenu(true, "with-usage", true);
+    const handle = __getOpenEpicRegistryForTests().peek(EPIC_ID);
+    if (handle === null) throw new Error("task is not warm");
+    act(() =>
+      handle.store.setState({ permissionRole, confirmedPermissionRole: null }),
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("task-panel-more"));
+    if (width === 1280) {
+      const trigger = await screen.findByRole("menuitem", {
+        name: "Avatar sheet for new bots",
+      });
+      fireEvent.click(trigger);
+    }
+    return {
+      user,
+      choice: await screen.findByRole("menuitemradio", { name: "cats" }),
+    };
+  }
+
+  it("saves the selected sheet for this task", async () => {
+    const { user, choice } = await openSheetChoices("owner");
+    await user.click(choice);
+    expect(avatar.save).toHaveBeenCalledWith({
+      environmentId: "env-1",
+      taskId: EPIC_ID,
+      fileName: "cats.avatars-2x2.png",
+    });
+  });
+
+  it("disables avatar changes while task permissions are unknown", async () => {
+    const { choice } = await openSheetChoices(null);
+    expect(choice.getAttribute("aria-disabled")).toBe("true");
   });
 
   it("keeps Workers and Office in the Bots header and leaves the chat window between Usage and cleanup", async () => {
