@@ -45,6 +45,35 @@ describe("environment action contracts", () => {
     ).toBe(false);
   });
 
+  it("accepts a receipt-only replacement inverse and rejects a value or sign-in authorization", () => {
+    const { request, previewRef } = scopedReplacementSchema.parse(
+      JSON.parse(actionBytes.replacement),
+    );
+    const commit = {
+      ...request,
+      action: "replace",
+      inverseOf: "prior-operation",
+      previewRef,
+    };
+    expect(settingCommitRequestSchema.parse(commit)).toEqual(commit);
+    expect(
+      settingCommitRequestSchema.safeParse({
+        ...commit,
+        kind: "variable",
+        value: "text",
+      }).success,
+    ).toBe(false);
+    expect(
+      settingCommitRequestSchema.safeParse({
+        ...commit,
+        signInAuthorization: {
+          attemptId: "00000000-0000-4000-8000-000000000001",
+          authorizationId: "00000000-0000-4000-8000-000000000002",
+        },
+      }).success,
+    ).toBe(false);
+  });
+
   it("binds a task-owned turn to its home and host without granting other operations", () => {
     const start = workStartSchema.parse(JSON.parse(scopedBytes.start));
     const {
