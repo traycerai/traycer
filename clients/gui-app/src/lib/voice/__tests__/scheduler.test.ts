@@ -3500,6 +3500,441 @@ describe("an item with an ending, and its sound", () => {
   });
 });
 
+describe("a short item with a closing, read quickly", () => {
+  // 18 letters: the sound of 53 ms each is 954 ms.
+  const SHORT = "Staging. Is that right?";
+  const ASKS = "Is that right?";
+  // 50 and 51 letters.
+  const FIFTY =
+    "The report about the staging server is waiting. Allow or deny?";
+  const FIFTY_ONE =
+    "The report about the staging servers is waiting. Allow or deny?";
+
+  type Pieces = ReadonlyArray<readonly [at: number, words: string]>;
+  type Sounds = ReadonlyArray<readonly [begins: number, ends: number]>;
+
+  /** As the voice transcribed `SHORT` in a recording, its sound from 430 ms. */
+  const RECORDED: Pieces = [
+    [0, "Staging"],
+    [200, "."],
+    [420, " Is that"],
+    [620, " right?"],
+  ];
+  const LATE: Pieces = RECORDED.map(([at, words]) => [at + 600, words]);
+
+  function card(text: string, closing: string): Mock {
+    const onDelivered = vi.fn();
+    scheduler.enqueue(item("a", { text, closing, onDelivered }));
+    return onDelivered;
+  }
+
+  /**
+   * The voice sounds over each of `sounds` and says each piece at its time,
+   * all in ms from the same start. The detector reports each end late.
+   */
+  function plays(pieces: Pieces, sounds: Sounds): void {
+    const events = [
+      ...sounds.flatMap(([begins, ends]) => [
+        { at: begins, happen: () => scheduler.noteOutputLevel(true) },
+        {
+          at: ends + SPEAKING_HANGOVER_MS,
+          happen: () => scheduler.noteOutputLevel(false),
+        },
+      ]),
+      ...pieces.map(([at, words]) => ({
+        at,
+        happen: () => scheduler.noteOutputTranscript(words),
+      })),
+    ].sort((a, b) => a.at - b.at);
+    let passed = 0;
+    for (const { at, happen } of events) {
+      clock.advance(at - passed);
+      passed = at;
+      happen();
+    }
+    clock.advance(OUTPUT_HANGOVER_MS);
+  }
+
+  /** Delivered at this reading, or else given to the voice again. */
+  function expectHeard(onDelivered: Mock, delivered: number): void {
+    clock.advance(READING_PAUSE_MS);
+    expect(onDelivered).toHaveBeenCalledTimes(delivered);
+    expect(appended).toHaveLength(2 - delivered);
+  }
+
+  it.each<{
+    text: string;
+    closing: string;
+    soundMs: number;
+    pieces: Pieces;
+  }>([
+    { text: SHORT, closing: ASKS, soundMs: 900, pieces: RECORDED },
+    {
+      // 43 letters.
+      text: "What should the release be called? What's your answer?",
+      closing: "What's your answer?",
+      soundMs: 2_000,
+      pieces: [
+        [0, "What should the release"],
+        [500, " be called?"],
+        [1_000, " What's your answer?"],
+      ],
+    },
+    {
+      // 46 letters.
+      text: "Permission needed: Edit the meeting notes. Allow or deny?",
+      closing: "Allow or deny?",
+      soundMs: 2_200,
+      pieces: [
+        [0, "Permission needed:"],
+        [500, " Edit the meeting notes."],
+        [1_100, " Allow or deny?"],
+      ],
+    },
+  ])(
+    "counts $text at its first reading, from $soundMs ms of sound",
+    ({ text, closing, soundMs, pieces }) => {
+      const onDelivered = card(text, closing);
+
+      plays(pieces, [[430, 430 + soundMs]]);
+
+      expectHeard(onDelivered, 1);
+    },
+  );
+
+  // 50 ms a letter each.
+  it.each([
+    { text: FIFTY, soundMs: 2_500, delivered: 1 },
+    { text: FIFTY_ONE, soundMs: 2_550, delivered: 0 },
+  ])(
+    "takes $soundMs ms of sound for $text as heard: $delivered",
+    ({ text, soundMs, delivered }) => {
+      const onDelivered = card(text, "Allow or deny?");
+
+      plays(
+        [
+          [0, text.slice(0, -"Allow or deny?".length)],
+          [1_500, "Allow or deny?"],
+        ],
+        [[100, 100 + soundMs]],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  // 48 letters as the voice says it; the slash makes it 57.5 as written.
+  const PATH = "Allow: delete the old build/tmp folder. Is that right?";
+  const PATH_SAID = "Allow: delete the old build tmp folder. Is that right?";
+
+  it.each([
+    { written: PATH_SAID, soundMs: 2_400, delivered: 1 },
+    { written: PATH, soundMs: 2_400, delivered: 0 },
+    // The transcript is the whole text: with 53 ms a letter it counts.
+    { written: PATH, soundMs: 48 * 53, delivered: 1 },
+  ])(
+    "takes the longer of the written and said length, for $written from $soundMs ms: $delivered",
+    ({ written, soundMs, delivered }) => {
+      const onDelivered = card(written, ASKS);
+
+      plays(
+        [
+          [0, "Allow: delete the old build tmp folder."],
+          [1_500, ` ${ASKS}`],
+        ],
+        [[100, 100 + soundMs]],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  it("does not count a command at 40 ms for each of its 41 letters as said, over 70 as written", () => {
+    const onDelivered = card(
+      "Allow: rm -rf build/old --force. Is that right?",
+      ASKS,
+    );
+
+    plays(
+      [
+        [0, "Allow: rm rf build old force."],
+        [1_000, ` ${ASKS}`],
+      ],
+      [[100, 100 + 41 * 40]],
+    );
+
+    expectHeard(onDelivered, 0);
+  });
+
+  // 26 letters, at 45 ms each.
+  const LAST = "The build is ready. Allow or deny?";
+
+  function playsLast(): void {
+    plays(
+      [
+        [0, "The build is ready."],
+        [600, " Allow or deny?"],
+      ],
+      [[100, 100 + 26 * 45]],
+    );
+  }
+
+  it("counts a short item of its own from 45 ms a letter", () => {
+    const onDelivered = card(LAST, "Allow or deny?");
+
+    playsLast();
+
+    expectHeard(onDelivered, 1);
+  });
+
+  it("does not take that for the short last piece of a long item", () => {
+    const first = `${"alpha ".repeat(332).trim()}.`;
+    const onDelivered = card(`${first} ${LAST}`, "Allow or deny?");
+    plays([[0, first]], [[0, wholeSoundMs(first)]]);
+
+    playsLast();
+    clock.advance(READING_PAUSE_MS);
+
+    expect(appended.map(({ text }) => text)).toEqual([first, LAST, first]);
+    expect(onDelivered).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { begins: 100, delivered: 1 },
+    { begins: 101, delivered: 0 },
+  ])(
+    "takes sound from $begins to 820 ms as 40 ms a letter: $delivered",
+    ({ begins, delivered }) => {
+      const onDelivered = card(SHORT, ASKS);
+
+      plays(
+        [
+          [0, "Staging."],
+          [380, ` ${ASKS}`],
+        ],
+        [[begins, 820]],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  it.each([
+    { after: 400, delivered: 1 },
+    { after: 399, delivered: 0 },
+  ])(
+    "takes a sound that ends $after ms after the last word as heard: $delivered",
+    ({ after, delivered }) => {
+      const onDelivered = card(SHORT, ASKS);
+
+      plays(
+        [
+          [0, "Staging."],
+          [500, ` ${ASKS}`],
+        ],
+        [[0, 500 + after]],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  // Less than 53 ms a letter even if the other word took none of it.
+  it.each<{ said: string; pieces: Pieces; delivered: number }>([
+    {
+      said: "the text alone",
+      pieces: [
+        [0, "Staging."],
+        [400, ` ${ASKS}`],
+      ],
+      delivered: 1,
+    },
+    {
+      said: "an Okay. before it",
+      pieces: [
+        [0, "Okay."],
+        [100, " Staging."],
+        [480, ` ${ASKS}`],
+      ],
+      delivered: 0,
+    },
+    {
+      said: "an Okay. after it",
+      pieces: [
+        [0, "Staging."],
+        [400, ` ${ASKS}`],
+        [480, " Okay."],
+      ],
+      delivered: 0,
+    },
+  ])("counts $said: $delivered", ({ pieces, delivered }) => {
+    const onDelivered = card(SHORT, ASKS);
+
+    plays(pieces, [[100, 1_000]]);
+
+    expectHeard(onDelivered, delivered);
+  });
+
+  // 500 ms of sound, then 300 more with no word of its own.
+  it.each([
+    { pause: 999, delivered: 1 },
+    { pause: 1_000, delivered: 0 },
+  ])(
+    "counts a sound that goes on $pause ms after it stopped, all words in: $delivered",
+    ({ pause, delivered }) => {
+      const onDelivered = card(SHORT, ASKS);
+
+      plays(
+        [
+          [0, "Staging."],
+          [400, ` ${ASKS}`],
+        ],
+        [
+          [100, 600],
+          [600 + pause, 900 + pause],
+        ],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  it("counts a sound that resumed after a long pause before the last word was in", () => {
+    const onDelivered = card(SHORT, ASKS);
+
+    plays(
+      [
+        [0, "Staging."],
+        [1_600, ` ${ASKS}`],
+      ],
+      [
+        [100, 300],
+        [1_300, 2_000],
+      ],
+    );
+
+    expectHeard(onDelivered, 1);
+  });
+
+  it.each([
+    { begins: 600, delivered: 1 },
+    { begins: 601, delivered: 0 },
+  ])(
+    "counts a sound that begins $begins ms after the first word: $delivered",
+    ({ begins, delivered }) => {
+      const onDelivered = card(SHORT, ASKS);
+
+      plays(
+        [
+          [0, "Staging."],
+          [400, ` ${ASKS}`],
+        ],
+        [[begins, 1_500]],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  // Two stretches, so that a sound begun this early stays under 53 ms a letter.
+  it.each([
+    { first: 600, delivered: 1 },
+    { first: 601, delivered: 0 },
+  ])(
+    "counts a sound that begins $first ms before the first word: $delivered",
+    ({ first, delivered }) => {
+      const onDelivered = card(SHORT, ASKS);
+
+      plays(
+        [
+          [first, "Staging."],
+          [1_000, ` ${ASKS}`],
+        ],
+        [
+          [0, 200],
+          [900, 1_500],
+        ],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  it.each([
+    { over: 360, delivered: 1 },
+    { over: 359, delivered: 0 },
+  ])(
+    "counts words transcribed over $over ms from first to last: $delivered",
+    ({ over, delivered }) => {
+      const onDelivered = card(SHORT, ASKS);
+
+      plays(
+        [
+          [0, "Staging."],
+          [over, ` ${ASKS}`],
+        ],
+        [[100, 1_000]],
+      );
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  it.each<{
+    text: string;
+    closing: string;
+    soundMs: number;
+    pieces: Pieces;
+    delivered: number;
+  }>([
+    {
+      text: FIFTY_ONE,
+      closing: "Allow or deny?",
+      soundMs: 51 * 53,
+      pieces: [
+        [600, "The report about the staging servers is waiting."],
+        [2_100, " Allow or deny?"],
+      ],
+      delivered: 1,
+    },
+    { text: SHORT, closing: ASKS, soundMs: 954, pieces: LATE, delivered: 1 },
+    // 45 ms a letter: the sound ends 20 ms after the late last word.
+    { text: SHORT, closing: ASKS, soundMs: 810, pieces: LATE, delivered: 0 },
+  ])(
+    "judges $text, transcribed late, with $soundMs ms of sound: $delivered",
+    ({ text, closing, soundMs, pieces, delivered }) => {
+      const onDelivered = card(text, closing);
+
+      plays(pieces, [[430, 430 + soundMs]]);
+
+      expectHeard(onDelivered, delivered);
+    },
+  );
+
+  it("is heard once when the connection is lost after its sound ended long enough past its last word", () => {
+    const onDelivered = card(SHORT, ASKS);
+    scheduler.noteOutputLevel(true);
+    scheduler.noteOutputTranscript("Staging.");
+    clock.advance(380);
+    scheduler.noteOutputTranscript(" Is that right");
+    clock.advance(820);
+    // A mark keeps the transcript from being quiet when the detector is.
+    scheduler.noteOutputTranscript("?");
+    clock.advance(200);
+    // 900 ms of sound, ending 520 ms after the last word.
+    scheduler.noteOutputLevel(false);
+    expect(onDelivered).not.toHaveBeenCalled();
+
+    scheduler.handoff();
+    scheduler.setLevelDetection(true);
+    scheduler.setReady(true);
+    clock.advance(CONFIRM_WINDOW_MS);
+
+    expect(onDelivered).toHaveBeenCalledTimes(1);
+    expect(appended).toHaveLength(1);
+  });
+});
+
 describe("an item cut short", () => {
   const LONG = "word ".repeat(30).trim();
   const READING = "Deploy to staging. Allow or deny?";
