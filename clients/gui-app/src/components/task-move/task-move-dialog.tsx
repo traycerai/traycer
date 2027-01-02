@@ -1,3 +1,4 @@
+import type { TaskMove } from "@traycer/protocol/host/epic/task-move-cloud";
 import {
   useQueryClient,
   useMutation,
@@ -592,6 +593,12 @@ function currentStartResult(
   return sent;
 }
 
+function otherMove(move: TaskMove | null, accept: AcceptReviewContext | null) {
+  return move?.state === "requested" && move.moveId === accept?.moveId
+    ? null
+    : move;
+}
+
 function useReviewedMove(
   target: TaskMoveDialogTarget,
   accept: AcceptReviewContext | null,
@@ -631,15 +638,21 @@ function useReviewedMove(
     previewQuery.isError,
     reads.failed && !reads.outsideOwner,
   ].some(Boolean);
-  const reason = taskMoveReason(facts, {
-    ...useRemedyContext(reads),
-    move:
-      move?.state === "requested" && move.moveId === accept?.moveId
-        ? null
-        : move,
-    refusals: callRefusals(current.data, answer, sent, reads.outsideOwner),
-    failed,
-  });
+  const verifying = useTaskMoveDialogStore(
+    (state) => state.attempts.get(target.taskId)?.state === "checking",
+  );
+  const remedies = useRemedyContext(reads);
+  const reason: MoveReason | null = verifying
+    ? {
+        kind: "inline",
+        error: "This move couldn't be checked. Check again in a moment.",
+      }
+    : taskMoveReason(facts, {
+        ...remedies,
+        move: otherMove(move, accept),
+        refusals: callRefusals(current.data, answer, sent, reads.outsideOwner),
+        failed,
+      });
   useChangedMoveNotice(
     reason,
     failed || previewQuery.isFetching ? undefined : answer,
@@ -857,6 +870,13 @@ function TaskMoveOverviewDialog(props: {
   const start = () => {
     if (plan === null || send.isPending || rechecking) return;
     if (viewerId.length > 0 && facts.target !== null) {
+      useTaskMoveDialogStore.getState().captureStart({
+        viewerId,
+        taskId: target.taskId,
+        moveId,
+        taskTitle: taskTitle === target.taskId ? "Untitled task" : taskTitle,
+        facts,
+      });
       saveSetupRecord({
         userId: viewerId,
         taskId: target.taskId,

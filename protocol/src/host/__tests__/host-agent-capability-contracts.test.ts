@@ -10,6 +10,7 @@ import {
   decodeResponsePayload,
 } from "@traycer/protocol/host-transport/remote/rpc-codec";
 import {
+  HOST_AGENT_CREATE_BOT_IN_TASK_REQUIRED_HOST_VERSION,
   HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION,
   HOST_AGENT_CREATE_SENDER_TASK_REQUIRED_HOST_VERSION,
   hostRpcRegistry,
@@ -25,6 +26,7 @@ import {
   HOST_FILE_TRANSFER_MAX_BATCH_READS,
   HOST_FILE_TRANSFER_MAX_DIGEST_BYTES,
   HOST_FILE_TRANSFER_UNREADABLE_MESSAGE_MAX_LENGTH,
+  hostAgentCreateFromRemoteSenderV15,
   hostAgentCreateFromRemoteSenderV14,
   hostAgentCreateFromRemoteSenderV13,
   hostFileCopyCancelV10,
@@ -77,8 +79,9 @@ const NEW_METHODS = [
   hostFileTransferReadChunkV10.method,
   hostFileTransferReadV10.method,
   hostFileTransferCloseV10.method,
-  hostAgentCreateFromRemoteSenderV14.method,
+  hostAgentCreateFromRemoteSenderV15.method,
   "host.agent.makeBot",
+  "host.agent.renameChat",
   browserReplRunCellV10.method,
   browserReplReleaseRealmV10.method,
   browserReplStopCellV10.method,
@@ -797,6 +800,47 @@ describe("host-agent capability contracts", () => {
     });
   });
 
+  describe("host.agent.renameChat@1.0", () => {
+    const request = {
+      epicId: "task",
+      senderAgentId: "sender",
+      senderFacts: { hostId: "origin" },
+      chatId: "target",
+      title: "Build reports",
+    };
+
+    it("carries the new title and says whether it was saved", () => {
+      const { contract } =
+        hostRpcRegistry["host.agent.renameChat"][1].versions[0];
+      expect(contract.requestSchema.parse(request)).toEqual(request);
+      expect(
+        contract.requestSchema.parse({ ...request, title: "  Reports " }).title,
+      ).toBe("Reports");
+      expect(contract.responseSchema.parse({ updated: true })).toEqual({
+        updated: true,
+      });
+      expect(contract.responseSchema.safeParse({}).success).toBe(false);
+    });
+
+    it("requires origin, target and title, and refuses a time or destination", () => {
+      const { requestSchema } =
+        hostRpcRegistry["host.agent.renameChat"][1].versions[0].contract;
+      for (const extra of [
+        { epicId: "" },
+        { senderFacts: {} },
+        { senderAgentId: "" },
+        { chatId: "" },
+        { title: " " },
+        { at: 1 },
+        { host: "other" },
+      ]) {
+        expect(requestSchema.safeParse({ ...request, ...extra }).success).toBe(
+          false,
+        );
+      }
+    });
+  });
+
   describe("host.agent.createFromRemoteSender", () => {
     const CREATE_FIELDS = {
       senderAgentId: "sender-agent",
@@ -864,7 +908,7 @@ describe("host-agent capability contracts", () => {
       ).toBe(false);
     });
 
-    it("retains the 1.3 worker contract while serving 1.4", () => {
+    it("retains the 1.3 and 1.4 contracts while serving 1.5", () => {
       const baseRequest = {
         ...CREATE_FIELDS,
         senderFacts: GUI_SENDER_FACTS,
@@ -888,11 +932,15 @@ describe("host-agent capability contracts", () => {
       ).toBe(hostAgentCreateFromRemoteSenderV13);
       expect(
         hostRpcRegistry["host.agent.createFromRemoteSender"][1].latestMinor,
-      ).toBe(4);
+      ).toBe(5);
       expect(
         hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[4]
           .contract,
       ).toBe(hostAgentCreateFromRemoteSenderV14);
+      expect(
+        hostRpcRegistry["host.agent.createFromRemoteSender"][1].versions[5]
+          .contract,
+      ).toBe(hostAgentCreateFromRemoteSenderV15);
     });
 
     it.each([
@@ -916,6 +964,11 @@ describe("host-agent capability contracts", () => {
       [3, 4, 3],
       [4, 3, 3],
       [4, 4, 4],
+      [3, 5, 3],
+      [4, 5, 4],
+      [5, 3, 3],
+      [5, 4, 4],
+      [5, 5, 5],
     ] as const)(
       "projects worker calls from 1.%i to 1.%i on 1.%i",
       (from, to, minor) => {
@@ -948,7 +1001,13 @@ describe("host-agent capability contracts", () => {
             onWireVersion,
             HOST_AGENT_CREATE_BOT_REQUIRED_HOST_VERSION,
           ),
-        ).toBe(minor === 4);
+        ).toBe(minor >= 4);
+        expect(
+          negotiatedVersionMeetsRequirement(
+            onWireVersion,
+            HOST_AGENT_CREATE_BOT_IN_TASK_REQUIRED_HOST_VERSION,
+          ),
+        ).toBe(minor === 5);
         expect(
           upgradeRequestToVersion(
             registry,
@@ -972,6 +1031,43 @@ describe("host-agent capability contracts", () => {
             method,
           ),
         ).toEqual(reply);
+      },
+    );
+
+    it.each([
+      [4, 5, 4],
+      [5, 4, 4],
+      [5, 5, 5],
+    ] as const)(
+      "keeps the bot and both tasks from 1.%i to 1.%i on 1.%i",
+      (from, to, minor) => {
+        const method = hostAgentCreateFromRemoteSenderV15.method;
+        const registry = hostRpcRegistry[method];
+        const receiver = { major: 1, minor: to } as const;
+        const request = {
+          ...CREATE_FIELDS,
+          epicId: "epic-2",
+          senderFacts: GUI_SENDER_FACTS,
+          workspaceIntent: null,
+          bot: { description: "Build reports" },
+        };
+        const { onWireVersion, onWirePayload } = prepareRequestPayload(
+          registry,
+          { major: 1, minor: from },
+          receiver,
+          request,
+          "request-1",
+          method,
+        );
+        expect(onWireVersion).toEqual({ major: 1, minor });
+        expect(
+          upgradeRequestToVersion(
+            registry,
+            { major: 1, minor },
+            receiver,
+            onWirePayload,
+          ),
+        ).toEqual(request);
       },
     );
 

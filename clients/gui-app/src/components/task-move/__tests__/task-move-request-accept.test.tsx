@@ -1,3 +1,5 @@
+import { TASK_MOVE_TIMEOUT_MS } from "@traycer-clients/shared/host-client/task-move";
+import { rememberedMove } from "@/stores/task-move/task-move-window";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -213,8 +215,8 @@ beforeEach(() => {
   harness.directoryFailed = false;
   harness.retry.mockClear();
   harness.declineGate = null;
-  harness.toast.mockReset();
   harness.toastError.mockReset();
+  harness.toast.mockReset();
   useAuthStore.setState({ status: "signed-in" });
   useTaskMoveDialogStore.setState(
     useTaskMoveDialogStore.getInitialState(),
@@ -734,6 +736,65 @@ describe("task move request acceptance", () => {
           taskId: "task-1",
           moveId: MOVE_ID,
         });
+      if (action === "start")
+        expect(state.reviews.get("task-1")).toMatchObject({
+          viewerId: "user-me",
+          taskId: "task-1",
+          moveId: MOVE_ID,
+          taskTitle: "Checkout latency",
+          facts: { direction: "team-to-person" },
+        });
     },
   );
+});
+
+it("clears a lost acceptance when a later read still shows the request", async () => {
+  const pending = Promise.withResolvers<unknown>();
+  let offline = false;
+  harness.taskMove.mockImplementation((call) => {
+    if (call.op === "preview")
+      return Promise.resolve({ kind: "preview", preview: INPUTS.preview });
+    if (call.op === "start") return pending.promise;
+    if (offline) return Promise.reject(new Error("offline"));
+    return Promise.resolve({
+      kind: "move",
+      move: request(),
+      startsAllowed: true,
+    });
+  });
+  const user = userEvent.setup();
+  mountAccept();
+  const btn = await screen.findByRole("button", { name: "Accept and move" });
+  await waitFor(() => expect(btn).toHaveProperty("disabled", false));
+  await user.click(btn);
+  offline = true;
+  pending.reject(new Error("no network"));
+  await waitFor(() => expect(queryClient.isMutating()).toBe(0));
+  offline = false;
+  const queryKey = taskMoveQueryKeys.move("user-me", "task-1");
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey });
+  });
+  expect(queryClient.getQueryData(queryKey)).toMatchObject({
+    kind: "move",
+    move: { state: "requested" },
+  });
+  expect(harness.toastError).not.toHaveBeenCalled();
+  expect(rememberedMove("user-me", "task-1")).toBe(MOVE_ID);
+  const clock = vi
+    .spyOn(Date, "now")
+    .mockReturnValue(Date.now() + TASK_MOVE_TIMEOUT_MS + 1);
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey });
+  });
+  clock.mockRestore();
+  await waitFor(() =>
+    expect(harness.toastError).toHaveBeenCalledWith(
+      "Couldn't start the move. Try again.",
+    ),
+  );
+  expect(harness.toastError).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", { name: "Close" }));
+  expect(useTaskMoveDialogStore.getState().reviews.size).toBe(0);
+  expect(rememberedMove("user-me", "task-1")).toBeNull();
 });
