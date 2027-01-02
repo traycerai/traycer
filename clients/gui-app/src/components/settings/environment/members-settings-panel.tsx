@@ -1,3 +1,12 @@
+import { use } from "react";
+import { SettingsPickerContext } from "../environments/settings-picker-context";
+import {
+  directoryWithoutPeople,
+  usePeopleIdentity,
+  useScopedPeople,
+} from "../members/people-service";
+import { ScopedMembersPanel } from "../members/scoped-members";
+import { PeopleFailure } from "../members/people-dialog";
 import { TeamComputersSection } from "@/components/settings/team/team-computers-section";
 import type { ReactNode } from "react";
 import { MembersPage } from "@/components/settings/members/members-page";
@@ -13,6 +22,30 @@ import { useEnvironmentPick } from "@/stores/settings/settings-environment-pick-
  */
 export function MembersSettingsPanel(): ReactNode {
   const pick = useEnvironmentPick();
+  const identity = usePeopleIdentity();
+  const scoped = useScopedPeople();
+  const selected = use(SettingsPickerContext)?.selected;
+  if (pick.kind === "team" && scoped) {
+    if (!identity) return <PeopleFailure retry={null} />;
+    const legacy =
+      directoryWithoutPeople(identity) &&
+      selected?.id === pick.environmentId &&
+      !selected.personal &&
+      selected.isDefault &&
+      selected.ownerCount === 1 &&
+      selected.everyone &&
+      selected.role &&
+      selected.capabilities.includes("readPeople");
+    if (!legacy)
+      return (
+        <ScopedMembersPanel
+          identity={identity}
+          environmentId={pick.environmentId}
+        >
+          <TeamComputersSection environmentId={pick.environmentId} />
+        </ScopedMembersPanel>
+      );
+  }
   // No shell subtitle on a team: MembersView's own header line names the
   // team, and a second, generic one above it only repeats it.
   return (

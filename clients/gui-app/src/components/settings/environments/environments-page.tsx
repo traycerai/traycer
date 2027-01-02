@@ -1,3 +1,5 @@
+import { PendingEnvironmentInvitations } from "../members/pending-environment-invitations";
+import { usePeopleIdentity, negotiated } from "../members/people-service";
 import { SettingsDirectoryRefresh } from "./settings-directory-refresh";
 import { EnvironmentListRow } from "./environment-list-row";
 import { environmentLabel } from "@/components/environments/environment-view";
@@ -680,8 +682,8 @@ export function EnvironmentsPage(): ReactNode {
   const anySearchMatch =
     personalMatches ||
     named?.groups.some((group) =>
-      group.choices.some((home) =>
-        (home.owner + " / " + home.name)
+      [...group.choices, ...(group.outside ?? [])].some((home) =>
+        (group.name + " / " + home.name)
           .toLowerCase()
           .includes(normalizedQuery),
       ),
@@ -1076,12 +1078,12 @@ function EnvironmentsListPane(props: {
           onOpenAddHost={props.onOpenAddHost}
         />
 
-        {invitations.length > 0 && !props.isSearching ? (
+        {!props.isSearching && (
           <InvitationsListSection
             invitations={invitations}
             onReview={props.onReviewInvitation}
           />
-        ) : null}
+        )}
 
         {!props.named && localRows("all")}
 
@@ -1361,6 +1363,10 @@ function InvitationsListSection(props: {
   readonly invitations: ReadonlyArray<EnvironmentInvitation>;
   readonly onReview: (invitation: EnvironmentInvitation) => void;
 }): ReactNode {
+  const identity = usePeopleIdentity();
+  if (identity && negotiated(identity, "scoped.environment.accept"))
+    return <PendingEnvironmentInvitations identity={identity} />;
+  if (!props.invitations.length) return null;
   return (
     <section className="flex min-w-0 flex-col gap-1">
       <h3 className="px-2 pt-1 font-semibold text-ui-xs tracking-wide text-muted-foreground uppercase">
@@ -1866,6 +1872,13 @@ function CloudEnvironmentDetailView(props: {
     memberCount: team?.memberCount ?? null,
   });
 
+  if (
+    env.kind === "team" &&
+    picker?.groups.some((group) =>
+      group.outside?.some((row) => row.environmentId === env.environmentId),
+    )
+  )
+    return null;
   const envName = selectedHome ? environmentLabel(selectedHome) : fallbackName;
   const selectedHostId = selectedHost === null ? null : selectedHost.hostId;
   const previewHosts = sortPreviewHosts(hosts, selectedHostId).slice(

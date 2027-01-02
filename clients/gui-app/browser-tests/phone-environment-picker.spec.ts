@@ -1,7 +1,7 @@
 import { expect, test, type Locator } from "@playwright/test";
 import { fixture, settledLayer } from "./support/fixtures.ts";
 
-async function expectReadable(control: Locator, name: string) {
+async function expectReadable(control: Locator, name: string | RegExp) {
   // An ellipsis still exposes the full accessible name. Check the ink fits too.
   const label = control.getByText(name);
   await expect(label).toBeVisible();
@@ -44,5 +44,26 @@ test("a long team slug leaves sibling names readable on the phone", async ({
     await sheet.getByTestId(selected).click();
     await expect(sheet).toBeHidden();
     await expectReadable(trigger, selected);
+  }
+});
+
+test("Manage keeps default names, badges and computer counts readable at 1280", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(fixture("phone-environment-picker") + "?manage");
+  const personal = page.getByTestId("personal");
+  await expect(personal).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await expectReadable(personal, /^Default$/);
+  await expectReadable(personal, "Your default");
+  await expectReadable(personal, "Only you · This computer");
+  const team = page.getByTestId("team");
+  await team.click();
+  await expect(team).toHaveAttribute("aria-pressed", "true");
+  await expectReadable(team, /^Default$/);
+  await expectReadable(team, "Team default");
+  for (const row of [team, page.getByTestId("Production")]) {
+    await expectReadable(row, "4 people · 2 computers");
   }
 });

@@ -5,6 +5,7 @@ import { EnvironmentListRow } from "./environment-list-row";
 interface DirectoryGroup {
   readonly ownerId: string;
   readonly createAction: ReactNode;
+  readonly outside: ReactNode;
   readonly name: string;
   readonly personal: boolean;
   readonly rows: readonly {
@@ -12,6 +13,7 @@ interface DirectoryGroup {
     readonly name: string;
     readonly isDefault: boolean;
     readonly description: string;
+    readonly actions: ReactNode;
   }[];
 }
 
@@ -45,6 +47,7 @@ export function EnvironmentDirectory(props: {
             return (
               <div role="group" aria-label={row.name} key={row.id}>
                 <EnvironmentListRow
+                  wrapText
                   testId={row.id}
                   title={row.name}
                   subtitle={row.description}
@@ -57,13 +60,17 @@ export function EnvironmentDirectory(props: {
                   localLabel={null}
                   onSelect={() => props.onSelect(row.id)}
                   trailingAction={
-                    <ChevronRight className="size-4 text-muted-foreground" />
+                    <>
+                      {row.actions}
+                      <ChevronRight className="size-4 text-muted-foreground @max-[15rem]/env-row:hidden" />
+                    </>
                   }
                 />
                 {row.id === props.computerRow?.id && props.computerRow.content}
               </div>
             );
           })}
+          {group.outside}
         </div>
       ))}
     </div>

@@ -27,6 +27,7 @@ import {
   ShieldAlert,
   UserMinus,
   UserPlus,
+  UsersRound,
   type LucideIcon,
 } from "lucide-react";
 import {
@@ -918,6 +919,14 @@ const HOST_KIND_GLYPHS: Record<
   "connector.approved": { icon: CheckCircle2, colorClassName: SUCCESS_COLOR },
   // Drawn only for a service this build has no mark for.
   "connector.request.ended": NEUTRAL_BELL,
+  "environment.join.requested": {
+    icon: UserPlus,
+    colorClassName: INVITE_COLOR,
+  },
+  "environment.join.answered": {
+    icon: UsersRound,
+    colorClassName: NEUTRAL_COLOR,
+  },
   "team.computer.claimed": { icon: Monitor, colorClassName: NEUTRAL_COLOR },
   // Never rendered: the merged rows drop the kind.
   "secret.grant.requested": NEUTRAL_BELL,

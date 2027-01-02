@@ -16,6 +16,7 @@ import {
 } from "@traycer-clients/shared/auth/environment-invitations";
 import { MockRunnerHost } from "@traycer-clients/shared/host-client/mock/mock-runner-host";
 import { DefaultRequestContextProvider } from "@traycer-clients/shared/auth/request-context-provider";
+import { useAuthStore } from "@/stores/auth/auth-store";
 import { InviteAcceptDialog } from "@/components/settings/members/invite-accept-dialog";
 import { useEnvironmentInvitationsQuery } from "@/hooks/environment/use-environment-invitations";
 import { PERSONAL_PICK } from "@/lib/settings-environment-pages";
@@ -276,6 +277,28 @@ describe("invitation HTTP auth lifecycle", () => {
       "environment.invitations.accept": () => ({ outcome: "accepted" }),
     });
     await assertExplicitHttpInvitationFlow(harness);
+  });
+
+  it("accepts a compatible Default offer when sign-in serves directory but no people methods", async () => {
+    const harness = mountTeamPage(poolSource("editor"), {
+      "environment.list": () => NO_ENVIRONMENTS,
+    });
+    const previous = useAuthStore.getState();
+    try {
+      useAuthStore.setState({
+        status: "signed-in",
+        contextMetadata: {
+          userId: viewerUserId.current,
+          username: "Meera",
+          directory: { owners: [], authorized: [], nextCursor: null },
+          scopedMethods: new Map([["scoped.directory.list", V10]]),
+        },
+      });
+      await assertExplicitHttpInvitationFlow(harness);
+    } finally {
+      cleanup();
+      useAuthStore.setState(previous, true);
+    }
   });
 
   it("lists and accepts invitations over authenticated HTTP when no computer serves the app", async () => {

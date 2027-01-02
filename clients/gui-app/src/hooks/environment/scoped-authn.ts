@@ -1,6 +1,12 @@
 import type {
   EnvironmentCreate,
   EnvironmentCreateDraft,
+  DiscoveryAction,
+  EnvironmentAcceptRequest,
+  EnvironmentInviteRequest,
+  RequestAnswer,
+  RosterChange,
+  RosterConfirmation,
   StatusRequest,
 } from "@traycer/protocol/environment/environment-operations";
 import type { z } from "zod";
@@ -89,6 +95,22 @@ function requireCurrent(
   }
 }
 
+export type PeopleReadMethod =
+  | "scoped.directory.discovery"
+  | "scoped.environment.members"
+  | "scoped.environment.invite"
+  | "scoped.environment.accept"
+  | "scoped.environment.request";
+export type PeopleCommand =
+  | { method: "scoped.environment.members"; payload: RosterConfirmation }
+  | {
+      method: "scoped.environment.request";
+      payload:
+        | RequestAnswer
+        | Exclude<DiscoveryAction, { kind: "setSpendLimit" }>;
+    }
+  | { method: "scoped.environment.invite"; payload: EnvironmentInviteRequest };
+
 export async function scopedAuthn<T>(
   cloud: EnvironmentCloud,
   identity: DirectoryIdentity,
@@ -96,11 +118,14 @@ export async function scopedAuthn<T>(
     path: string;
     schema: z.ZodType<T>;
   } & (
+    | PeopleCommand
+    | { method: "scoped.environment.previewMembers"; payload: RosterChange }
+    | { method: "scoped.environment.accept"; payload: EnvironmentAcceptRequest }
     | {
         method:
           | "scoped.environment.counts"
           | "scoped.host.directory"
-          | "scoped.environment.members";
+          | PeopleReadMethod;
         payload?: never;
       }
     | {
@@ -116,7 +141,9 @@ export async function scopedAuthn<T>(
   const sent = dispatchScoped(
     method,
     identity.scopedMethods ?? new Map(),
-    payload?.operationId ?? method,
+    payload && "change" in payload
+      ? payload.change.operationId
+      : (payload?.operationId ?? method),
     () => sendSettings(cloud, payload ? "POST" : "GET", path, payload ?? null),
   );
   if ("kind" in sent)
@@ -125,3 +152,8 @@ export async function scopedAuthn<T>(
   requireCurrent(cloud, identity);
   return parseSettings(response, schema);
 }
+
+export const countsKey = (userId: string) =>
+  ["environment-counts", userId] as const;
+export const peopleKey = (userId: string) =>
+  ["environment-people", userId] as const;

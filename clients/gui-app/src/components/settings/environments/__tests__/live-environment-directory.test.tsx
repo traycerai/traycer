@@ -200,9 +200,11 @@ it("keeps unsaved settings when the remaining directory pages arrive", () => {
     contextMetadata: { ...account, directoryIncomplete: true },
   });
   render(
-    <NamedSettingsProvider>
-      <DraftSetting />
-    </NamedSettingsProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <NamedSettingsProvider>
+        <DraftSetting />
+      </NamedSettingsProvider>
+    </QueryClientProvider>,
   );
   fireEvent.change(screen.getByRole("textbox"), {
     target: { value: "Edited while loading" },
@@ -246,9 +248,11 @@ it("keeps the local Shell source when the checked Personal placement is pressed"
   };
   useAuthStore.setState({ status: "signed-in", contextMetadata: metadata });
   render(
-    <NamedSettingsProvider>
-      <CurrentSelection />
-    </NamedSettingsProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <NamedSettingsProvider>
+        <CurrentSelection />
+      </NamedSettingsProvider>
+    </QueryClientProvider>,
   );
   expect(screen.queryByRole("button")).toBeNull();
   act(() => {

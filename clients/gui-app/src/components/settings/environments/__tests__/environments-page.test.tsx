@@ -2198,6 +2198,10 @@ describe("EnvironmentsPage & EnvironmentSidebarGroupTop", () => {
       expect(screen.getByTestId("invite-accept-dialog").textContent).toContain(
         "Orbit Labs",
       );
+      expect(screen.getByTestId("invite-accept-grant")).not.toBeNull();
+      expect(screen.getByTestId("invite-accept").hasAttribute("disabled")).toBe(
+        false,
+      );
     } finally {
       cleanup();
       useAuthStore.setState(saved, true);

@@ -1,3 +1,4 @@
+import { openJoinNotification } from "@/lib/notifications/join-notification";
 import { use, useCallback, useMemo } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
@@ -28,11 +29,8 @@ export interface NotificationActivationInput {
   /** Cloud rows retain their owning host. Approval/interview navigation must
    * target that host rather than the relay host that delivered the feed. */
   readonly originHostId?: string | null;
-  /** Fires once, synchronously, right after routing, and never for a press
-   * that opens nothing (see `useNotificationActivation`). `"success"`
-   * unless the origin-host guard below trips, in which case `"failure"` -
-   * the row settles as unread/no-acknowledgment, same as a genuine failure
-   * but without an error toast (nothing actually failed). */
+  /** Called after routing or a failed access check. A superseded press
+   * never acknowledges the occurrence. */
   readonly onResult: ((outcome: NotificationActivationOutcome) => void) | null;
 }
 
@@ -73,12 +71,10 @@ function hostFeedStayedOnOrigin(input: {
 /**
  * Opens feed-backed notifications through the default host scope.
  *
- * Routes synchronously exactly once per `activate()` call, then completes
- * immediately - the destination enforces its own access (an unauthorized
- * user's epic/chat subscribe fails closed at `ensureEpicAccess`/cloud), so
- * this hook no longer runs a host preflight to gate completion.
+ * Join requests and answers first confirm the account and access. The
+ * request must still be pending when its Editor opens Members.
  *
- * One kind of row waits: a chat row with somewhere else to go once its chat is
+ * A chat row with somewhere else to go once its chat is
  * gone (`ChatNotificationPayload.ifGone`) first asks whether it is, for at most
  * `CHAT_GONE_WAIT_MS`, and opens the chat unless told so. Meanwhile
  * `useNotificationOpeningStore` names it and a second press on it is ignored.
@@ -211,6 +207,33 @@ export function useNotificationActivationWithNavigate(
     [client, navigate],
   );
 
+  const checkJoin = useCallback(
+    (input: NotificationActivationInput) => {
+      const { payload, feedId } = input;
+      if (
+        payload.kind !== "environment_join_requested" &&
+        payload.kind !== "environment_join_answered"
+      )
+        return false;
+      if (!binding || !queryClient) {
+        input.onResult?.("failure");
+        return true;
+      }
+      useNotificationOpeningStore.setState({ feedId });
+      const press = useNotificationOpeningStore.getState();
+      const current = () => useNotificationOpeningStore.getState() === press;
+      void openJoinNotification(binding.auth, queryClient, payload, current)
+        .catch(() => false)
+        .then((ok) => {
+          if (!current()) return;
+          useNotificationOpeningStore.setState({ feedId: null });
+          input.onResult?.(ok ? "success" : "failure");
+        });
+      return true;
+    },
+    [binding, queryClient],
+  );
+
   const activate = useCallback(
     (input: NotificationActivationInput) => {
       const { payload, feedId } = input;
@@ -219,6 +242,7 @@ export function useNotificationActivationWithNavigate(
         useNotificationOpeningStore.getState().feedId === feedId
       )
         return;
+      if (checkJoin(input)) return;
       if (
         payload.kind !== "chat" ||
         payload.ifGone === undefined ||
@@ -247,7 +271,7 @@ export function useNotificationActivationWithNavigate(
         open(gone ? { ...input, payload: ifGone } : input);
       });
     },
-    [client, open, queryClient],
+    [checkJoin, client, open, queryClient],
   );
 
   return { activate };
