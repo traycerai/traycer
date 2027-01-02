@@ -1024,12 +1024,12 @@ export type EnvironmentMoveExecuteProfileMode = z.infer<
  * host verifies `expectedSourceSnapshotHash` and `expectedSharingGeneration`
  * against its live state before committing local binding/materialization.
  */
-export const environmentMoveExecuteRequestSchema = lazySchema(() =>
+const environmentMoveExecuteRequestSchemaV10 = lazySchema(() =>
   z.object({
     planId: z.string().min(1),
     planHash: sha256HexSchema,
     acceptanceId: z.string().min(1),
-    direction: moveDirectionSchema,
+    direction: moveDirectionSchema.exclude(["personal_to_personal"]),
     targetEnvironmentId: z.string().min(1).nullable(),
     targetTeamId: z.string().min(1).nullable(),
     expectedSourceSnapshotHash: sha256HexSchema.nullable(),
@@ -1042,6 +1042,20 @@ export const environmentMoveExecuteRequestSchema = lazySchema(() =>
     delegatedPersonalCredential: z.string().min(1).nullable().optional(),
   }),
 );
+// Only a peer at this minor can recover placement from the acceptance.
+// The legacy reader keeps its original set of directions.
+export const environmentMoveExecuteRequestSchemaV11 = lazySchema(() =>
+  environmentMoveExecuteRequestSchemaV10
+    .extend({ direction: moveDirectionSchema })
+    .refine(
+      (request) =>
+        request.direction !== "personal_to_personal" ||
+        (request.targetEnvironmentId !== null && request.targetTeamId === null),
+    ),
+);
+
+export const environmentMoveExecuteRequestSchema =
+  environmentMoveExecuteRequestSchemaV11;
 export type EnvironmentMoveExecuteRequest = z.infer<
   typeof environmentMoveExecuteRequestSchema
 >;
@@ -1076,6 +1090,22 @@ export type EnvironmentMoveExecuteResponse = z.infer<
 export const environmentMoveExecuteV10 = defineRpcContract({
   method: "environment.move.execute",
   schemaVersion: { major: 1, minor: 0 } as const,
-  requestSchema: environmentMoveExecuteRequestSchema,
+  requestSchema: environmentMoveExecuteRequestSchemaV10,
   responseSchema: environmentMoveExecuteResponseSchema,
+});
+
+export const environmentMoveExecuteV11 = defineRpcContract({
+  method: "environment.move.execute",
+  schemaVersion: { major: 1, minor: 1 } as const,
+  requestSchema: environmentMoveExecuteRequestSchemaV11,
+  responseSchema: environmentMoveExecuteResponseSchema,
+});
+export const environmentMoveExecuteUpgradeV10ToV11 = defineUpgradePath<
+  typeof environmentMoveExecuteV10,
+  typeof environmentMoveExecuteV11
+>({
+  from: environmentMoveExecuteV10.schemaVersion,
+  to: environmentMoveExecuteV11.schemaVersion,
+  upgradeRequest: (request) => request,
+  upgradeResponse: (response) => response,
 });

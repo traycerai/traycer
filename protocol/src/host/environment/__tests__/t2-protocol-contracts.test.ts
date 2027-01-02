@@ -601,8 +601,8 @@ describe("host.effectiveSettings.read", () => {
   });
 });
 
-describe("environment.move.execute@1.0 and legacy move RPCs", () => {
-  it("registers environment.move.execute@1.0 off the released floor and keeps legacy move RPCs registered", () => {
+describe("environment.move.execute@1.1 and legacy move RPCs", () => {
+  it("registers environment.move.execute@1.1 off the released floor and keeps legacy move RPCs registered", () => {
     const method = "environment.move.execute";
     expect(() =>
       validateVersionedRpcRegistry({
@@ -612,8 +612,12 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
     expect(RELEASED_FLOOR_METHOD_NAMES).not.toContain(method);
     const entry = hostRpcRegistry[method];
     expect(entry.degrade).toEqual({ kind: "unsupported" });
-    expect(entry[1].latestMinor).toBe(0);
+    expect(entry[1].latestMinor).toBe(1);
     expect(entry[1].versions[0].contract).toBe(environmentMoveExecuteV10);
+    expect(entry[1].versions[1].contract.schemaVersion).toEqual({
+      major: 1,
+      minor: 1,
+    });
 
     expect(MOVE_PLAN_STALE_ERROR_CODE).toBe("E_MOVE_PLAN_STALE");
     expect(isRpcErrorCode(MOVE_PLAN_STALE_ERROR_CODE)).toBe(true);
@@ -631,7 +635,7 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
   });
 
   it("strips any client-supplied operations key on request parse and parses profileMode, profileSignIns, and sign-ins-stale", () => {
-    const parsedRequest = environmentMoveExecuteV10.requestSchema.parse({
+    const request = {
       planId: "plan-1",
       planHash: SHA256_A,
       acceptanceId: "acc-1",
@@ -656,8 +660,31 @@ describe("environment.move.execute@1.0 and legacy move RPCs", () => {
       keepComputerKeys: true,
       delegatedPersonalCredential: null,
       operations: [{ op: "bind_host_to_environment" }],
-    });
+    };
+    const parsedRequest =
+      environmentMoveExecuteV10.requestSchema.parse(request);
+    const parsedV11Request =
+      hostRpcRegistry[
+        "environment.move.execute"
+      ][1].versions[1].contract.requestSchema.parse(request);
 
+    expect(parsedV11Request).toEqual(parsedRequest);
+    const sibling = {
+      ...parsedRequest,
+      direction: "personal_to_personal",
+      targetTeamId: null,
+      targetEnvironmentId: "env-sibling",
+    };
+    const current =
+      hostRpcRegistry["environment.move.execute"][1].versions[1].contract
+        .requestSchema;
+    expect(
+      environmentMoveExecuteV10.requestSchema.safeParse(sibling).success,
+    ).toBe(false);
+    expect(current.parse(sibling)).toEqual(sibling);
+    expect(
+      current.safeParse({ ...sibling, targetEnvironmentId: null }).success,
+    ).toBe(false);
     expect("operations" in parsedRequest).toBe(false);
     expect(parsedRequest.profileMode).toBe("keep-personal");
     expect(parsedRequest.profileSignIns).toHaveLength(2);

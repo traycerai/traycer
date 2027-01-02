@@ -8,6 +8,7 @@ import {
   counterSchema as count,
   directoryEntrySchema,
   environmentKeySchema as environmentId,
+  environmentTargetSchema,
   environmentVersionSchema as version,
   type EnvironmentVersion,
   ownerSchema,
@@ -499,6 +500,15 @@ export const computerMoveSchema = lazySchema(() =>
   }),
 ) satisfies z.ZodType<Wire.ComputerMove>;
 const placement = lazySchema(() => outcome.extend({ acceptanceId: id }));
+export const placementIntentSchema = lazySchema(() =>
+  z.strictObject({
+    operationId: id,
+    acceptanceId: id,
+    source: bindingSchema,
+    destinationMode: bindingSchema.shape.mode,
+    destination: environmentTargetSchema,
+  }),
+) satisfies z.ZodType<Wire.PlacementIntent>;
 export const placementStatusSchema = lazySchema(() =>
   z.discriminatedUnion("state", [
     placement.extend({
@@ -608,27 +618,35 @@ export const taskMoveStatusSchema = lazySchema(() =>
     }),
   ]),
 ) satisfies z.ZodType<Wire.TaskMoveStatus>;
+export const sendPreviewRequestSchema = lazySchema(() =>
+  z.union([
+    z.strictObject({ operation, hostId: id, sandboxShape: z.null() }),
+    z.strictObject({ operation, hostId: z.null(), sandboxShape: id }),
+  ]),
+) satisfies z.ZodType<Wire.SendPreviewRequest>;
 export const sendPreviewSchema = lazySchema(() =>
-  z.strictObject({
-    operation,
-    selected: version,
-    implied: version,
-    execution: bindingSchema,
-    hostName: id,
-    location: id,
-    audience: directoryEntrySchema.shape.audience,
-    readerCount: count,
-    readers: z.string(),
-    payerId: id,
-    payerName: id,
-    quote: z
-      .strictObject({ shape: id, pricePerHour: id, currency: id })
-      .nullable(),
-    totals: monthlyTotalsSchema,
-    remaining: revision.nullable(),
-    expiresAtMs: count,
-    confirmationRef: id,
-  }),
+  z
+    .strictObject({
+      operation,
+      selected: version,
+      implied: version,
+      execution: bindingSchema.nullable(),
+      hostName: id,
+      location: id,
+      audience: directoryEntrySchema.shape.audience,
+      readerCount: count,
+      readers: z.string(),
+      payerId: id,
+      payerName: id,
+      quote: z
+        .strictObject({ shape: id, pricePerHour: id, currency: id })
+        .nullable(),
+      totals: monthlyTotalsSchema,
+      remaining: revision.nullable(),
+      expiresAtMs: count,
+      confirmationRef: id,
+    })
+    .refine((value) => value.execution !== null || value.quote !== null),
 ) satisfies z.ZodType<Wire.SendPreview>;
 export const draftPlacementSchema = lazySchema(() =>
   z.strictObject({

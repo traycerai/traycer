@@ -46,6 +46,9 @@ import {
   epicCreateV15,
   epicCreateV16,
   epicCreateV17,
+  epicCreateV18,
+  epicDiscoverTaskV10,
+  epicCreateUpgradeV17ToV18,
   epicCreateUpgradeV15ToV16,
   epicCreateUpgradeV16ToV17,
   epicCreateUpgradeV14ToV15,
@@ -1124,6 +1127,8 @@ import {
   epicGetTaskContextsV15,
   epicGetTaskContextsV16,
   epicGetTaskContextsV17,
+  epicGetTaskContextsV18,
+  epicGetTaskContextsUpgradeV17ToV18,
   epicGetTaskContextsUpgradeV15ToV16,
   epicGetTaskContextsUpgradeV16ToV17,
   epicGetArtifactShareV10,
@@ -1219,6 +1224,8 @@ import {
   epicListTasksV111,
   epicListTasksV112,
   epicListTasksV113,
+  epicListTasksV114,
+  epicListTasksUpgradeV113ToV114,
   epicListTasksUpgradeV111ToV112,
   epicListTasksUpgradeV112ToV113,
   epicMentionArtifactsV10,
@@ -9917,10 +9924,20 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
       downgradePathsFromLatest: {},
     },
   },
+  "epic.discoverTask": {
+    degrade: { kind: "unsupported" },
+    1: {
+      latestMinor: 0,
+      versions: {
+        0: { contract: epicDiscoverTaskV10, upgradeFromPreviousVersion: null },
+      },
+      downgradePathsFromLatest: {},
+    },
+  },
   "epic.listTasks": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 13,
+      latestMinor: 14,
       versions: {
         11: {
           contract: epicListTasksV111,
@@ -9933,6 +9950,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         13: {
           contract: epicListTasksV113,
           upgradeFromPreviousVersion: epicListTasksUpgradeV112ToV113,
+        },
+        14: {
+          contract: epicListTasksV114,
+          upgradeFromPreviousVersion: epicListTasksUpgradeV113ToV114,
         },
       },
       downgradePathsFromLatest: {},
@@ -10055,7 +10076,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   // E_HOST_UNSUPPORTED for this call only and degrade to cache-only titles.
   "epic.getTaskContexts": {
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         5: {
           contract: epicGetTaskContextsV15,
@@ -10068,6 +10089,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         7: {
           contract: epicGetTaskContextsV17,
           upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV16ToV17,
+        },
+        8: {
+          contract: epicGetTaskContextsV18,
+          upgradeFromPreviousVersion: epicGetTaskContextsUpgradeV17ToV18,
         },
       },
       downgradePathsFromLatest: {},
@@ -10092,7 +10117,7 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
   "epic.create": {
     degrade: { kind: "unsupported" },
     1: {
-      latestMinor: 7,
+      latestMinor: 8,
       versions: {
         0: {
           contract: epicCreateV10,
@@ -10141,6 +10166,10 @@ const HOST_RPC_REGISTRY_BASE_MIDDLE_DEFINITION = {
         7: {
           contract: epicCreateV17,
           upgradeFromPreviousVersion: epicCreateUpgradeV16ToV17,
+        },
+        8: {
+          contract: epicCreateV18,
+          upgradeFromPreviousVersion: epicCreateUpgradeV17ToV18,
         },
       },
       downgradePathsFromLatest: {},
